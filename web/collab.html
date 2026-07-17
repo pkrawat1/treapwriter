@@ -1,0 +1,49 @@
+<meta charset="utf-8" />
+<title>wordgard-rust — collab demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="style.css" />
+
+<div class="toolbar">
+  <span class="badge" id="backend-badge">backend: loading…</span>
+  <div class="spacer"></div>
+  <a class="badge" href="index.html" style="text-decoration: none">← Single-editor demo</a>
+</div>
+
+<div class="collab-row">
+  <div class="collab-side">
+    <div class="collab-side-header">
+      <span class="author-chip" id="alice-chip">Alice</span>
+      <label class="inline">
+        Latency
+        <input type="range" id="alice-latency" min="0" max="2000" step="50" value="200" />
+        <span id="alice-latency-val">200 ms</span>
+      </label>
+      <button id="alice-offline-btn" type="button">Offline</button>
+      <button id="alice-bot-btn" type="button">Bot</button>
+    </div>
+    <div id="alice-editor"></div>
+  </div>
+  <div class="collab-side">
+    <div class="collab-side-header">
+      <span class="author-chip" id="bob-chip">Bob</span>
+      <label class="inline">
+        Latency
+        <input type="range" id="bob-latency" min="0" max="2000" step="50" value="200" />
+        <span id="bob-latency-val">200 ms</span>
+      </label>
+      <button id="bob-offline-btn" type="button">Offline</button>
+      <button id="bob-bot-btn" type="button">Bot</button>
+    </div>
+    <div id="bob-editor"></div>
+  </div>
+</div>
+
+<div class="collab-center">
+  <span>server <b id="server-version">0</b></span>
+  <span>alice v<b id="alice-version">0</b> (<b id="alice-unconfirmed">0</b> unconf.)</span>
+  <span>bob v<b id="bob-version">0</b> (<b id="bob-unconfirmed">0</b> unconf.)</span>
+  <span class="convergence-badge pending" id="convergence-badge">checking…</span>
+  <div class="event-log" id="event-log"></div>
+</div>
+
+<script type="module" src="src/collab-main.js"></script>

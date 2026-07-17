@@ -97,7 +97,15 @@ export class Hub {
         return;
       }
       this._emit('accepted', { client: id, version: result });
-      c.submitting = false;
+      // `submitting` stays true until this client's own confirm arrives (see
+      // `_deliver`) — not just until the server accepts. Otherwise the
+      // periodic auto-submit tick can race the in-flight broadcast: it would
+      // see `unconfirmed` still non-empty (the confirm hasn't landed yet) and
+      // fire a redundant resubmission of changes the server already has. That
+      // race is harmless (the server rejects it as stale and catch-up finds
+      // nothing new — `changesSince` is keyed off the client's own version, so
+      // an already-known batch is never reapplied), but it spams the event
+      // log with a confusing stale/catchup cycle for what is really a no-op.
       this._broadcast(sendable.batch, id);
     }, c.latency);
   }
@@ -122,6 +130,7 @@ export class Hub {
     if (!c) return;
     const mapped = c.editor.collabReceive(batch, own, c.getPositions());
     this._emit(own ? 'confirm' : 'rebase', { client: id, changes: batch.changes.length });
+    if (own) c.submitting = false; // this submission's round trip is now fully done
     c.onRemote?.(mapped, own, batch);
   }
 
