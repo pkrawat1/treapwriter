@@ -35,14 +35,6 @@ pub struct Sendable {
     pub batch: Batch,
 }
 
-/// Result of `Editor::collab_receive`: positions remapped through the applied
-/// change, plus the new document length.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReceiveResult {
-    pub positions: Vec<usize>,
-    pub new_len: usize,
-}
-
 /// Per-client collaboration state (held inside the `Editor`).
 #[derive(Clone, Debug, Default)]
 pub struct CollabClient {

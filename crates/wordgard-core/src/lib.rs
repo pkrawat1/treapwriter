@@ -21,7 +21,7 @@ pub mod text;
 
 pub use authorship::{AuthorTree, Deletion};
 pub use change::{Assoc, AuthorId, ChangeSet, Section};
-pub use collab::{Batch, CollabClient, CollabServer, ReceiveResult, Sendable};
+pub use collab::{Batch, CollabClient, CollabServer, Sendable};
 pub use editor::{Editor, LineData, LogEntry};
 pub use history::History;
 pub use text::Doc;

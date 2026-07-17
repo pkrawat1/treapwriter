@@ -82,9 +82,10 @@ impl Editor {
     // always receives one contiguous batch (entirely its own, or entirely remote).
     pub fn collab_version(&self) -> u64;                             // changes confirmed so far
     pub fn collab_sendable(&self) -> Option<Sendable>;               // (version, unconfirmed changes)
-    pub fn collab_receive(&mut self, batch: Batch, own: bool) -> ReceiveResult;
+    pub fn collab_receive(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize>;
         // own=true  => confirm: drop batch.changes.len() leading unconfirmed, bump version
         // own=false => rebase: remap unconfirmed + history over batch, apply rebased batch
+        // Caller-supplied positions (selection anchor/head) come back mapped.
     pub fn change_log(&self, max: usize) -> Vec<LogEntry>;           // recent steps: author, time, summary
     pub fn deletions(&self, from: usize, to: usize) -> Vec<Deletion>; // tombstones in window:
                                                                       // { pos, text, author } (track changes)

@@ -46,6 +46,10 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     serde_wasm_bindgen::to_value(value).map_err(|e| JsError::new(&e.to_string()))
 }
 
+fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, JsError> {
+    serde_wasm_bindgen::from_value(value).map_err(|e| JsError::new(&e.to_string()))
+}
+
 #[wasm_bindgen]
 pub struct WgEditor {
     inner: Editor,
@@ -140,8 +144,7 @@ impl WgEditor {
     /// are mapped through whatever got applied and returned.
     #[wasm_bindgen(js_name = collabReceive)]
     pub fn collab_receive(&mut self, batch: JsValue, own: bool, positions: Vec<u32>) -> Result<Vec<u32>, JsError> {
-        let batch: Batch =
-            serde_wasm_bindgen::from_value(batch).map_err(|e| JsError::new(&e.to_string()))?;
+        let batch: Batch = from_js(batch)?;
         let pos: Vec<usize> = positions.iter().map(|&p| p as usize).collect();
         let mapped = self.inner.collab_receive(batch, own, &pos);
         Ok(mapped.into_iter().map(|p| p as u32).collect())
@@ -201,8 +204,7 @@ impl WgServer {
     /// version, or -1 when the client is stale and must catch up first.
     #[wasm_bindgen(js_name = tryReceive)]
     pub fn try_receive(&mut self, version: f64, batch: JsValue) -> Result<f64, JsError> {
-        let batch: Batch =
-            serde_wasm_bindgen::from_value(batch).map_err(|e| JsError::new(&e.to_string()))?;
+        let batch: Batch = from_js(batch)?;
         match self.inner.try_receive(version as u64, batch) {
             Ok(v) => Ok(v as f64),
             Err(_) => Ok(-1.0),
