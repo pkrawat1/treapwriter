@@ -37,7 +37,7 @@ test('setBlockKind updates blockKind() and blocks() for the touched lines', () =
   assert.equal(blocks[1].text, 'body\n');
 });
 
-test('a newline split inside a heading line inherits the heading kind on both halves', () => {
+test('splitting a heading keeps the head half; the split-off half becomes a paragraph (opening-token semantics)', () => {
   const e = new WgEditor();
   e.load('aaa\nbbb', 1); // 2 lines: "aaa", "bbb"
   e.setBlockKind(0, 0, H1, 1, now()); // line 0 = H1
@@ -45,17 +45,19 @@ test('a newline split inside a heading line inherits the heading kind on both ha
   assert.equal(e.blockKind(0), H1);
   assert.equal(e.lineCount(), 2);
 
-  // Split "aaa" -> "a\naa" by inserting a newline inside line 0.
+  // Split "aaa" -> "a\naa" by inserting a newline inside line 0. Block kind
+  // rides each line's *opening* newline, so the head half keeps H1 and the
+  // newly created break (a fresh paragraph newline) starts the split-off half.
   e.applyEdit(1, 1, '\n', 1, now());
 
   assert.equal(e.lineCount(), 3);
   assert.equal(e.blockKind(0), H1, 'head half keeps H1');
-  assert.equal(e.blockKind(1), H1, 'split-off half inherits H1');
+  assert.equal(e.blockKind(1), PARAGRAPH, 'split-off half is a fresh paragraph');
   assert.equal(e.blockKind(2), PARAGRAPH, 'untouched line unaffected');
 
   const blocks = e.blocks(0, e.lineCount());
   assert.equal(blocks[0].kind, H1);
-  assert.equal(blocks[1].kind, H1);
+  assert.equal(blocks[1].kind, PARAGRAPH);
   assert.equal(blocks[2].kind, PARAGRAPH);
 });
 
