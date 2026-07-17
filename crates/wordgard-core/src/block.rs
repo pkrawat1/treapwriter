@@ -1,20 +1,15 @@
-//! Block kinds — line-level structure in the *content-view* model.
+//! Block kinds — structural typing for a block (paragraph, heading level,
+//! quote, code, list item).
 //!
-//! A block is a line: every line carries one `kind` (paragraph, heading level,
-//! quote, code, list item). This keeps the public position space identical to
-//! the flat text model (no in-band tokens, no position shifts), so the existing
-//! authorship/OT/collab machinery and its whole test oracle stay valid, while
-//! the view gains real block structure. Nesting and tables are the next layer
-//! (they become container kinds over ranges of these line-blocks).
-//!
-//! Kind changes travel as [`crate::step::Step::Block`] and are stored as a
-//! per-character attribute on each line's *opening* newline (see
-//! [`crate::authorship::AuthorTree::set_kind`]) — the same convergent
-//! piece/treap machinery that already makes `marks` converge under concurrent
-//! edits. Line 0 has no opening newline, so its kind lives in the
-//! position-independent `Editor::first_line_kind` scalar instead. Kind ≤ 15
-//! fits comfortably in this `u8`; the headroom above `ORDERED` is reserved for
-//! future container kinds (nesting/tables).
+//! A block is delimited in the flat rope by an open/close sentinel pair (see
+//! [`crate::text::SENTINEL_OPEN`]/[`crate::text::SENTINEL_CLOSE`]); its kind
+//! and attrs live in [`crate::block_tree::BlockTree`], keyed by the open
+//! token's flat position — the sentinel-token migration's replacement for the
+//! old per-line, opening-newline-attribute model. Kind changes travel as
+//! [`crate::step::Step::Block`], which maps like `Step::Mark` (point-rebased
+//! over concurrent `Replace`s). Kind ≤ 15 fits comfortably in this `u8`; the
+//! headroom above `ORDERED` is reserved for future container kinds
+//! (nesting/tables).
 
 /// One kind per line. `u8` so it rides in a `Step` and hashes cheaply.
 pub type BlockKind = u8;

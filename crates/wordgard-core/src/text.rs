@@ -8,6 +8,30 @@
 
 use ropey::Rope;
 
+/// Block-open sentinel: a noncharacter, never valid text, reserved to mark the
+/// start of a block's content in the flat position space.
+pub const SENTINEL_OPEN: char = '\u{FDD0}';
+/// Block-close sentinel: pairs with [`SENTINEL_OPEN`].
+pub const SENTINEL_CLOSE: char = '\u{FDD1}';
+
+/// True if `ch` is disallowed in ordinary (user-supplied) text: the sentinels
+/// themselves, or `\n` (demoted from separator to ordinary disallowed char —
+/// paragraph breaks are now `close+open` sentinel pairs, see
+/// `Editor::apply_edit`'s normalization layer).
+pub fn is_disallowed(ch: char) -> bool {
+    ch == '\n' || ch == SENTINEL_OPEN || ch == SENTINEL_CLOSE
+}
+
+/// Strip every disallowed char (see [`is_disallowed`]) from `text`. Used at
+/// every insertion entry point that carries user-supplied text.
+pub fn sanitize(text: &str) -> String {
+    if text.chars().any(is_disallowed) {
+        text.chars().filter(|c| !is_disallowed(*c)).collect()
+    } else {
+        text.to_string()
+    }
+}
+
 /// Rope-backed text document, addressed in UTF-16 code units.
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
@@ -73,13 +97,31 @@ impl Doc {
         self.rope.char_to_line(ch)
     }
 
-    /// Text of `[from, to)` (UTF-16 positions; snapped to char boundaries).
+    /// Text of `[from, to)` (UTF-16 positions; snapped to char boundaries),
+    /// including any sentinel chars verbatim. See [`Doc::text_content`] for
+    /// the display/wire variant that strips them.
     pub fn slice(&self, from: usize, to: usize) -> String {
         let from = self.snap(from);
         let to = self.snap(to).max(from);
         let cf = self.char_of_u16(from);
         let ct = self.char_of_u16(to);
         self.rope.slice(cf..ct).to_string()
+    }
+
+    /// Same as [`Doc::slice`] — the raw (sentinel-inclusive) text of
+    /// `[from, to)`. Named to mirror [`Doc::text_content`] at call sites that
+    /// care about the distinction.
+    pub fn raw(&self, from: usize, to: usize) -> String {
+        self.slice(from, to)
+    }
+
+    /// Text of `[from, to)` with block sentinels stripped — the display/wire
+    /// form (`text_content` vs `raw`, tree-design spec §3).
+    pub fn text_content(&self, from: usize, to: usize) -> String {
+        self.slice(from, to)
+            .chars()
+            .filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE)
+            .collect()
     }
 
     /// Text of `line`, including its trailing newline (empty string if out of
@@ -99,9 +141,20 @@ impl Doc {
         }
     }
 
-    /// Insert `text` at UTF-16 position `pos` (snapped). Returns the UTF-16
-    /// length inserted.
+    /// Insert `text` at UTF-16 position `pos` (snapped), silently stripping
+    /// any disallowed char (raw `\n`, or a sentinel) first — the entry point
+    /// for ordinary user-supplied text. Returns the UTF-16 length actually
+    /// inserted (post-sanitize).
     pub fn insert(&mut self, pos: usize, text: &str) -> usize {
+        let clean = sanitize(text);
+        self.insert_raw(pos, &clean)
+    }
+
+    /// Insert `text` verbatim (no sanitize pass) — for internal callers that
+    /// have already vetted `text`, or that are deliberately placing a
+    /// sentinel char (block normalization: `Editor`'s enter/join/paste-split).
+    /// Never call this with unsanitized user text.
+    pub fn insert_raw(&mut self, pos: usize, text: &str) -> usize {
         let pos = self.snap(pos);
         let ch = self.char_of_u16(pos);
         self.rope.insert(ch, text);

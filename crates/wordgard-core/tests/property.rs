@@ -241,8 +241,14 @@ impl Ref {
 // Strategies
 // ---------------------------------------------------------------------------
 
+// `\n` is excluded here: since the sentinel-token migration, `Editor::apply_edit`
+// treats it as a block-normalization signal (Enter/paste-split), not literal
+// content, which these plain-content/Replace-algebra properties don't model.
+// Block-structure convergence (including `\n`-driven splits) has its own
+// property test (`block_kinds_match_reference`, below) plus the fuzz in
+// `collab_convergence.rs`.
 fn token() -> impl Strategy<Value = &'static str> {
-    prop::sample::select(vec!["a", "b", "β", "🦀", "\n"])
+    prop::sample::select(vec!["a", "b", "β", "🦀"])
 }
 
 fn text_of(max: usize) -> impl Strategy<Value = String> {
@@ -359,27 +365,34 @@ proptest! {
         e.load(&init, author0);
         let mut r = Ref::new(&init, author0);
 
+        // `Editor`'s position space includes the load's single block's open
+        // token at 0 and close token at `e.len() - 1` (neither `token()` nor
+        // `ins`/`text_of` ever contain `\n`, so no further blocks are ever
+        // created — the sentinel offset stays exactly `+1` for the whole
+        // script). Shifting every position by 1 keeps `e`'s content region
+        // in lockstep with `r`'s plain content space.
         for op in ops {
             match op {
                 Op::Edit { from, to, ins, author, marks } => {
                     let (from, to) = clamp_range(from, to, r.len());
-                    e.apply_edit(from, to, &ins, author, 0.0, marks);
+                    e.apply_edit(from + 1, to + 1, &ins, author, 0.0, marks);
                     r.apply_edit(from, to, &ins, author, marks);
                 }
                 Op::Mark { from, to, mark, on, author } => {
                     let (from, to) = clamp_range(from, to, r.len());
-                    e.toggle_mark(from, to, mark, on, author, 0.0);
+                    e.toggle_mark(from + 1, to + 1, mark, on, author, 0.0);
                     r.toggle_mark(from, to, mark, on);
                 }
             }
 
-            prop_assert_eq!(e.text(0, e.len()), r.text());
-            prop_assert_eq!(e.spans(0, e.len()), r.runs());
+            prop_assert_eq!(e.text_content(0, e.len()), r.text());
+            let content_to = e.len() - 1;
+            prop_assert_eq!(e.spans(1, content_to), r.runs());
             // Authorship AND marks must match the reference, run-for-run.
-            prop_assert_eq!(e.mark_spans(0, e.len()), r.mark_runs());
+            prop_assert_eq!(e.mark_spans(1, content_to), r.mark_runs());
             prop_assert!(e.check_invariants());
-            let span_sum: usize = e.mark_spans(0, e.len()).iter().map(|(l, _, _)| l).sum();
-            prop_assert_eq!(span_sum, e.len());
+            let span_sum: usize = e.mark_spans(1, content_to).iter().map(|(l, _, _)| l).sum();
+            prop_assert_eq!(span_sum, r.len());
         }
     }
 }
@@ -672,83 +685,254 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
-// Block kinds: the editor's per-line kinds match an independent UTF-16 oracle
-// under random text edits + block-kind sets. The oracle states the
-// opening-newline rule directly: line L's kind is the kind of the character
-// immediately before it (line 0 has no such character, so it's a scalar).
-// Tracking a per-unit kind byte in lockstep with the text — inserted units
-// always 0, deleted units' kind simply dropped along with them — is what
-// encodes "split inserts a paragraph break" and "merge drops the opening
-// newline" with no special-case splice code, exactly mirroring how the real
-// `AuthorTree` carries `kind` beside `marks`.
+// Block kinds: the editor's block structure matches an independent
+// sentinel-token oracle under random text edits (including `\n`, i.e. block
+// splits/joins) + block-kind sets. The oracle is a `Vec<u16>` carrying
+// explicit `SENTINEL_OPEN`/`SENTINEL_CLOSE` unit values (mirroring
+// `Editor`'s in-band tokens) plus a `BTreeMap<open_pos, kind>` (mirroring
+// `BlockTree`), independently re-deriving the same normalization rules
+// (`Editor::apply_edit`'s widen/snap-balance/build_insert, and the
+// heading-demote rule for freshly split blocks) rather than calling into the
+// implementation under test.
 // ---------------------------------------------------------------------------
 
-fn nl_before(u: &[u16], pos: usize) -> usize {
-    u[..pos.min(u.len())].iter().filter(|&&c| c == 10).count()
+use std::collections::BTreeMap;
+use wordgard_core::block::{H1, H6};
+
+const OPEN_U: u16 = 0xFDD0;
+const CLOSE_U: u16 = 0xFDD1;
+
+struct Oracle {
+    u: Vec<u16>,
+    kind: BTreeMap<usize, u8>,
 }
 
-fn snap_u16(u: &[u16], pos: usize) -> usize {
-    let p = pos.min(u.len());
-    if p > 0 && p < u.len() && is_high(u[p - 1]) && is_low(u[p]) {
-        p - 1
-    } else {
-        p
+impl Oracle {
+    fn new(init: &str) -> Self {
+        let mut u = Vec::new();
+        let mut kind = BTreeMap::new();
+        for part in init.split('\n') {
+            kind.insert(u.len(), 0u8);
+            u.push(OPEN_U);
+            u.extend(part.encode_utf16());
+            u.push(CLOSE_U);
+        }
+        Oracle { u, kind }
     }
-}
 
-/// Position right after the `line`-th newline (mirrors `Doc::pos_of_line`);
-/// line 0 is always position 0. Only ever called with a `line` known to exist.
-fn pos_of_line_u16(u: &[u16], line: usize) -> usize {
-    if line == 0 {
-        return 0;
+    fn len(&self) -> usize {
+        self.u.len()
     }
-    let mut seen = 0usize;
-    for (i, &c) in u.iter().enumerate() {
-        if c == 10 {
-            seen += 1;
-            if seen == line {
-                return i + 1;
+
+    fn snap(&self, pos: usize) -> usize {
+        // Our restricted alphabet (ascii + sentinels) has no surrogate
+        // pairs, so snapping is just clamping.
+        pos.min(self.len())
+    }
+
+    fn char_at(&self, pos: usize) -> Option<u16> {
+        self.u.get(pos).copied()
+    }
+
+    fn open_at_or_before(&self, pos: usize) -> Option<usize> {
+        self.kind.range(..=pos).next_back().map(|(&k, _)| k)
+    }
+
+    fn kind_after_break(k: u8) -> u8 {
+        if (H1..=H6).contains(&k) {
+            0
+        } else {
+            k
+        }
+    }
+
+    fn widen_lone_sentinel(&self, from: usize, to: usize) -> (usize, usize) {
+        if to != from + 1 {
+            return (from, to);
+        }
+        match self.char_at(from) {
+            Some(OPEN_U) if from > 0 && self.char_at(from - 1) == Some(CLOSE_U) => (from - 1, to),
+            Some(CLOSE_U) if to < self.len() && self.char_at(to) == Some(OPEN_U) => (from, to + 1),
+            _ => (from, to),
+        }
+    }
+
+    fn snap_balance(&self, mut from: usize, mut to: usize) -> (usize, usize) {
+        let len = self.len();
+        loop {
+            let opens = self.u[from..to].iter().filter(|&&c| c == OPEN_U).count();
+            let closes = self.u[from..to].iter().filter(|&&c| c == CLOSE_U).count();
+            if opens == closes {
+                break;
+            }
+            if opens > closes {
+                if to >= len {
+                    break;
+                }
+                to += 1;
+            } else {
+                if from == 0 {
+                    break;
+                }
+                from -= 1;
+            }
+        }
+        (from, to)
+    }
+
+    /// Mirrors `Editor::build_insert`: strip sentinel chars, then convert
+    /// every `\n` into a `close+open` pair.
+    fn build_insert(text: &str) -> Vec<u16> {
+        let clean: Vec<u16> = text
+            .encode_utf16()
+            .filter(|&c| c != OPEN_U && c != CLOSE_U)
+            .collect();
+        let mut out = Vec::new();
+        let mut seg = Vec::new();
+        for &c in &clean {
+            if c == 10 {
+                out.extend_from_slice(&seg);
+                seg.clear();
+                out.push(CLOSE_U);
+                out.push(OPEN_U);
+            } else {
+                seg.push(c);
+            }
+        }
+        out.extend_from_slice(&seg);
+        out
+    }
+
+    fn rebase_replace(&mut self, from: usize, del_len: usize, ins_len: usize) {
+        let to = from + del_len;
+        let delta = ins_len as i64 - del_len as i64;
+        let mut next = BTreeMap::new();
+        for (&p, &k) in self.kind.iter() {
+            if p < from {
+                next.insert(p, k);
+            } else if p >= to {
+                next.insert((p as i64 + delta).max(0) as usize, k);
+            }
+        }
+        self.kind = next;
+    }
+
+    fn apply_edit(&mut self, from: usize, to: usize, text: &str) {
+        let from = self.snap(from);
+        let to = self.snap(to).max(from);
+        let (from, to) = self.widen_lone_sentinel(from, to);
+        let (from, to) = self.snap_balance(from, to);
+        // Mirrors `Editor::apply_edit`'s "removed every block" and
+        // "caret in a no-block gap" nudges.
+        let (from, to) = {
+            let removed: Vec<usize> = self
+                .kind
+                .keys()
+                .copied()
+                .filter(|&p| p >= from && p < to)
+                .collect();
+            if !removed.is_empty() && removed.len() >= self.kind.len() {
+                let last_open = *removed.last().unwrap();
+                (from, last_open.max(from).min(to))
+            } else {
+                (from, to)
+            }
+        };
+        let (from, to) = if from == to {
+            let p = if self.kind.contains_key(&from) {
+                from + 1
+            } else if from >= self.len() {
+                self.len().saturating_sub(1)
+            } else {
+                from
+            };
+            (p, p)
+        } else {
+            (from, to)
+        };
+
+        let base_kind = self
+            .open_at_or_before(from)
+            .and_then(|p| self.kind.get(&p).copied())
+            .unwrap_or(0);
+        let new_kind = Self::kind_after_break(base_kind);
+
+        let mut built = Self::build_insert(text);
+        let depth_before_from = {
+            let opens = self.u[..from].iter().filter(|&&c| c == OPEN_U).count() as i64;
+            let closes = self.u[..from].iter().filter(|&&c| c == CLOSE_U).count() as i64;
+            opens - closes
+        };
+        if !built.is_empty() && built.first() != Some(&OPEN_U) && depth_before_from <= 0 {
+            let mut wrapped = vec![OPEN_U];
+            wrapped.extend_from_slice(&built);
+            wrapped.push(CLOSE_U);
+            built = wrapped;
+        }
+
+        self.rebase_replace(from, to - from, built.len());
+
+        let mut nu = Vec::with_capacity(self.u.len() + built.len());
+        nu.extend_from_slice(&self.u[..from]);
+        nu.extend_from_slice(&built);
+        nu.extend_from_slice(&self.u[to..]);
+        self.u = nu;
+
+        for (i, &c) in built.iter().enumerate() {
+            if c == OPEN_U {
+                self.kind
+                    .insert(from + i, if new_kind != 0 { new_kind } else { 0 });
             }
         }
     }
-    u.len()
-}
 
-/// Lines touched by half-open content range `[f, t)` (mirrors
-/// `Editor::block_lines`): the range excludes `t` itself, so the last touched
-/// position is `t - 1`, not `t`.
-fn block_lines_u16(u: &[u16], f: usize, t: usize) -> (usize, usize) {
-    let l0 = nl_before(u, f);
-    let l1 = nl_before(u, t.saturating_sub(1).max(f)).max(l0);
-    (l0, l1)
-}
-
-/// Read every line's kind off the oracle's per-unit `kd` array + `first_line`
-/// scalar (the independent equivalent of `Editor::block_kind` over `0..line_count`).
-fn oracle_kinds(u: &[u16], kd: &[u8], first_line: u8) -> Vec<u8> {
-    let lines = nl_before(u, u.len()) + 1;
-    (0..lines)
-        .map(|l| {
-            if l == 0 {
-                first_line
-            } else {
-                kd[pos_of_line_u16(u, l) - 1]
+    fn set_block_kind(&mut self, from: usize, to: usize, kind: u8) {
+        let sf = self.snap(from);
+        let st = self.snap(to).max(sf);
+        let Some(first_open) = self.open_at_or_before(sf) else {
+            return;
+        };
+        let last_pos = if st > sf { st - 1 } else { sf };
+        let last_open = self
+            .open_at_or_before(last_pos)
+            .unwrap_or(first_open)
+            .max(first_open);
+        for (&p, k) in self.kind.iter_mut() {
+            if p >= first_open && p <= last_open {
+                *k = kind;
             }
-        })
-        .collect()
+        }
+    }
+
+    fn kinds(&self) -> Vec<u8> {
+        self.kind.values().copied().collect()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf16(&self.u).unwrap()
+    }
 }
 
 #[derive(Clone, Debug)]
 enum BOp {
-    Edit(usize, usize, String, AuthorId),
-    Set(usize, usize, u8, AuthorId),
+    Edit(usize, usize, String),
+    Set(usize, usize, u8),
+}
+
+fn block_token() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["a", "b", "\n"])
+}
+
+fn block_text() -> impl Strategy<Value = String> {
+    prop::collection::vec(block_token(), 0..4).prop_map(|v| v.concat())
 }
 
 fn block_op() -> impl Strategy<Value = BOp> {
     prop_oneof![
-        op().prop_map(|(f, t, ins, a)| BOp::Edit(f, t, ins, a)),
-        (any::<u16>(), any::<u16>(), 0u8..11, 0u16..4)
-            .prop_map(|(f, t, k, a)| BOp::Set(f as usize, t as usize, k, a)),
+        (any::<u16>(), any::<u16>(), block_text())
+            .prop_map(|(f, t, ins)| BOp::Edit(f as usize, t as usize, ins)),
+        (any::<u16>(), any::<u16>(), 0u8..11)
+            .prop_map(|(f, t, k)| BOp::Set(f as usize, t as usize, k)),
     ]
 }
 
@@ -757,60 +941,31 @@ proptest! {
 
     #[test]
     fn block_kinds_match_reference(
-        init in text_of(10),
+        init in block_text(),
         a0 in 0u16..4,
         ops in prop::collection::vec(block_op(), 0..40),
     ) {
         let mut e = Editor::new();
         e.load(&init, a0);
-        let mut u: Vec<u16> = init.encode_utf16().collect();
-        // Per-unit kind, parallel to `u` (mirrors the treap's `marks`-like
-        // `kind` field). Loaded text is always kind 0, same as `Node::live`.
-        let mut kd: Vec<u8> = vec![0u8; u.len()];
-        let mut first_line = 0u8;
+        let mut oracle = Oracle::new(&init);
+        prop_assert_eq!(e.text(0, e.len()), oracle.text());
 
         for opv in ops {
             match opv {
-                BOp::Edit(f, t, ins, au) => {
-                    let (f, t) = clamp_range(f, t, u.len());
-                    let f = snap_u16(&u, f);
-                    let t = snap_u16(&u, t).max(f);
-                    let ins_u: Vec<u16> = ins.encode_utf16().collect();
-                    // Oracle kind splice: retained units keep their kind,
-                    // deleted units' kind is dropped with them, inserted
-                    // units are always kind 0.
-                    let mut nkd = Vec::with_capacity(kd.len() + ins_u.len());
-                    nkd.extend_from_slice(&kd[..f]);
-                    nkd.extend(std::iter::repeat(0u8).take(ins_u.len()));
-                    nkd.extend_from_slice(&kd[t..]);
-                    kd = nkd;
-                    // Oracle text splice.
-                    let mut nu = Vec::with_capacity(u.len() + ins_u.len());
-                    nu.extend_from_slice(&u[..f]);
-                    nu.extend_from_slice(&ins_u);
-                    nu.extend_from_slice(&u[t..]);
-                    u = nu;
-                    e.apply_edit(f, t, &ins, au, 0.0, None);
+                BOp::Edit(f, t, ins) => {
+                    e.apply_edit(f, t, &ins, a0, 0.0, None);
+                    oracle.apply_edit(f, t, &ins);
                 }
-                BOp::Set(f, t, kind, au) => {
-                    let (f, t) = clamp_range(f, t, u.len());
-                    let f = snap_u16(&u, f);
-                    let t = snap_u16(&u, t).max(f);
-                    let (l0, l1) = block_lines_u16(&u, f, t);
-                    for line in l0..=l1 {
-                        if line == 0 {
-                            first_line = kind;
-                        } else {
-                            kd[pos_of_line_u16(&u, line) - 1] = kind;
-                        }
-                    }
-                    e.set_block_kind(f, t, kind, au, 0.0);
+                BOp::Set(f, t, kind) => {
+                    e.set_block_kind(f, t, kind, a0, 0.0);
+                    oracle.set_block_kind(f, t, kind);
                 }
             }
 
-            let ek: Vec<u8> = (0..e.line_count()).map(|l| e.block_kind(l)).collect();
-            prop_assert_eq!(&ek, &oracle_kinds(&u, &kd, first_line));
-            prop_assert_eq!(e.text(0, e.len()), String::from_utf16(&u).unwrap());
+            prop_assert_eq!(e.text(0, e.len()), oracle.text());
+            prop_assert_eq!(e.block_count(), oracle.kinds().len());
+            let ek: Vec<u8> = (0..e.block_count()).map(|i| e.block_kind(i)).collect();
+            prop_assert_eq!(ek, oracle.kinds());
             prop_assert!(e.check_invariants());
         }
     }

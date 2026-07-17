@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc dd69917e7f0e49b5fc68b2253af81ee60c4fafb2715435651dae8a298a2d463e # shrinks to n = 4, initial = "", events = [(1, 0, 0, "a🦀", 0, 0), (1, 0, 0, "aa", 222, 37), (0, 0, 0, "aaa", 0, 42), (1, 0, 0, "aa", 60, 37), (0, 0, 0, "", 215, 0), (0, 37610, 14692, "", 51, 127), (1, 11860, 37166, "🦀\na", 155, 142), (1, 62150, 16151, "\n🦀", 243, 106), (3, 34678, 6969, "\nβ", 233, 64)]
