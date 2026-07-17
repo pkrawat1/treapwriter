@@ -710,24 +710,21 @@ impl Editor {
 
         let mut built = String::new();
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
-        let push = |s: &mut String, ch: char| {
-            s.push(ch);
-        };
         kinds.push((0, TABLE));
-        push(&mut built, SENTINEL_OPEN);
+        built.push(SENTINEL_OPEN);
         for _ in 0..rows {
             kinds.push((built.encode_utf16().count(), ROW));
-            push(&mut built, SENTINEL_OPEN);
+            built.push(SENTINEL_OPEN);
             for _ in 0..cols {
                 kinds.push((built.encode_utf16().count(), CELL));
-                push(&mut built, SENTINEL_OPEN);
-                push(&mut built, SENTINEL_OPEN); // empty paragraph inside the cell
-                push(&mut built, SENTINEL_CLOSE);
-                push(&mut built, SENTINEL_CLOSE); // close cell
+                built.push(SENTINEL_OPEN);
+                built.push(SENTINEL_OPEN);
+                built.push(SENTINEL_CLOSE);
+                built.push(SENTINEL_CLOSE);
             }
-            push(&mut built, SENTINEL_CLOSE); // close row
+            built.push(SENTINEL_CLOSE);
         }
-        push(&mut built, SENTINEL_CLOSE); // close table
+        built.push(SENTINEL_CLOSE);
 
         let cs = ChangeSet::replace(self.doc.len(), pos, pos, &built);
         let applied = self.apply_change(&cs, author, true);
