@@ -49,7 +49,7 @@ export function renderChangeLog(container, editor, max = 50) {
 
     const kindChip = document.createElement('span');
     kindChip.className = 'mark-chip';
-    kindChip.textContent = entry.kind === 'mark' ? 'mark' : 'edit';
+    kindChip.textContent = entry.kind === 'mark' || entry.kind === 'block' ? entry.kind : 'edit';
     head.appendChild(kindChip);
 
     if (entry.kind === 'mark') {
@@ -75,9 +75,13 @@ export function renderChangeLog(container, editor, max = 50) {
 
     const meta = document.createElement('div');
     meta.className = 'log-meta';
-    // Mark entries cover a range [from, to); edit entries are point inserts/deletes
-    // at `from` — reuse the same "@pos" line, with a length suffix for marks.
-    meta.textContent = entry.kind === 'mark' ? `@${entry.from} len ${entry.to - entry.from}` : `@${entry.from}`;
+    // Mark entries cover a range [from, to); edit/block entries anchor at `from`.
+    // The length suffix only shows when the range is actually known — some entries
+    // (e.g. block-kind ops, or marks logged without an explicit range) carry no
+    // finite span, so guard against rendering "len NaN".
+    const span = entry.to - entry.from;
+    meta.textContent =
+      entry.kind === 'mark' && Number.isFinite(span) ? `@${entry.from} len ${span}` : `@${entry.from}`;
     row.appendChild(meta);
 
     if (entry.preview) {
