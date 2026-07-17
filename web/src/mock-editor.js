@@ -458,11 +458,32 @@ export class WgEditor {
     return this.doc.length;
   }
 
-  lineCount() {
+  // blockCount() -> number — one block per internal line (this mock's 1:1
+  // line/block model). Public §5 API name for what used to be `lineCount()`.
+  blockCount() {
     return this.lineStarts.length;
   }
 
-  lines(fromLine, toLine) {
+  // blockAt(pos) -> number — index of the block containing content position
+  // `pos` (clamped). Public §5 API name for what used to be `lineOfPos()`.
+  blockAt(pos) {
+    pos = clamp(pos | 0, 0, this.doc.length);
+    return lineIndexOf(this.lineStarts, pos);
+  }
+
+  // textContent(from, to) -> string — text of [from, to) with block-boundary
+  // sentinels stripped (§5: "no newline characters at all" — line breaks are
+  // purely block boundaries, not '\n' content). This mock's internal model
+  // uses a real '\n' as that sole boundary marker, so stripping every '\n' in
+  // the raw slice is exactly the sentinel-stripping the real core does.
+  textContent(from, to) {
+    [from, to] = this._clampRange(from, to);
+    return this.doc.slice(from, to).replace(/\n/g, '');
+  }
+
+  // internal row helper — kept private (not part of the frozen §5 surface);
+  // `blocks()` below is the only public caller.
+  _rows(fromLine, toLine) {
     fromLine = Math.max(0, fromLine | 0);
     toLine = Math.min(this.lineStarts.length, toLine | 0);
     if (toLine <= fromLine) return [];
@@ -508,16 +529,6 @@ export class WgEditor {
     });
   }
 
-  lineOfPos(pos) {
-    pos = clamp(pos | 0, 0, this.doc.length);
-    return lineIndexOf(this.lineStarts, pos);
-  }
-
-  posOfLine(line) {
-    line = clamp(line | 0, 0, this.lineStarts.length - 1);
-    return this.lineStarts[line];
-  }
-
   // blockKind(line) -> number — v0.2 blocks (mirrors BlockKinds::get in the
   // real core): out-of-range reads as paragraph (0), matching `.get(line)`'s
   // `unwrap_or(PARAGRAPH)` rather than clamping to the nearest valid line.
@@ -526,14 +537,14 @@ export class WgEditor {
     return line >= 0 && line < this.kinds.length ? this.kinds[line] : BLOCK_KINDS.PARAGRAPH;
   }
 
-  // blocks(fromLine, toLine) -> [{kind, text, spans}, ...] — v0.2 blocks: the
-  // same viewport-scoped query as lines(), with each line's block kind
-  // attached. Reuses lines()/blockKind() rather than re-deriving span math.
+  // blocks(fromIdx, toIdx) -> [{kind, text, spans}, ...] — viewport-scoped
+  // query (§5), end-exclusive. Reuses _rows()/blockKind() rather than
+  // re-deriving span math.
   blocks(fromLine, toLine) {
     fromLine = Math.max(0, fromLine | 0);
     toLine = Math.min(this.lineStarts.length, toLine | 0);
     fromLine = Math.min(fromLine, toLine);
-    return this.lines(fromLine, toLine).map((line, i) => ({
+    return this._rows(fromLine, toLine).map((line, i) => ({
       kind: this.blockKind(fromLine + i),
       text: line.text,
       spans: line.spans,

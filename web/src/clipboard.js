@@ -83,6 +83,32 @@ const TAG_MARK_BIT = {
 // hands htmlToIR `doc.body`, not the full document.
 const SANITIZE_IGNORE_TAGS = new Set(['script', 'style', 'head']);
 
+// Position of the first content character of block `idx` — the frozen §5 API
+// has no direct "start of block N" query (blockAt only maps the other
+// direction, content-position -> block index), so this derives it: bisect for
+// the leftmost position whose blockAt() is `idx` (this may land ON a
+// sentinel/boundary char rather than the first content char — the real core
+// wraps each block in open+close sentinels, the mock uses a single '\n'
+// boundary with no separate sentinel, so the two backends disagree by 0-or-1
+// positions here), then skip forward over any non-content position(s)
+// (`textContent(p, p+1)` is empty exactly when `p` is itself a sentinel).
+// O(log doc length) bisection + a tiny constant skip, never a doc-length scan.
+function blockContentStart(editor, idx) {
+  const len = editor.len();
+  let lo = 0;
+  let hi = len;
+  if (idx > 0) {
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (editor.blockAt(mid) < idx) lo = mid + 1;
+      else hi = mid;
+    }
+  }
+  let p = lo;
+  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
+  return p;
+}
+
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -131,34 +157,32 @@ function inlinesFromSpans(line, startCol, endCol) {
   return inlines;
 }
 
-// Walks the selected lines, reading each one's block kind (capability-detected
-// like view.js's own renderer — `blocks()` is the newer v0.2 addition) and
-// clipping its mark spans to the selected span; the first/last line are
-// clipped to the selection's column offsets, interior lines are taken whole.
+// Walks the selected blocks, reading each one's block kind and clipping its
+// mark spans to the selected span; the first/last block are clipped to the
+// selection's column offsets, interior blocks are taken whole.
 export function selectionToIR(editor, from, to) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
-  const fromLine = editor.lineOfPos(from);
+  const fromBlock = editor.blockAt(from);
   // Probe the last actually-selected character (to - 1), not the exclusive
-  // boundary `to` itself: a selection ending exactly at the next line's start
-  // (col 0) would otherwise pull in an extra, wholly-unselected trailing
-  // Block for that line (lineOfPos(to) resolves to it even though nothing of
-  // it is selected — same edge case _marksAllOn's toLine+1 window tolerates
-  // silently because an empty overlap there is inert for a boolean check, but
-  // would show up here as a spurious empty line/paragraph on paste).
-  const toLine = editor.lineOfPos(to - 1);
-  const hasBlocks = typeof editor.blocks === 'function';
-  const linesData = hasBlocks ? editor.blocks(fromLine, toLine + 1) : editor.lines(fromLine, toLine + 1);
+  // boundary `to` itself: a selection ending exactly at the next block's
+  // start (col 0) would otherwise pull in an extra, wholly-unselected
+  // trailing Block for that block (blockAt(to) resolves to it even though
+  // nothing of it is selected — same edge case _marksAllOn's toBlock+1 window
+  // tolerates silently because an empty overlap there is inert for a boolean
+  // check, but would show up here as a spurious empty block on paste).
+  const toBlock = editor.blockAt(to - 1);
+  const blocksData = editor.blocks(fromBlock, toBlock + 1);
   const blocks = [];
-  for (let i = 0; i < linesData.length; i++) {
-    const lineIdx = fromLine + i;
-    const line = linesData[i];
-    const lineStart = editor.posOfLine(lineIdx);
-    const startCol = lineIdx === fromLine ? from - lineStart : 0;
-    const endCol = lineIdx === toLine ? to - lineStart : line.text.length;
+  for (let i = 0; i < blocksData.length; i++) {
+    const blockIdx = fromBlock + i;
+    const block = blocksData[i];
+    const blockStart = blockContentStart(editor, blockIdx);
+    const startCol = blockIdx === fromBlock ? from - blockStart : 0;
+    const endCol = blockIdx === toBlock ? to - blockStart : block.text.length;
     blocks.push({
-      kind: hasBlocks ? line.kind : BLOCK_PARAGRAPH,
-      inlines: inlinesFromSpans(line, startCol, endCol),
+      kind: block.kind,
+      inlines: inlinesFromSpans(block, startCol, endCol),
     });
   }
   return blocks;

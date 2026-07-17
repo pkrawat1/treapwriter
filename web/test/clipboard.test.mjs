@@ -61,7 +61,7 @@ function unescapeHtml(s) {
 // cover [lineStart, nextLineStart) so a non-final line's span set ends in a
 // 1-unit run for its newline, which isn't part of the line's content).
 function markRuns(ed, lineIdx) {
-  const line = ed.lines(lineIdx, lineIdx + 1)[0];
+  const line = ed.blocks(lineIdx, lineIdx + 1)[0];
   const runs = [];
   let pos = 0;
   for (const [len, , marks] of line.spans) {
@@ -305,8 +305,8 @@ describe('textToIR', () => {
     ed.load('', 0);
     applyIR(ed, 0, 0, textToIR('a\nb'), 1, 1);
     assert.equal(ed.text(0, ed.len()), 'a\nb');
-    assert.equal(ed.lineCount(), 2);
-    assert.deepEqual(ed.blocks(0, ed.lineCount()).map((b) => b.kind), [PARAGRAPH, PARAGRAPH]);
+    assert.equal(ed.blockCount(), 2);
+    assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => b.kind), [PARAGRAPH, PARAGRAPH]);
   });
 });
 
@@ -359,7 +359,7 @@ describe('applyIR', () => {
       1,
     );
     assert.equal(ed.text(0, ed.len()), 'Title\npara\nitem1\nitem2');
-    assert.deepEqual(ed.blocks(0, ed.lineCount()).map((b) => b.kind), [H1, PARAGRAPH, BULLET, BULLET]);
+    assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => b.kind), [H1, PARAGRAPH, BULLET, BULLET]);
     assert.equal(end, ed.len(), 'returns the caret position at the end of the inserted content');
   });
   test('marks land on exactly the right ranges', () => {
@@ -460,7 +460,7 @@ describe('round-trip: IR -> irToHtml -> parse -> applyIR', () => {
       'Heading\nplain bold ital\na quote\none\ntwo\nfirst\nsecond\ncode line',
     );
     assert.deepEqual(
-      ed.blocks(0, ed.lineCount()).map((b) => b.kind),
+      ed.blocks(0, ed.blockCount()).map((b) => b.kind),
       [H1, PARAGRAPH, QUOTE, BULLET, BULLET, ORDERED, ORDERED, CODE],
     );
     // paragraph line: plain(6) / bold(4) / space(1) / ital(4)

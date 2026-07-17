@@ -6,15 +6,15 @@ import assert from 'node:assert/strict';
 import { WgEditor, WgServer } from '../src/mock-editor.js';
 
 function linesText(ed, from, to) {
-  return ed.lines(from, to).map((l) => l.text);
+  return ed.blocks(from, to).map((l) => l.text);
 }
 
 describe('load / basic queries', () => {
   test('empty editor has one empty line', () => {
     const ed = new WgEditor();
     assert.equal(ed.len(), 0);
-    assert.equal(ed.lineCount(), 1);
-    assert.deepEqual(ed.lines(0, 1), [{ text: '', spans: [] }]);
+    assert.equal(ed.blockCount(), 1);
+    assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [] }]);
   });
 
   test('load seeds doc, spans, and resets history/collab', () => {
@@ -22,24 +22,28 @@ describe('load / basic queries', () => {
     ed.applyEdit(0, 0, 'stale', 1, 1);
     ed.load('abc\ndef\nghi', 7);
     assert.equal(ed.len(), 11);
-    assert.equal(ed.lineCount(), 3);
+    assert.equal(ed.blockCount(), 3);
     assert.deepEqual(linesText(ed, 0, 3), ['abc', 'def', 'ghi']);
-    assert.equal(ed.lines(0, 1)[0].spans[0][1], 7);
+    assert.equal(ed.blocks(0, 1)[0].spans[0][1], 7);
     assert.equal(ed.undo(), -1, 'history must be cleared by load');
     assert.equal(ed.collabVersion(), 0);
     assert.equal(ed.collabSendable(), null);
   });
 
-  test('lineOfPos / posOfLine round-trip', () => {
+  test('blockAt maps a content position to its containing block index', () => {
     const ed = new WgEditor();
     ed.load('abc\ndef\nghi', 0);
-    assert.equal(ed.lineOfPos(0), 0);
-    assert.equal(ed.lineOfPos(3), 0); // the \n itself belongs to its line
-    assert.equal(ed.lineOfPos(4), 1);
-    assert.equal(ed.lineOfPos(10), 2);
-    assert.equal(ed.posOfLine(0), 0);
-    assert.equal(ed.posOfLine(1), 4);
-    assert.equal(ed.posOfLine(2), 8);
+    assert.equal(ed.blockAt(0), 0);
+    assert.equal(ed.blockAt(3), 0); // the \n itself belongs to its line
+    assert.equal(ed.blockAt(4), 1);
+    assert.equal(ed.blockAt(10), 2);
+  });
+
+  test('textContent() strips block-boundary sentinels (no newlines at all)', () => {
+    const ed = new WgEditor();
+    ed.load('abc\ndef\nghi', 0);
+    assert.equal(ed.textContent(0, ed.len()), 'abcdefghi');
+    assert.equal(ed.textContent(2, 6), 'cde');
   });
 
   test('text() slices with clamping', () => {
@@ -58,7 +62,7 @@ describe('applyEdit + spans', () => {
     const newLen = ed.applyEdit(5, 5, ' there', 1, 100);
     assert.equal(newLen, 17);
     assert.equal(ed.text(0, ed.len()), 'hello there world');
-    const [line] = ed.lines(0, 1);
+    const [line] = ed.blocks(0, 1);
     assert.equal(line.text, 'hello there world');
     // author 0 run, then author 1 run, then author 0 run (spans are [len, author, marks] triples)
     assert.deepEqual(line.spans, [
@@ -73,7 +77,7 @@ describe('applyEdit + spans', () => {
     ed.load('aaaa', 1);
     ed.applyEdit(1, 3, 'XY', 2, 100);
     assert.equal(ed.text(0, ed.len()), 'aXYa');
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [1, 1, 0],
       [2, 2, 0],
       [1, 1, 0],
@@ -85,7 +89,7 @@ describe('applyEdit + spans', () => {
     ed.load('', 0);
     ed.applyEdit(0, 0, 'foo', 1, 1);
     ed.applyEdit(3, 3, 'bar', 1, 2);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 0]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[6, 1, 0]]);
   });
 
   test('multi-line insert updates line index incrementally', () => {
@@ -94,7 +98,7 @@ describe('applyEdit + spans', () => {
     // insert "X\nY" inside "def" (between d and e, doc pos 5)
     ed.applyEdit(5, 5, 'X\nY', 3, 1);
     assert.equal(ed.text(0, ed.len()), 'abc\ndX\nYef\nghi');
-    assert.equal(ed.lineCount(), 4);
+    assert.equal(ed.blockCount(), 4);
     assert.deepEqual(linesText(ed, 0, 4), ['abc', 'dX', 'Yef', 'ghi']);
   });
 
@@ -103,14 +107,14 @@ describe('applyEdit + spans', () => {
     ed.load('abc\ndef\nghi', 0);
     ed.applyEdit(3, 8, '', 0, 1); // remove "\ndef\n"
     assert.equal(ed.text(0, ed.len()), 'abcghi');
-    assert.equal(ed.lineCount(), 1);
+    assert.equal(ed.blockCount(), 1);
     assert.deepEqual(linesText(ed, 0, 1), ['abcghi']);
   });
 
   test('trailing newline creates one more empty line, like most editors', () => {
     const ed = new WgEditor();
     ed.load('abc\n', 0);
-    assert.equal(ed.lineCount(), 2);
+    assert.equal(ed.blockCount(), 2);
     assert.deepEqual(linesText(ed, 0, 2), ['abc', '']);
   });
 
@@ -149,7 +153,7 @@ describe('undo / redo with authorship restore', () => {
     const ed = new WgEditor();
     ed.load('aaaa', 1); // all authored by 1
     ed.applyEdit(1, 3, 'ZZ', 9, 1); // author 9 overwrites the middle two chars
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [1, 1, 0],
       [2, 9, 0],
       [1, 1, 0],
@@ -157,7 +161,7 @@ describe('undo / redo with authorship restore', () => {
     ed.undo();
     assert.equal(ed.text(0, ed.len()), 'aaaa');
     // restored text must show author 1 again across the whole run (coalesced), not author 9
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[4, 1, 0]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[4, 1, 0]]);
   });
 
   test('undo of a mixed-authorship deletion restores each run to its own author', () => {
@@ -169,7 +173,7 @@ describe('undo / redo with authorship restore', () => {
     assert.equal(ed.text(0, ed.len()), 'ab');
     ed.undo();
     assert.equal(ed.text(0, ed.len()), 'aaabbb');
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [3, 1, 0],
       [3, 2, 0],
     ]);
@@ -183,7 +187,7 @@ describe('undo / redo with authorship restore', () => {
     const caret = ed.redo();
     assert.equal(ed.text(0, ed.len()), 'hello!');
     assert.equal(caret, 6);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [5, 0, 0],
       [1, 1, 0],
     ]);
@@ -397,7 +401,7 @@ describe('marks: toggleMark / marksAt', () => {
     const ed = new WgEditor();
     ed.load('hello world', 1);
     ed.toggleMark(0, 5, 1, true, 9, 100); // bold "hello"
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [5, 1, 1],
       [6, 1, 0],
     ]);
@@ -410,13 +414,13 @@ describe('marks: toggleMark / marksAt', () => {
     ed.load('abcdef', 1);
     ed.toggleMark(0, 6, 1, true, 1, 1); // bold everything
     ed.toggleMark(2, 4, 2, true, 1, 2); // italic "cd" too
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [2, 1, 1],
       [2, 1, 3],
       [2, 1, 1],
     ]);
     ed.toggleMark(0, 6, 1, false, 1, 3); // un-bold everything; italic on "cd" must survive
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [2, 1, 0],
       [2, 1, 2],
       [2, 1, 0],
@@ -427,7 +431,7 @@ describe('marks: toggleMark / marksAt', () => {
     const ed = new WgEditor();
     ed.load('abc', 1);
     ed.toggleMark(1, 1, 1, true, 1, 1);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[3, 1, 0]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[3, 1, 0]]);
     assert.equal(ed.changeLog(1).length, 0);
   });
 
@@ -443,7 +447,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
     ed.load('ab', 1);
     ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
     ed.applyEdit(1, 1, 'X', 1, 2); // inserted between bold "a" and plain "b"
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [2, 1, 1], // "aX" bold
       [1, 1, 0], // "b" plain
     ]);
@@ -454,7 +458,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
     ed.load('ab', 1);
     ed.toggleMark(0, 2, 4, true, 1, 1); // underline everything
     ed.applyEdit(0, 0, 'X', 1, 2);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[3, 1, 4]]); // "Xab" all underlined, coalesced
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[3, 1, 4]]); // "Xab" all underlined, coalesced
   });
 
   test('marks=-1 is equivalent to omitting the argument (explicit inherit sentinel)', () => {
@@ -462,7 +466,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
     ed.load('a', 1);
     ed.toggleMark(0, 1, 8, true, 1, 1); // code "a"
     ed.applyEdit(1, 1, 'b', 1, 2, -1);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[2, 1, 8]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[2, 1, 8]]);
   });
 
   test('an explicit marks value overrides inheritance entirely', () => {
@@ -470,7 +474,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
     ed.load('a', 1);
     ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
     ed.applyEdit(1, 1, 'b', 1, 2, 0); // explicit "no marks" even though the left char is bold
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [1, 1, 1],
       [1, 1, 0],
     ]);
@@ -483,9 +487,9 @@ describe('marks: undo/redo restore mark state', () => {
     ed.load('abcdef', 1);
     ed.toggleMark(2, 4, 1, true, 1, 1); // bold "cd" only -> off,off,on,on,off,off
     ed.toggleMark(0, 6, 1, true, 1, 2); // bold everything
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 1]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[6, 1, 1]]);
     ed.undo();
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [2, 1, 0],
       [2, 1, 1],
       [2, 1, 0],
@@ -497,10 +501,10 @@ describe('marks: undo/redo restore mark state', () => {
     ed.load('abcdef', 1);
     ed.toggleMark(0, 6, 2, true, 1, 1);
     ed.undo();
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 0]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[6, 1, 0]]);
     const pos = ed.redo();
     assert.equal(pos, 6);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 2]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[6, 1, 2]]);
   });
 
   test('undoing a mark toggle does not touch other bits or authorship', () => {
@@ -510,7 +514,7 @@ describe('marks: undo/redo restore mark state', () => {
     ed.toggleMark(0, 5, 4, true, 1, 2); // underline all
     ed.toggleMark(1, 3, 1, true, 1, 3); // bold "el" too
     ed.undo(); // undoes only the bold toggle
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[5, 1, 4]]);
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [[5, 1, 4]]);
   });
 
   test('a new edit after a mark undo still clears the redo stack', () => {
@@ -569,7 +573,7 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
     for (const batch of server.changesSince(bob.collabVersion())) {
       bob.collabReceive(batch, false, []);
     }
-    assert.deepEqual(bob.lines(0, 1)[0].spans, alice.lines(0, 1)[0].spans);
+    assert.deepEqual(bob.blocks(0, 1)[0].spans, alice.blocks(0, 1)[0].spans);
     assert.equal(alice.docHash(), bob.docHash());
   });
 
@@ -583,7 +587,7 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
     assert.equal(ed.text(0, ed.len()), 'XXXhello world');
     // "world" must have shifted right by the local insert's length (3), to [9, 14)
     assert.equal(ed.text(9, 14), 'world');
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+    assert.deepEqual(ed.blocks(0, 1)[0].spans, [
       [3, 1, 0], // "XXX", unaffected
       [6, 0, 0], // "hello " (original author 0, not bold)
       [5, 0, 1], // "world" (original author 0, now bold)
@@ -616,7 +620,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
     ed.setBlockKind(0, 0, 1, 1, 1.0); // H1, point range inside line 0
     assert.equal(ed.blockKind(0), 1);
     assert.equal(ed.blockKind(1), 0);
-    const blocks = ed.blocks(0, ed.lineCount());
+    const blocks = ed.blocks(0, ed.blockCount());
     assert.equal(blocks.length, 3);
     // spans carries the line's own span shape unchanged (blocks() only adds
     // `kind`) — the trailing '\n' is part of the single author-1 piece, so
@@ -637,7 +641,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
   test('blocks(from, to) is viewport-scoped like lines(), exclusive of `to`', () => {
     const ed = new WgEditor();
     ed.load('a\nb\nc\nd', 0);
-    ed.setBlockKind(ed.posOfLine(1), ed.posOfLine(1), 7, 1, 1.0); // quote line 1 ("b")
+    ed.setBlockKind(2, 2, 7, 1, 1.0); // quote line 1 ("b"), pos 2 = start of "b\nc\nd"
     const blocks = ed.blocks(1, 3);
     assert.deepEqual(blocks.map((b) => b.kind), [7, 0]);
     assert.deepEqual(blocks.map((b) => b.text), ['b', 'c']);
@@ -662,7 +666,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     // split-off tail ("aa") opens on the freshly inserted newline, a paragraph
     // (opening-token semantics).
     ed.applyEdit(1, 1, '\n', 1, 3.0);
-    assert.equal(ed.lineCount(), 4);
+    assert.equal(ed.blockCount(), 4);
     assert.deepEqual(ed.blocks(0, 4).map((b) => b.kind), [1, 0, 0, 7]);
   });
 
@@ -673,7 +677,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
     ed.applyEdit(1, 1, '\n', 1, 3.0); // split -> [H1, paragraph, paragraph, quote]
     ed.applyEdit(1, 2, '', 1, 4.0); // delete that newline -> merge back
-    assert.equal(ed.lineCount(), 3);
+    assert.equal(ed.blockCount(), 3);
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 7]);
   });
 
@@ -682,7 +686,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     ed.load('x', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // H1
     ed.applyEdit(1, 1, '\ny\nz', 1, 2.0); // "x\ny\nz": 3 lines
-    assert.equal(ed.lineCount(), 3);
+    assert.equal(ed.blockCount(), 3);
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 0]); // head kept; the two new lines are fresh paragraphs
   });
 
@@ -696,7 +700,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     // delete "\nbbb\nccc\n" (positions 3..12): merges lines 0-2 into one, head (H1) wins
     ed.applyEdit(3, 12, '', 1, 4.0);
     assert.equal(ed.text(0, ed.len()), 'aaaddd');
-    assert.equal(ed.lineCount(), 1);
+    assert.equal(ed.blockCount(), 1);
     assert.deepEqual(ed.blocks(0, 1).map((b) => b.kind), [1]);
   });
 

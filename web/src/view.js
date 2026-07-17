@@ -4,7 +4,7 @@
 // Rendering: a scroll container holds a full-height "sizer" (so the native
 // scrollbar reflects the whole document) plus absolutely-positioned line divs for
 // just the visible range (+overscan). Every mutation re-queries only
-// `editor.lines(first, last)` for the current window — never the whole document —
+// `editor.blocks(first, last)` for the current window — never the whole document —
 // so cost stays O(viewport) regardless of doc size (spec §9).
 //
 // Input: a 1px offscreen <textarea> keeps OS focus/IME/clipboard plumbing working;
@@ -49,6 +49,33 @@ function expandTabsForMeasure(text, tabSize = TAB_SIZE) {
 }
 
 const isWordChar = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
+
+// Position of the first content character of block `idx`. The frozen §5 API
+// only exposes the position -> block-index direction (`blockAt`); this
+// derives the reverse by bisecting for the leftmost position whose blockAt()
+// is `idx`, then skipping forward over any leading sentinel/boundary
+// position(s) (`textContent(p, p+1)` is empty exactly when `p` is itself a
+// sentinel — the real core wraps each block in open/close sentinels, this
+// mock uses a single '\n' boundary with no separate sentinel, so the two
+// backends' bisection result differs by 0-or-1 positions here, and this skip
+// step is what makes the query correct against either one). O(log doc
+// length) + a tiny constant skip — never a doc-length scan, keeping caret
+// math viewport-cheap regardless of document size (spec §9).
+export function blockContentStart(editor, idx) {
+  const len = editor.len();
+  let lo = 0;
+  let hi = len;
+  if (idx > 0) {
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (editor.blockAt(mid) < idx) lo = mid + 1;
+      else hi = mid;
+    }
+  }
+  let p = lo;
+  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
+  return p;
+}
 
 // Marks(u8) bitflags — frozen contract, spec §10.5. Duplicated (not imported)
 // from mock-editor.js: view.js must stay backend-agnostic (real WASM swaps in at
@@ -260,15 +287,15 @@ export class EditorView {
   _computeVisibleRange() {
     const scrollTop = this.scrollEl.scrollTop;
     const viewportHeight = this.scrollEl.clientHeight || 1;
-    const lineCount = this.editor.lineCount();
+    const blockCount = this.editor.blockCount();
     const first = Math.max(0, Math.floor(scrollTop / this.lineHeight) - this.overscan);
-    const last = Math.min(lineCount, Math.ceil((scrollTop + viewportHeight) / this.lineHeight) + this.overscan);
+    const last = Math.min(blockCount, Math.ceil((scrollTop + viewportHeight) / this.lineHeight) + this.overscan);
     return [first, Math.max(first, last)];
   }
 
   refresh() {
-    const lineCount = this.editor.lineCount();
-    this.sizerEl.style.height = `${lineCount * this.lineHeight}px`;
+    const blockCount = this.editor.blockCount();
+    this.sizerEl.style.height = `${blockCount * this.lineHeight}px`;
     const [first, last] = this._computeVisibleRange();
     this._renderLines(first, last);
     this._renderCaretAndSelection(first, last);
@@ -279,7 +306,7 @@ export class EditorView {
     this.onChange(
       {
         len: this.editor.len(),
-        lineCount,
+        blockCount,
         lastApplyMicros: this._lastApplyMicros,
         lastRenderMs: this._lastRenderMs,
       },
@@ -287,19 +314,16 @@ export class EditorView {
     );
   }
 
-  // Capability-detected (v0.2 blocks): a backend exposing `blocks()` gets a
-  // block CSS class per line on top of the same text+spans rendering; a
-  // backend without it (mock predating this lane, or an older wasm build)
-  // falls back to plain `lines()` unchanged — no regression either way.
+  // Block-typed rendering (design doc §4): each block gets a CSS class from
+  // its kind on top of the same text+spans rendering.
   _renderLines(first, last) {
     const t0 = performance.now();
-    const hasBlocks = typeof this.editor.blocks === 'function';
-    const data = hasBlocks ? this.editor.blocks(first, last) : this.editor.lines(first, last);
+    const data = this.editor.blocks(first, last);
     const frag = document.createDocumentFragment();
     for (let i = 0; i < data.length; i++) {
       const lineIdx = first + i;
       const div = document.createElement('div');
-      const blockCls = hasBlocks ? BLOCK_CLASSES[data[i].kind] : undefined;
+      const blockCls = BLOCK_CLASSES[data[i].kind];
       div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
       div.style.top = `${lineIdx * this.lineHeight}px`;
       div.style.height = `${this.lineHeight}px`;
@@ -383,15 +407,15 @@ export class EditorView {
 
     this.selectionEl.textContent = '';
     if (selFrom !== selTo) {
-      const fromLine = this.editor.lineOfPos(selFrom);
-      const toLine = this.editor.lineOfPos(selTo);
+      const fromLine = this.editor.blockAt(selFrom);
+      const toLine = this.editor.blockAt(selTo);
       const rFrom = Math.max(first, fromLine);
       const rTo = Math.min(last - 1, toLine);
       const frag = document.createDocumentFragment();
       for (let l = rFrom; l <= rTo; l++) {
         const lineData = this._lineDataFor(l);
         if (!lineData) continue;
-        const lineStart = this.editor.posOfLine(l);
+        const lineStart = blockContentStart(this.editor, l);
         const startCol = l === fromLine ? selFrom - lineStart : 0;
         const endCol = l === toLine ? selTo - lineStart : lineData.text.length;
         const x0 = this._measureWidth(lineData.text.slice(0, startCol));
@@ -409,10 +433,10 @@ export class EditorView {
       this.selectionEl.appendChild(frag);
     }
 
-    const headLine = this.editor.lineOfPos(head);
+    const headLine = this.editor.blockAt(head);
     if (headLine >= first && headLine < last) {
       const lineData = this._lineDataFor(headLine);
-      const lineStart = this.editor.posOfLine(headLine);
+      const lineStart = blockContentStart(this.editor, headLine);
       const col = head - lineStart;
       const x = this._measureWidth((lineData?.text ?? '').slice(0, col));
       const top = headLine * this.lineHeight;
@@ -439,7 +463,7 @@ export class EditorView {
   _lineTextAt(lineIdx) {
     const cached = this._lineDataFor(lineIdx);
     if (cached) return cached.text;
-    const d = this.editor.lines(lineIdx, lineIdx + 1);
+    const d = this.editor.blocks(lineIdx, lineIdx + 1);
     return d.length ? d[0].text : '';
   }
 
@@ -461,7 +485,7 @@ export class EditorView {
   }
 
   _scrollCaretIntoView() {
-    const line = this.editor.lineOfPos(this.sel.head);
+    const line = this.editor.blockAt(this.sel.head);
     const top = line * this.lineHeight;
     const bottom = top + this.lineHeight;
     const viewTop = this.scrollEl.scrollTop;
@@ -480,23 +504,23 @@ export class EditorView {
   // --- boundary-aware caret movement (UTF-16 surrogate safe) --------------------
 
   _prevBoundaryPos(pos) {
-    const lineIdx = this.editor.lineOfPos(pos);
-    const lineStart = this.editor.posOfLine(lineIdx);
+    const lineIdx = this.editor.blockAt(pos);
+    const lineStart = blockContentStart(this.editor, lineIdx);
     if (pos > lineStart) {
       return lineStart + prevBoundary(this._lineTextAt(lineIdx), pos - lineStart);
     }
-    return lineIdx > 0 ? lineStart - 1 : 0; // cross the '\n' into the previous line
+    return lineIdx > 0 ? lineStart - 1 : 0; // cross the block boundary into the previous block
   }
 
   _nextBoundaryPos(pos) {
-    const lineIdx = this.editor.lineOfPos(pos);
+    const lineIdx = this.editor.blockAt(pos);
     const lineText = this._lineTextAt(lineIdx);
-    const lineStart = this.editor.posOfLine(lineIdx);
+    const lineStart = blockContentStart(this.editor, lineIdx);
     const col = pos - lineStart;
     if (col < lineText.length) {
       return lineStart + nextBoundary(lineText, col);
     }
-    return Math.min(this.editor.len(), lineStart + lineText.length + 1); // cross into next line
+    return Math.min(this.editor.len(), lineStart + lineText.length + 1); // cross into next block
   }
 
   // --- committing mutations ------------------------------------------------------
@@ -598,7 +622,7 @@ export class EditorView {
   // (same capability-detection as setBlockKind/the renderer).
   activeBlockKind() {
     if (typeof this.editor.blockKind !== 'function') return 0;
-    return this.editor.blockKind(this.editor.lineOfPos(this.sel.head));
+    return this.editor.blockKind(this.editor.blockAt(this.sel.head));
   }
 
   // The marks a toolbar should show as "active" right now: the sticky/inherited
@@ -622,17 +646,17 @@ export class EditorView {
   }
 
   // Whether every character in [from, to) already has `mark` set — queried via
-  // the frozen lines()/lineOfPos()/posOfLine() API, bounded by the selection's
-  // own line span (never a whole-doc scan, matching this file's viewport-scoped
-  // query philosophy elsewhere).
+  // the frozen blocks()/blockAt() API, bounded by the selection's own block
+  // span (never a whole-doc scan, matching this file's viewport-scoped query
+  // philosophy elsewhere).
   _marksAllOn(from, to, mark) {
     if (from >= to) return false;
-    const fromLine = this.editor.lineOfPos(from);
-    const toLine = this.editor.lineOfPos(to);
-    const linesData = this.editor.lines(fromLine, toLine + 1);
+    const fromLine = this.editor.blockAt(from);
+    const toLine = this.editor.blockAt(to);
+    const linesData = this.editor.blocks(fromLine, toLine + 1);
     for (let i = 0; i < linesData.length; i++) {
       const line = linesData[i];
-      const lineStart = this.editor.posOfLine(fromLine + i);
+      const lineStart = blockContentStart(this.editor, fromLine + i);
       let off = 0;
       for (const [len, , marks] of line.spans) {
         const spanFrom = lineStart + off;
@@ -651,8 +675,8 @@ export class EditorView {
   // ends exactly at the caret (i.e. was just completed by this keystroke) wins.
   _runInputRules() {
     const { head } = this.sel;
-    const lineIdx = this.editor.lineOfPos(head);
-    const lineStart = this.editor.posOfLine(lineIdx);
+    const lineIdx = this.editor.blockAt(head);
+    const lineStart = blockContentStart(this.editor, lineIdx);
     const col = head - lineStart;
     const textUpToCaret = this._lineTextAt(lineIdx).slice(0, col);
     for (const plugin of this._plugins) {
@@ -701,8 +725,8 @@ export class EditorView {
   }
 
   // [firstLine, lastLine) currently rendered — lets page wiring turn that into a
-  // character-position window (via editor.posOfLine) for viewport-scoped queries
-  // like `deletions(from, to)` without re-deriving scroll math itself.
+  // character-position window (via blockContentStart) for viewport-scoped
+  // queries like `deletions(from, to)` without re-deriving scroll math itself.
   getVisibleRange() {
     return [this._visibleFirst, this._visibleFirst + this._visibleLineData.length];
   }
@@ -828,16 +852,16 @@ export class EditorView {
       }
       case 'Home': {
         e.preventDefault();
-        const line = this.editor.lineOfPos(this.sel.head);
-        const pos = this.editor.posOfLine(line);
+        const line = this.editor.blockAt(this.sel.head);
+        const pos = blockContentStart(this.editor, line);
         this.sel = { anchor: e.shiftKey ? this.sel.anchor : pos, head: pos };
         this._afterSelectionChange();
         return;
       }
       case 'End': {
         e.preventDefault();
-        const line = this.editor.lineOfPos(this.sel.head);
-        const pos = this.editor.posOfLine(line) + this._lineTextAt(line).length;
+        const line = this.editor.blockAt(this.sel.head);
+        const pos = blockContentStart(this.editor, line) + this._lineTextAt(line).length;
         this.sel = { anchor: e.shiftKey ? this.sel.anchor : pos, head: pos };
         this._afterSelectionChange();
         return;
@@ -849,15 +873,15 @@ export class EditorView {
 
   _moveByLines(dir, count, extend) {
     const { anchor, head } = this.sel;
-    const curLine = this.editor.lineOfPos(head);
-    const curLineStart = this.editor.posOfLine(curLine);
+    const curLine = this.editor.blockAt(head);
+    const curLineStart = blockContentStart(this.editor, curLine);
     if (this.goalColumn === null) {
       this.goalColumn = this._measureWidth(this._lineTextAt(curLine).slice(0, head - curLineStart));
     }
-    const targetLine = clamp(curLine + dir * count, 0, this.editor.lineCount() - 1);
+    const targetLine = clamp(curLine + dir * count, 0, this.editor.blockCount() - 1);
     const targetText = this._lineTextAt(targetLine);
     const targetCol = this._columnFromX(targetText, this.goalColumn);
-    const targetPos = this.editor.posOfLine(targetLine) + targetCol;
+    const targetPos = blockContentStart(this.editor, targetLine) + targetCol;
     this.sel = { anchor: extend ? anchor : targetPos, head: targetPos };
     this._afterSelectionChange(true);
   }
@@ -968,10 +992,10 @@ export class EditorView {
     const rect = this.scrollEl.getBoundingClientRect();
     const x = clientX - rect.left + this.scrollEl.scrollLeft - this.textPad;
     const y = clientY - rect.top + this.scrollEl.scrollTop;
-    const line = clamp(Math.floor(y / this.lineHeight), 0, this.editor.lineCount() - 1);
+    const line = clamp(Math.floor(y / this.lineHeight), 0, this.editor.blockCount() - 1);
     const text = this._lineTextAt(line);
     const col = this._columnFromX(text, x);
-    return this.editor.posOfLine(line) + col;
+    return blockContentStart(this.editor, line) + col;
   }
 
   _onMouseDown(e) {
@@ -994,8 +1018,8 @@ export class EditorView {
 
   _onDblClick(e) {
     const pos = this._posFromXY(e.clientX, e.clientY);
-    const line = this.editor.lineOfPos(pos);
-    const lineStart = this.editor.posOfLine(line);
+    const line = this.editor.blockAt(pos);
+    const lineStart = blockContentStart(this.editor, line);
     const text = this._lineTextAt(line);
     const col = clamp(pos - lineStart, 0, text.length);
     let start = col;

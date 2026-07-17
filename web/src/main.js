@@ -1,6 +1,6 @@
 // Page wiring for index.html — the single-editor demo (spec §7).
 import { loadBackend } from './backend.js';
-import { EditorView } from './view.js';
+import { EditorView, blockContentStart } from './view.js';
 import { generate } from './bigdoc.js';
 import { renderChangeLog, renderDeletions } from './changelog.js';
 import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex, randomColor } from './colors.js';
@@ -166,13 +166,13 @@ async function main() {
   // binding, which would still be in its TDZ on that first call.
   function onChange(stats, viewRef) {
     els.hudLen.textContent = stats.len.toLocaleString();
-    els.hudLines.textContent = stats.lineCount.toLocaleString();
+    els.hudLines.textContent = stats.blockCount.toLocaleString();
     els.hudApply.textContent = stats.lastApplyMicros.toFixed(1);
     els.hudRender.textContent = stats.lastRenderMs.toFixed(2);
     renderChangeLog(els.changelogBody, editor, 50);
     const [firstLine, lastLine] = viewRef.getVisibleRange();
-    const from = editor.posOfLine(firstLine);
-    const to = lastLine >= editor.lineCount() ? editor.len() : editor.posOfLine(lastLine);
+    const from = blockContentStart(editor, firstLine);
+    const to = lastLine >= editor.blockCount() ? editor.len() : blockContentStart(editor, lastLine);
     renderDeletions(els.deletionsBody, editor, from, to, 50);
     renderLegend(viewRef);
   }
