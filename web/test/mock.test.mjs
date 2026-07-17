@@ -652,16 +652,18 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
 });
 
 describe('blocks: kinds stay in sync across line splits and merges (mirrors editor.rs)', () => {
-  test('a newline inserted inside a line splits it in two, both inheriting the split line kind', () => {
+  test('a newline inserted inside a line splits it in two; the head keeps the kind, the split-off half becomes a paragraph', () => {
     const ed = new WgEditor();
     ed.load('aaa\nbbb\nccc', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
     ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 7]);
-    // Enter inside line0 ("aaa" -> "a" / "aa"): the new line inherits H1.
+    // Enter inside line0 ("aaa" -> "a" / "aa"): the head ("a") keeps H1; the
+    // split-off tail ("aa") opens on the freshly inserted newline, a paragraph
+    // (opening-token semantics).
     ed.applyEdit(1, 1, '\n', 1, 3.0);
     assert.equal(ed.lineCount(), 4);
-    assert.deepEqual(ed.blocks(0, 4).map((b) => b.kind), [1, 1, 0, 7]);
+    assert.deepEqual(ed.blocks(0, 4).map((b) => b.kind), [1, 0, 0, 7]);
   });
 
   test('deleting the newline merges the two split lines back, keeping the head kind', () => {
@@ -669,19 +671,19 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     ed.load('aaa\nbbb\nccc', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
     ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
-    ed.applyEdit(1, 1, '\n', 1, 3.0); // split -> [H1, H1, paragraph, quote]
+    ed.applyEdit(1, 1, '\n', 1, 3.0); // split -> [H1, paragraph, paragraph, quote]
     ed.applyEdit(1, 2, '', 1, 4.0); // delete that newline -> merge back
     assert.equal(ed.lineCount(), 3);
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 7]);
   });
 
-  test('a multi-newline insert splits one line into several, all inheriting its kind', () => {
+  test('a multi-newline insert splits one line into several; only the head keeps the kind', () => {
     const ed = new WgEditor();
     ed.load('x', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // H1
     ed.applyEdit(1, 1, '\ny\nz', 1, 2.0); // "x\ny\nz": 3 lines
     assert.equal(ed.lineCount(), 3);
-    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 1, 1]); // head kept; new lines inherit H1
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 0]); // head kept; the two new lines are fresh paragraphs
   });
 
   test('deleting across a multi-line region merges everything into the head kind', () => {

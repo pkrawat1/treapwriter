@@ -48,6 +48,16 @@
 //     lane's brief: only the kinds-array-in-sync-with-line-splits rule needs to
 //     mirror the real core exactly; the real Rust `Editor` does record block
 //     changes as a full `Step::Block` for those, this mock does not).
+//   - `spliceKinds` mirrors the real core's opening-token model (block kind
+//     rides each line's OPENING newline char; line 0 rides a
+//     position-independent scalar instead — see block.rs/authorship.rs) for the
+//     SINGLE-USER case only: splitting a line keeps the kind on the head half
+//     and starts the split-off half as a paragraph; merging keeps the earlier
+//     line's kind. Since block-kind changes never go through collab in this
+//     mock (previous bullet), there is no analogue here of the real
+//     `Step::Block` rebasing through concurrent remote edits (covered instead
+//     by the wasm-boundary integration test) — this mock only needs to keep
+//     local splits/merges faithful.
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
@@ -135,12 +145,18 @@ function spliceLineStarts(lineStarts, newDoc, from, to, insertedLen) {
 // `lineStarts` (i.e. before spliceLineStarts mutates it) since it uses the same
 // lineIndexOf lookup to find the affected lines.
 //
-// Mirrors the real core's `Editor::recompute_kinds`: the old lines touched by
-// the edit (`startLine..=endLine`) collapse to the head line's (startLine's)
-// kind, then reopen into `1 + (newlines in insertedText)` lines, ALL inheriting
-// that same head kind uniformly — i.e. "a split inherits the split line's
-// kind; a merge keeps the head's kind." Lines outside [from, to) are untouched
-// (just shifted), same as spliceLineStarts.
+// Mirrors the real core's opening-token model (block kind rides each line's
+// OPENING newline char; line 0 rides a position-independent scalar instead):
+// the edit can never delete the char that opens `startLine` — it sits at
+// `lineStarts[startLine] - 1`, strictly before `from` — so the first resulting
+// line always keeps `headKind`. Every OTHER old opening newline in
+// `startLine+1..=endLine` DOES fall inside the deleted range and is destroyed
+// along with its kind annotation, and every newline in `insertedText` is a
+// brand-new char with no prior annotation — so every resulting line after the
+// first defaults to paragraph. Net effect: "a split keeps the head's kind and
+// starts the split-off tail as a paragraph; a merge keeps the head's kind"
+// (ProseMirror opening-token semantics). Lines outside [from, to) are
+// untouched (just shifted), same as spliceLineStarts.
 function spliceKinds(kinds, lineStarts, from, to, insertedText) {
   const startLine = lineIndexOf(lineStarts, from);
   const endLine = lineIndexOf(lineStarts, to);
@@ -149,7 +165,9 @@ function spliceKinds(kinds, lineStarts, from, to, insertedText) {
   for (let i = 0; i < insertedText.length; i++) {
     if (insertedText.charCodeAt(i) === 10) insertedLines++;
   }
-  kinds.splice(startLine, endLine - startLine + 1, ...new Array(insertedLines).fill(headKind));
+  const replacement = new Array(insertedLines).fill(BLOCK_KINDS.PARAGRAPH);
+  replacement[0] = headKind;
+  kinds.splice(startLine, endLine - startLine + 1, ...replacement);
 }
 
 // --- authorship+marks piece list --------------------------------------------
