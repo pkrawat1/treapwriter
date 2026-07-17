@@ -1,5 +1,5 @@
 // Integration test: drives the real WASM build (wasm-pack --target nodejs)
-// through the v1 block API (blocks/blockKind/setBlockKind).
+// through the v1 block API (blocks/blockKind/setBlockKind/blockCount).
 //
 // Build first:  wasm-pack build crates/wordgard-wasm --target nodejs --out-dir pkg-node --dev
 // Run:          node --test crates/wordgard-wasm/tests-node/
@@ -19,43 +19,43 @@ const PARAGRAPH = 0;
 const H1 = 1;
 const QUOTE = 7;
 
-test('setBlockKind updates blockKind() and blocks() for the touched lines', () => {
+test('setBlockKind updates blockKind() and blocks() for the touched blocks', () => {
   const e = new WgEditor();
-  e.load('title\nbody\n', 1); // 3 lines: "title", "body", ""
+  e.load('title\nbody\n', 1); // 3 blocks: "title", "body", ""
 
   assert.equal(e.blockKind(0), PARAGRAPH, 'starts as paragraph');
   e.setBlockKind(0, 0, H1, 1, now());
 
-  assert.equal(e.blockKind(0), H1, 'line 0 promoted to H1');
-  assert.equal(e.blockKind(1), PARAGRAPH, 'line 1 untouched');
+  assert.equal(e.blockKind(0), H1, 'block 0 promoted to H1');
+  assert.equal(e.blockKind(1), PARAGRAPH, 'block 1 untouched');
 
-  const blocks = e.blocks(0, e.lineCount());
+  const blocks = e.blocks(0, e.blockCount());
   assert.equal(blocks.length, 3);
   assert.equal(blocks[0].kind, H1);
-  assert.equal(blocks[0].text, 'title\n');
+  assert.equal(blocks[0].text, 'title', 'block text is sentinel/newline-stripped');
   assert.equal(blocks[1].kind, PARAGRAPH);
-  assert.equal(blocks[1].text, 'body\n');
+  assert.equal(blocks[1].text, 'body');
 });
 
 test('splitting a heading keeps the head half; the split-off half becomes a paragraph (opening-token semantics)', () => {
   const e = new WgEditor();
-  e.load('aaa\nbbb', 1); // 2 lines: "aaa", "bbb"
-  e.setBlockKind(0, 0, H1, 1, now()); // line 0 = H1
+  e.load('aaa\nbbb', 1); // 2 blocks: "aaa", "bbb"
+  e.setBlockKind(0, 0, H1, 1, now()); // block 0 = H1
 
   assert.equal(e.blockKind(0), H1);
-  assert.equal(e.lineCount(), 2);
+  assert.equal(e.blockCount(), 2);
 
-  // Split "aaa" -> "a\naa" by inserting a newline inside line 0. Block kind
-  // rides each line's *opening* newline, so the head half keeps H1 and the
-  // newly created break (a fresh paragraph newline) starts the split-off half.
-  e.applyEdit(1, 1, '\n', 1, now());
+  // Split "aaa" -> "a\naa" by inserting a newline inside block 0's content.
+  // Block kind rides each block's *opening* sentinel, so the head half keeps
+  // H1 and the newly created break starts the split-off half as a paragraph.
+  e.applyEdit(2, 2, '\n', 1, now()); // pos 2 = inside "aaa" content (after open sentinel + 1 char)
 
-  assert.equal(e.lineCount(), 3);
+  assert.equal(e.blockCount(), 3);
   assert.equal(e.blockKind(0), H1, 'head half keeps H1');
   assert.equal(e.blockKind(1), PARAGRAPH, 'split-off half is a fresh paragraph');
-  assert.equal(e.blockKind(2), PARAGRAPH, 'untouched line unaffected');
+  assert.equal(e.blockKind(2), PARAGRAPH, 'untouched block unaffected');
 
-  const blocks = e.blocks(0, e.lineCount());
+  const blocks = e.blocks(0, e.blockCount());
   assert.equal(blocks[0].kind, H1);
   assert.equal(blocks[1].kind, PARAGRAPH);
   assert.equal(blocks[2].kind, PARAGRAPH);
@@ -65,12 +65,12 @@ test('blocks() spans are [len, author, marks] triples', () => {
   const e = new WgEditor();
   e.load('hello\nworld\n', 1);
   e.setBlockKind(0, e.len(), QUOTE, 1, now()); // whole doc -> quote
-  e.applyEdit(0, 0, 'X', 2, now()); // second author's text at the front of line 0
+  e.applyEdit(1, 1, 'X', 2, now()); // second author's text just inside block 0's open sentinel
 
   const [first] = e.blocks(0, 1);
   assert.equal(first.kind, QUOTE);
   assert.ok(Array.isArray(first.spans));
-  assert.ok(first.spans.length >= 2, 'two authors on line 0 -> at least two spans');
+  assert.ok(first.spans.length >= 2, 'two authors on block 0 -> at least two spans');
   for (const span of first.spans) {
     assert.equal(span.length, 3, 'span is a [len, author, marks] triple');
     const [len, author, marks] = span;
@@ -80,4 +80,18 @@ test('blocks() spans are [len, author, marks] triples', () => {
   }
   // First span is author 2's freshly inserted "X".
   assert.equal(first.spans[0][1], 2);
+});
+
+test('blockAt maps a content position to its containing block index', () => {
+  const e = new WgEditor();
+  e.load('aaa\nbbb\nccc', 1);
+  assert.equal(e.blockCount(), 3);
+
+  // Positions are raw (sentinels included): block 0 opens at 0, "aaa" spans
+  // 1..4, block 0 closes at 4, block 1 opens at 5, etc. Rather than hardcode
+  // sentinel-aware offsets, just check the boundary behavior via blocks().
+  const mid0 = e.blockAt(2);
+  const lastBlock = e.blockAt(e.len());
+  assert.equal(mid0, 0, 'position inside first block resolves to block 0');
+  assert.equal(lastBlock, 2, 'position at end of doc resolves to the last block');
 });

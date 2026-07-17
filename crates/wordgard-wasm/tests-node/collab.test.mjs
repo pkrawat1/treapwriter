@@ -73,16 +73,27 @@ class Client {
   }
 }
 
+// Raw text (sentinels included) — `pos` in the tests below is a raw flat
+// position (what applyEdit/marksAt take), so indexOf against this stays in
+// the same coordinate space. Regex matches (`/ALPHA /`) are unaffected by
+// the occasional sentinel character.
 function fullText(editor) {
   return editor.text(0, editor.len());
 }
 
+// `pos` is a raw flat position. Blocks are laid out back-to-back in raw
+// space as `sentinel-open + text + sentinel-close`, so the containing
+// block's raw start is the running sum of prior blocks' `text.length + 2`;
+// subtracting that (plus 1 for this block's own open sentinel) gives the
+// offset into the block's spans (which are keyed on block-relative content
+// offsets, sentinel-stripped).
 function authorOf(editor, pos) {
-  const line = editor.lineOfPos(pos);
-  const lineStart = editor.posOfLine(line);
-  const [data] = editor.lines(line, line + 1);
-  let off = pos - lineStart;
-  for (const [len, author] of data.spans) {
+  const idx = editor.blockAt(pos);
+  const blocks = editor.blocks(0, editor.blockCount());
+  let start = 0;
+  for (let i = 0; i < idx; i++) start += blocks[i].text.length + 2;
+  let off = pos - start - 1;
+  for (const [len, author] of blocks[idx].spans) {
     if (off < len) return author;
     off -= len;
   }

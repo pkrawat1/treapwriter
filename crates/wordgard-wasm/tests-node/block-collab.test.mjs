@@ -78,7 +78,7 @@ class Client {
 }
 
 function fullText(editor) {
-  return editor.text(0, editor.len());
+  return editor.textContent(0, editor.len());
 }
 
 // Runs every client's flush/drainInbox loop to quiescence (same pattern as
@@ -90,16 +90,16 @@ function quiesce(clients, server, rounds = 6) {
   }
 }
 
-// Full convergence check: text, EVERY line's blockKind, docHash (covers
+// Full convergence check: text, EVERY block's blockKind, docHash (covers
 // authorship+marks too), and collab version — pairwise and against the
 // server's version.
 function assertConverged(clients, server) {
   const [a, b] = clients;
   assert.equal(fullText(a.editor), fullText(b.editor), 'text converged');
   assert.equal(a.editor.docHash(), b.editor.docHash(), 'doc hash (text+authorship+marks) converged');
-  assert.equal(a.editor.lineCount(), b.editor.lineCount(), 'line count converged');
-  for (let line = 0; line < a.editor.lineCount(); line++) {
-    assert.equal(a.editor.blockKind(line), b.editor.blockKind(line), `blockKind(${line}) converged`);
+  assert.equal(a.editor.blockCount(), b.editor.blockCount(), 'block count converged');
+  for (let i = 0; i < a.editor.blockCount(); i++) {
+    assert.equal(a.editor.blockKind(i), b.editor.blockKind(i), `blockKind(${i}) converged`);
   }
   for (const c of clients) {
     assert.equal(c.editor.collabVersion(), server.version(), 'client version matches server');
@@ -123,7 +123,8 @@ test('concurrent block-kind set vs. earlier insert converge (Step::Block rebases
   quiesce(clients, server);
 
   assertConverged(clients, server);
-  assert.equal(fullText(a.editor), 'Xone\ntwo\nthree');
+  // text_content has no newlines — line breaks are block boundaries, not characters.
+  assert.equal(fullText(a.editor), 'Xonetwothree');
   assert.equal(a.editor.blockKind(0), H1, 'heading landed on the (still) first line');
   assert.equal(a.editor.blockKind(1), PARAGRAPH);
 });
@@ -135,26 +136,33 @@ test('concurrent re-kind vs. split of the same kinded line converge (opening-tok
   const b = new Client(2, seed);
   const clients = [a, b];
 
-  // Establish a converged baseline: line 1 ("two") starts as a quote.
-  a.editor.setBlockKind(4, 4, QUOTE, 1, now());
+  // Establish a converged baseline: block 1 ("two") starts as a quote.
+  // Raw layout is `[open]one[close][open]two[close][open]three[close]`, so
+  // pos 6 lands inside block 1's content ("two" opens at 5, content at 6-8).
+  a.editor.setBlockKind(6, 6, QUOTE, 1, now());
   quiesce(clients, server);
   assert.equal(a.editor.blockKind(1), QUOTE);
   assert.equal(b.editor.blockKind(1), QUOTE);
 
-  // A re-kinds line 1 to H1; B concurrently SPLITS that same line
-  // ("two" -> "t"/"wo") — neither has seen the other's op yet.
-  a.editor.setBlockKind(4, 4, H1, 1, now());
-  b.editor.applyEdit(5, 5, '\n', 2, now()); // "one\nt\nwo\nthree"
+  // A re-kinds block 1 to H1; B concurrently SPLITS that same block
+  // ("two" -> "t"/"wo", inserting after "t" at raw pos 7) — neither has seen
+  // the other's op yet.
+  a.editor.setBlockKind(6, 6, H1, 1, now());
+  b.editor.applyEdit(7, 7, '\n', 2, now());
 
   a.flush(server, clients);
   b.flush(server, clients);
   quiesce(clients, server);
 
   assertConverged(clients, server);
-  assert.equal(fullText(a.editor), 'one\nt\nwo\nthree');
-  // The split's first half ("t") is still anchored on line 1's original
-  // opening newline, so it inherits the re-kind (H1); the split-off second
-  // half ("wo") opens on the freshly inserted newline: a fresh paragraph.
+  // text_content has no newlines — line breaks are block boundaries, not characters.
+  assert.equal(fullText(a.editor), 'onetwothree');
+  // The split's first half ("t") is still anchored on block 1's original
+  // opening sentinel, so it inherits the re-kind (H1). The split-off second
+  // half ("wo") opens on the freshly inserted sentinel and inherits QUOTE
+  // (not demoted to paragraph): `kind_after_break` only demotes *headings*
+  // on split, and the block was QUOTE — not yet H1 — from B's perspective
+  // when the split happened.
   assert.equal(a.editor.blockKind(1), H1);
-  assert.equal(a.editor.blockKind(2), PARAGRAPH);
+  assert.equal(a.editor.blockKind(2), QUOTE);
 });

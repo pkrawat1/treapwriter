@@ -13,12 +13,6 @@ use wordgard_core::{AuthorId, Batch, Editor};
 // Wire structs pin the JS-facing field names (camelCase) independently of
 // core's internal serde naming.
 #[derive(Serialize)]
-struct WireLine {
-    text: String,
-    spans: Vec<(u32, AuthorId, u8)>,
-}
-
-#[derive(Serialize)]
 struct WireBlock {
     kind: u8,
     text: String,
@@ -117,37 +111,30 @@ impl WgEditor {
         self.inner.len() as u32
     }
 
-    #[wasm_bindgen(js_name = lineCount)]
-    pub fn line_count(&self) -> u32 {
-        self.inner.line_count() as u32
+    #[wasm_bindgen(js_name = blockCount)]
+    pub fn block_count(&self) -> u32 {
+        self.inner.block_count() as u32
     }
 
-    /// Lines in `[from_line, to_line)` as `[{ text, spans: [[len, author], …] }, …]`.
-    pub fn lines(&self, from_line: u32, to_line: u32) -> Result<JsValue, JsError> {
-        let lines: Vec<WireLine> = self
-            .inner
-            .lines(from_line as usize, to_line as usize)
-            .into_iter()
-            .map(|l| WireLine {
-                text: l.text,
-                spans: l.spans,
-            })
-            .collect();
-        to_js(&lines)
-    }
-
-    /// Block kind of `line` (clamped).
+    /// Block kind of `index` (clamped).
     #[wasm_bindgen(js_name = blockKind)]
-    pub fn block_kind(&self, line: u32) -> u8 {
-        self.inner.block_kind(line as usize)
+    pub fn block_kind(&self, index: u32) -> u8 {
+        self.inner.block_kind(index as usize)
     }
 
-    /// Blocks in `[from_line, to_line)` as `[{ kind, text, spans: [[len, author, marks], …] }, …]`.
+    /// Index of the block containing content position `pos`.
+    #[wasm_bindgen(js_name = blockAt)]
+    pub fn block_at(&self, pos: u32) -> u32 {
+        self.inner.block_at(pos as usize) as u32
+    }
+
+    /// Blocks in `[from_idx, to_idx)` as `[{ kind, text, spans: [[len, author, marks], …] }, …]`.
+    /// Sentinels are stripped — `text` is safe to render as-is.
     #[wasm_bindgen(js_name = blocks)]
-    pub fn blocks(&self, from_line: u32, to_line: u32) -> Result<JsValue, JsError> {
+    pub fn blocks(&self, from_idx: u32, to_idx: u32) -> Result<JsValue, JsError> {
         let blocks: Vec<WireBlock> = self
             .inner
-            .blocks(from_line as usize, to_line as usize)
+            .blocks(from_idx as usize, to_idx as usize)
             .into_iter()
             .map(|b| WireBlock {
                 kind: b.kind,
@@ -158,24 +145,23 @@ impl WgEditor {
         to_js(&blocks)
     }
 
-    /// Set the block kind for every line touched by `[from, to)`, attributed to `author`.
+    /// Set the block kind for every block touched by content range `[from, to)`,
+    /// attributed to `author`.
     #[wasm_bindgen(js_name = setBlockKind)]
     pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: AuthorId, time_ms: f64) {
         self.inner.set_block_kind(from as usize, to as usize, kind, author, time_ms);
     }
 
-    #[wasm_bindgen(js_name = lineOfPos)]
-    pub fn line_of_pos(&self, pos: u32) -> u32 {
-        self.inner.line_of_pos(pos as usize) as u32
-    }
-
-    #[wasm_bindgen(js_name = posOfLine)]
-    pub fn pos_of_line(&self, line: u32) -> u32 {
-        self.inner.pos_of_line(line as usize) as u32
-    }
-
+    /// Raw text over `[from, to)`, sentinel characters included — internal use
+    /// only. Prefer `textContent` for anything crossing the wire to a UI.
     pub fn text(&self, from: u32, to: u32) -> String {
         self.inner.text(from as usize, to as usize)
+    }
+
+    /// Text over `[from, to)` with block sentinels stripped — safe to render.
+    #[wasm_bindgen(js_name = textContent)]
+    pub fn text_content(&self, from: u32, to: u32) -> String {
+        self.inner.text_content(from as usize, to as usize)
     }
 
     /// Deterministic hash of text + live authorship runs (convergence checks).
