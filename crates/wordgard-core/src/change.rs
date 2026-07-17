@@ -286,15 +286,15 @@ impl ChangeSet {
             other.len_before(),
             "compose: middle doc length mismatch"
         );
-        let a = flatten_a(self);
-        let b = flatten_b(other);
+        let a = flatten(self, TokOrder::DelFirst);
+        let b = flatten(other, TokOrder::DelFirst);
         let mut out = Builder::new();
         let (mut ai, mut aoff) = (0usize, 0usize);
         let (mut bi, mut boff) = (0usize, 0usize);
         loop {
             // Zero-width, emitted as soon as the cursor reaches them.
             if ai < a.len() {
-                if let ATok::Del { text, spans } = &a[ai] {
+                if let Tok::Del { text, spans } = &a[ai] {
                     out.delete(text, spans);
                     ai += 1;
                     aoff = 0;
@@ -302,7 +302,7 @@ impl ChangeSet {
                 }
             }
             if bi < b.len() {
-                if let BTok::Ins { text, spans } = &b[bi] {
+                if let Tok::Ins { text, spans } = &b[bi] {
                     out.insert(text, spans.as_deref());
                     bi += 1;
                     boff = 0;
@@ -312,30 +312,30 @@ impl ChangeSet {
             if ai >= a.len() || bi >= b.len() {
                 break;
             }
-            let arem = atok_width(&a[ai]) - aoff;
-            let brem = btok_width(&b[bi]) - boff;
+            let arem = target_width(&a[ai]) - aoff;
+            let brem = source_width(&b[bi]) - boff;
             let l = arem.min(brem);
             match (&a[ai], &b[bi]) {
-                (ATok::Keep(_), BTok::Keep(_)) => out.retain(l),
-                (ATok::Keep(_), BTok::Del { text, spans }) => {
+                (Tok::Keep(_), Tok::Keep(_)) => out.retain(l),
+                (Tok::Keep(_), Tok::Del { text, spans }) => {
                     // original text `other` deletes: authorship from `other`.
                     out.delete(&text[boff..boff + l], &slice_spans(spans, boff, boff + l));
                 }
-                (ATok::Ins { text, spans }, BTok::Keep(_)) => {
+                (Tok::Ins { text, spans }, Tok::Keep(_)) => {
                     // `self`-inserted text that survives.
                     let sp = spans.as_ref().map(|s| slice_spans(s, aoff, aoff + l));
                     out.insert(&text[aoff..aoff + l], sp.as_deref());
                 }
-                (ATok::Ins { .. }, BTok::Del { .. }) => { /* inserted then deleted: cancels */ }
+                (Tok::Ins { .. }, Tok::Del { .. }) => { /* inserted then deleted: cancels */ }
                 _ => unreachable!("zero-width tokens handled above"),
             }
             aoff += l;
-            if aoff == atok_width(&a[ai]) {
+            if aoff == target_width(&a[ai]) {
                 ai += 1;
                 aoff = 0;
             }
             boff += l;
-            if boff == btok_width(&b[bi]) {
+            if boff == source_width(&b[bi]) {
                 bi += 1;
                 boff = 0;
             }
@@ -358,13 +358,13 @@ impl ChangeSet {
             over.len_before(),
             "map: base doc length mismatch"
         );
-        let s = flatten_self_map(self);
+        let s = flatten(self, TokOrder::InsFirst);
         let o = flatten_over_map(over);
         let mut out = Builder::new();
         let (mut si, mut soff) = (0usize, 0usize);
         let (mut oi, mut ooff) = (0usize, 0usize);
         loop {
-            let s_ins = si < s.len() && matches!(s[si], STok::Ins { .. });
+            let s_ins = si < s.len() && matches!(s[si], Tok::Ins { .. });
             let o_ins = oi < o.len() && matches!(o[oi], OTok::Ins(_));
             if s_ins && o_ins {
                 if before {
@@ -389,12 +389,12 @@ impl ChangeSet {
             if si >= s.len() || oi >= o.len() {
                 break;
             }
-            let srem = smap_width(&s[si]) - soff;
+            let srem = source_width(&s[si]) - soff;
             let orem = omap_width(&o[oi]) - ooff;
             let l = srem.min(orem);
             match (&o[oi], &s[si]) {
-                (OTok::Keep(_), STok::Keep(_)) => out.retain(l),
-                (OTok::Keep(_), STok::Del { text, spans }) => {
+                (OTok::Keep(_), Tok::Keep(_)) => out.retain(l),
+                (OTok::Keep(_), Tok::Del { text, spans }) => {
                     out.delete(&text[soff..soff + l], &slice_spans(spans, soff, soff + l));
                 }
                 // over deleted this text: self's op on it vanishes (shrink).
@@ -402,7 +402,7 @@ impl ChangeSet {
                 _ => unreachable!("insertions handled above"),
             }
             soff += l;
-            if soff == smap_width(&s[si]) {
+            if soff == source_width(&s[si]) {
                 si += 1;
                 soff = 0;
             }
@@ -566,58 +566,75 @@ impl Builder {
 }
 
 // ---------------------------------------------------------------------------
-// Compose token streams (over the middle document)
+// Flatten token streams — `compose` and `map` both section-walk two
+// changesets in lockstep, and both first explode each `ChangeSet` into a
+// linear Keep/Ins/Del event stream: a `Replace` is really two independent
+// events (an old-doc deletion, a new-doc insertion) that must interleave with
+// the other stream individually rather than as one atomic unit.
+//
+// The token shape is shared (`Tok`), but two properties vary per caller and
+// are threaded through explicitly since neither reduces to a single rule:
+//
+//   - Push order (`TokOrder`). `compose`'s two streams (`self`→mid,
+//     `other`→mid) both walk the *middle* doc and push delete-before-insert,
+//     mirroring a Replace's own del-then-ins halves. `map`'s self-stream
+//     walks the *base* doc (shared with `over`) and pushes
+//     insert-before-delete: the insertion is a zero-base-width point event
+//     that must resolve position ties against `over` before the
+//     (base-width) deletion is matched against it. (Verified empirically,
+//     not just by inspection: `compose_equals_sequential` and
+//     `tp1_convergence` in tests/property.rs generate random
+//     insert+delete-in-one-Replace sections and would catch a swapped order.)
+//
+//   - Width rule (`target_width` vs `source_width`). Which is "zero-width"
+//     depends on whether the anchor document is this changeset's own source
+//     or target: `compose`'s `self`-stream is anchored over its own target
+//     (mid is what `self` produces), so `Ins` carries the width there;
+//     `compose`'s `other`-stream and `map`'s self-stream are anchored over
+//     their own source (mid, base respectively — what they consume), so
+//     `Del` carries the width for both.
 // ---------------------------------------------------------------------------
 
-/// `self`-as-producer of the middle doc.
-enum ATok {
+enum TokOrder {
+    DelFirst,
+    InsFirst,
+}
+
+enum Tok {
     Keep(usize),
     Ins {
         text: Vec<u16>,
         spans: Option<Vec<(usize, AuthorId)>>,
     },
-    /// Deletion of original text (zero middle-doc width) → straight to output.
     Del {
         text: Vec<u16>,
         spans: Vec<(usize, AuthorId)>,
     },
 }
 
-/// `other`-as-consumer of the middle doc.
-enum BTok {
-    Keep(usize),
-    Del {
-        text: Vec<u16>,
-        spans: Vec<(usize, AuthorId)>,
-    },
-    /// Insertion into the new doc (zero middle-doc width) → straight to output.
-    Ins {
-        text: Vec<u16>,
-        spans: Option<Vec<(usize, AuthorId)>>,
-    },
-}
-
-fn atok_width(t: &ATok) -> usize {
+/// Width counting `Ins` as this changeset's own real (target-doc) content.
+fn target_width(t: &Tok) -> usize {
     match t {
-        ATok::Keep(n) => *n,
-        ATok::Ins { text, .. } => text.len(),
-        ATok::Del { .. } => 0,
+        Tok::Keep(n) => *n,
+        Tok::Ins { text, .. } => text.len(),
+        Tok::Del { .. } => 0,
     }
 }
 
-fn btok_width(t: &BTok) -> usize {
+/// Width counting `Del` as this changeset's own real (source-doc) content.
+fn source_width(t: &Tok) -> usize {
     match t {
-        BTok::Keep(n) => *n,
-        BTok::Del { text, .. } => text.len(),
-        BTok::Ins { .. } => 0,
+        Tok::Keep(n) => *n,
+        Tok::Del { text, .. } => text.len(),
+        Tok::Ins { .. } => 0,
     }
 }
 
-fn flatten_a(cs: &ChangeSet) -> Vec<ATok> {
+fn flatten(cs: &ChangeSet, order: TokOrder) -> Vec<Tok> {
     let mut v = Vec::new();
     for s in &cs.sections {
         match s {
-            Section::Retain(n) => v.push(ATok::Keep(*n)),
+            Section::Retain(n) => v.push(Tok::Keep(*n)),
             Section::Replace {
                 insert,
                 deleted,
@@ -626,48 +643,23 @@ fn flatten_a(cs: &ChangeSet) -> Vec<ATok> {
                 del_len_u16,
                 ins_len_u16,
             } => {
-                if *del_len_u16 > 0 {
-                    v.push(ATok::Del {
-                        text: deleted.encode_utf16().collect(),
-                        spans: deleted_spans.clone(),
-                    });
-                }
-                if *ins_len_u16 > 0 {
-                    v.push(ATok::Ins {
-                        text: insert.encode_utf16().collect(),
-                        spans: insert_spans.clone(),
-                    });
-                }
-            }
-        }
-    }
-    v
-}
-
-fn flatten_b(cs: &ChangeSet) -> Vec<BTok> {
-    let mut v = Vec::new();
-    for s in &cs.sections {
-        match s {
-            Section::Retain(n) => v.push(BTok::Keep(*n)),
-            Section::Replace {
-                insert,
-                deleted,
-                deleted_spans,
-                insert_spans,
-                del_len_u16,
-                ins_len_u16,
-            } => {
-                if *del_len_u16 > 0 {
-                    v.push(BTok::Del {
-                        text: deleted.encode_utf16().collect(),
-                        spans: deleted_spans.clone(),
-                    });
-                }
-                if *ins_len_u16 > 0 {
-                    v.push(BTok::Ins {
-                        text: insert.encode_utf16().collect(),
-                        spans: insert_spans.clone(),
-                    });
+                let del = (*del_len_u16 > 0).then(|| Tok::Del {
+                    text: deleted.encode_utf16().collect(),
+                    spans: deleted_spans.clone(),
+                });
+                let ins = (*ins_len_u16 > 0).then(|| Tok::Ins {
+                    text: insert.encode_utf16().collect(),
+                    spans: insert_spans.clone(),
+                });
+                match order {
+                    TokOrder::DelFirst => {
+                        v.extend(del);
+                        v.extend(ins);
+                    }
+                    TokOrder::InsFirst => {
+                        v.extend(ins);
+                        v.extend(del);
+                    }
                 }
             }
         }
@@ -676,33 +668,16 @@ fn flatten_b(cs: &ChangeSet) -> Vec<BTok> {
 }
 
 // ---------------------------------------------------------------------------
-// Map token streams (over the base document)
+// `over`-side stream for `map` — widths only (its deleted text never reaches
+// `self`'s output, so it doesn't need to carry text/spans like `Tok` does);
+// anchored over the base doc same as `map`'s self-stream, so `Ins` is the
+// zero-width variant here too.
 // ---------------------------------------------------------------------------
-
-enum STok {
-    Keep(usize),
-    Del {
-        text: Vec<u16>,
-        spans: Vec<(usize, AuthorId)>,
-    },
-    Ins {
-        text: Vec<u16>,
-        spans: Option<Vec<(usize, AuthorId)>>,
-    },
-}
 
 enum OTok {
     Keep(usize),
     Del(usize),
     Ins(usize),
-}
-
-fn smap_width(t: &STok) -> usize {
-    match t {
-        STok::Keep(n) => *n,
-        STok::Del { text, .. } => text.len(),
-        STok::Ins { .. } => 0,
-    }
 }
 
 fn omap_width(t: &OTok) -> usize {
@@ -719,41 +694,10 @@ fn otok_ins_len(t: &OTok) -> usize {
     }
 }
 
-fn emit_self_ins(out: &mut Builder, t: &STok) {
-    if let STok::Ins { text, spans } = t {
+fn emit_self_ins(out: &mut Builder, t: &Tok) {
+    if let Tok::Ins { text, spans } = t {
         out.insert(text, spans.as_deref());
     }
-}
-
-fn flatten_self_map(cs: &ChangeSet) -> Vec<STok> {
-    let mut v = Vec::new();
-    for s in &cs.sections {
-        match s {
-            Section::Retain(n) => v.push(STok::Keep(*n)),
-            Section::Replace {
-                insert,
-                deleted,
-                deleted_spans,
-                insert_spans,
-                del_len_u16,
-                ins_len_u16,
-            } => {
-                if *ins_len_u16 > 0 {
-                    v.push(STok::Ins {
-                        text: insert.encode_utf16().collect(),
-                        spans: insert_spans.clone(),
-                    });
-                }
-                if *del_len_u16 > 0 {
-                    v.push(STok::Del {
-                        text: deleted.encode_utf16().collect(),
-                        spans: deleted_spans.clone(),
-                    });
-                }
-            }
-        }
-    }
-    v
 }
 
 fn flatten_over_map(cs: &ChangeSet) -> Vec<OTok> {
