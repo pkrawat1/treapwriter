@@ -19,6 +19,13 @@ struct WireLine {
 }
 
 #[derive(Serialize)]
+struct WireBlock {
+    kind: u8,
+    text: String,
+    spans: Vec<(u32, AuthorId, u8)>,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WireLogEntry {
     author: AuthorId,
@@ -129,6 +136,34 @@ impl WgEditor {
         to_js(&lines)
     }
 
+    /// Block kind of `line` (clamped).
+    #[wasm_bindgen(js_name = blockKind)]
+    pub fn block_kind(&self, line: u32) -> u8 {
+        self.inner.block_kind(line as usize)
+    }
+
+    /// Blocks in `[from_line, to_line)` as `[{ kind, text, spans: [[len, author, marks], …] }, …]`.
+    #[wasm_bindgen(js_name = blocks)]
+    pub fn blocks(&self, from_line: u32, to_line: u32) -> Result<JsValue, JsError> {
+        let blocks: Vec<WireBlock> = self
+            .inner
+            .blocks(from_line as usize, to_line as usize)
+            .into_iter()
+            .map(|b| WireBlock {
+                kind: b.kind,
+                text: b.text,
+                spans: b.spans,
+            })
+            .collect();
+        to_js(&blocks)
+    }
+
+    /// Set the block kind for every line touched by `[from, to)`, attributed to `author`.
+    #[wasm_bindgen(js_name = setBlockKind)]
+    pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: AuthorId, time_ms: f64) {
+        self.inner.set_block_kind(from as usize, to as usize, kind, author, time_ms);
+    }
+
     #[wasm_bindgen(js_name = lineOfPos)]
     pub fn line_of_pos(&self, pos: u32) -> u32 {
         self.inner.line_of_pos(pos as usize) as u32
@@ -198,6 +233,7 @@ impl WgEditor {
                 kind: match e.kind {
                     wordgard_core::LogKind::Edit => "edit",
                     wordgard_core::LogKind::Mark => "mark",
+                    wordgard_core::LogKind::Block => "block",
                 },
             })
             .collect();
