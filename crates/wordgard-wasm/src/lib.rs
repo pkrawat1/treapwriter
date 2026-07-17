@@ -6,7 +6,7 @@
 //! `ChangeSet`/`Batch` payloads are opaque to JS — serialized with core's own
 //! serde format and only ever handed back unmodified.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wordgard_core::{AuthorId, Batch, Editor};
 
@@ -117,7 +117,7 @@ impl WgEditor {
     /// Deterministic hash of text + live authorship runs (convergence checks).
     #[wasm_bindgen(js_name = docHash)]
     pub fn doc_hash(&self) -> String {
-        self.inner.doc_hash()
+        format!("{:016x}", self.inner.doc_hash())
     }
 
     #[wasm_bindgen(js_name = collabVersion)]
@@ -131,7 +131,7 @@ impl WgEditor {
     pub fn collab_sendable(&self) -> Result<JsValue, JsError> {
         match self.inner.collab_sendable() {
             None => Ok(JsValue::NULL),
-            Some((version, batch)) => to_js(&WireSendable { version: version as f64, batch }),
+            Some(s) => to_js(&WireSendable { version: s.version as f64, batch: s.batch }),
         }
     }
 

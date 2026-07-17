@@ -33,9 +33,9 @@ python3 -m http.server 8737 --directory web
 ## Tests
 
 ```sh
-cargo test --workspace                          # unit + property + convergence tests
-node --test web/test/                           # JS mock backend tests
-node --test crates/wordgard-wasm/tests-node/    # collab protocol over the real WASM build
+cargo test --workspace                                            # unit + property + convergence
+node --test web/test/*.test.mjs                                   # JS mock backend tests
+node --test crates/wordgard-wasm/tests-node/collab.test.mjs       # collab protocol over real WASM
 ```
 
 The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been built, and shows which backend is active.
