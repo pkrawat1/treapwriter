@@ -7,6 +7,7 @@
 //! same version.
 
 use proptest::prelude::*;
+use wordgard_core::block::MAX_KIND;
 use wordgard_core::{AuthorId, CollabServer, Editor};
 
 /// The document authorship shared by the initial load across all participants.
@@ -120,13 +121,18 @@ proptest! {
             let from = (rf as usize) % (len + 1);
             let to = (rt as usize) % (len + 1);
             let (from, to) = (from.min(to), from.max(to));
-            // ~20% mark toggles; the rest text edits (inherit marks). Block-kind
-            // sets are covered by directed tests, not this fuzz: full convergence
-            // of per-line block structure under arbitrary concurrent line-splits
-            // is a documented v1.1 limitation (needs block kind to ride a boundary
-            // character through the mark/treap machinery). Text + authorship +
-            // marks convergence — the proven core — is what this fuzz guards.
-            if action % 5 == 0 {
+            // Text edits (inherit marks) are the majority; ~20% mark toggles
+            // and ~15% block-kind sets over a random line range run
+            // concurrently with them and with each other, so this fuzz
+            // exercises the OT/rebase paths for text, marks, AND block
+            // structure (including concurrent line-splits) all at once —
+            // block kind riding the opening-newline character through the
+            // same treap machinery as marks is what makes this converge.
+            let bucket = action % 20;
+            if bucket < 3 {
+                let kind = (action / 20) % (MAX_KIND + 1);
+                clients[ci].set_block_kind(from, to, kind, client_author(ci), time);
+            } else if bucket < 7 {
                 let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
                 let on = action & 0x40 != 0;
                 clients[ci].toggle_mark(from, to, bit, on, client_author(ci), time);
@@ -206,6 +212,44 @@ fn concurrent_block_set_and_insert_converge() {
     assert_eq!(a.block_kind(0), 1);
     assert_eq!(b.block_kind(0), 1);
     assert_eq!(a.block_kind(1), 0);
+}
+
+#[test]
+fn concurrent_split_of_kinded_line_converges() {
+    let mut server = CollabServer::new();
+    let mut a = Editor::new();
+    a.load("one\ntwo\nthree", INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load("one\ntwo\nthree", INIT_AUTHOR);
+
+    // Establish a converged baseline: line1 ("two") starts as a quote.
+    a.set_block_kind(4, 4, 7 /* QUOTE */, 1, 1.0);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    assert_eq!(a.block_kind(1), 7);
+    assert_eq!(b.block_kind(1), 7);
+
+    // A re-kinds line1 to H1; B concurrently SPLITS that same line ("two" ->
+    // "t"/"wo") — neither has seen the other's op yet.
+    a.set_block_kind(4, 4, 1 /* H1 */, 1, 2.0);
+    b.apply_edit(5, 5, "\n", 2, 2.0, None); // "one\nt\nwo\nthree"
+
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    for _ in 0..4 {
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+    }
+
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert_eq!(a.text(0, a.len()), "one\nt\nwo\nthree");
+    // The split's first half ("t") is still anchored on line1's original
+    // opening newline, so it picks up the re-kind (H1); the split-off second
+    // half ("wo") opens on the freshly inserted newline, kind 0 (paragraph).
+    assert_eq!(a.block_kind(1), 1);
+    assert_eq!(a.block_kind(2), 0);
+    assert_eq!(b.block_kind(1), 1);
+    assert_eq!(b.block_kind(2), 0);
 }
 
 #[test]

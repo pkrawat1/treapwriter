@@ -673,8 +673,14 @@ proptest! {
 
 // ---------------------------------------------------------------------------
 // Block kinds: the editor's per-line kinds match an independent UTF-16 oracle
-// under random text edits + block-kind sets. The oracle re-derives kinds with
-// the documented rule (new lines inherit the split line; a merge keeps the head).
+// under random text edits + block-kind sets. The oracle states the
+// opening-newline rule directly: line L's kind is the kind of the character
+// immediately before it (line 0 has no such character, so it's a scalar).
+// Tracking a per-unit kind byte in lockstep with the text — inserted units
+// always 0, deleted units' kind simply dropped along with them — is what
+// encodes "split inserts a paragraph break" and "merge drops the opening
+// newline" with no special-case splice code, exactly mirroring how the real
+// `AuthorTree` carries `kind` beside `marks`.
 // ---------------------------------------------------------------------------
 
 fn nl_before(u: &[u16], pos: usize) -> usize {
@@ -688,6 +694,48 @@ fn snap_u16(u: &[u16], pos: usize) -> usize {
     } else {
         p
     }
+}
+
+/// Position right after the `line`-th newline (mirrors `Doc::pos_of_line`);
+/// line 0 is always position 0. Only ever called with a `line` known to exist.
+fn pos_of_line_u16(u: &[u16], line: usize) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    let mut seen = 0usize;
+    for (i, &c) in u.iter().enumerate() {
+        if c == 10 {
+            seen += 1;
+            if seen == line {
+                return i + 1;
+            }
+        }
+    }
+    u.len()
+}
+
+/// Lines touched by half-open content range `[f, t)` (mirrors
+/// `Editor::block_lines`): the range excludes `t` itself, so the last touched
+/// position is `t - 1`, not `t`.
+fn block_lines_u16(u: &[u16], f: usize, t: usize) -> (usize, usize) {
+    let l0 = nl_before(u, f);
+    let l1 = nl_before(u, t.saturating_sub(1).max(f)).max(l0);
+    (l0, l1)
+}
+
+/// Read every line's kind off the oracle's per-unit `kd` array + `first_line`
+/// scalar (the independent equivalent of `Editor::block_kind` over `0..line_count`).
+fn oracle_kinds(u: &[u16], kd: &[u8], first_line: u8) -> Vec<u8> {
+    let lines = nl_before(u, u.len()) + 1;
+    (0..lines)
+        .map(|l| {
+            if l == 0 {
+                first_line
+            } else {
+                kd[pos_of_line_u16(u, l) - 1]
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -716,7 +764,10 @@ proptest! {
         let mut e = Editor::new();
         e.load(&init, a0);
         let mut u: Vec<u16> = init.encode_utf16().collect();
-        let mut k: Vec<u8> = vec![0u8; nl_before(&u, u.len()) + 1];
+        // Per-unit kind, parallel to `u` (mirrors the treap's `marks`-like
+        // `kind` field). Loaded text is always kind 0, same as `Node::live`.
+        let mut kd: Vec<u8> = vec![0u8; u.len()];
+        let mut first_line = 0u8;
 
         for opv in ops {
             match opv {
@@ -724,17 +775,16 @@ proptest! {
                     let (f, t) = clamp_range(f, t, u.len());
                     let f = snap_u16(&u, f);
                     let t = snap_u16(&u, t).max(f);
-                    let l0 = nl_before(&u, f);
-                    let l1 = nl_before(&u, t);
-                    let nl = ins.matches('\n').count();
-                    // Oracle kind splice (mirrors Editor::recompute_kinds).
-                    let mut nk = Vec::with_capacity(k.len());
-                    nk.extend_from_slice(&k[..=l0]);
-                    for _ in 0..nl { nk.push(k[l0]); }
-                    nk.extend_from_slice(&k[l1 + 1..]);
-                    k = nk;
-                    // Oracle text splice.
                     let ins_u: Vec<u16> = ins.encode_utf16().collect();
+                    // Oracle kind splice: retained units keep their kind,
+                    // deleted units' kind is dropped with them, inserted
+                    // units are always kind 0.
+                    let mut nkd = Vec::with_capacity(kd.len() + ins_u.len());
+                    nkd.extend_from_slice(&kd[..f]);
+                    nkd.extend(std::iter::repeat(0u8).take(ins_u.len()));
+                    nkd.extend_from_slice(&kd[t..]);
+                    kd = nkd;
+                    // Oracle text splice.
                     let mut nu = Vec::with_capacity(u.len() + ins_u.len());
                     nu.extend_from_slice(&u[..f]);
                     nu.extend_from_slice(&ins_u);
@@ -746,17 +796,20 @@ proptest! {
                     let (f, t) = clamp_range(f, t, u.len());
                     let f = snap_u16(&u, f);
                     let t = snap_u16(&u, t).max(f);
-                    let l0 = nl_before(&u, f);
-                    let l1 = nl_before(&u, t);
-                    for slot in k.iter_mut().take(l1 + 1).skip(l0) {
-                        *slot = kind;
+                    let (l0, l1) = block_lines_u16(&u, f, t);
+                    for line in l0..=l1 {
+                        if line == 0 {
+                            first_line = kind;
+                        } else {
+                            kd[pos_of_line_u16(&u, line) - 1] = kind;
+                        }
                     }
                     e.set_block_kind(f, t, kind, au, 0.0);
                 }
             }
 
             let ek: Vec<u8> = (0..e.line_count()).map(|l| e.block_kind(l)).collect();
-            prop_assert_eq!(&ek, &k);
+            prop_assert_eq!(&ek, &oracle_kinds(&u, &kd, first_line));
             prop_assert_eq!(e.text(0, e.len()), String::from_utf16(&u).unwrap());
             prop_assert!(e.check_invariants());
         }

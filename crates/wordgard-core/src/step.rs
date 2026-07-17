@@ -15,7 +15,17 @@
 use serde::{Deserialize, Serialize};
 
 use crate::block::BlockKind;
-use crate::change::{Assoc, ChangeSet};
+use crate::change::{ChangeSet, Section};
+
+/// Where a `Step::Block` targets: line 0's position-independent scalar (it has
+/// no opening newline to ride), or a specific newline character by content
+/// position (that line's opening `\n`, the one immediately before it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockAt {
+    Line0,
+    Newline(usize),
+}
 
 /// One collaborative step.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,16 +44,16 @@ pub enum Step {
         /// on invert. Each `(len, bit_set)` covers consecutive live units.
         prev: Vec<(usize, bool)>,
     },
-    /// Set the block kind of every line touched by `[from, to)`. `from`/`to` are
-    /// content positions (so they rebase through concurrent text edits); the
-    /// affected lines are resolved on the current document at apply time. `prev`
-    /// captures the touched lines' kinds for exact local inversion; peers apply
-    /// the uniform `kind` (kind is what converges).
+    /// Set one line's block kind. `at` names the line: `Line0` is the
+    /// position-independent scalar, `Newline(p)` is the opening-newline
+    /// character at content position `p`. Riding a real character through
+    /// `Replace` (as a point map, see [`map_char_over_replace`]) is what makes
+    /// this converge under concurrent line-splits — the same mechanism that
+    /// makes `Mark` converge. `prev` is the single prior kind, for local invert.
     Block {
-        from: usize,
-        to: usize,
+        at: BlockAt,
         kind: BlockKind,
-        prev: Vec<(usize, BlockKind)>,
+        prev: BlockKind,
     },
 }
 
@@ -53,7 +63,7 @@ impl Step {
         match self {
             Step::Replace(cs) => cs.is_empty(),
             Step::Mark { from, to, .. } => from >= to,
-            // A Block always targets at least the line at `from`.
+            // A Block always targets exactly one line.
             Step::Block { .. } => false,
         }
     }
@@ -79,14 +89,11 @@ impl Step {
                 on: !on,
                 prev: prev.clone(),
             },
-            // Block inversion restores `prev`; the uniform `kind` becomes the
-            // first prior kind (best-effort for peers). The `Editor` undo path
-            // applies `prev` exactly and does not rely on this uniform kind.
-            Step::Block { from, to, prev, .. } => Step::Block {
-                from: *from,
-                to: *to,
-                kind: prev.first().map(|&(_, k)| k).unwrap_or(0),
-                prev: prev.clone(),
+            // Both directions are single kinds now, so invert is a plain swap.
+            Step::Block { at, kind, prev } => Step::Block {
+                at: *at,
+                kind: *prev,
+                prev: *kind,
             },
         }
     }
@@ -102,6 +109,16 @@ impl Step {
     /// - `Mark` over `Replace`    → range remapped: shrinks over deletions,
     ///   splits around insertions (foreign text is never restyled), `prev`
     ///   sliced per surviving segment; a fully-annihilated range drops out.
+    /// - `Block{Line0,..}` over `Replace`    → clone (position-independent).
+    /// - `Block{Newline(p),..}` over `Replace` → `p` remapped as a *point*
+    ///   (see [`map_char_over_replace`]); drops if that newline was deleted.
+    /// - `Block` over `Block` targeting the same slot → same overlap handling
+    ///   as `Mark`/`Mark` (see [`map_block_over_block`]): a "set" doesn't
+    ///   commute the way a `Replace` does, so this drop is what keeps a
+    ///   client's own pending Block step from being clobbered by a same-slot
+    ///   remote one before it confirms.
+    /// - `Block` over `Mark`, `Mark` over `Block` → clone (orthogonal fields
+    ///   of the same node; neither moves text nor conflicts with the other).
     pub fn map(&self, over: &Step, before: bool) -> Vec<Step> {
         match (self, over) {
             (Step::Replace(a), Step::Replace(b)) => vec![Step::Replace(a.map(b, before))],
@@ -132,37 +149,103 @@ impl Step {
             ) => map_mark_over_mark(*from, *to, *mark, *on, prev, *ofrom, *oto, *omark, before),
             (
                 Step::Block {
-                    from,
-                    to,
+                    at: BlockAt::Line0,
+                    kind,
+                    prev,
+                },
+                Step::Replace(_),
+            ) => vec![Step::Block {
+                at: BlockAt::Line0,
+                kind: *kind,
+                prev: *prev,
+            }],
+            (
+                Step::Block {
+                    at: BlockAt::Newline(p),
                     kind,
                     prev,
                 },
                 Step::Replace(b),
-            ) => map_block_over_replace(*from, *to, *kind, prev, b),
+            ) => match map_char_over_replace(*p, b) {
+                Some(np) => vec![Step::Block {
+                    at: BlockAt::Newline(np),
+                    kind: *kind,
+                    prev: *prev,
+                }],
+                None => vec![],
+            },
+            (Step::Block { at, kind, prev }, Step::Block { at: oat, .. }) => {
+                map_block_over_block(*at, *kind, *prev, *oat, before)
+            }
             // `over` moves no text (Mark/Block) → self's positions are unchanged.
             (_, Step::Mark { .. }) | (_, Step::Block { .. }) => vec![self.clone()],
         }
     }
 }
 
-/// Remap a `Block` step's `[from, to)` range through a concurrent `Replace`.
-/// The block set never moves text and never drops (it always resolves to at
-/// least one line at apply time); only its endpoints shift.
-fn map_block_over_replace(
-    from: usize,
-    to: usize,
+/// Map a single character position `p` through a concurrent `Replace`,
+/// treating `p` as a *point naming that character* rather than a gap: a
+/// `Retain` carries it through 1:1; a `Replace` that deletes it drops it
+/// (`None`); a `Replace` that only inserts (at or before `p`) shifts `p` right
+/// by the insert without ever "capturing" it, since insertions can't contain a
+/// pre-existing character. This is what lets a kinded newline survive a
+/// concurrent split/edit elsewhere on its line and land on the correct new
+/// position — the same character, wherever it now sits.
+fn map_char_over_replace(p: usize, over: &ChangeSet) -> Option<usize> {
+    let mut old_pos = 0usize;
+    let mut new_pos = 0usize;
+    for section in &over.sections {
+        match section {
+            Section::Retain(n) => {
+                if p < old_pos + n {
+                    return Some(new_pos + (p - old_pos));
+                }
+                old_pos += n;
+                new_pos += n;
+            }
+            Section::Replace {
+                del_len_u16,
+                ins_len_u16,
+                ..
+            } => {
+                if p < old_pos + del_len_u16 {
+                    return None; // p's character was deleted.
+                }
+                old_pos += del_len_u16;
+                new_pos += ins_len_u16;
+            }
+        }
+    }
+    None // p >= len_before: no such character.
+}
+
+/// Map a `Block` over a concurrent `Block`. Different targets, or the
+/// `before == false` direction (self keeps its value) -> clone. In the
+/// `before == true` direction — computing what the *incoming* step becomes
+/// once a pending same-target change is accounted for, exactly what
+/// `collab_receive` applies to the local doc — self is dropped when `at`
+/// matches, so the pending change's value isn't clobbered before it confirms.
+///
+/// This mirrors [`map_mark_over_mark`]'s overlap handling, and for the same
+/// reason: a uniform "set" is not a true OT transform (unlike `Replace`,
+/// which composes so that local-then-remote and remote-then-local-rebased
+/// always agree). Without this drop, a client's own unconfirmed Block step
+/// and a same-target remote Block step would apply in whatever order they
+/// happen to arrive locally, and the client's `own == true` batch-confirm
+/// path — which trusts the doc already reflects its own step and never
+/// re-applies it — would leave that client's doc showing the wrong one.
+fn map_block_over_block(
+    at: BlockAt,
     kind: BlockKind,
-    prev: &[(usize, BlockKind)],
-    over: &ChangeSet,
+    prev: BlockKind,
+    oat: BlockAt,
+    before: bool,
 ) -> Vec<Step> {
-    let nf = over.map_pos(from, Assoc::Before);
-    let nt = over.map_pos(to, Assoc::After).max(nf);
-    vec![Step::Block {
-        from: nf,
-        to: nt,
-        kind,
-        prev: prev.to_vec(),
-    }]
+    if before && at == oat {
+        vec![]
+    } else {
+        vec![Step::Block { at, kind, prev }]
+    }
 }
 
 /// Map a `Mark` over a concurrent `Mark`. Different bit, non-overlapping, or the
@@ -276,8 +359,6 @@ fn map_mark_over_replace(
     prev: &[(usize, bool)],
     over: &ChangeSet,
 ) -> Vec<Step> {
-    use crate::change::Section;
-
     let mut out: Vec<Step> = Vec::new();
     let mut old_pos = 0usize; // position in over's base doc
     let mut new_pos = 0usize; // position in over's result doc
@@ -404,10 +485,9 @@ struct MarkWire {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlockWire {
-    from: usize,
-    to: usize,
+    at: BlockAt,
     kind: BlockKind,
-    prev: Vec<(usize, BlockKind)>,
+    prev: BlockKind,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -435,16 +515,10 @@ impl Serialize for Step {
                 on: *on,
                 prev: prev.clone(),
             }),
-            Step::Block {
-                from,
-                to,
-                kind,
-                prev,
-            } => StepWire::Block(BlockWire {
-                from: *from,
-                to: *to,
+            Step::Block { at, kind, prev } => StepWire::Block(BlockWire {
+                at: *at,
                 kind: *kind,
-                prev: prev.clone(),
+                prev: *prev,
             }),
         };
         w.serialize(s)
@@ -463,8 +537,7 @@ impl<'de> Deserialize<'de> for Step {
                 prev: m.prev,
             },
             StepWire::Block(b) => Step::Block {
-                from: b.from,
-                to: b.to,
+                at: b.at,
                 kind: b.kind,
                 prev: b.prev,
             },
@@ -600,6 +673,126 @@ mod tests {
     }
 
     #[test]
+    fn block_invert_swaps_kind_and_prev() {
+        let s = Step::Block {
+            at: BlockAt::Newline(4),
+            kind: 2,
+            prev: 0,
+        };
+        assert_eq!(
+            s.invert(),
+            Step::Block {
+                at: BlockAt::Newline(4),
+                kind: 0,
+                prev: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn block_line0_over_replace_is_clone() {
+        // Line0 is position-independent: any concurrent edit leaves it alone.
+        let over = Step::Replace(ChangeSet::replace(6, 0, 6, "anything"));
+        let b = Step::Block {
+            at: BlockAt::Line0,
+            kind: 1,
+            prev: 0,
+        };
+        assert_eq!(b.map(&over, false), vec![b.clone()]);
+        assert_eq!(b.map(&over, true), vec![b]);
+    }
+
+    #[test]
+    fn block_newline_over_replace_shifts_with_a_preceding_insert() {
+        // over inserts "XY" at 0 in a 6-unit doc; the Block targets the
+        // newline that was at position 3 — it's the same character, now 2
+        // units further right.
+        let over = Step::Replace(ChangeSet::replace(6, 0, 0, "XY"));
+        let b = Step::Block {
+            at: BlockAt::Newline(3),
+            kind: 1,
+            prev: 0,
+        };
+        assert_eq!(
+            b.map(&over, false),
+            vec![Step::Block {
+                at: BlockAt::Newline(5),
+                kind: 1,
+                prev: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn block_newline_over_replace_drops_when_newline_deleted() {
+        // over deletes [2,5) of a 6-unit doc, which swallows the newline at 3.
+        let over = Step::Replace(ChangeSet::replace(6, 2, 5, ""));
+        let b = Step::Block {
+            at: BlockAt::Newline(3),
+            kind: 1,
+            prev: 0,
+        };
+        assert!(b.map(&over, false).is_empty());
+    }
+
+    #[test]
+    fn block_over_block_same_target_drops_when_before() {
+        // `before == true`: computing what a remote step becomes on top of a
+        // pending same-target local one — the remote is dropped so it doesn't
+        // clobber the local doc before the local step confirms (see
+        // `map_block_over_block`'s doc comment for why this matters).
+        let remote = Step::Block {
+            at: BlockAt::Line0,
+            kind: 2,
+            prev: 0,
+        };
+        let local = Step::Block {
+            at: BlockAt::Line0,
+            kind: 10,
+            prev: 0,
+        };
+        assert!(remote.map(&local, true).is_empty());
+        // The other direction (local kept as-is so it can be resubmitted)
+        // stays a clone.
+        assert_eq!(remote.map(&local, false), vec![remote.clone()]);
+    }
+
+    #[test]
+    fn block_over_block_different_target_is_clone() {
+        let a = Step::Block {
+            at: BlockAt::Line0,
+            kind: 2,
+            prev: 0,
+        };
+        let b = Step::Block {
+            at: BlockAt::Newline(4),
+            kind: 10,
+            prev: 0,
+        };
+        assert_eq!(a.map(&b, true), vec![a.clone()]);
+        assert_eq!(a.map(&b, false), vec![a]);
+    }
+
+    #[test]
+    fn block_newline_over_replace_survives_a_later_edit() {
+        // over edits after the targeted newline (position 3) — unaffected.
+        let over = Step::Replace(ChangeSet::replace(6, 4, 6, "Z"));
+        let b = Step::Block {
+            at: BlockAt::Newline(3),
+            kind: 1,
+            prev: 0,
+        };
+        assert_eq!(
+            b.map(&over, false),
+            vec![Step::Block {
+                at: BlockAt::Newline(3),
+                kind: 1,
+                prev: 0,
+            }]
+        );
+    }
+
+    #[test]
     fn serde_replace_is_plain_changeset() {
         let step = Step::Replace(ChangeSet::replace(3, 0, 0, "hi"));
         let json = serde_json::to_string(&step).unwrap();
@@ -622,5 +815,26 @@ mod tests {
         assert!(json.contains("\"mark\""));
         let back: Step = serde_json::from_str(&json).unwrap();
         assert_eq!(back, step);
+    }
+
+    #[test]
+    fn serde_block_round_trip() {
+        for step in [
+            Step::Block {
+                at: BlockAt::Line0,
+                kind: 3,
+                prev: 0,
+            },
+            Step::Block {
+                at: BlockAt::Newline(7),
+                kind: 0,
+                prev: 3,
+            },
+        ] {
+            let json = serde_json::to_string(&step).unwrap();
+            assert!(json.contains("\"block\""));
+            let back: Step = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, step);
+        }
     }
 }

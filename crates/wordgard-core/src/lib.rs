@@ -23,7 +23,7 @@ pub mod step;
 pub mod text;
 
 pub use authorship::{AuthorTree, Deletion};
-pub use block::{block_name, BlockKind, BlockKinds};
+pub use block::{block_name, BlockKind};
 pub use change::{Assoc, AuthorId, ChangeSet, Section};
 pub use collab::{Batch, CollabClient, CollabServer, Sendable};
 pub use editor::{BlockData, Editor, LineData, LogEntry, LogKind};
