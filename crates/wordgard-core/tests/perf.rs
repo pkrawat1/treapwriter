@@ -31,9 +31,9 @@ fn thousand_edits_on_2mb_doc() {
         let pos = (next() as usize) % (len + 1);
         if i % 4 == 0 && len > 0 {
             let from = pos.min(len - 1);
-            e.apply_edit(from, from + 1, "", 2, i as f64);
+            e.apply_edit(from, from + 1, "", 2, i as f64, None);
         } else {
-            e.apply_edit(pos, pos, "x", 2, i as f64);
+            e.apply_edit(pos, pos, "x", 2, i as f64, None);
         }
     }
     let elapsed = start.elapsed();

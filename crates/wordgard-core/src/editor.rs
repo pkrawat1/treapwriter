@@ -11,15 +11,25 @@ use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
-use crate::collab::{compose_all, Batch, CollabClient, Sendable};
+use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
+use crate::marks::{mark_name, Marks};
+use crate::step::{rebase_lists, Step};
 use crate::text::Doc;
 
-/// A rendered line: text plus coalesced authorship spans (UTF-16 run lengths).
+/// A rendered line: text plus coalesced authorship+marks spans. Each span is
+/// `(len_utf16, author, marks)`; adjacent spans differ in author or marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineData {
     pub text: String,
-    pub spans: Vec<(u32, AuthorId)>,
+    pub spans: Vec<(u32, AuthorId, u8)>,
+}
+
+/// Whether a change-log entry was a text edit or a mark toggle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogKind {
+    Edit,
+    Mark,
 }
 
 /// One entry in the change log (most-recent-first via `change_log`).
@@ -27,7 +37,8 @@ pub struct LineData {
 pub struct LogEntry {
     pub author: AuthorId,
     pub time_ms: f64,
-    /// Old-doc position of the first modified section.
+    pub kind: LogKind,
+    /// Old-doc position of the first modified section (or the mark range start).
     pub from: usize,
     pub ins_len: usize,
     pub del_len: usize,
@@ -110,9 +121,11 @@ impl Editor {
                     if !insert.is_empty() {
                         self.doc.insert(from, insert);
                     }
-                    let ins_auth: Vec<(usize, AuthorId)> = match insert_spans {
-                        Some(sp) => sp.clone(),
-                        None if *ins_len_u16 > 0 => vec![(*ins_len_u16, default_author)],
+                    // Inserted text carries no marks here (marks travel as
+                    // separate `Step::Mark`s so they converge deterministically).
+                    let ins_auth: Vec<(usize, AuthorId, u8)> = match insert_spans {
+                        Some(sp) => sp.iter().map(|&(l, a)| (l, a, 0)).collect(),
+                        None if *ins_len_u16 > 0 => vec![(*ins_len_u16, default_author, 0)],
                         None => vec![],
                     };
                     let del_actual = removed_text.encode_utf16().count();
@@ -135,8 +148,10 @@ impl Editor {
     }
 
     /// Apply a local edit: replace `[from, to)` with `text`, attributed to
-    /// `author`. Returns the new document length. Records history + unconfirmed
-    /// + log.
+    /// `author`. `marks` is the inserted text's marks: `Some(m)` is exact,
+    /// `None` inherits from the char left of the insertion (pos 0 -> right; empty
+    /// doc -> none). Returns the new document length. Records history +
+    /// unconfirmed + log.
     pub fn apply_edit(
         &mut self,
         from: usize,
@@ -144,53 +159,207 @@ impl Editor {
         text: &str,
         author: AuthorId,
         time_ms: f64,
+        marks: Option<u8>,
     ) -> usize {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
+        let ins_len = text.encode_utf16().count();
+        // Resolve insert marks against the *pre-edit* doc.
+        let resolved = match marks {
+            Some(m) => m & Marks::ALL,
+            None => self.inherit_marks(from, to),
+        };
+
         let cs = ChangeSet::replace(self.doc.len(), from, to, text);
         let applied = self.apply_change(&cs, author, true);
+
+        // A no-op edit (empty insert at a caret) records nothing — an empty step
+        // in `unconfirmed` would only complicate the step-list rebase.
+        if applied.is_empty() {
+            return self.doc.len();
+        }
 
         // Successive-states model: the new inverse is over the current doc, so
         // existing entries need no remapping. A new local edit clears redo.
         self.history.clear_redo();
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
-        self.history.push_undo(inv);
+        self.history.push_undo(Step::Replace(inv));
 
         self.collab.author = author;
-        self.collab.unconfirmed.push(applied.clone());
+        self.collab.unconfirmed.push(Step::Replace(applied.clone()));
         self.local_author = author;
         self.last_time = time_ms;
-        self.push_log(&applied, author, time_ms);
+        self.push_log_replace(&applied, author, time_ms);
+
+        // Emit the insert's resolved marks as follow-up Mark steps (one per bit)
+        // so marks travel and rebase as normal steps rather than riding in the
+        // ChangeSet. Not separately logged — they are part of this edit.
+        if ins_len > 0 && resolved != 0 {
+            for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+                if resolved & bit != 0 {
+                    self.apply_mark_internal(
+                        from,
+                        from + ins_len,
+                        bit,
+                        true,
+                        author,
+                        time_ms,
+                        false,
+                    );
+                }
+            }
+        }
         self.doc.len()
     }
 
-    /// Undo the most recent local change. Returns the caret position after undo,
-    /// or `None` if nothing to undo. The applied undo also propagates to peers.
-    pub fn undo(&mut self) -> Option<usize> {
-        let inv = self.history.pop_undo()?;
-        let applied = self.apply_change(&inv, self.local_author, true);
-        let caret = change_end_pos(&applied);
-        let mut redo_entry = applied.invert();
-        redo_entry.fill_insert_author(self.local_author);
-        self.history.push_redo(redo_entry);
-        self.collab.unconfirmed.push(applied.clone());
-        self.push_log(&applied, self.local_author, self.last_time);
-        Some(caret)
+    /// Toggle a single `mark` bit over `[from, to)` (set if `on`), attributed to
+    /// `author`. Positions are clamped+snapped like [`Editor::apply_edit`].
+    /// Records history + unconfirmed + a `Mark`-kind log entry.
+    pub fn toggle_mark(
+        &mut self,
+        from: usize,
+        to: usize,
+        mark: u8,
+        on: bool,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        let from = self.doc.snap(from);
+        let to = self.doc.snap(to).max(from);
+        let mark = mark & Marks::ALL;
+        if from < to && mark != 0 {
+            self.history.clear_redo();
+            self.apply_mark_internal(from, to, mark, on, author, time_ms, true);
+            self.collab.author = author;
+        }
+        self.doc.len()
     }
 
-    /// Redo the most recently undone local change. Returns the caret position,
-    /// or `None`.
+    /// Set one mark bit over a live range, capturing `prev` for inversion, and
+    /// record it as a `Step` in history + unconfirmed (log only when `log`).
+    #[allow(clippy::too_many_arguments)]
+    fn apply_mark_internal(
+        &mut self,
+        from: usize,
+        to: usize,
+        mark: u8,
+        on: bool,
+        author: AuthorId,
+        time_ms: f64,
+        log: bool,
+    ) {
+        if from >= to || mark == 0 {
+            return;
+        }
+        let prev = self.authors.bit_runs(from, to, mark);
+        self.authors.set_bit(from, to, mark, on);
+        let fwd = Step::Mark {
+            from,
+            to,
+            mark,
+            on,
+            prev,
+        };
+        self.history.push_undo(fwd.invert());
+        self.collab.unconfirmed.push(fwd);
+        self.local_author = author;
+        self.last_time = time_ms;
+        if log {
+            self.push_log_mark(from, to, mark, on, author, time_ms);
+        }
+    }
+
+    /// Undo the most recent local step. Returns the caret position after undo,
+    /// or `None` if nothing to undo. The applied undo also propagates to peers.
+    pub fn undo(&mut self) -> Option<usize> {
+        match self.history.pop_undo()? {
+            Step::Replace(inv) => {
+                let applied = self.apply_change(&inv, self.local_author, true);
+                let caret = change_end_pos(&applied);
+                let mut redo_entry = applied.invert();
+                redo_entry.fill_insert_author(self.local_author);
+                self.history.push_redo(Step::Replace(redo_entry));
+                self.collab.unconfirmed.push(Step::Replace(applied.clone()));
+                self.push_log_replace(&applied, self.local_author, self.last_time);
+                Some(caret)
+            }
+            Step::Mark {
+                from,
+                to,
+                mark,
+                on,
+                prev,
+            } => {
+                // Restore the captured prior runs (exact inverse).
+                self.authors.apply_bit_runs(from, &prev, mark);
+                let redo_entry = Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev: prev.clone(),
+                }
+                .invert(); // re-toggle on redo
+                self.history.push_redo(redo_entry);
+                self.collab.unconfirmed.push(Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev,
+                });
+                self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
+                Some(to.min(self.doc.len()))
+            }
+        }
+    }
+
+    /// Redo the most recently undone local step. Returns the caret position, or
+    /// `None`.
     pub fn redo(&mut self) -> Option<usize> {
-        let entry = self.history.pop_redo()?;
-        let applied = self.apply_change(&entry, self.local_author, true);
-        let caret = change_end_pos(&applied);
-        let mut undo_entry = applied.invert();
-        undo_entry.fill_insert_author(self.local_author);
-        self.history.push_undo(undo_entry);
-        self.collab.unconfirmed.push(applied.clone());
-        self.push_log(&applied, self.local_author, self.last_time);
-        Some(caret)
+        match self.history.pop_redo()? {
+            Step::Replace(entry) => {
+                let applied = self.apply_change(&entry, self.local_author, true);
+                let caret = change_end_pos(&applied);
+                let mut undo_entry = applied.invert();
+                undo_entry.fill_insert_author(self.local_author);
+                self.history.push_undo(Step::Replace(undo_entry));
+                self.collab.unconfirmed.push(Step::Replace(applied.clone()));
+                self.push_log_replace(&applied, self.local_author, self.last_time);
+                Some(caret)
+            }
+            Step::Mark {
+                from,
+                to,
+                mark,
+                on,
+                prev,
+            } => {
+                // Re-apply the forward toggle uniformly; stash the restore form
+                // (on flipped) so a following undo restores `prev` exactly.
+                self.authors.set_bit(from, to, mark, on);
+                self.history.push_undo(
+                    Step::Mark {
+                        from,
+                        to,
+                        mark,
+                        on,
+                        prev: prev.clone(),
+                    }
+                    .invert(),
+                );
+                self.collab.unconfirmed.push(Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev,
+                });
+                self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
+                Some(to.min(self.doc.len()))
+            }
+        }
     }
 
     // -- queries ------------------------------------------------------------
@@ -219,9 +388,59 @@ impl Editor {
         self.doc.slice(from, to)
     }
 
-    /// Coalesced authorship runs over `[from, to)` (used by rendering + tests).
+    /// Coalesced authorship runs over `[from, to)` (author only; marks folded
+    /// out). Used by tests and callers that care only about attribution.
     pub fn spans(&self, from: usize, to: usize) -> Vec<(usize, AuthorId)> {
+        let mut out: Vec<(usize, AuthorId)> = Vec::new();
+        for (len, a, _m) in self.authors.project(from, to) {
+            match out.last_mut() {
+                Some((n, au)) if *au == a => *n += len,
+                _ => out.push((len, a)),
+            }
+        }
+        out
+    }
+
+    /// Coalesced `(len, author, marks)` runs over `[from, to)` (rendering + tests).
+    pub fn mark_spans(&self, from: usize, to: usize) -> Vec<(usize, AuthorId, u8)> {
         self.authors.project(from, to)
+    }
+
+    /// Sticky-caret marks at `pos`: the char left of `pos` (pos 0 -> right;
+    /// empty doc -> none). This is what an insertion at `pos` inherits.
+    pub fn marks_at(&self, pos: usize) -> u8 {
+        let len = self.doc.len();
+        if len == 0 {
+            return 0;
+        }
+        let pos = self.doc.snap(pos).min(len);
+        if pos > 0 {
+            self.marks_at_unit(pos - 1)
+        } else {
+            self.marks_at_unit(0)
+        }
+    }
+
+    fn marks_at_unit(&self, unit: usize) -> u8 {
+        self.authors
+            .project(unit, unit + 1)
+            .first()
+            .map(|&(_, _, m)| m)
+            .unwrap_or(0)
+    }
+
+    /// Marks an insert at `[from, to)` inherits when `apply_edit`'s `marks` is
+    /// `None`: char left of `from` (from 0 -> the char right of the deletion;
+    /// nothing survives -> none).
+    fn inherit_marks(&self, from: usize, to: usize) -> u8 {
+        let len = self.doc.len();
+        if from > 0 {
+            self.marks_at_unit(from - 1)
+        } else if to < len {
+            self.marks_at_unit(to)
+        } else {
+            0
+        }
     }
 
     /// Viewport lines `[from_line, to_line)`: text + authorship spans. Computed
@@ -240,13 +459,13 @@ impl Editor {
         for line in from_line..to_line {
             let text = self.doc.line_text(line);
             let mut llen = self.doc.line_len(line);
-            let mut spans: Vec<(u32, AuthorId)> = Vec::new();
+            let mut spans: Vec<(u32, AuthorId, u8)> = Vec::new();
             while llen > 0 && ri < runs.len() {
-                let (rlen, author) = runs[ri];
+                let (rlen, author, marks) = runs[ri];
                 let take = (rlen - roff).min(llen);
                 match spans.last_mut() {
-                    Some(last) if last.1 == author => last.0 += take as u32,
-                    _ => spans.push((take as u32, author)),
+                    Some(last) if last.1 == author && last.2 == marks => last.0 += take as u32,
+                    _ => spans.push((take as u32, author, marks)),
                 }
                 roff += take;
                 llen -= take;
@@ -282,7 +501,7 @@ impl Editor {
         }
         h ^= 0xff;
         h = h.wrapping_mul(PRIME);
-        for (len, author) in self.authors.project(0, self.doc.len()) {
+        for (len, author, marks) in self.authors.project(0, self.doc.len()) {
             for b in (len as u64).to_le_bytes() {
                 h ^= b as u64;
                 h = h.wrapping_mul(PRIME);
@@ -291,6 +510,8 @@ impl Editor {
                 h ^= b as u64;
                 h = h.wrapping_mul(PRIME);
             }
+            h ^= marks as u64;
+            h = h.wrapping_mul(PRIME);
         }
         h
     }
@@ -332,34 +553,63 @@ impl Editor {
         }
 
         self.collab.version += batch.changes.len() as u64;
-        let Some(b_all) = compose_all(&batch.changes) else {
+        if batch.changes.is_empty() {
             return positions.to_vec();
-        };
-
-        // Rebase ladder: map the remote past each unconfirmed local change
-        // (authority-first), and each local change past the remote.
-        let mut b_cur = b_all;
-        let mut new_unconf = Vec::with_capacity(self.collab.unconfirmed.len());
-        for u_i in &self.collab.unconfirmed {
-            let u_mapped = u_i.map(&b_cur, false);
-            let b_next = b_cur.map(u_i, true);
-            new_unconf.push(u_mapped);
-            b_cur = b_next;
         }
-        self.collab.unconfirmed = new_unconf;
 
-        // b_cur is now the remote change over the current document.
-        let applied = self.apply_change(&b_cur, batch.author, true);
+        // Rebase the local unconfirmed step-list against the remote step-list
+        // (remote = authority, so local's insertion tie-break is `before=false`).
+        let (u_new, r_applied) = rebase_lists(&self.collab.unconfirmed, &batch.changes, false);
+        self.collab.unconfirmed = u_new;
+
+        // Apply the rebased remote steps, in order, to the current document.
+        let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
+        for step in r_applied {
+            applied.push(self.apply_step_remote(step, batch.author));
+        }
         self.history.rebase_over(&applied);
+
         positions
             .iter()
-            .map(|&p| applied.map_pos(p, Assoc::After))
+            .map(|&p| {
+                let mut q = p;
+                for s in &applied {
+                    if let Step::Replace(cs) = s {
+                        q = cs.map_pos(q, Assoc::After);
+                    }
+                }
+                q
+            })
             .collect()
+    }
+
+    /// Apply one rebased remote step (`Replace` -> doc/authors; `Mark` -> one
+    /// bit set uniformly), returning the filled step for history rebasing.
+    fn apply_step_remote(&mut self, step: Step, author: AuthorId) -> Step {
+        match step {
+            Step::Replace(cs) => Step::Replace(self.apply_change(&cs, author, true)),
+            Step::Mark {
+                from,
+                to,
+                mark,
+                on,
+                prev,
+            } => {
+                self.authors.set_bit(from, to, mark, on);
+                Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev,
+                }
+            }
+        }
     }
 
     // -- internals ----------------------------------------------------------
 
-    fn push_log(&mut self, cs: &ChangeSet, author: AuthorId, time_ms: f64) {
+    fn push_log_replace(&mut self, cs: &ChangeSet, author: AuthorId, time_ms: f64) {
         let mut old_pos = 0usize;
         let mut from = None;
         let mut ins = 0usize;
@@ -392,9 +642,35 @@ impl Editor {
         self.log.push_front(LogEntry {
             author,
             time_ms,
+            kind: LogKind::Edit,
             from: from.unwrap_or(0),
             ins_len: ins,
             del_len: del,
+            preview,
+        });
+        if self.log.len() > LOG_CAP {
+            self.log.truncate(LOG_CAP);
+        }
+    }
+
+    fn push_log_mark(
+        &mut self,
+        from: usize,
+        _to: usize,
+        mark: u8,
+        on: bool,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let name = mark_name(mark).unwrap_or("mark");
+        let preview = format!("{}{}", if on { '+' } else { '-' }, name);
+        self.log.push_front(LogEntry {
+            author,
+            time_ms,
+            kind: LogKind::Mark,
+            from,
+            ins_len: 0,
+            del_len: 0,
             preview,
         });
         if self.log.len() > LOG_CAP {
@@ -432,7 +708,7 @@ mod tests {
         let mut e = Editor::new();
         e.load("hello world", 1);
         assert_eq!(e.len(), 11);
-        e.apply_edit(5, 5, ",", 2, 1.0); // "hello, world"
+        e.apply_edit(5, 5, ",", 2, 1.0, None); // "hello, world"
         assert_eq!(e.text(0, e.len()), "hello, world");
         assert_eq!(e.spans(0, e.len()), vec![(5, 1), (1, 2), (6, 1)]);
         assert!(e.check_invariants());
@@ -442,7 +718,7 @@ mod tests {
     fn undo_redo_restores_text_and_authorship() {
         let mut e = Editor::new();
         e.load("abc", 1);
-        e.apply_edit(3, 3, "XYZ", 2, 1.0); // "abcXYZ"
+        e.apply_edit(3, 3, "XYZ", 2, 1.0, None); // "abcXYZ"
         assert_eq!(e.text(0, e.len()), "abcXYZ");
         assert_eq!(e.spans(0, e.len()), vec![(3, 1), (3, 2)]);
         let caret = e.undo().unwrap();
@@ -459,8 +735,8 @@ mod tests {
     fn undo_restores_deleted_authorship() {
         let mut e = Editor::new();
         e.load("hello", 1);
-        e.apply_edit(0, 0, "X", 2, 1.0); // "Xhello": X=2, hello=1
-        e.apply_edit(2, 4, "", 3, 2.0); // delete "el" (author 1) → "Xhlo"
+        e.apply_edit(0, 0, "X", 2, 1.0, None); // "Xhello": X=2, hello=1
+        e.apply_edit(2, 4, "", 3, 2.0, None); // delete "el" (author 1) → "Xhlo"
         assert_eq!(e.text(0, e.len()), "Xhlo");
         e.undo().unwrap(); // restores "el" with author 1
         assert_eq!(e.text(0, e.len()), "Xhello");
@@ -471,20 +747,20 @@ mod tests {
     fn lines_split_spans() {
         let mut e = Editor::new();
         e.load("ab\ncd", 1);
-        e.apply_edit(3, 3, "Z", 2, 1.0); // "ab\nZcd": line1="Zcd"
+        e.apply_edit(3, 3, "Z", 2, 1.0, None); // "ab\nZcd": line1="Zcd"
         let lines = e.lines(0, e.line_count());
         assert_eq!(lines[0].text, "ab\n");
-        assert_eq!(lines[0].spans, vec![(3, 1)]);
+        assert_eq!(lines[0].spans, vec![(3, 1, 0)]);
         assert_eq!(lines[1].text, "Zcd");
-        assert_eq!(lines[1].spans, vec![(1, 2), (2, 1)]);
+        assert_eq!(lines[1].spans, vec![(1, 2, 0), (2, 1, 0)]);
     }
 
     #[test]
     fn change_log_newest_first() {
         let mut e = Editor::new();
         e.load("", 1);
-        e.apply_edit(0, 0, "a", 1, 1.0);
-        e.apply_edit(1, 1, "b", 2, 2.0);
+        e.apply_edit(0, 0, "a", 1, 1.0, None);
+        e.apply_edit(1, 1, "b", 2, 2.0, None);
         let log = e.change_log(10);
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].author, 2);
@@ -497,7 +773,7 @@ mod tests {
     fn deletions_tracked() {
         let mut e = Editor::new();
         e.load("hello", 1);
-        e.apply_edit(1, 3, "", 2, 1.0); // delete "el"
+        e.apply_edit(1, 3, "", 2, 1.0, None); // delete "el"
         let dels = e.deletions(0, e.len());
         assert_eq!(dels.len(), 1);
         assert_eq!(dels[0].text, "el");
@@ -510,7 +786,7 @@ mod tests {
         e.load("a🦀b", 1);
         assert_eq!(e.len(), 4);
         // Insert at the middle of the surrogate (pos 2) → snaps to 1.
-        e.apply_edit(2, 2, "X", 2, 1.0);
+        e.apply_edit(2, 2, "X", 2, 1.0, None);
         assert_eq!(e.text(0, e.len()), "aX🦀b");
     }
 }

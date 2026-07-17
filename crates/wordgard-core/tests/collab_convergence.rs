@@ -79,9 +79,10 @@ fn text_of(max: usize) -> impl Strategy<Value = String> {
     prop::collection::vec(token(), 0..max).prop_map(|v| v.concat())
 }
 
-/// (client, from_raw, to_raw, insert, sync_mask) — sync_mask bits pick which
-/// clients sync right after this edit (randomized delivery timing).
-type Event = (usize, u16, u16, String, u8);
+/// (client, from_raw, to_raw, insert, sync_mask, action) — sync_mask bits pick
+/// which clients sync right after this op (randomized delivery timing); `action`
+/// selects op kind (~20% mark toggles) and, for a toggle, the bit + on/off.
+type Event = (usize, u16, u16, String, u8, u8);
 
 fn event() -> impl Strategy<Value = Event> {
     (
@@ -89,6 +90,7 @@ fn event() -> impl Strategy<Value = Event> {
         any::<u16>(),
         any::<u16>(),
         text_of(4),
+        any::<u8>(),
         any::<u8>(),
     )
 }
@@ -112,13 +114,20 @@ proptest! {
             .collect();
 
         let mut time = 0.0;
-        for (ci, rf, rt, text, mask) in events {
+        for (ci, rf, rt, text, mask, action) in events {
             let ci = ci % n;
             let len = clients[ci].len();
             let from = (rf as usize) % (len + 1);
             let to = (rt as usize) % (len + 1);
             let (from, to) = (from.min(to), from.max(to));
-            clients[ci].apply_edit(from, to, &text, client_author(ci), time);
+            // ~20% of ops toggle a mark; the rest are text edits (inherit marks).
+            if action % 5 == 0 {
+                let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
+                let on = action & 0x40 != 0;
+                clients[ci].toggle_mark(from, to, bit, on, client_author(ci), time);
+            } else {
+                clients[ci].apply_edit(from, to, &text, client_author(ci), time, None);
+            }
             time += 1.0;
 
             // Randomized delivery: sync the clients whose mask bit is set.
@@ -146,8 +155,8 @@ fn classic_ties_two_clients_same_pos() {
     b.load("hello", INIT_AUTHOR);
 
     // Both insert at the end concurrently.
-    a.apply_edit(5, 5, "A", 1, 1.0);
-    b.apply_edit(5, 5, "B", 2, 1.0);
+    a.apply_edit(5, 5, "A", 1, 1.0, None);
+    b.apply_edit(5, 5, "B", 2, 1.0, None);
 
     // A submits first, so A is the authority for the tie.
     sync(&mut a, &mut server, 1);
@@ -177,9 +186,9 @@ fn three_clients_disjoint_edits_converge() {
         })
         .collect();
 
-    clients[0].apply_edit(0, 0, "A", 1, 1.0);
-    clients[1].apply_edit(5, 5, "B", 2, 1.0);
-    clients[2].apply_edit(10, 10, "C", 3, 1.0);
+    clients[0].apply_edit(0, 0, "A", 1, 1.0, None);
+    clients[1].apply_edit(5, 5, "B", 2, 1.0, None);
+    clients[2].apply_edit(10, 10, "C", 3, 1.0, None);
 
     assert!(drain_and_check(&mut clients, &mut server, "0123456789"));
     // Disjoint edits: all three land deterministically.

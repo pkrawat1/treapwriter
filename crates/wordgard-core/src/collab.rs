@@ -8,14 +8,15 @@
 //! entirely remote). The actual rebase of the document / authorship / history
 //! lives in `Editor::collab_receive`, which needs the doc + author tree.
 
-use crate::change::{AuthorId, ChangeSet};
+use crate::change::AuthorId;
+use crate::step::Step;
 use serde::{Deserialize, Serialize};
 
-/// A linearized unit of collaboration: one author's contiguous changes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A linearized unit of collaboration: one author's contiguous steps.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Batch {
     pub author: AuthorId,
-    pub changes: Vec<ChangeSet>,
+    pub changes: Vec<Step>,
 }
 
 impl Batch {
@@ -38,10 +39,10 @@ pub struct Sendable {
 /// Per-client collaboration state (held inside the `Editor`).
 #[derive(Clone, Debug, Default)]
 pub struct CollabClient {
-    /// Number of changes confirmed by the server so far.
+    /// Number of steps confirmed by the server so far.
     pub version: u64,
-    /// Local changes not yet confirmed, oldest first, over successive states.
-    pub unconfirmed: Vec<ChangeSet>,
+    /// Local steps not yet confirmed, oldest first, over successive states.
+    pub unconfirmed: Vec<Step>,
     /// The local author (attributes outgoing batches).
     pub author: AuthorId,
 }
@@ -118,20 +119,13 @@ impl CollabServer {
     }
 }
 
-/// Compose a sequence of sequential changes (each over the previous result)
-/// into one change over the first's base. Empty → `None`.
-pub(crate) fn compose_all(changes: &[ChangeSet]) -> Option<ChangeSet> {
-    let mut iter = changes.iter();
-    let first = iter.next()?.clone();
-    Some(iter.fold(first, |acc, c| acc.compose(c)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::ChangeSet;
 
-    fn cs() -> ChangeSet {
-        ChangeSet::replace(3, 0, 0, "x")
+    fn cs() -> Step {
+        Step::Replace(ChangeSet::replace(3, 0, 0, "x"))
     }
 
     #[test]
