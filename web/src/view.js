@@ -49,6 +49,45 @@ function expandTabsForMeasure(text, tabSize = TAB_SIZE) {
 
 const isWordChar = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
 
+// Marks(u8) bitflags — frozen contract, spec §10.5. Duplicated (not imported)
+// from mock-editor.js: view.js must stay backend-agnostic (real WASM swaps in at
+// integration with zero code changes here), so it can't depend on the mock module.
+const MARK_BOLD = 1;
+const MARK_ITALIC = 2;
+const MARK_UNDERLINE = 4;
+const MARK_CODE = 8;
+const MARK_CLASSES = [
+  [MARK_BOLD, 'wg-b'],
+  [MARK_ITALIC, 'wg-i'],
+  [MARK_UNDERLINE, 'wg-u'],
+  [MARK_CODE, 'wg-code'],
+];
+const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
+
+// Normalizes a keydown into a plugin-keymap combo string ("Mod-b", "Mod-Shift-z"):
+// plugins declare bindings using the platform-neutral "Mod-" prefix (spec §10.5),
+// and this is the one place that decides Mod = Cmd (mac) vs Ctrl (else).
+function keyCombo(e) {
+  const parts = [];
+  if (isMac() ? e.metaKey : e.ctrlKey) parts.push('Mod');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.altKey) parts.push('Alt');
+  parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key);
+  return parts.join('-');
+}
+
+// Built-in formatting keybindings, implemented as an ordinary plugin (registered
+// first, in the constructor) rather than hardcoded in _onKeyDown — dogfoods the
+// same plugin keymap surface user plugins get (spec §10.5).
+const formattingKeymapPlugin = {
+  name: 'formatting-keymap',
+  keymap: {
+    'Mod-b': (view) => view.toggleMark(MARK_BOLD),
+    'Mod-i': (view) => view.toggleMark(MARK_ITALIC),
+    'Mod-u': (view) => view.toggleMark(MARK_UNDERLINE),
+  },
+};
+
 export class EditorView {
   constructor(container, editor, { authorId, onChange, onCaret } = {}) {
     this.container = container;
@@ -60,6 +99,9 @@ export class EditorView {
     this.overscan = OVERSCAN;
     this.sel = { anchor: 0, head: 0 };
     this.goalColumn = null;
+    this.stickyMarks = null; // null = inherit from doc; else an explicit bitmask armed for the next insertion
+    this._plugins = [];
+    this.use(formattingKeymapPlugin);
     this._composing = false;
     this._dragging = false;
     this._scrollRaf = null;
@@ -237,7 +279,7 @@ export class EditorView {
       div.className = 'wg-editor-line';
       div.style.top = `${lineIdx * this.lineHeight}px`;
       div.style.height = `${this.lineHeight}px`;
-      this._renderLineContent(div, data[i]);
+      this._renderLineContent(div, data[i], lineIdx);
       frag.appendChild(div);
     }
     this.linesEl.textContent = '';
@@ -247,19 +289,67 @@ export class EditorView {
     this._visibleLineData = data;
   }
 
-  _renderLineContent(div, line) {
-    let offset = 0;
-    for (const [len, author] of line.spans) {
+  // Merges authorship spans (triples [len, author, marks]) with plugin
+  // decorations (line-local [{from, to, cls}]) into one pass of DOM spans. Cost
+  // is O(spans + decos) per line (a sort over their combined boundary points,
+  // both counts small — a handful of author/mark runs and decoration matches per
+  // line, never doc-sized): authorship backgrounds and mark/deco classes are
+  // ALWAYS additive (mark/deco CSS uses box-shadow/font props, never `background`,
+  // so it layers over the inline authorship color instead of replacing it).
+  _renderLineContent(div, line, lineIndex) {
+    const decos = this._collectDecorations(lineIndex, line);
+    const runs = [];
+    if (line.spans.length) {
+      let pos = 0;
+      for (const [len, author, marks] of line.spans) {
+        runs.push({ from: pos, to: pos + len, author, marks: marks | 0 });
+        pos += len;
+      }
+    } else {
+      runs.push({ from: 0, to: line.text.length, author: undefined, marks: 0 });
+    }
+
+    const cuts = new Set([0, line.text.length]);
+    for (const r of runs) {
+      cuts.add(r.from);
+      cuts.add(r.to);
+    }
+    for (const d of decos) {
+      cuts.add(clamp(d.from, 0, line.text.length));
+      cuts.add(clamp(d.to, 0, line.text.length));
+    }
+    const points = [...cuts].sort((a, b) => a - b);
+
+    let runIdx = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const segFrom = points[i];
+      const segTo = points[i + 1];
+      if (segTo <= segFrom) continue;
+      while (runIdx < runs.length - 1 && runs[runIdx].to <= segFrom) runIdx++;
+      const run = runs[runIdx];
       const span = document.createElement('span');
-      span.textContent = line.text.slice(offset, offset + len);
-      const color = authorColor(author);
+      span.textContent = line.text.slice(segFrom, segTo);
+      const color = authorColor(run.author);
       if (color) span.style.background = colorWithAlpha(color, 0.26);
+      let cls = '';
+      for (const [bit, name] of MARK_CLASSES) if (run.marks & bit) cls += ` ${name}`;
+      for (const d of decos) if (d.from < segTo && d.to > segFrom) cls += ` ${d.cls}`;
+      if (cls) span.className = cls.trim();
       div.appendChild(span);
-      offset += len;
     }
-    if (line.spans.length === 0) {
-      div.appendChild(document.createTextNode(line.text));
+  }
+
+  // Collects decorate() results from every plugin for one line, in registration
+  // order. Decorations overlay authorship spans (extra classes) and never
+  // replace them (spec §10.5).
+  _collectDecorations(lineIndex, line) {
+    let decos = [];
+    for (const plugin of this._plugins) {
+      if (!plugin.decorate) continue;
+      const d = plugin.decorate(lineIndex, line);
+      if (d && d.length) decos = decos.concat(d);
     }
+    return decos;
   }
 
   _renderCaretAndSelection(first, last) {
@@ -389,7 +479,12 @@ export class EditorView {
 
   _commitEdit(from, to, text) {
     const t0 = performance.now();
-    this.editor.applyEdit(from, to, text, this.authorId(), Date.now());
+    // Sticky caret marks (spec §10.5): an armed bitmask is exact for this
+    // insertion only, then reverts to inherit; -1 is the "inherit" sentinel the
+    // frozen applyEdit contract uses for "no explicit marks given".
+    const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
+    this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
+    this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     const pos = from + text.length;
     this.sel = { anchor: pos, head: pos };
@@ -397,6 +492,8 @@ export class EditorView {
     this._scrollCaretIntoView();
     this._restartBlink();
     this.refresh();
+    if (text.length) this._runInputRules();
+    this._fireTransaction('edit');
     this.onCaret({ ...this.sel });
   }
 
@@ -410,6 +507,7 @@ export class EditorView {
     this._scrollCaretIntoView();
     this._restartBlink();
     this.refresh();
+    this._fireTransaction('undo');
     this.onCaret({ ...this.sel });
   }
 
@@ -423,11 +521,113 @@ export class EditorView {
     this._scrollCaretIntoView();
     this._restartBlink();
     this.refresh();
+    this._fireTransaction('redo');
     this.onCaret({ ...this.sel });
+  }
+
+  // --- marks / plugins --------------------------------------------------------
+
+  use(plugin) {
+    this._plugins.push(plugin);
+    return this;
+  }
+
+  // Standard toggle semantics (spec §10.5): empty selection arms/disarms a sticky
+  // bit for the next insertion; non-empty selection sets the bit unless the ENTIRE
+  // selection already has it, in which case it clears. Returns true so it can be
+  // used directly as a plugin keymap handler (`(view) => view.toggleMark(BIT)`).
+  toggleMark(mark) {
+    const { anchor, head } = this.sel;
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    if (from === to) {
+      const base = this.stickyMarks !== null ? this.stickyMarks : this.editor.marksAt(from);
+      this.stickyMarks = base & mark ? base & ~mark : base | mark;
+    } else {
+      const allOn = this._marksAllOn(from, to, mark);
+      this.editor.toggleMark(from, to, mark, !allOn, this.authorId(), Date.now());
+      this.refresh();
+    }
+    this._fireTransaction('mark');
+    this.onCaret({ ...this.sel });
+    return true;
+  }
+
+  // The marks a toolbar should show as "active" right now: the sticky/inherited
+  // bitmask at an empty caret, or (for a real selection) the bits set across the
+  // WHOLE selection — the same "all on" test toggleMark's clear-vs-set uses.
+  activeMarks() {
+    const { anchor, head } = this.sel;
+    if (anchor === head) return this.stickyMarks !== null ? this.stickyMarks : this.editor.marksAt(head);
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    let mask = 0;
+    for (const bit of ALL_MARK_BITS) if (this._marksAllOn(from, to, bit)) mask |= bit;
+    return mask;
+  }
+
+  // Plugins that mutate the editor directly (bypassing _commitEdit/toggleMark,
+  // e.g. an input rule replacing `**b**` with styled `b`) call this afterward so
+  // onTransaction listeners still see the change.
+  notifyChange(kind = 'edit') {
+    this._fireTransaction(kind);
+  }
+
+  // Whether every character in [from, to) already has `mark` set — queried via
+  // the frozen lines()/lineOfPos()/posOfLine() API, bounded by the selection's
+  // own line span (never a whole-doc scan, matching this file's viewport-scoped
+  // query philosophy elsewhere).
+  _marksAllOn(from, to, mark) {
+    if (from >= to) return false;
+    const fromLine = this.editor.lineOfPos(from);
+    const toLine = this.editor.lineOfPos(to);
+    const linesData = this.editor.lines(fromLine, toLine + 1);
+    for (let i = 0; i < linesData.length; i++) {
+      const line = linesData[i];
+      const lineStart = this.editor.posOfLine(fromLine + i);
+      let off = 0;
+      for (const [len, , marks] of line.spans) {
+        const spanFrom = lineStart + off;
+        const spanTo = spanFrom + len;
+        off += len;
+        const ovFrom = Math.max(spanFrom, from);
+        const ovTo = Math.min(spanTo, to);
+        if (ovTo > ovFrom && (marks & mark) === 0) return false;
+      }
+    }
+    return true;
+  }
+
+  // After a committed insertion, tests each plugin's inputRules regexes against
+  // the current line's text up to caret (spec §10.5); the first rule whose match
+  // ends exactly at the caret (i.e. was just completed by this keystroke) wins.
+  _runInputRules() {
+    const { head } = this.sel;
+    const lineIdx = this.editor.lineOfPos(head);
+    const lineStart = this.editor.posOfLine(lineIdx);
+    const col = head - lineStart;
+    const textUpToCaret = this._lineTextAt(lineIdx).slice(0, col);
+    for (const plugin of this._plugins) {
+      if (!plugin.inputRules) continue;
+      for (const rule of plugin.inputRules) {
+        const match = rule.regex.exec(textUpToCaret);
+        if (match && match.index + match[0].length === textUpToCaret.length) {
+          const from = lineStart + match.index;
+          const to = lineStart + match.index + match[0].length;
+          rule.apply(this, match, from, to);
+          return;
+        }
+      }
+    }
+  }
+
+  _fireTransaction(kind) {
+    for (const plugin of this._plugins) plugin.onTransaction?.(this, { kind });
   }
 
   _afterSelectionChange(keepGoalColumn = false) {
     if (!keepGoalColumn) this.goalColumn = null;
+    this.stickyMarks = null; // sticky only applies to an armed empty caret; any nav/selection clears it
     const scrolled = this._scrollCaretIntoView();
     const [first, last] = this._computeVisibleRange();
     if (scrolled) this._renderLines(first, last);
@@ -474,6 +674,7 @@ export class EditorView {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
     this.refresh(); // re-renders lines (doc changed) and caret/selection together
+    this._fireTransaction('remote');
     this.onCaret({ ...this.sel });
   }
 
@@ -481,6 +682,19 @@ export class EditorView {
 
   _onKeyDown(e) {
     if (this._composing) return;
+
+    // Plugin keymaps run before built-ins, first true wins (spec §10.5). The
+    // built-in Mod-b/i/u formatting keymap (registered in the constructor) is
+    // itself just the first entry in this same list, not a special case.
+    const combo = keyCombo(e);
+    for (const plugin of this._plugins) {
+      const handler = plugin.keymap?.[combo];
+      if (handler && handler(this)) {
+        e.preventDefault();
+        return;
+      }
+    }
+
     const mod = isMac() ? e.metaKey : e.ctrlKey;
 
     if (mod && !e.altKey) {

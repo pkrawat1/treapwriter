@@ -1,17 +1,20 @@
-// Mock implementation of the frozen JS API (spec §5) for `WgEditor` / `WgServer`.
+// Mock implementation of the frozen JS API (spec §5, marks delta in §10.5) for
+// `WgEditor` / `WgServer`.
 //
 // Backing model: a plain JS string (`doc`) plus a run-length "piece list" for
-// authorship (`pieces`), mirroring the shape of the real Rust `AuthorTree` treap
-// closely enough that swapping in the real WASM build is a no-op for callers:
+// authorship+marks (`pieces`), mirroring the shape of the real Rust `AuthorTree`
+// treap closely enough that swapping in the real WASM build is a no-op for callers:
 //
-//   - a *live* piece `{ author, len }` is `len` UTF-16 units of the current doc
-//     text, in document order, attributed to `author`.
-//   - a *dead* piece (tombstone) `{ author, len: 0, dead: true, text }` carries
-//     text that used to live at that exact point in the sequence but has since
-//     been deleted. It contributes zero to the live-length accounting, so its
-//     "anchor position" is just the running sum of live lengths before it — this
-//     is what `deletions()` reports, no transform-replay needed, same idea as the
-//     real treap's in-order walk.
+//   - a *live* piece `{ author, len, marks }` is `len` UTF-16 units of the current
+//     doc text, in document order, attributed to `author`, styled by the `marks`
+//     bitflags (1=BOLD, 2=ITALIC, 4=UNDERLINE, 8=CODE — spec §10.5).
+//   - a *dead* piece (tombstone) `{ author, len: 0, dead: true, text, marks }`
+//     carries text that used to live at that exact point in the sequence but has
+//     since been deleted, plus the marks it had at deletion time (so undo restores
+//     styling, not just text/author). It contributes zero to the live-length
+//     accounting, so its "anchor position" is just the running sum of live lengths
+//     before it — this is what `deletions()` reports, no transform-replay needed,
+//     same idea as the real treap's in-order walk.
 //
 // KNOWN SIMPLIFICATIONS vs. the real Rust core (documented per the task brief):
 //   - Piece-list ops are O(P) array scans/splices, not O(log P) treap ops. Fine at
@@ -24,11 +27,26 @@
 //     OT/CRDT merge — truly overlapping concurrent edits may resolve differently
 //     than the real Rust `ChangeSet::map` would. Real semantics land with the
 //     WASM build.
+//   - Mark steps over collab use the SAME position-shift approximation as edits,
+//     not the real core's split-around-insertions Mark-over-Replace mapping (spec
+//     §10.5). A remote mark op is folded through local unconfirmed *edits* only
+//     (mark ops never change length, so they never need to shift anything and are
+//     skipped when folding). This is a documented mock-only limitation; the real
+//     WASM build implements the frozen mapping rule exactly.
+//   - Undo of a `toggleMark` restores the exact prior per-position bit-runs
+//     locally, but that "mixed runs" restore isn`t representable as a single wire
+//     `{mark, on}` step, so it is NOT re-sent to collab peers (documented mock
+//     limitation). Redo of a mark op IS just the original uniform toggle, so it
+//     re-syncs normally.
 //   - `Batch.author` is one author per batch (matches the Rust struct). A single
 //     WgEditor used by several authors locally (index.html's user switcher) can
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
 //     picks the first entry's author. Not exercised by the collab demo, which
 //     dedicates one WgEditor per author.
+
+// Marks(u8) bitflags — frozen contract, spec §10.5.
+export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
+const MARK_NAMES = { 1: 'bold', 2: 'italic', 4: 'underline', 8: 'code' };
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -52,6 +70,10 @@ function hashString(str) {
 function makePreview(primary, fallback) {
   const raw = primary.length ? primary : fallback;
   return raw.replace(/\n/g, '⏎').slice(0, 40);
+}
+
+function markPreview(mark, on) {
+  return `${on ? '+' : '−'}${MARK_NAMES[mark] ?? `mark${mark}`}`;
 }
 
 function lineIndexOf(lineStarts, pos) {
@@ -86,7 +108,7 @@ function spliceLineStarts(lineStarts, newDoc, from, to, insertedLen) {
   lineStarts.splice(startLine, endLine + 1 - startLine, ...rebuilt);
 }
 
-// --- authorship piece list -------------------------------------------------
+// --- authorship+marks piece list --------------------------------------------
 
 // Mutates `pieces` so a boundary exists at live-position `pos`; returns its index.
 // Convention: a new boundary is placed *after* any pre-existing tombstones already
@@ -100,7 +122,12 @@ function ensureBoundary(pieces, pos) {
     if (live === pos) return i;
     if (live + p.len > pos) {
       const offset = pos - live;
-      pieces.splice(i, 1, { author: p.author, len: offset }, { author: p.author, len: p.len - offset });
+      pieces.splice(
+        i,
+        1,
+        { author: p.author, marks: p.marks, len: offset },
+        { author: p.author, marks: p.marks, len: p.len - offset },
+      );
       return i + 1;
     }
     live += p.len;
@@ -108,23 +135,24 @@ function ensureBoundary(pieces, pos) {
   return pieces.length;
 }
 
+// Coalescing requires equal (author, marks) — spec §10.5.
 function coalesceAround(pieces, idx) {
   if (idx < 0 || idx + 1 >= pieces.length) return;
   const a = pieces[idx];
   const b = pieces[idx + 1];
-  if (!a.dead && !b.dead && a.author === b.author) {
+  if (!a.dead && !b.dead && a.author === b.author && a.marks === b.marks) {
     a.len += b.len;
     pieces.splice(idx + 1, 1);
   }
 }
 
 // Deletes live range [from, to) (turning removed live runs into tombstones that
-// keep their original author + text) and inserts `insertRuns` (array of
-// {author, len}, already known to sum to insertedText.length) as new live pieces.
-// `deletedText` is the doc substring being removed, used to fill tombstone text.
-// Returns the deleted runs' {author, len} — this is the `deletedSpans` that lets
-// undo restore original per-author authorship instead of attributing everything
-// to the undoer.
+// keep their original author + marks + text) and inserts `insertRuns` (array of
+// {author, len, marks}, already known to sum to insertedText.length) as new live
+// pieces. `deletedText` is the doc substring being removed, used to fill tombstone
+// text. Returns the deleted runs' {author, len, marks} — this is the
+// `deletedSpans` that lets undo restore original per-author styling instead of
+// attributing everything to the undoer.
 function spliceRuns(pieces, from, to, deletedText, insertRuns) {
   const idxFrom = ensureBoundary(pieces, from);
   const idxTo = ensureBoundary(pieces, to);
@@ -137,11 +165,11 @@ function spliceRuns(pieces, from, to, deletedText, insertRuns) {
       tombstones.push(p);
       continue;
     }
-    deletedSpans.push({ author: p.author, len: p.len });
-    tombstones.push({ author: p.author, len: 0, dead: true, text: deletedText.slice(consumed, consumed + p.len) });
+    deletedSpans.push({ author: p.author, len: p.len, marks: p.marks });
+    tombstones.push({ author: p.author, len: 0, dead: true, text: deletedText.slice(consumed, consumed + p.len), marks: p.marks });
     consumed += p.len;
   }
-  const insertPieces = insertRuns.filter((r) => r.len > 0).map((r) => ({ author: r.author, len: r.len }));
+  const insertPieces = insertRuns.filter((r) => r.len > 0).map((r) => ({ author: r.author, len: r.len, marks: r.marks | 0 }));
   pieces.splice(idxFrom, 0, ...tombstones, ...insertPieces);
   coalesceAround(pieces, idxFrom - 1);
   coalesceAround(pieces, idxFrom + tombstones.length + insertPieces.length - 1);
@@ -160,6 +188,13 @@ function mapPos(pos, from, delLen, insLen, bias) {
   return from; // was strictly inside the replaced range: collapse to the edit start
 }
 
+// Remaps the position(s) an undo/redo/unconfirmed entry carries. Edit entries
+// only ever store `from`; mark entries also store `to` (the toggle's range end).
+function remapEntry(e, remap) {
+  e.from = remap(e.from);
+  if (e.kind === 'mark') e.to = remap(e.to);
+}
+
 export class WgEditor {
   constructor() {
     this.load('', 0);
@@ -167,7 +202,7 @@ export class WgEditor {
 
   load(text, authorId) {
     this.doc = text;
-    this.pieces = text.length ? [{ author: authorId, len: text.length }] : [];
+    this.pieces = text.length ? [{ author: authorId, len: text.length, marks: 0 }] : [];
     this.lineStarts = [0];
     for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) === 10) this.lineStarts.push(i + 1);
@@ -196,8 +231,9 @@ export class WgEditor {
   }
 
   _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview) {
-    this._unconfirmed.push({ from, delLen, ins: insText, author, timeMs });
+    this._unconfirmed.push({ kind: 'edit', from, delLen, ins: insText, author, timeMs });
     this.logEntries.push({
+      kind: 'edit',
       author,
       timeMs,
       from,
@@ -207,19 +243,128 @@ export class WgEditor {
     });
   }
 
-  applyEdit(from, to, text, authorId, timeMs) {
+  _afterMarkCommit(from, to, mark, on, author, timeMs) {
+    this._unconfirmed.push({ kind: 'mark', from, to, mark, on, author, timeMs });
+    this.logEntries.push({ kind: 'mark', author, timeMs, from, to, mark, on, preview: markPreview(mark, on) });
+  }
+
+  // Sets/clears a single bit uniformly over [from, to); authors and other bits
+  // untouched. No history/log/collab bookkeeping — callers (toggleMark, undo,
+  // redo, collabReceive) each decide what to record.
+  _applyMarkBit(from, to, mark, on) {
+    if (to <= from) return;
+    const idxFrom = ensureBoundary(this.pieces, from);
+    const idxTo = ensureBoundary(this.pieces, to);
+    for (let i = idxFrom; i < idxTo; i++) {
+      const p = this.pieces[i];
+      if (p.dead) continue;
+      p.marks = on ? p.marks | mark : p.marks & ~mark;
+    }
+    // Right boundary first: its splice (on merge) only ever removes an element at
+    // idxTo, which is always > idxFrom - 1, so it can't invalidate the left index.
+    coalesceAround(this.pieces, idxTo - 1);
+    coalesceAround(this.pieces, idxFrom - 1);
+  }
+
+  // Run-length-encodes ONE bit's boolean value over [from, to) (live pieces only),
+  // for capturing invert data before a toggle mutates it.
+  _captureMarkRuns(from, to, mark) {
+    const idxFrom = ensureBoundary(this.pieces, from);
+    const idxTo = ensureBoundary(this.pieces, to);
+    const runs = [];
+    for (let i = idxFrom; i < idxTo; i++) {
+      const p = this.pieces[i];
+      if (p.dead) continue;
+      const bit = (p.marks & mark) !== 0;
+      const last = runs[runs.length - 1];
+      if (last && last[1] === bit) last[0] += p.len;
+      else runs.push([p.len, bit]);
+    }
+    return runs;
+  }
+
+  _restoreMarkRuns(from, mark, runs) {
+    let pos = from;
+    for (const [len, bit] of runs) {
+      this._applyMarkBit(pos, pos + len, mark, bit);
+      pos += len;
+    }
+  }
+
+  applyEdit(from, to, text, authorId, timeMs, marks) {
     [from, to] = this._clampRange(from, to);
-    const insertRuns = text.length ? [{ author: authorId, len: text.length }] : [];
+    // None/-1 inherits from the char left of the insertion point (pos 0: right) —
+    // spec §10.5. marksAt() already implements exactly that lookup.
+    const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
+    const insertRuns = text.length ? [{ author: authorId, len: text.length, marks: effMarks }] : [];
     const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
-    this.undoStack.push({ from, insertedText: text, deletedText, deletedSpans, author: authorId, timeMs });
+    this.undoStack.push({
+      kind: 'edit',
+      from,
+      insertedText: text,
+      insertedMarks: effMarks,
+      deletedText,
+      deletedSpans,
+      author: authorId,
+      timeMs,
+    });
     this.redoStack.length = 0;
     this._afterCommit(from, to - from, text, authorId, timeMs, deletedText);
     return this.doc.length;
   }
 
+  // toggle_mark(from, to, mark, on, author, timeMs) — spec §10.5. Sets/clears ONE
+  // bit over a non-empty range; captures the bit's prior runs for undo/invert.
+  toggleMark(from, to, mark, on, author, timeMs) {
+    [from, to] = this._clampRange(from, to);
+    mark = mark | 0;
+    on = !!on;
+    if (from >= to) return;
+    const prevRuns = this._captureMarkRuns(from, to, mark);
+    this._applyMarkBit(from, to, mark, on);
+    this.undoStack.push({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
+    this.redoStack.length = 0;
+    this._afterMarkCommit(from, to, mark, on, author, timeMs);
+  }
+
+  // marksAt(pos) -> number — the "effective" marks bitmask at a position: the bit
+  // pattern of the character immediately to its left, or (at pos 0 / empty doc)
+  // the character to its right. Also what applyEdit's inherit-marks uses.
+  marksAt(pos) {
+    pos = clamp(pos | 0, 0, this.doc.length);
+    if (this.doc.length === 0) return 0;
+    const probe = pos > 0 ? pos - 1 : 0;
+    let live = 0;
+    for (const p of this.pieces) {
+      if (p.dead) continue;
+      if (live + p.len > probe) return p.marks | 0;
+      live += p.len;
+    }
+    return 0;
+  }
+
   undo() {
     const entry = this.undoStack.pop();
     if (!entry) return -1;
+    if (entry.kind === 'mark') {
+      this._restoreMarkRuns(entry.from, entry.mark, entry.prevRuns);
+      // Local-only: restoring possibly-mixed prev bit-runs isn't expressible as a
+      // single wire {mark, on} step, so it does not go through _afterMarkCommit /
+      // _unconfirmed (documented mock limitation — see file header). It still gets
+      // a change-log entry so the undo is visible locally.
+      this.logEntries.push({
+        kind: 'mark',
+        author: entry.author,
+        timeMs: Date.now(),
+        from: entry.from,
+        to: entry.to,
+        mark: entry.mark,
+        on: !entry.on,
+        preview: `${MARK_NAMES[entry.mark] ?? entry.mark} undone`,
+      });
+      this.redoStack.push(entry);
+      return entry.to;
+    }
     const to = entry.from + entry.insertedText.length;
     this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans);
     this._afterCommit(entry.from, entry.insertedText.length, entry.deletedText, entry.author, Date.now(), entry.insertedText);
@@ -230,8 +375,14 @@ export class WgEditor {
   redo() {
     const entry = this.redoStack.pop();
     if (!entry) return -1;
+    if (entry.kind === 'mark') {
+      this._applyMarkBit(entry.from, entry.to, entry.mark, entry.on);
+      this._afterMarkCommit(entry.from, entry.to, entry.mark, entry.on, entry.author, Date.now());
+      this.undoStack.push(entry);
+      return entry.to;
+    }
     const to = entry.from + entry.deletedText.length;
-    const insertRuns = entry.insertedText.length ? [{ author: entry.author, len: entry.insertedText.length }] : [];
+    const insertRuns = entry.insertedText.length ? [{ author: entry.author, len: entry.insertedText.length, marks: entry.insertedMarks | 0 }] : [];
     this._spliceDocAndPieces(entry.from, to, entry.insertedText, insertRuns);
     this._afterCommit(entry.from, entry.deletedText.length, entry.insertedText, entry.author, Date.now(), entry.deletedText);
     this.undoStack.push(entry);
@@ -271,22 +422,22 @@ export class WgEditor {
       for (const line of result) {
         const ovStart = Math.max(pStart, line.start);
         const ovEnd = Math.min(pEnd, line.end);
-        if (ovEnd > ovStart) line.spans.push([ovEnd - ovStart, p.author]);
+        if (ovEnd > ovStart) line.spans.push([ovEnd - ovStart, p.author, p.marks | 0]);
         if (pEnd <= line.end) break;
       }
     }
     return result.map((line) => {
       let text = this.doc.slice(line.start, line.end);
       if (text.endsWith('\n')) text = text.slice(0, -1);
-      // Two live pieces of the same author can be adjacent in the *live* sequence
-      // while separated in the underlying piece array by a tombstone (which is
-      // invisible here). Coalesce those back into one run, matching the real
-      // treap's `project()` contract ("coalesced same-author runs").
+      // Two live pieces of the same (author, marks) can be adjacent in the *live*
+      // sequence while separated in the underlying piece array by a tombstone
+      // (which is invisible here). Coalesce those back into one run, matching the
+      // real treap's `project()` contract ("coalesced same-author runs").
       const spans = [];
-      for (const [len, author] of line.spans) {
+      for (const [len, author, marks] of line.spans) {
         const last = spans[spans.length - 1];
-        if (last && last[1] === author) last[0] += len;
-        else spans.push([len, author]);
+        if (last && last[1] === author && last[2] === marks) last[0] += len;
+        else spans.push([len, author, marks]);
       }
       return { text, spans };
     });
@@ -310,9 +461,9 @@ export class WgEditor {
   docHash() {
     const liveSpans = [];
     for (const p of this.pieces) {
-      if (!p.dead) liveSpans.push(p.author, p.len);
+      if (!p.dead) liveSpans.push(p.author, p.marks | 0, p.len);
     }
-    return hashString(`${this.doc} ${liveSpans.join(',')}`);
+    return hashString(`${this.doc} ${liveSpans.join(',')}`);
   }
 
   collabVersion() {
@@ -326,7 +477,11 @@ export class WgEditor {
       version: this._collabVersion,
       batch: {
         author,
-        changes: this._unconfirmed.map((u) => ({ from: u.from, delLen: u.delLen, ins: u.ins, timeMs: u.timeMs })),
+        changes: this._unconfirmed.map((u) =>
+          u.kind === 'mark'
+            ? { kind: 'mark', from: u.from, to: u.to, mark: u.mark, on: u.on, timeMs: u.timeMs }
+            : { kind: 'edit', from: u.from, delLen: u.delLen, ins: u.ins, timeMs: u.timeMs },
+        ),
       },
     };
   }
@@ -339,21 +494,49 @@ export class WgEditor {
     }
     let mapped = positions.slice();
     for (const change of batch.changes) {
+      if (change.kind === 'mark') {
+        // Position-shift only (documented mock limitation, see file header): fold
+        // through local unconfirmed *edits* — mark ops never change length, so
+        // they're skipped when folding, and never need a remap step themselves.
+        let mFrom = change.from;
+        let mTo = change.to;
+        for (const u of this._unconfirmed) {
+          if (u.kind !== 'edit') continue;
+          mFrom = mapPos(mFrom, u.from, u.delLen, u.ins.length, 'left');
+          mTo = mapPos(mTo, u.from, u.delLen, u.ins.length, 'left');
+        }
+        this._applyMarkBit(mFrom, mTo, change.mark, change.on);
+        this.logEntries.push({
+          kind: 'mark',
+          author: batch.author,
+          timeMs: change.timeMs,
+          from: mFrom,
+          to: mTo,
+          mark: change.mark,
+          on: change.on,
+          preview: markPreview(change.mark, change.on),
+        });
+        continue;
+      }
       // 1. Fold the remote change through our still-unconfirmed local edits (which
       //    the remote author's view didn't know about yet) to find where it lands
       //    in *our* current live doc.
       let mFrom = change.from;
       let mDelLen = change.delLen;
       for (const u of this._unconfirmed) {
+        if (u.kind !== 'edit') continue;
         const newFrom = mapPos(mFrom, u.from, u.delLen, u.ins.length, 'left');
         const newEnd = mapPos(mFrom + mDelLen, u.from, u.delLen, u.ins.length, 'left');
         mFrom = newFrom;
         mDelLen = newEnd - newFrom;
       }
-      // 2. Apply it there, attributed to the batch author.
-      const insertRuns = change.ins.length ? [{ author: batch.author, len: change.ins.length }] : [];
+      // 2. Apply it there, attributed to the batch author; inserted text inherits
+      //    marks the same way a local insert would (marksAt at the mapped point).
+      const effMarks = change.ins.length ? this.marksAt(mFrom) : 0;
+      const insertRuns = change.ins.length ? [{ author: batch.author, len: change.ins.length, marks: effMarks }] : [];
       this._spliceDocAndPieces(mFrom, mFrom + mDelLen, change.ins, insertRuns);
       this.logEntries.push({
+        kind: 'edit',
         author: batch.author,
         timeMs: change.timeMs,
         from: mFrom,
@@ -365,9 +548,9 @@ export class WgEditor {
       //    Bias to the right: the remote (authority, during a rebase) text wins
       //    position ties, matching the Rust `ChangeSet::map` tie-break in §4.
       const remap = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'right');
-      for (const u of this._unconfirmed) u.from = remap(u.from);
-      for (const e of this.undoStack) e.from = remap(e.from);
-      for (const e of this.redoStack) e.from = remap(e.from);
+      for (const u of this._unconfirmed) remapEntry(u, remap);
+      for (const e of this.undoStack) remapEntry(e, remap);
+      for (const e of this.redoStack) remapEntry(e, remap);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;

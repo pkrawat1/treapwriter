@@ -60,11 +60,11 @@ describe('applyEdit + spans', () => {
     assert.equal(ed.text(0, ed.len()), 'hello there world');
     const [line] = ed.lines(0, 1);
     assert.equal(line.text, 'hello there world');
-    // author 0 run, then author 1 run, then author 0 run
+    // author 0 run, then author 1 run, then author 0 run (spans are [len, author, marks] triples)
     assert.deepEqual(line.spans, [
-      [5, 0],
-      [6, 1],
-      [6, 0],
+      [5, 0, 0],
+      [6, 1, 0],
+      [6, 0, 0],
     ]);
   });
 
@@ -74,9 +74,9 @@ describe('applyEdit + spans', () => {
     ed.applyEdit(1, 3, 'XY', 2, 100);
     assert.equal(ed.text(0, ed.len()), 'aXYa');
     assert.deepEqual(ed.lines(0, 1)[0].spans, [
-      [1, 1],
-      [2, 2],
-      [1, 1],
+      [1, 1, 0],
+      [2, 2, 0],
+      [1, 1, 0],
     ]);
   });
 
@@ -85,7 +85,7 @@ describe('applyEdit + spans', () => {
     ed.load('', 0);
     ed.applyEdit(0, 0, 'foo', 1, 1);
     ed.applyEdit(3, 3, 'bar', 1, 2);
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1]]);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 0]]);
   });
 
   test('multi-line insert updates line index incrementally', () => {
@@ -150,14 +150,14 @@ describe('undo / redo with authorship restore', () => {
     ed.load('aaaa', 1); // all authored by 1
     ed.applyEdit(1, 3, 'ZZ', 9, 1); // author 9 overwrites the middle two chars
     assert.deepEqual(ed.lines(0, 1)[0].spans, [
-      [1, 1],
-      [2, 9],
-      [1, 1],
+      [1, 1, 0],
+      [2, 9, 0],
+      [1, 1, 0],
     ]);
     ed.undo();
     assert.equal(ed.text(0, ed.len()), 'aaaa');
     // restored text must show author 1 again across the whole run (coalesced), not author 9
-    assert.deepEqual(ed.lines(0, 1)[0].spans, [[4, 1]]);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[4, 1, 0]]);
   });
 
   test('undo of a mixed-authorship deletion restores each run to its own author', () => {
@@ -170,8 +170,8 @@ describe('undo / redo with authorship restore', () => {
     ed.undo();
     assert.equal(ed.text(0, ed.len()), 'aaabbb');
     assert.deepEqual(ed.lines(0, 1)[0].spans, [
-      [3, 1],
-      [3, 2],
+      [3, 1, 0],
+      [3, 2, 0],
     ]);
   });
 
@@ -184,8 +184,8 @@ describe('undo / redo with authorship restore', () => {
     assert.equal(ed.text(0, ed.len()), 'hello!');
     assert.equal(caret, 6);
     assert.deepEqual(ed.lines(0, 1)[0].spans, [
-      [5, 0],
-      [1, 1],
+      [5, 0, 0],
+      [1, 1, 0],
     ]);
     ed.undo();
     assert.equal(ed.text(0, ed.len()), 'hello');
@@ -387,5 +387,206 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
     const mapped = ed.collabReceive(remoteBatch, false, [5]);
     assert.equal(ed.text(0, ed.len()), 'XXXhello world');
     assert.deepEqual(mapped, [8]);
+  });
+});
+
+// --- v0.2 marks (spec §10.5) -------------------------------------------------
+
+describe('marks: toggleMark / marksAt', () => {
+  test('toggleMark sets a bit over a range; spans carry it as a [len, author, marks] triple', () => {
+    const ed = new WgEditor();
+    ed.load('hello world', 1);
+    ed.toggleMark(0, 5, 1, true, 9, 100); // bold "hello"
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [5, 1, 1],
+      [6, 1, 0],
+    ]);
+    assert.equal(ed.marksAt(3), 1); // inside "hello"
+    assert.equal(ed.marksAt(6), 0); // char left of pos 6 is the space, not bold
+  });
+
+  test('toggleMark(on=false) clears only that bit, other bits and authors untouched', () => {
+    const ed = new WgEditor();
+    ed.load('abcdef', 1);
+    ed.toggleMark(0, 6, 1, true, 1, 1); // bold everything
+    ed.toggleMark(2, 4, 2, true, 1, 2); // italic "cd" too
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [2, 1, 1],
+      [2, 1, 3],
+      [2, 1, 1],
+    ]);
+    ed.toggleMark(0, 6, 1, false, 1, 3); // un-bold everything; italic on "cd" must survive
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [2, 1, 0],
+      [2, 1, 2],
+      [2, 1, 0],
+    ]);
+  });
+
+  test('toggleMark on an empty range is a no-op', () => {
+    const ed = new WgEditor();
+    ed.load('abc', 1);
+    ed.toggleMark(1, 1, 1, true, 1, 1);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[3, 1, 0]]);
+    assert.equal(ed.changeLog(1).length, 0);
+  });
+
+  test('marksAt on an empty document is 0', () => {
+    const ed = new WgEditor();
+    assert.equal(ed.marksAt(0), 0);
+  });
+});
+
+describe('marks: applyEdit inherit vs explicit', () => {
+  test('applyEdit with no marks arg inherits from the char LEFT of the insertion point', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
+    ed.applyEdit(1, 1, 'X', 1, 2); // inserted between bold "a" and plain "b"
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [2, 1, 1], // "aX" bold
+      [1, 1, 0], // "b" plain
+    ]);
+  });
+
+  test('applyEdit at position 0 inherits from the RIGHT (spec §10.5)', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.toggleMark(0, 2, 4, true, 1, 1); // underline everything
+    ed.applyEdit(0, 0, 'X', 1, 2);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[3, 1, 4]]); // "Xab" all underlined, coalesced
+  });
+
+  test('marks=-1 is equivalent to omitting the argument (explicit inherit sentinel)', () => {
+    const ed = new WgEditor();
+    ed.load('a', 1);
+    ed.toggleMark(0, 1, 8, true, 1, 1); // code "a"
+    ed.applyEdit(1, 1, 'b', 1, 2, -1);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[2, 1, 8]]);
+  });
+
+  test('an explicit marks value overrides inheritance entirely', () => {
+    const ed = new WgEditor();
+    ed.load('a', 1);
+    ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
+    ed.applyEdit(1, 1, 'b', 1, 2, 0); // explicit "no marks" even though the left char is bold
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [1, 1, 1],
+      [1, 1, 0],
+    ]);
+  });
+});
+
+describe('marks: undo/redo restore mark state', () => {
+  test('undo of toggleMark restores the exact prior MIXED per-position bit state', () => {
+    const ed = new WgEditor();
+    ed.load('abcdef', 1);
+    ed.toggleMark(2, 4, 1, true, 1, 1); // bold "cd" only -> off,off,on,on,off,off
+    ed.toggleMark(0, 6, 1, true, 1, 2); // bold everything
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 1]]);
+    ed.undo();
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [2, 1, 0],
+      [2, 1, 1],
+      [2, 1, 0],
+    ]);
+  });
+
+  test('redo of toggleMark re-applies the original uniform toggle', () => {
+    const ed = new WgEditor();
+    ed.load('abcdef', 1);
+    ed.toggleMark(0, 6, 2, true, 1, 1);
+    ed.undo();
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 0]]);
+    const pos = ed.redo();
+    assert.equal(pos, 6);
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[6, 1, 2]]);
+  });
+
+  test('undoing a mark toggle does not touch other bits or authorship', () => {
+    const ed = new WgEditor();
+    ed.load('', 0);
+    ed.applyEdit(0, 0, 'hello', 1, 1);
+    ed.toggleMark(0, 5, 4, true, 1, 2); // underline all
+    ed.toggleMark(1, 3, 1, true, 1, 3); // bold "el" too
+    ed.undo(); // undoes only the bold toggle
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [[5, 1, 4]]);
+  });
+
+  test('a new edit after a mark undo still clears the redo stack', () => {
+    const ed = new WgEditor();
+    ed.load('abc', 1);
+    ed.toggleMark(0, 3, 1, true, 1, 1);
+    ed.undo();
+    ed.applyEdit(3, 3, 'd', 1, 2);
+    assert.equal(ed.redo(), -1);
+  });
+});
+
+describe('marks: docHash covers marks', () => {
+  test('toggling a mark changes docHash even though text/author are identical, and reverts back', () => {
+    const a = new WgEditor();
+    a.load('same text', 1);
+    const b = new WgEditor();
+    b.load('same text', 1);
+    assert.equal(a.docHash(), b.docHash());
+    a.toggleMark(0, 4, 1, true, 1, 1);
+    assert.notEqual(a.docHash(), b.docHash());
+    a.toggleMark(0, 4, 1, false, 1, 2);
+    assert.equal(a.docHash(), b.docHash(), 'hash matches again once marks match again');
+  });
+});
+
+describe('changeLog: kind field distinguishes edit vs mark entries', () => {
+  test('edit entries are kind "edit", mark entries are kind "mark" with a +/- preview', () => {
+    const ed = new WgEditor();
+    ed.load('hello', 1);
+    ed.applyEdit(5, 5, '!', 1, 1);
+    ed.toggleMark(0, 5, 1, true, 1, 2);
+    const log = ed.changeLog(2);
+    assert.equal(log[0].kind, 'mark');
+    assert.equal(log[0].preview, '+bold');
+    assert.equal(log[0].from, 0);
+    assert.equal(log[0].to, 5);
+    assert.equal(log[1].kind, 'edit');
+  });
+});
+
+describe('collab: mark steps (position-shift approximation, documented mock limitation)', () => {
+  test('a mark toggle round-trips through collabSendable/collabReceive and both sides converge', () => {
+    const server = new WgServer();
+    const alice = new WgEditor();
+    const bob = new WgEditor();
+    alice.load('hello world', 0);
+    bob.load('hello world', 0);
+
+    alice.toggleMark(0, 5, 1, true, 1, 1); // alice bolds "hello"
+    const aSend = alice.collabSendable();
+    assert.equal(aSend.batch.changes[0].kind, 'mark');
+    server.tryReceive(aSend.version, aSend.batch);
+    alice.collabReceive(aSend.batch, true, []);
+
+    for (const batch of server.changesSince(bob.collabVersion())) {
+      bob.collabReceive(batch, false, []);
+    }
+    assert.deepEqual(bob.lines(0, 1)[0].spans, alice.lines(0, 1)[0].spans);
+    assert.equal(alice.docHash(), bob.docHash());
+  });
+
+  test('a remote mark op is position-shifted through a local unconfirmed insert', () => {
+    const ed = new WgEditor();
+    ed.load('hello world', 0);
+    ed.applyEdit(0, 0, 'XXX', 1, 1); // local unconfirmed insert at the very start
+    // remote author bolds "world" using THEIR pre-insert coordinates [6, 11)
+    const remoteBatch = { author: 9, changes: [{ kind: 'mark', from: 6, to: 11, mark: 1, on: true, timeMs: 2 }] };
+    ed.collabReceive(remoteBatch, false, []);
+    assert.equal(ed.text(0, ed.len()), 'XXXhello world');
+    // "world" must have shifted right by the local insert's length (3), to [9, 14)
+    assert.equal(ed.text(9, 14), 'world');
+    assert.deepEqual(ed.lines(0, 1)[0].spans, [
+      [3, 1, 0], // "XXX", unaffected
+      [6, 0, 0], // "hello " (original author 0, not bold)
+      [5, 0, 1], // "world" (original author 0, now bold)
+    ]);
   });
 });

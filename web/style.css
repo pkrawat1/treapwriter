@@ -431,6 +431,56 @@ label.inline {
   caret-color: transparent;
 }
 
+/* --- marks + plugin decorations (v0.2, spec §10.5) ------------------------- */
+/* Always additive to the authorship background: box-shadow/font properties
+   layer on top of (never replace) the span's inline `background`, which an
+   author color sets via style.background. NB: .wg-code and .wg-search-match
+   both use box-shadow, so on the rare span where a code chip and a search match
+   overlap exactly, only one shadow wins (last matching class in the merge loop) —
+   a known, harmless cosmetic simplification, not a functional bug. */
+.wg-b {
+  font-weight: 600;
+}
+
+.wg-i {
+  font-style: italic;
+}
+
+.wg-u {
+  text-decoration: underline;
+}
+
+.wg-code {
+  box-shadow: inset 0 0 0 999px rgba(120, 130, 150, 0.22);
+  border-radius: 3px;
+}
+
+.wg-search-match {
+  box-shadow: inset 0 0 0 999px rgba(255, 214, 51, 0.38);
+  border-radius: 2px;
+}
+
+.toolbar input[type='search'] {
+  width: 140px;
+}
+
+.search-count {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  min-width: 52px;
+}
+
+.mark-chip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
 /* --- collab page specific ------------------------------------------------- */
 
 .collab-row {

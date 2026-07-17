@@ -3,6 +3,7 @@ import { loadBackend } from './backend.js';
 import { EditorView } from './view.js';
 import { Hub } from './hub.js';
 import { getAuthor, authorColor, colorWithAlpha } from './colors.js';
+import { markdownInputRules } from './plugins/markdown-input-rules.js';
 
 const SEED_TEXT = `Collaborative editing demo
 ===========================
@@ -95,6 +96,7 @@ async function main() {
       },
       onCaret: () => {},
     });
+    view.use(markdownInputRules);
     hub.registerClient(clientId, {
       editor,
       latency: 200,

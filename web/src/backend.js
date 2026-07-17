@@ -13,6 +13,17 @@ export async function loadBackend() {
     if (!mod.WgEditor || !mod.WgServer) {
       throw new Error('wasm module missing WgEditor/WgServer exports');
     }
+    // Lane A/B (Rust core + WASM bindings) run in parallel with this v0.2 web
+    // lane and land the marks surface (§10.5) separately; a `pkg/` build built
+    // before that lands is still a valid v0.1 backend, just missing
+    // toggleMark/marksAt. Feature-detect rather than hard-require them, so an
+    // in-progress WASM rebuild degrades to the mock instead of throwing at
+    // startup — real marks support picks itself back up automatically once
+    // Lane B's build lands with those methods present.
+    const probe = new mod.WgEditor();
+    if (typeof probe.toggleMark !== 'function' || typeof probe.marksAt !== 'function') {
+      throw new Error('wasm build predates the v0.2 marks surface (toggleMark/marksAt) — see spec §10.5');
+    }
     console.log('[wordgard] backend: wasm (web/pkg/wordgard_wasm.js)');
     return { WgEditor: mod.WgEditor, WgServer: mod.WgServer, name: 'wasm' };
   } catch (err) {

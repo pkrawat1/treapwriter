@@ -47,26 +47,37 @@ export function renderChangeLog(container, editor, max = 50) {
     time.textContent = formatTime(entry.timeMs);
     head.appendChild(time);
 
-    const counts = document.createElement('span');
-    counts.className = 'log-counts';
-    if (entry.insLen) {
-      const ins = document.createElement('span');
-      ins.className = 'count-ins';
-      ins.textContent = `+${entry.insLen}`;
-      counts.appendChild(ins);
+    const kindChip = document.createElement('span');
+    kindChip.className = 'mark-chip';
+    kindChip.textContent = entry.kind === 'mark' ? 'mark' : 'edit';
+    head.appendChild(kindChip);
+
+    if (entry.kind === 'mark') {
+      head.appendChild(document.createTextNode(''));
+    } else {
+      const counts = document.createElement('span');
+      counts.className = 'log-counts';
+      if (entry.insLen) {
+        const ins = document.createElement('span');
+        ins.className = 'count-ins';
+        ins.textContent = `+${entry.insLen}`;
+        counts.appendChild(ins);
+      }
+      if (entry.delLen) {
+        const del = document.createElement('span');
+        del.className = 'count-del';
+        del.textContent = `−${entry.delLen}`;
+        counts.appendChild(del);
+      }
+      head.appendChild(counts);
     }
-    if (entry.delLen) {
-      const del = document.createElement('span');
-      del.className = 'count-del';
-      del.textContent = `−${entry.delLen}`;
-      counts.appendChild(del);
-    }
-    head.appendChild(counts);
     row.appendChild(head);
 
     const meta = document.createElement('div');
     meta.className = 'log-meta';
-    meta.textContent = `@${entry.from}`;
+    // Mark entries cover a range [from, to); edit entries are point inserts/deletes
+    // at `from` — reuse the same "@pos" line, with a length suffix for marks.
+    meta.textContent = entry.kind === 'mark' ? `@${entry.from} len ${entry.to - entry.from}` : `@${entry.from}`;
     row.appendChild(meta);
 
     if (entry.preview) {

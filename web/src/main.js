@@ -4,9 +4,17 @@ import { EditorView } from './view.js';
 import { generate } from './bigdoc.js';
 import { renderChangeLog, renderDeletions } from './changelog.js';
 import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex, randomColor } from './colors.js';
+import { markdownInputRules } from './plugins/markdown-input-rules.js';
+import { searchHighlight, findMatches } from './plugins/search-highlight.js';
 
 const MONKEY_ID = 3;
 const MONKEY_BITS = [' ', 'oo', 'ah', 'eek', '!', '.', 'banana', '🍌', 'a', 'the', ' ', ' ', '\n'];
+
+// Marks(u8) bitflags — frozen contract, spec §10.5.
+const MARK_BOLD = 1;
+const MARK_ITALIC = 2;
+const MARK_UNDERLINE = 4;
+const MARK_CODE = 8;
 
 const SEED_TEXT = `wordgard-rust demo
 ==================
@@ -40,6 +48,12 @@ const els = {
   hudLines: document.getElementById('hud-lines'),
   hudApply: document.getElementById('hud-apply'),
   hudRender: document.getElementById('hud-render'),
+  markB: document.getElementById('mark-b-btn'),
+  markI: document.getElementById('mark-i-btn'),
+  markU: document.getElementById('mark-u-btn'),
+  markCode: document.getElementById('mark-code-btn'),
+  searchBox: document.getElementById('search-box'),
+  searchCount: document.getElementById('search-count'),
 };
 
 async function main() {
@@ -66,7 +80,56 @@ async function main() {
   const view = new EditorView(els.editor, editor, {
     authorId: () => currentUserId,
     onChange,
-    onCaret: () => {},
+    onCaret: syncMarkButtons,
+  });
+
+  const searchPlugin = searchHighlight();
+  view.use(markdownInputRules);
+  view.use(searchPlugin);
+
+  function syncMarkButtons() {
+    const active = view.activeMarks();
+    els.markB.classList.toggle('active', !!(active & MARK_BOLD));
+    els.markI.classList.toggle('active', !!(active & MARK_ITALIC));
+    els.markU.classList.toggle('active', !!(active & MARK_UNDERLINE));
+    els.markCode.classList.toggle('active', !!(active & MARK_CODE));
+  }
+
+  function updateSearchCount() {
+    const q = searchPlugin.getQuery();
+    if (!q) {
+      els.searchCount.textContent = '';
+      return;
+    }
+    let count = 0;
+    for (const line of view.getVisibleLines()) count += findMatches(line.text, q).length;
+    els.searchCount.textContent = `${count} in view`;
+  }
+
+  els.markB.addEventListener('click', () => {
+    view.toggleMark(MARK_BOLD);
+    syncMarkButtons();
+    view.focus();
+  });
+  els.markI.addEventListener('click', () => {
+    view.toggleMark(MARK_ITALIC);
+    syncMarkButtons();
+    view.focus();
+  });
+  els.markU.addEventListener('click', () => {
+    view.toggleMark(MARK_UNDERLINE);
+    syncMarkButtons();
+    view.focus();
+  });
+  els.markCode.addEventListener('click', () => {
+    view.toggleMark(MARK_CODE);
+    syncMarkButtons();
+    view.focus();
+  });
+  els.searchBox.addEventListener('input', () => {
+    searchPlugin.setQuery(els.searchBox.value);
+    view.refresh();
+    updateSearchCount();
   });
 
   // Scripted intro: type a sentence as Alice then Bob directly through
