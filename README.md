@@ -6,7 +6,9 @@ A Rust + WebAssembly editor engine inspired by [Wordgard](https://wordgard.net/)
 - **Per-author attribution** — every character knows who typed it; the view tints each run with that author's color. Attribution survives concurrent edits and is restored on undo. Backed by a size-augmented treap of pieces with deletion tombstones (so deleted text stays attributed too — track-changes for free).
 - **Change tracking** — every step records author + timestamp; inspectable change log.
 - **Collaboration** — central-authority rebasing (the ProseMirror/Wordgard model): version + unconfirmed changes, deterministic rebase on remote batches. Demo hub with per-client latency simulation.
-- **Tested** — property tests against a naive reference model (text + authorship differential testing), OT transform (TP1) checks, multi-client convergence tests, plus a Node integration test driving the real WASM build.
+- **Inline marks** — bold/italic/underline/code as collab-safe `Mark` steps (single-bit toggles with captured previous state): concurrent mark vs. edit converges, foreign concurrent text is never restyled, undo restores exact mark state. Toolbar + Mod-B/I/U + markdown input rules (`**b**`, `*i*`, `` `code` ``).
+- **Plugins (JS)** — `view.use({keymap, inputRules, decorate, onTransaction})`; the built-in formatting keymap is itself a plugin, and search-highlight ships as a decoration example.
+- **Tested** — property tests against a naive reference model (text + authorship + marks differential testing), OT transform (TP1) checks, multi-client convergence tests, plus Node integration tests driving the real WASM build — including over a real HTTP long-poll server (`examples/collab-server.mjs`, zero dependencies, snapshot late-join via `collabJoin`).
 
 ## Layout
 
@@ -52,7 +54,8 @@ The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been bu
 
 Reproduce with `node scripts/perf-smoke.mjs`.
 
-**Test suite: 84 tests.** 48 Rust (unit + 6 proptest properties incl. TP1 transform commutation and a
-multi-client convergence fuzz with randomized delivery + server shadow) · 32 JS mock tests ·
-4 Node integration tests driving the real WASM through the collab protocol (concurrent same-position
-inserts, attribution-through-rebase, undo propagation, 300-op 3-client fuzz).
+**Test suite: 127 tests.** 60 Rust (unit + proptest properties incl. TP1 transform commutation with
+authorship+marks, and a multi-client convergence fuzz with randomized delivery, ~20% mark ops, and a
+server shadow) · 60 JS mock/plugin tests · 7 Node integration tests driving the real WASM through
+the collab protocol (concurrent same-position inserts, attribution-through-rebase, undo propagation,
+concurrent mark-vs-edit, 300-op 3-client fuzz, and two end-to-end tests over the real HTTP authority).
