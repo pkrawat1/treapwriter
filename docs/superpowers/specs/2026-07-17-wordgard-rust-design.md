@@ -174,6 +174,37 @@ load < 1.5 s · keystroke apply < 1 ms · viewport query+render < 8 ms · memory
 - **contenteditable vs virtualized custom view**: contenteditable cannot do 10 MB docs (DOM = document size) and fights authorship spans; custom view renders O(viewport) and makes coloring trivial. Trade-off: we own caret/selection/IME, kept basic.
 - **Rich tree model now vs text-first**: text-first; tree is additive later and would consume the budget in schema plumbing rather than the requested features (perf, authorship, collab, tests).
 
+## 10.5 v0.2 delta — marks + plugin layer (FROZEN contract)
+
+Adds inline marks and a JS plugin surface. The block tree remains v1.
+
+**Marks**: `Marks(u8)` bitflags — 1=BOLD, 2=ITALIC, 4=UNDERLINE, 8=CODE.
+- `AuthorTree` pieces carry `(len, author, marks)`; coalescing requires equal `(author, marks)`; tombstones keep their marks. `project` returns `(len, author, marks)` runs.
+- Inserted text: `marks: Option<Marks>` on `apply_edit` — `None` inherits from the char left of the insertion point (pos 0: right), `Some(m)` is exact (view supplies sticky-caret marks).
+
+**Step** (replaces bare ChangeSet as the unit of change everywhere — history entries, collab batches, wire):
+```rust
+pub enum Step {
+  Replace(ChangeSet),                       // existing semantics, unchanged
+  Mark { from: usize, to: usize, mark: u8 /*single bit*/, on: bool,
+         prev: Vec<(usize, bool)> },        // prev = that bit's runs over [from,to) at
+}                                           //        apply time (captured), for invert
+```
+- `Mark` apply: set/clear ONE bit over the range; authors and other bits untouched (concurrent different-bit ops commute; same-bit overlap = deterministic server order).
+- `Mark` invert: restore `prev` bit-runs (a `Mark`-shaped step applying stored runs).
+- Mapping: `Mark` over `Replace` remaps the range — shrinks around deletions, SPLITS around insertions (foreign concurrent text is never restyled); a split emits multiple `Mark` steps with `prev` sliced by segment; annihilated range ⇒ step dropped. `Replace` over `Mark` and `Mark` over `Mark`: positions unchanged.
+- `Editor::toggle_mark(from, to, mark, on, author, time_ms)`; history + collab + change log (entry kind `"mark"`, preview like `+bold`/`−bold`) treat it as a normal step. Batches/versions count steps.
+
+**JS wire (v0.2)** — `lines()` spans become **triples** `[len, author, marks]`; new: `toggleMark(from, to, mark, on, author, timeMs)`, `marksAt(pos) -> number`; `applyEdit(..., marks)` optional last arg (`-1`/omitted = inherit). `changeLog` entries gain `kind: "edit"|"mark"`. Everything else unchanged.
+
+**View**: toolbar B/I/U/code buttons + Mod-B/I/U keybindings; sticky caret marks (toggling with empty selection arms marks for the next insertion); span rendering adds classes `wg-b`/`wg-i`/`wg-u`/`wg-code`.
+
+**Plugins (JS-side, view-level)** — `view.use(plugin)` where plugin is
+`{ name, keymap?: {"Mod-b": (view)=>bool, ...}, inputRules?: [{regex /*tested against text before caret on insert*/, apply(view, match, from, to)}], decorate?: (lineIndex, lineData) => [{from, to, cls}] /*line-local utf16 offsets*/, onTransaction?: (view, info)=>void }`.
+Plugin keymaps run before built-ins (first true wins); decorations overlay authorship spans (extra CSS classes, never replace them). Example plugins shipped: `markdownInputRules` (`**b**`→bold, `*i*`→italic, `` `x` ``→code) and `searchHighlight` (toolbar box, decorates viewport matches).
+
+**Tests**: property — mark runs vs reference `Vec<u8>` bitsets under random edit+mark scripts; Mark invert round-trip; Mark-over-Replace mapping vs reference; convergence fuzz extended with mark ops. Node integration: concurrent bold vs overlapping edit converges incl. marks (docHash covers marks). Mock mirrors all of it.
+
 ## 11. Lanes & milestones
 
 - **Lane A (core, critical path)**: change.rs + text.rs + authorship.rs + property tests → then history.rs + collab.rs + editor.rs + convergence tests.
