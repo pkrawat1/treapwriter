@@ -13,6 +13,7 @@
 //! converts to/from ropey char indices.
 
 pub mod authorship;
+pub mod block;
 pub mod change;
 pub mod collab;
 pub mod editor;
@@ -22,9 +23,10 @@ pub mod step;
 pub mod text;
 
 pub use authorship::{AuthorTree, Deletion};
+pub use block::{block_name, BlockKind, BlockKinds};
 pub use change::{Assoc, AuthorId, ChangeSet, Section};
 pub use collab::{Batch, CollabClient, CollabServer, Sendable};
-pub use editor::{Editor, LineData, LogEntry, LogKind};
+pub use editor::{BlockData, Editor, LineData, LogEntry, LogKind};
 pub use history::History;
 pub use marks::Marks;
 pub use step::Step;

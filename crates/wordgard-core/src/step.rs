@@ -14,7 +14,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::ChangeSet;
+use crate::block::BlockKind;
+use crate::change::{Assoc, ChangeSet};
 
 /// One collaborative step.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +34,17 @@ pub enum Step {
         /// on invert. Each `(len, bit_set)` covers consecutive live units.
         prev: Vec<(usize, bool)>,
     },
+    /// Set the block kind of every line touched by `[from, to)`. `from`/`to` are
+    /// content positions (so they rebase through concurrent text edits); the
+    /// affected lines are resolved on the current document at apply time. `prev`
+    /// captures the touched lines' kinds for exact local inversion; peers apply
+    /// the uniform `kind` (kind is what converges).
+    Block {
+        from: usize,
+        to: usize,
+        kind: BlockKind,
+        prev: Vec<(usize, BlockKind)>,
+    },
 }
 
 impl Step {
@@ -41,6 +53,8 @@ impl Step {
         match self {
             Step::Replace(cs) => cs.is_empty(),
             Step::Mark { from, to, .. } => from >= to,
+            // A Block always targets at least the line at `from`.
+            Step::Block { .. } => false,
         }
     }
 
@@ -65,6 +79,15 @@ impl Step {
                 on: !on,
                 prev: prev.clone(),
             },
+            // Block inversion restores `prev`; the uniform `kind` becomes the
+            // first prior kind (best-effort for peers). The `Editor` undo path
+            // applies `prev` exactly and does not rely on this uniform kind.
+            Step::Block { from, to, prev, .. } => Step::Block {
+                from: *from,
+                to: *to,
+                kind: prev.first().map(|&(_, k)| k).unwrap_or(0),
+                prev: prev.clone(),
+            },
         }
     }
 
@@ -82,7 +105,16 @@ impl Step {
     pub fn map(&self, over: &Step, before: bool) -> Vec<Step> {
         match (self, over) {
             (Step::Replace(a), Step::Replace(b)) => vec![Step::Replace(a.map(b, before))],
-            (Step::Replace(_), Step::Mark { .. }) => vec![self.clone()],
+            (
+                Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev,
+                },
+                Step::Replace(b),
+            ) => map_mark_over_replace(*from, *to, *mark, *on, prev, b),
             (
                 Step::Mark {
                     from,
@@ -99,17 +131,38 @@ impl Step {
                 },
             ) => map_mark_over_mark(*from, *to, *mark, *on, prev, *ofrom, *oto, *omark, before),
             (
-                Step::Mark {
+                Step::Block {
                     from,
                     to,
-                    mark,
-                    on,
+                    kind,
                     prev,
                 },
                 Step::Replace(b),
-            ) => map_mark_over_replace(*from, *to, *mark, *on, prev, b),
+            ) => map_block_over_replace(*from, *to, *kind, prev, b),
+            // `over` moves no text (Mark/Block) → self's positions are unchanged.
+            (_, Step::Mark { .. }) | (_, Step::Block { .. }) => vec![self.clone()],
         }
     }
+}
+
+/// Remap a `Block` step's `[from, to)` range through a concurrent `Replace`.
+/// The block set never moves text and never drops (it always resolves to at
+/// least one line at apply time); only its endpoints shift.
+fn map_block_over_replace(
+    from: usize,
+    to: usize,
+    kind: BlockKind,
+    prev: &[(usize, BlockKind)],
+    over: &ChangeSet,
+) -> Vec<Step> {
+    let nf = over.map_pos(from, Assoc::Before);
+    let nt = over.map_pos(to, Assoc::After).max(nf);
+    vec![Step::Block {
+        from: nf,
+        to: nt,
+        kind,
+        prev: prev.to_vec(),
+    }]
 }
 
 /// Map a `Mark` over a concurrent `Mark`. Different bit, non-overlapping, or the
@@ -350,9 +403,19 @@ struct MarkWire {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct BlockWire {
+    from: usize,
+    to: usize,
+    kind: BlockKind,
+    prev: Vec<(usize, BlockKind)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum StepWire {
     Replace(ChangeSet),
     Mark(MarkWire),
+    Block(BlockWire),
 }
 
 impl Serialize for Step {
@@ -372,6 +435,17 @@ impl Serialize for Step {
                 on: *on,
                 prev: prev.clone(),
             }),
+            Step::Block {
+                from,
+                to,
+                kind,
+                prev,
+            } => StepWire::Block(BlockWire {
+                from: *from,
+                to: *to,
+                kind: *kind,
+                prev: prev.clone(),
+            }),
         };
         w.serialize(s)
     }
@@ -387,6 +461,12 @@ impl<'de> Deserialize<'de> for Step {
                 mark: m.mark,
                 on: m.on,
                 prev: m.prev,
+            },
+            StepWire::Block(b) => Step::Block {
+                from: b.from,
+                to: b.to,
+                kind: b.kind,
+                prev: b.prev,
             },
         })
     }

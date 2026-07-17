@@ -621,6 +621,9 @@ fn apply_step_ref(r: &mut Ref, step: &Step, author: AuthorId) {
         Step::Mark {
             from, to, mark, on, ..
         } => r.set_bit(*from, *to, *mark, *on),
+        // This reference model tracks text/authorship/marks only; the tests using
+        // it never generate Block steps (block collab is covered separately).
+        Step::Block { .. } => {}
     }
 }
 
@@ -665,5 +668,97 @@ proptest! {
         prop_assert_eq!(p1.text(), p2.text());
         prop_assert_eq!(p1.runs(), p2.runs());
         prop_assert_eq!(p1.mark_runs(), p2.mark_runs());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Block kinds: the editor's per-line kinds match an independent UTF-16 oracle
+// under random text edits + block-kind sets. The oracle re-derives kinds with
+// the documented rule (new lines inherit the split line; a merge keeps the head).
+// ---------------------------------------------------------------------------
+
+fn nl_before(u: &[u16], pos: usize) -> usize {
+    u[..pos.min(u.len())].iter().filter(|&&c| c == 10).count()
+}
+
+fn snap_u16(u: &[u16], pos: usize) -> usize {
+    let p = pos.min(u.len());
+    if p > 0 && p < u.len() && is_high(u[p - 1]) && is_low(u[p]) {
+        p - 1
+    } else {
+        p
+    }
+}
+
+#[derive(Clone, Debug)]
+enum BOp {
+    Edit(usize, usize, String, AuthorId),
+    Set(usize, usize, u8, AuthorId),
+}
+
+fn block_op() -> impl Strategy<Value = BOp> {
+    prop_oneof![
+        op().prop_map(|(f, t, ins, a)| BOp::Edit(f, t, ins, a)),
+        (any::<u16>(), any::<u16>(), 0u8..11, 0u16..4)
+            .prop_map(|(f, t, k, a)| BOp::Set(f as usize, t as usize, k, a)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn block_kinds_match_reference(
+        init in text_of(10),
+        a0 in 0u16..4,
+        ops in prop::collection::vec(block_op(), 0..40),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, a0);
+        let mut u: Vec<u16> = init.encode_utf16().collect();
+        let mut k: Vec<u8> = vec![0u8; nl_before(&u, u.len()) + 1];
+
+        for opv in ops {
+            match opv {
+                BOp::Edit(f, t, ins, au) => {
+                    let (f, t) = clamp_range(f, t, u.len());
+                    let f = snap_u16(&u, f);
+                    let t = snap_u16(&u, t).max(f);
+                    let l0 = nl_before(&u, f);
+                    let l1 = nl_before(&u, t);
+                    let nl = ins.matches('\n').count();
+                    // Oracle kind splice (mirrors Editor::recompute_kinds).
+                    let mut nk = Vec::with_capacity(k.len());
+                    nk.extend_from_slice(&k[..=l0]);
+                    for _ in 0..nl { nk.push(k[l0]); }
+                    nk.extend_from_slice(&k[l1 + 1..]);
+                    k = nk;
+                    // Oracle text splice.
+                    let ins_u: Vec<u16> = ins.encode_utf16().collect();
+                    let mut nu = Vec::with_capacity(u.len() + ins_u.len());
+                    nu.extend_from_slice(&u[..f]);
+                    nu.extend_from_slice(&ins_u);
+                    nu.extend_from_slice(&u[t..]);
+                    u = nu;
+                    e.apply_edit(f, t, &ins, au, 0.0, None);
+                }
+                BOp::Set(f, t, kind, au) => {
+                    let (f, t) = clamp_range(f, t, u.len());
+                    let f = snap_u16(&u, f);
+                    let t = snap_u16(&u, t).max(f);
+                    let l0 = nl_before(&u, f);
+                    let l1 = nl_before(&u, t);
+                    for slot in k.iter_mut().take(l1 + 1).skip(l0) {
+                        *slot = kind;
+                    }
+                    e.set_block_kind(f, t, kind, au, 0.0);
+                }
+            }
+
+            let ek: Vec<u8> = (0..e.line_count()).map(|l| e.block_kind(l)).collect();
+            prop_assert_eq!(&ek, &k);
+            prop_assert_eq!(e.text(0, e.len()), String::from_utf16(&u).unwrap());
+            prop_assert!(e.check_invariants());
+        }
     }
 }

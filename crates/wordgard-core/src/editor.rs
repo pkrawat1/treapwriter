@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
+use crate::block::{block_name, BlockKind, BlockKinds, PARAGRAPH};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
@@ -25,11 +26,20 @@ pub struct LineData {
     pub spans: Vec<(u32, AuthorId, u8)>,
 }
 
-/// Whether a change-log entry was a text edit or a mark toggle.
+/// A rendered block: its kind plus the line's text and authorship+marks spans.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockData {
+    pub kind: BlockKind,
+    pub text: String,
+    pub spans: Vec<(u32, AuthorId, u8)>,
+}
+
+/// Whether a change-log entry was a text edit, a mark toggle, or a block change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogKind {
     Edit,
     Mark,
+    Block,
 }
 
 /// One entry in the change log (most-recent-first via `change_log`).
@@ -52,6 +62,9 @@ const TREE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 pub struct Editor {
     doc: Doc,
     authors: AuthorTree,
+    /// Per-line block kinds; kept exactly `doc.line_count()` long (see
+    /// [`Editor::recompute_kinds`]).
+    block_kinds: BlockKinds,
     history: History,
     collab: CollabClient,
     log: VecDeque<LogEntry>,
@@ -70,6 +83,7 @@ impl Editor {
         Editor {
             doc: Doc::new(),
             authors: AuthorTree::new(TREE_SEED),
+            block_kinds: BlockKinds::new(),
             history: History::new(),
             collab: CollabClient::new(),
             log: VecDeque::new(),
@@ -78,11 +92,13 @@ impl Editor {
         }
     }
 
-    /// Load `text` authored by `author`, resetting all state (one author piece).
+    /// Load `text` authored by `author`, resetting all state (one author piece;
+    /// every line a paragraph).
     pub fn load(&mut self, text: &str, author: AuthorId) {
         self.doc = Doc::from_str(text);
         self.authors = AuthorTree::new(TREE_SEED);
         self.authors.seed_initial(self.doc.len(), author);
+        self.block_kinds = BlockKinds::from_len(self.doc.line_count());
         self.history.clear();
         self.collab.reset(author);
         self.log.clear();
@@ -100,6 +116,8 @@ impl Editor {
         default_author: AuthorId,
         capture: bool,
     ) -> ChangeSet {
+        // Recompute per-line kinds against the pre-edit doc BEFORE mutating.
+        let new_kinds = self.recompute_kinds(cs);
         let mut sections = Vec::with_capacity(cs.sections.len());
         let mut pos = 0usize; // position in the doc as mutated so far
         for s in &cs.sections {
@@ -144,7 +162,61 @@ impl Editor {
                 }
             }
         }
+        self.block_kinds.set_all(new_kinds);
         ChangeSet { sections }
+    }
+
+    /// Lines covered by a `Block` step's half-open content range `[from, to)`:
+    /// `line_of(from) ..= line_of(to-1)`. Resolving on the current doc keeps all
+    /// clients in agreement (the range already mapped through concurrent edits).
+    fn block_lines(&self, from: usize, to: usize) -> (usize, usize) {
+        let l0 = self.doc.line_of_pos(from);
+        let l1 = self.doc.line_of_pos(to.saturating_sub(1).max(from)).max(l0);
+        (l0, l1)
+    }
+
+    /// New per-line kinds after applying `cs` to the current (pre-edit) doc.
+    ///
+    /// A text edit adds/removes lines; unaffected lines keep their kind, lines
+    /// created by an inserted newline inherit the kind of the block they split
+    /// from, and a deletion that merges lines keeps the head line's kind. The
+    /// result has exactly the new document's line count. (View-level rules like
+    /// "Enter in a heading starts a paragraph" are layered on top by callers.)
+    fn recompute_kinds(&self, cs: &ChangeSet) -> Vec<BlockKind> {
+        let old = &self.block_kinds;
+        let mut out: Vec<BlockKind> = Vec::new();
+        let mut old_pos = 0usize;
+        // Kind of the new line currently being built.
+        let mut cur = old.get(0);
+        out.push(cur);
+        for s in &cs.sections {
+            match s {
+                Section::Retain(n) => {
+                    let la = self.doc.line_of_pos(old_pos);
+                    let lb = self.doc.line_of_pos(old_pos + n);
+                    // Each retained newline ends a line; the next new line takes
+                    // the corresponding next old line's kind.
+                    for k in la..lb {
+                        cur = old.get(k + 1);
+                        out.push(cur);
+                    }
+                    old_pos += n;
+                }
+                Section::Replace {
+                    del_len_u16,
+                    insert,
+                    ..
+                } => {
+                    // Inserted newlines each open a new line inheriting `cur`.
+                    for _ in 0..insert.matches('\n').count() {
+                        out.push(cur);
+                    }
+                    // Deleted newlines merge lines away; `cur` (head kind) stays.
+                    old_pos += del_len_u16;
+                }
+            }
+        }
+        out
     }
 
     /// Apply a local edit: replace `[from, to)` with `text`, attributed to
@@ -270,6 +342,56 @@ impl Editor {
         }
     }
 
+    /// Set the block `kind` for every line touched by `[from, to)`, attributed
+    /// to `author`. Records history + unconfirmed + a `Block`-kind log entry.
+    pub fn set_block_kind(
+        &mut self,
+        from: usize,
+        to: usize,
+        kind: BlockKind,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let sf = self.doc.snap(from);
+        let st = self.doc.snap(to).max(sf);
+        let l0 = self.doc.line_of_pos(sf);
+        let l1 = self.doc.line_of_pos(st);
+        // Span WHOLE lines as a half-open content range: a concurrent newline
+        // split inside these lines then expands the range through `map_pos`
+        // (see `map_block_over_replace`), so the split-off line is styled the
+        // same on every client regardless of apply order. A point range would
+        // make the set order-dependent (it would miss the split-off half).
+        let from = self.doc.pos_of_line(l0);
+        let to = if l1 + 1 < self.doc.line_count() {
+            self.doc.pos_of_line(l1 + 1)
+        } else {
+            self.doc.len()
+        };
+        let prev = self.block_kinds.runs(l0, l1 + 1);
+        // No-op set records nothing (keeps unconfirmed/history clean).
+        if prev.len() == 1 && prev[0].1 == kind {
+            return;
+        }
+        self.block_kinds.set_range(l0, l1, kind);
+        // Store the forward step: undo restores `prev` exactly, redo re-applies
+        // `kind`. (Unlike Mark, the two directions can't share one struct via
+        // invert, so the forward step lives on the stack and the handlers below
+        // decide direction — mirroring Mark's local-exact / peer-uniform split.)
+        let fwd = Step::Block {
+            from,
+            to,
+            kind,
+            prev,
+        };
+        self.history.clear_redo();
+        self.history.push_undo(fwd.clone());
+        self.collab.author = author;
+        self.collab.unconfirmed.push(fwd);
+        self.local_author = author;
+        self.last_time = time_ms;
+        self.push_log_block(from, kind, author, time_ms);
+    }
+
     /// Undo the most recent local step. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
@@ -310,6 +432,33 @@ impl Editor {
                     prev,
                 });
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
+                Some(to.min(self.doc.len()))
+            }
+            Step::Block {
+                from,
+                to,
+                kind,
+                prev,
+            } => {
+                // `prev` = kinds before the original set; restore them exactly.
+                let (l0, l1) = self.block_lines(from, to);
+                self.block_kinds.apply_runs(l0, &prev);
+                let restore_kind = prev.first().map(|&(_, k)| k).unwrap_or(PARAGRAPH);
+                let now = self.block_kinds.runs(l0, l1 + 1);
+                self.history.push_redo(Step::Block {
+                    from,
+                    to,
+                    kind,
+                    prev: now,
+                });
+                // Peers: uniform restore (exact for the common single-kind case).
+                self.collab.unconfirmed.push(Step::Block {
+                    from,
+                    to,
+                    kind: restore_kind,
+                    prev: Vec::new(),
+                });
+                self.push_log_block(from, restore_kind, self.local_author, self.last_time);
                 Some(to.min(self.doc.len()))
             }
         }
@@ -357,6 +506,26 @@ impl Editor {
                     prev,
                 });
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
+                Some(to.min(self.doc.len()))
+            }
+            Step::Block { from, to, kind, .. } => {
+                // Re-apply `kind`; capture the pre-redo runs for the next undo.
+                let (l0, l1) = self.block_lines(from, to);
+                let before = self.block_kinds.runs(l0, l1 + 1);
+                self.block_kinds.set_range(l0, l1, kind);
+                self.history.push_undo(Step::Block {
+                    from,
+                    to,
+                    kind,
+                    prev: before,
+                });
+                self.collab.unconfirmed.push(Step::Block {
+                    from,
+                    to,
+                    kind,
+                    prev: Vec::new(),
+                });
+                self.push_log_block(from, kind, self.local_author, self.last_time);
                 Some(to.min(self.doc.len()))
             }
         }
@@ -479,6 +648,27 @@ impl Editor {
         out
     }
 
+    /// Block kind of `line` (clamped).
+    pub fn block_kind(&self, line: usize) -> BlockKind {
+        self.block_kinds.get(line)
+    }
+
+    /// Viewport blocks `[from_line, to_line)`: kind + text + authorship spans.
+    /// (A block is a line in the content-view model.)
+    pub fn blocks(&self, from_line: usize, to_line: usize) -> Vec<BlockData> {
+        let to_line = to_line.min(self.line_count());
+        let from_line = from_line.min(to_line);
+        self.lines(from_line, to_line)
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| BlockData {
+                kind: self.block_kinds.get(from_line + i),
+                text: l.text,
+                spans: l.spans,
+            })
+            .collect()
+    }
+
     /// Tombstones (deleted-text anchors) within `[from, to]`.
     pub fn deletions(&self, from: usize, to: usize) -> Vec<Deletion> {
         self.authors.deletions(from, to)
@@ -511,6 +701,13 @@ impl Editor {
                 h = h.wrapping_mul(PRIME);
             }
             h ^= marks as u64;
+            h = h.wrapping_mul(PRIME);
+        }
+        // Block kinds — so convergence checks catch block-structure divergence.
+        h ^= 0xa5;
+        h = h.wrapping_mul(PRIME);
+        for k in self.block_kinds.iter() {
+            h ^= k as u64;
             h = h.wrapping_mul(PRIME);
         }
         h
@@ -612,6 +809,23 @@ impl Editor {
                     prev,
                 }
             }
+            Step::Block {
+                from,
+                to,
+                kind,
+                prev,
+            } => {
+                // Resolve the range to lines on the current (converged) doc and
+                // set the uniform kind — deterministic across all clients.
+                let (l0, l1) = self.block_lines(from, to);
+                self.block_kinds.set_range(l0, l1, kind);
+                Step::Block {
+                    from,
+                    to,
+                    kind,
+                    prev,
+                }
+            }
         }
     }
 
@@ -680,6 +894,21 @@ impl Editor {
             ins_len: 0,
             del_len: 0,
             preview,
+        });
+        if self.log.len() > LOG_CAP {
+            self.log.truncate(LOG_CAP);
+        }
+    }
+
+    fn push_log_block(&mut self, from: usize, kind: BlockKind, author: AuthorId, time_ms: f64) {
+        self.log.push_front(LogEntry {
+            author,
+            time_ms,
+            kind: LogKind::Block,
+            from,
+            ins_len: 0,
+            del_len: 0,
+            preview: block_name(kind).to_string(),
         });
         if self.log.len() > LOG_CAP {
             self.log.truncate(LOG_CAP);
@@ -796,5 +1025,64 @@ mod tests {
         // Insert at the middle of the surrogate (pos 2) → snaps to 1.
         e.apply_edit(2, 2, "X", 2, 1.0, None);
         assert_eq!(e.text(0, e.len()), "aX🦀b");
+    }
+
+    // -- blocks -------------------------------------------------------------
+
+    use crate::block::{H1, H2, PARAGRAPH, QUOTE};
+
+    fn kinds(e: &Editor) -> Vec<u8> {
+        (0..e.line_count()).map(|l| e.block_kind(l)).collect()
+    }
+
+    #[test]
+    fn set_block_kind_and_query() {
+        let mut e = Editor::new();
+        e.load("title\nbody\n", 1); // 3 lines: "title", "body", ""
+        e.set_block_kind(0, 0, H1, 1, 1.0);
+        assert_eq!(kinds(&e), vec![H1, PARAGRAPH, PARAGRAPH]);
+        let blocks = e.blocks(0, e.line_count());
+        assert_eq!(blocks[0].kind, H1);
+        assert_eq!(blocks[0].text, "title\n");
+        assert_eq!(blocks[1].kind, PARAGRAPH);
+    }
+
+    #[test]
+    fn block_kinds_follow_line_splits_and_merges() {
+        let mut e = Editor::new();
+        e.load("aaa\nbbb\nccc", 1);
+        e.set_block_kind(0, 0, H1, 1, 1.0); // line0=H1
+        e.set_block_kind(8, 8, QUOTE, 1, 2.0); // line2=quote
+        assert_eq!(kinds(&e), vec![H1, PARAGRAPH, QUOTE]);
+        // Enter inside line0 ("aaa" -> "a\naa"): new line inherits H1.
+        e.apply_edit(1, 1, "\n", 1, 3.0, None);
+        assert_eq!(kinds(&e), vec![H1, H1, PARAGRAPH, QUOTE]);
+        // Delete the newline joining the two H1 lines back: merge keeps head H1.
+        e.apply_edit(1, 2, "", 1, 4.0, None);
+        assert_eq!(kinds(&e), vec![H1, PARAGRAPH, QUOTE]);
+    }
+
+    #[test]
+    fn block_undo_redo_restores_kinds() {
+        let mut e = Editor::new();
+        e.load("one\ntwo", 1);
+        e.set_block_kind(0, e.len(), H2, 1, 1.0); // both lines H2
+        assert_eq!(kinds(&e), vec![H2, H2]);
+        e.undo().unwrap();
+        assert_eq!(kinds(&e), vec![PARAGRAPH, PARAGRAPH]);
+        e.redo().unwrap();
+        assert_eq!(kinds(&e), vec![H2, H2]);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn block_kind_count_matches_lines_after_multi_line_insert() {
+        let mut e = Editor::new();
+        e.load("x", 1);
+        e.set_block_kind(0, 0, H1, 1, 1.0);
+        e.apply_edit(1, 1, "\ny\nz", 1, 2.0, None); // "x\ny\nz": 3 lines
+        assert_eq!(e.line_count(), 3);
+        assert_eq!(kinds(&e).len(), 3);
+        assert_eq!(e.block_kind(0), H1); // head kept; new lines inherit H1
     }
 }

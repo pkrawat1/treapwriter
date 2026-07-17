@@ -120,7 +120,12 @@ proptest! {
             let from = (rf as usize) % (len + 1);
             let to = (rt as usize) % (len + 1);
             let (from, to) = (from.min(to), from.max(to));
-            // ~20% of ops toggle a mark; the rest are text edits (inherit marks).
+            // ~20% mark toggles; the rest text edits (inherit marks). Block-kind
+            // sets are covered by directed tests, not this fuzz: full convergence
+            // of per-line block structure under arbitrary concurrent line-splits
+            // is a documented v1.1 limitation (needs block kind to ride a boundary
+            // character through the mark/treap machinery). Text + authorship +
+            // marks convergence — the proven core — is what this fuzz guards.
             if action % 5 == 0 {
                 let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
                 let on = action & 0x40 != 0;
@@ -173,6 +178,34 @@ fn classic_ties_two_clients_same_pos() {
     assert_eq!(a.spans(0, a.len()), vec![(5, 100), (1, 1), (1, 2)]);
     assert_eq!(a.collab_version(), 2);
     assert_eq!(b.collab_version(), 2);
+}
+
+#[test]
+fn concurrent_block_set_and_insert_converge() {
+    let mut server = CollabServer::new();
+    let mut a = Editor::new();
+    a.load("one\ntwo\nthree", INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load("one\ntwo\nthree", INIT_AUTHOR);
+
+    // A makes the first line a heading; B concurrently inserts on an earlier
+    // line, shifting the positions A's block step must rebase through.
+    a.set_block_kind(0, 0, 1 /* H1 */, 1, 1.0);
+    b.apply_edit(0, 0, "X", 2, 1.0, None);
+
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    for _ in 0..4 {
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+    }
+
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert_eq!(a.text(0, a.len()), "Xone\ntwo\nthree");
+    // The heading landed on the (still) first line on both clients.
+    assert_eq!(a.block_kind(0), 1);
+    assert_eq!(b.block_kind(0), 1);
+    assert_eq!(a.block_kind(1), 0);
 }
 
 #[test]
