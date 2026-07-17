@@ -3,7 +3,7 @@ import { loadBackend } from './backend.js';
 import { EditorView } from './view.js';
 import { generate } from './bigdoc.js';
 import { renderChangeLog, renderDeletions } from './changelog.js';
-import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex } from './colors.js';
+import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex, randomColor } from './colors.js';
 
 const MONKEY_ID = 3;
 const MONKEY_BITS = [' ', 'oo', 'ah', 'eek', '!', '.', 'banana', '🍌', 'a', 'the', ' ', ' ', '\n'];
@@ -26,6 +26,7 @@ const els = {
   userSelect: document.getElementById('user-select'),
   addUserBtn: document.getElementById('add-user-btn'),
   colorInput: document.getElementById('user-color'),
+  randomColorBtn: document.getElementById('random-color-btn'),
   undoBtn: document.getElementById('undo-btn'),
   redoBtn: document.getElementById('redo-btn'),
   loadBigBtn: document.getElementById('load-big-btn'),
@@ -162,6 +163,13 @@ async function main() {
 
   els.colorInput.addEventListener('input', () => {
     setAuthorColor(currentUserId, els.colorInput.value);
+    view.refresh();
+    view.focus();
+  });
+
+  els.randomColorBtn.addEventListener('click', () => {
+    setAuthorColor(currentUserId, randomColor());
+    els.colorInput.value = toHex(getAuthor(currentUserId).color);
     view.refresh();
     view.focus();
   });

@@ -69,6 +69,10 @@ export class EditorView {
     this._lastRenderMs = 0;
 
     this._buildDom();
+    // Text inset shared with the CSS caret/selection offsets; needed to map
+    // click coordinates back into pure text-width space for hit-testing.
+    this.textPad =
+      parseFloat(getComputedStyle(this.container).getPropertyValue('--wg-text-pad')) || 0;
     this._syncFont();
     this._bindEvents();
     this.refresh();
@@ -654,7 +658,7 @@ export class EditorView {
 
   _posFromXY(clientX, clientY) {
     const rect = this.scrollEl.getBoundingClientRect();
-    const x = clientX - rect.left + this.scrollEl.scrollLeft;
+    const x = clientX - rect.left + this.scrollEl.scrollLeft - this.textPad;
     const y = clientY - rect.top + this.scrollEl.scrollTop;
     const line = clamp(Math.floor(y / this.lineHeight), 0, this.editor.lineCount() - 1);
     const text = this._lineTextAt(line);
