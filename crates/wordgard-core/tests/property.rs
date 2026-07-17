@@ -333,6 +333,8 @@ proptest! {
         p2.apply_changeset(&a_cs.map(&b_cs, true), auth_a);
 
         prop_assert_eq!(p1.text(), p2.text());
+        // Authorship must converge under both application orders too.
+        prop_assert_eq!(p1.runs(), p2.runs());
     }
 }
 

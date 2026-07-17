@@ -63,7 +63,8 @@ impl ChangeSet {
     pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize;
 }
 
-pub struct Transaction { pub change: ChangeSet, pub author: AuthorId, pub time_ms: f64 }
+// (Implementation note: a separate `Transaction` carrier proved unnecessary —
+// `Editor::apply_edit` takes author/time directly and the change log records them.)
 
 pub struct Editor { /* doc, spans, history, collab, log */ }
 impl Editor {
