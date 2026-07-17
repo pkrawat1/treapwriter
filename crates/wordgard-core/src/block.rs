@@ -26,8 +26,18 @@ pub const CODE: BlockKind = 8;
 pub const BULLET: BlockKind = 9;
 pub const ORDERED: BlockKind = 10;
 
+/// Table container kinds (stage 4 — nested blocks). A `TABLE` contains one or
+/// more `ROW`s; a `ROW` contains one or more `CELL`s; a `CELL` contains
+/// ordinary blocks (paragraphs, headings, …). Structural nesting itself is
+/// just sentinel depth (any `BlockTree` entry can nest under any other, per
+/// `MAX_DEPTH`); these three kinds only carry the *intended* parent/child
+/// semantics that a renderer and `Editor::validate` care about.
+pub const TABLE: BlockKind = 11;
+pub const ROW: BlockKind = 12;
+pub const CELL: BlockKind = 13;
+
 /// Highest valid kind value (validation / fuzz bounds).
-pub const MAX_KIND: BlockKind = ORDERED;
+pub const MAX_KIND: BlockKind = CELL;
 
 /// Stable name for a kind (change-log previews, wire debugging).
 pub fn block_name(kind: BlockKind) -> &'static str {
@@ -43,6 +53,9 @@ pub fn block_name(kind: BlockKind) -> &'static str {
         CODE => "code",
         BULLET => "bullet",
         ORDERED => "ordered",
+        TABLE => "table",
+        ROW => "row",
+        CELL => "cell",
         _ => "paragraph",
     }
 }

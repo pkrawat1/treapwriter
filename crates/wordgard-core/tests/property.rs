@@ -970,3 +970,62 @@ proptest! {
         }
     }
 }
+
+// -- table property test (stage 4) -----------------------------------------
+//
+// Unlike `block_kinds_match_reference` above, this does *not* run a second,
+// independent reference model of nested containers alongside `Editor` —
+// building a full nesting-aware oracle is out of proportion to this pass's
+// scope. Instead it uses `Editor::validate`/`check_invariants` itself as the
+// ground truth (same role `Oracle` plays elsewhere, minus the second
+// implementation) and asserts the invariants a table op must never break:
+// sentinel balance, `MAX_DEPTH`, the ROW-under-TABLE/CELL-under-ROW parent
+// rule, and that every `insert_table` call actually grew the block count by
+// the expected balanced amount.
+
+#[derive(Clone, Debug)]
+enum TableOp {
+    Edit(usize, usize, String),
+    InsertTable(usize, usize, usize),
+}
+
+fn table_op() -> impl Strategy<Value = TableOp> {
+    prop_oneof![
+        (any::<u16>(), any::<u16>(), block_text())
+            .prop_map(|(f, t, ins)| TableOp::Edit(f as usize, t as usize, ins)),
+        (any::<u16>(), 1usize..4, 1usize..4)
+            .prop_map(|(p, r, c)| TableOp::InsertTable(p as usize, r, c)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn table_ops_preserve_balance_and_depth_invariants(
+        init in block_text(),
+        a0 in 0u16..4,
+        ops in prop::collection::vec(table_op(), 0..30),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, a0);
+        prop_assert!(e.check_invariants());
+
+        for opv in ops {
+            match opv {
+                TableOp::Edit(f, t, ins) => {
+                    e.apply_edit(f, t, &ins, a0, 0.0, None);
+                }
+                TableOp::InsertTable(p, rows, cols) => {
+                    let before = e.block_count();
+                    e.insert_table(p, rows, cols, a0, 0.0);
+                    // table + rows + cells + one paragraph per cell.
+                    let expected_new = 1 + rows + 2 * rows * cols;
+                    prop_assert_eq!(e.block_count(), before + expected_new);
+                }
+            }
+            prop_assert!(e.check_invariants());
+            prop_assert!(e.validate());
+        }
+    }
+}

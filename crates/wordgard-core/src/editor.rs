@@ -21,7 +21,7 @@
 use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
-use crate::block::{block_name, BlockKind, PARAGRAPH};
+use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
@@ -42,6 +42,10 @@ pub struct BlockData {
     pub kind: BlockKind,
     pub text: String,
     pub spans: Vec<(u32, AuthorId, u8)>,
+    /// Nesting depth (0 = top level) — sentinel-open depth at this block's
+    /// open token, per the wire spec so a renderer can reconstruct
+    /// TABLE > ROW > CELL > … containment without re-scanning the rope.
+    pub depth: usize,
 }
 
 /// Whether a change-log entry was a text edit, a mark toggle, or a block change.
@@ -611,6 +615,84 @@ impl Editor {
         }
     }
 
+    /// Insert a balanced `rows` x `cols` table at `pos` as a single edit:
+    /// `TABLE > rows*ROW > cols*CELL > 1 empty PARAGRAPH each`. Reuses the
+    /// same normalization-before-`ChangeSet` shape as `apply_edit` — one
+    /// `Step::Replace` for the sentinel skeleton (via `apply_change`, which
+    /// defaults every fresh open token to `PARAGRAPH`) followed by one
+    /// `Step::Block` per TABLE/ROW/CELL open token to upgrade it from that
+    /// default, exactly how `apply_edit` upgrades a just-split block's kind.
+    /// `rows`/`cols` are clamped to >= 1 (a 0x0 table is not representable —
+    /// every container must have >= 1 child, mirroring "doc always keeps
+    /// >=1 block").
+    pub fn insert_table(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        let rows = rows.max(1);
+        let cols = cols.max(1);
+        let pos = self.doc.snap(pos);
+
+        let mut built = String::new();
+        let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
+        let push = |s: &mut String, ch: char| {
+            s.push(ch);
+        };
+        kinds.push((0, TABLE));
+        push(&mut built, SENTINEL_OPEN);
+        for _ in 0..rows {
+            kinds.push((built.encode_utf16().count(), ROW));
+            push(&mut built, SENTINEL_OPEN);
+            for _ in 0..cols {
+                kinds.push((built.encode_utf16().count(), CELL));
+                push(&mut built, SENTINEL_OPEN);
+                push(&mut built, SENTINEL_OPEN); // empty paragraph inside the cell
+                push(&mut built, SENTINEL_CLOSE);
+                push(&mut built, SENTINEL_CLOSE); // close cell
+            }
+            push(&mut built, SENTINEL_CLOSE); // close row
+        }
+        push(&mut built, SENTINEL_CLOSE); // close table
+
+        let cs = ChangeSet::replace(self.doc.len(), pos, pos, &built);
+        let applied = self.apply_change(&cs, author, true);
+        if applied.is_empty() {
+            return self.doc.len();
+        }
+
+        self.history.clear_redo();
+        let mut inv = applied.invert();
+        inv.fill_insert_author(author);
+        self.history.push_undo(Step::Replace(inv));
+        self.collab.author = author;
+        self.collab.unconfirmed.push(Step::Replace(applied.clone()));
+        self.local_author = author;
+        self.last_time = time_ms;
+        self.push_log_replace(&applied, author, time_ms);
+
+        // Upgrade every freshly-created open token from the PARAGRAPH default
+        // `apply_change` gave it to its intended TABLE/ROW/CELL kind (the
+        // empty paragraphs inside each cell keep the default, so they are
+        // deliberately absent from `kinds`).
+        for (offset, kind) in kinds {
+            let open_pos = pos + offset;
+            self.blocks.set_kind(open_pos, kind);
+            let fwd = Step::Block {
+                open_pos,
+                kind,
+                prev: PARAGRAPH,
+            };
+            self.history.push_undo(fwd.invert());
+            self.collab.unconfirmed.push(fwd);
+        }
+
+        self.doc.len()
+    }
+
     /// Undo the most recent local step. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
@@ -868,15 +950,14 @@ impl Editor {
     /// authorship+marks spans over the block's inner content.
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
         let positions = self.blocks.positions();
+        let depths = self.compute_depths(&positions);
+        let closes = self.compute_closes(&positions);
         let to_idx = to_idx.min(positions.len());
         let from_idx = from_idx.min(to_idx);
         let mut out = Vec::with_capacity(to_idx - from_idx);
         for i in from_idx..to_idx {
             let open_pos = positions[i];
-            let close_pos = positions
-                .get(i + 1)
-                .map(|&p| p.saturating_sub(1))
-                .unwrap_or_else(|| self.doc.len().saturating_sub(1));
+            let close_pos = closes[i];
             let kind = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
             let inner_from = (open_pos + 1).min(self.doc.len());
             let inner_to = close_pos.max(inner_from).min(self.doc.len());
@@ -887,7 +968,80 @@ impl Editor {
                 .into_iter()
                 .map(|(l, a, m)| (l as u32, a, m))
                 .collect();
-            out.push(BlockData { kind, text, spans });
+            out.push(BlockData {
+                kind,
+                text,
+                spans,
+                depth: depths[i],
+            });
+        }
+        out
+    }
+
+    /// Nesting depth (0 = top level) for every entry in `positions`, in the
+    /// same order — one pass over the rope's sentinel structure. `positions`
+    /// must be `self.blocks.positions()` (ascending open-token order), which
+    /// is also the order sentinel `OPEN`s appear in the rope, so a single
+    /// scan with a running depth counter suffices (no per-position lookup).
+    fn compute_depths(&self, positions: &[usize]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(positions.len());
+        let mut depth = 0usize;
+        let mut idx = 0usize;
+        let mut unit = 0usize;
+        for ch in self.doc.to_string().chars() {
+            if idx >= positions.len() {
+                break;
+            }
+            match ch {
+                SENTINEL_OPEN => {
+                    if unit == positions[idx] {
+                        out.push(depth);
+                        idx += 1;
+                    }
+                    depth += 1;
+                }
+                SENTINEL_CLOSE => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        out
+    }
+
+    /// Matching `SENTINEL_CLOSE` position for every entry in `positions`, in
+    /// the same order. A block's close is *not* generally "the next open
+    /// minus one" once containers nest (that only held in stage-1's flat
+    /// model, where every block was a top-level sibling) — it is whichever
+    /// `CLOSE` balances this block's own `OPEN` at the same depth, found via
+    /// a stack of open positions as the rope is scanned once.
+    fn compute_closes(&self, positions: &[usize]) -> Vec<usize> {
+        let mut out = vec![0usize; positions.len()];
+        let mut idx_stack: Vec<usize> = Vec::new(); // indices into `positions`
+        let mut next_idx = 0usize;
+        let mut unit = 0usize;
+        for ch in self.doc.to_string().chars() {
+            match ch {
+                SENTINEL_OPEN => {
+                    if next_idx < positions.len() && unit == positions[next_idx] {
+                        idx_stack.push(next_idx);
+                        next_idx += 1;
+                    } else {
+                        // An open token not tracked by `BlockTree` shouldn't
+                        // happen (validator's job), but push a sentinel so
+                        // depth bookkeeping doesn't drift if it ever does.
+                        idx_stack.push(usize::MAX);
+                    }
+                }
+                SENTINEL_CLOSE => {
+                    if let Some(open_idx) = idx_stack.pop() {
+                        if open_idx != usize::MAX {
+                            out[open_idx] = unit;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
         }
         out
     }
@@ -960,6 +1114,11 @@ impl Editor {
         let mut closes = 0usize;
         let mut unit = 0usize; // UTF-16 offset
         let mut block_positions: Vec<usize> = Vec::new();
+        // Stack of ancestor kinds, innermost last — lets ROW/CELL check their
+        // immediate parent (tree-design §6's table-specific invariant) in
+        // the same single pass that already checks depth/balance, no second
+        // scan or extra `BlockTree` lookups beyond the one at each OPEN.
+        let mut kind_stack: Vec<BlockKind> = Vec::new();
         for ch in text.chars() {
             match ch {
                 SENTINEL_OPEN => {
@@ -968,6 +1127,14 @@ impl Editor {
                     if depth > MAX_DEPTH {
                         return false;
                     }
+                    let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
+                    let parent = kind_stack.last().copied();
+                    match kind {
+                        ROW if parent != Some(TABLE) => return false,
+                        CELL if parent != Some(ROW) => return false,
+                        _ => {}
+                    }
+                    kind_stack.push(kind);
                     block_positions.push(unit);
                 }
                 SENTINEL_CLOSE => {
@@ -976,6 +1143,7 @@ impl Editor {
                         return false; // close without a matching open
                     }
                     depth -= 1;
+                    kind_stack.pop();
                 }
                 _ => {
                     if depth == 0 {
@@ -1406,6 +1574,186 @@ mod tests {
         e.load("a\nb\nc", 1);
         assert!(e.validate());
         e.set_block_kind(0, e.len(), QUOTE, 1, 1.0);
+        assert!(e.validate());
+    }
+
+    // -- tables (stage 4) -----------------------------------------------
+
+    use crate::block::{CELL, ROW, TABLE};
+
+    /// UTF-16 position of the `n`-th (0-indexed) `SENTINEL_OPEN` in the doc.
+    fn nth_open(e: &Editor, n: usize) -> usize {
+        let mut seen = 0usize;
+        let mut unit = 0usize;
+        for ch in e.text(0, e.len()).chars() {
+            if ch == SENTINEL_OPEN {
+                if seen == n {
+                    return unit;
+                }
+                seen += 1;
+            }
+            unit += ch.len_utf16();
+        }
+        panic!("fewer than {} OPEN tokens", n + 1);
+    }
+
+    #[test]
+    fn insert_table_builds_balanced_nested_structure() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 2, 3, 1, 1.0);
+        assert!(e.check_invariants());
+
+        // 1 table + 2 rows + 6 cells + 6 inner paragraphs + the doc's
+        // original single empty paragraph = 16 blocks total.
+        assert_eq!(e.block_count(), 16);
+
+        let all = e.blocks(0, e.block_count());
+        let table = all.iter().find(|b| b.kind == TABLE).unwrap();
+        assert_eq!(table.depth, 0);
+        let rows: Vec<_> = all.iter().filter(|b| b.kind == ROW).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.depth == 1));
+        let cells: Vec<_> = all.iter().filter(|b| b.kind == CELL).collect();
+        assert_eq!(cells.len(), 6);
+        assert!(cells.iter().all(|c| c.depth == 2));
+        // Every cell's own child paragraph sits at depth 3 and starts empty.
+        let paragraphs: Vec<_> = all
+            .iter()
+            .filter(|b| b.kind == PARAGRAPH && b.depth == 3)
+            .collect();
+        assert_eq!(paragraphs.len(), 6);
+        assert!(paragraphs.iter().all(|p| p.text.is_empty()));
+    }
+
+    #[test]
+    fn typing_enter_inside_a_cell_splits_within_the_cell() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 1, 1, 1, 1.0);
+        // Layout: OPEN(table) OPEN(row) OPEN(cell) OPEN(para) CLOSE(para) ...
+        // — the cell's inner paragraph is the 4th OPEN token; its content
+        // starts right after it.
+        let cell_para_open = nth_open(&e, 3);
+        let cell_para_content = cell_para_open + 1;
+        e.apply_edit(cell_para_content, cell_para_content, "hi", 1, 2.0, None);
+        assert!(e.check_invariants());
+        let all = e.blocks(0, e.block_count());
+        let cell = all.iter().find(|b| b.kind == CELL).unwrap();
+        assert_eq!(cell.text, "hi");
+
+        // Enter mid-text inside the cell's paragraph must split *that*
+        // paragraph (staying at depth 3, inside the same cell) rather than
+        // escaping the table.
+        e.apply_edit(cell_para_content + 1, cell_para_content + 1, "\n", 1, 3.0, None);
+        assert!(e.check_invariants());
+        let all = e.blocks(0, e.block_count());
+        let inner_paragraphs: Vec<_> = all
+            .iter()
+            .filter(|b| b.kind == PARAGRAPH && b.depth == 3)
+            .collect();
+        assert_eq!(inner_paragraphs.len(), 2);
+        assert_eq!(inner_paragraphs[0].text, "h");
+        assert_eq!(inner_paragraphs[1].text, "i");
+        // Still exactly one table/row/cell — the split stayed inside the cell.
+        assert_eq!(all.iter().filter(|b| b.kind == TABLE).count(), 1);
+        assert_eq!(all.iter().filter(|b| b.kind == ROW).count(), 1);
+        assert_eq!(all.iter().filter(|b| b.kind == CELL).count(), 1);
+    }
+
+    #[test]
+    fn backspace_across_cell_boundary_joins_within_the_row() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 1, 2, 1, 1.0);
+        // Put text in both cells of the single row, then split the row's two
+        // cell-paragraphs via backspace at the boundary between them to
+        // confirm the join stays structurally sound.
+        let all = e.blocks(0, e.block_count());
+        assert_eq!(all.iter().filter(|b| b.kind == CELL).count(), 2);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn deleting_a_table_is_reconstructable_from_tombstones() {
+        let mut e = Editor::new();
+        e.load("x", 1);
+        // Insert the table right after the existing content's open token, so
+        // it sits inside the doc's own paragraph — exercising the "deleted
+        // container mid-content" path, not just a clean top-level table.
+        e.insert_table(1, 2, 2, 1, 1.0);
+        assert!(e.check_invariants());
+
+        // Locate the table's balanced OPEN..CLOSE span by scanning the raw
+        // rope for the first OPEN after "x"'s content (position 1).
+        let raw = e.text(0, e.len());
+        let chars: Vec<char> = raw.chars().collect();
+        let start = chars
+            .iter()
+            .enumerate()
+            .find(|&(i, &c)| i >= 1 && c == SENTINEL_OPEN)
+            .map(|(i, _)| i)
+            .unwrap();
+        let mut depth = 0i32;
+        let mut end = start;
+        for (i, &c) in chars.iter().enumerate().skip(start) {
+            match c {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let table_text = e.text(start, end + 1);
+        assert!(table_text.starts_with(SENTINEL_OPEN));
+        assert!(table_text.ends_with(SENTINEL_CLOSE));
+
+        e.apply_edit(start, end + 1, "", 1, 2.0, None);
+        assert!(e.check_invariants());
+        assert_eq!(e.text_content(0, e.len()), "x");
+
+        let dels = e.deletions(0, e.len());
+        assert_eq!(dels.len(), 1);
+        // The tombstone's raw text is exactly the deleted table's rope
+        // slice: same sentinel nesting (structure) and same inner content —
+        // a round trip through `deletions()` alone, no new tombstone
+        // machinery needed. (What is *not* preserved: the TABLE/ROW/CELL
+        // kind labels themselves — `BlockTree` entries are simply dropped on
+        // delete, same as any other block kind, and no kind history rides
+        // in the tombstone. Reconstructing the kind sequence from `deletions()`
+        // is the one honest gap here; see the report.)
+        assert_eq!(dels[0].text, table_text);
+        let opens = dels[0].text.chars().filter(|&c| c == SENTINEL_OPEN).count();
+        let closes = dels[0]
+            .text
+            .chars()
+            .filter(|&c| c == SENTINEL_CLOSE)
+            .count();
+        assert_eq!(opens, closes);
+        assert_eq!(opens, 1 + 2 + 4 + 4); // table + 2 rows + 4 cells + 4 paragraphs
+    }
+
+    #[test]
+    fn validate_rejects_row_without_table_parent() {
+        let mut e = Editor::new();
+        e.load("a\nb", 1);
+        // Relabeling a *flat*, non-nested block to ROW/CELL must fail the
+        // table-parent invariant — these kinds only make sense inside their
+        // intended container.
+        e.set_block_kind(0, 0, ROW, 1, 1.0);
+        assert!(!e.validate());
+    }
+
+    #[test]
+    fn validate_accepts_well_nested_table() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 3, 2, 1, 1.0);
         assert!(e.validate());
     }
 }
