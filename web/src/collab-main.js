@@ -41,6 +41,8 @@ function formatEvent(ev) {
       return `${t}  ${ev.client} is stale (v${ev.clientVersion}, server v${ev.serverVersion}) — catching up`;
     case 'catchup':
       return `${t}  ${ev.client} caught up -> v${ev.newVersion}, retrying submit`;
+    case 'waiting':
+      return `${t}  ${ev.client} is behind (v${ev.clientVersion}, server v${ev.serverVersion}) — waiting on an in-flight delivery`;
     case 'broadcast':
       return `${t}  server broadcasts ${ev.changes} change${ev.changes === 1 ? '' : 's'} from ${ev.from}`;
     case 'confirm':

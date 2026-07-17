@@ -512,19 +512,25 @@ label.inline {
   text-overflow: ellipsis;
 }
 
-.event-row .ev-submit {
+/* NB: compound selectors (no space) — the class lands on .event-row itself,
+   not a descendant of it. */
+.event-row.ev-submit {
   color: var(--accent);
 }
-.event-row .ev-accepted {
+.event-row.ev-accepted {
   color: var(--success);
 }
-.event-row .ev-stale,
-.event-row .ev-catchup {
+.event-row.ev-stale,
+.event-row.ev-catchup {
   color: var(--danger);
 }
-.event-row .ev-rebase,
-.event-row .ev-confirm,
-.event-row .ev-broadcast {
+.event-row.ev-waiting {
+  color: var(--text-faint);
+  font-style: italic;
+}
+.event-row.ev-rebase,
+.event-row.ev-confirm,
+.event-row.ev-broadcast {
   color: var(--text-dim);
 }
 

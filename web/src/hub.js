@@ -12,6 +12,16 @@
 //
 // A `shadow` editor (never submits, latency-free) mirrors confirmed server
 // state exactly, giving the demo a ground truth for the convergence badge.
+//
+// `deliveredThrough`: every accepted batch is unconditionally broadcast to
+// every client (§6.3), so a stale rejection's catch-up (`changesSince`) and an
+// already-scheduled-but-not-yet-fired broadcast delivery can otherwise cover
+// the *same* batch — applying it twice (double counts `collabVersion`, and for
+// a client's own batch, re-inserts text that's already live via optimistic
+// local apply). `deliveredThrough` is a per-client high-water mark of "already
+// promised via a scheduled/queued delivery"; catch-up only self-applies
+// batches beyond it, otherwise it just waits for those deliveries to land
+// naturally (each one's `onRemote` re-triggers `submit()` via onChange).
 export class Hub {
   constructor(WgServerClass, { shadow = null } = {}) {
     this.server = new WgServerClass();
@@ -32,6 +42,7 @@ export class Hub {
       queue: [],
       submitting: false,
       autoTimer: null,
+      deliveredThrough: 0,
     });
   }
 
@@ -86,11 +97,22 @@ export class Hub {
       }
       const result = this.server.tryReceive(sendable.version, sendable.batch);
       if (result === -1) {
+        if (c.deliveredThrough >= this.server.version()) {
+          // Every batch ahead of us is already scheduled (or queued, if
+          // offline) for delivery to this client via a prior `_broadcast` —
+          // applying it again here would double-apply it (see class doc).
+          // Just wait: each of those deliveries' `onRemote` re-triggers
+          // `submit()` via onChange, so this resolves itself once they land.
+          this._emit('waiting', { client: id, clientVersion: sendable.version, serverVersion: this.server.version() });
+          c.submitting = false;
+          return;
+        }
         this._emit('stale', { client: id, clientVersion: sendable.version, serverVersion: this.server.version() });
         for (const batch of this.server.changesSince(c.editor.collabVersion())) {
           const mapped = c.editor.collabReceive(batch, false, c.getPositions());
           c.onRemote?.(mapped, false, batch);
         }
+        c.deliveredThrough = Math.max(c.deliveredThrough, this.server.version());
         this._emit('catchup', { client: id, newVersion: c.editor.collabVersion() });
         c.submitting = false;
         this.submit(id); // retry now that unconfirmed is rebased onto the current version
@@ -101,11 +123,10 @@ export class Hub {
       // `_deliver`) — not just until the server accepts. Otherwise the
       // periodic auto-submit tick can race the in-flight broadcast: it would
       // see `unconfirmed` still non-empty (the confirm hasn't landed yet) and
-      // fire a redundant resubmission of changes the server already has. That
-      // race is harmless (the server rejects it as stale and catch-up finds
-      // nothing new — `changesSince` is keyed off the client's own version, so
-      // an already-known batch is never reapplied), but it spams the event
-      // log with a confusing stale/catchup cycle for what is really a no-op.
+      // fire a redundant resubmission of the same changes. `deliveredThrough`
+      // (bumped inside `_broadcast`, below) makes that redundant attempt a
+      // clean no-op — it waits instead of double-applying — rather than a
+      // confusing stale/catchup log cycle for what is really nothing new.
       this._broadcast(sendable.batch, id);
     }, c.latency);
   }
@@ -113,8 +134,13 @@ export class Hub {
   _broadcast(batch, senderId) {
     this.shadow?.collabReceive(batch, false, []);
     this._emit('broadcast', { from: senderId, changes: batch.changes.length });
+    const resultVersion = this.server.version(); // this batch is the most recent accepted, so this IS its resulting version
     for (const [id, c] of this.clients) {
       const own = id === senderId;
+      // Claim this delivery for `id` *now*, synchronously — before the
+      // latency timer below fires — so a stale-rejection's catch-up (running
+      // on a different, possibly shorter timer) never re-applies it.
+      c.deliveredThrough = Math.max(c.deliveredThrough, resultVersion);
       setTimeout(() => {
         if (c.offline) {
           c.queue.push({ batch, own });
