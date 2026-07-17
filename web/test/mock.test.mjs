@@ -590,3 +590,120 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
     ]);
   });
 });
+
+// --- v0.2 blocks (mirrors crates/wordgard-core/src/block.rs) ----------------
+
+describe('blocks: blockKind / setBlockKind / blocks', () => {
+  test('a fresh doc is all paragraphs (kind 0), including the empty-doc single line', () => {
+    const ed = new WgEditor();
+    assert.equal(ed.blockKind(0), 0);
+    ed.load('title\nbody\n', 1); // 3 lines: "title", "body", ""
+    assert.equal(ed.blockKind(0), 0);
+    assert.equal(ed.blockKind(1), 0);
+    assert.equal(ed.blockKind(2), 0);
+  });
+
+  test('blockKind is clamped-to-paragraph (not clamped-to-nearest-line) out of range', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb', 0);
+    assert.equal(ed.blockKind(-1), 0);
+    assert.equal(ed.blockKind(99), 0);
+  });
+
+  test('setBlockKind sets whole lines touched by [from, to); blocks() reports kind+text+spans', () => {
+    const ed = new WgEditor();
+    ed.load('title\nbody\n', 1); // "title"=[0,6) "body"=[6,11) ""=[11,11)
+    ed.setBlockKind(0, 0, 1, 1, 1.0); // H1, point range inside line 0
+    assert.equal(ed.blockKind(0), 1);
+    assert.equal(ed.blockKind(1), 0);
+    const blocks = ed.blocks(0, ed.lineCount());
+    assert.equal(blocks.length, 3);
+    // spans carries the line's own span shape unchanged (blocks() only adds
+    // `kind`) — the trailing '\n' is part of the single author-1 piece, so
+    // the span length (6) is 1 more than the newline-stripped text (5); this
+    // is lines()'s existing, pre-v0.2 behavior, not something blocks() alters.
+    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]] });
+    assert.equal(blocks[1].kind, 0);
+    assert.equal(blocks[1].text, 'body');
+  });
+
+  test('setBlockKind spanning multiple lines sets all of them', () => {
+    const ed = new WgEditor();
+    ed.load('one\ntwo', 1);
+    ed.setBlockKind(0, ed.len(), 2, 1, 1.0); // H2, whole doc
+    assert.deepEqual(ed.blocks(0, 2).map((b) => b.kind), [2, 2]);
+  });
+
+  test('blocks(from, to) is viewport-scoped like lines(), exclusive of `to`', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb\nc\nd', 0);
+    ed.setBlockKind(ed.posOfLine(1), ed.posOfLine(1), 7, 1, 1.0); // quote line 1 ("b")
+    const blocks = ed.blocks(1, 3);
+    assert.deepEqual(blocks.map((b) => b.kind), [7, 0]);
+    assert.deepEqual(blocks.map((b) => b.text), ['b', 'c']);
+  });
+
+  test('a no-selection (point) setBlockKind targets just the caret line, matching the real core', () => {
+    const ed = new WgEditor();
+    ed.load('aaa\nbbb\nccc', 1);
+    ed.setBlockKind(8, 8, 8, 1, 1.0); // pos 8 is inside "ccc" (line 2); CODE
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [0, 0, 8]);
+  });
+});
+
+describe('blocks: kinds stay in sync across line splits and merges (mirrors editor.rs)', () => {
+  test('a newline inserted inside a line splits it in two, both inheriting the split line kind', () => {
+    const ed = new WgEditor();
+    ed.load('aaa\nbbb\nccc', 1);
+    ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
+    ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 7]);
+    // Enter inside line0 ("aaa" -> "a" / "aa"): the new line inherits H1.
+    ed.applyEdit(1, 1, '\n', 1, 3.0);
+    assert.equal(ed.lineCount(), 4);
+    assert.deepEqual(ed.blocks(0, 4).map((b) => b.kind), [1, 1, 0, 7]);
+  });
+
+  test('deleting the newline merges the two split lines back, keeping the head kind', () => {
+    const ed = new WgEditor();
+    ed.load('aaa\nbbb\nccc', 1);
+    ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
+    ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
+    ed.applyEdit(1, 1, '\n', 1, 3.0); // split -> [H1, H1, paragraph, quote]
+    ed.applyEdit(1, 2, '', 1, 4.0); // delete that newline -> merge back
+    assert.equal(ed.lineCount(), 3);
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 0, 7]);
+  });
+
+  test('a multi-newline insert splits one line into several, all inheriting its kind', () => {
+    const ed = new WgEditor();
+    ed.load('x', 1);
+    ed.setBlockKind(0, 0, 1, 1, 1.0); // H1
+    ed.applyEdit(1, 1, '\ny\nz', 1, 2.0); // "x\ny\nz": 3 lines
+    assert.equal(ed.lineCount(), 3);
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [1, 1, 1]); // head kept; new lines inherit H1
+  });
+
+  test('deleting across a multi-line region merges everything into the head kind', () => {
+    const ed = new WgEditor();
+    ed.load('aaa\nbbb\nccc\nddd', 1);
+    ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 ("aaa") = H1
+    ed.setBlockKind(4, 4, 2, 1, 2.0); // line1 ("bbb") = H2
+    ed.setBlockKind(8, 8, 7, 1, 3.0); // line2 ("ccc") = quote
+    assert.deepEqual(ed.blocks(0, 4).map((b) => b.kind), [1, 2, 7, 0]);
+    // delete "\nbbb\nccc\n" (positions 3..12): merges lines 0-2 into one, head (H1) wins
+    ed.applyEdit(3, 12, '', 1, 4.0);
+    assert.equal(ed.text(0, ed.len()), 'aaaddd');
+    assert.equal(ed.lineCount(), 1);
+    assert.deepEqual(ed.blocks(0, 1).map((b) => b.kind), [1]);
+  });
+
+  test('load() resets every line back to paragraph', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb', 0);
+    ed.setBlockKind(0, ed.len(), 1, 1, 1.0);
+    assert.deepEqual(ed.blocks(0, 2).map((b) => b.kind), [1, 1]);
+    ed.load('x\ny\nz', 0);
+    assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [0, 0, 0]);
+  });
+});

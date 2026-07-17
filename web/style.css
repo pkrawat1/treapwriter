@@ -460,6 +460,89 @@ label.inline {
   border-radius: 2px;
 }
 
+/* --- block kinds (v0.2) ----------------------------------------------------
+   Applied to the line div itself (.wg-editor-line), never the inline author/
+   mark spans inside it — so it composes with everything above unchanged.
+   .wg-editor-line is `position: absolute` (virtualized rendering) with a
+   JS-set fixed height of LINE_HEIGHT (22px, view.js) per line; there's no
+   variable-row-height support, so heading font-sizes below are capped near
+   22px rather than scaled to a "real" heading size — bigger would visually
+   overlap the next line instead of growing its row. */
+.wg-blk-h1,
+.wg-blk-h2,
+.wg-blk-h3,
+.wg-blk-h4,
+.wg-blk-h5,
+.wg-blk-h6 {
+  font-weight: 700;
+}
+
+.wg-blk-h1 {
+  font-size: 20px;
+}
+
+.wg-blk-h2 {
+  font-size: 18px;
+}
+
+.wg-blk-h3 {
+  font-size: 17px;
+}
+
+.wg-blk-h4 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.wg-blk-h5 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wg-blk-h6 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+/* border(3px) + padding(--wg-text-pad - 3px) sums back to --wg-text-pad, so
+   quoted text still lines up with the caret/selection/hidden-input's fixed
+   `margin-left: var(--wg-text-pad)` (box-sizing: border-box, set globally). */
+.wg-blk-quote {
+  border-left: 3px solid var(--accent-dim);
+  padding-left: calc(var(--wg-text-pad) - 3px);
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+.wg-blk-code {
+  font-family: var(--mono);
+  background: rgba(120, 130, 150, 0.14);
+}
+
+/* Hanging marker via ::before; no space is spent making numbered lists
+   actually count (needs list-run bookkeeping the virtualized single-line
+   query has no cheap way to do) — a static "1." per spec's own allowance. */
+.wg-blk-bullet,
+.wg-blk-ordered {
+  padding-left: calc(var(--wg-text-pad) + 18px);
+}
+
+.wg-blk-bullet::before,
+.wg-blk-ordered::before {
+  position: absolute;
+  left: var(--wg-text-pad);
+  color: var(--text-dim);
+}
+
+.wg-blk-bullet::before {
+  content: '•';
+}
+
+.wg-blk-ordered::before {
+  content: '1.';
+}
+
 .toolbar input[type='search'] {
   width: 140px;
 }

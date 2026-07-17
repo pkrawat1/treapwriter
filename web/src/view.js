@@ -64,6 +64,23 @@ const MARK_CLASSES = [
 ];
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
 
+// Block kinds (u8), one per line — frozen contract, mirrors
+// crates/wordgard-core/src/block.rs. Duplicated (not imported) from
+// mock-editor.js for the same backend-agnostic reason as the MARK_* constants
+// above. Kind 0 (paragraph) has no entry — it renders with no extra class.
+const BLOCK_CLASSES = {
+  1: 'wg-blk-h1',
+  2: 'wg-blk-h2',
+  3: 'wg-blk-h3',
+  4: 'wg-blk-h4',
+  5: 'wg-blk-h5',
+  6: 'wg-blk-h6',
+  7: 'wg-blk-quote',
+  8: 'wg-blk-code',
+  9: 'wg-blk-bullet',
+  10: 'wg-blk-ordered',
+};
+
 // Normalizes a keydown into a plugin-keymap combo string ("Mod-b", "Mod-Shift-z"):
 // plugins declare bindings using the platform-neutral "Mod-" prefix (spec §10.5),
 // and this is the one place that decides Mod = Cmd (mac) vs Ctrl (else).
@@ -269,14 +286,20 @@ export class EditorView {
     );
   }
 
+  // Capability-detected (v0.2 blocks): a backend exposing `blocks()` gets a
+  // block CSS class per line on top of the same text+spans rendering; a
+  // backend without it (mock predating this lane, or an older wasm build)
+  // falls back to plain `lines()` unchanged — no regression either way.
   _renderLines(first, last) {
     const t0 = performance.now();
-    const data = this.editor.lines(first, last);
+    const hasBlocks = typeof this.editor.blocks === 'function';
+    const data = hasBlocks ? this.editor.blocks(first, last) : this.editor.lines(first, last);
     const frag = document.createDocumentFragment();
     for (let i = 0; i < data.length; i++) {
       const lineIdx = first + i;
       const div = document.createElement('div');
-      div.className = 'wg-editor-line';
+      const blockCls = hasBlocks ? BLOCK_CLASSES[data[i].kind] : undefined;
+      div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
       div.style.top = `${lineIdx * this.lineHeight}px`;
       div.style.height = `${this.lineHeight}px`;
       this._renderLineContent(div, data[i], lineIdx);
@@ -551,6 +574,30 @@ export class EditorView {
     this._fireTransaction('mark');
     this.onCaret({ ...this.sel });
     return true;
+  }
+
+  // Sets the block kind (paragraph/heading/quote/code/list — see BLOCK_CLASSES
+  // above) for every line touched by the current selection (a collapsed caret
+  // means just its own line, matching setBlockKind's [from, to) contract on a
+  // point range). Capability-detected like the renderer: a no-op on a backend
+  // that doesn't have setBlockKind yet, rather than throwing.
+  setBlockKind(kind) {
+    if (typeof this.editor.setBlockKind !== 'function') return;
+    const { anchor, head } = this.sel;
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    this.editor.setBlockKind(from, to, kind, this.authorId(), Date.now());
+    this.refresh();
+    this._fireTransaction('block');
+    this.onCaret({ ...this.sel });
+  }
+
+  // The block kind a toolbar <select> should show as "current" right now: the
+  // caret line's kind. Paragraph (0) on a backend without blocks support yet
+  // (same capability-detection as setBlockKind/the renderer).
+  activeBlockKind() {
+    if (typeof this.editor.blockKind !== 'function') return 0;
+    return this.editor.blockKind(this.editor.lineOfPos(this.sel.head));
   }
 
   // The marks a toolbar should show as "active" right now: the sticky/inherited

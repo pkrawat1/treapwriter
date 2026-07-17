@@ -43,10 +43,32 @@
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
 //     picks the first entry's author. Not exercised by the collab demo, which
 //     dedicates one WgEditor per author.
+//   - `setBlockKind` (v0.2 blocks) mutates `kinds` directly and is NOT wired into
+//     undo/redo/changeLog/collab — out of scope for this mock (matches the web
+//     lane's brief: only the kinds-array-in-sync-with-line-splits rule needs to
+//     mirror the real core exactly; the real Rust `Editor` does record block
+//     changes as a full `Step::Block` for those, this mock does not).
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
 const MARK_NAMES = { 1: 'bold', 2: 'italic', 4: 'underline', 8: 'code' };
+
+// Block kinds (u8) — one per line, frozen contract mirroring
+// crates/wordgard-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
+// 9=bullet, 10=ordered.
+export const BLOCK_KINDS = {
+  PARAGRAPH: 0,
+  H1: 1,
+  H2: 2,
+  H3: 3,
+  H4: 4,
+  H5: 5,
+  H6: 6,
+  QUOTE: 7,
+  CODE: 8,
+  BULLET: 9,
+  ORDERED: 10,
+};
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -106,6 +128,28 @@ function spliceLineStarts(lineStarts, newDoc, from, to, insertedLen) {
   }
   if (hasNext) rebuilt.pop(); // dup of the now-shifted lineStarts[endLine+1]
   lineStarts.splice(startLine, endLine + 1 - startLine, ...rebuilt);
+}
+
+// Updates `kinds` (per-line block kind, parallel to `lineStarts`) for an edit
+// that replaces [from, to) with `insertedText`. Must run against the PRE-edit
+// `lineStarts` (i.e. before spliceLineStarts mutates it) since it uses the same
+// lineIndexOf lookup to find the affected lines.
+//
+// Mirrors the real core's `Editor::recompute_kinds`: the old lines touched by
+// the edit (`startLine..=endLine`) collapse to the head line's (startLine's)
+// kind, then reopen into `1 + (newlines in insertedText)` lines, ALL inheriting
+// that same head kind uniformly — i.e. "a split inherits the split line's
+// kind; a merge keeps the head's kind." Lines outside [from, to) are untouched
+// (just shifted), same as spliceLineStarts.
+function spliceKinds(kinds, lineStarts, from, to, insertedText) {
+  const startLine = lineIndexOf(lineStarts, from);
+  const endLine = lineIndexOf(lineStarts, to);
+  const headKind = kinds[startLine];
+  let insertedLines = 1;
+  for (let i = 0; i < insertedText.length; i++) {
+    if (insertedText.charCodeAt(i) === 10) insertedLines++;
+  }
+  kinds.splice(startLine, endLine - startLine + 1, ...new Array(insertedLines).fill(headKind));
 }
 
 // --- authorship+marks piece list --------------------------------------------
@@ -207,6 +251,7 @@ export class WgEditor {
     for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) === 10) this.lineStarts.push(i + 1);
     }
+    this.kinds = new Array(this.lineStarts.length).fill(BLOCK_KINDS.PARAGRAPH);
     this.undoStack = [];
     this.redoStack = [];
     this.logEntries = [];
@@ -224,6 +269,8 @@ export class WgEditor {
   _spliceDocAndPieces(from, to, text, insertRuns) {
     const deletedText = this.doc.slice(from, to);
     const { deletedSpans } = spliceRuns(this.pieces, from, to, deletedText, insertRuns);
+    // Must run before spliceLineStarts mutates this.lineStarts — see spliceKinds.
+    spliceKinds(this.kinds, this.lineStarts, from, to, text);
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
@@ -451,6 +498,41 @@ export class WgEditor {
   posOfLine(line) {
     line = clamp(line | 0, 0, this.lineStarts.length - 1);
     return this.lineStarts[line];
+  }
+
+  // blockKind(line) -> number — v0.2 blocks (mirrors BlockKinds::get in the
+  // real core): out-of-range reads as paragraph (0), matching `.get(line)`'s
+  // `unwrap_or(PARAGRAPH)` rather than clamping to the nearest valid line.
+  blockKind(line) {
+    line = line | 0;
+    return line >= 0 && line < this.kinds.length ? this.kinds[line] : BLOCK_KINDS.PARAGRAPH;
+  }
+
+  // blocks(fromLine, toLine) -> [{kind, text, spans}, ...] — v0.2 blocks: the
+  // same viewport-scoped query as lines(), with each line's block kind
+  // attached. Reuses lines()/blockKind() rather than re-deriving span math.
+  blocks(fromLine, toLine) {
+    fromLine = Math.max(0, fromLine | 0);
+    toLine = Math.min(this.lineStarts.length, toLine | 0);
+    fromLine = Math.min(fromLine, toLine);
+    return this.lines(fromLine, toLine).map((line, i) => ({
+      kind: this.blockKind(fromLine + i),
+      text: line.text,
+      spans: line.spans,
+    }));
+  }
+
+  // setBlockKind(from, to, kind, author, timeMs) — v0.2 blocks: sets every
+  // line touched by [from, to) to `kind` (whole lines, like the real core —
+  // see set_block_kind in editor.rs). `author`/`timeMs` are accepted to match
+  // the frozen call signature but unused here (see file header: not wired
+  // into undo/redo/changeLog/collab in this mock).
+  setBlockKind(from, to, kind, _author, _timeMs) {
+    [from, to] = this._clampRange(from, to);
+    kind = kind | 0;
+    const l0 = lineIndexOf(this.lineStarts, from);
+    const l1 = lineIndexOf(this.lineStarts, to);
+    for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
   }
 
   text(from, to) {

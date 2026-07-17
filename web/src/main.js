@@ -5,6 +5,7 @@ import { generate } from './bigdoc.js';
 import { renderChangeLog, renderDeletions } from './changelog.js';
 import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex, randomColor } from './colors.js';
 import { markdownInputRules } from './plugins/markdown-input-rules.js';
+import { blockInputRules } from './plugins/block-input-rules.js';
 import { searchHighlight, findMatches } from './plugins/search-highlight.js';
 
 const MONKEY_ID = 3;
@@ -48,6 +49,7 @@ const els = {
   hudLines: document.getElementById('hud-lines'),
   hudApply: document.getElementById('hud-apply'),
   hudRender: document.getElementById('hud-render'),
+  blockSelect: document.getElementById('block-select'),
   markB: document.getElementById('mark-b-btn'),
   markI: document.getElementById('mark-i-btn'),
   markU: document.getElementById('mark-u-btn'),
@@ -80,11 +82,15 @@ async function main() {
   const view = new EditorView(els.editor, editor, {
     authorId: () => currentUserId,
     onChange,
-    onCaret: syncMarkButtons,
+    onCaret: () => {
+      syncMarkButtons();
+      syncBlockSelect();
+    },
   });
 
   const searchPlugin = searchHighlight();
   view.use(markdownInputRules);
+  view.use(blockInputRules);
   view.use(searchPlugin);
 
   function syncMarkButtons() {
@@ -93,6 +99,10 @@ async function main() {
     els.markI.classList.toggle('active', !!(active & MARK_ITALIC));
     els.markU.classList.toggle('active', !!(active & MARK_UNDERLINE));
     els.markCode.classList.toggle('active', !!(active & MARK_CODE));
+  }
+
+  function syncBlockSelect() {
+    els.blockSelect.value = String(view.activeBlockKind());
   }
 
   function updateSearchCount() {
@@ -106,6 +116,10 @@ async function main() {
     els.searchCount.textContent = `${count} in view`;
   }
 
+  els.blockSelect.addEventListener('change', () => {
+    view.setBlockKind(Number(els.blockSelect.value));
+    view.focus();
+  });
   els.markB.addEventListener('click', () => {
     view.toggleMark(MARK_BOLD);
     syncMarkButtons();
