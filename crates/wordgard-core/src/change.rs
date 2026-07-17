@@ -134,7 +134,9 @@ impl ChangeSet {
                     pos += n;
                 }
                 Section::Replace {
-                    insert, del_len_u16, ..
+                    insert,
+                    del_len_u16,
+                    ..
                 } => {
                     out.extend(insert.encode_utf16());
                     pos += del_len_u16;
@@ -905,8 +907,14 @@ mod tests {
 
     #[test]
     fn insert_at_zero_and_end() {
-        assert_eq!(ChangeSet::replace(3, 0, 0, "Z").apply_to_string("abc"), "Zabc");
-        assert_eq!(ChangeSet::replace(3, 3, 3, "Z").apply_to_string("abc"), "abcZ");
+        assert_eq!(
+            ChangeSet::replace(3, 0, 0, "Z").apply_to_string("abc"),
+            "Zabc"
+        );
+        assert_eq!(
+            ChangeSet::replace(3, 3, 3, "Z").apply_to_string("abc"),
+            "abcZ"
+        );
     }
 
     #[test]
