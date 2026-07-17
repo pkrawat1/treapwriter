@@ -3,9 +3,9 @@
 //!
 //! Every position and length is a UTF-16 code unit. `apply_edit` is the single
 //! local mutation entry point; remote changes arrive only through
-//! `collab_receive`. The `Editor` maintains the history invariant (all entries
-//! over the current doc) by mapping the relevant stacks over every applied
-//! change.
+//! `collab_receive`. History uses the successive-states model (see
+//! [`crate::history`]): local edits/undo/redo need no remapping, and only a
+//! remote batch rebases the stacks.
 
 use std::collections::VecDeque;
 
@@ -83,7 +83,12 @@ impl Editor {
     /// Apply a change to the doc + author tree, returning the *filled* change
     /// (deleted text/spans captured). `default_author` attributes any insert
     /// whose `insert_spans` is `None`; `capture` records deletion tombstones.
-    fn apply_change(&mut self, cs: &ChangeSet, default_author: AuthorId, capture: bool) -> ChangeSet {
+    fn apply_change(
+        &mut self,
+        cs: &ChangeSet,
+        default_author: AuthorId,
+        capture: bool,
+    ) -> ChangeSet {
         let mut sections = Vec::with_capacity(cs.sections.len());
         let mut pos = 0usize; // position in the doc as mutated so far
         for s in &cs.sections {
@@ -145,8 +150,8 @@ impl Editor {
         let cs = ChangeSet::replace(self.doc.len(), from, to, text);
         let applied = self.apply_change(&cs, author, true);
 
-        // Keep undo entries over the current doc; a new local edit clears redo.
-        self.history.map_undo(&applied);
+        // Successive-states model: the new inverse is over the current doc, so
+        // existing entries need no remapping. A new local edit clears redo.
         self.history.clear_redo();
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
@@ -166,7 +171,6 @@ impl Editor {
         let inv = self.history.pop_undo()?;
         let applied = self.apply_change(&inv, self.local_author, true);
         let caret = change_end_pos(&applied);
-        self.history.map_both(&applied);
         let mut redo_entry = applied.invert();
         redo_entry.fill_insert_author(self.local_author);
         self.history.push_redo(redo_entry);
@@ -181,7 +185,6 @@ impl Editor {
         let entry = self.history.pop_redo()?;
         let applied = self.apply_change(&entry, self.local_author, true);
         let caret = change_end_pos(&applied);
-        self.history.map_both(&applied);
         let mut undo_entry = applied.invert();
         undo_entry.fill_insert_author(self.local_author);
         self.history.push_undo(undo_entry);
@@ -347,7 +350,7 @@ impl Editor {
 
         // b_cur is now the remote change over the current document.
         let applied = self.apply_change(&b_cur, batch.author, true);
-        self.history.map_both(&applied);
+        self.history.rebase_over(&applied);
         positions
             .iter()
             .map(|&p| applied.map_pos(p, Assoc::After))

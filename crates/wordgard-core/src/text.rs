@@ -21,6 +21,7 @@ impl Doc {
     }
 
     /// Document initialized from `text`.
+    #[allow(clippy::should_implement_trait)] // infallible constructor; not `FromStr`
     pub fn from_str(text: &str) -> Self {
         Doc {
             rope: Rope::from_str(text),
@@ -117,10 +118,12 @@ impl Doc {
         self.rope.remove(cf..ct);
         removed
     }
+}
 
+impl std::fmt::Display for Doc {
     /// Whole-document text (avoid on the hot path for big docs).
-    pub fn to_string(&self) -> String {
-        self.rope.to_string()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.rope)
     }
 }
 

@@ -1,16 +1,23 @@
 //! Undo/redo stacks of inverted, filled `ChangeSet`s belonging to the local
 //! author.
 //!
-//! **Invariant: every stored entry is over the *current* document.** The
-//! `Editor` maintains this by mapping the relevant stack(s) over *every* change
-//! it applies (local edit, remote batch, undo, redo). That is what lets undo
-//! keep working mid-collab: a remote batch simply maps every entry through
-//! itself (`before = false`, authority-first), and entries that map to nothing
-//! (fully superseded) are dropped.
+//! **Model: successive states.** Each stack is a *chain* — the top entry is
+//! over the current document, the one below it is over the state that applying
+//! the top would produce, and so on. Local undo/redo is therefore pure
+//! push/pop with no remapping: LIFO order guarantees the popped entry is always
+//! over the current document. This preserves insertion order exactly (mapping
+//! local entries with a fixed tie-break would not).
+//!
+//! Only a **remote** change requires rebasing, and it must be done *top-down*:
+//! the remote is mapped through each entry to stay dimensionally aligned with
+//! that entry's state (`entry' = entry.map(remote, false)` with the remote as
+//! authority; `remote_down = remote.map(entry, true)` — the commuting partner —
+//! carries the remote to the next state down). Entries that map to identity are
+//! dropped.
 
 use crate::change::ChangeSet;
 
-/// Undo/redo state. Entries are inverse changes over the current document.
+/// Undo/redo state. Each stack is a chain of inverse changes (see module docs).
 #[derive(Default)]
 pub struct History {
     undo: Vec<ChangeSet>,
@@ -59,27 +66,27 @@ impl History {
         self.redo.pop()
     }
 
-    /// Map the undo stack over `over` (a just-applied change), dropping entries
-    /// that become identities.
-    pub fn map_undo(&mut self, over: &ChangeSet) {
-        map_stack(&mut self.undo, over);
-    }
-
-    /// Map both stacks over `over` (used when a remote/undo/redo change is
-    /// applied, so surviving entries stay valid over the new document).
-    pub fn map_both(&mut self, over: &ChangeSet) {
-        map_stack(&mut self.undo, over);
-        map_stack(&mut self.redo, over);
+    /// Rebase both chains over a just-applied remote change `c` (over the same
+    /// document the current top entries are over). Keeps undo working mid-collab.
+    pub fn rebase_over(&mut self, c: &ChangeSet) {
+        rebase_topdown(&mut self.undo, c);
+        rebase_topdown(&mut self.redo, c);
     }
 }
 
-fn map_stack(stack: &mut Vec<ChangeSet>, over: &ChangeSet) {
-    let mut kept = Vec::with_capacity(stack.len());
-    for c in stack.drain(..) {
-        let mapped = c.map(over, false);
-        if !mapped.is_empty() {
-            kept.push(mapped);
+fn rebase_topdown(stack: &mut Vec<ChangeSet>, c: &ChangeSet) {
+    let old = std::mem::take(stack);
+    let mut r = c.clone();
+    let mut rebuilt: Vec<ChangeSet> = Vec::with_capacity(old.len());
+    // Walk top (most recent, over the current doc) to bottom.
+    for entry in old.into_iter().rev() {
+        let entry_new = entry.map(&r, false); // remote is authority
+        let r_down = r.map(&entry, true); // commuting partner → next state down
+        r = r_down;
+        if !entry_new.is_empty() {
+            rebuilt.push(entry_new);
         }
     }
-    *stack = kept;
+    rebuilt.reverse();
+    *stack = rebuilt;
 }

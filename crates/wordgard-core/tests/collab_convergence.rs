@@ -1,0 +1,187 @@
+//! Collaboration convergence tests.
+//!
+//! N simulated clients + a `CollabServer`, with random interleaved local edits
+//! and randomized sync timing (deterministic from the proptest seed). After the
+//! clients drain, every client — and a server-shadow editor built from the
+//! server log — must have identical `doc_hash` (text *and* authorship) and the
+//! same version.
+
+use proptest::prelude::*;
+use wordgard_core::{AuthorId, CollabServer, Editor};
+
+/// The document authorship shared by the initial load across all participants.
+const INIT_AUTHOR: AuthorId = 100;
+
+fn client_author(i: usize) -> AuthorId {
+    (i as AuthorId) + 1
+}
+
+/// One client's sync round-trip against the server: pull everything new
+/// (confirming our own batches, rebasing remote ones), then submit our
+/// unconfirmed batch, retrying if the server advanced underneath us.
+fn sync(client: &mut Editor, server: &mut CollabServer, author: AuthorId) {
+    for _ in 0..8 {
+        for batch in server.changes_since(client.collab_version()) {
+            let own = batch.author == author;
+            client.collab_receive(batch, own, &[]);
+        }
+        match client.collab_sendable() {
+            None => return,
+            Some(s) => {
+                // Ok: accepted (confirmed on the next pull). Err: stale — pull again.
+                let _ = server.try_receive(s.version, s.batch);
+            }
+        }
+    }
+}
+
+/// Run every client to quiescence, returning true once all agree with the
+/// server shadow.
+fn drain_and_check(clients: &mut [Editor], server: &mut CollabServer, initial: &str) -> bool {
+    for _ in 0..256 {
+        for (i, c) in clients.iter_mut().enumerate() {
+            sync(c, server, client_author(i));
+        }
+        let quiescent = clients
+            .iter()
+            .all(|c| c.collab_version() == server.version() && c.collab_sendable().is_none());
+        if quiescent {
+            break;
+        }
+    }
+
+    // Server-shadow: apply the whole accepted log to a fresh editor.
+    let mut shadow = Editor::new();
+    shadow.load(initial, INIT_AUTHOR);
+    for batch in server.changes_since(0) {
+        shadow.collab_receive(batch, false, &[]);
+    }
+
+    let target = shadow.doc_hash();
+    let sv = server.version();
+    clients.iter().all(|c| {
+        c.doc_hash() == target
+            && c.collab_version() == sv
+            && c.collab_sendable().is_none()
+            && c.check_invariants()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Strategies
+// ---------------------------------------------------------------------------
+
+fn token() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["a", "b", "β", "🦀", "\n"])
+}
+
+fn text_of(max: usize) -> impl Strategy<Value = String> {
+    prop::collection::vec(token(), 0..max).prop_map(|v| v.concat())
+}
+
+/// (client, from_raw, to_raw, insert, sync_mask) — sync_mask bits pick which
+/// clients sync right after this edit (randomized delivery timing).
+type Event = (usize, u16, u16, String, u8);
+
+fn event() -> impl Strategy<Value = Event> {
+    (
+        0usize..4,
+        any::<u16>(),
+        any::<u16>(),
+        text_of(4),
+        any::<u8>(),
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn clients_converge(
+        n in 2usize..=4,
+        initial in text_of(6),
+        events in prop::collection::vec(event(), 0..80),
+    ) {
+        let mut server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..n)
+            .map(|_| {
+                let mut e = Editor::new();
+                e.load(&initial, INIT_AUTHOR);
+                e
+            })
+            .collect();
+
+        let mut time = 0.0;
+        for (ci, rf, rt, text, mask) in events {
+            let ci = ci % n;
+            let len = clients[ci].len();
+            let from = (rf as usize) % (len + 1);
+            let to = (rt as usize) % (len + 1);
+            let (from, to) = (from.min(to), from.max(to));
+            clients[ci].apply_edit(from, to, &text, client_author(ci), time);
+            time += 1.0;
+
+            // Randomized delivery: sync the clients whose mask bit is set.
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    sync(c, &mut server, client_author(i));
+                }
+            }
+        }
+
+        prop_assert!(drain_and_check(&mut clients, &mut server, &initial));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Directed regression: the classic concurrent-insert-at-same-position tie.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn classic_ties_two_clients_same_pos() {
+    let mut server = CollabServer::new();
+    let mut a = Editor::new();
+    a.load("hello", INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load("hello", INIT_AUTHOR);
+
+    // Both insert at the end concurrently.
+    a.apply_edit(5, 5, "A", 1, 1.0);
+    b.apply_edit(5, 5, "B", 2, 1.0);
+
+    // A submits first, so A is the authority for the tie.
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2); // stale → pulls A, rebases B after A, submits
+    for _ in 0..4 {
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+    }
+
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert_eq!(a.text(0, a.len()), "helloAB");
+    assert_eq!(b.text(0, b.len()), "helloAB");
+    // Authorship converges too: hello=100, A=1, B=2.
+    assert_eq!(a.spans(0, a.len()), vec![(5, 100), (1, 1), (1, 2)]);
+    assert_eq!(a.collab_version(), 2);
+    assert_eq!(b.collab_version(), 2);
+}
+
+#[test]
+fn three_clients_disjoint_edits_converge() {
+    let mut server = CollabServer::new();
+    let mut clients: Vec<Editor> = (0..3)
+        .map(|_| {
+            let mut e = Editor::new();
+            e.load("0123456789", INIT_AUTHOR);
+            e
+        })
+        .collect();
+
+    clients[0].apply_edit(0, 0, "A", 1, 1.0);
+    clients[1].apply_edit(5, 5, "B", 2, 1.0);
+    clients[2].apply_edit(10, 10, "C", 3, 1.0);
+
+    assert!(drain_and_check(&mut clients, &mut server, "0123456789"));
+    // Disjoint edits: all three land deterministically.
+    assert_eq!(clients[0].text(0, clients[0].len()), "A01234B56789C");
+}
