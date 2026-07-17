@@ -7,18 +7,21 @@
 //! same version.
 
 use proptest::prelude::*;
-// Deliberately `ORDERED`, not `block::MAX_KIND`: this fuzz's `set_block_kind`
-// op relabels an existing *flat* block in place and never builds any
-// container nesting, so picking a random kind up to `ORDERED` covers every
-// kind this op can produce validly. Including TABLE/ROW/CELL here would let
-// the fuzz stamp e.g. ROW onto a top-level block with no TABLE parent —
-// tripping `Editor::validate`'s new table-parent invariant for a reason
-// that has nothing to do with convergence. Random multi-client *structural*
-// table edits (insert_table racing concurrent splits/joins) are a known gap,
-// same as this file's pre-existing note that structural-edit convergence is
-// covered by directed tests, not full fuzz — a table-aware op would need to
-// build/track real nesting, which this harness does not attempt yet.
-use wordgard_core::block::ORDERED as MAX_KIND;
+// Deliberately `block::MAX_KIND` (== CELL), not `ORDERED`: this fuzz's
+// `set_block_kind` op relabels an existing *flat* block in place and never
+// builds any container nesting, so a random `set_block_kind` call can ask
+// for `ROW`/`CELL` on a block with no `TABLE`/`ROW` parent — an adversarial
+// kind-change the L6 schema-normalization layer (`schema::coerce`, wired
+// into `Editor::set_block_kind`) must silently fall back to `PARAGRAPH` for
+// instead of ever leaving (or rejecting into) a schema-invalid doc. Picking
+// up to `MAX_KIND` here is exactly what exercises that path — see
+// `assert_all_valid`, which runs `check_invariants` (schema included) after
+// every op. Random multi-client *structural* table edits (insert_table
+// racing concurrent splits/joins) remain a known gap, same as this file's
+// pre-existing note that structural-edit convergence is covered by directed
+// tests, not full fuzz — a table-aware op would need to build/track real
+// nesting, which this harness does not attempt yet.
+use wordgard_core::block::MAX_KIND;
 use wordgard_core::{AuthorId, CollabServer, Editor};
 
 /// The document authorship shared by the initial load across all participants.

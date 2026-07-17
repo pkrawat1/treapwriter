@@ -20,6 +20,7 @@ pub mod collab;
 pub mod editor;
 pub mod history;
 pub mod marks;
+pub mod schema;
 pub mod step;
 pub mod text;
 

@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
 use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
+use crate::schema;
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
@@ -584,12 +585,49 @@ impl Editor {
         }
     }
 
+    /// The kind of the block immediately enclosing the block whose open
+    /// sentinel is at `open_pos` (`None` if `open_pos` is top-level). Scans
+    /// the rope's sentinel nesting once — same technique `validate` uses —
+    /// rather than tracking parent pointers in `BlockTree`, since this is
+    /// only needed off the `set_block_kind` normalization path, not the hot
+    /// edit path.
+    fn parent_kind_at(&self, open_pos: usize) -> Option<BlockKind> {
+        let text = self.doc.to_string();
+        let mut unit = 0usize;
+        let mut kind_stack: Vec<BlockKind> = Vec::new();
+        for ch in text.chars() {
+            if unit == open_pos {
+                return kind_stack.last().copied();
+            }
+            match ch {
+                SENTINEL_OPEN => {
+                    let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
+                    kind_stack.push(kind);
+                }
+                SENTINEL_CLOSE => {
+                    kind_stack.pop();
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        None
+    }
+
     /// Set the block `kind` for every block touched by content range
     /// `[from, to)`, attributed to `author`. Emits one `Step::Block` per
     /// touched block (skipping any already at `kind`) so each rebases
     /// independently through concurrent splits/edits — undoing a multi-block
     /// set is one `undo()` per block, same as it would take one `apply_edit`
     /// per block to have made them.
+    ///
+    /// The requested `kind` is normalized against the block's actual parent
+    /// via [`schema::coerce`] before being applied — relabeling a block to
+    /// `ROW`/`CELL` when its actual parent isn't the required `TABLE`/`ROW`
+    /// falls back to `PARAGRAPH` instead of producing a schema-invalid doc.
+    /// This is the L6 lane contract's "invalid edits normalize, never
+    /// reject mid-collab": the call always succeeds and always leaves the
+    /// doc schema-valid, just possibly not at the literal kind requested.
     pub fn set_block_kind(
         &mut self,
         from: usize,
@@ -620,8 +658,10 @@ impl Editor {
         let mut changed = false;
         for open_pos in touched {
             let prev = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
+            let parent = self.parent_kind_at(open_pos);
+            let kind = schema::coerce(kind, parent);
             if prev == kind {
-                continue; // no-op guard: skip a step whose prev == kind
+                continue; // no-op guard: skip a step whose prev == kind (post-coercion)
             }
             if !changed {
                 self.history.clear_redo();
@@ -1175,10 +1215,11 @@ impl Editor {
         let mut closes = 0usize;
         let mut unit = 0usize; // UTF-16 offset
         let mut block_positions: Vec<usize> = Vec::new();
-        // Stack of ancestor kinds, innermost last — lets ROW/CELL check their
-        // immediate parent (tree-design §6's table-specific invariant) in
-        // the same single pass that already checks depth/balance, no second
-        // scan or extra `BlockTree` lookups beyond the one at each OPEN.
+        // Stack of ancestor kinds, innermost last — lets every kind check its
+        // immediate parent against `schema::allowed_parent` (tree-design §6's
+        // table-specific invariant, now schema-driven) in the same single
+        // pass that already checks depth/balance, no second scan or extra
+        // `BlockTree` lookups beyond the one at each OPEN.
         let mut kind_stack: Vec<BlockKind> = Vec::new();
         for ch in text.chars() {
             match ch {
@@ -1190,10 +1231,8 @@ impl Editor {
                     }
                     let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
                     let parent = kind_stack.last().copied();
-                    match kind {
-                        ROW if parent != Some(TABLE) => return false,
-                        CELL if parent != Some(ROW) => return false,
-                        _ => {}
+                    if !schema::allowed_parent(kind, parent) {
+                        return false;
                     }
                     kind_stack.push(kind);
                     block_positions.push(unit);
@@ -1800,14 +1839,17 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_row_without_table_parent() {
+    fn set_block_kind_coerces_row_without_table_parent() {
         let mut e = Editor::new();
         e.load("a\nb", 1);
-        // Relabeling a *flat*, non-nested block to ROW/CELL must fail the
-        // table-parent invariant — these kinds only make sense inside their
-        // intended container.
+        // Relabeling a *flat*, non-nested block to ROW/CELL only makes sense
+        // inside their intended container — the L6 lane contract normalizes
+        // this instead of leaving (or rejecting into) an invalid doc: the
+        // request is coerced to PARAGRAPH (the only kind valid top-level)
+        // and `validate` stays green.
         e.set_block_kind(0, 0, ROW, 1, 1.0);
-        assert!(!e.validate());
+        assert!(e.validate());
+        assert_eq!(e.block_kind(0), crate::block::PARAGRAPH);
     }
 
     #[test]
