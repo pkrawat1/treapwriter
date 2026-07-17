@@ -30,7 +30,7 @@ Layering (each unit independently testable):
 
 - `text` — `ropey::Rope` wrapper (`Doc`): UTF-16 code-unit addressed reads/slices/lines. All *public* positions everywhere in this project are **UTF-16 code units** (JS-native); ropey char indices are internal. Boundary clamps positions into valid range and off surrogate halves.
 - `change` — `ChangeSet`: sorted, non-overlapping sections over the old doc; each section = `Retain(n)` or `Replace{ old_len, insert, deleted, deleted_spans }`. Self-inverting (deleted text + its authorship captured at apply time). Ops: `apply`, `invert`, `compose`, `map(other, MapSide)`, `map_pos(pos, Assoc)`. This is the mathematical heart; CodeMirror 6's `ChangeSet` is the model.
-- `authorship` — `SpanList`: run-length `Vec<(len, AuthorId)>` covering the doc (invariant: Σlen == doc.len). Spliced during `apply`; coalesces adjacent same-author runs. `AuthorId = u16`; id→name/color mapping lives JS-side.
+- `authorship` — `AuthorTree`: an implicit-key, **size-augmented treap of pieces** (live and deleted). Live pieces carry `(len, author)`; deletions stay in the tree as **length-0 tombstone pieces** carrying the removed text + its author, so deleted-text attribution needs no transform-replay and anchors fall out of the in-order walk naturally. Ops: `seed_initial(len, author)` (one piece for a loaded doc); per-edit splice via split/merge in O(log P + k) where P = piece count (~edit count, not chars); `project(from, to)` → coalesced same-author runs for the viewport window; `deletions(from, to)` → tombstones for a track-changes view; `delete_range` returns the removed runs (this is what fills `Section.deleted_spans` for undo authorship restore). Priorities from a per-editor seeded xorshift PRNG — fully deterministic tests. Invariant: Σ live len == doc.len. `AuthorId = u16`; id→name/color mapping lives JS-side. (Fallback if treap misbehaves under property tests: run-length `Vec` behind the same API — swap is contained.)
 - `history` — undo/redo stacks of inverted changes; entries owned by the local author, mapped through every later change (local or remote) so undo works mid-collab. Undo restores deleted text *with its original authorship* (from `deleted_spans`).
 - `collab` — `CollabClient { version, unconfirmed: Vec<ChangeSet> }` and `CollabServer { version, log }`. Server accepts a batch iff `client_version == server_version` (else client catches up and rebases). Client `receive()` maps unconfirmed over remote and remote over unconfirmed — deterministic because ordering roles are fixed (authority first).
 - `editor` — `Editor` façade tying the above together: `apply(from, to, text, author)`, viewport line queries `{text, spans}` per line, undo/redo, collab endpoints, change log ring buffer.
@@ -70,9 +70,9 @@ impl Editor {
     pub fn new() -> Self;
     pub fn load(&mut self, text: &str, author: AuthorId);            // resets state
     pub fn apply_edit(&mut self, from: usize, to: usize, text: &str,
-                      author: AuthorId, time_ms: f64) -> AppliedChange;
-    pub fn undo(&mut self) -> Option<AppliedChange>;                 // local author's steps
-    pub fn redo(&mut self) -> Option<AppliedChange>;
+                      author: AuthorId, time_ms: f64) -> usize;      // new doc len
+    pub fn undo(&mut self) -> Option<usize>;                         // caret pos after undo
+    pub fn redo(&mut self) -> Option<usize>;
     pub fn len(&self) -> usize;  pub fn line_count(&self) -> usize;
     pub fn lines(&self, from_line: usize, to_line: usize) -> Vec<LineData>;
     pub fn line_of_pos(&self, pos: usize) -> usize;  pub fn pos_of_line(&self, l: usize) -> usize;
@@ -85,14 +85,16 @@ impl Editor {
         // own=true  => confirm: drop batch.changes.len() leading unconfirmed, bump version
         // own=false => rebase: remap unconfirmed + history over batch, apply rebased batch
     pub fn change_log(&self, max: usize) -> Vec<LogEntry>;           // recent steps: author, time, summary
+    pub fn deletions(&self, from: usize, to: usize) -> Vec<Deletion>; // tombstones in window:
+                                                                      // { pos, text, author } (track changes)
 }
 
 pub struct Batch { pub author: AuthorId, pub changes: Vec<ChangeSet> }
 
 pub struct LineData { pub text: String, pub spans: Vec<(u32, AuthorId)> } // span lens in UTF-16 units
-pub struct AppliedChange { pub change: ChangeSet, pub dirty_from_line: usize,
-                           pub dirty_to_line_old: usize, pub dirty_to_line_new: usize,
-                           pub new_len: usize }
+// Rendering is viewport-virtualized, so the renderer re-queries visible lines after every
+// operation — no dirty-line bookkeeping needed. ALL ChangeSet/SpanList lengths are UTF-16
+// code units; only `Doc` converts to ropey char indices (O(log n) per boundary).
 
 pub struct CollabServer { version: u64, log: Vec<Batch> }   // version = total accepted changes
 impl CollabServer {
@@ -105,11 +107,36 @@ impl CollabServer {
 
 `ChangeSet` (de)serializes with serde as `{"sections":[{"retain":n}|{"replace":{"insert":s,"deleted":s,"deletedSpans":[[n,a],…]}}]}`.
 
-## 5. WASM / JS API (wasm-bindgen, camelCase)
+## 5. WASM / JS API (frozen — mock and bindings implement this verbatim)
 
-`WgEditor`: `new`, `load(text, author)`, `applyEdit(from,to,text,author) -> JsValue(AppliedChange+changeJson)`, `undo()/redo()`, `len()`, `lineCount()`, `lines(from,to) -> JsValue([{text, spans:[[len,author],…]},…])`, `lineOfPos/posOfLine`, `text(from,to)`, `collabVersion()`, `collabSendable()`, `collabReceive(fromVersion, changesJson, ownCount)`, `changeLog(max)`.
-`WgServer`: `new`, `tryReceive(version, changesJson) -> number|-1`, `changesSince(version) -> JsValue`, `version()`.
-All composite payloads cross the boundary as one `serde_wasm_bindgen` value per call (no per-span calls). `console_error_panic_hook` in debug builds.
+```js
+class WgEditor {
+  constructor()
+  load(text, authorId)                          // resets doc/spans/history/collab
+  applyEdit(from, to, text, authorId, timeMs) -> number      // new doc len (utf-16 units)
+  undo() -> number   // caret pos after undo, or -1 if nothing to undo
+  redo() -> number
+  len() -> number
+  lineCount() -> number
+  lines(fromLine, toLine) -> [{ text, spans: [[len, author], …] }, …]  // toLine exclusive
+  lineOfPos(pos) -> number ;  posOfLine(line) -> number
+  text(from, to) -> string
+  docHash() -> string                            // hash of text+spans (convergence checks)
+  collabVersion() -> number
+  collabSendable() -> { version, batch } | null  // batch: opaque JSON {author, changes}
+  collabReceive(batch, own, positions: number[]) -> number[]  // returns mapped positions
+  changeLog(max) -> [{ author, timeMs, from, insLen, delLen, preview }, …]  // newest first
+  deletions(from, to) -> [{ pos, text, author }, …]   // deleted-text tombstones in window
+}
+class WgServer {
+  constructor()
+  tryReceive(version, batch) -> number           // new version, or -1 if client is stale
+  changesSince(version) -> [batch, …]            // whole batches, oldest first
+  version() -> number
+}
+```
+
+All positions/lengths are UTF-16 code units. Composite payloads cross the boundary as one `serde_wasm_bindgen` value per call (no per-span calls). `console_error_panic_hook` enabled. `web/src/backend.js` exports `loadBackend()` → tries `web/pkg/` WASM, falls back to `mock-editor.js` (same API) and logs which one is active.
 
 ## 6. Collab protocol (demo + tests)
 
@@ -136,7 +163,7 @@ All composite payloads cross the boundary as one `serde_wasm_bindgen` value per 
 
 ## 9. Performance targets (10 MB / ~150k-line doc, M-series laptop)
 
-load < 1.5 s · keystroke apply < 1 ms · viewport query+render < 8 ms · memory < 4× text size. HUD displays measured numbers; `SpanList` splice is O(runs) — acceptable at demo scale (runs ≪ chars); noted as future sum-tree.
+load < 1.5 s · keystroke apply < 1 ms · viewport query+render < 8 ms · memory < 4× text size. HUD displays measured numbers. Authorship: O(log P) splice per edit, O(log P + w) windowed viewport projection (treap).
 
 ## 10. Alternatives considered
 
