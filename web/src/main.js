@@ -1,0 +1,226 @@
+// Page wiring for index.html — the single-editor demo (spec §7).
+import { loadBackend } from './backend.js';
+import { EditorView } from './view.js';
+import { generate } from './bigdoc.js';
+import { renderChangeLog, renderDeletions } from './changelog.js';
+import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex } from './colors.js';
+
+const MONKEY_ID = 3;
+const MONKEY_BITS = [' ', 'oo', 'ah', 'eek', '!', '.', 'banana', '🍌', 'a', 'the', ' ', ' ', '\n'];
+
+const SEED_TEXT = `wordgard-rust demo
+==================
+
+This paragraph was loaded as the seed document, attributed to author 0 ("Document"),
+which by design renders with no highlight. Everything you type below is attributed to
+whichever user is selected in the toolbar above, and colored accordingly.
+
+Try editing this text, switching users, undoing/redoing, and watching the change log
+and deletions panel on the right update live. The "Load 10 MB doc" button stress-tests
+the virtualized view against a large synthetic document; "Typing monkey" streams random
+inserts in from a bot author so you can see concurrent edits land.
+`;
+
+const els = {
+  backendBadge: document.getElementById('backend-badge'),
+  userSelect: document.getElementById('user-select'),
+  addUserBtn: document.getElementById('add-user-btn'),
+  colorInput: document.getElementById('user-color'),
+  undoBtn: document.getElementById('undo-btn'),
+  redoBtn: document.getElementById('redo-btn'),
+  loadBigBtn: document.getElementById('load-big-btn'),
+  monkeyBtn: document.getElementById('monkey-btn'),
+  editor: document.getElementById('editor'),
+  legendBody: document.getElementById('legend-body'),
+  changelogBody: document.getElementById('changelog-body'),
+  deletionsBody: document.getElementById('deletions-body'),
+  hudBackend: document.getElementById('hud-backend'),
+  hudLen: document.getElementById('hud-len'),
+  hudLines: document.getElementById('hud-lines'),
+  hudApply: document.getElementById('hud-apply'),
+  hudRender: document.getElementById('hud-render'),
+};
+
+async function main() {
+  const { WgEditor, name: backendName } = await loadBackend();
+  els.backendBadge.textContent = `backend: ${backendName}`;
+  els.backendBadge.classList.add(backendName);
+  els.hudBackend.textContent = backendName;
+
+  // Force these into the color registry up front (rather than relying on the
+  // first render to lazily create them) so the user-select and legend have
+  // stable entries before anything is typed. Author 0 needs this explicitly:
+  // authorColor(0) short-circuits to null (no highlight) without ever touching
+  // the registry, so it would otherwise never appear in allAuthors().
+  getAuthor(0);
+  getAuthor(1);
+  getAuthor(2);
+  getAuthor(3);
+
+  const editor = new WgEditor();
+  editor.load(SEED_TEXT, 0);
+
+  let currentUserId = 1;
+
+  const view = new EditorView(els.editor, editor, {
+    authorId: () => currentUserId,
+    onChange,
+    onCaret: () => {},
+  });
+
+  // Scripted intro: type a sentence as Alice then Bob directly through
+  // applyEdit (not the view's caret-tracked commit path) so colors are visible
+  // immediately, then leave the shared caret at the end of it for the visitor.
+  function appendAs(text, authorId) {
+    const at = editor.len();
+    editor.applyEdit(at, at, text, authorId, Date.now());
+    return at + text.length;
+  }
+  appendAs('\nAlice says: the colors work great! ', 1);
+  const introEnd = appendAs('Bob agrees, and adds a sentence of his own.\n', 2);
+  view.refresh();
+  view.setCaret(introEnd);
+  view.focus();
+
+  // `onChange` fires synchronously from inside `new EditorView(...)`'s own
+  // initial refresh(), before that assignment has finished — so it takes the
+  // view as a parameter (`viewRef`) rather than closing over the outer `view`
+  // binding, which would still be in its TDZ on that first call.
+  function onChange(stats, viewRef) {
+    els.hudLen.textContent = stats.len.toLocaleString();
+    els.hudLines.textContent = stats.lineCount.toLocaleString();
+    els.hudApply.textContent = stats.lastApplyMicros.toFixed(1);
+    els.hudRender.textContent = stats.lastRenderMs.toFixed(2);
+    renderChangeLog(els.changelogBody, editor, 50);
+    const [firstLine, lastLine] = viewRef.getVisibleRange();
+    const from = editor.posOfLine(firstLine);
+    const to = lastLine >= editor.lineCount() ? editor.len() : editor.posOfLine(lastLine);
+    renderDeletions(els.deletionsBody, editor, from, to, 50);
+    renderLegend(viewRef);
+  }
+
+  function renderLegend(viewRef) {
+    // Per-author counts are viewport-scoped, not document-wide: the frozen API
+    // has no cheap way to total authorship across a 10 MB document, only over a
+    // line window, so we're honest about what's being counted.
+    const counts = new Map();
+    for (const line of viewRef.getVisibleLines()) {
+      for (const [len, author] of line.spans) counts.set(author, (counts.get(author) || 0) + len);
+    }
+    els.legendBody.innerHTML = '';
+    for (const a of allAuthors()) {
+      const row = document.createElement('div');
+      row.className = 'legend-row';
+      const swatch = document.createElement('span');
+      swatch.className = 'legend-swatch';
+      swatch.style.background = a.id === 0 ? 'transparent' : a.color;
+      row.appendChild(swatch);
+      const name = document.createElement('span');
+      name.className = 'legend-name';
+      name.textContent = a.name;
+      row.appendChild(name);
+      const count = document.createElement('span');
+      count.className = 'legend-count';
+      count.textContent = counts.has(a.id) ? `${counts.get(a.id)} vis.` : '';
+      row.appendChild(count);
+      els.legendBody.appendChild(row);
+    }
+  }
+
+  function populateUserSelect() {
+    els.userSelect.innerHTML = '';
+    for (const a of allAuthors()) {
+      if (a.id === MONKEY_ID) continue; // the monkey isn't a selectable "current user"
+      const opt = document.createElement('option');
+      opt.value = String(a.id);
+      opt.textContent = a.name;
+      els.userSelect.appendChild(opt);
+    }
+    els.userSelect.value = String(currentUserId);
+    syncColorPicker();
+  }
+
+  function syncColorPicker() {
+    els.colorInput.value = toHex(getAuthor(currentUserId).color);
+  }
+
+  els.userSelect.addEventListener('change', () => {
+    currentUserId = Number(els.userSelect.value);
+    syncColorPicker();
+    view.focus();
+  });
+
+  els.addUserBtn.addEventListener('click', () => {
+    const name = prompt('New user name:');
+    if (!name) return;
+    const nextId = Math.max(0, ...allAuthors().map((a) => a.id)) + 1;
+    setAuthorName(nextId, name);
+    currentUserId = nextId;
+    populateUserSelect();
+    view.focus();
+  });
+
+  els.colorInput.addEventListener('input', () => {
+    setAuthorColor(currentUserId, els.colorInput.value);
+    view.refresh();
+    view.focus();
+  });
+
+  els.undoBtn.addEventListener('click', () => {
+    view.undo();
+    view.focus();
+  });
+  els.redoBtn.addEventListener('click', () => {
+    view.redo();
+    view.focus();
+  });
+
+  els.loadBigBtn.addEventListener('click', () => {
+    els.loadBigBtn.disabled = true;
+    const prevLabel = els.loadBigBtn.textContent;
+    els.loadBigBtn.textContent = 'Generating…';
+    // yield one frame so the label above actually paints before the
+    // synchronous generate+load work blocks the main thread
+    setTimeout(() => {
+      const t0 = performance.now();
+      const text = generate(10);
+      editor.load(text, 0);
+      view.refresh();
+      view.setCaret(0);
+      console.log(`[wordgard] loaded 10 MB doc in ${(performance.now() - t0).toFixed(0)}ms`);
+      els.loadBigBtn.disabled = false;
+      els.loadBigBtn.textContent = prevLabel;
+      view.focus();
+    }, 20);
+  });
+
+  let monkeyTimer = null;
+  els.monkeyBtn.addEventListener('click', () => {
+    if (monkeyTimer) {
+      clearInterval(monkeyTimer);
+      monkeyTimer = null;
+      els.monkeyBtn.classList.remove('active');
+      return;
+    }
+    els.monkeyBtn.classList.add('active');
+    monkeyTimer = setInterval(() => {
+      const len = editor.len();
+      const at = Math.floor(Math.random() * (len + 1));
+      const text = MONKEY_BITS[Math.floor(Math.random() * MONKEY_BITS.length)];
+      editor.applyEdit(at, at, text, MONKEY_ID, Date.now());
+      // The monkey mutates the doc outside the view's own commit path, so the
+      // local caret needs the same treatment as a remote edit: shift anything
+      // at/after the insertion point, same idea as applyRemote() for collab.
+      const sel = view.getSelection();
+      const shift = (p) => (p >= at ? p + text.length : p);
+      view.applyRemote([shift(sel.anchor), shift(sel.head)]);
+    }, 1000 / 30);
+  });
+
+  populateUserSelect();
+}
+
+main().catch((err) => {
+  console.error('[wordgard] failed to start:', err);
+  document.body.innerHTML = `<pre style="color:#e5534b;padding:20px">Failed to start: ${String(err?.stack ?? err)}</pre>`;
+});

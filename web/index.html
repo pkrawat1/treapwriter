@@ -1,0 +1,52 @@
+<meta charset="utf-8" />
+<title>wordgard-rust — demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="style.css" />
+
+<div class="toolbar">
+  <span class="badge" id="backend-badge">backend: loading…</span>
+  <div class="sep"></div>
+  <label class="inline">User <select id="user-select"></select></label>
+  <button id="add-user-btn" type="button">+ Add user</button>
+  <input type="color" id="user-color" title="Current user's color" />
+  <div class="sep"></div>
+  <button id="undo-btn" type="button" title="Ctrl/Cmd+Z">Undo</button>
+  <button id="redo-btn" type="button" title="Shift+Ctrl/Cmd+Z">Redo</button>
+  <div class="sep"></div>
+  <button id="load-big-btn" type="button">Load 10 MB doc</button>
+  <button id="monkey-btn" type="button" title="Random inserts ~30/s as bot author Monkey">
+    🐒 Typing monkey
+  </button>
+  <div class="spacer"></div>
+  <a class="badge" href="collab.html" style="text-decoration: none">Collab demo →</a>
+</div>
+
+<div class="main-row">
+  <div class="editor-pane">
+    <div id="editor"></div>
+  </div>
+  <div class="sidebar">
+    <div class="panel" id="legend-panel" style="flex: 0 0 auto; max-height: 22%">
+      <h2>Authors</h2>
+      <div class="panel-body" id="legend-body"></div>
+    </div>
+    <div class="panel" id="changelog-panel">
+      <h2>Change log</h2>
+      <div class="panel-body" id="changelog-body"></div>
+    </div>
+    <div class="panel" id="deletions-panel">
+      <h2>Deletions (viewport)</h2>
+      <div class="panel-body" id="deletions-body"></div>
+    </div>
+  </div>
+</div>
+
+<div class="hud" id="hud">
+  <span>backend: <b id="hud-backend">-</b></span>
+  <span>length: <b id="hud-len">0</b></span>
+  <span>lines: <b id="hud-lines">0</b></span>
+  <span>last apply: <b id="hud-apply">0</b> µs</span>
+  <span>last render: <b id="hud-render">0</b> ms</span>
+</div>
+
+<script type="module" src="src/main.js"></script>
