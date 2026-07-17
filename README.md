@@ -39,3 +39,20 @@ node --test crates/wordgard-wasm/tests-node/collab.test.mjs       # collab proto
 ```
 
 The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been built, and shows which backend is active.
+
+## Measured (10.5 M-char / 191k-line document, M-series laptop)
+
+| Operation | Measured | Target |
+|---|---|---|
+| Load | 264 ms | < 1500 ms |
+| `applyEdit` (random positions) | 116 µs avg | < 1 ms |
+| 60-line viewport query | 1.95 ms | < 8 ms |
+| Undo | ~50 µs | — |
+| DOM line divs at any moment | 45 | O(viewport) |
+
+Reproduce with `node scripts/perf-smoke.mjs`.
+
+**Test suite: 84 tests.** 48 Rust (unit + 6 proptest properties incl. TP1 transform commutation and a
+multi-client convergence fuzz with randomized delivery + server shadow) · 32 JS mock tests ·
+4 Node integration tests driving the real WASM through the collab protocol (concurrent same-position
+inserts, attribution-through-rebase, undo propagation, 300-op 3-client fuzz).
