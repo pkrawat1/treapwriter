@@ -12,6 +12,7 @@
 // navigation/deletion/undo are intercepted at `keydown` so we fully own caret math.
 import { authorColor, colorWithAlpha } from './colors.js';
 import { prevBoundary, nextBoundary, snapOffSurrogate } from './utf16.js';
+import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from './clipboard.js';
 
 const LINE_HEIGHT = 22;
 const OVERSCAN = 8;
@@ -882,37 +883,83 @@ export class EditorView {
     if (e.data) this._replaceSelectionWith(e.data);
   }
 
+  // Rich paste (L5): prefer structured HTML (parsed via the browser-native
+  // DOMParser — kept out of clipboard.js so htmlToIR stays node-testable on a
+  // fake DOM), falling back to plain text. applyIR capability-degrades to
+  // text-only on a backend without setBlockKind/toggleMark, so nothing here
+  // needs to branch on backend features.
   _onPaste(e) {
     e.preventDefault();
-    const text = (e.clipboardData || window.clipboardData)?.getData('text') ?? '';
-    if (text) this._replaceSelectionWith(text);
+    const data = e.clipboardData || window.clipboardData;
+    if (!data) return;
+    let blocks = null;
+    const html = data.getData('text/html');
+    if (html && typeof DOMParser !== 'undefined') {
+      try {
+        blocks = htmlToIR(new DOMParser().parseFromString(html, 'text/html').body);
+      } catch {
+        blocks = null; // malformed HTML → fall through to the plain-text path
+      }
+    }
+    if (!blocks || blocks.length === 0) {
+      const text = data.getData('text/plain') || data.getData('text') || '';
+      if (!text) return;
+      blocks = textToIR(text);
+    }
+    this._applyPastedIR(blocks);
+  }
+
+  // Applies pasted IR at the current selection via clipboard.applyIR (which
+  // composes applyEdit + setBlockKind + toggleMark), then runs the same
+  // post-mutation housekeeping _commitEdit does — minus the applyEdit (applyIR
+  // already did it) and minus input rules (a paste isn't a keystroke). NOT one
+  // undo step: see applyIR's note — the block/mark calls land as their own
+  // separate history entries after the single applyEdit.
+  _applyPastedIR(blocks) {
+    const { anchor, head } = this.sel;
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    const t0 = performance.now();
+    const pos = applyIR(this.editor, from, to, blocks, this.authorId(), Date.now());
+    this._lastApplyMicros = (performance.now() - t0) * 1000;
+    this.stickyMarks = null;
+    this.sel = { anchor: pos, head: pos };
+    this.goalColumn = null;
+    this._scrollCaretIntoView();
+    this._restartBlink();
+    this.refresh();
+    this._fireTransaction('paste');
+    this.onCaret({ ...this.sel });
+  }
+
+  // Serializes the current selection as structured HTML + a plain-text
+  // fallback onto the ClipboardEvent. Shared by copy and cut; returns false
+  // (and writes nothing) for an empty selection so callers can bail early.
+  _writeSelectionClipboard(e) {
+    const { anchor, head } = this.sel;
+    if (anchor === head) return false;
+    const ir = selectionToIR(this.editor, Math.min(anchor, head), Math.max(anchor, head));
+    if (e.clipboardData) {
+      e.clipboardData.setData('text/html', irToHtml(ir));
+      e.clipboardData.setData('text/plain', irToText(ir));
+      e.preventDefault();
+    } else if (navigator.clipboard?.writeText) {
+      // No synchronous dataTransfer (rare non-event path): the async Clipboard
+      // API can't carry the structured HTML from here, so write the
+      // lossless-enough plain-text form only.
+      navigator.clipboard.writeText(irToText(ir)).catch(() => {});
+    }
+    return true;
   }
 
   _onCopy(e) {
-    const { anchor, head } = this.sel;
-    if (anchor === head) return;
-    const text = this.editor.text(Math.min(anchor, head), Math.max(anchor, head));
-    if (e.clipboardData) {
-      e.clipboardData.setData('text/plain', text);
-      e.preventDefault();
-    } else if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
-    }
+    this._writeSelectionClipboard(e);
   }
 
   _onCut(e) {
+    if (!this._writeSelectionClipboard(e)) return;
     const { anchor, head } = this.sel;
-    if (anchor === head) return;
-    const from = Math.min(anchor, head);
-    const to = Math.max(anchor, head);
-    const text = this.editor.text(from, to);
-    if (e.clipboardData) {
-      e.clipboardData.setData('text/plain', text);
-      e.preventDefault();
-    } else if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => {});
-    }
-    this._commitEdit(from, to, '');
+    this._commitEdit(Math.min(anchor, head), Math.max(anchor, head), '');
   }
 
   // --- mouse -------------------------------------------------------------------
