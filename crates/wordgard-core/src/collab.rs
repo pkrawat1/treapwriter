@@ -1,0 +1,211 @@
+//! Central-authority rebasing collaboration (ProseMirror `collab` model).
+//!
+//! A [`CollabClient`] tracks the number of confirmed changes (`version`) and a
+//! list of `unconfirmed` local changes. The [`CollabServer`] linearizes whole
+//! *batches*: it accepts a batch only when the submitting client is at the
+//! server's version, so version boundaries always align with batch boundaries
+//! and a client always receives one contiguous batch (entirely its own, or
+//! entirely remote). The actual rebase of the document / authorship / history
+//! lives in `Editor::collab_receive`, which needs the doc + author tree.
+
+use crate::change::{AuthorId, ChangeSet};
+use serde::{Deserialize, Serialize};
+
+/// A linearized unit of collaboration: one author's contiguous changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    pub author: AuthorId,
+    pub changes: Vec<ChangeSet>,
+}
+
+impl Batch {
+    pub fn len(&self) -> usize {
+        self.changes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+}
+
+/// What a client offers the server: its version plus its unconfirmed batch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sendable {
+    pub version: u64,
+    pub batch: Batch,
+}
+
+/// Result of `Editor::collab_receive`: positions remapped through the applied
+/// change, plus the new document length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiveResult {
+    pub positions: Vec<usize>,
+    pub new_len: usize,
+}
+
+/// Per-client collaboration state (held inside the `Editor`).
+#[derive(Clone, Debug, Default)]
+pub struct CollabClient {
+    /// Number of changes confirmed by the server so far.
+    pub version: u64,
+    /// Local changes not yet confirmed, oldest first, over successive states.
+    pub unconfirmed: Vec<ChangeSet>,
+    /// The local author (attributes outgoing batches).
+    pub author: AuthorId,
+}
+
+impl CollabClient {
+    pub fn new() -> Self {
+        CollabClient::default()
+    }
+
+    /// Reset for a freshly loaded document authored by `author`.
+    pub fn reset(&mut self, author: AuthorId) {
+        self.version = 0;
+        self.unconfirmed.clear();
+        self.author = author;
+    }
+
+    /// The batch to send, or `None` if there is nothing unconfirmed.
+    pub fn sendable(&self) -> Option<Sendable> {
+        if self.unconfirmed.is_empty() {
+            None
+        } else {
+            Some(Sendable {
+                version: self.version,
+                batch: Batch {
+                    author: self.author,
+                    changes: self.unconfirmed.clone(),
+                },
+            })
+        }
+    }
+}
+
+/// The central authority: a monotonically growing log of accepted batches.
+#[derive(Clone, Debug, Default)]
+pub struct CollabServer {
+    /// Total accepted changes.
+    pub version: u64,
+    log: Vec<Batch>,
+}
+
+impl CollabServer {
+    pub fn new() -> Self {
+        CollabServer::default()
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Accept `batch` iff `client_version == version`. On success returns the
+    /// new version; on failure returns the current version (client must catch
+    /// up via [`CollabServer::changes_since`] and rebase, then retry).
+    pub fn try_receive(&mut self, client_version: u64, batch: Batch) -> Result<u64, u64> {
+        if client_version != self.version {
+            return Err(self.version);
+        }
+        self.version += batch.changes.len() as u64;
+        self.log.push(batch);
+        Ok(self.version)
+    }
+
+    /// Whole batches accepted at or after `version`, oldest first. Boundaries
+    /// always align (acceptance is atomic), so no batch is ever split.
+    pub fn changes_since(&self, version: u64) -> Vec<Batch> {
+        let mut cum: u64 = 0;
+        let mut out = Vec::new();
+        for b in &self.log {
+            if cum >= version {
+                out.push(b.clone());
+            }
+            cum += b.changes.len() as u64;
+        }
+        out
+    }
+}
+
+/// Compose a sequence of sequential changes (each over the previous result)
+/// into one change over the first's base. Empty → `None`.
+pub(crate) fn compose_all(changes: &[ChangeSet]) -> Option<ChangeSet> {
+    let mut iter = changes.iter();
+    let first = iter.next()?.clone();
+    Some(iter.fold(first, |acc, c| acc.compose(c)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cs() -> ChangeSet {
+        ChangeSet::replace(3, 0, 0, "x")
+    }
+
+    #[test]
+    fn server_accepts_in_order() {
+        let mut s = CollabServer::new();
+        assert_eq!(
+            s.try_receive(
+                0,
+                Batch {
+                    author: 1,
+                    changes: vec![cs(), cs()]
+                }
+            ),
+            Ok(2)
+        );
+        // stale client rejected with current version.
+        assert_eq!(
+            s.try_receive(
+                0,
+                Batch {
+                    author: 2,
+                    changes: vec![cs()]
+                }
+            ),
+            Err(2)
+        );
+        assert_eq!(
+            s.try_receive(
+                2,
+                Batch {
+                    author: 2,
+                    changes: vec![cs()]
+                }
+            ),
+            Ok(3)
+        );
+    }
+
+    #[test]
+    fn changes_since_returns_whole_batches() {
+        let mut s = CollabServer::new();
+        s.try_receive(
+            0,
+            Batch {
+                author: 1,
+                changes: vec![cs(), cs()],
+            },
+        )
+        .unwrap();
+        s.try_receive(
+            2,
+            Batch {
+                author: 2,
+                changes: vec![cs()],
+            },
+        )
+        .unwrap();
+        assert_eq!(s.changes_since(0).len(), 2);
+        assert_eq!(s.changes_since(2).len(), 1);
+        assert_eq!(s.changes_since(2)[0].author, 2);
+        assert_eq!(s.changes_since(3).len(), 0);
+    }
+
+    #[test]
+    fn sendable_none_when_empty() {
+        let c = CollabClient::new();
+        assert!(c.sendable().is_none());
+    }
+}
