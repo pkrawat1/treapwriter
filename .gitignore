@@ -1,5 +1,4 @@
 /target
-Cargo.lock
 node_modules
 /web/pkg
 /crates/wordgard-wasm/pkg-node
