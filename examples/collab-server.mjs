@@ -61,22 +61,18 @@ createServer(async (req, res) => {
     return json(res, 200, { text: shadow.text(0, shadow.len()), version: server.version() });
   }
 
-  // Join anchor: clients load this and replay the full log, because load()
-  // resets a client's collab version to 0. Snapshot joins (/doc + version,
-  // no replay) need Editor::collab_join(version) — queued for the core.
-  if (req.method === 'GET' && url.pathname === '/seed') {
-    return json(res, 200, { text: SEED });
-  }
-
   if (req.method === 'GET' && url.pathname === '/changes') {
     const since = Number(url.searchParams.get('since') ?? 0);
+    const wait = Math.min(25_000, Number(url.searchParams.get('wait') ?? 25_000));
     const batches = server.changesSince(since);
-    if (batches.length > 0) return json(res, 200, { batches, version: server.version() });
+    if (batches.length > 0 || wait <= 0) {
+      return json(res, 200, { batches, version: server.version() });
+    }
     const w = { since, res, timer: null };
     w.timer = setTimeout(() => {
       waiters.delete(w);
       json(res, 200, { batches: [], version: server.version() });
-    }, 25_000);
+    }, wait);
     waiters.add(w);
     req.on('close', () => {
       clearTimeout(w.timer);

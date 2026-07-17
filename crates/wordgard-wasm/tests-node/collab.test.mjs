@@ -162,6 +162,38 @@ test('undo propagates through collab and restores authorship', () => {
   assert.ok(fullText(a.editor).includes('from-b'), 'other author text intact');
 });
 
+test('concurrent bold vs overlapping insert converges; foreign text stays unstyled', () => {
+  const BOLD = 1;
+  const seed = '0123456789\n';
+  const server = new WgServer();
+  const a = new Client(1, seed);
+  const b = new Client(2, seed);
+  const clients = [a, b];
+
+  a.editor.toggleMark(0, 10, BOLD, true, 1, now()); // A bolds the whole first line
+  b.editor.applyEdit(5, 5, 'XYZ', 2, now());        // B concurrently inserts at 5
+
+  a.flush(server, clients);
+  b.flush(server, clients);
+  a.drainInbox(); b.drainInbox();
+
+  assert.equal(a.editor.docHash(), b.editor.docHash(), 'converged incl. marks');
+  const text = fullText(a.editor);
+  assert.match(text, /XYZ/);
+  for (const ed of [a.editor, b.editor]) {
+    assert.equal(ed.marksAt(text.indexOf('2')) & BOLD, BOLD, 'original char stays bold');
+    assert.equal(ed.marksAt(text.indexOf('8')) & BOLD, BOLD, 'char after the insertion stays bold');
+    assert.equal(ed.marksAt(text.indexOf('Y')) & BOLD, 0, 'concurrently inserted text not restyled');
+  }
+
+  // Undo the bold; must propagate and restore everywhere.
+  a.editor.undo();
+  a.flush(server, clients);
+  b.drainInbox();
+  assert.equal(a.editor.docHash(), b.editor.docHash());
+  assert.equal(b.editor.marksAt(fullText(b.editor).indexOf('2')) & BOLD, 0, 'bold undone on peer');
+});
+
 test('randomized 3-client fuzz converges (text + authorship)', () => {
   const seed = 'Line one.\nLine two.\nLine three.\n';
   const server = new WgServer();
@@ -175,10 +207,17 @@ test('randomized 3-client fuzz converges (text + authorship)', () => {
     const c = clients[Math.floor(rand() * clients.length)];
     const len = c.editor.len();
     const from = Math.floor(rand() * (len + 1));
-    const to = Math.min(len, from + Math.floor(rand() * 5));
-    const ins = alphabet[Math.floor(rand() * alphabet.length)];
-    if (from === to && ins === '') continue;
-    c.editor.applyEdit(from, to, ins, c.author, now());
+    if (rand() < 0.15 && len > 0) {
+      const to = Math.min(len, from + 1 + Math.floor(rand() * 8));
+      if (to > from) {
+        c.editor.toggleMark(from, to, rand() < 0.5 ? 1 : 2, rand() < 0.5, c.author, now());
+      }
+    } else {
+      const to = Math.min(len, from + Math.floor(rand() * 5));
+      const ins = alphabet[Math.floor(rand() * alphabet.length)];
+      if (from === to && ins === '') continue;
+      c.editor.applyEdit(from, to, ins, c.author, now());
+    }
     if (rand() < 0.3) c.flush(server, everyone);
     if (rand() < 0.2) {
       const d = everyone[Math.floor(rand() * everyone.length)];

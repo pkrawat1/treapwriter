@@ -15,7 +15,7 @@ use wordgard_core::{AuthorId, Batch, Editor};
 #[derive(Serialize)]
 struct WireLine {
     text: String,
-    spans: Vec<(u32, AuthorId)>,
+    spans: Vec<(u32, AuthorId, u8)>,
 }
 
 #[derive(Serialize)]
@@ -27,6 +27,7 @@ struct WireLogEntry {
     ins_len: u32,
     del_len: u32,
     preview: String,
+    kind: &'static str,
 }
 
 #[derive(Serialize)]
@@ -69,9 +70,31 @@ impl WgEditor {
         self.inner.load(text, author);
     }
 
+    /// `marks`: omitted/negative = inherit from the character left of the
+    /// insertion point; >= 0 = exact mark bits for the inserted text.
     #[wasm_bindgen(js_name = applyEdit)]
-    pub fn apply_edit(&mut self, from: u32, to: u32, text: &str, author: AuthorId, time_ms: f64) -> u32 {
-        self.inner.apply_edit(from as usize, to as usize, text, author, time_ms) as u32
+    pub fn apply_edit(
+        &mut self,
+        from: u32,
+        to: u32,
+        text: &str,
+        author: AuthorId,
+        time_ms: f64,
+        marks: Option<i32>,
+    ) -> u32 {
+        let m = marks.and_then(|m| if m < 0 { None } else { Some(m as u8) });
+        self.inner.apply_edit(from as usize, to as usize, text, author, time_ms, m) as u32
+    }
+
+    /// Set/clear one mark bit over `[from, to)`.
+    #[wasm_bindgen(js_name = toggleMark)]
+    pub fn toggle_mark(&mut self, from: u32, to: u32, mark: u8, on: bool, author: AuthorId, time_ms: f64) {
+        self.inner.toggle_mark(from as usize, to as usize, mark, on, author, time_ms);
+    }
+
+    #[wasm_bindgen(js_name = marksAt)]
+    pub fn marks_at(&self, pos: u32) -> u8 {
+        self.inner.marks_at(pos as usize)
     }
 
     /// Caret position after the undo, or -1 if there was nothing to undo.
@@ -131,6 +154,12 @@ impl WgEditor {
         self.inner.collab_version() as f64
     }
 
+    /// Anchor a freshly loaded snapshot at the authority's `version` (late join).
+    #[wasm_bindgen(js_name = collabJoin)]
+    pub fn collab_join(&mut self, version: f64) {
+        self.inner.collab_join(version as u64);
+    }
+
     /// `{ version, batch }` with the unconfirmed local changes, or null/undefined
     /// when there is nothing to send.
     #[wasm_bindgen(js_name = collabSendable)]
@@ -166,6 +195,10 @@ impl WgEditor {
                 ins_len: e.ins_len as u32,
                 del_len: e.del_len as u32,
                 preview: e.preview,
+                kind: match e.kind {
+                    wordgard_core::LogKind::Edit => "edit",
+                    wordgard_core::LogKind::Mark => "mark",
+                },
             })
             .collect();
         to_js(&entries)

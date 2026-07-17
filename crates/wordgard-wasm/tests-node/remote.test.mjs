@@ -37,20 +37,23 @@ class RemoteClient {
   }
 
   async join() {
-    // Seed + full-log replay (see /seed note in the server): version 0 aligns
-    // with an empty log prefix, so replaying is exact, just not snapshot-cheap.
-    const { text } = await (await fetch(`${BASE}/seed`)).json();
+    // Snapshot join: the served doc already reflects the log up to `version`,
+    // so anchor there instead of replaying from the seed.
+    const { text, version } = await (await fetch(`${BASE}/doc`)).json();
     this.editor.load(text, 0);
-    await this.pull();
+    this.editor.collabJoin(version);
   }
 
-  async pull() {
+  async pull(waitMs = 0) {
     const since = this.editor.collabVersion();
-    const { batches } = await (await fetch(`${BASE}/changes?since=${since}`)).json();
+    const { batches } = await (await fetch(`${BASE}/changes?since=${since}&wait=${waitMs}`)).json();
     for (const batch of batches) {
-      // A returned own batch means a lost submit response; confirm it instead
-      // of rebasing over ourselves.
-      this.editor.collabReceive(batch, batch.author === this.author, []);
+      // `own` is true only when this batch is literally the head of our
+      // unconfirmed queue (a lost submit response). A fresh/rejoining client
+      // has nothing unconfirmed, so even its own historical batches replay as
+      // foreign — confirming them would skip applying and diverge.
+      const own = batch.author === this.author && this.editor.collabSendable() !== null;
+      this.editor.collabReceive(batch, own, []);
     }
     return batches.length;
   }

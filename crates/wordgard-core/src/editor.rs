@@ -532,6 +532,14 @@ impl Editor {
         self.collab.version
     }
 
+    /// Anchor a freshly loaded snapshot at `version`: the loaded doc already
+    /// reflects the authority's log up to that point, so late joiners start
+    /// confirming from there instead of replaying the whole log.
+    pub fn collab_join(&mut self, version: u64) {
+        self.collab.version = version;
+        self.collab.unconfirmed.clear();
+    }
+
     pub fn collab_sendable(&self) -> Option<Sendable> {
         self.collab.sendable()
     }
