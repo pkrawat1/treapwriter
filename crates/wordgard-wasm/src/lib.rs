@@ -1,1 +1,227 @@
 //! WASM bindings for wordgard-rust.
+//!
+//! Thin façade over `wordgard-core` implementing the frozen JS API from the
+//! design spec (§5). All positions/lengths are UTF-16 code units. Composite
+//! payloads cross the boundary as a single `serde_wasm_bindgen` value.
+//! `ChangeSet`/`Batch` payloads are opaque to JS — serialized with core's own
+//! serde format and only ever handed back unmodified.
+
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+use wordgard_core::{AuthorId, Batch, Editor};
+
+// Wire structs pin the JS-facing field names (camelCase) independently of
+// core's internal serde naming.
+#[derive(Serialize)]
+struct WireLine {
+    text: String,
+    spans: Vec<(u32, AuthorId)>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLogEntry {
+    author: AuthorId,
+    time_ms: f64,
+    from: u32,
+    ins_len: u32,
+    del_len: u32,
+    preview: String,
+}
+
+#[derive(Serialize)]
+struct WireDeletion {
+    pos: u32,
+    text: String,
+    author: AuthorId,
+}
+
+#[derive(Serialize)]
+struct WireSendable {
+    version: f64,
+    batch: Batch,
+}
+
+fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
+    serde_wasm_bindgen::to_value(value).map_err(|e| JsError::new(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub struct WgEditor {
+    inner: Editor,
+}
+
+#[wasm_bindgen]
+impl WgEditor {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WgEditor {
+        console_error_panic_hook::set_once();
+        WgEditor { inner: Editor::new() }
+    }
+
+    pub fn load(&mut self, text: &str, author: AuthorId) {
+        self.inner.load(text, author);
+    }
+
+    #[wasm_bindgen(js_name = applyEdit)]
+    pub fn apply_edit(&mut self, from: u32, to: u32, text: &str, author: AuthorId, time_ms: f64) -> u32 {
+        self.inner.apply_edit(from as usize, to as usize, text, author, time_ms) as u32
+    }
+
+    /// Caret position after the undo, or -1 if there was nothing to undo.
+    pub fn undo(&mut self) -> f64 {
+        self.inner.undo().map_or(-1.0, |p| p as f64)
+    }
+
+    pub fn redo(&mut self) -> f64 {
+        self.inner.redo().map_or(-1.0, |p| p as f64)
+    }
+
+    pub fn len(&self) -> u32 {
+        self.inner.len() as u32
+    }
+
+    #[wasm_bindgen(js_name = lineCount)]
+    pub fn line_count(&self) -> u32 {
+        self.inner.line_count() as u32
+    }
+
+    /// Lines in `[from_line, to_line)` as `[{ text, spans: [[len, author], …] }, …]`.
+    pub fn lines(&self, from_line: u32, to_line: u32) -> Result<JsValue, JsError> {
+        let lines: Vec<WireLine> = self
+            .inner
+            .lines(from_line as usize, to_line as usize)
+            .into_iter()
+            .map(|l| WireLine {
+                text: l.text,
+                spans: l.spans.into_iter().map(|(n, a)| (n as u32, a)).collect(),
+            })
+            .collect();
+        to_js(&lines)
+    }
+
+    #[wasm_bindgen(js_name = lineOfPos)]
+    pub fn line_of_pos(&self, pos: u32) -> u32 {
+        self.inner.line_of_pos(pos as usize) as u32
+    }
+
+    #[wasm_bindgen(js_name = posOfLine)]
+    pub fn pos_of_line(&self, line: u32) -> u32 {
+        self.inner.pos_of_line(line as usize) as u32
+    }
+
+    pub fn text(&self, from: u32, to: u32) -> String {
+        self.inner.text(from as usize, to as usize)
+    }
+
+    /// Deterministic hash of text + live authorship runs (convergence checks).
+    #[wasm_bindgen(js_name = docHash)]
+    pub fn doc_hash(&self) -> String {
+        self.inner.doc_hash()
+    }
+
+    #[wasm_bindgen(js_name = collabVersion)]
+    pub fn collab_version(&self) -> f64 {
+        self.inner.collab_version() as f64
+    }
+
+    /// `{ version, batch }` with the unconfirmed local changes, or null/undefined
+    /// when there is nothing to send.
+    #[wasm_bindgen(js_name = collabSendable)]
+    pub fn collab_sendable(&self) -> Result<JsValue, JsError> {
+        match self.inner.collab_sendable() {
+            None => Ok(JsValue::NULL),
+            Some((version, batch)) => to_js(&WireSendable { version: version as f64, batch }),
+        }
+    }
+
+    /// Apply a batch from the authority. `own` marks the client's own batch
+    /// coming back (confirmation). `positions` (e.g. selection anchor/head)
+    /// are mapped through whatever got applied and returned.
+    #[wasm_bindgen(js_name = collabReceive)]
+    pub fn collab_receive(&mut self, batch: JsValue, own: bool, positions: Vec<u32>) -> Result<Vec<u32>, JsError> {
+        let batch: Batch =
+            serde_wasm_bindgen::from_value(batch).map_err(|e| JsError::new(&e.to_string()))?;
+        let pos: Vec<usize> = positions.iter().map(|&p| p as usize).collect();
+        let mapped = self.inner.collab_receive(batch, own, &pos);
+        Ok(mapped.into_iter().map(|p| p as u32).collect())
+    }
+
+    /// Most recent steps, newest first.
+    #[wasm_bindgen(js_name = changeLog)]
+    pub fn change_log(&self, max: u32) -> Result<JsValue, JsError> {
+        let entries: Vec<WireLogEntry> = self
+            .inner
+            .change_log(max as usize)
+            .into_iter()
+            .map(|e| WireLogEntry {
+                author: e.author,
+                time_ms: e.time_ms,
+                from: e.from as u32,
+                ins_len: e.ins_len as u32,
+                del_len: e.del_len as u32,
+                preview: e.preview,
+            })
+            .collect();
+        to_js(&entries)
+    }
+
+    /// Deleted-text tombstones anchored in `[from, to)` (track changes).
+    pub fn deletions(&self, from: u32, to: u32) -> Result<JsValue, JsError> {
+        let dels: Vec<WireDeletion> = self
+            .inner
+            .deletions(from as usize, to as usize)
+            .into_iter()
+            .map(|d| WireDeletion { pos: d.pos as u32, text: d.text, author: d.author })
+            .collect();
+        to_js(&dels)
+    }
+}
+
+impl Default for WgEditor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen]
+pub struct WgServer {
+    inner: wordgard_core::CollabServer,
+}
+
+#[wasm_bindgen]
+impl WgServer {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WgServer {
+        console_error_panic_hook::set_once();
+        WgServer { inner: wordgard_core::CollabServer::new() }
+    }
+
+    /// Accepts the batch iff `version` matches the server's; returns the new
+    /// version, or -1 when the client is stale and must catch up first.
+    #[wasm_bindgen(js_name = tryReceive)]
+    pub fn try_receive(&mut self, version: f64, batch: JsValue) -> Result<f64, JsError> {
+        let batch: Batch =
+            serde_wasm_bindgen::from_value(batch).map_err(|e| JsError::new(&e.to_string()))?;
+        match self.inner.try_receive(version as u64, batch) {
+            Ok(v) => Ok(v as f64),
+            Err(_) => Ok(-1.0),
+        }
+    }
+
+    /// Whole batches accepted after `version`, oldest first.
+    #[wasm_bindgen(js_name = changesSince)]
+    pub fn changes_since(&self, version: f64) -> Result<JsValue, JsError> {
+        to_js(&self.inner.changes_since(version as u64))
+    }
+
+    pub fn version(&self) -> f64 {
+        self.inner.version() as f64
+    }
+}
+
+impl Default for WgServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}

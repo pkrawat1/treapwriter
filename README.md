@@ -21,8 +21,8 @@ docs/superpowers/specs/  design spec
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-pack           # or the installer script
-wasm-pack build crates/wordgard-wasm --target web --out-dir ../../web/pkg --release
+cargo install wasm-pack               # or the installer script
+./scripts/build-wasm.sh               # builds web/pkg (browser) + pkg-node (tests)
 
 # serve the demo
 python3 -m http.server 8737 --directory web
@@ -33,9 +33,9 @@ python3 -m http.server 8737 --directory web
 ## Tests
 
 ```sh
-cargo test --workspace                # unit + property + convergence tests
-wasm-pack build crates/wordgard-wasm --target nodejs --out-dir ../../web/pkg-node --dev
-node --test web/test/                 # mock tests + WASM collab integration test
+cargo test --workspace                          # unit + property + convergence tests
+node --test web/test/                           # JS mock backend tests
+node --test crates/wordgard-wasm/tests-node/    # collab protocol over the real WASM build
 ```
 
 The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been built, and shows which backend is active.
