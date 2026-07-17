@@ -50,6 +50,8 @@ fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, JsError>
     serde_wasm_bindgen::from_value(value).map_err(|e| JsError::new(&e.to_string()))
 }
 
+// `len` mirrors the frozen JS API; an `isEmpty` companion isn't part of it.
+#[allow(clippy::len_without_is_empty)]
 #[wasm_bindgen]
 pub struct WgEditor {
     inner: Editor,
@@ -98,7 +100,7 @@ impl WgEditor {
             .into_iter()
             .map(|l| WireLine {
                 text: l.text,
-                spans: l.spans.into_iter().map(|(n, a)| (n as u32, a)).collect(),
+                spans: l.spans,
             })
             .collect();
         to_js(&lines)
