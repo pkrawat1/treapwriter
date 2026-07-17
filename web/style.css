@@ -543,6 +543,31 @@ label.inline {
   content: '1.';
 }
 
+/* Tables (v1): CELL(13) reuses the ordinary editable-line rendering path (a
+   bordered box makes each cell visually distinct); TABLE(11)/ROW(12) are
+   non-editable structural marker rows (see view.js's `_renderLines`) — thin
+   accent bars just so a table's grid is visible without a real nested
+   <table> DOM (out of scope for the fixed-line-height virtualized renderer;
+   see mock-editor.js header for the full simplification writeup). */
+.wg-blk-table {
+  border-top: 2px solid var(--accent);
+  opacity: 0.6;
+}
+
+.wg-blk-row {
+  border-top: 1px solid var(--accent-dim);
+  opacity: 0.4;
+}
+
+/* border(1px) + padding-left(--wg-text-pad - 1px) sums back to --wg-text-pad,
+   same trick as .wg-blk-quote, so cell text still lines up with the caret's
+   fixed `margin-left: var(--wg-text-pad)`. */
+.wg-blk-cell {
+  border: 1px solid var(--accent-dim);
+  padding-left: calc(var(--wg-text-pad) - 1px);
+  box-sizing: border-box;
+}
+
 .toolbar input[type='search'] {
   width: 140px;
 }

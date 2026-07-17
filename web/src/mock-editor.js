@@ -58,6 +58,46 @@
 //     `Step::Block` rebasing through concurrent remote edits (covered instead
 //     by the wasm-boundary integration test) — this mock only needs to keep
 //     local splits/merges faithful.
+//   - Tables (`insertTable`) are grafted onto the flat one-line-one-block model
+//     rather than a real nested tree: each cell is just `rows*cols` ordinary
+//     consecutive lines (kind CELL) spliced in via the same line machinery
+//     `applyEdit` uses, plus a `{ startLine, rows, cols }` entry in `this.tables`
+//     so `blocks()`/`blockAt()` can synthesize the TABLE > ROW > CELL >
+//     PARAGRAPH nesting the real core reports (see `_flatEntries`). Only a
+//     table's OWN startLine is tracked and shifted when unrelated edits change
+//     the line count before it (mirrors `spliceLineStarts`'s shift-in-place
+//     trick); an edit that touches a table's own lines (e.g. pressing Enter
+//     inside a cell to add a second paragraph) does NOT re-nest anything — the
+//     table's line span silently absorbs the extra line as an extra "cell"
+//     next call. This is a known, documented gap: the demo only exercises
+//     inserting a table and typing plain text (no Enter) inside a cell.
+//   - Because of the synthesized TABLE/ROW/PARAGRAPH-duplicate entries,
+//     `blocks()`/`blockCount()`/`blockAt()` operate in the same *flat entry
+//     index* space as the real wasm build (see `_flatEntries`), which no
+//     longer coincides with "line index" once a table exists earlier in the
+//     document. This mock recomputes `_flatEntries()` by rescanning every line
+//     on each call — O(doc lines), not incremental — fine at demo line-counts,
+//     matching the "will not scale to huge histories" caveat already noted
+//     for the piece list above. One further known gap: plugin decorations
+//     (`_collectDecorations` in view.js) are keyed by real line number, so
+//     decorations on/after a table may render against the wrong line — not
+//     exercised by the table demo itself.
+//   - The real core's `block_at` returns the DEEPEST block containing a
+//     position — for a table cell that's its child PARAGRAPH (depth 3), not
+//     the CELL (depth 2) itself. This mock's `blockAt` deliberately returns
+//     the CELL entry instead: view.js's renderer treats the depth-3 duplicate
+//     as a non-rendered phantom slot (see its `_renderLines` comment), so
+//     pointing the caret/viewport math at the CELL — the row that's actually
+//     drawn — is what keeps caret positioning visually correct here. A
+//     documented, deliberate divergence from the real core's index, not a bug.
+//   - view.js's mouse-click handler special-cases clicking into an empty
+//     CELL with a "+1" position nudge tuned to the real wasm core's sentinel
+//     layout (see its `_posFromXY` comment). This mock has no per-character
+//     sentinels — a line's own start position is already the correct insert
+//     point — so that nudge overshoots by one character for an empty mock
+//     cell specifically. Not exercised by the (wasm-backed) browser demo;
+//     a known asymmetry between the two backends' fundamentally different
+//     position models, not something this mock papers over.
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
@@ -78,6 +118,9 @@ export const BLOCK_KINDS = {
   CODE: 8,
   BULLET: 9,
   ORDERED: 10,
+  TABLE: 11,
+  ROW: 12,
+  CELL: 13,
 };
 
 function clamp(n, lo, hi) {
@@ -275,6 +318,7 @@ export class WgEditor {
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
+    this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
   }
 
   _clampRange(from, to) {
@@ -288,10 +332,22 @@ export class WgEditor {
     const deletedText = this.doc.slice(from, to);
     const { deletedSpans } = spliceRuns(this.pieces, from, to, deletedText, insertRuns);
     // Must run before spliceLineStarts mutates this.lineStarts — see spliceKinds.
+    const endLine = lineIndexOf(this.lineStarts, to);
+    const linesBefore = this.lineStarts.length;
     spliceKinds(this.kinds, this.lineStarts, from, to, text);
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
+    // Shift table registrations that live entirely after the edited region by
+    // the same line-count delta the edit produced (mirrors spliceLineStarts's
+    // own shift-in-place trick). A table whose OWN lines were touched
+    // (startLine <= endLine) is a documented gap — see file header.
+    const lineDelta = this.lineStarts.length - linesBefore;
+    if (lineDelta !== 0 && this.tables.length) {
+      for (const t of this.tables) {
+        if (t.startLine > endLine) t.startLine += lineDelta;
+      }
+    }
     return { deletedSpans, deletedText };
   }
 
@@ -458,17 +514,113 @@ export class WgEditor {
     return this.doc.length;
   }
 
-  // blockCount() -> number — one block per internal line (this mock's 1:1
-  // line/block model). Public §5 API name for what used to be `lineCount()`.
-  blockCount() {
-    return this.lineStarts.length;
+  // insertTable(pos, rows, cols, author, timeMs) -> number — mirrors the wasm
+  // `insertTable` signature. Splices in `rows*cols` empty lines at `pos` via
+  // the ordinary edit machinery (so undo/redo/collab position-mapping all
+  // keep working unmodified — table lines are just lines), marks them CELL,
+  // and registers the table's span in `this.tables` for `_flatEntries()` to
+  // synthesize TABLE/ROW wrapper entries around. See file header for the
+  // "known simplifications" this trades away.
+  insertTable(pos, rows, cols, author, timeMs) {
+    rows = Math.max(1, rows | 0);
+    cols = Math.max(1, cols | 0);
+    pos = clamp(pos | 0, 0, this.doc.length);
+    const n = rows * cols;
+    const text = new Array(n).fill('').join('\n');
+    this.applyEdit(pos, pos, text, author, timeMs);
+    const startLine = lineIndexOf(this.lineStarts, pos);
+    for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
+    this.tables.push({ startLine, rows, cols });
+    return this.doc.length;
   }
 
-  // blockAt(pos) -> number — index of the block containing content position
-  // `pos` (clamped). Public §5 API name for what used to be `lineOfPos()`.
+  // Rebuilds the full flat block-entry sequence in document order — the same
+  // shape `Editor::blocks` reports in the real core: every table contributes
+  // 1 TABLE (depth 0) + per row a ROW (depth 1) + per cell a CELL (depth 2,
+  // backed by a real line) immediately followed by a synthesized PARAGRAPH
+  // duplicate (depth 3, same text — mirrors the real core's "container text
+  // includes descendant text" behavior for a cell with exactly one child
+  // paragraph). Non-table lines stay a single depth-0 entry each, exactly as
+  // before tables existed. Rescans every line on each call — see file header.
+  _flatEntries() {
+    const entries = [];
+    const total = this.lineStarts.length;
+    let l = 0;
+    while (l < total) {
+      const table = this.tables.find((t) => t.startLine === l);
+      if (table) {
+        const n = table.rows * table.cols;
+        const cellRows = this._rows(l, Math.min(l + n, total));
+        entries.push({ kind: BLOCK_KINDS.TABLE, text: '', spans: [], depth: 0 });
+        let ci = 0;
+        for (let r = 0; r < table.rows; r++) {
+          entries.push({ kind: BLOCK_KINDS.ROW, text: '', spans: [], depth: 1 });
+          for (let c = 0; c < table.cols; c++) {
+            const cr = cellRows[ci++];
+            const text = cr ? cr.text : '';
+            const spans = cr ? cr.spans : [];
+            entries.push({ kind: BLOCK_KINDS.CELL, text, spans, depth: 2 });
+            entries.push({ kind: BLOCK_KINDS.PARAGRAPH, text, spans, depth: 3 });
+          }
+        }
+        l += n;
+        continue;
+      }
+      const [row] = this._rows(l, l + 1);
+      const kind = l >= 0 && l < this.kinds.length ? this.kinds[l] : BLOCK_KINDS.PARAGRAPH;
+      entries.push({ kind, text: row.text, spans: row.spans, depth: 0 });
+      l += 1;
+    }
+    return entries;
+  }
+
+  // Maps a real internal line index to its entry index in `_flatEntries()`'s
+  // output — the CELL entry if the line is a table cell, otherwise the plain
+  // entry (both backed by a real line; TABLE/ROW/PARAGRAPH-duplicate entries
+  // never are). Reduces to the identity when there are no tables, so this is
+  // backward-compatible with the pre-table "line index == block index" model.
+  _entryIndexOfLine(targetLine) {
+    let l = 0;
+    let idx = 0;
+    const total = this.lineStarts.length;
+    while (l < total) {
+      const table = this.tables.find((t) => t.startLine === l);
+      if (table) {
+        const n = table.rows * table.cols;
+        if (targetLine >= l && targetLine < l + n) {
+          const offset = targetLine - l;
+          const r = Math.floor(offset / table.cols);
+          const c = offset % table.cols;
+          return idx + 1 /* TABLE */ + r * (1 + 2 * table.cols) + 1 /* ROW */ + 2 * c;
+        }
+        idx += 1 + table.rows + table.rows * table.cols;
+        l += n;
+        continue;
+      }
+      if (l === targetLine) return idx;
+      idx += 1;
+      l += 1;
+    }
+    return idx;
+  }
+
+  // blockCount() -> number — total flat block-entry count (§5), matching the
+  // real core once tables are present: 1 line == 1 block only in the
+  // no-tables case; each table adds its TABLE + ROW + child-PARAGRAPH entries
+  // on top of the cell lines already counted (see `_flatEntries`).
+  blockCount() {
+    return this._flatEntries().length;
+  }
+
+  // blockAt(pos) -> number — index of the (innermost, real-line-backed) block
+  // containing content position `pos` (clamped), in the SAME flat entry-index
+  // space `blocks()`/`blockCount()` use — required so view.js's pixel/caret
+  // math (which freely mixes blockAt() results with blocks() ranges) stays
+  // correct once a table exists earlier in the document.
   blockAt(pos) {
     pos = clamp(pos | 0, 0, this.doc.length);
-    return lineIndexOf(this.lineStarts, pos);
+    const line = lineIndexOf(this.lineStarts, pos);
+    return this._entryIndexOfLine(line);
   }
 
   // textContent(from, to) -> string — text of [from, to) with block-boundary
@@ -529,26 +681,29 @@ export class WgEditor {
     });
   }
 
-  // blockKind(line) -> number — v0.2 blocks (mirrors BlockKinds::get in the
-  // real core): out-of-range reads as paragraph (0), matching `.get(line)`'s
-  // `unwrap_or(PARAGRAPH)` rather than clamping to the nearest valid line.
-  blockKind(line) {
-    line = line | 0;
-    return line >= 0 && line < this.kinds.length ? this.kinds[line] : BLOCK_KINDS.PARAGRAPH;
+  // blockKind(idx) -> number — v0.2 blocks (mirrors BlockKinds::get in the
+  // real core): out-of-range reads as paragraph (0). `idx` is in the SAME
+  // flat entry-index space as `blockAt()`/`blocks()` (see blockAt's doc
+  // comment) — callers like view.js's `activeBlockKind()` chain
+  // `blockKind(blockAt(pos))` directly, so this must not diverge from that
+  // space once tables are present. Internal callers that already have a real
+  // line index (see `_flatEntries`) read `this.kinds[line]` directly instead
+  // of going through this method.
+  blockKind(idx) {
+    const [entry] = this.blocks(idx | 0, (idx | 0) + 1);
+    return entry ? entry.kind : BLOCK_KINDS.PARAGRAPH;
   }
 
-  // blocks(fromIdx, toIdx) -> [{kind, text, spans}, ...] — viewport-scoped
-  // query (§5), end-exclusive. Reuses _rows()/blockKind() rather than
-  // re-deriving span math.
-  blocks(fromLine, toLine) {
-    fromLine = Math.max(0, fromLine | 0);
-    toLine = Math.min(this.lineStarts.length, toLine | 0);
-    fromLine = Math.min(fromLine, toLine);
-    return this._rows(fromLine, toLine).map((line, i) => ({
-      kind: this.blockKind(fromLine + i),
-      text: line.text,
-      spans: line.spans,
-    }));
+  // blocks(fromIdx, toIdx) -> [{kind, text, spans, depth}, ...] —
+  // viewport-scoped query (§5), end-exclusive, entry-indexed (see
+  // `_flatEntries`/blockAt's doc comment for why this must NOT be line-indexed
+  // once tables exist).
+  blocks(fromIdx, toIdx) {
+    const entries = this._flatEntries();
+    fromIdx = Math.max(0, fromIdx | 0);
+    toIdx = Math.min(entries.length, toIdx | 0);
+    fromIdx = Math.min(fromIdx, toIdx);
+    return entries.slice(fromIdx, toIdx);
   }
 
   // setBlockKind(from, to, kind, author, timeMs) — v0.2 blocks: sets every

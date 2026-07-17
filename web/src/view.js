@@ -107,7 +107,19 @@ const BLOCK_CLASSES = {
   8: 'wg-blk-code',
   9: 'wg-blk-bullet',
   10: 'wg-blk-ordered',
+  13: 'wg-blk-cell',
 };
+
+// TABLE(11)/ROW(12) are structural wrapper entries synthesized by
+// blocks()/`_flatEntries` (mock) or the real core's nested block tree — they
+// carry no text of their own (see mock-editor.js header) and render as thin
+// grouping markers rather than editable text lines. CELL(13) IS a real,
+// editable line (see BLOCK_CLASSES above) and reuses the ordinary paragraph
+// rendering path unchanged.
+const BLOCK_TABLE = 11;
+const BLOCK_ROW = 12;
+const BLOCK_CELL = 13;
+const BLOCK_KINDS_PARAGRAPH = 0;
 
 // Normalizes a keydown into a plugin-keymap combo string ("Mod-b", "Mod-Shift-z"):
 // plugins declare bindings using the platform-neutral "Mod-" prefix (spec §10.5),
@@ -316,18 +328,48 @@ export class EditorView {
 
   // Block-typed rendering (design doc §4): each block gets a CSS class from
   // its kind on top of the same text+spans rendering.
+  //
+  // `first`/`last` and `data`'s indices are entry indices (`blocks()`/
+  // `blockAt()` share one flat entry-index space once tables exist — see
+  // mock-editor.js's header/blockAt doc comment), NOT necessarily real line
+  // indices: a TABLE/ROW wrapper entry or a table cell's synthesized
+  // duplicate PARAGRAPH has no backing line of its own. Wrapper entries
+  // (TABLE/ROW) render as thin non-editable marker rows so a table's grid
+  // structure is visible; a CELL's duplicate child paragraph is skipped
+  // entirely (no DOM node) per the "don't double-render a cell's own
+  // paragraph" rule — detected structurally (kind PARAGRAPH immediately
+  // following a CELL, one depth deeper), NOT via a hardcoded absolute depth
+  // number: `depth` is relative to nesting context, so a table inserted
+  // inside an already-open block (e.g. mid-paragraph) reports every one of
+  // its own depths one level deeper than a table inserted at the document's
+  // top level — a hardcoded "depth === 3" would misidentify the CELL itself
+  // as the duplicate in that case. Every entry — rendered or skipped — still
+  // occupies exactly one `lineHeight` slot at `entryIdx * lineHeight`, so
+  // positions stay a simple multiply and `blockCount()`'s inflated total
+  // lines up with the sizer height with no extra bookkeeping.
   _renderLines(first, last) {
     const t0 = performance.now();
     const data = this.editor.blocks(first, last);
     const frag = document.createDocumentFragment();
+    let prevEntry = null;
     for (let i = 0; i < data.length; i++) {
-      const lineIdx = first + i;
+      const entryIdx = first + i;
+      const entry = data[i];
+      const isCellDuplicate =
+        prevEntry && prevEntry.kind === BLOCK_CELL && entry.kind === BLOCK_KINDS_PARAGRAPH && entry.depth === prevEntry.depth + 1;
+      prevEntry = entry;
+      if (isCellDuplicate) continue; // duplicate of its parent CELL's own paragraph — no DOM.
       const div = document.createElement('div');
-      const blockCls = BLOCK_CLASSES[data[i].kind];
-      div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
-      div.style.top = `${lineIdx * this.lineHeight}px`;
+      div.style.top = `${entryIdx * this.lineHeight}px`;
       div.style.height = `${this.lineHeight}px`;
-      this._renderLineContent(div, data[i], lineIdx);
+      if (entry.kind === BLOCK_TABLE || entry.kind === BLOCK_ROW) {
+        div.className = entry.kind === BLOCK_TABLE ? 'wg-editor-line wg-blk-table' : 'wg-editor-line wg-blk-row';
+        frag.appendChild(div);
+        continue;
+      }
+      const blockCls = BLOCK_CLASSES[entry.kind];
+      div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
+      this._renderLineContent(div, entry, entryIdx);
       frag.appendChild(div);
     }
     this.linesEl.textContent = '';
@@ -613,6 +655,20 @@ export class EditorView {
     const to = Math.max(anchor, head);
     this.editor.setBlockKind(from, to, kind, this.authorId(), Date.now());
     this.refresh();
+    this._fireTransaction('block');
+    this.onCaret({ ...this.sel });
+  }
+
+  // Inserts a `rows`x`cols` table at the caret (spec §5's frozen `insertTable`
+  // signature). Capability-detected like setBlockKind/toggleMark: a no-op on
+  // a backend without it. Caret lands right after the inserted table, same
+  // convention as a plain text insert.
+  insertTable(rows, cols) {
+    if (typeof this.editor.insertTable !== 'function') return;
+    const pos = this.sel.head;
+    this.editor.insertTable(pos, rows, cols, this.authorId(), Date.now());
+    this.refresh();
+    this.setCaret(pos);
     this._fireTransaction('block');
     this.onCaret({ ...this.sel });
   }
@@ -993,9 +1049,48 @@ export class EditorView {
     const x = clientX - rect.left + this.scrollEl.scrollLeft - this.textPad;
     const y = clientY - rect.top + this.scrollEl.scrollTop;
     const line = clamp(Math.floor(y / this.lineHeight), 0, this.editor.blockCount() - 1);
+    // An empty CELL has no real character anywhere inside it for
+    // `blockContentStart`'s generic sentinel-skip to land on — on the real
+    // (sentinel-based) core it walks straight through the cell's own empty
+    // child paragraph and out into the next sibling cell, since nothing
+    // there is non-empty either. Detect that case structurally (via
+    // `blocks()`, which we already trust) and use the one-sentinel-hop-in
+    // position `insert_table` itself creates for a fresh empty cell, instead
+    // of searching for content that doesn't exist.
+    // Known gap: this "+1" is tuned to the real wasm core's sentinel layout
+    // (CELL_OPEN immediately followed by its empty child's PARA_OPEN); the
+    // mock backend has no per-character sentinels, so its own line-start IS
+    // already the right position and this overshoots by one char for an
+    // empty mock cell. Not exercised by the wasm-backed table demo this
+    // ships for; documented rather than papered over given the two
+    // backends' fundamentally different position models (see
+    // mock-editor.js's header for the matching bullet on the mock side).
+    const [entry] = this.editor.blocks(line, line + 1);
+    if (entry && entry.kind === BLOCK_CELL && entry.text === '') {
+      return this._bisectBlockOpen(line) + 1;
+    }
     const text = this._lineTextAt(line);
     const col = this._columnFromX(text, x);
     return blockContentStart(this.editor, line) + col;
+  }
+
+  // The bisection half of `blockContentStart` (see its comment), without the
+  // trailing sentinel-skip loop — the leftmost content position whose
+  // `blockAt()` first reaches `idx`. Used only by the empty-CELL case above,
+  // where the skip loop's usual "walk forward off any leading sentinel"
+  // has nothing correct to walk to.
+  _bisectBlockOpen(idx) {
+    const len = this.editor.len();
+    let lo = 0;
+    let hi = len;
+    if (idx > 0) {
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (this.editor.blockAt(mid) < idx) lo = mid + 1;
+        else hi = mid;
+      }
+    }
+    return lo;
   }
 
   _onMouseDown(e) {

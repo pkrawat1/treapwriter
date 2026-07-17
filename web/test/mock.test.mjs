@@ -3,7 +3,7 @@
 // mock (per spec §5's frozen JS API).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor, WgServer } from '../src/mock-editor.js';
+import { WgEditor, WgServer, BLOCK_KINDS } from '../src/mock-editor.js';
 
 function linesText(ed, from, to) {
   return ed.blocks(from, to).map((l) => l.text);
@@ -14,7 +14,7 @@ describe('load / basic queries', () => {
     const ed = new WgEditor();
     assert.equal(ed.len(), 0);
     assert.equal(ed.blockCount(), 1);
-    assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [] }]);
+    assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [], depth: 0 }]);
   });
 
   test('load seeds doc, spans, and resets history/collab', () => {
@@ -626,7 +626,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
     // `kind`) — the trailing '\n' is part of the single author-1 piece, so
     // the span length (6) is 1 more than the newline-stripped text (5); this
     // is lines()'s existing, pre-v0.2 behavior, not something blocks() alters.
-    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]] });
+    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]], depth: 0 });
     assert.equal(blocks[1].kind, 0);
     assert.equal(blocks[1].text, 'body');
   });
@@ -711,5 +711,63 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
     assert.deepEqual(ed.blocks(0, 2).map((b) => b.kind), [1, 1]);
     ed.load('x\ny\nz', 0);
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [0, 0, 0]);
+  });
+});
+
+describe('tables (insertTable)', () => {
+  test('insertTable synthesizes a balanced TABLE > ROW > CELL > PARAGRAPH tree', () => {
+    const ed = new WgEditor();
+    ed.insertTable(0, 2, 3, 1, 1.0);
+
+    // 1 table + 2 rows + 6 cells (already counted as lines) + 6 duplicate
+    // child paragraphs = 1 + 2 + 6 + 6 = 15 flat blocks.
+    assert.equal(ed.blockCount(), 15);
+
+    const blocks = ed.blocks(0, ed.blockCount());
+    const tables = blocks.filter((b) => b.kind === BLOCK_KINDS.TABLE);
+    const rows = blocks.filter((b) => b.kind === BLOCK_KINDS.ROW);
+    const cells = blocks.filter((b) => b.kind === BLOCK_KINDS.CELL);
+
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].depth, 0);
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((r) => r.depth === 1));
+    assert.equal(cells.length, 6);
+    assert.ok(cells.every((c) => c.depth === 2));
+    assert.ok(cells.every((c) => c.text === ''), 'freshly-inserted cells start empty');
+  });
+
+  test('typing into one cell does not leak into sibling cells', () => {
+    const ed = new WgEditor();
+    ed.insertTable(0, 2, 2, 1, 1.0);
+
+    // Cell (0,0)'s content starts at line 0 -> doc position 0.
+    ed.applyEdit(0, 0, 'AAA', 1, 2.0);
+    // Cell (1,1) is the 4th line (r=1,c=1 of a 2x2 table): line index 3.
+    const cell11Start = ed.lineStarts[3];
+    ed.applyEdit(cell11Start, cell11Start, 'BBB', 1, 3.0);
+
+    const cellTexts = ed.blocks(0, ed.blockCount())
+      .filter((b) => b.kind === BLOCK_KINDS.CELL)
+      .map((b) => b.text);
+    assert.deepEqual(cellTexts, ['AAA', '', '', 'BBB']);
+  });
+
+  test('blockAt resolves a position inside a cell to that cell own entry index', () => {
+    const ed = new WgEditor();
+    ed.insertTable(0, 1, 2, 1, 1.0);
+    // Flat order: TABLE(0) ROW(1) CELL(2) PARA(3) CELL(4) PARA(5).
+    ed.applyEdit(0, 0, 'x', 1, 2.0);
+    assert.equal(ed.blockAt(0), 2, 'position inside cell (0,0) resolves to its CELL entry');
+  });
+
+  test('an unrelated edit before the table shifts its registered startLine', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb', 1);
+    ed.insertTable(ed.len(), 1, 2, 1, 1.0); // table's first cell lands on line 1 ("b")
+    assert.equal(ed.tables[0].startLine, 1);
+    // Insert a new line before the table.
+    ed.applyEdit(0, 0, 'z\n', 1, 2.0);
+    assert.equal(ed.tables[0].startLine, 2, 'table start shifts by the inserted line count');
   });
 });

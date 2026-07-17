@@ -38,6 +38,7 @@ const els = {
   randomColorBtn: document.getElementById('random-color-btn'),
   undoBtn: document.getElementById('undo-btn'),
   redoBtn: document.getElementById('redo-btn'),
+  insertTableBtn: document.getElementById('insert-table-btn'),
   loadBigBtn: document.getElementById('load-big-btn'),
   monkeyBtn: document.getElementById('monkey-btn'),
   editor: document.getElementById('editor'),
@@ -257,6 +258,11 @@ async function main() {
   });
   els.redoBtn.addEventListener('click', () => {
     view.redo();
+    view.focus();
+  });
+
+  els.insertTableBtn.addEventListener('click', () => {
+    view.insertTable(2, 2);
     view.focus();
   });
 

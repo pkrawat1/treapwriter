@@ -17,6 +17,7 @@ struct WireBlock {
     kind: u8,
     text: String,
     spans: Vec<(u32, AuthorId, u8)>,
+    depth: u32,
 }
 
 #[derive(Serialize)]
@@ -140,9 +141,17 @@ impl WgEditor {
                 kind: b.kind,
                 text: b.text,
                 spans: b.spans,
+                depth: b.depth as u32,
             })
             .collect();
         to_js(&blocks)
+    }
+
+    /// Insert a balanced `rows` x `cols` table at `pos`. Returns the new doc length.
+    #[wasm_bindgen(js_name = insertTable)]
+    pub fn insert_table(&mut self, pos: u32, rows: u32, cols: u32, author: AuthorId, time_ms: f64) -> u32 {
+        self.inner
+            .insert_table(pos as usize, rows as usize, cols as usize, author, time_ms) as u32
     }
 
     /// Set the block kind for every block touched by content range `[from, to)`,
