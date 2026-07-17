@@ -47,7 +47,7 @@
 
 <div class="main-row">
   <div class="editor-pane">
-    <div id="editor"></div>
+    <div id="editor" role="textbox" aria-multiline="true" aria-label="Document editor"></div>
   </div>
   <div class="sidebar">
     <div class="panel" id="legend-panel" style="flex: 0 0 auto; max-height: 22%">
@@ -56,11 +56,11 @@
     </div>
     <div class="panel" id="changelog-panel">
       <h2>Change log</h2>
-      <div class="panel-body" id="changelog-body"></div>
+      <div class="panel-body" id="changelog-body" aria-live="polite"></div>
     </div>
     <div class="panel" id="deletions-panel">
       <h2>Deletions (viewport)</h2>
-      <div class="panel-body" id="deletions-body"></div>
+      <div class="panel-body" id="deletions-body" aria-live="polite"></div>
     </div>
   </div>
 </div>

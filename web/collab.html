@@ -21,7 +21,7 @@
       <button id="alice-offline-btn" type="button">Offline</button>
       <button id="alice-bot-btn" type="button">Bot</button>
     </div>
-    <div id="alice-editor"></div>
+    <div id="alice-editor" role="textbox" aria-multiline="true" aria-label="Alice's document editor"></div>
   </div>
   <div class="collab-side">
     <div class="collab-side-header">
@@ -34,7 +34,7 @@
       <button id="bob-offline-btn" type="button">Offline</button>
       <button id="bob-bot-btn" type="button">Bot</button>
     </div>
-    <div id="bob-editor"></div>
+    <div id="bob-editor" role="textbox" aria-multiline="true" aria-label="Bob's document editor"></div>
   </div>
 </div>
 
@@ -43,7 +43,7 @@
   <span>alice v<b id="alice-version">0</b> (<b id="alice-unconfirmed">0</b> unconf.)</span>
   <span>bob v<b id="bob-version">0</b> (<b id="bob-unconfirmed">0</b> unconf.)</span>
   <span class="convergence-badge pending" id="convergence-badge">checking…</span>
-  <div class="event-log" id="event-log"></div>
+  <div class="event-log" id="event-log" aria-live="polite"></div>
 </div>
 
 <script type="module" src="src/collab-main.js"></script>

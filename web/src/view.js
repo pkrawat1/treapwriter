@@ -11,8 +11,10 @@
 // printable text arrives via its `input` event (drained into applyEdit), while
 // navigation/deletion/undo are intercepted at `keydown` so we fully own caret math.
 import { authorColor, colorWithAlpha } from './colors.js';
-import { prevBoundary, nextBoundary, snapOffSurrogate } from './utf16.js';
+import { prevBoundary, nextBoundary } from './utf16.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from './clipboard.js';
+import { isRTLText, xFromColumn, columnFromX } from './bidi.js';
+import { CompositionTracker } from './composition.js';
 
 const LINE_HEIGHT = 22;
 const OVERSCAN = 8;
@@ -159,7 +161,7 @@ export class EditorView {
     this.stickyMarks = null; // null = inherit from doc; else an explicit bitmask armed for the next insertion
     this._plugins = [];
     this.use(formattingKeymapPlugin);
-    this._composing = false;
+    this._composition = new CompositionTracker();
     this._dragging = false;
     this._scrollRaf = null;
     this._visibleFirst = 0;
@@ -251,7 +253,7 @@ export class EditorView {
     this.inputEl.addEventListener('keydown', (e) => this._onKeyDown(e));
     this.inputEl.addEventListener('input', () => this._onInput());
     this.inputEl.addEventListener('compositionstart', () => {
-      this._composing = true;
+      this._composition.start();
     });
     this.inputEl.addEventListener('compositionend', (e) => this._onCompositionEnd(e));
     this.inputEl.addEventListener('paste', (e) => this._onPaste(e));
@@ -460,8 +462,13 @@ export class EditorView {
         const lineStart = blockContentStart(this.editor, l);
         const startCol = l === fromLine ? selFrom - lineStart : 0;
         const endCol = l === toLine ? selTo - lineStart : lineData.text.length;
-        const x0 = this._measureWidth(lineData.text.slice(0, startCol));
-        const x1 = this._measureWidth(lineData.text.slice(0, endCol));
+        const rtl = isRTLText(lineData.text);
+        const xStart = this._xFromColumn(lineData.text, startCol, rtl);
+        const xEnd = this._xFromColumn(lineData.text, endCol, rtl);
+        // RTL: xFromColumn is mirrored (col 0 is the right edge), so the visual
+        // left edge of the rect is whichever of the two x's is smaller.
+        const x0 = Math.min(xStart, xEnd);
+        const x1 = Math.max(xStart, xEnd);
         const rect = document.createElement('div');
         rect.className = 'wg-editor-selection-rect';
         rect.style.top = `${l * this.lineHeight}px`;
@@ -480,7 +487,8 @@ export class EditorView {
       const lineData = this._lineDataFor(headLine);
       const lineStart = blockContentStart(this.editor, headLine);
       const col = head - lineStart;
-      const x = this._measureWidth((lineData?.text ?? '').slice(0, col));
+      const text = lineData?.text ?? '';
+      const x = this._xFromColumn(text, col, isRTLText(text));
       const top = headLine * this.lineHeight;
       this.caretEl.style.display = '';
       this.caretEl.style.top = `${top}px`;
@@ -513,17 +521,17 @@ export class EditorView {
     return this._measureCtx.measureText(expandTabsForMeasure(text)).width;
   }
 
-  _columnFromX(text, x) {
-    if (x <= 0) return 0;
-    let lo = 0;
-    let hi = text.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      const w = this._measureWidth(text.slice(0, mid));
-      if (w <= x) lo = mid;
-      else hi = mid - 1;
-    }
-    return snapOffSurrogate(text, lo);
+  // RTL caret/hit-test (L7 spec): the bisection math itself lives in bidi.js
+  // (DOM-free, unit-tested there) — this just binds it to the canvas
+  // measurer and this view's own text. `_columnFromX` on an unmirrored x is
+  // the old LTR-only call site; both remaining call sites now pass rtl and
+  // the *visual* x explicitly, see _posFromXY / _renderCaretAndSelection.
+  _columnFromX(text, x, rtl = false) {
+    return columnFromX(text, x, (t) => this._measureWidth(t), rtl);
+  }
+
+  _xFromColumn(text, col, rtl = false) {
+    return xFromColumn(text, col, (t) => this._measureWidth(t), rtl);
   }
 
   _scrollCaretIntoView() {
@@ -809,7 +817,7 @@ export class EditorView {
   // --- keyboard ---------------------------------------------------------------
 
   _onKeyDown(e) {
-    if (this._composing) return;
+    if (this._composition.active) return;
 
     // Plugin keymaps run before built-ins, first true wins (spec §10.5). The
     // built-in Mod-b/i/u formatting keymap (registered in the constructor) is
@@ -931,12 +939,13 @@ export class EditorView {
     const { anchor, head } = this.sel;
     const curLine = this.editor.blockAt(head);
     const curLineStart = blockContentStart(this.editor, curLine);
+    const curText = this._lineTextAt(curLine);
     if (this.goalColumn === null) {
-      this.goalColumn = this._measureWidth(this._lineTextAt(curLine).slice(0, head - curLineStart));
+      this.goalColumn = this._xFromColumn(curText, head - curLineStart, isRTLText(curText));
     }
     const targetLine = clamp(curLine + dir * count, 0, this.editor.blockCount() - 1);
     const targetText = this._lineTextAt(targetLine);
-    const targetCol = this._columnFromX(targetText, this.goalColumn);
+    const targetCol = this._columnFromX(targetText, this.goalColumn, isRTLText(targetText));
     const targetPos = blockContentStart(this.editor, targetLine) + targetCol;
     this.sel = { anchor: extend ? anchor : targetPos, head: targetPos };
     this._afterSelectionChange(true);
@@ -950,17 +959,17 @@ export class EditorView {
   // --- text input / IME / clipboard -----------------------------------------------
 
   _onInput() {
-    if (this._composing) return;
-    const text = this.inputEl.value;
+    const raw = this.inputEl.value;
     this.inputEl.value = '';
+    const text = this._composition.input(raw);
     if (!text) return;
     this._replaceSelectionWith(text);
   }
 
   _onCompositionEnd(e) {
-    this._composing = false;
     this.inputEl.value = '';
-    if (e.data) this._replaceSelectionWith(e.data);
+    const text = this._composition.end(e.data);
+    if (text) this._replaceSelectionWith(text);
   }
 
   // Rich paste (L5): prefer structured HTML (parsed via the browser-native
@@ -1070,7 +1079,7 @@ export class EditorView {
       return this._bisectBlockOpen(line) + 1;
     }
     const text = this._lineTextAt(line);
-    const col = this._columnFromX(text, x);
+    const col = this._columnFromX(text, x, isRTLText(text));
     return blockContentStart(this.editor, line) + col;
   }
 
