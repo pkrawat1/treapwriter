@@ -18,6 +18,7 @@
 //! counts balance. Because normalization happens up front, the `ChangeSet`
 //! itself is always a plain `Replace` — OT/collab/history need no new theory.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
@@ -83,6 +84,22 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     }
 }
 
+/// Cached result of the sentinel-structure scan (`compute_depths` +
+/// `compute_closes`), keyed by `doc_revision` so `blocks()`/`block_at` don't
+/// re-walk the whole rope on every call when nothing has changed since the
+/// last one — a real cost once docs/renders get large (see perf audit notes
+/// in tests/perf.rs). Invalidated whenever `doc_revision` is bumped, which
+/// happens exactly where sentinel positions can move: `apply_change` and
+/// `load`. Block *kind* changes (`set_kind`) don't move sentinels, so they
+/// don't need to invalidate this.
+#[derive(Default)]
+struct StructureCache {
+    revision: u64,
+    positions: Vec<usize>,
+    depths: Vec<usize>,
+    closes: Vec<usize>,
+}
+
 /// The editor kernel.
 pub struct Editor {
     doc: Doc,
@@ -93,6 +110,10 @@ pub struct Editor {
     log: VecDeque<LogEntry>,
     local_author: AuthorId,
     last_time: f64,
+    /// Bumped whenever a mutation can move sentinel positions (doc content
+    /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
+    doc_revision: u64,
+    structure_cache: RefCell<StructureCache>,
 }
 
 impl Default for Editor {
@@ -112,6 +133,8 @@ impl Editor {
             log: VecDeque::new(),
             local_author: 0,
             last_time: 0.0,
+            doc_revision: 0,
+            structure_cache: RefCell::new(StructureCache::default()),
         }
     }
 
@@ -147,6 +170,7 @@ impl Editor {
         self.collab.reset(author);
         self.log.clear();
         self.local_author = author;
+        self.doc_revision += 1;
     }
 
     // -- core apply ---------------------------------------------------------
@@ -170,6 +194,7 @@ impl Editor {
     ) -> ChangeSet {
         let mut sections = Vec::with_capacity(cs.sections.len());
         let mut pos = 0usize; // position in the doc as mutated so far
+        let mut changed = false;
         for s in &cs.sections {
             match s {
                 Section::Retain(n) => {
@@ -185,6 +210,9 @@ impl Editor {
                 } => {
                     let from = pos;
                     let to = pos + del_len_u16;
+                    if *del_len_u16 > 0 || *ins_len_u16 > 0 {
+                        changed = true;
+                    }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
 
                     let removed_text = self.doc.remove(from, to);
@@ -238,6 +266,9 @@ impl Editor {
                     pos += ins_len_u16;
                 }
             }
+        }
+        if changed {
+            self.doc_revision += 1;
         }
         ChangeSet { sections }
     }
@@ -929,8 +960,9 @@ impl Editor {
 
     /// Block kind at `index` (clamped: out-of-range reads as paragraph).
     pub fn block_kind(&self, index: usize) -> BlockKind {
-        self.blocks
-            .positions()
+        let cache = self.structure_cache();
+        cache
+            .positions
             .get(index)
             .and_then(|&p| self.blocks.kind_at(p))
             .unwrap_or(PARAGRAPH)
@@ -938,20 +970,30 @@ impl Editor {
 
     /// Index of the block containing content position `pos`.
     pub fn block_at(&self, pos: usize) -> usize {
-        let positions = self.blocks.positions();
+        let cache = self.structure_cache();
         let open = self.blocks.open_at_or_before(pos.min(self.doc.len()));
         match open {
-            Some(p) => positions.iter().position(|&q| q == p).unwrap_or(0),
+            Some(p) => cache.positions.iter().position(|&q| q == p).unwrap_or(0),
             None => 0,
         }
     }
 
     /// Blocks `[from_idx, to_idx)`: kind + text (sentinels stripped) +
     /// authorship+marks spans over the block's inner content.
+    ///
+    /// The sentinel-structure scan (`compute_depths`/`compute_closes`) is
+    /// O(doc length), not O(viewport) — nesting depth/close-matching is
+    /// inherently a whole-structure property, not a per-position one. What
+    /// *is* viewport-bound (and was the actual per-render cost before this
+    /// cache) is re-running that scan on every call: `structure_cache()`
+    /// memoizes it by `doc_revision`, so repeated `blocks()` calls between
+    /// edits (typical render-on-scroll) cost O(viewport) as the doc-comment
+    /// promises, and the O(doc length) scan happens at most once per edit.
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
-        let positions = self.blocks.positions();
-        let depths = self.compute_depths(&positions);
-        let closes = self.compute_closes(&positions);
+        let cache = self.structure_cache();
+        let positions = &cache.positions;
+        let depths = &cache.depths;
+        let closes = &cache.closes;
         let to_idx = to_idx.min(positions.len());
         let from_idx = from_idx.min(to_idx);
         let mut out = Vec::with_capacity(to_idx - from_idx);
@@ -976,6 +1018,25 @@ impl Editor {
             });
         }
         out
+    }
+
+    /// Returns the memoized `(positions, depths, closes)` triple for the
+    /// current `doc_revision`, recomputing it first if stale. See
+    /// `StructureCache`.
+    fn structure_cache(&self) -> std::cell::Ref<'_, StructureCache> {
+        let stale = self.structure_cache.borrow().revision != self.doc_revision;
+        if stale {
+            let positions = self.blocks.positions();
+            let depths = self.compute_depths(&positions);
+            let closes = self.compute_closes(&positions);
+            *self.structure_cache.borrow_mut() = StructureCache {
+                revision: self.doc_revision,
+                positions,
+                depths,
+                closes,
+            };
+        }
+        self.structure_cache.borrow()
     }
 
     /// Nesting depth (0 = top level) for every entry in `positions`, in the
