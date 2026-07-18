@@ -86,37 +86,13 @@ const MARK_BOLD = 1;
 const MARK_ITALIC = 2;
 const MARK_UNDERLINE = 4;
 const MARK_CODE = 8;
-const MARK_CLASSES = [
-  [MARK_BOLD, 'wg-b'],
-  [MARK_ITALIC, 'wg-i'],
-  [MARK_UNDERLINE, 'wg-u'],
-  [MARK_CODE, 'wg-code'],
-];
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
-
-// Block kinds (u8), one per line — frozen contract, mirrors
-// crates/wordgard-core/src/block.rs. Duplicated (not imported) from
-// mock-editor.js for the same backend-agnostic reason as the MARK_* constants
-// above. Kind 0 (paragraph) has no entry — it renders with no extra class.
-const BLOCK_CLASSES = {
-  1: 'wg-blk-h1',
-  2: 'wg-blk-h2',
-  3: 'wg-blk-h3',
-  4: 'wg-blk-h4',
-  5: 'wg-blk-h5',
-  6: 'wg-blk-h6',
-  7: 'wg-blk-quote',
-  8: 'wg-blk-code',
-  9: 'wg-blk-bullet',
-  10: 'wg-blk-ordered',
-  13: 'wg-blk-cell',
-};
 
 // TABLE(11)/ROW(12) are structural wrapper entries synthesized by
 // blocks()/`_flatEntries` (mock) or the real core's nested block tree — they
 // carry no text of their own (see mock-editor.js header) and render as thin
 // grouping markers rather than editable text lines. CELL(13) IS a real,
-// editable line (see BLOCK_CLASSES above) and reuses the ordinary paragraph
+// editable line (see _blockStyle above) and reuses the ordinary paragraph
 // rendering path unchanged.
 const BLOCK_TABLE = 11;
 const BLOCK_ROW = 12;
@@ -192,14 +168,21 @@ export class EditorView {
     this.sizerEl = document.createElement('div');
     this.sizerEl.className = 'wg-editor-sizer';
 
-    this.linesEl = document.createElement('div');
-    this.linesEl.className = 'wg-editor-lines';
+    // The paint surface. `position: sticky; top/left: 0` keeps it pinned to
+    // the scroll container's viewport corner while `sizerEl` (a full-height
+    // 1px-wide spacer) drives native scrollbar behavior — same
+    // scroll-container split the old DOM renderer used, just repainted
+    // instead of re-laid-out on every scroll tick.
+    this.canvasEl = document.createElement('canvas');
+    this.canvasEl.className = 'wg-editor-canvas';
+    this.canvasEl.setAttribute('aria-hidden', 'true');
 
-    this.selectionEl = document.createElement('div');
-    this.selectionEl.className = 'wg-editor-selection';
-
-    this.caretEl = document.createElement('div');
-    this.caretEl.className = 'wg-editor-caret';
+    // Screen readers get no text content from a canvas; mirror the visible
+    // block text into an off-screen (not display:none — that's pulled from
+    // the accessibility tree) live region instead, updated alongside every
+    // paint (see _syncA11yText).
+    this.a11yTextEl = document.createElement('div');
+    this.a11yTextEl.className = 'wg-editor-a11y-text';
 
     this.inputEl = document.createElement('textarea');
     this.inputEl.className = 'wg-editor-hidden-input';
@@ -210,31 +193,75 @@ export class EditorView {
     this.inputEl.setAttribute('wrap', 'off');
     this.inputEl.setAttribute('aria-label', 'editor input');
 
-    this.scrollEl.append(this.sizerEl, this.linesEl, this.selectionEl, this.caretEl, this.inputEl);
+    this.scrollEl.append(this.sizerEl, this.canvasEl, this.a11yTextEl, this.inputEl);
     this.container.appendChild(this.scrollEl);
 
     this._measureCanvas = document.createElement('canvas');
     this._measureCtx = this._measureCanvas.getContext('2d');
+    this._ctx = this.canvasEl.getContext('2d');
 
     this._resizeObserver = new ResizeObserver(() => {
       if (this._resizeRaf) return;
       this._resizeRaf = requestAnimationFrame(() => {
         this._resizeRaf = null;
+        this._resizeCanvas();
         this.refresh();
       });
     });
     this._resizeObserver.observe(this.container);
+    this._resizeCanvas();
+  }
+
+  // Backs the canvas at devicePixelRatio so text stays crisp on HiDPI
+  // screens; every draw call below is issued in CSS-pixel coordinates, and
+  // this one scale() call is what makes that map onto real device pixels.
+  _resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = this.scrollEl.clientWidth || 1;
+    const h = this.scrollEl.clientHeight || 1;
+    this.canvasEl.width = Math.max(1, Math.round(w * dpr));
+    this.canvasEl.height = Math.max(1, Math.round(h * dpr));
+    this.canvasEl.style.width = `${w}px`;
+    this.canvasEl.style.height = `${h}px`;
+    this._ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   _syncFont() {
-    const probe = document.createElement('div');
-    probe.className = 'wg-editor-line';
-    probe.style.visibility = 'hidden';
-    this.linesEl.appendChild(probe);
-    const cs = getComputedStyle(probe);
-    this._font = cs.font || `${cs.fontSize} ${cs.fontFamily}`;
+    const cs = getComputedStyle(this.scrollEl);
+    this._fontSize = parseFloat(cs.fontSize) || 13;
+    this._fontFamily = cs.fontFamily;
+    this._font = `${this._fontSize}px ${this._fontFamily}`;
     this._measureCtx.font = this._font;
-    this.linesEl.removeChild(probe);
+
+    const root = getComputedStyle(document.documentElement);
+    const v = (name, fallback) => (root.getPropertyValue(name) || fallback).trim();
+    this._colors = {
+      text: v('--text', '#d8d9dc'),
+      textDim: v('--text-dim', '#8b8f97'),
+      accent: v('--accent', '#5b9dd9'),
+      accentDim: v('--accent-dim', '#3d6f96'),
+    };
+  }
+
+  // Per-block-kind visual treatment (font weight/size/style, color, indent,
+  // background) — the canvas equivalent of the .wg-blk-* CSS rules in
+  // style.css, since canvas has no stylesheet to fall back on.
+  _blockStyle(kind) {
+    const base = { size: this._fontSize, weight: '400', style: 'normal', color: this._colors.text, indent: 0, bg: null, borderLeft: null };
+    switch (kind) {
+      case 1: return { ...base, size: 20, weight: '700' };
+      case 2: return { ...base, size: 18, weight: '700' };
+      case 3: return { ...base, size: 17, weight: '700' };
+      case 4: return { ...base, size: 16, weight: '600' };
+      case 5: return { ...base, size: 15, weight: '600' };
+      case 6: return { ...base, size: 14, weight: '600', color: this._colors.textDim };
+      case 7: return { ...base, style: 'italic', color: this._colors.textDim, indent: 3, borderLeft: this._colors.accentDim };
+      case 8: return { ...base, bg: 'rgba(120, 130, 150, 0.14)' };
+      case 9: return { ...base, indent: 18, marker: '•' };
+      case 10: return { ...base, indent: 18, marker: '1.' };
+      case 13: return { ...base, border: this._colors.accentDim };
+      default: return base;
+    }
   }
 
   // --- event wiring ------------------------------------------------------------
@@ -246,7 +273,7 @@ export class EditorView {
         this._scrollRaf = null;
         const [first, last] = this._computeVisibleRange();
         this._renderLines(first, last);
-        this._renderCaretAndSelection(first, last);
+        this._paint();
       });
     });
 
@@ -273,13 +300,15 @@ export class EditorView {
   }
 
   _startBlink() {
+    this._caretDim = false;
     this._blinkInterval = setInterval(() => {
-      this.caretEl.classList.toggle('dim');
+      this._caretDim = !this._caretDim;
+      this._paint();
     }, 530);
   }
 
   _restartBlink() {
-    this.caretEl.classList.remove('dim');
+    this._caretDim = false;
     clearInterval(this._blinkInterval);
     this._startBlink();
   }
@@ -312,7 +341,7 @@ export class EditorView {
     this.sizerEl.style.height = `${blockCount * this.lineHeight}px`;
     const [first, last] = this._computeVisibleRange();
     this._renderLines(first, last);
-    this._renderCaretAndSelection(first, last);
+    this._paint();
     // Pass `this` explicitly: the constructor's own initial refresh() fires
     // this callback synchronously, before a `const view = new EditorView(...)`
     // in caller code has finished being assigned — a closure over that binding
@@ -349,10 +378,44 @@ export class EditorView {
   // occupies exactly one `lineHeight` slot at `entryIdx * lineHeight`, so
   // positions stay a simple multiply and `blockCount()`'s inflated total
   // lines up with the sizer height with no extra bookkeeping.
+  // Same entry-index bookkeeping as the old DOM renderer (see the header
+  // comment this replaced, preserved in git history) — TABLE/ROW wrapper
+  // entries and a CELL's synthesized duplicate child paragraph still occupy
+  // one lineHeight slot each with no backing paint, just so position math
+  // (entryIdx * lineHeight) stays a plain multiply. This only *fetches and
+  // caches* block data now; drawing happens in _paint.
   _renderLines(first, last) {
     const t0 = performance.now();
     const data = this.editor.blocks(first, last);
-    const frag = document.createDocumentFragment();
+    this._lastRenderMs = performance.now() - t0;
+    this._visibleFirst = first;
+    this._visibleLineData = data;
+    this._syncA11yText(data);
+  }
+
+  // Mirrors visible block text into the off-screen a11y live region (see
+  // _buildDom) so screen readers still get readable content now that the
+  // canvas itself carries none.
+  _syncA11yText(data) {
+    this.a11yTextEl.textContent = data.map((entry) => entry.text ?? '').join('\n');
+  }
+
+  // Repaints the whole visible canvas region: blocks/text/marks, table grid
+  // lines, selection, and caret, in that back-to-front order. Called after
+  // every scroll/edit/blink tick — there's no incremental canvas diffing,
+  // but repainting O(viewport) pixels each time is exactly the cost this
+  // rewrite exists to keep flat as the document grows, so it's cheap by
+  // construction rather than by caching.
+  _paint() {
+    const ctx = this._ctx;
+    const first = this._visibleFirst;
+    const data = this._visibleLineData;
+    const scrollTop = this.scrollEl.scrollTop;
+    const w = this.scrollEl.clientWidth || 1;
+    const h = this.scrollEl.clientHeight || 1;
+
+    ctx.clearRect(0, 0, w, h);
+
     let prevEntry = null;
     for (let i = 0; i < data.length; i++) {
       const entryIdx = first + i;
@@ -360,35 +423,58 @@ export class EditorView {
       const isCellDuplicate =
         prevEntry && prevEntry.kind === BLOCK_CELL && entry.kind === BLOCK_KINDS_PARAGRAPH && entry.depth === prevEntry.depth + 1;
       prevEntry = entry;
-      if (isCellDuplicate) continue; // duplicate of its parent CELL's own paragraph — no DOM.
-      const div = document.createElement('div');
-      div.style.top = `${entryIdx * this.lineHeight}px`;
-      div.style.height = `${this.lineHeight}px`;
+      if (isCellDuplicate) continue;
+      const top = entryIdx * this.lineHeight - scrollTop;
+      if (top + this.lineHeight < 0 || top > h) continue;
       if (entry.kind === BLOCK_TABLE || entry.kind === BLOCK_ROW) {
-        div.className = entry.kind === BLOCK_TABLE ? 'wg-editor-line wg-blk-table' : 'wg-editor-line wg-blk-row';
-        frag.appendChild(div);
+        this._paintStructuralMarker(ctx, entry, top, w);
         continue;
       }
-      const blockCls = BLOCK_CLASSES[entry.kind];
-      div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
-      this._renderLineContent(div, entry, entryIdx);
-      frag.appendChild(div);
+      this._paintLine(ctx, entry, entryIdx, top, w);
     }
-    this.linesEl.textContent = '';
-    this.linesEl.appendChild(frag);
-    this._lastRenderMs = performance.now() - t0;
-    this._visibleFirst = first;
-    this._visibleLineData = data;
+
+    this._paintSelectionAndCaret(ctx, first, data, scrollTop, w, h);
   }
 
-  // Merges authorship spans (triples [len, author, marks]) with plugin
-  // decorations (line-local [{from, to, cls}]) into one pass of DOM spans. Cost
-  // is O(spans + decos) per line (a sort over their combined boundary points,
-  // both counts small — a handful of author/mark runs and decoration matches per
-  // line, never doc-sized): authorship backgrounds and mark/deco classes are
-  // ALWAYS additive (mark/deco CSS uses box-shadow/font props, never `background`,
-  // so it layers over the inline authorship color instead of replacing it).
-  _renderLineContent(div, line, lineIndex) {
+  // TABLE(11)/ROW(12) carry no text — a thin accent bar is the canvas
+  // equivalent of the old .wg-blk-table/.wg-blk-row border-top treatment.
+  _paintStructuralMarker(ctx, entry, top, w) {
+    ctx.strokeStyle = entry.kind === BLOCK_TABLE ? this._colors.accent : this._colors.accentDim;
+    ctx.globalAlpha = entry.kind === BLOCK_TABLE ? 0.6 : 0.4;
+    ctx.lineWidth = entry.kind === BLOCK_TABLE ? 2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(0, top + 0.5);
+    ctx.lineTo(w, top + 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  _paintLine(ctx, line, lineIndex, top, viewportW) {
+    const style = this._blockStyle(line.kind);
+    const midY = top + this.lineHeight / 2;
+    const textX = this.textPad + style.indent;
+
+    if (style.bg) {
+      ctx.fillStyle = style.bg;
+      ctx.fillRect(0, top, viewportW, this.lineHeight);
+    }
+    if (style.border) {
+      ctx.strokeStyle = style.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, top + 0.5, viewportW - 1, this.lineHeight - 1);
+    }
+    if (style.borderLeft) {
+      ctx.fillStyle = style.borderLeft;
+      ctx.fillRect(0, top, 3, this.lineHeight);
+    }
+    if (style.marker) {
+      ctx.font = `${style.size}px ${this._fontFamily}`;
+      ctx.fillStyle = this._colors.textDim;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(style.marker, this.textPad, midY);
+    }
+
     const decos = this._collectDecorations(lineIndex, line);
     const runs = [];
     if (line.spans.length) {
@@ -412,22 +498,56 @@ export class EditorView {
     }
     const points = [...cuts].sort((a, b) => a - b);
 
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
     let runIdx = 0;
+    let x = textX;
     for (let i = 0; i < points.length - 1; i++) {
       const segFrom = points[i];
       const segTo = points[i + 1];
       if (segTo <= segFrom) continue;
       while (runIdx < runs.length - 1 && runs[runIdx].to <= segFrom) runIdx++;
       const run = runs[runIdx];
-      const span = document.createElement('span');
-      span.textContent = line.text.slice(segFrom, segTo);
-      const color = authorColor(run.author);
-      if (color) span.style.background = colorWithAlpha(color, 0.26);
-      let cls = '';
-      for (const [bit, name] of MARK_CLASSES) if (run.marks & bit) cls += ` ${name}`;
-      for (const d of decos) if (d.from < segTo && d.to > segFrom) cls += ` ${d.cls}`;
-      if (cls) span.className = cls.trim();
-      div.appendChild(span);
+      const segText = line.text.slice(segFrom, segTo);
+      const segW = this._measureWidth(segText);
+
+      const hasCode = !!(run.marks & MARK_CODE) || decos.some((d) => d.from < segTo && d.to > segFrom && d.cls === 'wg-code');
+      const hasSearch = decos.some((d) => d.from < segTo && d.to > segFrom && d.cls === 'wg-search-match');
+      const authorColorVal = authorColor(run.author);
+
+      // Additive backgrounds, same layering rule as the old CSS (box-shadow
+      // over background): authorship tint first, then code/search highlight
+      // on top — never a replacement.
+      if (authorColorVal) {
+        ctx.fillStyle = colorWithAlpha(authorColorVal, 0.26);
+        ctx.fillRect(x, top, segW, this.lineHeight);
+      }
+      if (hasCode) {
+        ctx.fillStyle = 'rgba(120, 130, 150, 0.22)';
+        ctx.fillRect(x, top + 2, segW, this.lineHeight - 4);
+      }
+      if (hasSearch) {
+        ctx.fillStyle = 'rgba(255, 214, 51, 0.38)';
+        ctx.fillRect(x, top + 2, segW, this.lineHeight - 4);
+      }
+
+      const weight = run.marks & MARK_BOLD ? '700' : style.weight;
+      const fontStyle = run.marks & MARK_ITALIC ? 'italic' : style.style;
+      ctx.font = `${fontStyle} ${weight} ${style.size}px ${this._fontFamily}`;
+      ctx.fillStyle = style.color;
+      ctx.fillText(segText, x, midY);
+
+      if (run.marks & MARK_UNDERLINE) {
+        ctx.strokeStyle = style.color;
+        ctx.lineWidth = 1;
+        const uy = top + this.lineHeight / 2 + style.size / 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x, uy);
+        ctx.lineTo(x + segW, uy);
+        ctx.stroke();
+      }
+
+      x += segW;
     }
   }
 
@@ -444,18 +564,18 @@ export class EditorView {
     return decos;
   }
 
-  _renderCaretAndSelection(first, last) {
+  _paintSelectionAndCaret(ctx, first, data, scrollTop, w, h) {
+    const last = first + data.length;
     const { anchor, head } = this.sel;
     const selFrom = Math.min(anchor, head);
     const selTo = Math.max(anchor, head);
 
-    this.selectionEl.textContent = '';
     if (selFrom !== selTo) {
       const fromLine = this.editor.blockAt(selFrom);
       const toLine = this.editor.blockAt(selTo);
       const rFrom = Math.max(first, fromLine);
       const rTo = Math.min(last - 1, toLine);
-      const frag = document.createDocumentFragment();
+      ctx.fillStyle = 'rgba(91, 157, 217, 0.28)';
       for (let l = rFrom; l <= rTo; l++) {
         const lineData = this._lineDataFor(l);
         if (!lineData) continue;
@@ -465,21 +585,12 @@ export class EditorView {
         const rtl = isRTLText(lineData.text);
         const xStart = this._xFromColumn(lineData.text, startCol, rtl);
         const xEnd = this._xFromColumn(lineData.text, endCol, rtl);
-        // RTL: xFromColumn is mirrored (col 0 is the right edge), so the visual
-        // left edge of the rect is whichever of the two x's is smaller.
         const x0 = Math.min(xStart, xEnd);
         const x1 = Math.max(xStart, xEnd);
-        const rect = document.createElement('div');
-        rect.className = 'wg-editor-selection-rect';
-        rect.style.top = `${l * this.lineHeight}px`;
-        rect.style.left = `${x0}px`;
-        // non-final lines get a little extra width so a selection that continues
-        // onto the next line doesn't look like it stops dead at the last glyph
-        rect.style.width = `${Math.max(2, x1 - x0) + (l < toLine ? 8 : 0)}px`;
-        rect.style.height = `${this.lineHeight}px`;
-        frag.appendChild(rect);
+        const top = l * this.lineHeight - scrollTop;
+        const width = Math.max(2, x1 - x0) + (l < toLine ? 8 : 0);
+        ctx.fillRect(this.textPad + x0, top, width, this.lineHeight);
       }
-      this.selectionEl.appendChild(frag);
     }
 
     const headLine = this.editor.blockAt(head);
@@ -489,15 +600,16 @@ export class EditorView {
       const col = head - lineStart;
       const text = lineData?.text ?? '';
       const x = this._xFromColumn(text, col, isRTLText(text));
-      const top = headLine * this.lineHeight;
-      this.caretEl.style.display = '';
-      this.caretEl.style.top = `${top}px`;
-      this.caretEl.style.left = `${x}px`;
-      this.caretEl.style.height = `${this.lineHeight}px`;
+      const top = headLine * this.lineHeight - scrollTop;
+      const focused = this.container.classList.contains('focused');
+      if (!this._caretDim) {
+        ctx.fillStyle = this._colors.accent;
+        ctx.globalAlpha = focused ? 1 : 0.35;
+        ctx.fillRect(this.textPad + x, top, 2, this.lineHeight);
+        ctx.globalAlpha = 1;
+      }
       this.inputEl.style.top = `${top}px`;
-      this.inputEl.style.left = `${x}px`;
-    } else {
-      this.caretEl.style.display = 'none';
+      this.inputEl.style.left = `${this.textPad + x}px`;
     }
   }
 
@@ -525,7 +637,7 @@ export class EditorView {
   // (DOM-free, unit-tested there) — this just binds it to the canvas
   // measurer and this view's own text. `_columnFromX` on an unmirrored x is
   // the old LTR-only call site; both remaining call sites now pass rtl and
-  // the *visual* x explicitly, see _posFromXY / _renderCaretAndSelection.
+  // the *visual* x explicitly, see _posFromXY / _paintSelectionAndCaret.
   _columnFromX(text, x, rtl = false) {
     return columnFromX(text, x, (t) => this._measureWidth(t), rtl);
   }
@@ -651,7 +763,7 @@ export class EditorView {
     return true;
   }
 
-  // Sets the block kind (paragraph/heading/quote/code/list — see BLOCK_CLASSES
+  // Sets the block kind (paragraph/heading/quote/code/list — see _blockStyle
   // above) for every line touched by the current selection (a collapsed caret
   // means just its own line, matching setBlockKind's [from, to) contract on a
   // point range). Capability-detected like the renderer: a no-op on a backend
@@ -767,7 +879,7 @@ export class EditorView {
     const scrolled = this._scrollCaretIntoView();
     const [first, last] = this._computeVisibleRange();
     if (scrolled) this._renderLines(first, last);
-    this._renderCaretAndSelection(first, last);
+    this._paint();
     this._restartBlink();
     this.onCaret({ ...this.sel });
   }
