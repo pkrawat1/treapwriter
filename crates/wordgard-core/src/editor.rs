@@ -694,9 +694,26 @@ impl Editor {
     /// `Step::Block` per TABLE/ROW/CELL open token to upgrade it from that
     /// default, exactly how `apply_edit` upgrades a just-split block's kind.
     /// `rows`/`cols` are clamped to >= 1 (a 0x0 table is not representable —
-    /// every container must have >= 1 child, mirroring "doc always keeps
-    /// >=1 block").
+    /// every container must have >= 1 child, mirroring the "doc always keeps
+    /// at least one block" invariant). The Replace + every Block step are
+    /// wrapped in one undo-group transaction (`begin_undo_group`/
+    /// `end_undo_group`) so a single `undo()` removes the whole table, not
+    /// one press per block.
     pub fn insert_table(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        self.begin_undo_group();
+        let result = self.insert_table_inner(pos, rows, cols, author, time_ms);
+        self.end_undo_group();
+        result
+    }
+
+    fn insert_table_inner(
         &mut self,
         pos: usize,
         rows: usize,
@@ -761,19 +778,70 @@ impl Editor {
         self.doc.len()
     }
 
-    /// Undo the most recent local step. Returns the caret position after undo,
+    /// Start a transaction: `Step`s pushed to history (via `apply_edit`,
+    /// `toggle_mark`, `set_block_kind`, `insert_table`, ...) until the
+    /// matching `end_undo_group()` coalesce into a single undo/redo unit —
+    /// one `undo()` press unwinds all of them together. Nestable.
+    pub fn begin_undo_group(&mut self) {
+        self.history.begin_group();
+    }
+
+    /// Close the transaction opened by `begin_undo_group()`.
+    pub fn end_undo_group(&mut self) {
+        self.history.end_group();
+    }
+
+    /// Undo the most recent local group (one or more steps recorded together
+    /// via `begin_undo_group`/`end_undo_group`, or a single ungrouped step).
+    /// Replays the group's steps back-to-front so a multi-step transaction
+    /// unwinds in the correct order. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
-        match self.history.pop_undo()? {
+        let group = self.history.pop_undo()?;
+        let mut caret = self.doc.len();
+        let mut redo_steps = Vec::with_capacity(group.len());
+        for step in group.into_iter().rev() {
+            let (c, redo_step) = self.apply_undo_step(step);
+            caret = c;
+            redo_steps.push(redo_step);
+        }
+        // `redo_steps` was built in undo-application order (last-forward-step
+        // first); reverse it back to forward-application order so a later
+        // redo() replays front-to-back like any freshly-recorded group.
+        redo_steps.reverse();
+        self.history.push_redo_group(redo_steps);
+        Some(caret)
+    }
+
+    /// Redo the most recently undone local group. Replays its steps
+    /// front-to-back (the order they were originally applied). Returns the
+    /// caret position, or `None`.
+    pub fn redo(&mut self) -> Option<usize> {
+        let group = self.history.pop_redo()?;
+        let mut caret = self.doc.len();
+        let mut undo_steps = Vec::with_capacity(group.len());
+        for step in group {
+            let (c, undo_step) = self.apply_redo_step(step);
+            caret = c;
+            undo_steps.push(undo_step);
+        }
+        self.history.push_undo_group(undo_steps);
+        Some(caret)
+    }
+
+    /// Apply one popped undo-direction step (restoring prior state) and
+    /// return the new caret position plus the corresponding redo-direction
+    /// step. Shared by `undo()`'s per-step loop.
+    fn apply_undo_step(&mut self, step: Step) -> (usize, Step) {
+        match step {
             Step::Replace(inv) => {
                 let applied = self.apply_change(&inv, self.local_author, true);
                 let caret = change_end_pos(&applied);
                 let mut redo_entry = applied.invert();
                 redo_entry.fill_insert_author(self.local_author);
-                self.history.push_redo(Step::Replace(redo_entry));
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, self.local_author, self.last_time);
-                Some(caret)
+                (caret, Step::Replace(redo_entry))
             }
             Step::Mark {
                 from,
@@ -792,7 +860,6 @@ impl Editor {
                     prev: prev.clone(),
                 }
                 .invert(); // re-toggle on redo
-                self.history.push_redo(redo_entry);
                 self.collab.unconfirmed.push(Step::Mark {
                     from,
                     to,
@@ -801,7 +868,7 @@ impl Editor {
                     prev,
                 });
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
-                Some(to.min(self.doc.len()))
+                (to.min(self.doc.len()), redo_entry)
             }
             Step::Block {
                 open_pos,
@@ -812,38 +879,36 @@ impl Editor {
                 // here is the pre-set value to restore) — apply it directly,
                 // same as the Mark arm above.
                 self.blocks.set_kind(open_pos, kind);
-                self.history.push_redo(
-                    Step::Block {
-                        open_pos,
-                        kind,
-                        prev,
-                    }
-                    .invert(),
-                );
+                let redo_entry = Step::Block {
+                    open_pos,
+                    kind,
+                    prev,
+                }
+                .invert();
                 self.collab.unconfirmed.push(Step::Block {
                     open_pos,
                     kind,
                     prev,
                 });
                 self.push_log_block(open_pos, kind, self.local_author, self.last_time);
-                Some(open_pos.min(self.doc.len()))
+                (open_pos.min(self.doc.len()), redo_entry)
             }
         }
     }
 
-    /// Redo the most recently undone local step. Returns the caret position, or
-    /// `None`.
-    pub fn redo(&mut self) -> Option<usize> {
-        match self.history.pop_redo()? {
+    /// Apply one popped redo-direction step (re-applying a change) and return
+    /// the new caret position plus the corresponding undo-direction step.
+    /// Shared by `redo()`'s per-step loop.
+    fn apply_redo_step(&mut self, step: Step) -> (usize, Step) {
+        match step {
             Step::Replace(entry) => {
                 let applied = self.apply_change(&entry, self.local_author, true);
                 let caret = change_end_pos(&applied);
                 let mut undo_entry = applied.invert();
                 undo_entry.fill_insert_author(self.local_author);
-                self.history.push_undo(Step::Replace(undo_entry));
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, self.local_author, self.last_time);
-                Some(caret)
+                (caret, Step::Replace(undo_entry))
             }
             Step::Mark {
                 from,
@@ -855,16 +920,14 @@ impl Editor {
                 // Re-apply the forward toggle uniformly; stash the restore form
                 // (on flipped) so a following undo restores `prev` exactly.
                 self.authors.set_bit(from, to, mark, on);
-                self.history.push_undo(
-                    Step::Mark {
-                        from,
-                        to,
-                        mark,
-                        on,
-                        prev: prev.clone(),
-                    }
-                    .invert(),
-                );
+                let undo_entry = Step::Mark {
+                    from,
+                    to,
+                    mark,
+                    on,
+                    prev: prev.clone(),
+                }
+                .invert();
                 self.collab.unconfirmed.push(Step::Mark {
                     from,
                     to,
@@ -873,7 +936,7 @@ impl Editor {
                     prev,
                 });
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
-                Some(to.min(self.doc.len()))
+                (to.min(self.doc.len()), undo_entry)
             }
             Step::Block {
                 open_pos,
@@ -881,23 +944,21 @@ impl Editor {
                 prev,
             } => {
                 // This popped entry is the original forward step; re-apply
-                // `kind` and push its inverse back onto undo.
+                // `kind` and return its inverse for the new undo entry.
                 self.blocks.set_kind(open_pos, kind);
-                self.history.push_undo(
-                    Step::Block {
-                        open_pos,
-                        kind,
-                        prev,
-                    }
-                    .invert(),
-                );
+                let undo_entry = Step::Block {
+                    open_pos,
+                    kind,
+                    prev,
+                }
+                .invert();
                 self.collab.unconfirmed.push(Step::Block {
                     open_pos,
                     kind,
                     prev,
                 });
                 self.push_log_block(open_pos, kind, self.local_author, self.last_time);
-                Some(open_pos.min(self.doc.len()))
+                (open_pos.min(self.doc.len()), undo_entry)
             }
         }
     }
@@ -1855,5 +1916,110 @@ mod tests {
         e.load("", 1);
         e.insert_table(0, 3, 2, 1, 1.0);
         assert!(e.validate());
+    }
+
+    // -- undo-group transactions ------------------------------------------
+
+    #[test]
+    fn insert_table_undoes_and_redoes_as_one_step() {
+        let mut e = Editor::new();
+        e.load("x", 1);
+        let before_hash = e.doc_hash();
+        e.insert_table(1, 2, 2, 1, 1.0);
+        assert_eq!(e.block_count(), 1 + 1 + 2 + 4 + 4); // doc para + table+rows+cells+inner paras
+        assert!(e.check_invariants());
+
+        // A single undo() press fully removes the whole table — Replace and
+        // every Block step it recorded collapse into one undo unit.
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        assert_eq!(e.block_count(), 1);
+        assert_eq!(e.doc_hash(), before_hash);
+        assert!(e.check_invariants());
+
+        // A single redo() press fully reinstates it.
+        e.redo().unwrap();
+        assert_eq!(e.block_count(), 1 + 1 + 2 + 4 + 4);
+        let all = e.blocks(0, e.block_count());
+        assert_eq!(all.iter().filter(|b| b.kind == TABLE).count(), 1);
+        assert_eq!(all.iter().filter(|b| b.kind == ROW).count(), 2);
+        assert_eq!(all.iter().filter(|b| b.kind == CELL).count(), 4);
+        assert!(e.check_invariants());
+
+        // No further undo left beyond this one grouped step + the initial load.
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        assert!(e.undo().is_none() || e.check_invariants());
+    }
+
+    #[test]
+    fn begin_end_undo_group_batches_a_paste_like_sequence_into_one_step() {
+        // Simulates clipboard.js's applyIR: one text insert followed by a
+        // block-kind change and a mark toggle, wrapped in one transaction —
+        // exactly the shape a rich multi-block/multi-mark paste produces.
+        let mut e = Editor::new();
+        e.load("x", 1);
+
+        let content_end = e.len() - 1; // just before the CLOSE sentinel
+        e.begin_undo_group();
+        e.apply_edit(content_end, content_end, "\nheading\nbold", 1, 1.0, None); // "x" -> "x","heading","bold"
+        assert_eq!(e.block_count(), 3);
+        let heading_block_start = {
+            // Position of "heading"'s open sentinel.
+            let mut unit = 0usize;
+            let mut count = 0usize;
+            for ch in e.text(0, e.len()).chars() {
+                if ch == SENTINEL_OPEN {
+                    if count == 1 {
+                        break;
+                    }
+                    count += 1;
+                }
+                unit += ch.len_utf16();
+            }
+            unit
+        };
+        e.set_block_kind(heading_block_start, heading_block_start, H1, 1, 1.0);
+        let bold_start = e.len() - 1 - "bold".len(); // just before "bold"'s content ends
+        e.toggle_mark(bold_start, bold_start + 4, crate::marks::Marks::BOLD, true, 1, 1.0);
+        e.end_undo_group();
+
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H1, PARAGRAPH]);
+        assert_eq!(e.text_content(0, e.len()), "xheadingbold");
+        assert!(e.check_invariants());
+
+        // One undo() press unwinds the whole transaction: text, block kind,
+        // and mark all revert together.
+        let after_group_hash = e.doc_hash();
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        assert_eq!(e.block_count(), 1);
+        assert_eq!(kinds(&e), vec![PARAGRAPH]);
+        assert!(e.check_invariants());
+
+        // One redo() press reapplies all three mutations together.
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "xheadingbold");
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H1, PARAGRAPH]);
+        assert_eq!(e.doc_hash(), after_group_hash);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn nested_undo_groups_flush_only_at_outermost_end() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.begin_undo_group();
+        e.begin_undo_group();
+        e.apply_edit(1, 1, "a", 1, 1.0, None);
+        e.end_undo_group(); // inner end: nothing flushes yet
+        e.apply_edit(2, 2, "b", 1, 1.0, None);
+        e.end_undo_group(); // outer end: both edits flush as one group
+        assert_eq!(e.text_content(0, e.len()), "ab");
+
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "");
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "ab");
     }
 }

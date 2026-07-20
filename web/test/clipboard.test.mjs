@@ -425,6 +425,44 @@ describe('applyIR', () => {
     assert.equal(ed.blockKind(0), PARAGRAPH, 'block kind was NOT applied (no setBlockKind)');
     assert.equal(ed.marksAt(1), 0, 'marks were NOT applied (no toggleMark)');
   });
+  test('a single undo() fully reverses a multi-block/multi-mark paste (one transaction)', () => {
+    // setBlockKind isn't tracked on the mock's undo stack at all (documented
+    // mock limitation — see mock-editor.js's file header), so this checks
+    // what grouping actually promises here: the applyEdit + toggleMark calls
+    // applyIR issues collapse into one undo()/redo() unit, verified via text
+    // and marks (block-kind undo tracking is a separate, pre-existing gap;
+    // the real wasm/core editor's `insert_table` test covers block-kind
+    // batching fully — see editor.rs's `begin_end_undo_group_...` tests).
+    const ed = new WgEditor();
+    ed.load('x', 1);
+    const before = ed.text(0, ed.len());
+    applyIR(
+      ed,
+      1,
+      1,
+      [
+        { kind: PARAGRAPH, inlines: [{ text: 'a', marks: 0 }] },
+        { kind: PARAGRAPH, inlines: [{ text: 'BOLD', marks: BOLD }] },
+      ],
+      1,
+      1,
+    );
+    assert.equal(ed.text(0, ed.len()), 'xa\nBOLD');
+    assert.equal(ed.marksAt(ed.len()), BOLD);
+
+    // The insert + toggleMark calls applyIR issues are wrapped in one
+    // beginUndoGroup/endUndoGroup transaction — one undo() unwinds all of
+    // them together, not one press per mutation.
+    const caret = ed.undo();
+    assert.equal(ed.text(0, ed.len()), before);
+    assert.notEqual(caret, -1);
+    assert.equal(ed.undo(), -1, 'nothing left to undo: the whole paste was one group');
+
+    // And one redo() reinstates everything together.
+    ed.redo();
+    assert.equal(ed.text(0, ed.len()), 'xa\nBOLD');
+    assert.equal(ed.marksAt(ed.len()), BOLD);
+  });
 });
 
 describe('round-trip: IR -> irToHtml -> parse -> applyIR', () => {

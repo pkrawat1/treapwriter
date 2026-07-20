@@ -313,12 +313,41 @@ export class WgEditor {
       if (text.charCodeAt(i) === 10) this.lineStarts.push(i + 1);
     }
     this.kinds = new Array(this.lineStarts.length).fill(BLOCK_KINDS.PARAGRAPH);
+    // Each entry is a GROUP (array) of edit/mark records, in forward-application
+    // order — one undo()/redo() press acts on a whole group at once. A plain
+    // applyEdit/toggleMark call outside beginUndoGroup()/endUndoGroup() pushes a
+    // singleton group, so ungrouped behavior is unchanged.
     this.undoStack = [];
     this.redoStack = [];
+    this._pendingGroup = null;
+    this._groupDepth = 0;
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
+  }
+
+  // Start a transaction: records pushed by applyEdit/toggleMark until the
+  // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
+  beginUndoGroup() {
+    this._groupDepth++;
+    if (!this._pendingGroup) this._pendingGroup = [];
+  }
+
+  // Close the transaction opened by beginUndoGroup().
+  endUndoGroup() {
+    if (this._groupDepth > 0) this._groupDepth--;
+    if (this._groupDepth === 0) {
+      if (this._pendingGroup && this._pendingGroup.length) this.undoStack.push(this._pendingGroup);
+      this._pendingGroup = null;
+    }
+  }
+
+  // Record one edit/mark entry onto the current group (or a fresh singleton
+  // group, ungrouped).
+  _pushUndo(entry) {
+    if (this._pendingGroup) this._pendingGroup.push(entry);
+    else this.undoStack.push([entry]);
   }
 
   _clampRange(from, to) {
@@ -419,7 +448,7 @@ export class WgEditor {
     const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
     const insertRuns = text.length ? [{ author: authorId, len: text.length, marks: effMarks }] : [];
     const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
-    this.undoStack.push({
+    this._pushUndo({
       kind: 'edit',
       from,
       insertedText: text,
@@ -443,7 +472,7 @@ export class WgEditor {
     if (from >= to) return;
     const prevRuns = this._captureMarkRuns(from, to, mark);
     this._applyMarkBit(from, to, mark, on);
-    this.undoStack.push({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
+    this._pushUndo({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
     this.redoStack.length = 0;
     this._afterMarkCommit(from, to, mark, on, author, timeMs);
   }
@@ -464,9 +493,9 @@ export class WgEditor {
     return 0;
   }
 
-  undo() {
-    const entry = this.undoStack.pop();
-    if (!entry) return -1;
+  // Reverses one recorded entry (restoring its pre-edit state); returns the
+  // caret position. Shared by undo()'s per-group loop.
+  _applyUndoEntry(entry) {
     if (entry.kind === 'mark') {
       this._restoreMarkRuns(entry.from, entry.mark, entry.prevRuns);
       // Local-only: restoring possibly-mixed prev bit-runs isn't expressible as a
@@ -483,31 +512,56 @@ export class WgEditor {
         on: !entry.on,
         preview: `${MARK_NAMES[entry.mark] ?? entry.mark} undone`,
       });
-      this.redoStack.push(entry);
       return entry.to;
     }
     const to = entry.from + entry.insertedText.length;
     this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans);
     this._afterCommit(entry.from, entry.insertedText.length, entry.deletedText, entry.author, Date.now(), entry.insertedText);
-    this.redoStack.push(entry);
     return entry.from + entry.deletedText.length;
   }
 
-  redo() {
-    const entry = this.redoStack.pop();
-    if (!entry) return -1;
+  // Re-applies one recorded entry (its original forward effect); returns the
+  // caret position. Shared by redo()'s per-group loop.
+  _applyRedoEntry(entry) {
     if (entry.kind === 'mark') {
       this._applyMarkBit(entry.from, entry.to, entry.mark, entry.on);
       this._afterMarkCommit(entry.from, entry.to, entry.mark, entry.on, entry.author, Date.now());
-      this.undoStack.push(entry);
       return entry.to;
     }
     const to = entry.from + entry.deletedText.length;
     const insertRuns = entry.insertedText.length ? [{ author: entry.author, len: entry.insertedText.length, marks: entry.insertedMarks | 0 }] : [];
     this._spliceDocAndPieces(entry.from, to, entry.insertedText, insertRuns);
     this._afterCommit(entry.from, entry.deletedText.length, entry.insertedText, entry.author, Date.now(), entry.deletedText);
-    this.undoStack.push(entry);
     return entry.from + entry.insertedText.length;
+  }
+
+  // Undoes the most recent group as one unit: entries within a group replay
+  // back-to-front (last-applied first), same as a plain LIFO stack one level
+  // up. The same group (its entries are reusable in either direction) moves
+  // to redoStack unchanged.
+  undo() {
+    const group = this.undoStack.pop();
+    if (!group) return -1;
+    let caret = -1;
+    for (let i = group.length - 1; i >= 0; i--) {
+      caret = this._applyUndoEntry(group[i]);
+    }
+    this.redoStack.push(group);
+    return caret;
+  }
+
+  // Redoes the most recently undone group: entries replay front-to-back (the
+  // order they were originally applied), then the group moves back to
+  // undoStack unchanged.
+  redo() {
+    const group = this.redoStack.pop();
+    if (!group) return -1;
+    let caret = -1;
+    for (let i = 0; i < group.length; i++) {
+      caret = this._applyRedoEntry(group[i]);
+    }
+    this.undoStack.push(group);
+    return caret;
   }
 
   len() {
@@ -815,8 +869,8 @@ export class WgEditor {
       //    position ties, matching the Rust `ChangeSet::map` tie-break in §4.
       const remap = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'right');
       for (const u of this._unconfirmed) remapEntry(u, remap);
-      for (const e of this.undoStack) remapEntry(e, remap);
-      for (const e of this.redoStack) remapEntry(e, remap);
+      for (const group of this.undoStack) for (const e of group) remapEntry(e, remap);
+      for (const group of this.redoStack) for (const e of group) remapEntry(e, remap);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;

@@ -99,6 +99,20 @@ impl WgEditor {
         self.inner.marks_at(pos as usize)
     }
 
+    /// Start a transaction: steps recorded by `applyEdit`/`toggleMark`/
+    /// `setBlockKind`/`insertTable` calls until the matching `endUndoGroup()`
+    /// coalesce into one undo/redo unit. Nestable.
+    #[wasm_bindgen(js_name = beginUndoGroup)]
+    pub fn begin_undo_group(&mut self) {
+        self.inner.begin_undo_group();
+    }
+
+    /// Close the transaction opened by `beginUndoGroup()`.
+    #[wasm_bindgen(js_name = endUndoGroup)]
+    pub fn end_undo_group(&mut self) {
+        self.inner.end_undo_group();
+    }
+
     /// Caret position after the undo, or -1 if there was nothing to undo.
     pub fn undo(&mut self) -> f64 {
         self.inner.undo().map_or(-1.0, |p| p as f64)

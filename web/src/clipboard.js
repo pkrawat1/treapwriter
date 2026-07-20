@@ -363,48 +363,54 @@ export function textToIR(text) {
 // an editor with marks but not blocks (or vice versa) still gets whichever it
 // supports, degrading all the way to plain text only when NEITHER exists.
 //
-// Undo: applyEdit is one undo entry, but each setBlockKind/toggleMark call
-// below is its own separate, unbatched mutation (setBlockKind isn't even on
-// the undo stack at all in the mock — see mock-editor.js's file header) — and
-// there is no transaction/batch grouping anywhere in this codebase to wrap
-// them in (_fireTransaction in view.js is only a plugin-notification hook,
-// not an undo group). So a rich multi-block/multi-mark paste is NOT one undo
-// step; undoing it back out takes several undo() calls.
+// Undo: the applyEdit + every setBlockKind/toggleMark call below are wrapped
+// in one beginUndoGroup()/endUndoGroup() transaction (capability-detected
+// like every other feature here), so a rich multi-block/multi-mark paste is
+// a single undo() press on a backend that supports grouping. A backend
+// without it (e.g. an older mock) falls back to its old per-call undo
+// granularity — degrading gracefully, same as the setBlockKind/toggleMark
+// detection above.
 export function applyIR(editor, from, to, blocks, author, timeMs) {
   if (from > to) [from, to] = [to, from];
   const joinedText = blocks.map((block) => block.inlines.map((inline) => inline.text).join('')).join('\n');
 
-  // Baseline marks=0 for the whole insertion (the explicit sentinel value, not
-  // the -1/omitted "inherit" one _commitEdit uses for typed input): per-run
-  // marks are layered on afterward via toggleMark(on=true) only (step c below
-  // never turns a bit off), so starting from a clean slate is what makes
-  // "only emit on=true calls" correct — inheriting whatever marks sat at the
-  // paste point would otherwise leak onto runs whose IR marks don't include it.
-  editor.applyEdit(from, to, joinedText, author, timeMs, 0);
+  const canGroup = typeof editor.beginUndoGroup === 'function' && typeof editor.endUndoGroup === 'function';
+  if (canGroup) editor.beginUndoGroup();
+  try {
+    // Baseline marks=0 for the whole insertion (the explicit sentinel value, not
+    // the -1/omitted "inherit" one _commitEdit uses for typed input): per-run
+    // marks are layered on afterward via toggleMark(on=true) only (step c below
+    // never turns a bit off), so starting from a clean slate is what makes
+    // "only emit on=true calls" correct — inheriting whatever marks sat at the
+    // paste point would otherwise leak onto runs whose IR marks don't include it.
+    editor.applyEdit(from, to, joinedText, author, timeMs, 0);
 
-  const canSetBlockKind = typeof editor.setBlockKind === 'function';
-  const canToggleMark = typeof editor.toggleMark === 'function';
+    const canSetBlockKind = typeof editor.setBlockKind === 'function';
+    const canToggleMark = typeof editor.toggleMark === 'function';
 
-  let pos = from;
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    const lineStart = pos;
-    if (canSetBlockKind && block.kind !== BLOCK_PARAGRAPH) {
-      editor.setBlockKind(lineStart, lineStart, block.kind, author, timeMs);
-    }
-    for (const inline of block.inlines) {
-      const runFrom = pos;
-      const runTo = pos + inline.text.length;
-      pos = runTo;
-      const marks = inline.marks | 0;
-      if (canToggleMark && marks && runTo > runFrom) {
-        for (const bit of ALL_MARK_BITS) {
-          if (marks & bit) editor.toggleMark(runFrom, runTo, bit, true, author, timeMs);
+    let pos = from;
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const lineStart = pos;
+      if (canSetBlockKind && block.kind !== BLOCK_PARAGRAPH) {
+        editor.setBlockKind(lineStart, lineStart, block.kind, author, timeMs);
+      }
+      for (const inline of block.inlines) {
+        const runFrom = pos;
+        const runTo = pos + inline.text.length;
+        pos = runTo;
+        const marks = inline.marks | 0;
+        if (canToggleMark && marks && runTo > runFrom) {
+          for (const bit of ALL_MARK_BITS) {
+            if (marks & bit) editor.toggleMark(runFrom, runTo, bit, true, author, timeMs);
+          }
         }
       }
+      if (i < blocks.length - 1) pos += 1; // the '\n' joining this block to the next
     }
-    if (i < blocks.length - 1) pos += 1; // the '\n' joining this block to the next
-  }
 
-  return pos; // end of inserted content
+    return pos; // end of inserted content
+  } finally {
+    if (canGroup) editor.endUndoGroup();
+  }
 }
