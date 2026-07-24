@@ -100,7 +100,8 @@ The piece that makes massive docs work without ever laying out the whole documen
   3. draw per block: chrome (quote bar, code background, heading sizing, list
      markers, table borders/cell backgrounds), text runs with mark styles
      (B/I/U/code), authorship colors, selection rects, caret.
-- Caret blink driven by the same rAF scheduler (no timers painting stale frames).
+- Caret blink: a 530ms interval flips visibility and schedules a paint through the
+  same rAF coalescer, so no frame ever paints stale state.
 
 ### 4. Hit testing
 
@@ -132,9 +133,14 @@ After each local or remote op:
    until the block is next laid out.
 4. A paint is scheduled; visible dirty blocks re-lay-out during that paint.
 
-Structural ops (block insert/delete, table insert) additionally splice the HeightMap
-index space. Font-load flushes TextMeasurer and invalidates all layout. Resize
-(wrap-width change) invalidates all layout but keeps measured text widths.
+Structural ops (block insert/delete, table insert) currently rebuild the HeightMap
+at the new count (all heights back to estimates, corrected lazily for visible
+blocks) rather than splicing the index space — a deliberate v1 simplification: the
+O(count) rebuild is dominated by the core's own O(count) `rebase_replace` (see
+Measured results), so splicing buys nothing until that core lane lands. The tested
+`HeightMap.splice()` exists and should be wired in as part of that same follow-up.
+Font-load flushes TextMeasurer and invalidates all layout. Resize (wrap-width
+change) invalidates all layout but keeps measured text widths.
 
 ## Error handling
 

@@ -36,7 +36,9 @@ export class TextMeasurer {
   }
 
   width(text, font) {
-    const key = `${font} ${text}`;
+    // Length-prefixed so the font/text boundary is unambiguous even if the
+    // theme family ever becomes a multi-word font stack.
+    const key = `${font.length}:${font}${text}`;
     let w = this._cache.get(key);
     if (w === undefined) {
       w = this._measure(text, font);

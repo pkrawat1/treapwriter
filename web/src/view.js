@@ -304,6 +304,7 @@ export class EditorView {
     this._resizeObserver?.disconnect();
     clearInterval(this._blinkInterval);
     cancelAnimationFrame(this._paintRaf);
+    cancelAnimationFrame(this._resizeRaf);
     window.removeEventListener('mousemove', this._onMouseMoveBound);
     window.removeEventListener('mouseup', this._onMouseUpBound);
     document.fonts?.removeEventListener?.('loadingdone', this._onFontsLoaded);
