@@ -145,3 +145,86 @@ export function layoutBlock(entry, wrapWidth, measurer, theme = DEFAULT_THEME) {
   }
   return { style, rows, height: rows.length * style.lineHeight };
 }
+
+function clampCol(n, len) {
+  return Math.max(0, Math.min(len, n));
+}
+
+// Merges authorship spans (triples [len, author, marks]) with plugin
+// decorations into flat styled segments — the canvas twin of the DOM
+// renderer's _renderLineContent merge, minus the DOM. Decorations are always
+// additive (extra classes), never replacing authorship (spec §10.5).
+export function styledSegments(entry, decos) {
+  const len = entry.text.length;
+  if (len === 0) return [];
+  const runs = [];
+  if (entry.spans.length) {
+    let pos = 0;
+    for (const [n, author, marks] of entry.spans) {
+      runs.push({ from: pos, to: pos + n, author, marks: marks | 0 });
+      pos += n;
+    }
+  } else {
+    runs.push({ from: 0, to: len, author: undefined, marks: 0 });
+  }
+
+  const cuts = new Set([0, len]);
+  for (const r of runs) {
+    cuts.add(r.from);
+    cuts.add(r.to);
+  }
+  for (const d of decos) {
+    cuts.add(clampCol(d.from, len));
+    cuts.add(clampCol(d.to, len));
+  }
+  const points = [...cuts].sort((a, b) => a - b);
+
+  const segs = [];
+  let runIdx = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const from = points[i];
+    const to = points[i + 1];
+    if (to <= from) continue;
+    while (runIdx < runs.length - 1 && runs[runIdx].to <= from) runIdx++;
+    const run = runs[runIdx];
+    const decoCls = [];
+    for (const d of decos) if (d.from < to && d.to > from) decoCls.push(d.cls);
+    segs.push({ from, to, author: run.author, marks: run.marks, decoCls });
+  }
+  return segs;
+}
+
+// A CELL's own child paragraph is reported as a separate entry one depth
+// deeper immediately after it; painting both would double-render the cell
+// text. Structural (relative-depth) detection, NOT an absolute depth check —
+// a table nested inside an open block reports every depth one deeper.
+export function isCellDuplicate(prevEntry, entry) {
+  return (
+    !!prevEntry &&
+    prevEntry.kind === CELL &&
+    entry.kind === PARAGRAPH &&
+    entry.depth === prevEntry.depth + 1
+  );
+}
+
+// 1-based list number for the ORDERED entry at entryIdx: 1 + the length of
+// the consecutive ORDERED run immediately before it. Backward chunked scan,
+// capped: a run longer than `cap` visibly restarts at 1 rather than paying an
+// unbounded scan — the painter numbers forward within the viewport from this
+// seed, so the cap is paid once per paint, not per entry.
+export function orderedStart(editor, entryIdx, cap = 1024) {
+  let n = 1;
+  let i = entryIdx;
+  const CHUNK_BACK = 64;
+  while (i > 0 && entryIdx - i < cap) {
+    const lo = Math.max(0, Math.max(i - CHUNK_BACK, entryIdx - cap));
+    const data = editor.blocks(lo, i);
+    for (let j = data.length - 1; j >= 0; j--) {
+      if (data[j].kind !== ORDERED) return n;
+      n++;
+      if (entryIdx - (lo + j) >= cap) return n;
+    }
+    i = lo;
+  }
+  return n;
+}

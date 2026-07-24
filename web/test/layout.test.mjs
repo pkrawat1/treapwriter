@@ -145,3 +145,99 @@ test('layoutBlock: heading rows use the heading lineHeight', () => {
   const s = blockStyle(H1, T);
   assert.equal(l.height, l.rows.length * s.lineHeight);
 });
+
+import { styledSegments, isCellDuplicate, orderedStart } from '../src/canvas/layout.js';
+
+// --- styledSegments -----------------------------------------------------------
+
+test('styledSegments: no spans, no decos -> one plain segment', () => {
+  const segs = styledSegments(entry('hello'), []);
+  assert.deepEqual(segs, [{ from: 0, to: 5, author: undefined, marks: 0, decoCls: [] }]);
+});
+
+test('styledSegments: authorship spans split into runs', () => {
+  const e = entry('aabbb');
+  e.spans = [
+    [2, 7, 0],
+    [3, 9, 1],
+  ];
+  const segs = styledSegments(e, []);
+  assert.equal(segs.length, 2);
+  assert.deepEqual(segs[0], { from: 0, to: 2, author: 7, marks: 0, decoCls: [] });
+  assert.deepEqual(segs[1], { from: 2, to: 5, author: 9, marks: 1, decoCls: [] });
+});
+
+test('styledSegments: decorations cut across span boundaries additively', () => {
+  const e = entry('abcdef');
+  e.spans = [[6, 1, 0]];
+  const segs = styledSegments(e, [{ from: 2, to: 4, cls: 'wg-search-match' }]);
+  assert.equal(segs.length, 3);
+  assert.deepEqual(segs[1], { from: 2, to: 4, author: 1, marks: 0, decoCls: ['wg-search-match'] });
+  assert.deepEqual(segs[2].decoCls, []);
+});
+
+test('styledSegments: out-of-range decorations are clamped', () => {
+  const segs = styledSegments(entry('abc'), [{ from: -5, to: 99, cls: 'x' }]);
+  assert.equal(segs.length, 1);
+  assert.deepEqual(segs[0].decoCls, ['x']);
+});
+
+test('styledSegments: empty text -> no segments', () => {
+  assert.deepEqual(styledSegments(entry(''), []), []);
+});
+
+// --- isCellDuplicate ------------------------------------------------------------
+
+test('isCellDuplicate: PARAGRAPH one deeper right after a CELL is the duplicate', () => {
+  const cell = { kind: CELL, depth: 3, text: 'x', spans: [] };
+  const dup = { kind: PARAGRAPH, depth: 4, text: 'x', spans: [] };
+  assert.equal(isCellDuplicate(cell, dup), true);
+});
+
+test('isCellDuplicate: depth is relative — a nested table one level deeper still matches', () => {
+  const cell = { kind: CELL, depth: 5, text: 'x', spans: [] };
+  const dup = { kind: PARAGRAPH, depth: 6, text: 'x', spans: [] };
+  assert.equal(isCellDuplicate(cell, dup), true);
+});
+
+test('isCellDuplicate: non-duplicates do not match', () => {
+  const cell = { kind: CELL, depth: 3, text: 'x', spans: [] };
+  assert.equal(isCellDuplicate(cell, { kind: PARAGRAPH, depth: 3, text: '', spans: [] }), false);
+  assert.equal(isCellDuplicate(cell, { kind: BULLET, depth: 4, text: '', spans: [] }), false);
+  assert.equal(isCellDuplicate({ kind: PARAGRAPH, depth: 3 }, { kind: PARAGRAPH, depth: 4 }), false);
+  assert.equal(isCellDuplicate(null, { kind: PARAGRAPH, depth: 4 }), false);
+});
+
+// --- orderedStart ----------------------------------------------------------------
+
+function stubEditor(kinds) {
+  return {
+    blocks(first, last) {
+      return kinds.slice(first, last).map((kind) => ({ kind, depth: 1, text: '', spans: [] }));
+    },
+  };
+}
+
+test('orderedStart: first item of a run is 1', () => {
+  const ed = stubEditor([PARAGRAPH, ORDERED, ORDERED, ORDERED]);
+  assert.equal(orderedStart(ed, 1), 1);
+});
+
+test('orderedStart: counts the consecutive ORDERED run before the entry', () => {
+  const ed = stubEditor([PARAGRAPH, ORDERED, ORDERED, ORDERED, PARAGRAPH, ORDERED]);
+  assert.equal(orderedStart(ed, 2), 2);
+  assert.equal(orderedStart(ed, 3), 3);
+  assert.equal(orderedStart(ed, 5), 1, 'a paragraph breaks the run');
+});
+
+test('orderedStart: run starting at document top', () => {
+  const ed = stubEditor([ORDERED, ORDERED]);
+  assert.equal(orderedStart(ed, 0), 1);
+  assert.equal(orderedStart(ed, 1), 2);
+});
+
+test('orderedStart: lookback is capped', () => {
+  const kinds = new Array(2000).fill(ORDERED);
+  const ed = stubEditor(kinds);
+  assert.equal(orderedStart(ed, 1999, 100), 101, 'cap bounds the scan, numbering restarts');
+});
