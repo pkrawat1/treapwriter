@@ -118,7 +118,11 @@ function breakRow(text, from, avail, font, measurer) {
   }
   const sp = text.lastIndexOf(' ', lo - 1);
   if (sp >= from) return sp + 1; // break after the space; it absorbs any slack
-  return Math.max(from + 1, snapOffSurrogate(text, lo));
+  const snapped = snapOffSurrogate(text, lo);
+  if (snapped > from) return snapped;
+  // A single glyph wider than avail: overflow the row by one whole code
+  // point rather than split a surrogate pair for the sake of the width.
+  return from + (text.codePointAt(from) > 0xffff ? 2 : 1);
 }
 
 export function layoutBlock(entry, wrapWidth, measurer, theme = DEFAULT_THEME) {

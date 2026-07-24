@@ -110,6 +110,13 @@ test('layoutBlock: character wrap never splits a surrogate pair', () => {
   }
 });
 
+test('layoutBlock: a single glyph wider than avail overflows, never splits the pair', () => {
+  const wide = new TextMeasurer((text) => text.length * 15); // one pair = 30px > 20px floor
+  const l = layoutBlock(entry('😀😀'), 20, wide, T);
+  assert.equal(l.rows.length, 2, 'one whole pair per row');
+  assert.deepEqual(l.rows.map((r) => [r.from, r.to]), [[0, 2], [2, 4]]);
+});
+
 test('layoutBlock: empty text still yields one (empty) row', () => {
   const l = layoutBlock(entry(''), 500, measurer, T);
   assert.deepEqual(l.rows, [{ from: 0, to: 0, width: 0 }]);
