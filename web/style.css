@@ -358,24 +358,8 @@ label.inline {
   width: 1px;
 }
 
-.wg-editor-canvas {
-  position: sticky;
-  top: 0;
-  left: 0;
-  display: block;
-  pointer-events: none;
-}
-
-/* Off-screen (not display:none, so it stays in the accessibility tree) live
-   text mirror for screen readers — see view.js's _syncA11yText. The canvas
-   itself carries no text content. */
-.wg-editor-a11y-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: pre-wrap;
+.wg-editor-lines {
+  position: static;
 }
 
 /* --wg-text-pad is the single source for the text inset; view.js reads it for
