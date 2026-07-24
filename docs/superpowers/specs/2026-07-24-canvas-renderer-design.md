@@ -183,3 +183,31 @@ pauses on the typing path, one OT implementation shared client/server, cargo-spe
 fuzzing). Layout stays JS because it is inseparable from browser font/canvas APIs.
 The massive-doc win comes from the incremental design above, not from moving layout
 across the boundary.
+
+## Measured results (2026-07-24)
+
+Doc: synthetic 10.68M-char / 191,814-block doc (demo's "Load 10 MB doc", `bigdoc.js`),
+WASM backend. Env: macOS 26.5.2 (Darwin 25.5.0), Chromium-based automated browser
+(CDP), demo served via `python3 -m http.server` (spec §7 single-editor demo).
+
+| Target | Bar | Measured | Result |
+|---|---|---|---|
+| First paint, 10M-char doc | < 1s | `editor.load()`+`view.refresh()`: 439–713ms (3 runs); full click-to-paint incl. synthetic text generation: 1.1–1.5s (generation alone ~630–670ms, demo-harness-only) | PASS |
+| Keystroke apply+paint, size-independent | < 16ms | small doc (~700 chars): 1.5–2.5ms; 10.68M-char doc: apply 54–58ms + render 2.2–4.1ms ≈ 57–62ms | **MISS** |
+| Scroll, typical frame | < 16ms | 6.6–14.8ms across live paint frames (median ~8.3ms, n=51) | PASS |
+| Scroll, no frame > 32ms | < 32ms | max observed 14.8ms | PASS |
+| Layout cache size | ≤ 4096 | 2386–2989 after broad + random scroll sweeps over all 191,814 blocks | PASS |
+| DOM node count | constant | 30–45 nodes under `#editor`, stable before/after full-doc scrolling | PASS |
+
+**Keystroke MISS is core-side, not the canvas renderer**: `lastApplyMicros` wraps only
+`editor.applyEdit()` (`view.js:761`); `lastRenderMs` (the paint) stays 1–4ms regardless
+of doc size, so the renderer meets its half of the budget on its own. Root cause:
+`BlockTree::rebase_replace` (`crates/wordgard-core/src/block_tree.rs:128`) rebuilds its
+entire `BTreeMap` on every edit — O(block count) — a documented stage-1 tradeoff
+("flagged as the obvious next perf lane," block_tree.rs:12-14) predating this plan. Not
+a surgical fix; tracked as a future core block-tree redesign, not this task's scope.
+
+Caveat: the automated browser pane runs with `document.visibilityState === "hidden"`,
+throttling `requestAnimationFrame` into ~2s-spaced bursts (confirmed via
+`document.hidden`); inter-burst gaps were excluded and the reported frame times are the
+real per-paint costs measured within bursts. Zero console errors across all runs.
