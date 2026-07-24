@@ -345,12 +345,18 @@ label.inline {
 }
 
 .wg-editor-scroll {
-  position: relative;
-  height: 100%;
+  position: absolute;
+  inset: 0;
   overflow: auto;
   font-family: var(--mono);
   font-size: 13px;
   line-height: 22px;
+  background: transparent;
+}
+
+.wg-editor-canvas {
+  position: absolute;
+  inset: 0;
 }
 
 .wg-editor-sizer {
@@ -358,59 +364,19 @@ label.inline {
   width: 1px;
 }
 
-.wg-editor-lines {
-  position: static;
+.wg-editor-a11y {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-/* --wg-text-pad is the single source for the text inset; view.js reads it for
-   mouse hit-testing, and the caret/selection/hidden-input offsets below must
-   all stay in sync with the line padding through it. */
+/* --wg-text-pad is the single source for the text inset; view.js reads it to
+   build the canvas theme (_syncTheme) and for mouse hit-testing. */
 .wg-editor-root {
   --wg-text-pad: 10px;
-}
-
-.wg-editor-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  padding: 0 var(--wg-text-pad);
-  white-space: pre;
-  tab-size: 4;
-  -moz-tab-size: 4;
-  color: var(--text);
-  pointer-events: none;
-}
-
-.wg-editor-selection {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  pointer-events: none;
-}
-
-.wg-editor-selection-rect {
-  position: absolute;
-  background: rgba(91, 157, 217, 0.28);
-  margin-left: var(--wg-text-pad);
-  pointer-events: none;
-}
-
-.wg-editor-caret {
-  position: absolute;
-  width: 2px;
-  margin-left: var(--wg-text-pad);
-  background: var(--accent);
-  pointer-events: none;
-  transition: opacity 0.08s ease;
-}
-
-.wg-editor-caret.dim {
-  opacity: 0;
-}
-
-.wg-editor-root:not(.focused) .wg-editor-caret {
-  opacity: 0.35;
 }
 
 .wg-editor-hidden-input {
@@ -418,9 +384,7 @@ label.inline {
   width: 1px;
   height: 1em;
   padding: 0;
-  /* Same inset as the caret: the OS anchors IME candidate windows to this
-     element, so it must sit exactly at the visible caret. */
-  margin: 0 0 0 var(--wg-text-pad);
+  margin: 0;
   border: none;
   outline: none;
   opacity: 0;
@@ -429,143 +393,6 @@ label.inline {
   background: transparent;
   color: transparent;
   caret-color: transparent;
-}
-
-/* --- marks + plugin decorations (v0.2, spec §10.5) ------------------------- */
-/* Always additive to the authorship background: box-shadow/font properties
-   layer on top of (never replace) the span's inline `background`, which an
-   author color sets via style.background. NB: .wg-code and .wg-search-match
-   both use box-shadow, so on the rare span where a code chip and a search match
-   overlap exactly, only one shadow wins (last matching class in the merge loop) —
-   a known, harmless cosmetic simplification, not a functional bug. */
-.wg-b {
-  font-weight: 600;
-}
-
-.wg-i {
-  font-style: italic;
-}
-
-.wg-u {
-  text-decoration: underline;
-}
-
-.wg-code {
-  box-shadow: inset 0 0 0 999px rgba(120, 130, 150, 0.22);
-  border-radius: 3px;
-}
-
-.wg-search-match {
-  box-shadow: inset 0 0 0 999px rgba(255, 214, 51, 0.38);
-  border-radius: 2px;
-}
-
-/* --- block kinds (v0.2) ----------------------------------------------------
-   Applied to the line div itself (.wg-editor-line), never the inline author/
-   mark spans inside it — so it composes with everything above unchanged.
-   .wg-editor-line is `position: absolute` (virtualized rendering) with a
-   JS-set fixed height of LINE_HEIGHT (22px, view.js) per line; there's no
-   variable-row-height support, so heading font-sizes below are capped near
-   22px rather than scaled to a "real" heading size — bigger would visually
-   overlap the next line instead of growing its row. */
-.wg-blk-h1,
-.wg-blk-h2,
-.wg-blk-h3,
-.wg-blk-h4,
-.wg-blk-h5,
-.wg-blk-h6 {
-  font-weight: 700;
-}
-
-.wg-blk-h1 {
-  font-size: 20px;
-}
-
-.wg-blk-h2 {
-  font-size: 18px;
-}
-
-.wg-blk-h3 {
-  font-size: 17px;
-}
-
-.wg-blk-h4 {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.wg-blk-h5 {
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.wg-blk-h6 {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-dim);
-}
-
-/* border(3px) + padding(--wg-text-pad - 3px) sums back to --wg-text-pad, so
-   quoted text still lines up with the caret/selection/hidden-input's fixed
-   `margin-left: var(--wg-text-pad)` (box-sizing: border-box, set globally). */
-.wg-blk-quote {
-  border-left: 3px solid var(--accent-dim);
-  padding-left: calc(var(--wg-text-pad) - 3px);
-  color: var(--text-dim);
-  font-style: italic;
-}
-
-.wg-blk-code {
-  font-family: var(--mono);
-  background: rgba(120, 130, 150, 0.14);
-}
-
-/* Hanging marker via ::before; no space is spent making numbered lists
-   actually count (needs list-run bookkeeping the virtualized single-line
-   query has no cheap way to do) — a static "1." per spec's own allowance. */
-.wg-blk-bullet,
-.wg-blk-ordered {
-  padding-left: calc(var(--wg-text-pad) + 18px);
-}
-
-.wg-blk-bullet::before,
-.wg-blk-ordered::before {
-  position: absolute;
-  left: var(--wg-text-pad);
-  color: var(--text-dim);
-}
-
-.wg-blk-bullet::before {
-  content: '•';
-}
-
-.wg-blk-ordered::before {
-  content: '1.';
-}
-
-/* Tables (v1): CELL(13) reuses the ordinary editable-line rendering path (a
-   bordered box makes each cell visually distinct); TABLE(11)/ROW(12) are
-   non-editable structural marker rows (see view.js's `_renderLines`) — thin
-   accent bars just so a table's grid is visible without a real nested
-   <table> DOM (out of scope for the fixed-line-height virtualized renderer;
-   see mock-editor.js header for the full simplification writeup). */
-.wg-blk-table {
-  border-top: 2px solid var(--accent);
-  opacity: 0.6;
-}
-
-.wg-blk-row {
-  border-top: 1px solid var(--accent-dim);
-  opacity: 0.4;
-}
-
-/* border(1px) + padding-left(--wg-text-pad - 1px) sums back to --wg-text-pad,
-   same trick as .wg-blk-quote, so cell text still lines up with the caret's
-   fixed `margin-left: var(--wg-text-pad)`. */
-.wg-blk-cell {
-  border: 1px solid var(--accent-dim);
-  padding-left: calc(var(--wg-text-pad) - 1px);
-  box-sizing: border-box;
 }
 
 .toolbar input[type='search'] {

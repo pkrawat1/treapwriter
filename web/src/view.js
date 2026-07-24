@@ -1,11 +1,12 @@
 // EditorView: virtualized rendering + input, owning caret/selection entirely in
 // JS (spec §7 — contenteditable can't do 10 MB docs or authorship spans cheaply).
 //
-// Rendering: a scroll container holds a full-height "sizer" (so the native
-// scrollbar reflects the whole document) plus absolutely-positioned line divs for
-// just the visible range (+overscan). Every mutation re-queries only
-// `editor.blocks(first, last)` for the current window — never the whole document —
-// so cost stays O(viewport) regardless of doc size (spec §9).
+// Rendering: a single <canvas> paints just the visible range (+overscan) each
+// frame from HeightMap geometry, laid out per-block via canvas/layout.js and
+// cached by (docRev, wrapWidth) — cost stays O(viewport) regardless of doc size
+// (spec §9). A transparent scroll <div> sits on top for native scrollbar/wheel
+// handling; a visually-hidden a11y mirror (canvas/a11y.js) gives assistive tech
+// real DOM structure for the same window (spec §6).
 //
 // Input: a 1px offscreen <textarea> keeps OS focus/IME/clipboard plumbing working;
 // printable text arrives via its `input` event (drained into applyEdit), while
@@ -15,10 +16,27 @@ import { prevBoundary, nextBoundary } from './utf16.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from './clipboard.js';
 import { isRTLText, xFromColumn, columnFromX } from './bidi.js';
 import { CompositionTracker } from './composition.js';
+import { TextMeasurer, expandTabsForMeasure } from './canvas/measure.js';
+import { HeightMap } from './canvas/heightmap.js';
+import {
+  DEFAULT_THEME,
+  layoutBlock,
+  fontFor,
+  styledSegments,
+  isCellDuplicate,
+  orderedStart,
+  MARK_BOLD,
+  MARK_ITALIC,
+  MARK_UNDERLINE,
+  MARK_CODE,
+  ORDERED,
+  TABLE,
+  ROW,
+  CELL,
+} from './canvas/layout.js';
+import { mirrorMarkup } from './canvas/a11y.js';
 
-const LINE_HEIGHT = 22;
 const OVERSCAN = 8;
-const TAB_SIZE = 4;
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -28,29 +46,15 @@ function isMac() {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
 }
 
-// Canvas measureText doesn't implement CSS tab-size tab-stops, so a raw '\t' in a
-// measured string would desync from the DOM's rendered width. Expand tabs to the
-// same 4-column stops the CSS uses before measuring; logical positions elsewhere
-// stay in raw UTF-16 units (a tab is always exactly one unit), only pixel
-// measurement needs this.
-function expandTabsForMeasure(text, tabSize = TAB_SIZE) {
-  if (!text.includes('\t')) return text;
-  let out = '';
-  let col = 0;
-  for (const ch of text) {
-    if (ch === '\t') {
-      const spaces = tabSize - (col % tabSize);
-      out += ' '.repeat(spaces);
-      col += spaces;
-    } else {
-      out += ch;
-      col += 1;
-    }
-  }
-  return out;
-}
-
 const isWordChar = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
+
+// TABLE/ROW are structural grouping markers synthesized by blocks() — they
+// carry no text of their own (see canvas/layout.js's TABLE/ROW doc comment),
+// so `blockContentStart` cannot resolve a real position for them (it would
+// round-trip to the wrong entry via `blockAt`). Caret math must treat them as
+// transparent, never a stop, same as the pre-canvas DOM renderer's rendering
+// of them as non-editable marker rows.
+const isWrapperEntry = (entry) => entry.kind === TABLE || entry.kind === ROW;
 
 // Position of the first content character of block `idx`. The frozen §5 API
 // only exposes the position -> block-index direction (`blockAt`); this
@@ -79,49 +83,10 @@ export function blockContentStart(editor, idx) {
   return p;
 }
 
-// Marks(u8) bitflags — frozen contract, spec §10.5. Duplicated (not imported)
-// from mock-editor.js: view.js must stay backend-agnostic (real WASM swaps in at
-// integration with zero code changes here), so it can't depend on the mock module.
-const MARK_BOLD = 1;
-const MARK_ITALIC = 2;
-const MARK_UNDERLINE = 4;
-const MARK_CODE = 8;
-const MARK_CLASSES = [
-  [MARK_BOLD, 'wg-b'],
-  [MARK_ITALIC, 'wg-i'],
-  [MARK_UNDERLINE, 'wg-u'],
-  [MARK_CODE, 'wg-code'],
-];
+// Marks(u8) bitflags — frozen contract, spec §10.5. Imported (not duplicated)
+// from canvas/layout.js, which is itself backend-agnostic (real WASM swaps in
+// at integration with zero code changes here).
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
-
-// Block kinds (u8), one per line — frozen contract, mirrors
-// crates/wordgard-core/src/block.rs. Duplicated (not imported) from
-// mock-editor.js for the same backend-agnostic reason as the MARK_* constants
-// above. Kind 0 (paragraph) has no entry — it renders with no extra class.
-const BLOCK_CLASSES = {
-  1: 'wg-blk-h1',
-  2: 'wg-blk-h2',
-  3: 'wg-blk-h3',
-  4: 'wg-blk-h4',
-  5: 'wg-blk-h5',
-  6: 'wg-blk-h6',
-  7: 'wg-blk-quote',
-  8: 'wg-blk-code',
-  9: 'wg-blk-bullet',
-  10: 'wg-blk-ordered',
-  13: 'wg-blk-cell',
-};
-
-// TABLE(11)/ROW(12) are structural wrapper entries synthesized by
-// blocks()/`_flatEntries` (mock) or the real core's nested block tree — they
-// carry no text of their own (see mock-editor.js header) and render as thin
-// grouping markers rather than editable text lines. CELL(13) IS a real,
-// editable line (see BLOCK_CLASSES above) and reuses the ordinary paragraph
-// rendering path unchanged.
-const BLOCK_TABLE = 11;
-const BLOCK_ROW = 12;
-const BLOCK_CELL = 13;
-const BLOCK_KINDS_PARAGRAPH = 0;
 
 // Normalizes a keydown into a plugin-keymap combo string ("Mod-b", "Mod-Shift-z"):
 // plugins declare bindings using the platform-neutral "Mod-" prefix (spec §10.5),
@@ -154,7 +119,6 @@ export class EditorView {
     this.authorId = authorId || (() => 1);
     this.onChange = onChange || (() => {});
     this.onCaret = onCaret || (() => {});
-    this.lineHeight = LINE_HEIGHT;
     this.overscan = OVERSCAN;
     this.sel = { anchor: 0, head: 0 };
     this.goalColumn = null;
@@ -163,21 +127,35 @@ export class EditorView {
     this.use(formattingKeymapPlugin);
     this._composition = new CompositionTracker();
     this._dragging = false;
-    this._scrollRaf = null;
     this._visibleFirst = 0;
     this._visibleLineData = [];
     this._lastApplyMicros = 0;
     this._lastRenderMs = 0;
 
     this._buildDom();
-    // Text inset shared with the CSS caret/selection offsets; needed to map
-    // click coordinates back into pure text-width space for hit-testing.
-    this.textPad =
-      parseFloat(getComputedStyle(this.container).getPropertyValue('--wg-text-pad')) || 0;
-    this._syncFont();
+    this._syncTheme();
+    this._docRev = 0;
+    this._layoutCache = new Map();
+    this._wrapWidth = 0;
+    this._caretDim = false;
+    this._a11yKey = '';
+    this.heightMap = new HeightMap(this.editor.blockCount(), this._theme.lineHeight);
+    // Canvas can't resolve plugin CSS classes, so decoration classes (from
+    // plugin.decorate()) map to fills through this registry instead. The
+    // search-highlight plugin's class is pre-registered here.
+    this._decorationFills = { 'wg-search-match': 'rgba(255, 214, 51, 0.38)' };
+
     this._bindEvents();
-    this.refresh();
+    this._onResize();
     this._startBlink();
+
+    // Font swaps (webfont load) invalidate every cached measurement + layout.
+    this._onFontsLoaded = () => {
+      this.measurer.flush();
+      this._invalidateAll();
+      this.refresh();
+    };
+    document.fonts?.addEventListener?.('loadingdone', this._onFontsLoaded);
   }
 
   // --- DOM setup -------------------------------------------------------------
@@ -186,20 +164,22 @@ export class EditorView {
     this.container.classList.add('wg-editor-root');
     this.container.innerHTML = '';
 
+    // Paint surface behind, transparent scroller in front: native scrollbar +
+    // wheel handling stay the browser's, the canvas just repaints per frame
+    // from heightMap geometry (spec §3, viewport-canvas topology).
+    this.canvasEl = document.createElement('canvas');
+    this.canvasEl.className = 'wg-editor-canvas';
+
     this.scrollEl = document.createElement('div');
     this.scrollEl.className = 'wg-editor-scroll';
 
     this.sizerEl = document.createElement('div');
     this.sizerEl.className = 'wg-editor-sizer';
 
-    this.linesEl = document.createElement('div');
-    this.linesEl.className = 'wg-editor-lines';
-
-    this.selectionEl = document.createElement('div');
-    this.selectionEl.className = 'wg-editor-selection';
-
-    this.caretEl = document.createElement('div');
-    this.caretEl.className = 'wg-editor-caret';
+    // Off-screen semantic mirror of the visible window (spec §6) — real
+    // elements for AT, visually clipped to 1px.
+    this.a11yEl = document.createElement('div');
+    this.a11yEl.className = 'wg-editor-a11y';
 
     this.inputEl = document.createElement('textarea');
     this.inputEl.className = 'wg-editor-hidden-input';
@@ -210,45 +190,68 @@ export class EditorView {
     this.inputEl.setAttribute('wrap', 'off');
     this.inputEl.setAttribute('aria-label', 'editor input');
 
-    this.scrollEl.append(this.sizerEl, this.linesEl, this.selectionEl, this.caretEl, this.inputEl);
-    this.container.appendChild(this.scrollEl);
+    this.scrollEl.append(this.sizerEl, this.a11yEl, this.inputEl);
+    this.container.append(this.canvasEl, this.scrollEl);
 
+    this._ctx = this.canvasEl.getContext('2d');
     this._measureCanvas = document.createElement('canvas');
     this._measureCtx = this._measureCanvas.getContext('2d');
+    this._measureFontSet = '';
+    this.measurer = new TextMeasurer((text, font) => {
+      if (font !== this._measureFontSet) {
+        this._measureCtx.font = font;
+        this._measureFontSet = font;
+      }
+      return this._measureCtx.measureText(text).width;
+    });
 
     this._resizeObserver = new ResizeObserver(() => {
       if (this._resizeRaf) return;
       this._resizeRaf = requestAnimationFrame(() => {
         this._resizeRaf = null;
-        this.refresh();
+        this._onResize();
       });
     });
     this._resizeObserver.observe(this.container);
   }
 
-  _syncFont() {
-    const probe = document.createElement('div');
-    probe.className = 'wg-editor-line';
-    probe.style.visibility = 'hidden';
-    this.linesEl.appendChild(probe);
-    const cs = getComputedStyle(probe);
-    this._font = cs.font || `${cs.fontSize} ${cs.fontFamily}`;
-    this._measureCtx.font = this._font;
-    this.linesEl.removeChild(probe);
+  // Theme = metrics + colors the canvas needs, sourced from the same CSS custom
+  // properties the DOM renderer used so both demo pages keep their look.
+  _syncTheme() {
+    const cs = getComputedStyle(this.container);
+    const cssVar = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
+    this._theme = {
+      ...DEFAULT_THEME,
+      textPad: parseFloat(cssVar('--wg-text-pad', '10')) || 10,
+      textColor: cssVar('--text', DEFAULT_THEME.textColor),
+      dimColor: cssVar('--text-dim', DEFAULT_THEME.dimColor),
+      accent: cssVar('--accent', DEFAULT_THEME.accent),
+      accentDim: cssVar('--accent-dim', DEFAULT_THEME.accentDim),
+    };
+    this.lineHeight = this._theme.lineHeight; // kept: callers/tests read view.lineHeight
+    this.textPad = this._theme.textPad;
+  }
+
+  _onResize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    this.canvasEl.width = Math.max(1, Math.round(w * dpr));
+    this.canvasEl.height = Math.max(1, Math.round(h * dpr));
+    this.canvasEl.style.width = `${w}px`;
+    this.canvasEl.style.height = `${h}px`;
+    this._ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const wrapWidth = Math.max(40, w - 2 * this._theme.textPad);
+    if (wrapWidth !== this._wrapWidth) {
+      this._wrapWidth = wrapWidth; // width change invalidates every layout (cache keys include wrapWidth)
+    }
+    this.refresh();
   }
 
   // --- event wiring ------------------------------------------------------------
 
   _bindEvents() {
-    this.scrollEl.addEventListener('scroll', () => {
-      if (this._scrollRaf) return;
-      this._scrollRaf = requestAnimationFrame(() => {
-        this._scrollRaf = null;
-        const [first, last] = this._computeVisibleRange();
-        this._renderLines(first, last);
-        this._renderCaretAndSelection(first, last);
-      });
-    });
+    this.scrollEl.addEventListener('scroll', () => this._schedulePaint());
 
     this.inputEl.addEventListener('keydown', (e) => this._onKeyDown(e));
     this.inputEl.addEventListener('input', () => this._onInput());
@@ -259,8 +262,14 @@ export class EditorView {
     this.inputEl.addEventListener('paste', (e) => this._onPaste(e));
     this.inputEl.addEventListener('copy', (e) => this._onCopy(e));
     this.inputEl.addEventListener('cut', (e) => this._onCut(e));
-    this.inputEl.addEventListener('focus', () => this.container.classList.add('focused'));
-    this.inputEl.addEventListener('blur', () => this.container.classList.remove('focused'));
+    this.inputEl.addEventListener('focus', () => {
+      this.container.classList.add('focused');
+      this._schedulePaint();
+    });
+    this.inputEl.addEventListener('blur', () => {
+      this.container.classList.remove('focused');
+      this._schedulePaint();
+    });
 
     this.scrollEl.addEventListener('mousedown', (e) => this._onMouseDown(e));
     this.scrollEl.addEventListener('dblclick', (e) => this._onDblClick(e));
@@ -274,12 +283,13 @@ export class EditorView {
 
   _startBlink() {
     this._blinkInterval = setInterval(() => {
-      this.caretEl.classList.toggle('dim');
+      this._caretDim = !this._caretDim;
+      this._schedulePaint();
     }, 530);
   }
 
   _restartBlink() {
-    this.caretEl.classList.remove('dim');
+    this._caretDim = false;
     clearInterval(this._blinkInterval);
     this._startBlink();
   }
@@ -287,8 +297,10 @@ export class EditorView {
   destroy() {
     this._resizeObserver?.disconnect();
     clearInterval(this._blinkInterval);
+    cancelAnimationFrame(this._paintRaf);
     window.removeEventListener('mousemove', this._onMouseMoveBound);
     window.removeEventListener('mouseup', this._onMouseUpBound);
+    document.fonts?.removeEventListener?.('loadingdone', this._onFontsLoaded);
     this.container.textContent = '';
   }
 
@@ -296,27 +308,72 @@ export class EditorView {
     this.inputEl.focus({ preventScroll: true });
   }
 
+  // Canvas can't resolve plugin CSS classes for decorate() results (spec
+  // §10.5) — this registers the fill color a decoration `cls` paints as.
+  registerDecorationStyle(cls, fill) {
+    this._decorationFills[cls] = fill;
+  }
+
   // --- rendering ---------------------------------------------------------------
 
   _computeVisibleRange() {
-    const scrollTop = this.scrollEl.scrollTop;
-    const viewportHeight = this.scrollEl.clientHeight || 1;
-    const blockCount = this.editor.blockCount();
-    const first = Math.max(0, Math.floor(scrollTop / this.lineHeight) - this.overscan);
-    const last = Math.min(blockCount, Math.ceil((scrollTop + viewportHeight) / this.lineHeight) + this.overscan);
+    const top = this.scrollEl.scrollTop;
+    const bottom = top + (this.scrollEl.clientHeight || 1);
+    const count = this.editor.blockCount();
+    if (count === 0) return [0, 0];
+    const first = Math.max(0, this.heightMap.blockAtY(top) - this.overscan);
+    const last = Math.min(count, this.heightMap.blockAtY(bottom) + 1 + this.overscan);
     return [first, Math.max(first, last)];
+  }
+
+  // Layout for one entry, cached by (docRev, wrapWidth). First layout of a
+  // block corrects its HeightMap estimate; corrections fully above the viewport
+  // shift scrollTop by the same delta so content doesn't visibly jump
+  // (spec §2 scroll anchoring).
+  _ensureLayout(entryIdx, entry) {
+    const cached = this._layoutCache.get(entryIdx);
+    if (cached && cached.rev === this._docRev && cached.wrapWidth === this._wrapWidth) {
+      return cached.layout;
+    }
+    const e = entry ?? this.editor.blocks(entryIdx, entryIdx + 1)[0];
+    const layout = layoutBlock(e, this._wrapWidth, this.measurer, this._theme);
+    if (this._layoutCache.size > 4096) {
+      let n = this._layoutCache.size >> 1;
+      for (const k of this._layoutCache.keys()) {
+        this._layoutCache.delete(k);
+        if (--n <= 0) break;
+      }
+    }
+    this._layoutCache.set(entryIdx, { rev: this._docRev, wrapWidth: this._wrapWidth, layout });
+    const oldH = this.heightMap.heightOf(entryIdx);
+    if (oldH !== layout.height) {
+      const yBottom = this.heightMap.yOfBlock(entryIdx) + oldH;
+      this.heightMap.setMeasured(entryIdx, layout.height);
+      if (yBottom <= this.scrollEl.scrollTop) {
+        this.scrollEl.scrollTop += layout.height - oldH;
+      }
+    } else if (!this.heightMap.isMeasured(entryIdx)) {
+      this.heightMap.setMeasured(entryIdx, layout.height);
+    }
+    return layout;
+  }
+
+  // Coarse invalidation: anything that changed structure or styling beyond a
+  // same-block-count text edit. Cache rebuilds lazily for the ~viewport blocks
+  // only, so this stays O(viewport) work, never O(document).
+  _invalidateAll() {
+    this._docRev++;
+    this._layoutCache.clear();
+    const count = this.editor.blockCount();
+    if (count !== this.heightMap.count) {
+      this.heightMap = new HeightMap(count, this._theme.lineHeight);
+    }
   }
 
   refresh() {
     const blockCount = this.editor.blockCount();
-    this.sizerEl.style.height = `${blockCount * this.lineHeight}px`;
-    const [first, last] = this._computeVisibleRange();
-    this._renderLines(first, last);
-    this._renderCaretAndSelection(first, last);
-    // Pass `this` explicitly: the constructor's own initial refresh() fires
-    // this callback synchronously, before a `const view = new EditorView(...)`
-    // in caller code has finished being assigned — a closure over that binding
-    // would hit the TDZ, so callers should use this second argument instead.
+    if (blockCount !== this.heightMap.count) this._invalidateAll();
+    this._paint();
     this.onChange(
       {
         len: this.editor.len(),
@@ -328,107 +385,196 @@ export class EditorView {
     );
   }
 
-  // Block-typed rendering (design doc §4): each block gets a CSS class from
-  // its kind on top of the same text+spans rendering.
-  //
-  // `first`/`last` and `data`'s indices are entry indices (`blocks()`/
-  // `blockAt()` share one flat entry-index space once tables exist — see
-  // mock-editor.js's header/blockAt doc comment), NOT necessarily real line
-  // indices: a TABLE/ROW wrapper entry or a table cell's synthesized
-  // duplicate PARAGRAPH has no backing line of its own. Wrapper entries
-  // (TABLE/ROW) render as thin non-editable marker rows so a table's grid
-  // structure is visible; a CELL's duplicate child paragraph is skipped
-  // entirely (no DOM node) per the "don't double-render a cell's own
-  // paragraph" rule — detected structurally (kind PARAGRAPH immediately
-  // following a CELL, one depth deeper), NOT via a hardcoded absolute depth
-  // number: `depth` is relative to nesting context, so a table inserted
-  // inside an already-open block (e.g. mid-paragraph) reports every one of
-  // its own depths one level deeper than a table inserted at the document's
-  // top level — a hardcoded "depth === 3" would misidentify the CELL itself
-  // as the duplicate in that case. Every entry — rendered or skipped — still
-  // occupies exactly one `lineHeight` slot at `entryIdx * lineHeight`, so
-  // positions stay a simple multiply and `blockCount()`'s inflated total
-  // lines up with the sizer height with no extra bookkeeping.
-  _renderLines(first, last) {
+  _schedulePaint() {
+    if (this._paintRaf) return;
+    this._paintRaf = requestAnimationFrame(() => {
+      this._paintRaf = null;
+      this._paint();
+    });
+  }
+
+  _measureRow(text, font) {
+    return this.measurer.width(expandTabsForMeasure(text), font);
+  }
+
+  _paint() {
     const t0 = performance.now();
+    const ctx = this._ctx;
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    ctx.clearRect(0, 0, w, h);
+
+    const [first, last] = this._computeVisibleRange();
     const data = this.editor.blocks(first, last);
-    const frag = document.createDocumentFragment();
+
+    // Measure pass first: it can correct heights (and scrollTop, via
+    // anchoring), so all y math below reads a settled heightMap.
+    for (let i = 0; i < data.length; i++) this._ensureLayout(first + i, data[i]);
+
+    const scrollTop = this.scrollEl.scrollTop;
+    const { anchor, head } = this.sel;
+    const selFrom = Math.min(anchor, head);
+    const selTo = Math.max(anchor, head);
+    const pad = this._theme.textPad;
+
+    let orderedN = data.length && data[0].kind === ORDERED ? orderedStart(this.editor, first) : 1;
     let prevEntry = null;
+    let y = this.heightMap.yOfBlock(first) - scrollTop;
+
     for (let i = 0; i < data.length; i++) {
       const entryIdx = first + i;
       const entry = data[i];
-      const isCellDuplicate =
-        prevEntry && prevEntry.kind === BLOCK_CELL && entry.kind === BLOCK_KINDS_PARAGRAPH && entry.depth === prevEntry.depth + 1;
+      const layout = this._ensureLayout(entryIdx, entry);
+      const { style } = layout;
+      const skip = isCellDuplicate(prevEntry, entry);
       prevEntry = entry;
-      if (isCellDuplicate) continue; // duplicate of its parent CELL's own paragraph — no DOM.
-      const div = document.createElement('div');
-      div.style.top = `${entryIdx * this.lineHeight}px`;
-      div.style.height = `${this.lineHeight}px`;
-      if (entry.kind === BLOCK_TABLE || entry.kind === BLOCK_ROW) {
-        div.className = entry.kind === BLOCK_TABLE ? 'wg-editor-line wg-blk-table' : 'wg-editor-line wg-blk-row';
-        frag.appendChild(div);
+      const entryTop = y;
+      y += layout.height;
+      if (entry.kind !== ORDERED) orderedN = 1;
+      if (skip || entryTop > h || y < 0) {
+        if (entry.kind === ORDERED) orderedN++;
         continue;
       }
-      const blockCls = BLOCK_CLASSES[entry.kind];
-      div.className = blockCls ? `wg-editor-line ${blockCls}` : 'wg-editor-line';
-      this._renderLineContent(div, entry, entryIdx);
-      frag.appendChild(div);
+
+      // --- block chrome (parity with the DOM renderer's .wg-blk-* CSS) ---
+      if (entry.kind === TABLE || entry.kind === ROW) {
+        ctx.globalAlpha = entry.kind === TABLE ? 0.6 : 0.4;
+        ctx.fillStyle = entry.kind === TABLE ? this._theme.accent : this._theme.accentDim;
+        ctx.fillRect(0, entryTop, w, entry.kind === TABLE ? 2 : 1);
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      if (style.codeBg) {
+        ctx.fillStyle = this._theme.codeBg;
+        ctx.fillRect(0, entryTop, w, layout.height);
+      }
+      if (style.quoteBar) {
+        ctx.fillStyle = this._theme.accentDim;
+        ctx.fillRect(0, entryTop, 3, layout.height);
+      }
+      if (style.cellBorder) {
+        ctx.strokeStyle = this._theme.accentDim;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(0.5, entryTop + 0.5, w - 1, layout.height - 1);
+      }
+      // --- list marker ---
+      if (style.marker) {
+        const label = style.marker === 'ordered' ? `${orderedN}.` : style.marker;
+        if (entry.kind === ORDERED) orderedN++;
+        ctx.fillStyle = this._theme.dimColor;
+        ctx.font = fontFor(style, 0, this._theme);
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, pad, entryTop + style.lineHeight / 2);
+      }
+
+      // --- selection rects (behind glyphs) ---
+      if (selFrom !== selTo) {
+        const lineStart = blockContentStart(this.editor, entryIdx);
+        const lineEnd = lineStart + entry.text.length;
+        if (selFrom <= lineEnd && selTo >= lineStart) {
+          const rtl = isRTLText(entry.text);
+          const font = fontFor(style, 0, this._theme);
+          const fromCol = Math.max(0, selFrom - lineStart);
+          const toCol = Math.min(entry.text.length, selTo - lineStart);
+          ctx.fillStyle = this._theme.selection;
+          for (let r = 0; r < layout.rows.length; r++) {
+            const row = layout.rows[r];
+            const a = Math.max(fromCol, row.from);
+            const b = Math.min(toCol, row.to);
+            if (b < a) continue;
+            const rowText = entry.text.slice(row.from, row.to);
+            const mfn = (t) => this._measureRow(t, font);
+            const x1 = xFromColumn(rowText, a - row.from, mfn, rtl);
+            const x2 = xFromColumn(rowText, b - row.from, mfn, rtl);
+            const x0 = pad + style.indent + Math.min(x1, x2);
+            const trailing = selTo > lineStart + row.to ? 8 : 0;
+            ctx.fillRect(
+              x0,
+              entryTop + r * style.lineHeight,
+              Math.max(2, Math.abs(x2 - x1)) + trailing,
+              style.lineHeight,
+            );
+          }
+        }
+      }
+
+      // --- text rows: authorship bg, mark styling, decorations, glyphs ---
+      const decos = this._collectDecorations(entryIdx, entry);
+      const segs = styledSegments(entry, decos);
+      ctx.textBaseline = 'middle';
+      for (let r = 0; r < layout.rows.length; r++) {
+        const row = layout.rows[r];
+        const rowMidY = entryTop + r * style.lineHeight + style.lineHeight / 2;
+        let x = pad + style.indent;
+        for (const seg of segs) {
+          const a = Math.max(seg.from, row.from);
+          const b = Math.min(seg.to, row.to);
+          if (b <= a) continue;
+          const piece = entry.text.slice(a, b);
+          const font = fontFor(style, seg.marks, this._theme);
+          const width = this._measureRow(piece, font);
+          const color = authorColor(seg.author);
+          if (color) {
+            ctx.fillStyle = colorWithAlpha(color, 0.26);
+            ctx.fillRect(x, rowMidY - style.lineHeight / 2, width, style.lineHeight);
+          }
+          if (seg.marks & MARK_CODE) {
+            ctx.fillStyle = this._theme.codeChip;
+            ctx.fillRect(x, rowMidY - style.lineHeight / 2 + 2, width, style.lineHeight - 4);
+          }
+          for (const cls of seg.decoCls) {
+            const fill = this._decorationFills[cls];
+            if (fill) {
+              ctx.fillStyle = fill;
+              ctx.fillRect(x, rowMidY - style.lineHeight / 2 + 2, width, style.lineHeight - 4);
+            }
+          }
+          ctx.font = font;
+          ctx.fillStyle = style.color;
+          ctx.fillText(expandTabsForMeasure(piece), x, rowMidY);
+          if (seg.marks & MARK_UNDERLINE) {
+            ctx.fillStyle = style.color;
+            ctx.fillRect(x, rowMidY + style.size / 2 + 1, width, 1);
+          }
+          x += width;
+        }
+      }
     }
-    this.linesEl.textContent = '';
-    this.linesEl.appendChild(frag);
-    this._lastRenderMs = performance.now() - t0;
+
+    // --- caret + hidden input positioning ---
+    const headXY = this._xyFromPos(head);
+    if (headXY && headXY.y - scrollTop > -headXY.lineHeight && headXY.y - scrollTop < h) {
+      if (!this._caretDim || !this._focused()) {
+        const alpha = this._focused() ? 1 : 0.35;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = this._theme.accent;
+        ctx.fillRect(headXY.x, headXY.y - scrollTop, 2, headXY.lineHeight);
+        ctx.globalAlpha = 1;
+      }
+      this.inputEl.style.top = `${headXY.y}px`;
+      this.inputEl.style.left = `${headXY.x}px`;
+    }
+
+    // --- a11y mirror (only when the window or doc actually changed) ---
+    // `editor.len()` (not just `_docRev`) is part of the key: an ordinary
+    // same-block-count keystroke edit deliberately does NOT bump `_docRev`
+    // (targeted layout-cache eviction only, to keep the hot path O(1) block —
+    // see `_commitEdit`), but it does change document length, and the mirror
+    // must still refresh for that case or screen readers see stale text.
+    const a11yKey = `${first}:${last}:${this._docRev}:${this._wrapWidth}:${this.editor.len()}`;
+    if (a11yKey !== this._a11yKey) {
+      this._a11yKey = a11yKey;
+      this.a11yEl.innerHTML = mirrorMarkup(data);
+    }
+
+    this.sizerEl.style.height = `${Math.ceil(this.heightMap.totalHeight())}px`;
     this._visibleFirst = first;
     this._visibleLineData = data;
+    this._lastRenderMs = performance.now() - t0;
   }
 
-  // Merges authorship spans (triples [len, author, marks]) with plugin
-  // decorations (line-local [{from, to, cls}]) into one pass of DOM spans. Cost
-  // is O(spans + decos) per line (a sort over their combined boundary points,
-  // both counts small — a handful of author/mark runs and decoration matches per
-  // line, never doc-sized): authorship backgrounds and mark/deco classes are
-  // ALWAYS additive (mark/deco CSS uses box-shadow/font props, never `background`,
-  // so it layers over the inline authorship color instead of replacing it).
-  _renderLineContent(div, line, lineIndex) {
-    const decos = this._collectDecorations(lineIndex, line);
-    const runs = [];
-    if (line.spans.length) {
-      let pos = 0;
-      for (const [len, author, marks] of line.spans) {
-        runs.push({ from: pos, to: pos + len, author, marks: marks | 0 });
-        pos += len;
-      }
-    } else {
-      runs.push({ from: 0, to: line.text.length, author: undefined, marks: 0 });
-    }
-
-    const cuts = new Set([0, line.text.length]);
-    for (const r of runs) {
-      cuts.add(r.from);
-      cuts.add(r.to);
-    }
-    for (const d of decos) {
-      cuts.add(clamp(d.from, 0, line.text.length));
-      cuts.add(clamp(d.to, 0, line.text.length));
-    }
-    const points = [...cuts].sort((a, b) => a - b);
-
-    let runIdx = 0;
-    for (let i = 0; i < points.length - 1; i++) {
-      const segFrom = points[i];
-      const segTo = points[i + 1];
-      if (segTo <= segFrom) continue;
-      while (runIdx < runs.length - 1 && runs[runIdx].to <= segFrom) runIdx++;
-      const run = runs[runIdx];
-      const span = document.createElement('span');
-      span.textContent = line.text.slice(segFrom, segTo);
-      const color = authorColor(run.author);
-      if (color) span.style.background = colorWithAlpha(color, 0.26);
-      let cls = '';
-      for (const [bit, name] of MARK_CLASSES) if (run.marks & bit) cls += ` ${name}`;
-      for (const d of decos) if (d.from < segTo && d.to > segFrom) cls += ` ${d.cls}`;
-      if (cls) span.className = cls.trim();
-      div.appendChild(span);
-    }
+  _focused() {
+    return this.container.classList.contains('focused');
   }
 
   // Collects decorate() results from every plugin for one line, in registration
@@ -442,63 +588,6 @@ export class EditorView {
       if (d && d.length) decos = decos.concat(d);
     }
     return decos;
-  }
-
-  _renderCaretAndSelection(first, last) {
-    const { anchor, head } = this.sel;
-    const selFrom = Math.min(anchor, head);
-    const selTo = Math.max(anchor, head);
-
-    this.selectionEl.textContent = '';
-    if (selFrom !== selTo) {
-      const fromLine = this.editor.blockAt(selFrom);
-      const toLine = this.editor.blockAt(selTo);
-      const rFrom = Math.max(first, fromLine);
-      const rTo = Math.min(last - 1, toLine);
-      const frag = document.createDocumentFragment();
-      for (let l = rFrom; l <= rTo; l++) {
-        const lineData = this._lineDataFor(l);
-        if (!lineData) continue;
-        const lineStart = blockContentStart(this.editor, l);
-        const startCol = l === fromLine ? selFrom - lineStart : 0;
-        const endCol = l === toLine ? selTo - lineStart : lineData.text.length;
-        const rtl = isRTLText(lineData.text);
-        const xStart = this._xFromColumn(lineData.text, startCol, rtl);
-        const xEnd = this._xFromColumn(lineData.text, endCol, rtl);
-        // RTL: xFromColumn is mirrored (col 0 is the right edge), so the visual
-        // left edge of the rect is whichever of the two x's is smaller.
-        const x0 = Math.min(xStart, xEnd);
-        const x1 = Math.max(xStart, xEnd);
-        const rect = document.createElement('div');
-        rect.className = 'wg-editor-selection-rect';
-        rect.style.top = `${l * this.lineHeight}px`;
-        rect.style.left = `${x0}px`;
-        // non-final lines get a little extra width so a selection that continues
-        // onto the next line doesn't look like it stops dead at the last glyph
-        rect.style.width = `${Math.max(2, x1 - x0) + (l < toLine ? 8 : 0)}px`;
-        rect.style.height = `${this.lineHeight}px`;
-        frag.appendChild(rect);
-      }
-      this.selectionEl.appendChild(frag);
-    }
-
-    const headLine = this.editor.blockAt(head);
-    if (headLine >= first && headLine < last) {
-      const lineData = this._lineDataFor(headLine);
-      const lineStart = blockContentStart(this.editor, headLine);
-      const col = head - lineStart;
-      const text = lineData?.text ?? '';
-      const x = this._xFromColumn(text, col, isRTLText(text));
-      const top = headLine * this.lineHeight;
-      this.caretEl.style.display = '';
-      this.caretEl.style.top = `${top}px`;
-      this.caretEl.style.left = `${x}px`;
-      this.caretEl.style.height = `${this.lineHeight}px`;
-      this.inputEl.style.top = `${top}px`;
-      this.inputEl.style.left = `${x}px`;
-    } else {
-      this.caretEl.style.display = 'none';
-    }
   }
 
   _lineDataFor(lineIdx) {
@@ -517,31 +606,102 @@ export class EditorView {
     return d.length ? d[0].text : '';
   }
 
-  _measureWidth(text) {
-    return this._measureCtx.measureText(expandTabsForMeasure(text)).width;
+  // --- position <-> pixel mapping ------------------------------------------
+
+  // (entryIdx, rowIdx, col-in-row) for a document position. Row choice: a
+  // position exactly on a wrap boundary belongs to the row it starts (caret
+  // after the wrap point paints at the next row's left edge).
+  _locate(pos) {
+    const entryIdx = this.editor.blockAt(pos);
+    const layout = this._ensureLayout(entryIdx);
+    const entry = this._lineDataFor(entryIdx) ?? this.editor.blocks(entryIdx, entryIdx + 1)[0];
+    const lineStart = blockContentStart(this.editor, entryIdx);
+    const col = clamp(pos - lineStart, 0, entry.text.length);
+    let rowIdx = layout.rows.length - 1;
+    for (let r = 0; r < layout.rows.length; r++) {
+      if (col < layout.rows[r].to || (col === layout.rows[r].to && r === layout.rows.length - 1)) {
+        rowIdx = r;
+        break;
+      }
+    }
+    return { entryIdx, entry, layout, lineStart, col, rowIdx };
   }
 
-  // RTL caret/hit-test (L7 spec): the bisection math itself lives in bidi.js
-  // (DOM-free, unit-tested there) — this just binds it to the canvas
-  // measurer and this view's own text. `_columnFromX` on an unmirrored x is
-  // the old LTR-only call site; both remaining call sites now pass rtl and
-  // the *visual* x explicitly, see _posFromXY / _renderCaretAndSelection.
-  _columnFromX(text, x, rtl = false) {
-    return columnFromX(text, x, (t) => this._measureWidth(t), rtl);
+  // Container-space x + document-space y of a position (top of its row).
+  _xyFromPos(pos) {
+    const { entryIdx, entry, layout, lineStart, col, rowIdx } = this._locate(pos);
+    const { style } = layout;
+    const row = layout.rows[rowIdx];
+    const rowText = entry.text.slice(row.from, row.to);
+    const font = fontFor(style, 0, this._theme);
+    const mfn = (t) => this._measureRow(t, font);
+    const x = this._theme.textPad + style.indent + xFromColumn(rowText, col - row.from, mfn, isRTLText(entry.text));
+    const y = this.heightMap.yOfBlock(entryIdx) + rowIdx * style.lineHeight;
+    return { x, y, lineHeight: style.lineHeight };
   }
 
-  _xFromColumn(text, col, rtl = false) {
-    return xFromColumn(text, col, (t) => this._measureWidth(t), rtl);
+  _posFromXY(clientX, clientY) {
+    const rect = this.scrollEl.getBoundingClientRect();
+    const xIn = clientX - rect.left;
+    const y = clientY - rect.top + this.scrollEl.scrollTop;
+    const count = this.editor.blockCount();
+    if (count === 0) return 0;
+    let entryIdx = clamp(this.heightMap.blockAtY(y), 0, count - 1);
+    let [entry] = this.editor.blocks(entryIdx, entryIdx + 1);
+    // A click landing on a TABLE/ROW marker bar has no real position of its
+    // own (see `isWrapperEntry`) — route it forward into the table's first
+    // real (editable) entry instead of computing a bogus position.
+    while (entry && isWrapperEntry(entry) && entryIdx < count - 1) {
+      entryIdx++;
+      [entry] = this.editor.blocks(entryIdx, entryIdx + 1);
+    }
+    // Empty-CELL special case: preserved verbatim from the DOM renderer (see
+    // the long comment there for why blockContentStart can't be used here).
+    if (entry && entry.kind === CELL && entry.text === '') {
+      return this._bisectBlockOpen(entryIdx) + 1;
+    }
+    const layout = this._ensureLayout(entryIdx, entry);
+    const { style } = layout;
+    const rowIdx = clamp(
+      Math.floor((y - this.heightMap.yOfBlock(entryIdx)) / style.lineHeight),
+      0,
+      layout.rows.length - 1,
+    );
+    const row = layout.rows[rowIdx];
+    const rowText = entry ? entry.text.slice(row.from, row.to) : '';
+    const font = fontFor(style, 0, this._theme);
+    const mfn = (t) => this._measureRow(t, font);
+    const x = xIn - this._theme.textPad - style.indent;
+    const col = row.from + columnFromX(rowText, x, mfn, isRTLText(entry?.text ?? ''));
+    return blockContentStart(this.editor, entryIdx) + col;
+  }
+
+  // The bisection half of `blockContentStart` (see its comment), without the
+  // trailing sentinel-skip loop — the leftmost content position whose
+  // `blockAt()` first reaches `idx`. Used only by the empty-CELL case above,
+  // where the skip loop's usual "walk forward off any leading sentinel"
+  // has nothing correct to walk to.
+  _bisectBlockOpen(idx) {
+    const len = this.editor.len();
+    let lo = 0;
+    let hi = len;
+    if (idx > 0) {
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (this.editor.blockAt(mid) < idx) lo = mid + 1;
+        else hi = mid;
+      }
+    }
+    return lo;
   }
 
   _scrollCaretIntoView() {
-    const line = this.editor.blockAt(this.sel.head);
-    const top = line * this.lineHeight;
-    const bottom = top + this.lineHeight;
+    const { y, lineHeight } = this._xyFromPos(this.sel.head);
+    const bottom = y + lineHeight;
     const viewTop = this.scrollEl.scrollTop;
     const viewBottom = viewTop + this.scrollEl.clientHeight;
-    if (top < viewTop) {
-      this.scrollEl.scrollTop = top;
+    if (y < viewTop) {
+      this.scrollEl.scrollTop = y;
       return true;
     }
     if (bottom > viewBottom) {
@@ -581,9 +741,19 @@ export class EditorView {
     // insertion only, then reverts to inherit; -1 is the "inherit" sentinel the
     // frozen applyEdit contract uses for "no explicit marks given".
     const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
+    const oldCount = this.editor.blockCount();
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
+    if (this.editor.blockCount() !== oldCount) {
+      this._invalidateAll();
+    } else {
+      // Targeted: the keystroke hot path relayouts only the touched block(s),
+      // never the whole cache.
+      const startBlock = this.editor.blockAt(from);
+      const endBlock = this.editor.blockAt(from + text.length);
+      for (let b = startBlock; b <= endBlock; b++) this._layoutCache.delete(b);
+    }
     const pos = from + text.length;
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
@@ -600,6 +770,7 @@ export class EditorView {
     const pos = this.editor.undo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
+    this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
@@ -614,6 +785,7 @@ export class EditorView {
     const pos = this.editor.redo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
+    this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
@@ -644,6 +816,7 @@ export class EditorView {
     } else {
       const allOn = this._marksAllOn(from, to, mark);
       this.editor.toggleMark(from, to, mark, !allOn, this.authorId(), Date.now());
+      this._invalidateAll();
       this.refresh();
     }
     this._fireTransaction('mark');
@@ -651,10 +824,10 @@ export class EditorView {
     return true;
   }
 
-  // Sets the block kind (paragraph/heading/quote/code/list — see BLOCK_CLASSES
-  // above) for every line touched by the current selection (a collapsed caret
-  // means just its own line, matching setBlockKind's [from, to) contract on a
-  // point range). Capability-detected like the renderer: a no-op on a backend
+  // Sets the block kind (paragraph/heading/quote/code/list — see canvas/layout.js
+  // kind constants) for every line touched by the current selection (a collapsed
+  // caret means just its own line, matching setBlockKind's [from, to) contract on
+  // a point range). Capability-detected like the renderer: a no-op on a backend
   // that doesn't have setBlockKind yet, rather than throwing.
   setBlockKind(kind) {
     if (typeof this.editor.setBlockKind !== 'function') return;
@@ -662,6 +835,7 @@ export class EditorView {
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
     this.editor.setBlockKind(from, to, kind, this.authorId(), Date.now());
+    this._invalidateAll();
     this.refresh();
     this._fireTransaction('block');
     this.onCaret({ ...this.sel });
@@ -675,6 +849,7 @@ export class EditorView {
     if (typeof this.editor.insertTable !== 'function') return;
     const pos = this.sel.head;
     this.editor.insertTable(pos, rows, cols, this.authorId(), Date.now());
+    this._invalidateAll();
     this.refresh();
     this.setCaret(pos);
     this._fireTransaction('block');
@@ -764,10 +939,8 @@ export class EditorView {
   _afterSelectionChange(keepGoalColumn = false) {
     if (!keepGoalColumn) this.goalColumn = null;
     this.stickyMarks = null; // sticky only applies to an armed empty caret; any nav/selection clears it
-    const scrolled = this._scrollCaretIntoView();
-    const [first, last] = this._computeVisibleRange();
-    if (scrolled) this._renderLines(first, last);
-    this._renderCaretAndSelection(first, last);
+    this._scrollCaretIntoView();
+    this._paint();
     this._restartBlink();
     this.onCaret({ ...this.sel });
   }
@@ -809,6 +982,7 @@ export class EditorView {
     if (Array.isArray(mappedPositions) && mappedPositions.length >= 2) {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
+    this._invalidateAll();
     this.refresh(); // re-renders lines (doc changed) and caret/selection together
     this._fireTransaction('remote');
     this.onCaret({ ...this.sel });
@@ -911,7 +1085,6 @@ export class EditorView {
         e.preventDefault();
         const linesPerPage = Math.max(1, Math.floor(this.scrollEl.clientHeight / this.lineHeight) - 1);
         this._moveByLines(e.key === 'PageUp' ? -1 : 1, linesPerPage, e.shiftKey);
-        this.scrollEl.scrollTop += (e.key === 'PageUp' ? -1 : 1) * linesPerPage * this.lineHeight;
         return;
       }
       case 'Home': {
@@ -935,18 +1108,59 @@ export class EditorView {
     }
   }
 
+  // Up/Down now move by VISUAL rows (wrapped lines), not blocks: goalColumn is
+  // a visual x (incl. pad+indent) preserved across moves, matching every
+  // wrapping editor's behavior.
   _moveByLines(dir, count, extend) {
     const { anchor, head } = this.sel;
-    const curLine = this.editor.blockAt(head);
-    const curLineStart = blockContentStart(this.editor, curLine);
-    const curText = this._lineTextAt(curLine);
-    if (this.goalColumn === null) {
-      this.goalColumn = this._xFromColumn(curText, head - curLineStart, isRTLText(curText));
+    if (this.goalColumn === null) this.goalColumn = this._xyFromPos(head).x;
+    let { entryIdx, entry, layout, rowIdx } = this._locate(head);
+    let remaining = count;
+    while (remaining > 0) {
+      if (dir < 0) {
+        if (rowIdx > 0) {
+          rowIdx--;
+        } else if (entryIdx > 0) {
+          entryIdx--;
+          entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
+          layout = this._ensureLayout(entryIdx, entry);
+          rowIdx = layout.rows.length - 1;
+          // TABLE/ROW wrapper entries own no real character position — they're
+          // synthesized grouping markers, not addressable text (see layout.js's
+          // TABLE/ROW doc comment), so `blockContentStart` can't resolve a
+          // position for them (round-trips to the WRONG entry via blockAt).
+          // Pass through as a single caret stop, same as the pre-canvas DOM
+          // renderer treating them as non-editable marker rows.
+          if (isWrapperEntry(entry)) continue;
+        } else break;
+      } else {
+        if (rowIdx < layout.rows.length - 1) {
+          rowIdx++;
+        } else if (entryIdx < this.editor.blockCount() - 1) {
+          entryIdx++;
+          entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
+          layout = this._ensureLayout(entryIdx, entry);
+          rowIdx = 0;
+          if (isWrapperEntry(entry)) continue;
+        } else break;
+      }
+      remaining--;
     }
-    const targetLine = clamp(curLine + dir * count, 0, this.editor.blockCount() - 1);
-    const targetText = this._lineTextAt(targetLine);
-    const targetCol = this._columnFromX(targetText, this.goalColumn, isRTLText(targetText));
-    const targetPos = blockContentStart(this.editor, targetLine) + targetCol;
+    const { style } = layout;
+    const row = layout.rows[rowIdx];
+    const rowText = entry.text.slice(row.from, row.to);
+    const font = fontFor(style, 0, this._theme);
+    const mfn = (t) => this._measureRow(t, font);
+    const x = this.goalColumn - this._theme.textPad - style.indent;
+    const col = row.from + columnFromX(rowText, x, mfn, isRTLText(entry.text));
+    // Empty-CELL special case (see `_posFromXY`'s matching comment):
+    // `blockContentStart`'s skip-forward-over-empty-positions loop overshoots
+    // past an entirely-empty cell into whatever follows it, so it cannot be
+    // used to land the caret inside one.
+    const targetPos =
+      entry.kind === CELL && entry.text === ''
+        ? this._bisectBlockOpen(entryIdx) + 1
+        : blockContentStart(this.editor, entryIdx) + clamp(col, 0, entry.text.length);
     this.sel = { anchor: extend ? anchor : targetPos, head: targetPos };
     this._afterSelectionChange(true);
   }
@@ -1014,6 +1228,7 @@ export class EditorView {
     this.stickyMarks = null;
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
+    this._invalidateAll();
     this._scrollCaretIntoView();
     this._restartBlink();
     this.refresh();
@@ -1052,55 +1267,6 @@ export class EditorView {
   }
 
   // --- mouse -------------------------------------------------------------------
-
-  _posFromXY(clientX, clientY) {
-    const rect = this.scrollEl.getBoundingClientRect();
-    const x = clientX - rect.left + this.scrollEl.scrollLeft - this.textPad;
-    const y = clientY - rect.top + this.scrollEl.scrollTop;
-    const line = clamp(Math.floor(y / this.lineHeight), 0, this.editor.blockCount() - 1);
-    // An empty CELL has no real character anywhere inside it for
-    // `blockContentStart`'s generic sentinel-skip to land on — on the real
-    // (sentinel-based) core it walks straight through the cell's own empty
-    // child paragraph and out into the next sibling cell, since nothing
-    // there is non-empty either. Detect that case structurally (via
-    // `blocks()`, which we already trust) and use the one-sentinel-hop-in
-    // position `insert_table` itself creates for a fresh empty cell, instead
-    // of searching for content that doesn't exist.
-    // Known gap: this "+1" is tuned to the real wasm core's sentinel layout
-    // (CELL_OPEN immediately followed by its empty child's PARA_OPEN); the
-    // mock backend has no per-character sentinels, so its own line-start IS
-    // already the right position and this overshoots by one char for an
-    // empty mock cell. Not exercised by the wasm-backed table demo this
-    // ships for; documented rather than papered over given the two
-    // backends' fundamentally different position models (see
-    // mock-editor.js's header for the matching bullet on the mock side).
-    const [entry] = this.editor.blocks(line, line + 1);
-    if (entry && entry.kind === BLOCK_CELL && entry.text === '') {
-      return this._bisectBlockOpen(line) + 1;
-    }
-    const text = this._lineTextAt(line);
-    const col = this._columnFromX(text, x, isRTLText(text));
-    return blockContentStart(this.editor, line) + col;
-  }
-
-  // The bisection half of `blockContentStart` (see its comment), without the
-  // trailing sentinel-skip loop — the leftmost content position whose
-  // `blockAt()` first reaches `idx`. Used only by the empty-CELL case above,
-  // where the skip loop's usual "walk forward off any leading sentinel"
-  // has nothing correct to walk to.
-  _bisectBlockOpen(idx) {
-    const len = this.editor.len();
-    let lo = 0;
-    let hi = len;
-    if (idx > 0) {
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (this.editor.blockAt(mid) < idx) lo = mid + 1;
-        else hi = mid;
-      }
-    }
-    return lo;
-  }
 
   _onMouseDown(e) {
     if (e.button !== 0 || e.target === this.inputEl) return;
