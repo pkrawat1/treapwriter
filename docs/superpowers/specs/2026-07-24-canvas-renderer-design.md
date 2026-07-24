@@ -67,9 +67,12 @@ off-screen DOM a11y mirror (visible ± overscan blocks, ARIA roles)
 - RTL reuses the existing measureText-based `bidi.js` (`isRTLText`, `xFromColumn`,
   `columnFromX`) unchanged. Mixed-bidi (UAX#9 run reordering) stays out of scope, as
   in the DOM renderer.
-- Tables recurse: CELL layouts computed at cell wrap width; ROW height = max cell
-  height; TABLE layout composes rows. Same recursion shape as canvas-editor, but
-  per-block instead of per-document.
+- Tables render at parity with the DOM renderer: TABLE/ROW entries paint as thin
+  structural marker rows and CELL entries as bordered text rows in the same flat
+  entry-index space (`blocks()`/`blockAt()`), including the cell-duplicate-paragraph
+  skip rule. A true 2D grid (cells side by side, canvas-editor's recursive
+  cell-width layout) changes the "entries are strictly vertical" invariant the
+  HeightMap and hit-testing rely on, and is deferred to its own follow-up lane.
 - Layout cache: `Map<blockIndex, { revision, wrapWidth, layout }>`, LRU-capped so
   memory is O(viewport + cap), never O(document).
 
@@ -164,8 +167,10 @@ index space. Font-load flushes TextMeasurer and invalidates all layout. Resize
 
 1. **M1** — TextMeasurer, LayoutEngine (text + marks), HeightMap, painter with
    selection/caret, hit testing. Plain paragraphs fully working on canvas.
-2. **M2** — block chrome + tables (nested TABLE/ROW/CELL layout and paint), list
-   markers, headings, quotes, code blocks, authorship colors.
+2. **M2** — block chrome + tables (TABLE/ROW/CELL parity paint per §1), list
+   markers (bullet glyph + real ordered numbering — an upgrade over the DOM
+   renderer's static "1." marker), headings, quotes, code blocks, authorship
+   colors.
 3. **M3** — a11y mirror, IME browser verification, textarea caret-positioning.
 4. **M4** — perf benchmarks vs the targets above; LRU tuning; final review.
 
