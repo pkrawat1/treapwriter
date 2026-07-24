@@ -135,6 +135,12 @@ export class EditorView {
     this._buildDom();
     this._syncTheme();
     this._docRev = 0;
+    // Bumped on every path that changes text/marks, even ones that deliberately
+    // leave `_docRev` alone (same-block-count keystroke edits — see
+    // `_commitEdit`'s targeted-invalidation comment). The a11y key needs this:
+    // `_docRev` + `editor.len()` alone miss a same-length replacement (select
+    // "cat", type "dog") since neither block count nor doc length changes.
+    this._editSeq = 0;
     this._layoutCache = new Map();
     this._wrapWidth = 0;
     this._caretDim = false;
@@ -501,12 +507,20 @@ export class EditorView {
       // --- text rows: authorship bg, mark styling, decorations, glyphs ---
       const decos = this._collectDecorations(entryIdx, entry);
       const segs = styledSegments(entry, decos);
+      // A uniformly-RTL row must paint its segments in reverse logical order —
+      // the last logical segment sits leftmost — to match the caret/selection
+      // math above (bidi.js's xFromColumn: col 0 = right edge) and the old DOM
+      // renderer (browser bidi reordered the spans). Each piece's own glyphs
+      // still render internally bidi'd by fillText; only the segment-to-segment
+      // walk order (and thus the `x` each piece paints at) needs reversing.
+      const rtl = isRTLText(entry.text);
+      const orderedSegs = rtl ? segs.slice().reverse() : segs;
       ctx.textBaseline = 'middle';
       for (let r = 0; r < layout.rows.length; r++) {
         const row = layout.rows[r];
         const rowMidY = entryTop + r * style.lineHeight + style.lineHeight / 2;
         let x = pad + style.indent;
-        for (const seg of segs) {
+        for (const seg of orderedSegs) {
           const a = Math.max(seg.from, row.from);
           const b = Math.min(seg.to, row.to);
           if (b <= a) continue;
@@ -560,8 +574,10 @@ export class EditorView {
     // same-block-count keystroke edit deliberately does NOT bump `_docRev`
     // (targeted layout-cache eviction only, to keep the hot path O(1) block —
     // see `_commitEdit`), but it does change document length, and the mirror
-    // must still refresh for that case or screen readers see stale text.
-    const a11yKey = `${first}:${last}:${this._docRev}:${this._wrapWidth}:${this.editor.len()}`;
+    // must still refresh for that case or screen readers see stale text. Even
+    // `len()` misses a same-length replacement (select "cat", type "dog"), so
+    // `_editSeq` — bumped on every text/mark-mutating path — is also in the key.
+    const a11yKey = `${first}:${last}:${this._docRev}:${this._wrapWidth}:${this.editor.len()}:${this._editSeq}`;
     if (a11yKey !== this._a11yKey) {
       this._a11yKey = a11yKey;
       this.a11yEl.innerHTML = mirrorMarkup(data);
@@ -743,6 +759,7 @@ export class EditorView {
     const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
     const oldCount = this.editor.blockCount();
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
+    this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (this.editor.blockCount() !== oldCount) {
@@ -770,6 +787,7 @@ export class EditorView {
     const pos = this.editor.undo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
+    this._editSeq++;
     this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
@@ -785,6 +803,7 @@ export class EditorView {
     const pos = this.editor.redo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
+    this._editSeq++;
     this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
@@ -816,6 +835,7 @@ export class EditorView {
     } else {
       const allOn = this._marksAllOn(from, to, mark);
       this.editor.toggleMark(from, to, mark, !allOn, this.authorId(), Date.now());
+      this._editSeq++;
       this._invalidateAll();
       this.refresh();
     }
@@ -982,6 +1002,7 @@ export class EditorView {
     if (Array.isArray(mappedPositions) && mappedPositions.length >= 2) {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
+    this._editSeq++;
     this._invalidateAll();
     this.refresh(); // re-renders lines (doc changed) and caret/selection together
     this._fireTransaction('remote');
@@ -1146,6 +1167,15 @@ export class EditorView {
       }
       remaining--;
     }
+    // The transparent-skip above (the `continue` branches) only advances past
+    // a TABLE/ROW wrapper when there's a further entry to step to; if the
+    // wrapper sits at the document boundary (e.g. the doc ENDS with a table),
+    // the loop's `else break` exits while still parked on it. Landing here
+    // with `entry` still a wrapper means the skip failed to find a real stop
+    // in this direction — bail out rather than let `blockContentStart` below
+    // resolve a position for a wrapper entry (wrong entry, see
+    // `isWrapperEntry`'s doc comment).
+    if (isWrapperEntry(entry)) return;
     const { style } = layout;
     const row = layout.rows[rowIdx];
     const rowText = entry.text.slice(row.from, row.to);
@@ -1225,6 +1255,7 @@ export class EditorView {
     const t0 = performance.now();
     const pos = applyIR(this.editor, from, to, blocks, this.authorId(), Date.now());
     this._lastApplyMicros = (performance.now() - t0) * 1000;
+    this._editSeq++;
     this.stickyMarks = null;
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
