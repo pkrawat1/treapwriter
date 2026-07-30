@@ -1,0 +1,10 @@
+[package]
+name = "wordgard-pm-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shadow-authority bridge: ingests ProseMirror doc/step JSON into a wordgard-core document, with schema mapping and divergence verification."
+
+[dependencies]
+wordgard-core = { path = "../wordgard-core" }
+serde_json = "1"

@@ -591,6 +591,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wordgard-pm-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wordgard-core",
+]
+
+[[package]]
 name = "wordgard-wasm"
 version = "0.1.0"
 dependencies = [
