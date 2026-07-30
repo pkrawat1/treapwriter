@@ -42,14 +42,17 @@ Every PM node type maps to exactly one of three categories:
 
 ## Components
 
-### 1. Importer — `import_doc(doc_json) -> (Doc ops, PosMap, Containers, ImportReport)`
+### 1. Importer — `import_doc(doc_json: &Value, author: u32, time_ms: u64) -> Result<(Bridge, ImportReport), BridgeError>`
 
 Recursive walk of PM JSON building the sentinel-token document (via core's existing
 insert/table/kind APIs), attributing all imported text to a caller-supplied author
-id. Also emits the PosMap and container runs (below). `ImportReport` lists dropped
-marks/unknown nodes.
+id. `Bridge` bundles the shadow `editor` together with the `PosMap` and container
+runs (below) it's kept in lockstep with. `ImportReport` lists dropped marks/unknown
+nodes/lossy table cells. `BridgeError` covers a malformed root node
+(`InvalidDoc`) and an `author` above `u16::MAX` (`AuthorOutOfRange`) — the only two
+failure modes.
 
-### 2. PosMap — `pm_to_flat(pos)`, `flat_to_pm(pos)`
+### 2. PosMap — `pm_to_flat(&self, pm: usize) -> usize`, `flat_to_pm(&self, flat: usize) -> usize`
 
 Anchor table built during the walk: a sorted `Vec<(pm_pos, flat_pos)>` with one
 anchor per node boundary; positions inside text runs resolve by binary search +
@@ -59,29 +62,55 @@ constant shift. Invalid interior positions (e.g. PM pos between a container clos
 and block close where no flat equivalent exists) resolve to the nearest following
 flat position (`Assoc::After` semantics) — property-tested.
 
+v1 rebuilds the entire anchor table from scratch (`O(doc)`) after every mutating
+native step (`replace`/`replaceAround`) rather than patching it incrementally in
+place — correctness first, an accepted trade-off (see Containers below), not the
+`O(log n)` incremental update an anchor-table-plus-binary-search shape might
+suggest. `addMark`/`removeMark` steps never move a sentinel, so they rebuild
+neither `PosMap` nor container runs at all. A step-supplied position beyond the
+document's own PM size is rejected (`NeedsResync`), never resolved via this map's
+own `Assoc::After` clamp — that clamp is for legitimate queries inside an
+approximated span, not for absorbing a position that was never in the document.
+
 ### 3. Containers — list-run side structure
 
-`Vec<ContainerRun { pm_open_anchor, first_block, last_block, kind: Bullet|Ordered|Quote }>`
+`Vec<ContainerRun { first_block, last_block, rekind: Bullet|Ordered|Quote }>`
 records what the flat doc alone cannot reconstruct (one list of 3 items vs 3 lists
-of 1; one blockquote of 2 paragraphs vs 2 adjacent blockquotes). Maintained incrementally for step shapes v1 ingests natively (a block split
-inside a run extends the run); rebuilt from doc JSON on resync.
+of 1; one blockquote of 2 paragraphs vs 2 adjacent blockquotes) — no PM-position
+field of its own; `first_block`/`last_block` are `Editor::blocks()` indices. Built
+from the PM JSON walk at import time; after every mutating native step, fully
+rebuilt from scratch by grouping `Editor::blocks()`'s *current* kinds (not patched
+incrementally in place) — exact, not approximate, for the step vocabulary v1
+ingests natively (no native step can turn "one run" and "several adjacent runs of
+the same kind" into each other; see `crates/wordgard-pm-bridge/src/steps.rs`'s
+module doc comment for the full argument). Rebuilt from doc JSON on resync, same as
+`PosMap`.
 
-### 4. Step ingestion — `apply_step(step_json, author, time_ms) -> Applied | NeedsResync`
+### 4. Step ingestion — `apply_step(bridge: &mut Bridge, step_json: &Value, author: u32, time_ms: u64) -> Result<StepOutcome, BridgeError>`, `StepOutcome = Applied | NeedsResync(&'static str)`
 
 | Step type | v1 handling |
 |---|---|
-| `replace` | Native: text insert/delete, block split/join (slice open/close depths → sentinel pair edits via core's normalization), multi-block paste of mapped kinds |
-| `addMark` / `removeMark` | Native: `toggle_mark` over the mapped flat range (mapped marks only; unknown marks → Applied no-op + report) |
-| `replaceAround` | Recognized single-block `setBlockType` shape → `set_block_kind`. Anything else → `NeedsResync` |
+| `replace` | Native: text insert/delete, block split/join (slice open/close depths → sentinel pair edits via core's normalization), multi-block paste of mapped kinds *away from the document's own edges*. `NeedsResync` for: a table anywhere in the slice; a pure-caret block-level insert landing at the absolute document start/end; a mismatched-elision interior gap; a malformed or out-of-document-range `from`/`to`/`openStart`/`openEnd` |
+| `addMark` / `removeMark` | Native: `toggle_mark` over the mapped flat range (mapped marks only; unknown marks → Applied no-op, no report — step-application has no report output channel, unlike `import_doc`/`resync`; a follow-up if that's ever needed) |
+| `replaceAround` | Recognized single-block `setBlockType` shape, and target not inside a container run → `set_block_kind`. Anything else (including a target that *is* inside a Bullet/Ordered/Quote run) → `NeedsResync` |
+| any step at all, while `Bridge::lossy_cells` or the `needs_resync` latch (below) is set | `NeedsResync`, regardless of step type |
 | anything else (`attr`, custom) | `NeedsResync` |
 
-`NeedsResync` is a *normal* result, not an error: the caller (authority service,
-which holds the current doc) calls `resync(doc_json)` — full re-import. v1 resync
-re-attributes rearranged text to the resync author (documented attribution loss;
-structural ops are rare next to typing). PosMap anchors and container runs are
-updated on every Applied step; rebuilt on resync.
+`NeedsResync` carries a `&'static str` reason and is a *normal* result, not an
+error: the caller (authority service, which holds the current doc) calls
+`resync(bridge, doc_json, author, time_ms)` — full re-import, replacing `bridge`'s
+state in place. v1 resync re-attributes rearranged text to the resync author
+(documented attribution loss; structural ops are rare next to typing). `PosMap`
+anchors and container runs are rebuilt from scratch after every native step that
+mutates the doc (never patched incrementally — see PosMap/Containers above), and
+again on resync. Once any call returns `NeedsResync`, a `needs_resync` latch on
+`Bridge` blocks every further `apply_step` call — even an otherwise well-formed,
+in-range one — with `NeedsResync("bridge awaiting resync")`, until a `resync` call
+succeeds (which clears it as a side effect of replacing the whole `Bridge`). A
+caller can no longer skip a resync and keep applying steps against an increasingly
+stale shadow.
 
-### 5. Verifier — `verify(doc_json) -> Vec<Divergence>`
+### 5. Verifier — `verify(bridge: &Bridge, doc_json: &Value) -> Vec<Divergence>`
 
 Walks PM JSON and compares, block by block: text content, block kind, mark runs.
 Returns a divergence list (empty = shadow is faithful). The authority service calls
@@ -93,10 +122,13 @@ this periodically and on suspicion; a divergence triggers `resync` + telemetry.
 prosemirror-transform, prosemirror-schema-basic, prosemirror-schema-list,
 prosemirror-tables) with a generator script that builds real PM docs, applies real
 transforms, and writes `crates/wordgard-pm-bridge/tests/fixtures/*.json`: each
-fixture = `{ doc_before, steps: [{step, author}], doc_after }`. Fixtures are
-committed; cargo tests replay steps through the bridge and `verify()` against
-`doc_after`. If npm is unavailable, fixtures are hand-authored to the same shape
-(marked `"source": "manual"`).
+fixture = `{ name, source, doc_before, steps: [{ json, author, doc_after_step }],
+doc_after }`. `doc_after_step` (the doc right after that one step, not just the
+fixture's final state) lets `tests/replay.rs` resync mid-sequence on a
+`NeedsResync` and keep replaying, rather than only ever recovering at the very end.
+Fixtures are committed; cargo tests replay steps through the bridge and `verify()`
+against `doc_after`. If npm is unavailable, fixtures are hand-authored to the same
+shape (marked `"source": "manual"`).
 
 ## Testing & acceptance
 
