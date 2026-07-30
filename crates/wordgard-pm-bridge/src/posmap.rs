@@ -25,11 +25,17 @@
 //! compatible by construction — a PM inline atom costs exactly 1 PM position
 //! and contributes exactly one `PLACEHOLDER` flat unit, so a leaf's whole
 //! `[enter, leave]` span has one constant `flat - pm` offset throughout).
-//! Table cells collapse a lossy multi-paragraph cell to the single flat
-//! paragraph `insert_table` actually creates (mirroring
-//! `crate::import::handle_table`'s own concatenation) — interior positions
-//! inside such an already-lossy cell are best-effort, consistent with
-//! `ImportReport::lossy`; every other position is exact.
+//! Table cells collapse a lossy cell (more than one paragraph, zero
+//! paragraphs, or any non-paragraph child — see
+//! `crate::import::handle_table`) to the single flat paragraph
+//! `insert_table` actually creates: interior positions inside such an
+//! already-lossy cell are best-effort, consistent with
+//! `ImportReport::lossy`. Every position *at or after* the cell's close
+//! stays exact, though — the cell's true PM cost is still charged in full
+//! (via extra PM+1/flat+0 anchors whenever it exceeds the one-paragraph
+//! assumption, the same idiom as a transparent container's boundary just
+//! above — see `crate::import::PlanCtx::push_table`); only the interior is
+//! approximated.
 //!
 //! This means a plain "binary search + linear offset" resolves every
 //! position exactly, with no special-casing needed between "real" anchors
@@ -343,6 +349,153 @@ mod tests {
         assert_eq!(bridge.posmap.flat_to_pm(0), 0);
     }
 
+    /// LOW gap: a query past the last anchor must clamp to the last
+    /// anchor's counterpart in *both* directions (`Assoc::After`) — for a
+    /// document with several real anchors, not just the trivial
+    /// single-`(0,0)`-anchor empty doc `empty_doc_resolves_to_zero` above
+    /// already covers. Reuses `worked_example_bullet_list_two_items`'s
+    /// already-verified doc (`doc_size == 13`, `editor.len() == 7`) rather
+    /// than re-deriving a new one.
+    #[test]
+    fn query_past_last_anchor_clamps_both_directions() {
+        let pm = doc(json!([
+            {"type":"bulletList","content":[
+                {"type":"listItem","content":[
+                    {"type":"paragraph","content":[{"type":"text","text":"ab"}]}
+                ]},
+                {"type":"listItem","content":[
+                    {"type":"paragraph","content":[{"type":"text","text":"c"}]}
+                ]}
+            ]}
+        ]));
+        let (bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let doc_size = pm_doc_size(&pm);
+        let flat_len = bridge.editor.len();
+        assert_eq!(doc_size, 13);
+        assert_eq!(flat_len, 7);
+
+        let posmap = &bridge.posmap;
+        // Exactly at the end: still exact (repeated from the worked example
+        // so the "past the end" values below read as a clear continuation
+        // of the same sequence).
+        assert_eq!(posmap.pm_to_flat(doc_size), flat_len);
+        assert_eq!(posmap.flat_to_pm(flat_len), doc_size);
+
+        for query in [doc_size + 1, doc_size + 2, doc_size + 100, usize::MAX] {
+            assert_eq!(
+                posmap.pm_to_flat(query),
+                flat_len,
+                "pm_to_flat({query}) past the last anchor must clamp to editor.len()"
+            );
+        }
+        for query in [flat_len + 1, flat_len + 2, flat_len + 100, usize::MAX] {
+            assert_eq!(
+                posmap.flat_to_pm(query),
+                doc_size,
+                "flat_to_pm({query}) past the last anchor must clamp to the doc's last pm anchor"
+            );
+        }
+    }
+
+    /// Review-found MEDIUM regression: a lossy table cell (more than one
+    /// paragraph) must still charge its *true* PM cost, so every anchor at
+    /// and after the cell's close stays exact — not just the cell's own
+    /// interior (which stays best-effort, per the module doc comment).
+    ///
+    /// Doc: a 1x1 table whose only cell holds two paragraphs ("ab", "cd" —
+    /// concatenated to "abcd" by `handle_table`'s existing v1 lossy
+    /// behavior), followed by a top-level paragraph "xy".
+    ///
+    /// ## PM-position derivation (Global Constraints model: doc's own
+    /// boundary uncounted; every other non-leaf costs +1 enter/+1 leave;
+    /// text costs its UTF-16 length):
+    ///
+    /// | Event | PM before -> after |
+    /// |---|---|
+    /// | enter table | 0 -> 1 |
+    /// | enter tableRow | 1 -> 2 |
+    /// | enter tableCell | 2 -> 3 |
+    /// | enter paragraph("ab") | 3 -> 4 |
+    /// | text "ab" (+2) | 4 -> 6 |
+    /// | leave paragraph("ab") | 6 -> 7 |
+    /// | enter paragraph("cd") | 7 -> 8 |
+    /// | text "cd" (+2) | 8 -> 10 |
+    /// | leave paragraph("cd") | 10 -> 11 |
+    /// | leave tableCell | 11 -> 12 |
+    /// | leave tableRow | 12 -> 13 |
+    /// | leave table | 13 -> 14 |
+    /// | enter paragraph("xy") | 14 -> 15 |
+    /// | text "xy" (+2; "x" occupies [15,16), "y" occupies [16,17)) | 15 -> 17 |
+    /// | leave paragraph("xy") | 17 -> 18 = doc end |
+    ///
+    /// Cross-check by direct per-node summation (order-independent of the
+    /// walk): table(2) + tableRow(2) + tableCell(2) + para_ab(2+2) +
+    /// para_cd(2+2) + para_xy(2+2) = 18. Matches.
+    ///
+    /// So the real PM position of "x" is **15**, of "y" is **16**, and
+    /// `doc_size == 18`.
+    ///
+    /// ## Flat-position derivation (unaffected by this fix: `insert_table`
+    /// always gives a cell exactly one flat paragraph, and this cell's
+    /// concatenated text is "ab"+"cd" = "abcd", 4 units):
+    ///
+    /// TABLE(open 0->1) ROW(open 1->2) CELL(open 2->3) synthetic-PARAGRAPH
+    /// (open 3->4) "abcd"(4->8) PARAGRAPH(close 8->9) CELL(close 9->10)
+    /// ROW(close 10->11) TABLE(close 11->12) paragraph-xy(open 12->13)
+    /// "xy"(13->15) paragraph-xy(close 15->16) => `editor.len() == 16`.
+    ///
+    /// So "x" is at flat **13**, "y" at flat **14** — confirmed below via
+    /// `text_content` directly on this derived range, independent of the PM
+    /// side entirely.
+    ///
+    /// Before the fix, `push_table` charged this cell only `2 +
+    /// "abcd".len() == 6` PM units (assuming a single synthetic paragraph)
+    /// instead of the true `(2+2) + (2+2) == 8` (two real paragraphs) —
+    /// every anchor from the cell's close onward was 2 PM units short, so
+    /// `pm_to_flat(15)` (real "x") resolved to flat 15 ("end of xy" in the
+    /// *correct* table, per the derivation above) instead of 13.
+    #[test]
+    fn lossy_table_cell_then_paragraph_exact_positions_after_cell() {
+        let pm = doc(json!([
+            {"type":"table","content":[
+                {"type":"tableRow","content":[
+                    {"type":"tableCell","content":[
+                        {"type":"paragraph","content":[{"type":"text","text":"ab"}]},
+                        {"type":"paragraph","content":[{"type":"text","text":"cd"}]}
+                    ]}
+                ]}
+            ]},
+            {"type":"paragraph","content":[{"type":"text","text":"xy"}]}
+        ]));
+        let (bridge, report) = import_doc(&pm, 1, 1000).unwrap();
+        assert!(bridge.editor.validate());
+        assert_eq!(
+            report.lossy.len(),
+            1,
+            "the 2-paragraph cell must still be reported lossy (text fidelity unaffected by this fix)"
+        );
+
+        let doc_size = pm_doc_size(&pm);
+        assert_eq!(doc_size, 18, "hand-derived above");
+        assert_eq!(bridge.editor.len(), 16, "hand-derived above");
+
+        // Locate "x"/"y" via `text_content` directly on the hand-derived
+        // flat range, independent of the PM-side derivation entirely.
+        assert_eq!(bridge.editor.text_content(13, 15), "xy");
+        assert_eq!(bridge.editor.text_content(13, 14), "x");
+        assert_eq!(bridge.editor.text_content(14, 15), "y");
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            "abcdxy",
+            "the lossy cell's own concatenation composes with the trailing paragraph"
+        );
+
+        let posmap = &bridge.posmap;
+        assert_eq!(posmap.pm_to_flat(15), 13, "real PM start of \"x\"");
+        assert_eq!(posmap.pm_to_flat(16), 14, "real PM start of \"y\"");
+        assert_eq!(posmap.pm_to_flat(doc_size), bridge.editor.len());
+    }
+
     // -----------------------------------------------------------------
     // Property test: deterministic hand-rolled LCG (no true LCG precedent
     // exists in wordgard-core; the closest is `tests/perf.rs`'s hand-rolled
@@ -428,18 +581,31 @@ mod tests {
         }
     }
 
+    /// One table cell's `content`: a plain single paragraph (3-in-4), or
+    /// (1-in-4) a lossy 2-paragraph cell — exercising the review-found
+    /// PM-cost accounting fix (`pm_nodes_cost`/`push_table`) without this
+    /// fuzzer ever asserting anything about a lossy cell's own (best-effort)
+    /// interior positions; see `posmap_roundtrip_and_anchor_invariants_fuzz`'s
+    /// own assertions below, which only cover monotonicity and doc-end/
+    /// round-trip — invariants that hold regardless of cell interior shape.
+    fn gen_table_cell(rng: &mut Lcg) -> Value {
+        let para = |rng: &mut Lcg| {
+            json!({"type":"paragraph","content":[{"type":"text","text":gen_word(rng)}]})
+        };
+        let content = if rng.range(4) == 0 {
+            vec![para(rng), para(rng)]
+        } else {
+            vec![para(rng)]
+        };
+        json!({"type":"tableCell","content":content})
+    }
+
     fn gen_table(rng: &mut Lcg) -> Value {
         let rows = 1 + rng.range(2);
         let cols = 1 + rng.range(2);
         let mut row_nodes = Vec::with_capacity(rows);
         for _ in 0..rows {
-            let mut cells = Vec::with_capacity(cols);
-            for _ in 0..cols {
-                let text = gen_word(rng);
-                cells.push(json!({"type":"tableCell","content":[
-                    {"type":"paragraph","content":[{"type":"text","text":text}]}
-                ]}));
-            }
+            let cells: Vec<Value> = (0..cols).map(|_| gen_table_cell(rng)).collect();
             row_nodes.push(json!({"type":"tableRow","content":cells}));
         }
         json!({"type":"table","content":row_nodes})

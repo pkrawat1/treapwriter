@@ -91,7 +91,11 @@ pub struct ImportReport {
     /// the cell's internal block structure is lost, and unlike
     /// `dropped_marks`/`unknown_nodes` this shape is otherwise invisible:
     /// `verify()` can't catch it because both the "expected" and "got"
-    /// sides of that comparison are derived from the same plan.
+    /// sides of that comparison are derived from the same plan. This is a
+    /// *text*-fidelity limitation only — the cell's PM position cost is
+    /// still charged exactly regardless (see `PlanCtx::push_table`), so a
+    /// `lossy` entry never implies drift in `PosMap` positions at or after
+    /// the cell.
     pub lossy: Vec<String>,
 }
 
@@ -121,6 +125,16 @@ pub(crate) enum PlanNode {
 pub(crate) struct CellPlan {
     pub(crate) text: String,
     pub(crate) mark_runs: Vec<(usize, usize, u8)>,
+    /// True PM position cost of this cell's own `content` array (see
+    /// [`pm_nodes_cost`]) — equals `2 + text`'s UTF-16 length for the
+    /// common single-plain-paragraph case, but exceeds it whenever the
+    /// cell held anything else (extra paragraphs, a non-paragraph child, or
+    /// deeper nesting): `handle_table` already concatenates all of that
+    /// into one `text` run (v1's accepted lossy behavior, unchanged by
+    /// this), but the PM side must still charge the source's real cost so
+    /// every anchor at and after this cell's close stays exact — see
+    /// [`PlanCtx::push_table`].
+    pub(crate) pm_content_cost: usize,
 }
 
 /// One flattened, comparable content block: `(kind, text, mark_runs)` where
@@ -219,6 +233,23 @@ impl PlanCtx {
     /// always creates exactly one, even for an already-lossy multi-
     /// paragraph cell (see `handle_table`'s own concatenation) — CELL
     /// leave, ROW leave), TABLE leave.
+    ///
+    /// A lossy cell's *flat* interior is always exactly this one synthetic
+    /// paragraph (`2 + text.len()`) — `insert_table` never creates more
+    /// than one. Its *PM* interior charges more than that whenever
+    /// `CellPlan::pm_content_cost` (the cell's true recursive cost, see
+    /// [`pm_nodes_cost`]) exceeds the one-paragraph assumption: the excess
+    /// is charged as that many dedicated (PM+1, flat+0) anchor steps, right
+    /// after the synthetic paragraph closes — the same idiom
+    /// [`PlanCtx::enter_or_leave_transparent`] uses for a transparent
+    /// container's boundary, and for the same reason: a single
+    /// interpolation interval must keep equal PM/flat width for `lookup`'s
+    /// unit-slope arithmetic to stay exact (see `posmap`'s module doc
+    /// comment) — lumping the excess into one of the wider steps above
+    /// instead would desync the round-trip property for any query landing
+    /// inside it. This keeps every anchor from the cell's close onward
+    /// exact, even though the cell's own interior positions stay
+    /// best-effort (consistent with `ImportReport::lossy`).
     fn push_table(&mut self, rows: usize, cols: usize, cells: Vec<CellPlan>) {
         self.flush_run();
 
@@ -236,16 +267,27 @@ impl PlanCtx {
                 self.pm_pos += 1;
                 self.flat_pos += 1;
                 self.push_anchor(); // synthetic PARAGRAPH enter
-                let len = cells
-                    .get(r * cols + c)
-                    .map(|c| c.text.encode_utf16().count())
-                    .unwrap_or(0);
+                let cell = cells.get(r * cols + c);
+                let len = cell.map(|cp| cp.text.encode_utf16().count()).unwrap_or(0);
                 self.pm_pos += len;
                 self.flat_pos += len;
                 self.push_anchor(); // end of cell text
                 self.pm_pos += 1;
                 self.flat_pos += 1;
                 self.push_anchor(); // synthetic PARAGRAPH leave
+                // Charge whatever this cell's true PM cost exceeds the
+                // one-synthetic-paragraph assumption above (zero for the
+                // common case: `assumed_pm_cost` already matches
+                // `pm_content_cost` exactly then, so no extra anchors).
+                let assumed_pm_cost = 2 + len;
+                let true_pm_cost = cell
+                    .map(|cp| cp.pm_content_cost)
+                    .unwrap_or(0)
+                    .max(assumed_pm_cost);
+                for _ in 0..(true_pm_cost - assumed_pm_cost) {
+                    self.pm_pos += 1;
+                    self.push_anchor(); // extra lossy-cell PM cost, no flat counterpart
+                }
                 self.pm_pos += 1;
                 self.flat_pos += 1;
                 self.push_anchor(); // CELL leave
@@ -368,13 +410,77 @@ fn flatten_inline(nodes: &[Value], report: &mut ImportReport) -> (String, Vec<(u
     (text, runs)
 }
 
+/// True PM position cost of a `content` array (the direct children of some
+/// node) under the Global Constraints model this module's `PlanCtx` already
+/// implements for its own walk (see `PlanCtx::pm_pos`'s field doc comment):
+/// text costs its UTF-16 length; a leaf atom (no children — `image`/`math`/
+/// `hardBreak`, or any other childless node) costs 1; anything else — a
+/// recognized container/block type, *or* an unrecognized node that does
+/// carry a `content` array — costs `2 + pm_nodes_cost` of its own children
+/// (its own open/close, matching a real PM node's `nodeSize`). A known
+/// container/block type still costs `2 + ...` even when its own `content`
+/// key is entirely omitted ([`pm_node_cost`] checks the type name, not just
+/// "has a `content` array" — PM's own JSON serializer,
+/// `Node.prototype.toJSON`, drops a childless node's `content` key rather
+/// than writing `[]`).
+///
+/// Used only by [`handle_table`] to charge a lossy cell's *true* PM cost:
+/// `flatten_inline` (used for the cell's reconstructed *text*) treats every
+/// non-text child as exactly one [`PLACEHOLDER`] unit — a fine
+/// approximation for text, but it silently discards a nested container's
+/// own weight (an extra paragraph, or a `blockquote`/`bulletList` child,
+/// costs far more than 1 placeholder unit), so a lossy cell's *position*
+/// cost can't be derived from its flattened text length alone. This walk
+/// recurses through whatever `handle_table`'s lossy branch actually
+/// accepts — any block-level child, not only `paragraph` — since that
+/// branch never restricts the child's type, only whether there's exactly
+/// one of them.
+///
+/// Deliberately a separate implementation from `posmap`'s test-only
+/// `pm_doc_size` oracle (same cost model, independently written): see that
+/// function's own doc comment for why sharing an implementation would turn
+/// its property-test check into a tautology.
+fn pm_nodes_cost(nodes: &[Value]) -> usize {
+    nodes.iter().map(pm_node_cost).sum()
+}
+
+fn pm_node_cost(node: &Value) -> usize {
+    let type_name = node.get("type").and_then(Value::as_str).unwrap_or("");
+    if type_name == "text" {
+        let text = node.get("text").and_then(Value::as_str).unwrap_or("");
+        return text.encode_utf16().count();
+    }
+    let is_known_nonleaf = matches!(
+        type_name,
+        "bulletList"
+            | "orderedList"
+            | "listItem"
+            | "blockquote"
+            | "paragraph"
+            | "heading"
+            | "codeBlock"
+            | "table"
+            | "tableRow"
+            | "tableCell"
+            | "tableHeader"
+    );
+    match node.get("content").and_then(Value::as_array) {
+        Some(children) => 2 + pm_nodes_cost(children),
+        None if is_known_nonleaf => 2,
+        None => 1,
+    }
+}
+
 /// Handles a `table` node directly (bypassing the generic block/transparent
 /// dispatch in [`walk_one`]): gathers `tableRow` -> `tableCell`/`tableHeader`
 /// -> paragraph-like content into row-major [`CellPlan`]s. Kit-subset scope:
 /// each cell's content is flattened as plain inline text (concatenating
 /// multiple paragraph children, if any) — a cell holding a heading/list is
 /// out of scope for v1 (`insert_table` always gives each cell one plain
-/// PARAGRAPH; see the report for this limitation).
+/// PARAGRAPH; see the report for this limitation) — though whatever shape
+/// the cell held, its PM position cost is still charged exactly (see
+/// [`pm_nodes_cost`]), so this text-level limitation never desyncs
+/// downstream positions.
 fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport) {
     // The TABLE block itself will land here (before any of this table's
     // blocks are counted) — captured up front so lossy-cell block indices
@@ -430,7 +536,18 @@ fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport
                 }
                 text.push_str(&t);
             }
-            cells.push(CellPlan { text, mark_runs });
+            // True PM cost of this cell's `content` array (see
+            // `pm_nodes_cost`) — matches `2 + text`'s length exactly for
+            // the common single-plain-paragraph case; exceeds it whenever
+            // the cell is lossy (review finding: `push_table` must charge
+            // this, not just assume one paragraph, or every anchor after
+            // the cell's close under-counts).
+            let pm_content_cost = pm_nodes_cost(&cell_children);
+            cells.push(CellPlan {
+                text,
+                mark_runs,
+                pm_content_cost,
+            });
         }
     }
     // Mirrors push_table's own layout: TABLE, then per row ROW + per cell
