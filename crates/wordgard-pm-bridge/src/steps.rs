@@ -1,0 +1,1213 @@
+//! Native step ingestion: applies a live ProseMirror step (`Step.toJSON()`
+//! shape) directly to the shadow doc, without a full re-import. See
+//! `docs/superpowers/specs/2026-07-30-pm-bridge-design.md` §Step ingestion.
+//!
+//! ## `replace` handling
+//!
+//! A `replace` step's `slice` is either pure inline content (`content`'s
+//! first entry is a `text`/inline-atom node — typing, deleting, or
+//! replacing a range with plain text; [`handle_inline_replace`]) or a
+//! sequence of block-level nodes (Enter/join splits a block, a paste
+//! inserts whole new blocks; [`handle_block_replace`]). `slice.openStart`/
+//! `openEnd` say how many of the slice's own outermost node boundaries are
+//! *elided* — the corresponding edge instead continues whatever block
+//! already exists on that side of the edit, rather than starting/ending a
+//! block of its own. Both handlers convert their content into one string
+//! and apply it via a single `Editor::apply_edit` call, using `\n` (never a
+//! raw sentinel char — `Editor::build_insert` strips those from user text
+//! before interpreting embedded `\n`s as block splits) everywhere a fresh
+//! block boundary is needed, then fix up kinds via `set_block_kind` for
+//! whatever `apply_edit` created.
+//!
+//! ### Elision, gaps, and `apply_edit`'s auto-wrap
+//!
+//! For a *non*-elided edge, whether we need to explicitly insert a leading/
+//! trailing `\n` ourselves or can rely on `apply_edit`'s own "wrap the whole
+//! inserted text in a fresh block if it doesn't already start with an open
+//! token and isn't landing inside an existing block" behavior depends on
+//! whether the edit's `from`/`to` sits at an existing "gap" between blocks
+//! (`at_gap_before`/`at_gap_after`, checked via the one thing the public API
+//! exposes for this — the raw sentinel char immediately to that side) or
+//! strictly inside one. Both this crate's construction (never emits a
+//! string starting with a raw open char) and `apply_edit`'s own internal
+//! check reduce, in combination, to: rely on the auto-wrap exactly when
+//! `gap_before && !leading_boundary` (`will_auto_wrap` below) — verified by
+//! hand for every shape this module's own tests exercise; see
+//! `.superpowers/sdd/pmb-task-4-report.md` for the full case-by-case
+//! derivation. A piece needing its own fresh block always gets one this
+//! way; the only piece exempt is index 0 when `open_start > 0` (it merges
+//! into whatever already precedes `from`, keeping that block's existing
+//! kind untouched) — every other piece, including the *last* one when
+//! `open_end > 0`, still gets a fresh block (elision there only means its
+//! *closing* boundary is borrowed from the document's own pre-existing
+//! close rather than inserted by us — see `handle_block_replace`'s body).
+//! For a piece whose kind is inherited this way (the last piece under
+//! `open_end > 0`), the kind used is the *original* (pre-edit) kind of the
+//! block being split — not that piece's own slice-declared kind — since
+//! both halves of a split continue the very same source block (this also
+//! sidesteps needing any "ambient list/quote ancestry" inference for a
+//! slice like `{"type":"listItem",...}` with no enclosing `bulletList` of
+//! its own, e.g. Enter inside an existing bullet item).
+//!
+//! Mismatched elision (`open_start`/`open_end` disagreeing on a single-piece
+//! slice) and a slice containing a `table` node are out of v1's native
+//! scope — the latter reports `NeedsResync` (a nested block structure can't
+//! be expressed through one `apply_edit` string at all); the former isn't
+//! reachable from any step shape this module's tests construct and is left
+//! as an accepted approximation.
+//!
+//! ## Keeping `PosMap`/`containers` in sync
+//!
+//! There's no PM doc JSON to re-derive positions from after a native step
+//! (only the caller's original snapshot has one, and it's now stale), so
+//! [`recompute_posmap`] re-derives the position *cost* a hypothetical PM
+//! doc shaped like the current one would have, straight from
+//! `Editor::blocks()` plus `Bridge::containers` (recomputed first, by
+//! [`recompute_containers`], purely from each block's *current* kind).
+//! Both are full from-scratch rebuilds, O(doc) per applied `replace` step —
+//! the plan's explicitly-accepted v1 trade-off (correctness first; a perf
+//! follow-up can make either incremental later). `addMark`/`removeMark`
+//! never move a sentinel, so neither is rebuilt after those.
+//!
+//! Kind-based container regrouping is exact (not merely a v1
+//! approximation) for the step vocabulary this module natively applies: the
+//! one thing a flat kind-grouping can't recover in general is whether N
+//! adjacent same-rekind blocks came from one PM list/quote node or several
+//! back-to-back ones, but no native `replace`/mark step can ever turn one
+//! of those shapes into the other (it only edits text, splits one block
+//! into two same-kinded pieces, or joins two into one) — and `import_doc`'s
+//! *own* container-building already collapses that same distinction via
+//! identical kind-only grouping (see `crate::import::PlanCtx::record_run`),
+//! so this isn't a new approximation relative to Tasks 1-3, just the same
+//! one re-derived from blocks instead of JSON.
+
+use serde_json::Value;
+
+use wordgard_core::block;
+use wordgard_core::marks::Marks;
+use wordgard_core::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
+use wordgard_core::{BlockData, Editor};
+
+use crate::import::{
+    flatten_inline, rekind_of_kind, walk_block_sequence, Bridge, BridgeError, ContainerRun,
+    ImportReport, PlanCtx, PlanNode,
+};
+use crate::posmap::PosMap;
+use crate::schema_map::{classify_node, map_mark, NodeCategory, Rekind};
+
+/// Result of natively applying one PM step. `NeedsResync` is a normal,
+/// expected outcome (never an error) for any step shape this crate doesn't
+/// ingest natively — see this module's doc comment and the design's
+/// step-ingestion table. The caller (the authority service, which holds
+/// the current PM doc) is expected to call `resync` (a later task) with
+/// the current doc JSON when it sees this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    Applied,
+    NeedsResync(&'static str),
+}
+
+/// Applies one ProseMirror step (`Step.toJSON()` shape) to `bridge`'s
+/// shadow doc, attributing any resulting change to `author`. Natively
+/// handles `replace` (see this module's doc comment) and `addMark`/
+/// `removeMark`; anything else — including `replaceAround` (Task 5's
+/// `setBlockType` fast path) and unrecognized/missing `stepType`s — is
+/// `NeedsResync`.
+///
+/// `author` is validated exactly like `crate::import::import_doc`: an id
+/// above `u16::MAX` (the range `wordgard_core::Editor`'s `AuthorId` can
+/// represent) is rejected rather than silently wrapped, since wrapping
+/// would misattribute the step's content to whatever author id `author as
+/// u16` happened to collide with.
+pub fn apply_step(
+    bridge: &mut Bridge,
+    step_json: &Value,
+    author: u32,
+    time_ms: u64,
+) -> Result<StepOutcome, BridgeError> {
+    if author > u16::MAX as u32 {
+        return Err(BridgeError::AuthorOutOfRange(author));
+    }
+    let author16 = author as u16;
+    let time = time_ms as f64;
+
+    let step_type = step_json
+        .get("stepType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let outcome = match step_type {
+        "replace" => handle_replace(bridge, step_json, author16, time),
+        "addMark" => handle_mark(bridge, step_json, author16, time, true),
+        "removeMark" => handle_mark(bridge, step_json, author16, time, false),
+        _ => StepOutcome::NeedsResync("unsupported step type"),
+    };
+    Ok(outcome)
+}
+
+// ---------------------------------------------------------------------------
+// addMark / removeMark
+// ---------------------------------------------------------------------------
+
+/// `addMark`/`removeMark`: maps `from`/`to` through the `PosMap` and toggles
+/// the mapped mark bit. An unknown mark type (e.g. `strike`, not in this
+/// crate's kit subset) is applied as a no-op — mirrors the importer's own
+/// "drop unknown marks, never reject" rule (`crate::schema_map::map_mark`).
+/// Never moves a sentinel, so `posmap`/`containers` are left untouched.
+fn handle_mark(
+    bridge: &mut Bridge,
+    step_json: &Value,
+    author16: u16,
+    time: f64,
+    on: bool,
+) -> StepOutcome {
+    let from_pm = json_usize(step_json, "from");
+    let to_pm = json_usize(step_json, "to");
+    let mark_type = step_json
+        .get("mark")
+        .and_then(|m| m.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(bit) = map_mark(mark_type) else {
+        return StepOutcome::Applied;
+    };
+    let (flat_from, flat_to) = mapped_range(bridge, from_pm, to_pm);
+    bridge
+        .editor
+        .toggle_mark(flat_from, flat_to, bit, on, author16, time);
+    StepOutcome::Applied
+}
+
+// ---------------------------------------------------------------------------
+// replace
+// ---------------------------------------------------------------------------
+
+fn handle_replace(bridge: &mut Bridge, step_json: &Value, author16: u16, time: f64) -> StepOutcome {
+    let from_pm = json_usize(step_json, "from");
+    let to_pm = json_usize(step_json, "to");
+    let (flat_from, flat_to) = mapped_range(bridge, from_pm, to_pm);
+
+    let null = Value::Null;
+    let slice = step_json.get("slice").unwrap_or(&null);
+    let content: Vec<Value> = slice
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let open_start = json_usize(slice, "openStart");
+    let open_end = json_usize(slice, "openEnd");
+
+    if content.is_empty() {
+        // Pure deletion (a cross-boundary delete with empty slice is a
+        // join; a same-block delete is a plain range delete) —
+        // `apply_edit`'s own normalization (widen_lone_sentinel/
+        // snap_balance, see `editor.rs`) already gives sentinel-pair
+        // discipline for free; nothing to construct here.
+        bridge
+            .editor
+            .apply_edit(flat_from, flat_to, "", author16, time, None);
+        finish_replace(bridge);
+        return StepOutcome::Applied;
+    }
+
+    if slice_contains_table(&content) {
+        return StepOutcome::NeedsResync("replace slice contains an unsupported table node");
+    }
+
+    if is_inline_node(&content[0]) {
+        handle_inline_replace(bridge, flat_from, flat_to, &content, author16, time);
+    } else {
+        handle_block_replace(
+            bridge, flat_from, flat_to, &content, open_start, open_end, author16, time,
+        );
+    }
+    finish_replace(bridge);
+    StepOutcome::Applied
+}
+
+/// Rebuilds `bridge.containers` then `bridge.posmap` from scratch — every
+/// `replace` path that actually mutates the doc ends with this. See this
+/// module's doc comment for why both are full rebuilds in v1, and why
+/// that's exact (not approximate) for the step vocabulary handled here.
+fn finish_replace(bridge: &mut Bridge) {
+    bridge.containers = recompute_containers(&bridge.editor);
+    bridge.posmap = recompute_posmap(&bridge.editor, &bridge.containers);
+}
+
+/// Maps a step's `from_pm`/`to_pm` through the current `PosMap`, ordering
+/// the result (defensive — a well-formed step always has `from <= to`, but
+/// nothing upstream guarantees it once fed through this crate's own
+/// possibly-approximate `PosMap`).
+fn mapped_range(bridge: &Bridge, from_pm: usize, to_pm: usize) -> (usize, usize) {
+    let a = bridge.posmap.pm_to_flat(from_pm);
+    let b = bridge.posmap.pm_to_flat(to_pm);
+    (a.min(b), a.max(b))
+}
+
+fn json_usize(value: &Value, key: &str) -> usize {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0) as usize
+}
+
+/// True when `node` (a top-level entry of a `replace` step's slice content)
+/// is inline content (a text run or an inline atom) rather than a
+/// block-level/transparent-container node — decides whether the slice goes
+/// through [`handle_inline_replace`] or [`handle_block_replace`]. A PM
+/// slice's top-level `content` array is always homogeneous in this respect
+/// (the schema never mixes inline and block nodes at one array level), so
+/// checking only the first entry is sufficient.
+fn is_inline_node(node: &Value) -> bool {
+    let type_name = node.get("type").and_then(Value::as_str).unwrap_or("");
+    if type_name == "text" {
+        return true;
+    }
+    let attrs = node.get("attrs").cloned().unwrap_or(Value::Null);
+    let has_content = node.get("content").is_some();
+    matches!(
+        classify_node(type_name, &attrs, &[], has_content),
+        NodeCategory::InlineAtom
+    )
+}
+
+/// Recursively scans slice content for a `table` node at any depth — see
+/// this module's doc comment for why a table anywhere in a `replace` slice
+/// is out of v1's native scope (`NeedsResync`, never mis-inserted).
+fn slice_contains_table(nodes: &[Value]) -> bool {
+    nodes.iter().any(|node| {
+        if node.get("type").and_then(Value::as_str) == Some("table") {
+            return true;
+        }
+        match node.get("content").and_then(Value::as_array) {
+            Some(children) => slice_contains_table(children),
+            None => false,
+        }
+    })
+}
+
+/// Case A: the slice's content is pure inline (typing, deleting, or
+/// replacing a range with plain — possibly marked — text; no block
+/// boundary is ever touched). Reuses `crate::import::flatten_inline`
+/// directly.
+fn handle_inline_replace(
+    bridge: &mut Bridge,
+    flat_from: usize,
+    flat_to: usize,
+    content: &[Value],
+    author16: u16,
+    time: f64,
+) {
+    let mut report = ImportReport::default();
+    let (text, mark_runs) = flatten_inline(content, &mut report);
+    bridge
+        .editor
+        .apply_edit(flat_from, flat_to, &text, author16, time, Some(0));
+    apply_mark_runs(&mut bridge.editor, flat_from, &mark_runs, author16, time);
+}
+
+/// One flattened top-level piece of a `replace` step's block-level slice
+/// content — `crate::import::PlanNode::Leaf`'s shape, produced by
+/// [`flatten_slice_pieces`].
+struct Piece {
+    kind: u8,
+    text: String,
+    mark_runs: Vec<(usize, usize, u8)>,
+}
+
+/// Case B: the slice's content is a sequence of block-level nodes (Enter/
+/// join splits a block into two; a paste inserts one or more whole new
+/// blocks). See this module's doc comment for the full derivation of the
+/// gap/elision/kind-touch rules implemented here.
+#[allow(clippy::too_many_arguments)]
+fn handle_block_replace(
+    bridge: &mut Bridge,
+    flat_from: usize,
+    flat_to: usize,
+    content: &[Value],
+    open_start: usize,
+    open_end: usize,
+    author16: u16,
+    time: f64,
+) {
+    let pieces = flatten_slice_pieces(content);
+    let n = pieces.len();
+    if n == 0 {
+        // Defensive: every top-level node classified as Block/Transparent
+        // by `is_inline_node`'s complement, yet the walk produced no
+        // leaves at all (e.g. a slice consisting solely of an empty
+        // `bulletList`) — not reachable by any of this module's own
+        // constructions, but a plain delete is a safe fallback rather than
+        // panicking on the empty-`pieces` indexing below.
+        bridge
+            .editor
+            .apply_edit(flat_from, flat_to, "", author16, time, None);
+        return;
+    }
+
+    let elide_first = open_start > 0;
+    let elide_last = open_end > 0;
+    let pure_caret = flat_from == flat_to;
+    let gap_before = at_gap_before(&bridge.editor, flat_from);
+    let gap_after = at_gap_after(&bridge.editor, flat_to);
+
+    // `Editor::apply_edit`'s pure-caret nudge (a `from == to` landing
+    // exactly on an existing block's own open token relocates the
+    // insertion *inside* that block, before its own auto-wrap check ever
+    // runs — see `editor.rs`'s "pure caret ... in a gap" comment) breaks
+    // the plain gap/auto-wrap reasoning below for a between-blocks paste
+    // (this module's tests caught it: a naive from==to insert at such a
+    // gap silently merged the pasted content into the following block).
+    // Fix: when both edges are non-elided and share one gap position that
+    // isn't the absolute document start/end (where only one adjacent
+    // sentinel exists, and `\n`-encoding's inherently *paired* close+open
+    // can't reconstruct an unbalanced single-sentinel removal), widen the
+    // edit to explicitly consume and rebuild BOTH adjacent sentinels —
+    // which also makes `from != to`, sidestepping the nudge entirely (it
+    // only ever fires for a pure caret). Mismatched elision at an interior
+    // gap, and inserting brand-new blocks at the absolute document
+    // start/end, remain an accepted v1 gap (not reachable by any of this
+    // module's own tests) — see `.superpowers/sdd/pmb-task-4-report.md`.
+    let widen_both = pure_caret
+        && !elide_first
+        && !elide_last
+        && gap_before
+        && gap_after
+        && flat_from > 0
+        && flat_to < bridge.editor.len();
+    let (edit_from, edit_to) = if widen_both {
+        (flat_from - 1, flat_to + 1)
+    } else {
+        (flat_from, flat_to)
+    };
+    let leading_boundary = widen_both || (!elide_first && !gap_before);
+    let trailing_boundary = widen_both || (!elide_last && !gap_after);
+
+    let mut text_for_edit = String::new();
+    if leading_boundary {
+        text_for_edit.push('\n');
+    }
+    for (i, piece) in pieces.iter().enumerate() {
+        if i > 0 {
+            text_for_edit.push('\n');
+        }
+        text_for_edit.push_str(&piece.text);
+    }
+    if trailing_boundary {
+        text_for_edit.push('\n');
+    }
+
+    // Both halves of an elided split continue the very same pre-existing
+    // block, so its own pre-edit kind (not a piece's own slice-declared
+    // kind) is the only correct source for whichever edge inherits it —
+    // see this module's doc comment. Unused (but harmless to compute) when
+    // `elide_last` is false, e.g. under `widen_both`.
+    let original_kind = bridge.editor.block_kind(bridge.editor.block_at(flat_from));
+
+    // Predicts whether `Editor::apply_edit`'s own auto-wrap will fire (see
+    // its `inside_a_block` check): exactly when we relied on it instead of
+    // supplying an explicit leading boundary ourselves — never true
+    // whenever `leading_boundary` already is, so this and the
+    // `leading_boundary` branch below are mutually exclusive. See this
+    // module's doc comment for the full derivation.
+    let will_auto_wrap = gap_before && !leading_boundary;
+    let leading_open_chars = if will_auto_wrap {
+        1
+    } else if leading_boundary {
+        2
+    } else {
+        0
+    };
+
+    bridge
+        .editor
+        .apply_edit(edit_from, edit_to, &text_for_edit, author16, time, Some(0));
+
+    let mut pos = edit_from + leading_open_chars;
+    for (i, piece) in pieces.iter().enumerate() {
+        let content_start = pos;
+        let is_first = i == 0;
+        let is_last = i == n - 1;
+        if !(is_first && elide_first) {
+            let kind = if is_last && elide_last {
+                original_kind
+            } else {
+                piece.kind
+            };
+            bridge
+                .editor
+                .set_block_kind(content_start, content_start, kind, author16, time);
+        }
+        apply_mark_runs(
+            &mut bridge.editor,
+            content_start,
+            &piece.mark_runs,
+            author16,
+            time,
+        );
+        pos += piece.text.encode_utf16().count();
+        if i + 1 < n {
+            pos += 2; // interior CLOSE+OPEN separating this piece from the next
+        }
+    }
+}
+
+/// Flattens a `replace` step's block-level slice content into an ordered
+/// list of leaf pieces, reusing the exact same classifier/flattening walk
+/// the importer uses for a whole document
+/// (`crate::import::walk_block_sequence` on a fresh `PlanCtx`) — see
+/// `PlanCtx`'s and `walk_block_sequence`'s own doc comments for why this
+/// reuse is safe (a slice's `content` array is exactly the same shape as a
+/// `doc`'s or `listItem`'s own children sequence).
+///
+/// `ancestry` starts empty: a piece's own classified kind is only used by
+/// `handle_block_replace` when *not* overridden by its elided-edge rule, so
+/// no "ambient list/quote" seeding is needed here even for a piece like
+/// `{"type":"listItem",...}` with no enclosing `bulletList` in the slice's
+/// own JSON — see this module's doc comment.
+///
+/// A `PlanNode::Table` is impossible here: callers check
+/// [`slice_contains_table`] first and route to `NeedsResync` instead of
+/// calling this.
+fn flatten_slice_pieces(content: &[Value]) -> Vec<Piece> {
+    let mut ctx = PlanCtx::default();
+    let mut report = ImportReport::default();
+    let mut ancestry: Vec<String> = Vec::new();
+    walk_block_sequence(content, &mut ancestry, &mut ctx, &mut report);
+    ctx.plan
+        .into_iter()
+        .filter_map(|node| match node {
+            PlanNode::Leaf {
+                kind,
+                text,
+                mark_runs,
+            } => Some(Piece {
+                kind,
+                text,
+                mark_runs,
+            }),
+            PlanNode::Table { .. } => None, // unreachable: see doc comment above
+        })
+        .collect()
+}
+
+/// Applies each `(start, end, mask)` run (local UTF-16 offsets within an
+/// inserted piece's text) as one `toggle_mark` call per set bit — the same
+/// one-`Step::Mark`-per-bit shape `Editor::apply_edit` itself emits for an
+/// insert's own marks. A tiny (3-line) duplicate of
+/// `crate::import`'s private `apply_marks` rather than a further
+/// visibility widening for it.
+fn apply_mark_runs(
+    editor: &mut Editor,
+    content_start: usize,
+    runs: &[(usize, usize, u8)],
+    author16: u16,
+    time: f64,
+) {
+    for &(start, end, mask) in runs {
+        for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+            if mask & bit != 0 {
+                editor.toggle_mark(
+                    content_start + start,
+                    content_start + end,
+                    bit,
+                    true,
+                    author16,
+                    time,
+                );
+            }
+        }
+    }
+}
+
+/// True when `pos` sits at a "gap" between two existing blocks (or at the
+/// very start of the document) rather than strictly inside one — mirrors
+/// `Editor::apply_edit`'s own private `inside_a_block` check via the one
+/// thing the public API exposes for it: the raw character immediately to
+/// the left. See this module's doc comment for why predicting this exactly
+/// matters.
+fn at_gap_before(editor: &Editor, pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    editor.text(pos - 1, pos).starts_with(SENTINEL_CLOSE)
+}
+
+/// Symmetric counterpart of [`at_gap_before`] for the trailing edge: true
+/// at the very end of the document, or when immediately followed by an
+/// existing block's own open sentinel (nothing to merge into on that
+/// side).
+fn at_gap_after(editor: &Editor, pos: usize) -> bool {
+    if pos >= editor.len() {
+        return true;
+    }
+    editor.text(pos, pos + 1).starts_with(SENTINEL_OPEN)
+}
+
+// ---------------------------------------------------------------------------
+// PosMap / containers rebuild (see this module's doc comment)
+// ---------------------------------------------------------------------------
+
+/// Recomputes `Bridge::containers` from scratch by grouping consecutive
+/// blocks that share the same non-`None` re-kind — mirrors
+/// `crate::import::PlanCtx::record_run`'s grouping rule exactly, just
+/// driven by each block's *current* kind rather than a JSON walk. See this
+/// module's doc comment for why this is exact for the step vocabulary
+/// `apply_step` natively applies.
+fn recompute_containers(editor: &Editor) -> Vec<ContainerRun> {
+    let mut out = Vec::new();
+    let mut current: Option<(Rekind, usize, usize)> = None;
+    for i in 0..editor.block_count() {
+        let rekind = rekind_of_kind(editor.block_kind(i));
+        let extends = matches!(&current, Some((r, _, _)) if *r == rekind && rekind != Rekind::None);
+        if extends {
+            if let Some((_, _, last)) = current.as_mut() {
+                *last = i;
+            }
+        } else {
+            if let Some((rekind, first_block, last_block)) = current.take() {
+                out.push(ContainerRun {
+                    first_block,
+                    last_block,
+                    rekind,
+                });
+            }
+            if rekind != Rekind::None {
+                current = Some((rekind, i, i));
+            }
+        }
+    }
+    if let Some((rekind, first_block, last_block)) = current {
+        out.push(ContainerRun {
+            first_block,
+            last_block,
+            rekind,
+        });
+    }
+    out
+}
+
+/// Recomputes `Bridge::posmap` from scratch, re-deriving the PM-side
+/// position cost a hypothetical PM doc shaped like the editor's *current*
+/// `blocks()` (plus `containers`, for the transparent-wrapper cost
+/// `blocks()` alone can't recover) would have. Mirrors
+/// `crate::import::PlanCtx`'s own per-node-type cost arithmetic (its
+/// `push_leaf`/`push_table`/`enter_or_leave_transparent`) exactly — the
+/// anchor sequence this produces for a freshly-imported document is
+/// verified identical to the original JSON-driven walk's own anchors (see
+/// `.superpowers/sdd/pmb-task-4-report.md`), just driven by
+/// `(blocks, containers)` instead of a PM JSON walk.
+///
+/// Known v1 limitation: a table cell that was *imported* lossy (more than
+/// one source paragraph, flattened into one flat paragraph — see
+/// `crate::import::handle_table`/`ImportReport::lossy`) loses its extra
+/// true-PM-cost bookkeeping here, since `Editor::blocks()` can't
+/// distinguish a lossy cell from a plain one after the fact
+/// (`insert_table` always creates exactly one flat paragraph per cell
+/// either way). Every anchor from such a cell's close onward would then be
+/// short by the same amount Task 3's `push_table` fix corrected for at
+/// import time — but only if a step is later applied to a doc containing
+/// such a cell, which none of this task's required tests do. Flagged as a
+/// follow-up.
+fn recompute_posmap(editor: &Editor, containers: &[ContainerRun]) -> PosMap {
+    let raw = editor.blocks(0, editor.block_count());
+    let mut pm_pos = 0usize;
+    let mut flat_pos = 0usize;
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i].kind == block::TABLE {
+            i = walk_table_for_posmap(&raw, i, &mut pm_pos, &mut flat_pos, &mut anchors);
+            continue;
+        }
+
+        let run = containers
+            .iter()
+            .find(|r| r.first_block <= i && i <= r.last_block);
+        let per_block_wrap = matches!(
+            run.map(|r| r.rekind),
+            Some(Rekind::Bullet) | Some(Rekind::Ordered)
+        );
+        if run.is_some_and(|r| r.first_block == i) {
+            pm_pos += 1;
+            anchors.push((pm_pos, flat_pos)); // bulletList/orderedList/blockquote enter
+        }
+        if per_block_wrap {
+            pm_pos += 1;
+            anchors.push((pm_pos, flat_pos)); // listItem enter
+        }
+
+        pm_pos += 1;
+        flat_pos += 1;
+        anchors.push((pm_pos, flat_pos)); // block open
+        let len = raw[i].text.encode_utf16().count();
+        pm_pos += len;
+        flat_pos += len;
+        anchors.push((pm_pos, flat_pos)); // block content
+        pm_pos += 1;
+        flat_pos += 1;
+        anchors.push((pm_pos, flat_pos)); // block close
+
+        if per_block_wrap {
+            pm_pos += 1;
+            anchors.push((pm_pos, flat_pos)); // listItem leave
+        }
+        if run.is_some_and(|r| r.last_block == i) {
+            pm_pos += 1;
+            anchors.push((pm_pos, flat_pos)); // bulletList/orderedList/blockquote leave
+        }
+        i += 1;
+    }
+    PosMap::new(anchors)
+}
+
+/// Walks one `TABLE`'s whole subtree (starting at `raw[table_idx]`) for
+/// [`recompute_posmap`], mirroring `crate::import::PlanCtx::push_table`'s
+/// layout exactly under the assumption every cell is a single plain
+/// paragraph (see [`recompute_posmap`]'s doc comment for the accepted
+/// lossy-cell gap this entails). Returns the raw-block index just past the
+/// table's subtree, so the caller can skip over it in one step.
+fn walk_table_for_posmap(
+    raw: &[BlockData],
+    table_idx: usize,
+    pm_pos: &mut usize,
+    flat_pos: &mut usize,
+    anchors: &mut Vec<(usize, usize)>,
+) -> usize {
+    let table_depth = raw[table_idx].depth;
+    let mut end = table_idx + 1;
+    while end < raw.len() && raw[end].depth > table_depth {
+        end += 1;
+    }
+
+    *pm_pos += 1;
+    *flat_pos += 1;
+    anchors.push((*pm_pos, *flat_pos)); // TABLE enter
+
+    let mut r = table_idx + 1;
+    while r < end && raw[r].kind == block::ROW {
+        let row_depth = raw[r].depth;
+        let mut row_end = r + 1;
+        while row_end < end && raw[row_end].depth > row_depth {
+            row_end += 1;
+        }
+        *pm_pos += 1;
+        *flat_pos += 1;
+        anchors.push((*pm_pos, *flat_pos)); // ROW enter
+
+        let mut c = r + 1;
+        while c < row_end && raw[c].kind == block::CELL {
+            *pm_pos += 1;
+            *flat_pos += 1;
+            anchors.push((*pm_pos, *flat_pos)); // CELL enter
+            *pm_pos += 1;
+            *flat_pos += 1;
+            anchors.push((*pm_pos, *flat_pos)); // synthetic PARAGRAPH enter
+            let len = raw
+                .get(c + 1)
+                .map(|b| b.text.encode_utf16().count())
+                .unwrap_or(0);
+            *pm_pos += len;
+            *flat_pos += len;
+            anchors.push((*pm_pos, *flat_pos)); // cell text
+            *pm_pos += 1;
+            *flat_pos += 1;
+            anchors.push((*pm_pos, *flat_pos)); // synthetic PARAGRAPH leave
+            *pm_pos += 1;
+            *flat_pos += 1;
+            anchors.push((*pm_pos, *flat_pos)); // CELL leave
+            c += 2; // this cell + its inner paragraph entry
+        }
+        *pm_pos += 1;
+        *flat_pos += 1;
+        anchors.push((*pm_pos, *flat_pos)); // ROW leave
+        r = row_end;
+    }
+
+    *pm_pos += 1;
+    *flat_pos += 1;
+    anchors.push((*pm_pos, *flat_pos)); // TABLE leave
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::import_doc;
+    use crate::verify::verify;
+    use serde_json::json;
+    use wordgard_core::block::PARAGRAPH;
+
+    fn doc(children: Value) -> Value {
+        json!({"type": "doc", "content": children})
+    }
+
+    // Brief test case 1: typing "x" mid-paragraph (replace from==to, slice
+    // one text node).
+    #[test]
+    fn typing_inserts_mid_paragraph() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"ab"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let step = json!({
+            "stepType": "replace",
+            "from": 2,
+            "to": 2,
+            "slice": {"content": [{"type":"text","text":"x"}]}
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "axb");
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"axb"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 2: deletion of a 2-char range within one block.
+    #[test]
+    fn deletion_within_one_block() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // Delete "el" (content chars 1..3 -> PM 2..4).
+        let step = json!({"stepType": "replace", "from": 2, "to": 4});
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "hlo");
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hlo"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 3: Enter mid-paragraph (openStart=1/openEnd=1
+    // two-para slice, from==to) -> block splits, kinds [k,k].
+    #[test]
+    fn enter_splits_block_mid_paragraph() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // Split after "hel" (content pos 3 -> PM 4).
+        let step = json!({
+            "stepType": "replace",
+            "from": 4,
+            "to": 4,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[]},
+                    {"type":"paragraph","content":[]}
+                ],
+                "openStart": 1,
+                "openEnd": 1
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 2);
+        let blocks = bridge.editor.blocks(0, 2);
+        assert_eq!(blocks[0].text, "hel");
+        assert_eq!(blocks[1].text, "lo");
+        assert_eq!(blocks[0].kind, PARAGRAPH);
+        assert_eq!(blocks[1].kind, PARAGRAPH);
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hel"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"lo"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 4: backspace join (replace spanning the boundary
+    // with an empty slice) -> two paragraphs join into one.
+    #[test]
+    fn backspace_joins_two_paragraphs() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"world"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(bridge.editor.len(), 14);
+        // No containers in this doc, so PM == flat throughout; (7,8) is the
+        // same boundary editor.rs's own
+        // `backspace_at_block_start_joins_blocks` test exercises directly.
+        let step = json!({"stepType": "replace", "from": 7, "to": 8});
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 1);
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "helloworld");
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"helloworld"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 5: Enter inside a bullet item splits into two bullet
+    // blocks and EXTENDS the containing Bullet run (containers assertion).
+    #[test]
+    fn enter_inside_bullet_extends_run() {
+        let item = |t: &str| json!({"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"bulletList","content":[item("aa"), item("hello")]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 1,
+                rekind: Rekind::Bullet
+            }]
+        );
+        // Split the second item's "hello" after "hel" (PM 12, hand-derived
+        // in .superpowers/sdd/pmb-task-4-report.md). Note: no enclosing
+        // "bulletList" in the slice's own JSON -- it continues the
+        // *existing* list, so the resulting kind must come from the
+        // original block being split, not from this slice's own ancestry.
+        let step = json!({
+            "stepType": "replace",
+            "from": 12,
+            "to": 12,
+            "slice": {
+                "content": [
+                    {"type":"listItem","content":[{"type":"paragraph","content":[]}]},
+                    {"type":"listItem","content":[{"type":"paragraph","content":[]}]}
+                ],
+                "openStart": 2,
+                "openEnd": 2
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 3);
+        let blocks = bridge.editor.blocks(0, 3);
+        assert_eq!(blocks[0].text, "aa");
+        assert_eq!(blocks[1].text, "hel");
+        assert_eq!(blocks[2].text, "lo");
+        assert!(blocks.iter().all(|b| b.kind == block::BULLET));
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 2,
+                rekind: Rekind::Bullet
+            }]
+        );
+
+        let expected = doc(json!([
+            {"type":"bulletList","content":[item("aa"), item("hel"), item("lo")]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 6: addMark bold over a 3-char range; removeMark over
+    // half of it; unknown mark `strike` addMark -> Applied, no-op.
+    #[test]
+    fn add_and_remove_mark_and_unknown_mark_is_noop() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+
+        // addMark bold over "hel" (content 0..3 -> PM 1..4).
+        let add = json!({
+            "stepType": "addMark", "from": 1, "to": 4, "mark": {"type": "bold"}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &add, 1, 2000).unwrap(),
+            StepOutcome::Applied
+        );
+
+        // removeMark over half of it: "he" (content 0..2 -> PM 1..3).
+        let remove = json!({
+            "stepType": "removeMark", "from": 1, "to": 3, "mark": {"type": "bold"}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &remove, 1, 3000).unwrap(),
+            StepOutcome::Applied
+        );
+
+        // Unknown mark: Applied, no-op.
+        let strike = json!({
+            "stepType": "addMark", "from": 1, "to": 4, "mark": {"type": "strike"}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &strike, 1, 4000).unwrap(),
+            StepOutcome::Applied
+        );
+
+        assert!(bridge.editor.validate());
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "hello");
+        // Only "l" (index 2..3) should still be bold.
+        let bold_ranges: Vec<(usize, usize)> = {
+            let mut out = Vec::new();
+            let mut pos = 0usize;
+            for &(len, _author, mask) in &blocks[0].spans {
+                let len = len as usize;
+                if mask & Marks::BOLD != 0 {
+                    out.push((pos, pos + len));
+                }
+                pos += len;
+            }
+            out
+        };
+        assert_eq!(bold_ranges, vec![(2, 3)]);
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[
+                {"type":"text","text":"he"},
+                {"type":"text","text":"l","marks":[{"type":"bold"}]},
+                {"type":"text","text":"lo"}
+            ]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 7: multi-block paste -- replace with a slice of two
+    // full paragraphs (openStart=0/openEnd=0) between blocks.
+    #[test]
+    fn multi_block_paste_between_blocks() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"bb"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // Gap between the two paragraphs; no containers, so PM == flat (4).
+        let step = json!({
+            "stepType": "replace",
+            "from": 4,
+            "to": 4,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"dd"}]}
+                ],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 4);
+        let blocks = bridge.editor.blocks(0, 4);
+        assert_eq!(blocks[0].text, "aa");
+        assert_eq!(blocks[1].text, "cc");
+        assert_eq!(blocks[2].text, "dd");
+        assert_eq!(blocks[3].text, "bb");
+        assert!(blocks.iter().all(|b| b.kind == PARAGRAPH));
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"dd"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"bb"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Brief test case 8: attribution -- steps applied with author 42 carry
+    // author 42 over the affected text (query via blocks()).
+    #[test]
+    fn attribution_carries_step_author() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"ab"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let step = json!({
+            "stepType": "replace",
+            "from": 2,
+            "to": 2,
+            "slice": {"content": [{"type":"text","text":"Z"}]}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step, 42, 2000).unwrap(),
+            StepOutcome::Applied
+        );
+        assert!(bridge.editor.validate());
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "aZb");
+        // spans: (len, author, marks) runs over the block's content.
+        let authors: Vec<(u32, u16)> = blocks[0]
+            .spans
+            .iter()
+            .map(|&(len, author, _mask)| (len, author))
+            .collect();
+        assert_eq!(authors, vec![(1, 1), (1, 42), (1, 1)]);
+    }
+
+    // Author id above u16::MAX must be rejected, mirroring import_doc.
+    #[test]
+    fn author_out_of_range_rejected() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hi"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let step = json!({"stepType": "addMark", "from": 1, "to": 2, "mark": {"type": "bold"}});
+        let err = apply_step(&mut bridge, &step, 70_000, 1000).err().unwrap();
+        assert_eq!(err, BridgeError::AuthorOutOfRange(70_000));
+    }
+
+    // An unrecognized/unsupported step type is NeedsResync, never an error
+    // and never mis-applied.
+    #[test]
+    fn unsupported_step_type_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hi"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        for step in [
+            json!({"stepType": "replaceAround", "from": 0, "to": 1, "gapFrom": 0, "gapTo": 1, "insert": 1}),
+            json!({"stepType": "attr", "attr": "level", "value": 2}),
+            json!({}),
+        ] {
+            let outcome = apply_step(&mut bridge, &step, 1, 1000).unwrap();
+            assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        }
+        // Untouched: NeedsResync must never mutate the doc.
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), "hi");
+    }
+
+    // A slice containing a table node is out of v1's native scope.
+    #[test]
+    fn replace_slice_with_table_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let step = json!({
+            "stepType": "replace",
+            "from": 4,
+            "to": 4,
+            "slice": {
+                "content": [{"type":"table","content":[
+                    {"type":"tableRow","content":[
+                        {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"x"}]}]}
+                    ]}
+                ]}],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 1000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), "aa");
+    }
+
+    // Sequential steps: the second step's PM coordinates are only valid if
+    // `recompute_posmap`/`recompute_containers` correctly rebuilt state
+    // after the first -- exercises that rebuild end-to-end (the 8 brief
+    // tests above each apply exactly one step, so none alone proves the
+    // rebuild is fed forward correctly into a *second* step).
+    #[test]
+    fn sequential_steps_rely_on_rebuilt_posmap() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"ac"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // Step 1: insert "b" between "a"/"c" -> "abc" (PM 2).
+        let step1 = json!({
+            "stepType": "replace", "from": 2, "to": 2,
+            "slice": {"content": [{"type":"text","text":"b"}]}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step1, 1, 2000).unwrap(),
+            StepOutcome::Applied
+        );
+        assert_eq!(bridge.editor.blocks(0, 1)[0].text, "abc");
+
+        // Step 2: PM position computed against the *post-step-1* doc
+        // ("abc"): insert "d" after "abc" (PM content-start 1 + len 3 = 4).
+        let step2 = json!({
+            "stepType": "replace", "from": 4, "to": 4,
+            "slice": {"content": [{"type":"text","text":"d"}]}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step2, 1, 3000).unwrap(),
+            StepOutcome::Applied
+        );
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.blocks(0, 1)[0].text, "abcd");
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"abcd"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // `recompute_posmap`'s table-walking branch (`walk_table_for_posmap`)
+    // isn't exercised by any of the 8 brief tests (none apply a step to a
+    // doc containing a table) -- exercise it directly: a step edits a
+    // paragraph *before* a table, forcing a posmap rebuild that must walk
+    // straight through the table's own subtree to keep everything *after*
+    // it (a second paragraph) correctly addressable by a following step.
+    #[test]
+    fn posmap_rebuild_walks_past_a_table() {
+        let cell = |t: &str| json!({"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"table","content":[
+                {"type":"tableRow","content":[cell("X")]}
+            ]},
+            {"type":"paragraph","content":[{"type":"text","text":"bb"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+
+        // Step 1: append "!" to "aa" (PM content-start 1 + len 2 = 3) ->
+        // forces containers/posmap to rebuild across the table.
+        let step1 = json!({
+            "stepType": "replace", "from": 3, "to": 3,
+            "slice": {"content": [{"type":"text","text":"!"}]}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step1, 1, 2000).unwrap(),
+            StepOutcome::Applied
+        );
+
+        // Step 2: PM position computed against the *post-step-1* doc --
+        // para1(open+"aa!"+close = 5) + table(TABLE+ROW+CELL+PARA opens(4)
+        // + "X"(1) + PARA+CELL+ROW+TABLE closes(4) = 9) + para2 open(1) =
+        // 15, the content-start of "bb". Only correct if the rebuilt
+        // `PosMap` walked the table's true PM cost, not skipped/miscounted
+        // it.
+        let step2 = json!({
+            "stepType": "replace", "from": 15, "to": 15,
+            "slice": {"content": [{"type":"text","text":"Z"}]}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step2, 1, 3000).unwrap(),
+            StepOutcome::Applied
+        );
+        assert!(bridge.editor.validate());
+
+        let all = bridge.editor.blocks(0, bridge.editor.block_count());
+        assert_eq!(all.first().unwrap().text, "aa!");
+        assert_eq!(all.last().unwrap().text, "Zbb");
+        let cell_texts: Vec<&str> = all
+            .iter()
+            .filter(|b| b.kind == block::CELL)
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(cell_texts, vec!["X"]);
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa!"}]},
+            {"type":"table","content":[
+                {"type":"tableRow","content":[cell("X")]}
+            ]},
+            {"type":"paragraph","content":[{"type":"text","text":"Zbb"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+}

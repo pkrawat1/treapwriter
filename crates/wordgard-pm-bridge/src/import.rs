@@ -157,9 +157,19 @@ pub(crate) struct PlanResult {
 
 /// Tracks block-creation order, the active re-kind run, and the running
 /// PM/flat anchor walk (see `crate::posmap`) while walking.
+///
+/// `pub(crate)` (struct + `plan` field only): `crate::steps` reuses
+/// [`walk_block_sequence`] to flatten a `replace` step's slice content with
+/// the exact same classifier/flattening logic import uses for a whole doc
+/// (see that module's doc comment), starting from a fresh
+/// `PlanCtx::default()` and reading back only `ctx.plan` — the position/
+/// container-run bookkeeping in the other fields is meaningless for a
+/// slice walked in isolation (it isn't anchored to any real document
+/// position), so those fields stay private and are simply discarded by
+/// that caller.
 #[derive(Default)]
-struct PlanCtx {
-    plan: Vec<PlanNode>,
+pub(crate) struct PlanCtx {
+    pub(crate) plan: Vec<PlanNode>,
     containers: Vec<ContainerRun>,
     next_block_idx: usize,
     current_run: Option<(Rekind, usize, usize)>,
@@ -336,7 +346,13 @@ impl PlanCtx {
 /// "what's the nearest re-kinding ancestor" ourselves): `classify_node`
 /// only ever produces `QUOTE`/`BULLET`/`ORDERED` via exactly this
 /// ancestry-driven re-kinding, never any other way.
-fn rekind_of_kind(kind: u8) -> Rekind {
+///
+/// `pub(crate)`: `crate::steps` reuses this to recompute `Bridge::containers`
+/// from a block's *current* kind after a native step, rather than only ever
+/// deriving it from a JSON walk (see that module's doc comment for why
+/// kind-based regrouping is exact, not approximate, for the step vocabulary
+/// this crate natively applies).
+pub(crate) fn rekind_of_kind(kind: u8) -> Rekind {
     if kind == block::BULLET {
         Rekind::Bullet
     } else if kind == block::ORDERED {
@@ -351,7 +367,7 @@ fn rekind_of_kind(kind: u8) -> Rekind {
 /// PM node type names this bridge's kit subset recognizes (schema_map's
 /// match arms). Anything else is imported best-effort and recorded in
 /// [`ImportReport::unknown_nodes`].
-fn is_known_type(type_name: &str) -> bool {
+pub(crate) fn is_known_type(type_name: &str) -> bool {
     matches!(
         type_name,
         "doc" | "paragraph"
@@ -377,7 +393,10 @@ fn is_known_type(type_name: &str) -> bool {
 /// plus mark runs. Unknown marks are dropped (never an error) and recorded;
 /// unknown inline node types still contribute one [`PLACEHOLDER`] unit so
 /// position math stays consistent, and are also recorded.
-fn flatten_inline(nodes: &[Value], report: &mut ImportReport) -> (String, Vec<(usize, usize, u8)>) {
+pub(crate) fn flatten_inline(
+    nodes: &[Value],
+    report: &mut ImportReport,
+) -> (String, Vec<(usize, usize, u8)>) {
     let mut text = String::new();
     let mut runs: Vec<(usize, usize, u8)> = Vec::new();
     for node in nodes {
@@ -566,7 +585,11 @@ fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport
 
 /// Walks a sequence of block-level PM nodes (the `content` array of `doc`,
 /// `listItem`, `blockquote`, or a list itself) in document order.
-fn walk_block_sequence(
+///
+/// `pub(crate)`: `crate::steps` calls this directly on a `replace` step's
+/// slice `content` array (itself exactly such a sequence — see
+/// [`PlanCtx`]'s doc comment for why reusing it here is safe).
+pub(crate) fn walk_block_sequence(
     nodes: &[Value],
     ancestry: &mut Vec<String>,
     ctx: &mut PlanCtx,
