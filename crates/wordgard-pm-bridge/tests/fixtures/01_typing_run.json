@@ -1,0 +1,124 @@
+{
+  "name": "01_typing_run",
+  "source": "prosemirror",
+  "doc_before": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello world"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "json": {
+        "stepType": "replace",
+        "from": 12,
+        "to": 12,
+        "slice": {
+          "content": [
+            {
+              "type": "text",
+              "text": "!"
+            }
+          ]
+        }
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello world!"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "json": {
+        "stepType": "replace",
+        "from": 13,
+        "to": 13,
+        "slice": {
+          "content": [
+            {
+              "type": "text",
+              "text": " Nice to"
+            }
+          ]
+        }
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello world! Nice to"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "json": {
+        "stepType": "replace",
+        "from": 21,
+        "to": 21,
+        "slice": {
+          "content": [
+            {
+              "type": "text",
+              "text": " see you"
+            }
+          ]
+        }
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello world! Nice to see you"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "doc_after": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello world! Nice to see you"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "name": "10_wrap_in_blockquote_needs_resync",
+  "source": "prosemirror",
+  "doc_before": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Quote me"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "json": {
+        "stepType": "replaceAround",
+        "from": 0,
+        "to": 10,
+        "gapFrom": 0,
+        "gapTo": 10,
+        "insert": 1,
+        "slice": {
+          "content": [
+            {
+              "type": "blockquote"
+            }
+          ]
+        },
+        "structure": true
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "blockquote",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Quote me"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "doc_after": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "blockquote",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Quote me"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

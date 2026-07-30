@@ -1,0 +1,103 @@
+{
+  "name": "06_set_block_type_para_to_heading",
+  "source": "prosemirror",
+  "doc_before": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Convert me"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "stay put"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "json": {
+        "stepType": "replaceAround",
+        "from": 0,
+        "to": 12,
+        "gapFrom": 1,
+        "gapTo": 11,
+        "insert": 1,
+        "slice": {
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "level": 2
+              }
+            }
+          ]
+        },
+        "structure": true
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "level": 2
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Convert me"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "stay put"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "doc_after": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 2
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Convert me"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "stay put"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,119 @@
+{
+  "name": "04_marks_add_remove",
+  "source": "prosemirror",
+  "doc_before": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello world"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "json": {
+        "stepType": "addMark",
+        "mark": {
+          "type": "bold"
+        },
+        "from": 1,
+        "to": 6
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "bold"
+                  }
+                ],
+                "text": "hello"
+              },
+              {
+                "type": "text",
+                "text": " world"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "json": {
+        "stepType": "removeMark",
+        "mark": {
+          "type": "bold"
+        },
+        "from": 1,
+        "to": 4
+      },
+      "author": 1,
+      "doc_after_step": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "hel"
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "bold"
+                  }
+                ],
+                "text": "lo"
+              },
+              {
+                "type": "text",
+                "text": " world"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "doc_after": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "hel"
+          },
+          {
+            "type": "text",
+            "marks": [
+              {
+                "type": "bold"
+              }
+            ],
+            "text": "lo"
+          },
+          {
+            "type": "text",
+            "text": " world"
+          }
+        ]
+      }
+    ]
+  }
+}
