@@ -99,9 +99,12 @@
 //! `gapFrom == from && gapTo == to` instead (wrapping inserts a container
 //! *around* a range rather than swapping one block's own type) — is
 //! `NeedsResync`, never guessed at. See [`handle_replace_around`]'s doc
-//! comment for kind resolution (including the heading-level clamp) and why
-//! `posmap`/`containers` still need the full [`finish_replace`] rebuild even
-//! though no sentinel moves.
+//! comment for kind resolution (including the heading-level clamp), the
+//! container-run gate that keeps this fast path from silently corrupting
+//! posmap positions for a target inside a Bullet/Ordered/Quote run, and why
+//! `posmap`/`containers` still go through the full [`finish_replace`]
+//! rebuild for whatever stays on the fast path even though no sentinel
+//! moves.
 
 use serde_json::Value;
 
@@ -705,37 +708,60 @@ fn recognize_set_block_type(step_json: &Value) -> Option<(usize, usize, Value)> 
 
 /// `replaceAround`'s only natively-handled shape: [`recognize_set_block_type`]'s
 /// single-block `setBlockType`. On a match, maps the gap (the converted
-/// block's own PM content range) through the `PosMap` and calls
-/// `Editor::set_block_kind` over the mapped flat range — `set_block_kind`
-/// itself resolves "which block(s) does this flat range touch" (here,
-/// always exactly the one block the gap belongs to), mirroring how
-/// `crate::import::realize` and `handle_block_replace` both already call it
-/// with a `(content_start, content_start)` point inside a single block's
-/// content rather than needing the block's own index.
+/// block's own PM content range) through the `PosMap` to find which block
+/// it targets.
 ///
-/// The new kind comes from the same [`classify_node`] the importer's whole-
-/// document walk uses (so a `heading`'s `level` attr clamps identically —
-/// the brief's explicit requirement — and `paragraph`/`codeBlock` map the
-/// same way), called with an *empty* ancestry chain: a standalone
-/// `replaceAround` step JSON carries no ancestry the way `import_doc`'s tree
-/// walk does, so a `paragraph` target always resolves to plain `PARAGRAPH`
-/// here, even if the block being converted is currently part of an active
-/// Bullet/Ordered/Quote `ContainerRun`. Accepted v1 approximation,
-/// consistent with `classify_node`'s own existing rule that a `heading` is
-/// *never* re-kinded by list/quote ancestry either — real `setBlockType`
-/// targets are only ever `paragraph`/`heading`/`codeBlock` (none of which
-/// `rekind_of_kind` treats as a container re-kind target), so the practical
-/// effect is just that converting *out of* an active run always drops the
-/// block from it; nothing this crate's `NeedsResync`/`resync` fallback
-/// can't recover if it ever mattered enough to notice via `verify`.
+/// **Container-run gate** (post-Task-5 review finding): if that block is
+/// currently part of *any* `Bridge::containers` run (Bullet/Ordered/Quote),
+/// this returns `NeedsResync("setBlockType inside a container run")` before
+/// touching anything. Real `Transform::setBlockType` only ever swaps the
+/// target block's own node type in place — a surrounding `listItem`/
+/// `blockquote` is untouched — but this crate has no "parent" concept of
+/// its own; container membership is inferred entirely from adjacent
+/// same-kind blocks (`recompute_containers`). A kind change *inside* a run
+/// breaks that same-kind adjacency, and the post-edit rebuild (still run
+/// via [`finish_replace`] below for whatever stays on the fast path) then
+/// diverges from real PM structure:
+/// - **Quote**: reviewer-measured on a 3-paragraph blockquote with the
+///   middle item retyped — the run splits into two single-block Quote runs
+///   straddling it, each contributing its own spurious `blockquote` enter/
+///   leave anchor. The next item's content anchors land at flat 10/14
+///   instead of the correct 11/16 — silent corruption, not a rounding
+///   quirk.
+/// - **Bullet/Ordered**: every item also costs a per-block `listItem` wrap
+///   (`per_block_wrap` in `recompute_posmap`). Retyping an *interior* item
+///   drops that wrap's cost (-2) but the split-run rebuild's spurious
+///   enter/leave straddling it happens to add the same cost back (+2), so
+///   posmap positions after the run come out correct *by coincidence* —
+///   not a property this gate relies on. Retyping an *edge* item (first/
+///   last of the run) only gets one side of that cancellation: real PM
+///   keeps the block inside its `listItem`, but the derived run
+///   permanently drops 2 PM units from every anchor after it. Both shapes
+///   reach this same function, and only one of them happens to cancel —
+///   so the gate doesn't special-case "interior Bullet/Ordered" as safe;
+///   one rule, no silent corruption either way.
 ///
-/// A kind change never moves a sentinel, but it can change which
-/// `ContainerRun` a block belongs to (dropping out of one, per the above) —
-/// so `posmap`/`containers` still go through the exact same
-/// [`finish_replace`] rebuild a mutating `replace` step uses, per the
-/// brief's explicit "containers derive from kinds via recompute — reuse the
-/// existing recompute path" instruction, rather than a new bespoke
-/// container-patching path.
+/// `QUOTE` specifically can never dodge this gate: `recompute_containers`
+/// never leaves a `QUOTE`-kind block outside some run (a lone one still
+/// gets its own single-block `ContainerRun`), so there's no "bare quote
+/// block" case left on the fast path, unlike bare paragraph/heading/code.
+///
+/// The new kind (for whatever stays on the fast path) comes from the same
+/// [`classify_node`] the importer's whole-document walk uses (so a
+/// `heading`'s `level` attr clamps identically — the brief's explicit
+/// requirement — and `paragraph`/`codeBlock` map the same way), called with
+/// an *empty* ancestry chain — safe now specifically because the gate above
+/// already excludes every target that could otherwise have been re-kinded
+/// by ancestry.
+///
+/// A kind change that reaches [`Editor::set_block_kind`] here can never
+/// move a sentinel and, post-gate, can never add or remove the block from a
+/// container run either (its old kind wasn't Bullet/Ordered/Quote, and
+/// `classify_node` with empty ancestry can't produce one of those for a
+/// real `setBlockType` target) — so [`finish_replace`]'s rebuild is
+/// provably a no-op on this path now. Kept anyway rather than special-cased
+/// away: it's cheap relative to the rest of the step, and matches every
+/// other kind-mutating path's "recompute, don't patch" discipline.
 fn handle_replace_around(
     bridge: &mut Bridge,
     step_json: &Value,
@@ -758,6 +784,16 @@ fn handle_replace_around(
     };
 
     let (flat_from, flat_to) = mapped_range(bridge, gap_from_pm, gap_to_pm);
+
+    let target_block = bridge.editor.block_at(flat_from);
+    if bridge
+        .containers
+        .iter()
+        .any(|run| run.first_block <= target_block && target_block <= run.last_block)
+    {
+        return StepOutcome::NeedsResync("setBlockType inside a container run");
+    }
+
     bridge
         .editor
         .set_block_kind(flat_from, flat_to, kind, author16, time);
@@ -1892,5 +1928,200 @@ mod tests {
         ));
 
         assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+    }
+
+    // ------------------------------------------------------------------
+    // Post-Task-5 review: setBlockType targeting a block inside an active
+    // Bullet/Ordered/Quote `ContainerRun` must gate to `NeedsResync` before
+    // any mutation -- see `handle_replace_around`'s doc comment for the full
+    // derivation of why the post-edit kind-adjacency rebuild otherwise
+    // silently diverges from real PM structure.
+    // ------------------------------------------------------------------
+
+    // Reviewer's repro: a 3-paragraph blockquote, setBlockType on the
+    // MIDDLE item ("two" -> heading). Pre-fix this returned `Applied` and
+    // silently corrupted posmap for everything after the run (measured:
+    // the third item's content anchors landed at flat 10/14 instead of the
+    // correct 11/16). Must now be `NeedsResync`, the editor must stay
+    // completely unmutated, and the posmap must still map the third item's
+    // real PM content range to the correct flat range (proving the never-
+    // reached `finish_replace` rebuild left it untouched).
+    #[test]
+    fn set_block_type_quote_interior_item_needs_resync() {
+        let pm = doc(json!([
+            {"type":"blockquote","content":[
+                {"type":"paragraph","content":[{"type":"text","text":"one"}]},
+                {"type":"paragraph","content":[{"type":"text","text":"two"}]},
+                {"type":"paragraph","content":[{"type":"text","text":"three"}]}
+            ]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 2,
+                rekind: Rekind::Quote
+            }]
+        );
+        let before_text = bridge.editor.text_content(0, bridge.editor.len());
+        let before_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        let before_containers = bridge.containers.clone();
+
+        // PM layout: blockquote-open(0->1), para1(open1->2,"one"2->5,
+        // close5->6), para2(open6->7,"two"7->10,close10->11), para3
+        // (open11->12,"three"12->17,close17->18), blockquote-close(18->19).
+        // The middle item's own interior is [7,10), bracketed by from=6/
+        // to=11.
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 6,
+            "to": 11,
+            "gapFrom": 7,
+            "gapTo": 10,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(
+            outcome,
+            StepOutcome::NeedsResync("setBlockType inside a container run")
+        );
+
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before_text,
+            "NeedsResync must never mutate the doc"
+        );
+        let after_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        assert_eq!(after_kinds, before_kinds);
+        assert_eq!(bridge.containers, before_containers);
+
+        // Third item's real PM content range [12,17) must still map to the
+        // correct flat range [11,16) -- finish_replace was never reached,
+        // so posmap is exactly what import_doc produced.
+        assert_eq!(bridge.posmap.pm_to_flat(12), 11);
+        assert_eq!(bridge.posmap.pm_to_flat(17), 16);
+
+        assert_eq!(verify(&bridge, &pm), vec![]);
+    }
+
+    // Bullet 3-item list, setBlockType on the MIDDLE item: gated to
+    // NeedsResync (not Applied), even though this exact interior-item shape
+    // happens to leave posmap positions numerically correct after the run
+    // (the missing per-item `listItem` cost and the spurious split-run
+    // enter/leave cancel exactly for an interior item -- see
+    // `handle_replace_around`'s doc comment). That cancellation is a
+    // coincidence of this one shape, not a property the gate should
+    // special-case around: the edge-item test right below proves it
+    // doesn't generalize.
+    #[test]
+    fn set_block_type_bullet_interior_item_needs_resync() {
+        let item = |t: &str| json!({"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"bulletList","content":[item("aa"), item("bb"), item("cc")]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 2,
+                rekind: Rekind::Bullet
+            }]
+        );
+        let before_text = bridge.editor.text_content(0, bridge.editor.len());
+        let before_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        let before_containers = bridge.containers.clone();
+
+        // PM layout: bulletList-open(0->1), item0(listItem1->2,para2->3,
+        // "aa"3->5,paraClose5->6,listItemClose6->7), item1(listItem7->8,
+        // para8->9,"bb"9->11,paraClose11->12,listItemClose12->13), item2
+        // (listItem13->14,para14->15,"cc"15->17,paraClose17->18,
+        // listItemClose18->19), bulletList-close(19->20). Item1's own
+        // paragraph interior is [9,11), bracketed by from=8/to=12.
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 8,
+            "to": 12,
+            "gapFrom": 9,
+            "gapTo": 11,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(
+            outcome,
+            StepOutcome::NeedsResync("setBlockType inside a container run")
+        );
+
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before_text
+        );
+        let after_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        assert_eq!(after_kinds, before_kinds);
+        assert_eq!(bridge.containers, before_containers);
+        assert_eq!(verify(&bridge, &pm), vec![]);
+    }
+
+    // Edge case: the FIRST item of the same 3-item bullet list. Unlike the
+    // interior item above, retyping an edge item does NOT numerically
+    // cancel out (real PM keeps the block inside its `listItem`; the
+    // derived run permanently drops 2 PM units from every anchor after it)
+    // -- but the gate doesn't need to know that distinction: it catches
+    // every in-run target uniformly, edge or interior alike.
+    #[test]
+    fn set_block_type_bullet_edge_item_needs_resync() {
+        let item = |t: &str| json!({"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"bulletList","content":[item("aa"), item("bb"), item("cc")]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before_text = bridge.editor.text_content(0, bridge.editor.len());
+        let before_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        let before_containers = bridge.containers.clone();
+
+        // Item0's own paragraph interior is [3,5) (bulletList-open(0->1),
+        // listItem-open(1->2), para-open(2->3), "aa"(3->5), para-close
+        // (5->6)), bracketed by from=2/to=6.
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 2,
+            "to": 6,
+            "gapFrom": 3,
+            "gapTo": 5,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(
+            outcome,
+            StepOutcome::NeedsResync("setBlockType inside a container run")
+        );
+
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before_text
+        );
+        let after_kinds: Vec<u8> = (0..bridge.editor.block_count())
+            .map(|i| bridge.editor.block_kind(i))
+            .collect();
+        assert_eq!(after_kinds, before_kinds);
+        assert_eq!(bridge.containers, before_containers);
+        assert_eq!(verify(&bridge, &pm), vec![]);
     }
 }
