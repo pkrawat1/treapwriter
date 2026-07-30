@@ -17,6 +17,7 @@ use wordgard_core::block;
 use wordgard_core::marks::Marks;
 use wordgard_core::Editor;
 
+use crate::posmap::PosMap;
 use crate::schema_map::{classify_node, map_mark, NodeCategory, Rekind, PLACEHOLDER};
 
 /// Errors from [`import_doc`]. Two cases: a malformed root node
@@ -49,10 +50,12 @@ impl std::fmt::Display for BridgeError {
 impl std::error::Error for BridgeError {}
 
 /// The shadow document plus the side structure `blocks()` alone can't
-/// reconstruct. `posmap` is a stub (`()`) until Task 3 lands `PosMap`.
+/// reconstruct: `posmap` translates PM JSON positions to/from this editor's
+/// flat positions (see `crate::posmap`); `containers` records list/quote
+/// run structure (below).
 pub struct Bridge {
     pub editor: Editor,
-    pub posmap: (),
+    pub posmap: PosMap,
     pub containers: Vec<ContainerRun>,
 }
 
@@ -127,28 +130,76 @@ pub(crate) struct CellPlan {
 /// are directly comparable.
 pub(crate) type FlatBlock = (u8, String, Vec<(usize, usize, u8)>);
 
-/// Output of the pure PM-JSON walk: [`import_doc`] uses all three fields;
+/// Output of the pure PM-JSON walk: [`import_doc`] uses all four fields;
 /// [`crate::verify::verify`] only needs `plan` (via [`flatten_plan`]).
 pub(crate) struct PlanResult {
     pub(crate) plan: Vec<PlanNode>,
     pub(crate) containers: Vec<ContainerRun>,
     pub(crate) report: ImportReport,
+    /// Raw `(pm_pos, flat_pos)` anchor list, in walk order — handed to
+    /// [`PosMap::new`] by [`import_doc`]. See `crate::posmap`.
+    pub(crate) anchors: Vec<(usize, usize)>,
 }
 
-/// Tracks block-creation order and the active re-kind run while walking.
+/// Tracks block-creation order, the active re-kind run, and the running
+/// PM/flat anchor walk (see `crate::posmap`) while walking.
 #[derive(Default)]
 struct PlanCtx {
     plan: Vec<PlanNode>,
     containers: Vec<ContainerRun>,
     next_block_idx: usize,
     current_run: Option<(Rekind, usize, usize)>,
+    /// Running PM position (Global Constraints cost model: `doc`'s own
+    /// boundary uncounted — never touched here since nothing in this walk
+    /// represents `doc` itself; every other non-leaf costs +1 to enter/+1
+    /// to leave; text costs its UTF-16 length; leaf atoms cost 1, already
+    /// folded into a leaf's flattened `text` length by
+    /// [`flatten_inline`]'s `PLACEHOLDER` substitution).
+    pm_pos: usize,
+    /// Running flat position (schema mapping cost table: a block's open/
+    /// close sentinel pair costs +1/+1, same as its PM enter/leave; a
+    /// transparent container costs 0; text/atoms are unit-compatible with
+    /// their PM cost, so a leaf's whole span keeps one constant `flat - pm`
+    /// offset — see `crate::posmap`'s module doc comment).
+    flat_pos: usize,
+    /// One `(pm_pos, flat_pos)` per node boundary crossed so far, in walk
+    /// (hence `pm`) order. Handed to [`PosMap::new`] once the walk finishes.
+    anchors: Vec<(usize, usize)>,
 }
 
 impl PlanCtx {
+    fn push_anchor(&mut self) {
+        self.anchors.push((self.pm_pos, self.flat_pos));
+    }
+
+    /// Crosses a transparent container's boundary (`bulletList`/
+    /// `orderedList`/`listItem`/`blockquote` open or close): PM +1, flat
+    /// unchanged.
+    fn enter_or_leave_transparent(&mut self) {
+        self.pm_pos += 1;
+        self.push_anchor();
+    }
+
     fn push_leaf(&mut self, kind: u8, text: String, mark_runs: Vec<(usize, usize, u8)>) {
         let idx = self.next_block_idx;
         self.next_block_idx += 1;
         self.record_run(idx, rekind_of_kind(kind));
+
+        // Enter (open sentinel): PM +1, flat +1.
+        self.pm_pos += 1;
+        self.flat_pos += 1;
+        self.push_anchor();
+        // Content: unit-compatible in both spaces (inline atoms already
+        // folded into `text` as one PLACEHOLDER unit each).
+        let content_len = text.encode_utf16().count();
+        self.pm_pos += content_len;
+        self.flat_pos += content_len;
+        self.push_anchor();
+        // Leave (close sentinel): PM +1, flat +1.
+        self.pm_pos += 1;
+        self.flat_pos += 1;
+        self.push_anchor();
+
         self.plan.push(PlanNode::Leaf {
             kind,
             text,
@@ -161,8 +212,52 @@ impl PlanCtx {
     /// `Editor::insert_table`'s doc comment for that exact shape. None of
     /// them participate in a bullet/ordered/quote run (a table is never a
     /// re-kind target), so this just closes whatever run was active.
+    ///
+    /// Anchor walk mirrors that same layout exactly, row-major: TABLE
+    /// enter, then per row (ROW enter, then per cell: CELL enter, a
+    /// synthetic single PARAGRAPH enter/content/leave — `insert_table`
+    /// always creates exactly one, even for an already-lossy multi-
+    /// paragraph cell (see `handle_table`'s own concatenation) — CELL
+    /// leave, ROW leave), TABLE leave.
     fn push_table(&mut self, rows: usize, cols: usize, cells: Vec<CellPlan>) {
         self.flush_run();
+
+        self.pm_pos += 1;
+        self.flat_pos += 1;
+        self.push_anchor(); // TABLE enter
+        for r in 0..rows {
+            self.pm_pos += 1;
+            self.flat_pos += 1;
+            self.push_anchor(); // ROW enter
+            for c in 0..cols {
+                self.pm_pos += 1;
+                self.flat_pos += 1;
+                self.push_anchor(); // CELL enter
+                self.pm_pos += 1;
+                self.flat_pos += 1;
+                self.push_anchor(); // synthetic PARAGRAPH enter
+                let len = cells
+                    .get(r * cols + c)
+                    .map(|c| c.text.encode_utf16().count())
+                    .unwrap_or(0);
+                self.pm_pos += len;
+                self.flat_pos += len;
+                self.push_anchor(); // end of cell text
+                self.pm_pos += 1;
+                self.flat_pos += 1;
+                self.push_anchor(); // synthetic PARAGRAPH leave
+                self.pm_pos += 1;
+                self.flat_pos += 1;
+                self.push_anchor(); // CELL leave
+            }
+            self.pm_pos += 1;
+            self.flat_pos += 1;
+            self.push_anchor(); // ROW leave
+        }
+        self.pm_pos += 1;
+        self.flat_pos += 1;
+        self.push_anchor(); // TABLE leave
+
         self.next_block_idx += 1 + rows + 2 * rows * cols;
         self.plan.push(PlanNode::Table { rows, cols, cells });
     }
@@ -383,9 +478,14 @@ fn walk_one(node: &Value, ancestry: &mut Vec<String>, ctx: &mut PlanCtx, report:
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            // `doc` itself never reaches here (build_plan walks straight
+            // into its children), so every Transparent node seen here is a
+            // real +1 PM boundary cost, per the Global Constraints model.
+            ctx.enter_or_leave_transparent();
             ancestry.push(type_name);
             walk_block_sequence(&children, ancestry, ctx, report);
             ancestry.pop();
+            ctx.enter_or_leave_transparent();
         }
         NodeCategory::Block(kind) => {
             if type_name == "table" {
@@ -440,6 +540,7 @@ pub(crate) fn build_plan(doc_json: &Value) -> Result<PlanResult, BridgeError> {
         plan: ctx.plan,
         containers: ctx.containers,
         report,
+        anchors: ctx.anchors,
     })
 }
 
@@ -605,6 +706,7 @@ pub fn import_doc(
         plan,
         containers,
         report,
+        anchors,
     } = build_plan(doc_json)?;
     let author16 = author as u16;
     let time = time_ms as f64;
@@ -617,7 +719,7 @@ pub fn import_doc(
     Ok((
         Bridge {
             editor,
-            posmap: (),
+            posmap: PosMap::new(anchors),
             containers,
         },
         report,
