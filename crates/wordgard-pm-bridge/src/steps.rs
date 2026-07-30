@@ -41,13 +41,28 @@
 //! `open_end > 0`, still gets a fresh block (elision there only means its
 //! *closing* boundary is borrowed from the document's own pre-existing
 //! close rather than inserted by us — see `handle_block_replace`'s body).
-//! For a piece whose kind is inherited this way (the last piece under
-//! `open_end > 0`), the kind used is the *original* (pre-edit) kind of the
-//! block being split — not that piece's own slice-declared kind — since
-//! both halves of a split continue the very same source block (this also
-//! sidesteps needing any "ambient list/quote ancestry" inference for a
-//! slice like `{"type":"listItem",...}` with no enclosing `bulletList` of
-//! its own, e.g. Enter inside an existing bullet item).
+//! For the last piece under `open_end > 0`, the kind isn't simply "the
+//! piece's own slice-declared kind" *or* simply "the original (pre-edit)
+//! kind of the block being split" — it's whichever of the two the slice
+//! can actually be trusted to declare. Real PM's `Transform.split`
+//! sometimes gives that trailing shell a genuinely different type than the
+//! block being split (`defaultBlockAt`-driven: Enter at a *heading*'s own
+//! end yields a trailing *paragraph*, not a second heading — see the
+//! `09_enter_at_end_of_heading` fixture and this crate's README) — and that
+//! declared type is real, so it's used. But a slice can *also* look like
+//! it's declaring a plain `paragraph` purely because the block being split
+//! is itself an *ancestry-derived* re-kind (QUOTE/BULLET/ORDERED) the
+//! slice's own JSON never restates for an interior split (a `bulletList`
+//! item's or a `blockquote`'s inner paragraph splits as a bare
+//! `{"type":"paragraph",...}` shell either way, with no enclosing list/
+//! quote wrapper in sight) — there, trusting the piece's own (ancestry-
+//! blind) classification would silently kick the new block out of its
+//! container. `Bridge::containers` is exactly the signal already
+//! established for "this block's kind depends on ancestry a slice can't
+//! restate" (see `handle_replace_around`'s container-run gate): the source
+//! block being *in* a container run means fall back to `original_kind`;
+//! not being in one means the slice's own declared kind is genuine and
+//! wins.
 //!
 //! Mismatched elision (`open_start`/`open_end` disagreeing on a single-piece
 //! slice) and a slice containing a `table` node are out of v1's native
@@ -468,12 +483,19 @@ fn handle_block_replace(
         text_for_edit.push('\n');
     }
 
-    // Both halves of an elided split continue the very same pre-existing
-    // block, so its own pre-edit kind (not a piece's own slice-declared
-    // kind) is the only correct source for whichever edge inherits it —
-    // see this module's doc comment. Unused (but harmless to compute) when
-    // `elide_last` is false, e.g. under `widen_both`.
-    let original_kind = bridge.editor.block_kind(bridge.editor.block_at(flat_from));
+    // The block being split, pre-edit — both `original_kind`/
+    // `original_in_container_run` here and `trailing_kind` below read it.
+    // Unused (but harmless to compute) when `elide_last` is false, e.g.
+    // under `widen_both`.
+    let original_block = bridge.editor.block_at(flat_from);
+    let original_kind = bridge.editor.block_kind(original_block);
+    // See this module's doc comment for why container-run membership (not
+    // a fixed rule) decides whether the LAST elided piece trusts its own
+    // slice-declared kind or falls back to `original_kind`.
+    let original_in_container_run = bridge
+        .containers
+        .iter()
+        .any(|run| run.first_block <= original_block && original_block <= run.last_block);
 
     // Under `widen_both`, the edit's own reconstructed trailing boundary
     // also recreates block B's OPEN token (see the `widen_both` comment
@@ -516,7 +538,7 @@ fn handle_block_replace(
         let is_first = i == 0;
         let is_last = i == n - 1;
         if !(is_first && elide_first) {
-            let kind = if is_last && elide_last {
+            let kind = if is_last && elide_last && original_in_container_run {
                 original_kind
             } else {
                 piece.kind
@@ -2123,5 +2145,130 @@ mod tests {
         assert_eq!(after_kinds, before_kinds);
         assert_eq!(bridge.containers, before_containers);
         assert_eq!(verify(&bridge, &pm), vec![]);
+    }
+
+    // Settle-question fixture (Task 4 review / ledger note), grounded in
+    // `tests/fixtures/09_enter_at_end_of_heading.json`'s real PM step:
+    // real `Transform.split` at a heading's own end gives the trailing
+    // piece a genuinely different type (`defaultBlockAt` -> paragraph),
+    // not a second heading. The un-fixed `elide_last` rule (always
+    // `original_kind`) would have produced kinds [H2, H2] here; see this
+    // module's doc comment for the container-run-aware rule that fixes it.
+    #[test]
+    fn enter_at_end_of_heading_yields_trailing_paragraph_not_heading() {
+        let pm = doc(json!([
+            {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Title"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"Body text"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // PM 6 == right after "Title" (heading content.size == 5), the
+        // exact `from`/`to` real PM emits for this split (see the fixture).
+        let step = json!({
+            "stepType": "replace",
+            "from": 6,
+            "to": 6,
+            "slice": {
+                "content": [
+                    {"type":"heading","attrs":{"level":2}},
+                    {"type":"paragraph"}
+                ],
+                "openStart": 1,
+                "openEnd": 1
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 3);
+        let blocks = bridge.editor.blocks(0, 3);
+        assert_eq!(blocks[0].text, "Title");
+        assert_eq!(blocks[0].kind, block::H2);
+        assert_eq!(blocks[1].text, "");
+        assert_eq!(blocks[1].kind, PARAGRAPH, "trailing split of a heading must demote to paragraph, matching real PM");
+        assert_eq!(blocks[2].text, "Body text");
+        assert_eq!(blocks[2].kind, PARAGRAPH);
+
+        let expected = doc(json!([
+            {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Title"}]},
+            {"type":"paragraph","content":[]},
+            {"type":"paragraph","content":[{"type":"text","text":"Body text"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Defensive counterpart: unlike a bare heading, a paragraph inside a
+    // blockquote (QUOTE kind, only ever produced via container-run
+    // ancestry — see `handle_replace_around`'s doc comment) has NO genuine
+    // PM node type of its own named "quote"; a plain (non-`atEnd`) interior
+    // split's slice is indistinguishable in shape from a bare paragraph
+    // split (`{"type":"paragraph",...}` shells, no `blockquote` wrapper —
+    // the edit never touches the blockquote's own boundary). Trusting the
+    // slice's own (ancestry-blind) classification here would silently
+    // demote the new trailing block to plain PARAGRAPH, kicking it out of
+    // the quote. The container-run gate must keep both halves QUOTE.
+    #[test]
+    fn enter_mid_blockquote_paragraph_preserves_quote_kind_on_both_sides() {
+        let pm = doc(json!([
+            {"type":"blockquote","content":[
+                {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+            ]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 0,
+                rekind: Rekind::Quote
+            }]
+        );
+        // PM 5 == after "hel" (blockquote-open(0->1) + para-open(1->2) +
+        // "hel"(2->5)): a plain mid-word split, not at the paragraph's own
+        // end, so real PM's `typesAfter` is unset (same type both sides) —
+        // both shells are bare `{"type":"paragraph",...}`, exactly the
+        // "slice looks like it's declaring plain paragraph" shape this
+        // module's doc comment describes.
+        let step = json!({
+            "stepType": "replace",
+            "from": 5,
+            "to": 5,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[]},
+                    {"type":"paragraph","content":[]}
+                ],
+                "openStart": 1,
+                "openEnd": 1
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 2);
+        let blocks = bridge.editor.blocks(0, 2);
+        assert_eq!(blocks[0].text, "hel");
+        assert_eq!(blocks[1].text, "lo");
+        assert_eq!(blocks[0].kind, block::QUOTE);
+        assert_eq!(
+            blocks[1].kind,
+            block::QUOTE,
+            "trailing split of a blockquote paragraph must stay QUOTE, not demote to plain paragraph"
+        );
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 1,
+                rekind: Rekind::Quote
+            }]
+        );
+
+        let expected = doc(json!([
+            {"type":"blockquote","content":[
+                {"type":"paragraph","content":[{"type":"text","text":"hel"}]},
+                {"type":"paragraph","content":[{"type":"text","text":"lo"}]}
+            ]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
     }
 }
