@@ -19,20 +19,29 @@ use wordgard_core::Editor;
 
 use crate::schema_map::{classify_node, map_mark, NodeCategory, Rekind, PLACEHOLDER};
 
-/// Errors from [`import_doc`]. Currently only a malformed root node; the
-/// rest of the walk is deliberately infallible (unknown/missing shapes
-/// degrade to best-effort defaults + an [`ImportReport`] entry, mirroring
-/// wordgard-core's own "coerce, never reject mid-collab" philosophy — see
-/// `schema.rs::coerce`).
+/// Errors from [`import_doc`]. Two cases: a malformed root node
+/// (`InvalidDoc`) and an `author` id that doesn't fit `wordgard_core`'s
+/// `AuthorId = u16` (`AuthorOutOfRange`). The rest of the walk is
+/// deliberately infallible (unknown/missing shapes degrade to best-effort
+/// defaults + an [`ImportReport`] entry, mirroring wordgard-core's own
+/// "coerce, never reject mid-collab" philosophy — see `schema.rs::coerce`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeError {
     InvalidDoc(String),
+    /// The `author` passed to [`import_doc`] exceeds `u16::MAX`, the range
+    /// `wordgard_core::Editor`'s `AuthorId` can represent. Rejected rather
+    /// than silently wrapped: wrapping would misattribute imported content
+    /// to the wrong author id, a mistake no downstream check could catch.
+    AuthorOutOfRange(u32),
 }
 
 impl std::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BridgeError::InvalidDoc(msg) => write!(f, "invalid PM doc JSON: {msg}"),
+            BridgeError::AuthorOutOfRange(author) => {
+                write!(f, "author id {author} exceeds u16::MAX")
+            }
         }
     }
 }
@@ -51,6 +60,12 @@ pub struct Bridge {
 /// container — the flat doc alone can't tell "one list of 3 items" from
 /// "3 adjacent lists of 1"; this does. `first_block`/`last_block` are block
 /// *indices* (as in `Editor::block_at`/`blocks()`), inclusive.
+///
+/// These index the *raw*, unfiltered `Editor::blocks()` sequence — unlike
+/// `crate::verify::Divergence`'s `block` field, which indexes the
+/// *filtered*, PM-comparable sequence (TABLE/ROW wrappers and CELL-duplicate
+/// paragraphs skipped; see that enum's doc comment). The two spaces only
+/// coincide when the document has no tables — don't compare them directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContainerRun {
     pub first_block: usize,
@@ -59,12 +74,22 @@ pub struct ContainerRun {
 }
 
 /// What the importer had to approximate: marks it dropped (unmapped PM mark
-/// type names, one entry per occurrence) and node types it didn't
-/// recognize (one entry per occurrence, block-level or inline).
+/// type names, one entry per occurrence), node types it didn't recognize
+/// (one entry per occurrence, block-level or inline), and table-cell
+/// content that got flattened without preserving its original structure.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub dropped_marks: Vec<String>,
     pub unknown_nodes: Vec<String>,
+    /// One descriptive entry per table cell whose content was anything
+    /// other than exactly one plain paragraph (multiple paragraphs, zero,
+    /// or some other node type). The cell is still imported via
+    /// concatenation — v1 behavior unchanged, see [`handle_table`] — but
+    /// the cell's internal block structure is lost, and unlike
+    /// `dropped_marks`/`unknown_nodes` this shape is otherwise invisible:
+    /// `verify()` can't catch it because both the "expected" and "got"
+    /// sides of that comparison are derived from the same plan.
+    pub lossy: Vec<String>,
 }
 
 /// One planned unit of the flat document, in document order. Transparent
@@ -256,6 +281,10 @@ fn flatten_inline(nodes: &[Value], report: &mut ImportReport) -> (String, Vec<(u
 /// out of scope for v1 (`insert_table` always gives each cell one plain
 /// PARAGRAPH; see the report for this limitation).
 fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport) {
+    // The TABLE block itself will land here (before any of this table's
+    // blocks are counted) — captured up front so lossy-cell block indices
+    // below can be computed without re-deriving `push_table`'s layout math.
+    let table_block_start = ctx.next_block_idx;
     let rows_json: Vec<Value> = table_node
         .get("content")
         .and_then(Value::as_array)
@@ -264,14 +293,19 @@ fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport
     let rows = rows_json.len();
     let mut cols = 0usize;
     let mut cells: Vec<CellPlan> = Vec::new();
-    for row in &rows_json {
+    // (row, col, paragraph count) per cell whose content isn't exactly one
+    // plain paragraph. Resolving these to block indices needs the table's
+    // final `cols` (the max across all rows), so it's deferred until after
+    // the loop below rather than computed inline.
+    let mut lossy_cells: Vec<(usize, usize, usize)> = Vec::new();
+    for (r, row) in rows_json.iter().enumerate() {
         let cells_json: Vec<Value> = row
             .get("content")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         cols = cols.max(cells_json.len());
-        for cell in &cells_json {
+        for (c, cell) in cells_json.iter().enumerate() {
             let cell_type = cell.get("type").and_then(Value::as_str).unwrap_or("");
             if !is_known_type(cell_type) {
                 report.unknown_nodes.push(cell_type.to_string());
@@ -281,6 +315,11 @@ fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let is_plain_paragraph = cell_children.len() == 1
+                && cell_children[0].get("type").and_then(Value::as_str) == Some("paragraph");
+            if !is_plain_paragraph {
+                lossy_cells.push((r, c, cell_children.len()));
+            }
             let mut text = String::new();
             let mut mark_runs: Vec<(usize, usize, u8)> = Vec::new();
             for child in &cell_children {
@@ -298,6 +337,17 @@ fn handle_table(table_node: &Value, ctx: &mut PlanCtx, report: &mut ImportReport
             }
             cells.push(CellPlan { text, mark_runs });
         }
+    }
+    // Mirrors push_table's own layout: TABLE, then per row ROW + per cell
+    // (CELL, PARAGRAPH) — so cell (r, c)'s CELL block sits at
+    // `table_block_start + 2 + r*(1 + 2*cols) + 2*c` (the `+2` skips this
+    // table's own TABLE and that row's ROW block; each earlier cell in the
+    // row contributes 2 blocks, each earlier row `1 + 2*cols`).
+    for (r, c, paragraph_count) in lossy_cells {
+        let block_index = table_block_start + 2 + r * (1 + 2 * cols) + 2 * c;
+        report.lossy.push(format!(
+            "table cell with {paragraph_count} paragraphs flattened at block index {block_index}"
+        ));
     }
     ctx.push_table(rows, cols, cells);
 }
@@ -536,15 +586,21 @@ fn realize(editor: &mut Editor, plan: &[PlanNode], author: u16, time_ms: f64) {
 /// `set_block_kind`/`insert_table`) takes `AuthorId = u16` and
 /// `time_ms: f64`, not the plan's assumed `u32`/`u64` (see
 /// `crates/wordgard-core/src/change.rs`'s `AuthorId` alias and
-/// `editor.rs`'s method signatures) — both narrow here (`author as u16`,
-/// `time_ms as f64`). An `author` above `u16::MAX` silently wraps; noted as
-/// a discrepancy against the plan rather than patched into core (Global
-/// Constraints: do not modify wordgard-core).
+/// `editor.rs`'s method signatures) — narrowed here (`author as u16`,
+/// `time_ms as f64`). Unlike `time_ms` (whose narrowing is an accepted,
+/// unchecked precision loss — out of scope for this fix), an out-of-range
+/// `author` is rejected up front as [`BridgeError::AuthorOutOfRange`]
+/// rather than silently wrapped, since wrapping would misattribute
+/// imported content to whatever author id `author as u16` happened to
+/// collide with.
 pub fn import_doc(
     doc_json: &Value,
     author: u32,
     time_ms: u64,
 ) -> Result<(Bridge, ImportReport), BridgeError> {
+    if author > u16::MAX as u32 {
+        return Err(BridgeError::AuthorOutOfRange(author));
+    }
     let PlanResult {
         plan,
         containers,
@@ -753,5 +809,61 @@ mod tests {
         assert_eq!(blocks[0].text, "hi");
         assert!(blocks[0].spans.iter().all(|&(_, _, m)| m == 0));
         assert_eq!(crate::verify::verify(&bridge, &pm), vec![]);
+    }
+
+    // Review finding 1: a table cell with more than one paragraph is still
+    // imported (concatenated, v1 behavior unchanged) but now recorded in
+    // `report.lossy` — verify() stays clean since it's structurally blind to
+    // this (both sides derive from the same plan).
+    #[test]
+    fn table_cell_with_multiple_paragraphs_flattened_and_reported() {
+        let pm = doc(json!([
+            {"type":"table","content":[
+                {"type":"tableRow","content":[
+                    {"type":"tableCell","content":[
+                        {"type":"paragraph","content":[{"type":"text","text":"foo"}]},
+                        {"type":"paragraph","content":[{"type":"text","text":"bar"}]}
+                    ]}
+                ]}
+            ]}
+        ]));
+        let (bridge, report) = import_doc(&pm, 1, 1000).unwrap();
+        assert!(bridge.editor.validate());
+        assert_eq!(report.lossy.len(), 1);
+        assert_eq!(
+            report.lossy[0],
+            "table cell with 2 paragraphs flattened at block index 2"
+        );
+        let all = bridge.editor.blocks(0, bridge.editor.block_count());
+        let cell_texts: Vec<&str> = all
+            .iter()
+            .filter(|b| b.kind == block::CELL)
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(cell_texts, vec!["foobar"]);
+        assert_eq!(crate::verify::verify(&bridge, &pm), vec![]);
+    }
+
+    // Review finding 2: an author id above u16::MAX must be rejected, not
+    // silently wrapped.
+    #[test]
+    fn author_out_of_range_rejected() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hi"}]}
+        ]));
+        let err = import_doc(&pm, 70_000, 1000).err().unwrap();
+        assert_eq!(err, BridgeError::AuthorOutOfRange(70_000));
+    }
+
+    // Review finding 2 boundary: u16::MAX itself is still a valid author id.
+    #[test]
+    fn author_at_u16_max_still_works() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hi"}]}
+        ]));
+        let (bridge, _report) = import_doc(&pm, 65_535, 1000).unwrap();
+        assert!(bridge.editor.validate());
+        let blocks = bridge.editor.blocks(0, 1);
+        assert_eq!(blocks[0].text, "hi");
     }
 }

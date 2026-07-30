@@ -19,6 +19,15 @@ use crate::import::{build_plan, flatten_plan, Bridge, FlatBlock};
 /// A single detected difference between the shadow editor's current state
 /// and a reference ProseMirror doc. An empty `Vec<Divergence>` means the
 /// shadow is faithful — see the module doc comment.
+///
+/// `block` (on every variant that carries one) indexes the *filtered*,
+/// PM-comparable block sequence built by [`flatten_blocks`]/[`flatten_plan`]
+/// — wrapper TABLE/ROW entries and a CELL's duplicate child paragraph are
+/// already skipped, so index `0` is the first entry that actually
+/// corresponds to a PM content node. This is **not** the same space as
+/// `crate::import::ContainerRun`'s `first_block`/`last_block`, which index
+/// the *raw*, unfiltered `Editor::blocks()` sequence (see that struct's doc
+/// comment) — the two only coincide when the document has no tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Divergence {
     TextMismatch {
