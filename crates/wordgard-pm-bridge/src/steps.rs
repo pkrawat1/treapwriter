@@ -119,6 +119,15 @@ pub enum StepOutcome {
 /// represent) is rejected rather than silently wrapped, since wrapping
 /// would misattribute the step's content to whatever author id `author as
 /// u16` happened to collide with.
+///
+/// A `bridge` imported from a doc with any lossy table cell
+/// (`Bridge::lossy_cells`) short-circuits to `NeedsResync` before any
+/// dispatch at all, regardless of `stepType` — see `recompute_posmap`'s
+/// doc comment for why even one native `replace` step on such a doc can't
+/// be trusted (its post-step rebuild can't recover the lossy cell's true
+/// PM cost, silently drifting every position after it for whatever step
+/// comes next). `resync` (Task 5) is the intended way forward once a doc
+/// trips this; this gate just refuses to let native steps run ahead of it.
 pub fn apply_step(
     bridge: &mut Bridge,
     step_json: &Value,
@@ -130,6 +139,10 @@ pub fn apply_step(
     }
     let author16 = author as u16;
     let time = time_ms as f64;
+
+    if bridge.lossy_cells {
+        return Ok(StepOutcome::NeedsResync("import had lossy table cells"));
+    }
 
     let step_type = step_json
         .get("stepType")
@@ -216,9 +229,15 @@ fn handle_replace(bridge: &mut Bridge, step_json: &Value, author16: u16, time: f
     if is_inline_node(&content[0]) {
         handle_inline_replace(bridge, flat_from, flat_to, &content, author16, time);
     } else {
-        handle_block_replace(
+        let outcome = handle_block_replace(
             bridge, flat_from, flat_to, &content, open_start, open_end, author16, time,
         );
+        if matches!(outcome, StepOutcome::NeedsResync(_)) {
+            // Nothing was mutated (see `handle_block_replace`'s own doc
+            // comment for the case this guards) — skip `finish_replace`
+            // entirely rather than rebuild from an unchanged doc.
+            return outcome;
+        }
     }
     finish_replace(bridge);
     StepOutcome::Applied
@@ -314,7 +333,9 @@ struct Piece {
 /// Case B: the slice's content is a sequence of block-level nodes (Enter/
 /// join splits a block into two; a paste inserts one or more whole new
 /// blocks). See this module's doc comment for the full derivation of the
-/// gap/elision/kind-touch rules implemented here.
+/// gap/elision/kind-touch rules implemented here. Returns `NeedsResync`
+/// (never mutating) for the absolute-document-edge case described below;
+/// `Applied` otherwise.
 #[allow(clippy::too_many_arguments)]
 fn handle_block_replace(
     bridge: &mut Bridge,
@@ -325,7 +346,7 @@ fn handle_block_replace(
     open_end: usize,
     author16: u16,
     time: f64,
-) {
+) -> StepOutcome {
     let pieces = flatten_slice_pieces(content);
     let n = pieces.len();
     if n == 0 {
@@ -338,12 +359,39 @@ fn handle_block_replace(
         bridge
             .editor
             .apply_edit(flat_from, flat_to, "", author16, time, None);
-        return;
+        return StepOutcome::Applied;
     }
 
     let elide_first = open_start > 0;
     let elide_last = open_end > 0;
     let pure_caret = flat_from == flat_to;
+
+    // `Editor::apply_edit`'s pure-caret nudge (see the `widen_both`
+    // comment below) still relocates the insertion *inside* the one
+    // adjacent block at the absolute document start/end, same as it does
+    // at an interior gap — but there's no second sentinel on the far side
+    // to widen across there (`\n`-encoding's inherently *paired*
+    // close+open can't reconstruct an unbalanced single-sentinel
+    // removal), so `widen_both` below deliberately excludes this case via
+    // its own `flat_from > 0`/`flat_to < len` guards. Left unhandled,
+    // that silently defeats `will_auto_wrap`'s prediction (computed
+    // below) and splices every piece straight into the neighboring block
+    // instead of giving each its own (review-measured: pasting
+    // `["cc","dd"]` at the very start of a single-paragraph "aa" doc gives
+    // blocks `["cc","ddaa"]`, not `["cc","dd","aa"]`; at the doc end,
+    // `["aacc","dd"]` instead of `["aa","cc","dd"]` — yet still `Applied`.
+    // See `.superpowers/sdd/pmb-task-4-report.md`). Caught here instead,
+    // before any mutation.
+    if pure_caret
+        && !elide_first
+        && !elide_last
+        && (flat_from == 0 || flat_to == bridge.editor.len())
+    {
+        return StepOutcome::NeedsResync(
+            "replace slice would insert a new block at the absolute document start/end",
+        );
+    }
+
     let gap_before = at_gap_before(&bridge.editor, flat_from);
     let gap_after = at_gap_after(&bridge.editor, flat_to);
 
@@ -357,12 +405,12 @@ fn handle_block_replace(
     // Fix: when both edges are non-elided and share one gap position that
     // isn't the absolute document start/end (where only one adjacent
     // sentinel exists, and `\n`-encoding's inherently *paired* close+open
-    // can't reconstruct an unbalanced single-sentinel removal), widen the
-    // edit to explicitly consume and rebuild BOTH adjacent sentinels —
+    // can't reconstruct an unbalanced single-sentinel removal — see the
+    // `NeedsResync` guard above, which handles that case instead), widen
+    // the edit to explicitly consume and rebuild BOTH adjacent sentinels —
     // which also makes `from != to`, sidestepping the nudge entirely (it
     // only ever fires for a pure caret). Mismatched elision at an interior
-    // gap, and inserting brand-new blocks at the absolute document
-    // start/end, remain an accepted v1 gap (not reachable by any of this
+    // gap remains an accepted v1 gap (not reachable by any of this
     // module's own tests) — see `.superpowers/sdd/pmb-task-4-report.md`.
     let widen_both = pure_caret
         && !elide_first
@@ -399,6 +447,22 @@ fn handle_block_replace(
     // see this module's doc comment. Unused (but harmless to compute) when
     // `elide_last` is false, e.g. under `widen_both`.
     let original_kind = bridge.editor.block_kind(bridge.editor.block_at(flat_from));
+
+    // Under `widen_both`, the edit's own reconstructed trailing boundary
+    // also recreates block B's OPEN token (see the `widen_both` comment
+    // above) — `Editor::apply_edit` then defaults/upgrades *every* fresh
+    // OPEN it finds in the built text to `kind_after_break(A's kind)`
+    // (or, when that's `PARAGRAPH`, `apply_change`'s own default for any
+    // fresh OPEN), clobbering B's real kind right along with the pieces'
+    // own. Captured here, pre-edit, since B's own open moves once the
+    // edit lands below — restored explicitly after the piece loop.
+    // Unused (but harmless to compute, like `original_kind` above) when
+    // `widen_both` is false. Review-found Important #1: previously
+    // nothing ever restored this, so a paste that triggered `widen_both`
+    // silently demoted/reassigned the *following* block's kind to
+    // whatever the pieces' own kind resolved to (see this function's
+    // tests for the two measured shapes).
+    let trailing_kind = bridge.editor.block_kind(bridge.editor.block_at(flat_to));
 
     // Predicts whether `Editor::apply_edit`'s own auto-wrap will fire (see
     // its `inside_a_block` check): exactly when we relied on it instead of
@@ -446,6 +510,24 @@ fn handle_block_replace(
             pos += 2; // interior CLOSE+OPEN separating this piece from the next
         }
     }
+
+    // Restore B's kind (see `trailing_kind`'s doc comment above): `pos`
+    // now sits right at the trailing boundary's own reconstructed CLOSE
+    // (the one closing the last piece's block); skipping over it plus the
+    // OPEN right after it (the `+ 2`) lands exactly on B's own
+    // content-start, post-edit.
+    if widen_both {
+        let trailing_content_start = pos + 2;
+        bridge.editor.set_block_kind(
+            trailing_content_start,
+            trailing_content_start,
+            trailing_kind,
+            author16,
+            time,
+        );
+    }
+
+    StepOutcome::Applied
 }
 
 /// Flattens a `replace` step's block-level slice content into an ordered
@@ -596,15 +678,18 @@ fn recompute_containers(editor: &Editor) -> Vec<ContainerRun> {
 ///
 /// Known v1 limitation: a table cell that was *imported* lossy (more than
 /// one source paragraph, flattened into one flat paragraph — see
-/// `crate::import::handle_table`/`ImportReport::lossy`) loses its extra
-/// true-PM-cost bookkeeping here, since `Editor::blocks()` can't
+/// `crate::import::handle_table`/`ImportReport::lossy`) would lose its
+/// extra true-PM-cost bookkeeping here, since `Editor::blocks()` can't
 /// distinguish a lossy cell from a plain one after the fact
 /// (`insert_table` always creates exactly one flat paragraph per cell
-/// either way). Every anchor from such a cell's close onward would then be
+/// either way): every anchor from such a cell's close onward would then be
 /// short by the same amount Task 3's `push_table` fix corrected for at
-/// import time — but only if a step is later applied to a doc containing
-/// such a cell, which none of this task's required tests do. Flagged as a
-/// follow-up.
+/// import time. Review-found Important #2: this isn't just a documented
+/// gap anymore — `apply_step` gates on `Bridge::lossy_cells` before
+/// dispatching to any handler at all, so this function can no longer
+/// actually run against a doc containing such a cell via a native step;
+/// the limitation stays true of the *algorithm* (still no cheaper fix than
+/// full resync), just no longer reachable in practice.
 fn recompute_posmap(editor: &Editor, containers: &[ContainerRun]) -> PosMap {
     let raw = editor.blocks(0, editor.block_count());
     let mut pm_pos = 0usize;
@@ -1209,5 +1294,266 @@ mod tests {
             {"type":"paragraph","content":[{"type":"text","text":"Zbb"}]}
         ]));
         assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // ------------------------------------------------------------------
+    // Review-found Important defects (post-Task-4 review; see
+    // .superpowers/sdd/pmb-task-4-report.md's appended fix section).
+    // ------------------------------------------------------------------
+
+    // Important #1a: `widen_both` must restore the *trailing* block's own
+    // kind. Widening consumes block B's OPEN token; `apply_edit` then
+    // reinserts every new OPEN it finds in the built text (including B's
+    // reconstructed one) with a kind derived from the *leading* block A --
+    // and nothing re-sets B afterward. Measured pre-fix: kinds [0,1]
+    // (paragraph, H1) -> [0,0,0,0] after the paste below (the H1 gets
+    // silently demoted to a paragraph).
+    #[test]
+    fn widen_both_preserves_trailing_heading_kind() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"heading","attrs":{"level":1},"content":[{"type":"text","text":"bb"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // Gap between the two blocks; no containers (headings aren't a
+        // re-kind target), so PM == flat (4) -- same shape as
+        // `multi_block_paste_between_blocks` above but with a trailing
+        // heading instead of a second paragraph.
+        let step = json!({
+            "stepType": "replace",
+            "from": 4,
+            "to": 4,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"dd"}]}
+                ],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 4);
+        let blocks = bridge.editor.blocks(0, 4);
+        assert_eq!(blocks[0].text, "aa");
+        assert_eq!(blocks[1].text, "cc");
+        assert_eq!(blocks[2].text, "dd");
+        assert_eq!(blocks[3].text, "bb");
+        assert_eq!(
+            blocks.iter().map(|b| b.kind).collect::<Vec<_>>(),
+            vec![PARAGRAPH, PARAGRAPH, PARAGRAPH, block::H1],
+            "the trailing heading must keep its own kind, not the leading paragraph's"
+        );
+        assert!(bridge.containers.is_empty());
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"dd"}]},
+            {"type":"heading","attrs":{"level":1},"content":[{"type":"text","text":"bb"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Important #1b: same defect, second measured shape -- the trailing
+    // block need not be a heading. Pasting between a Bullet run and a
+    // following paragraph forces the paragraph's kind to BULLET too (since
+    // `kind_after_break(BULLET) == BULLET`, unlike a heading's demotion to
+    // paragraph), producing a spurious extra single-block Bullet
+    // `ContainerRun` for it. Measured pre-fix: kinds [9,0] -> [9,0,0,9]
+    // plus that spurious run.
+    #[test]
+    fn widen_both_preserves_trailing_paragraph_kind_after_bullet() {
+        let item = |t: &str| json!({"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"bulletList","content":[item("aa")]},
+            {"type":"paragraph","content":[{"type":"text","text":"bb"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 0,
+                rekind: Rekind::Bullet
+            }]
+        );
+        // Gap between the bullet item and the following paragraph: PM 8
+        // (bulletList enter 0->1, listItem enter 1->2, leaf para "aa"
+        // 2->6, listItem leave 6->7, bulletList leave 7->8 -- same
+        // per-node cost model as `enter_inside_bullet_extends_run`'s PM 12
+        // above), flat 4 (only the leaf block itself costs flat units;
+        // both transparent wrappers cost 0).
+        let step = json!({
+            "stepType": "replace",
+            "from": 8,
+            "to": 8,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"dd"}]}
+                ],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+        assert_eq!(bridge.editor.block_count(), 4);
+        let blocks = bridge.editor.blocks(0, 4);
+        assert_eq!(blocks[0].text, "aa");
+        assert_eq!(blocks[1].text, "cc");
+        assert_eq!(blocks[2].text, "dd");
+        assert_eq!(blocks[3].text, "bb");
+        assert_eq!(
+            blocks.iter().map(|b| b.kind).collect::<Vec<_>>(),
+            vec![block::BULLET, PARAGRAPH, PARAGRAPH, PARAGRAPH],
+            "the trailing paragraph must not inherit the leading Bullet's kind"
+        );
+        assert_eq!(
+            bridge.containers,
+            vec![ContainerRun {
+                first_block: 0,
+                last_block: 0,
+                rekind: Rekind::Bullet
+            }],
+            "no spurious second Bullet run for the (correctly plain) trailing paragraph"
+        );
+
+        let expected = doc(json!([
+            {"type":"bulletList","content":[item("aa")]},
+            {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"dd"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"bb"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // Important #2: a doc imported with a lossy table cell (more than one
+    // paragraph, flattened -- see `crate::import::handle_table`/
+    // `ImportReport::lossy`) must never let a native step reach
+    // `finish_replace`'s `recompute_posmap` rebuild: that rebuild can't
+    // recover the cell's true PM cost, silently drifting every position
+    // after it for whatever step comes next. Measured pre-fix (2-step
+    // repro): a first typing step returns Applied and looks fine in
+    // isolation, but a *second* step at the true PM position then writes
+    // to the wrong flat offset ("abcd!xyZ" instead of "abcd!Zxy"). The fix
+    // gates every step -- including the very first, and regardless of
+    // stepType -- on such a doc to `NeedsResync` before any mutation.
+    #[test]
+    fn lossy_cell_import_gates_replace_to_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"table","content":[
+                {"type":"tableRow","content":[
+                    {"type":"tableCell","content":[
+                        {"type":"paragraph","content":[{"type":"text","text":"foo"}]},
+                        {"type":"paragraph","content":[{"type":"text","text":"bar"}]}
+                    ]}
+                ]}
+            ]}
+        ]));
+        let (mut bridge, report) = import_doc(&pm, 1, 1000).unwrap();
+        assert!(
+            !report.lossy.is_empty(),
+            "the 2-paragraph cell must be reported lossy"
+        );
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+
+        // An ordinary, otherwise-clean typing step mid the *leading*
+        // paragraph -- nowhere near the lossy cell itself, yet still
+        // unsafe, since it's this step's own `finish_replace` that would
+        // drift the map for whatever comes after it.
+        let step = json!({
+            "stepType": "replace",
+            "from": 2,
+            "to": 2,
+            "slice": {"content": [{"type":"text","text":"!"}]}
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(
+            outcome,
+            StepOutcome::NeedsResync("import had lossy table cells")
+        );
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before,
+            "NeedsResync must never mutate the doc"
+        );
+    }
+
+    // Important #3a: `widen_both` deliberately excludes the absolute
+    // document start/end (`flat_from > 0`/`flat_to < len`), but nothing
+    // reroutes those cases -- `apply_edit`'s pure-caret nudge still
+    // relocates the insertion *inside* the one adjacent block (there's no
+    // second sentinel on the far side to widen across, unlike the
+    // interior-gap case), which silently defeats this module's
+    // `will_auto_wrap` prediction and splices every pasted piece straight
+    // into that block. Measured pre-fix: pasting ["cc","dd"] at the very
+    // start of a single-paragraph "aa" doc gives blocks ["cc","ddaa"], not
+    // ["cc","dd","aa"] -- yet still `Applied`.
+    #[test]
+    fn block_paste_at_absolute_doc_start_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+        let step = json!({
+            "stepType": "replace",
+            "from": 0,
+            "to": 0,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"dd"}]}
+                ],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before,
+            "NeedsResync must never mutate the doc"
+        );
+    }
+
+    // Important #3b: symmetric counterpart at the trailing edge -- pasting
+    // at the very end of the same doc measured pre-fix as blocks
+    // ["aacc","dd"], not ["aa","cc","dd"].
+    #[test]
+    fn block_paste_at_absolute_doc_end_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let doc_end = bridge.editor.len();
+        let before = bridge.editor.text_content(0, doc_end);
+        let step = json!({
+            "stepType": "replace",
+            "from": doc_end,
+            "to": doc_end,
+            "slice": {
+                "content": [
+                    {"type":"paragraph","content":[{"type":"text","text":"cc"}]},
+                    {"type":"paragraph","content":[{"type":"text","text":"dd"}]}
+                ],
+                "openStart": 0,
+                "openEnd": 0
+            }
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            before,
+            "NeedsResync must never mutate the doc"
+        );
     }
 }

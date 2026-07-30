@@ -57,6 +57,15 @@ pub struct Bridge {
     pub editor: Editor,
     pub posmap: PosMap,
     pub containers: Vec<ContainerRun>,
+    /// True when import recorded any [`ImportReport::lossy`] entry (a
+    /// table cell whose content was anything other than exactly one plain
+    /// paragraph). `crate::steps::apply_step` gates on this: `recompute_posmap`'s
+    /// post-step rebuild can't recover a lossy cell's true PM cost (see
+    /// that function's doc comment), so once this is set no native step
+    /// can be trusted not to silently drift `posmap` for whatever step
+    /// comes next — every one is routed to `NeedsResync` instead, before
+    /// any mutation.
+    pub lossy_cells: bool,
 }
 
 /// One run of consecutive blocks re-kinded by the same transparent PM
@@ -856,11 +865,13 @@ pub fn import_doc(
         editor.validate(),
         "import_doc produced a structurally invalid document"
     );
+    let lossy_cells = !report.lossy.is_empty();
     Ok((
         Bridge {
             editor,
             posmap: PosMap::new(anchors),
             containers,
+            lossy_cells,
         },
         report,
     ))
