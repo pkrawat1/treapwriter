@@ -2,7 +2,11 @@
 //! whenever `crate::steps::apply_step` returns `NeedsResync` (or the caller
 //! independently detects a `crate::verify::verify` divergence) — a full,
 //! fresh re-import of the current PM doc JSON, replacing `Bridge`'s internal
-//! state (`editor`, `posmap`, `containers`, `lossy_cells`) in place. See
+//! state (`editor`, `posmap`, `containers`, `lossy_cells`, `needs_resync`) in
+//! place — the last of these means a successful resync always clears the
+//! `needs_resync` latch (`crate::steps::apply_step`'s doc comment) as a
+//! side effect of the wholesale replacement below, with no special-casing
+//! needed for it here. See
 //! `docs/superpowers/specs/2026-07-30-pm-bridge-design.md` §Step ingestion
 //! ("`NeedsResync` is a *normal* result... the caller (the authority
 //! service, which holds the current doc) calls `resync(doc_json)` — full
@@ -50,9 +54,9 @@ use serde_json::Value;
 use crate::import::{import_doc, Bridge, BridgeError, ImportReport};
 
 /// Rebuilds `bridge`'s entire internal state (`editor`, `posmap`,
-/// `containers`, `lossy_cells`) from `doc_json`, attributing every
-/// resulting unit to `author` — see this module's doc comment for why this
-/// is a full replace (not an incremental merge) and the attribution
+/// `containers`, `lossy_cells`, `needs_resync`) from `doc_json`, attributing
+/// every resulting unit to `author` — see this module's doc comment for why
+/// this is a full replace (not an incremental merge) and the attribution
 /// tradeoff that implies.
 ///
 /// Returns `import_doc`'s own [`ImportReport`] (dropped marks / unknown

@@ -141,7 +141,13 @@ use crate::schema_map::{classify_node, map_mark, NodeCategory, Rekind};
 /// step-ingestion table. The caller (the authority service, which holds
 /// the current PM doc) is expected to call `resync` (a later task) with
 /// the current doc JSON when it sees this.
+///
+/// `#[must_use]`: a discarded `NeedsResync` is exactly the "ignored resync"
+/// hazard `Bridge::needs_resync`'s latch now catches at runtime (see
+/// [`apply_step`]'s doc comment) — the lint catches the same mistake at
+/// compile time, one layer further out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a NeedsResync outcome means the caller must resync before applying further steps — see `apply_step`'s doc comment"]
 pub enum StepOutcome {
     Applied,
     NeedsResync(&'static str),
@@ -169,6 +175,25 @@ pub enum StepOutcome {
 /// PM cost, silently drifting every position after it for whatever step
 /// comes next). `resync` (Task 5) is the intended way forward once a doc
 /// trips this; this gate just refuses to let native steps run ahead of it.
+///
+/// ## The `needs_resync` latch (Task 6)
+///
+/// The same "don't let native steps run ahead of a resync" reasoning
+/// applies to *every* `NeedsResync`, not just the import-time
+/// `lossy_cells` case above: once any call returns `NeedsResync` for any
+/// reason, `Bridge::needs_resync` latches, and every subsequent call
+/// short-circuits to `NeedsResync("bridge awaiting resync")` before any
+/// dispatch — even for a step that would, in isolation, be perfectly
+/// well-formed and in-range. Review-probed hazard this closes: a caller
+/// that "skips" a `NeedsResync` (doesn't call `resync`, just keeps sending
+/// steps) previously had its next step natively applied against a
+/// `posmap`/`containers` pair that's stale relative to the real document
+/// (the structural change behind the first `NeedsResync` was never
+/// reflected), silently diverging the shadow — recoverable only if the
+/// caller happens to run `verify` and notices. The latch makes that
+/// unreachable through this function at all; only a successful `resync`
+/// (which replaces the whole `Bridge`, clearing the latch as a side
+/// effect — see `crate::resync::resync`) allows native steps to resume.
 pub fn apply_step(
     bridge: &mut Bridge,
     step_json: &Value,
@@ -181,7 +206,11 @@ pub fn apply_step(
     let author16 = author as u16;
     let time = time_ms as f64;
 
+    if bridge.needs_resync {
+        return Ok(StepOutcome::NeedsResync("bridge awaiting resync"));
+    }
     if bridge.lossy_cells {
+        bridge.needs_resync = true;
         return Ok(StepOutcome::NeedsResync("import had lossy table cells"));
     }
 
@@ -196,6 +225,9 @@ pub fn apply_step(
         "replaceAround" => handle_replace_around(bridge, step_json, author16, time),
         _ => StepOutcome::NeedsResync("unsupported step type"),
     };
+    if matches!(outcome, StepOutcome::NeedsResync(_)) {
+        bridge.needs_resync = true;
+    }
     Ok(outcome)
 }
 
@@ -215,8 +247,12 @@ fn handle_mark(
     time: f64,
     on: bool,
 ) -> StepOutcome {
-    let from_pm = json_usize(step_json, "from");
-    let to_pm = json_usize(step_json, "to");
+    let Some(from_pm) = step_pos(bridge, step_json, "from") else {
+        return StepOutcome::NeedsResync("malformed step position");
+    };
+    let Some(to_pm) = step_pos(bridge, step_json, "to") else {
+        return StepOutcome::NeedsResync("malformed step position");
+    };
     let mark_type = step_json
         .get("mark")
         .and_then(|m| m.get("type"))
@@ -237,8 +273,12 @@ fn handle_mark(
 // ---------------------------------------------------------------------------
 
 fn handle_replace(bridge: &mut Bridge, step_json: &Value, author16: u16, time: f64) -> StepOutcome {
-    let from_pm = json_usize(step_json, "from");
-    let to_pm = json_usize(step_json, "to");
+    let Some(from_pm) = step_pos(bridge, step_json, "from") else {
+        return StepOutcome::NeedsResync("malformed step position");
+    };
+    let Some(to_pm) = step_pos(bridge, step_json, "to") else {
+        return StepOutcome::NeedsResync("malformed step position");
+    };
     let (flat_from, flat_to) = mapped_range(bridge, from_pm, to_pm);
 
     let null = Value::Null;
@@ -248,8 +288,15 @@ fn handle_replace(bridge: &mut Bridge, step_json: &Value, author16: u16, time: f
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let open_start = json_usize(slice, "openStart");
-    let open_end = json_usize(slice, "openEnd");
+    // Unlike `from`/`to` above, a missing or malformed `openStart`/
+    // `openEnd` defaults to 0 rather than gating to `NeedsResync`: a
+    // legitimate empty-slice deletion (the `content.is_empty()` branch
+    // below) never carries either field at all, and this default has
+    // always been what let that case through — see `json_usize`'s doc
+    // comment for why only *position* fields (`from`/`to`/`gapFrom`/
+    // `gapTo`) got the stricter treatment in review.
+    let open_start = json_usize(slice, "openStart").unwrap_or(0);
+    let open_end = json_usize(slice, "openEnd").unwrap_or(0);
 
     if content.is_empty() {
         // Pure deletion (a cross-boundary delete with empty slice is a
@@ -304,8 +351,47 @@ fn mapped_range(bridge: &Bridge, from_pm: usize, to_pm: usize) -> (usize, usize)
     (a.min(b), a.max(b))
 }
 
-fn json_usize(value: &Value, key: &str) -> usize {
-    value.get(key).and_then(Value::as_u64).unwrap_or(0) as usize
+/// Strictly parses `value[key]` as a JSON number that's exactly a
+/// non-negative integer: `None` for a missing field, a negative number, a
+/// float (including a whole-valued one like `2.0` — `serde_json`'s parser
+/// picks its `Number` representation from the token's own lexical shape at
+/// parse time, so a literal written with a `.` is stored as a float
+/// variant regardless of its mathematical value, and `as_u64` only ever
+/// succeeds off the integer variant), or any non-number JSON type.
+///
+/// Review-found Important #4 (task 6): the previous version silently
+/// coerced every one of those cases to `0` via `.unwrap_or(0)` — probed:
+/// `{"from":-5,"to":99999,"slice":{}}` against a single-paragraph doc
+/// mapped `from` to flat 0 (the coerced default) and, combined with
+/// `to`'s own out-of-range clamp (see [`step_pos`]), spanned and deleted
+/// the entire document, yet still returned `Applied`. There is no safe
+/// default for a step's own position — every caller of this for a
+/// position field goes through [`step_pos`], which turns `None` into
+/// `NeedsResync` before any mutation; the couple of non-position fields
+/// that still want a lenient zero default (`replace`'s own `openStart`/
+/// `openEnd`, legitimately absent on a pure-deletion step) apply
+/// `.unwrap_or(0)` explicitly at their own call site instead.
+fn json_usize(value: &Value, key: &str) -> Option<usize> {
+    let n = value.get(key)?.as_u64()?;
+    Some(n as usize)
+}
+
+/// Parses and range-checks one of a step's own PM position fields
+/// (`from`/`to`/`gapFrom`/`gapTo`): `None` for anything [`json_usize`]
+/// itself already rejects, *or* for a syntactically valid position beyond
+/// this document's own PM size (`PosMap::pm_len`). The latter half is the
+/// out-of-doc-range guard review found missing: `PosMap::pm_to_flat`'s own
+/// `Assoc::After` clamp exists for legitimate queries that land inside a
+/// best-effort-approximated span, not for silently absorbing a step whose
+/// claimed position was never in this document to begin with (the
+/// `to: 99999` half of the probe in [`json_usize`]'s doc comment — a
+/// syntactically fine `u64`, but nowhere near this doc's actual size —
+/// clamped straight to the document's own end rather than being rejected).
+/// Every caller treats `None` as `NeedsResync("malformed step position")`,
+/// before any mutation.
+fn step_pos(bridge: &Bridge, value: &Value, key: &str) -> Option<usize> {
+    let pos = json_usize(value, key)?;
+    (pos <= bridge.posmap.pm_len()).then_some(pos)
 }
 
 /// True when `node` (a top-level entry of a `replace` step's slice content)
@@ -691,7 +777,22 @@ fn at_gap_after(editor: &Editor, pos: usize) -> bool {
 /// [`handle_replace_around`]'s job) on a match; `None` for anything that
 /// doesn't satisfy *every* check — the caller turns that into `NeedsResync`,
 /// never a guess.
-fn recognize_set_block_type(step_json: &Value) -> Option<(usize, usize, Value)> {
+///
+/// `from`/`to`/`gap_from`/`gap_to` arrive already parsed and range-checked
+/// ([`step_pos`], called by [`handle_replace_around`] before this) — this
+/// function is purely the shape test (do these four positions, plus
+/// `insert`/`structure`/`slice`, describe a `setBlockType`?), not position
+/// parsing; a malformed field gets its own distinct
+/// `NeedsResync("malformed step position")` one layer out, rather than
+/// being folded into this function's generic "doesn't match the shape"
+/// `None`.
+fn recognize_set_block_type(
+    step_json: &Value,
+    from: usize,
+    to: usize,
+    gap_from: usize,
+    gap_to: usize,
+) -> Option<(usize, usize, Value)> {
     let insert_is_one = step_json.get("insert").and_then(Value::as_u64) == Some(1);
     let structure = step_json
         .get("structure")
@@ -701,10 +802,6 @@ fn recognize_set_block_type(step_json: &Value) -> Option<(usize, usize, Value)> 
         return None;
     }
 
-    let from = json_usize(step_json, "from");
-    let to = json_usize(step_json, "to");
-    let gap_from = json_usize(step_json, "gapFrom");
-    let gap_to = json_usize(step_json, "gapTo");
     // A real PM block costs at least 2 positions (open+close), guarding the
     // `to - 1` below; the equality checks are the actual shape test (see
     // this function's doc comment) — `wrapIn`'s `gapFrom == from && gapTo
@@ -790,7 +887,17 @@ fn handle_replace_around(
     author16: u16,
     time: f64,
 ) -> StepOutcome {
-    let Some((gap_from_pm, gap_to_pm, node)) = recognize_set_block_type(step_json) else {
+    let (Some(from), Some(to), Some(gap_from), Some(gap_to)) = (
+        step_pos(bridge, step_json, "from"),
+        step_pos(bridge, step_json, "to"),
+        step_pos(bridge, step_json, "gapFrom"),
+        step_pos(bridge, step_json, "gapTo"),
+    ) else {
+        return StepOutcome::NeedsResync("malformed step position");
+    };
+    let Some((gap_from_pm, gap_to_pm, node)) =
+        recognize_set_block_type(step_json, from, to, gap_from, gap_to)
+    else {
         return StepOutcome::NeedsResync("unrecognized replaceAround shape");
     };
 
@@ -1016,6 +1123,7 @@ fn walk_table_for_posmap(
 mod tests {
     use super::*;
     use crate::import::import_doc;
+    use crate::resync::resync;
     use crate::verify::verify;
     use serde_json::json;
     use wordgard_core::block::PARAGRAPH;
@@ -2270,5 +2378,291 @@ mod tests {
             ]}
         ]));
         assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // ------------------------------------------------------------------
+    // Task 6 (whole-branch review, final fix wave): `json_usize` no longer
+    // silently coerces a malformed/out-of-range step position to `0` (or,
+    // for `to`, lets `PosMap`'s own `Assoc::After` clamp absorb it); a
+    // `needs_resync` latch blocks every `apply_step` call once any one has
+    // returned `NeedsResync`; `Bridge`'s internal fields are read-only
+    // outside this crate.
+    // ------------------------------------------------------------------
+
+    // The reviewer's exact probe: pre-fix, `from: -5` coerced to flat 0 and
+    // `to: 99999` clamped (via `PosMap::pm_to_flat`'s `Assoc::After`) to
+    // this one-paragraph doc's own flat end -- an empty slice over that
+    // full range then deleted the entire document (its only block) and
+    // still returned `Applied`. Every other variant here (missing field,
+    // float, string) hits the same `json_usize` strictness from a
+    // different angle. Each gets its own fresh `bridge` since the new
+    // `needs_resync` latch (below) would otherwise mask the *specific*
+    // `"malformed step position"` reason behind `"bridge awaiting resync"`
+    // starting with the second iteration.
+    #[test]
+    fn malformed_replace_positions_need_resync_not_silent_corruption() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let malformed = [
+            json!({"stepType":"replace","from":-5,"to":99999,"slice":{}}), // the reviewer's own probe
+            json!({"stepType":"replace","from":-1,"to":2,"slice":{"content":[{"type":"text","text":"x"}]}}),
+            json!({"stepType":"replace","to":2,"slice":{"content":[{"type":"text","text":"x"}]}}), // "from" missing
+            json!({"stepType":"replace","from":1.5,"to":2,"slice":{"content":[{"type":"text","text":"x"}]}}),
+            json!({"stepType":"replace","from":"1","to":2,"slice":{"content":[{"type":"text","text":"x"}]}}),
+        ];
+        for step in malformed {
+            let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+            let before = bridge.editor.text_content(0, bridge.editor.len());
+            let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+            assert_eq!(
+                outcome,
+                StepOutcome::NeedsResync("malformed step position"),
+                "step {step:?} must be rejected before any mutation"
+            );
+            assert_eq!(
+                bridge.editor.text_content(0, bridge.editor.len()),
+                before,
+                "NeedsResync must never mutate the doc (step {step:?})"
+            );
+        }
+    }
+
+    // The `to: 99999` half of the probe in isolation, with an otherwise
+    // well-formed `from`/slice: a syntactically valid (non-negative
+    // integer) position that simply exceeds this document's own PM size
+    // (`PosMap::pm_len`) must be rejected outright, not resolved via
+    // `pm_to_flat`'s `Assoc::After` clamp -- that clamp is for legitimate
+    // queries landing inside an approximated span, not for absorbing a
+    // step whose claimed range was never in this document at all.
+    #[test]
+    fn replace_position_beyond_document_end_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+        // This doc's own PM size is 4 (open + "aa" + close); 99999 is
+        // nowhere close.
+        let step = json!({
+            "stepType": "replace", "from": 0, "to": 99999,
+            "slice": {"content": [{"type":"text","text":"x"}]}
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::NeedsResync("malformed step position"));
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+    }
+
+    // Symmetric confirmation that a position at the document's own real PM
+    // boundary is legitimate, not "out of range" -- the guard above rejects
+    // positions *beyond* the doc, not positions *at* its edge.
+    #[test]
+    fn replace_position_at_content_end_boundary_is_not_out_of_range() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        // PM 3 == right after "aa"'s own text (open costs 1, "aa" costs 2).
+        let step = json!({
+            "stepType": "replace", "from": 3, "to": 3,
+            "slice": {"content": [{"type":"text","text":"x"}]}
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert_eq!(bridge.editor.blocks(0, 1)[0].text, "aax");
+    }
+
+    // Same strictness for `addMark`/`removeMark`'s own `from`/`to`.
+    #[test]
+    fn mark_step_rejects_malformed_or_out_of_range_position_fields() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let malformed = [
+            json!({"stepType":"addMark","from":-1,"to":3,"mark":{"type":"bold"}}),
+            json!({"stepType":"addMark","to":3,"mark":{"type":"bold"}}), // "from" missing
+            json!({"stepType":"addMark","from":1.5,"to":3,"mark":{"type":"bold"}}),
+            json!({"stepType":"addMark","from":"1","to":3,"mark":{"type":"bold"}}),
+            json!({"stepType":"addMark","from":0,"to":9999,"mark":{"type":"bold"}}), // out of range
+        ];
+        for step in malformed {
+            let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+            let before = bridge.editor.text_content(0, bridge.editor.len());
+            let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+            assert_eq!(
+                outcome,
+                StepOutcome::NeedsResync("malformed step position"),
+                "step {step:?} must be rejected before any mutation"
+            );
+            assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+        }
+    }
+
+    // Same strictness for `replaceAround`'s four position fields
+    // (`from`/`to`/`gapFrom`/`gapTo`) -- checked before `recognize_set_
+    // block_type`'s own shape test ever runs, so a malformed position gets
+    // its own distinct `"malformed step position"` reason rather than
+    // being folded into that function's generic "doesn't match the shape"
+    // `NeedsResync("unrecognized replaceAround shape")`.
+    #[test]
+    fn replace_around_rejects_malformed_or_out_of_range_position_fields() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let heading_slice = || json!({"content": [{"type":"heading","attrs":{"level":2}}]});
+        let malformed = [
+            json!({"stepType":"replaceAround","from":-1,"to":7,"gapFrom":1,"gapTo":6,"insert":1,"structure":true,"slice":heading_slice()}),
+            json!({"stepType":"replaceAround","to":7,"gapFrom":1,"gapTo":6,"insert":1,"structure":true,"slice":heading_slice()}), // "from" missing
+            json!({"stepType":"replaceAround","from":0,"to":7,"gapFrom":1.5,"gapTo":6,"insert":1,"structure":true,"slice":heading_slice()}),
+            json!({"stepType":"replaceAround","from":0,"to":7,"gapFrom":1,"gapTo":"6","insert":1,"structure":true,"slice":heading_slice()}),
+            json!({"stepType":"replaceAround","from":0,"to":99999,"gapFrom":1,"gapTo":6,"insert":1,"structure":true,"slice":heading_slice()}), // out of range
+        ];
+        for step in malformed {
+            let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+            let before = bridge.editor.text_content(0, bridge.editor.len());
+            let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+            assert_eq!(
+                outcome,
+                StepOutcome::NeedsResync("malformed step position"),
+                "step {step:?} must be rejected before any mutation"
+            );
+            assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+            assert_eq!(bridge.editor.block_kind(0), PARAGRAPH);
+        }
+    }
+
+    // Requirement 2: once `apply_step` returns *any* `NeedsResync`, the
+    // `needs_resync` latch blocks every further call -- even an otherwise
+    // well-formed, in-range one -- until `resync` clears it. Pre-latch,
+    // review-probed: a caller that "ignored" a `NeedsResync` (never
+    // resynced) and kept sending steps could have a later, otherwise-valid
+    // step silently misapplied against a stale `posmap`/`containers`
+    // (computed for a document shape the shadow was never told about),
+    // diverging from the real doc with no error at all.
+    #[test]
+    fn needs_resync_latch_blocks_further_steps_until_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert!(!bridge.needs_resync());
+
+        // wrapIn(blockquote): a real `replaceAround` shape this crate never
+        // recognizes natively (see `replace_around_wrap_in_blockquote_
+        // shape_needs_resync` above) -- first NeedsResync, sets the latch.
+        let wrap_in = json!({
+            "stepType": "replaceAround",
+            "from": 0, "to": 7, "gapFrom": 0, "gapTo": 7,
+            "insert": 1, "structure": true,
+            "slice": {"content": [{"type":"blockquote"}]}
+        });
+        let outcome1 = apply_step(&mut bridge, &wrap_in, 1, 2000).unwrap();
+        assert_eq!(
+            outcome1,
+            StepOutcome::NeedsResync("unrecognized replaceAround shape")
+        );
+        assert!(bridge.needs_resync());
+
+        // A perfectly well-formed, in-range typing step next -- pre-latch
+        // this was the silent-divergence hazard; now the latch alone
+        // blocks it, before dispatch to `handle_replace` ever runs.
+        let typing = json!({
+            "stepType": "replace", "from": 1, "to": 1,
+            "slice": {"content": [{"type":"text","text":"X"}]}
+        });
+        let outcome2 = apply_step(&mut bridge, &typing, 1, 3000).unwrap();
+        assert_eq!(
+            outcome2,
+            StepOutcome::NeedsResync("bridge awaiting resync")
+        );
+        assert_eq!(
+            bridge.editor.text_content(0, bridge.editor.len()),
+            "hello",
+            "the latch must block the typing step's mutation entirely"
+        );
+
+        // `resync` clears the latch; native steps work again.
+        resync(&mut bridge, &pm, 2, 4000).unwrap();
+        assert!(!bridge.needs_resync());
+        let outcome3 = apply_step(&mut bridge, &typing, 1, 5000).unwrap();
+        assert_eq!(outcome3, StepOutcome::Applied);
+        assert!(!bridge.needs_resync());
+        assert_eq!(bridge.editor.blocks(0, 1)[0].text, "Xhello");
+    }
+
+    // Contract-test gap (a) from the review's gap list: before the latch
+    // above existed, "ignoring" a `NeedsResync` and continuing to apply
+    // steps could silently diverge the shadow from the real doc --
+    // catchable only via an explicit `verify()` call nothing forces a
+    // caller to make. With the latch, that whole scenario is no longer
+    // constructible through `apply_step` at all, for *any* step shape, once
+    // one `NeedsResync` has been seen: this is the same contract as the
+    // test above, general-formed with a different pair of step shapes
+    // (an unsupported step type, then a mark step) and closing on `verify`
+    // staying clean rather than on the editor's raw text.
+    #[test]
+    fn ignored_needs_resync_can_no_longer_reach_apply_step_at_all() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"world"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+
+        // First: an unsupported step type -- NeedsResync, latch set.
+        let unsupported = json!({"stepType": "attr", "attr": "level", "value": 2});
+        assert_eq!(
+            apply_step(&mut bridge, &unsupported, 1, 2000).unwrap(),
+            StepOutcome::NeedsResync("unsupported step type")
+        );
+        assert!(bridge.needs_resync());
+
+        // "Ignore" it: apply a mark step next -- exactly the kind of step
+        // that would have run natively (and silently) before this fix.
+        let mark_step = json!({
+            "stepType": "addMark", "from": 1, "to": 6, "mark": {"type": "bold"}
+        });
+        let outcome = apply_step(&mut bridge, &mark_step, 1, 3000).unwrap();
+        assert_eq!(outcome, StepOutcome::NeedsResync("bridge awaiting resync"));
+
+        // Because nothing ran, the shadow is still exactly the freshly
+        // imported doc -- verify against it stays clean. The only way
+        // `verify` can see a divergence now is a caller failing to resync
+        // before comparing against a *changed* real doc, never because
+        // `apply_step` let a stale step corrupt the shadow.
+        assert_eq!(verify(&bridge, &pm), vec![]);
+    }
+
+    // Contract-test gap (b): a mark step's own doc comment claims it "never
+    // moves a sentinel, so posmap/containers are left untouched" -- assert
+    // that literally, comparing both before and after by value.
+    #[test]
+    fn mark_step_leaves_posmap_and_containers_byte_identical() {
+        let item = |t: &str| json!({"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":t}]}]});
+        let pm = doc(json!([
+            {"type":"bulletList","content":[item("aa"), item("bb")]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let posmap_before = bridge.posmap().clone();
+        let containers_before = bridge.containers().to_vec();
+
+        // addMark bold over the first item's "aa".
+        let step = json!({
+            "stepType": "addMark", "from": 2, "to": 4, "mark": {"type": "bold"}
+        });
+        assert_eq!(
+            apply_step(&mut bridge, &step, 1, 2000).unwrap(),
+            StepOutcome::Applied
+        );
+
+        assert_eq!(
+            bridge.posmap(),
+            &posmap_before,
+            "a mark step must never move a PosMap anchor"
+        );
+        assert_eq!(
+            bridge.containers(),
+            containers_before.as_slice(),
+            "a mark step must never touch container runs"
+        );
     }
 }

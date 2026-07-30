@@ -33,21 +33,37 @@ verify(bridge, doc_json) -> Vec<Divergence>
 ```
 
 - **`import_doc`** walks a full PM doc JSON tree once, building the shadow
-  `Bridge` (`editor: wordgard_core::Editor`, `posmap: PosMap`, `containers:
-  Vec<ContainerRun>`) from scratch. `ImportReport` records what couldn't be
-  represented faithfully (`dropped_marks`, `unknown_nodes`, `lossy` table cells) —
-  the import still succeeds, just not losslessly.
+  `Bridge` (`editor: wordgard_core::Editor` plus the `posmap`/`containers`/
+  `lossy_cells` state described below) from scratch. `ImportReport` records what
+  couldn't be represented faithfully (`dropped_marks`, `unknown_nodes`, `lossy`
+  table cells) — the import still succeeds, just not losslessly.
 - **`apply_step`** applies one live PM step in place. `StepOutcome::Applied` means
   the shadow doc now reflects that step exactly; `NeedsResync(reason)` is a
   *normal*, expected result (never an error) for any step shape this crate doesn't
   ingest natively — the caller is expected to hold the authoritative current doc
-  JSON and call `resync` with it.
-- **`resync`** is a full re-import, replacing `Bridge`'s internal state in place.
+  JSON and call `resync` with it **before applying any further step**. This is
+  enforced, not just documented: once any call returns `NeedsResync`, a
+  `needs_resync` latch (mirroring the import-time `lossy_cells` gate) blocks every
+  subsequent `apply_step` call with `NeedsResync("bridge awaiting resync")` — even
+  an otherwise well-formed, in-range one — until a `resync` call succeeds. A
+  caller can no longer "skip" a resync and keep sending steps against a shadow
+  that's silently fallen out of sync. `StepOutcome` is `#[must_use]` for the same
+  reason, one layer earlier (at compile time).
+- **`resync`** is a full re-import, replacing `Bridge`'s internal state in place —
+  including clearing the `needs_resync` latch above, as a side effect of the
+  wholesale replacement.
 - **`verify`** walks a PM doc JSON tree and diffs it against the shadow doc's
   current `blocks()`, block by block (text, kind, marks) — an empty result means
   the shadow is faithful. Cheap enough for an authority service to call
   periodically or on suspicion, independent of whatever `apply_step` has or hasn't
   seen.
+- **`Bridge`**'s `posmap`/`containers`/`lossy_cells`/`needs_resync` fields are
+  `pub(crate)`, with read-only accessors (`posmap()`, `containers()`,
+  `lossy_cells()`, `needs_resync()`) for anything outside this crate that needs to
+  inspect them. They're load-bearing invariants this crate alone keeps in lockstep
+  with `editor` — not configuration a caller should reach in and edit directly.
+  `editor` itself stays `pub`: reading attribution/content off it is this crate's
+  whole product.
 
 ## Schema mapping (kit subset)
 
@@ -97,6 +113,13 @@ their out-of-the-box schemas.
   originates a step of its own (v2 scope, not started).
 - **PosMap/containers rebuild is O(doc) per native step**: correctness first,
   documented as a perf follow-up rather than an incremental-maintenance scheme.
+- **Step/doc JSON must arrive via `serde_json` parsing**: every recursive walk in
+  this crate (importer, verifier, slice flattening) assumes whatever
+  `serde_json::Value` tree it's handed is already depth-bounded by `serde_json`'s
+  own ~128-level recursion limit at parse time (`from_str`/`from_slice`/etc.) —
+  this crate performs no independent recursion-depth check of its own. A `Value`
+  tree assembled programmatically (bypassing `serde_json`'s parser) without that
+  bound could still overflow these walkers' own call stacks.
 
 ## Fixture validation (`tools/pm-fixtures/`)
 

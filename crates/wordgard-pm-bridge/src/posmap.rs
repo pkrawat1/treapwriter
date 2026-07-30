@@ -132,6 +132,19 @@ impl PosMap {
         lookup(&self.by_flat(), flat)
     }
 
+    /// The document's own total PM size — the last anchor's `pm`
+    /// coordinate (`Self::new` guarantees at least one anchor, `(0, 0)`, so
+    /// this is always well-defined). A step-supplied position beyond this
+    /// is out of range for this document and must be rejected outright,
+    /// not resolved via [`Self::pm_to_flat`]'s own `Assoc::After` clamp —
+    /// that clamp exists for legitimate positions inside a best-effort-
+    /// approximated span, not for silently absorbing a position that was
+    /// never in this document at all (see `crate::steps::step_pos`, the
+    /// one caller of this).
+    pub(crate) fn pm_len(&self) -> usize {
+        self.anchors.last().map(|&(pm, _)| pm).unwrap_or(0)
+    }
+
     /// `anchors` re-keyed by `flat`, ties (several `pm`s sharing one `flat`)
     /// collapsed to the *last* — i.e. largest — `pm` of each tied run. Safe
     /// to collapse: consecutive anchors only ever tie in `flat` across a

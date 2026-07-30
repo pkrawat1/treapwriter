@@ -53,10 +53,19 @@ impl std::error::Error for BridgeError {}
 /// reconstruct: `posmap` translates PM JSON positions to/from this editor's
 /// flat positions (see `crate::posmap`); `containers` records list/quote
 /// run structure (below).
+///
+/// `posmap`/`containers`/`lossy_cells`/`needs_resync` are `pub(crate)`, not
+/// `pub`: they're load-bearing invariants this crate alone keeps in
+/// lockstep with `editor` (every legitimate transition goes through
+/// `import_doc`/`resync`/`crate::steps::apply_step`'s own rebuild logic,
+/// never a hand-edit), not configuration a caller should reach in and
+/// mutate directly — see the read-only accessors below. `editor` itself
+/// stays `pub`: reading attribution/content off it is this crate's whole
+/// product.
 pub struct Bridge {
     pub editor: Editor,
-    pub posmap: PosMap,
-    pub containers: Vec<ContainerRun>,
+    pub(crate) posmap: PosMap,
+    pub(crate) containers: Vec<ContainerRun>,
     /// True when import recorded any [`ImportReport::lossy`] entry (a
     /// table cell whose content was anything other than exactly one plain
     /// paragraph). `crate::steps::apply_step` gates on this: `recompute_posmap`'s
@@ -65,7 +74,47 @@ pub struct Bridge {
     /// can be trusted not to silently drift `posmap` for whatever step
     /// comes next — every one is routed to `NeedsResync` instead, before
     /// any mutation.
-    pub lossy_cells: bool,
+    pub(crate) lossy_cells: bool,
+    /// True once `crate::steps::apply_step` has returned `StepOutcome::
+    /// NeedsResync` for any reason at all, until the next successful
+    /// `resync`. Mirrors `lossy_cells`'s gate but is set dynamically
+    /// (rather than only at import time): a caller that "skips" a
+    /// `NeedsResync` and keeps sending steps — instead of resyncing first,
+    /// as every `NeedsResync` requires — must never have a later,
+    /// otherwise well-formed step silently misapplied against a `posmap`/
+    /// `containers` pair that's now stale relative to the real document
+    /// (the exact shape the structural change behind the *first*
+    /// `NeedsResync` invalidated). Once set, every `apply_step` call
+    /// short-circuits to `NeedsResync("bridge awaiting resync")` before
+    /// any dispatch; a successful `resync` clears it as a side effect of
+    /// replacing this whole struct with a freshly imported one (see
+    /// `crate::resync::resync`), with no special-casing needed there.
+    pub(crate) needs_resync: bool,
+}
+
+impl Bridge {
+    /// Read-only view of the PM<->flat position map — see `crate::posmap`.
+    pub fn posmap(&self) -> &PosMap {
+        &self.posmap
+    }
+
+    /// Read-only view of the current list/quote container runs — see
+    /// [`ContainerRun`].
+    pub fn containers(&self) -> &[ContainerRun] {
+        &self.containers
+    }
+
+    /// True when the imported doc had any lossy table cell — see this
+    /// struct's `lossy_cells` field doc comment for what that gates.
+    pub fn lossy_cells(&self) -> bool {
+        self.lossy_cells
+    }
+
+    /// True when this bridge is latched awaiting a `resync` call — see
+    /// this struct's `needs_resync` field doc comment.
+    pub fn needs_resync(&self) -> bool {
+        self.needs_resync
+    }
 }
 
 /// One run of consecutive blocks re-kinded by the same transparent PM
@@ -872,6 +921,7 @@ pub fn import_doc(
             posmap: PosMap::new(anchors),
             containers,
             lossy_cells,
+            needs_resync: false,
         },
         report,
     ))
