@@ -5,6 +5,7 @@
 //! `docs/superpowers/specs/2026-07-30-pm-bridge-design.md`.
 
 use wordgard_core::block;
+use wordgard_core::marks::Marks;
 
 /// What a transparent container re-kinds its descendant paragraphs to.
 /// `None` covers both "not a re-kinding container" and `doc`/`listItem`
@@ -72,10 +73,10 @@ pub fn classify_node(
 /// import report.
 pub fn map_mark(type_name: &str) -> Option<u8> {
     match type_name {
-        "bold" => Some(1),
-        "italic" => Some(2),
-        "underline" => Some(4),
-        "code" => Some(8),
+        "bold" => Some(Marks::BOLD),
+        "italic" => Some(Marks::ITALIC),
+        "underline" => Some(Marks::UNDERLINE),
+        "code" => Some(Marks::CODE),
         _ => None,
     }
 }
@@ -118,7 +119,7 @@ fn heading_kind(attrs: &serde_json::Value) -> u8 {
         .get("level")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(1);
-    level.clamp(1, 6) as u8
+    level.clamp(block::H1 as u64, block::H6 as u64) as u8
 }
 
 #[cfg(test)]

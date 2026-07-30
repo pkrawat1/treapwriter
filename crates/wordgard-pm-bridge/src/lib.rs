@@ -8,11 +8,15 @@
 //! breakdown. This crate is additive: it depends on `wordgard-core` but is
 //! never depended on by it.
 //!
-//! v1 scope landed so far (Task 1 of the plan): schema mapping only — PM
-//! node/mark type names to wordgard-core's flat block/mark model. The
-//! importer, position map, native step ingestion, and resync flow land in
-//! later tasks.
+//! v1 scope landed so far (Tasks 1-2 of the plan): schema mapping, the
+//! importer (PM doc JSON -> shadow wordgard doc), and the divergence
+//! verifier. The position map, native step ingestion, and resync flow land
+//! in later tasks.
 
+pub mod import;
 pub mod schema_map;
+pub mod verify;
 
+pub use import::{import_doc, Bridge, BridgeError, ContainerRun, ImportReport};
 pub use schema_map::{classify_node, map_mark, NodeCategory, Rekind, PLACEHOLDER};
+pub use verify::{verify, Divergence};
