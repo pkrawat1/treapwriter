@@ -80,6 +80,28 @@
 //! identical kind-only grouping (see `crate::import::PlanCtx::record_run`),
 //! so this isn't a new approximation relative to Tasks 1-3, just the same
 //! one re-derived from blocks instead of JSON.
+//!
+//! ## `replaceAround` (`setBlockType` fast path)
+//!
+//! `prosemirror-transform`'s `Transform::setBlockType` (used by editor
+//! commands like "turn this paragraph into a heading/code block") emits a
+//! `ReplaceAroundStep` per converted block: `{from, to, gapFrom, gapTo,
+//! insert, slice, structure}` with `insert == 1`, `structure == true`, and a
+//! slice whose sole content node is the *new* block shell with no content
+//! of its own (`type.create(attrs, null, marks)` — null content). The
+//! shape's one load-bearing detail is `gapFrom == from + 1 && gapTo == to -
+//! 1`: the gap is exactly that one block's own interior, with `from`/`to`
+//! bracketing the whole block (open+close included).
+//! [`recognize_set_block_type`] checks every one of these fields
+//! explicitly; anything matching some but not all of them — most notably
+//! `Transform::wrap`'s `wrapIn` step, which produces the *same* `insert ==
+//! 1`/`structure == true`/single-contentless-slice-node shape but
+//! `gapFrom == from && gapTo == to` instead (wrapping inserts a container
+//! *around* a range rather than swapping one block's own type) — is
+//! `NeedsResync`, never guessed at. See [`handle_replace_around`]'s doc
+//! comment for kind resolution (including the heading-level clamp) and why
+//! `posmap`/`containers` still need the full [`finish_replace`] rebuild even
+//! though no sentinel moves.
 
 use serde_json::Value;
 
@@ -109,10 +131,11 @@ pub enum StepOutcome {
 
 /// Applies one ProseMirror step (`Step.toJSON()` shape) to `bridge`'s
 /// shadow doc, attributing any resulting change to `author`. Natively
-/// handles `replace` (see this module's doc comment) and `addMark`/
-/// `removeMark`; anything else — including `replaceAround` (Task 5's
-/// `setBlockType` fast path) and unrecognized/missing `stepType`s — is
-/// `NeedsResync`.
+/// handles `replace` (see this module's doc comment), `addMark`/
+/// `removeMark`, and the single-block `setBlockType` shape of
+/// `replaceAround` (see [`handle_replace_around`]'s doc comment); any other
+/// `replaceAround` shape (e.g. `wrapIn`/`lift`) and any unrecognized/missing
+/// `stepType` is `NeedsResync`.
 ///
 /// `author` is validated exactly like `crate::import::import_doc`: an id
 /// above `u16::MAX` (the range `wordgard_core::Editor`'s `AuthorId` can
@@ -152,6 +175,7 @@ pub fn apply_step(
         "replace" => handle_replace(bridge, step_json, author16, time),
         "addMark" => handle_mark(bridge, step_json, author16, time, true),
         "removeMark" => handle_mark(bridge, step_json, author16, time, false),
+        "replaceAround" => handle_replace_around(bridge, step_json, author16, time),
         _ => StepOutcome::NeedsResync("unsupported step type"),
     };
     Ok(outcome)
@@ -620,6 +644,125 @@ fn at_gap_after(editor: &Editor, pos: usize) -> bool {
         return true;
     }
     editor.text(pos, pos + 1).starts_with(SENTINEL_OPEN)
+}
+
+// ---------------------------------------------------------------------------
+// replaceAround (setBlockType fast path)
+// ---------------------------------------------------------------------------
+
+/// Recognizes the single-block `setBlockType` shape a real `ReplaceAroundStep`
+/// takes for one converted textblock (`prosemirror-transform`'s
+/// `Transform::setBlockType`, used by editor commands that turn a paragraph
+/// into a heading/code block or back — never `blockquote`/list types, which
+/// aren't textblocks and go through `wrap`/`lift` instead). See this
+/// module's doc comment for the full shape and how it's distinguished from
+/// `wrapIn`'s `ReplaceAroundStep`, which can otherwise look identical
+/// (`insert == 1`, `structure: true`, one contentless slice node) apart from
+/// the gap.
+///
+/// Returns the gap's PM `(from, to)` (the converted block's own content
+/// range) and the slice's sole content node (still raw JSON — kind
+/// resolution, including the heading-level clamp, is
+/// [`handle_replace_around`]'s job) on a match; `None` for anything that
+/// doesn't satisfy *every* check — the caller turns that into `NeedsResync`,
+/// never a guess.
+fn recognize_set_block_type(step_json: &Value) -> Option<(usize, usize, Value)> {
+    let insert_is_one = step_json.get("insert").and_then(Value::as_u64) == Some(1);
+    let structure = step_json
+        .get("structure")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !insert_is_one || !structure {
+        return None;
+    }
+
+    let from = json_usize(step_json, "from");
+    let to = json_usize(step_json, "to");
+    let gap_from = json_usize(step_json, "gapFrom");
+    let gap_to = json_usize(step_json, "gapTo");
+    // A real PM block costs at least 2 positions (open+close), guarding the
+    // `to - 1` below; the equality checks are the actual shape test (see
+    // this function's doc comment) — `wrapIn`'s `gapFrom == from && gapTo
+    // == to` fails the first, and any other off-by-one shape fails one or
+    // the other, both falling through to `None` rather than being
+    // misapplied to the wrong range.
+    if to < from + 2 || gap_from != from + 1 || gap_to != to - 1 {
+        return None;
+    }
+
+    let null = Value::Null;
+    let slice = step_json.get("slice").unwrap_or(&null);
+    let content = slice.get("content").and_then(Value::as_array)?;
+    if content.len() != 1 {
+        return None;
+    }
+    let node = &content[0];
+    if node.get("content").is_some() {
+        return None; // must be a single *contentless* block node
+    }
+    Some((gap_from, gap_to, node.clone()))
+}
+
+/// `replaceAround`'s only natively-handled shape: [`recognize_set_block_type`]'s
+/// single-block `setBlockType`. On a match, maps the gap (the converted
+/// block's own PM content range) through the `PosMap` and calls
+/// `Editor::set_block_kind` over the mapped flat range — `set_block_kind`
+/// itself resolves "which block(s) does this flat range touch" (here,
+/// always exactly the one block the gap belongs to), mirroring how
+/// `crate::import::realize` and `handle_block_replace` both already call it
+/// with a `(content_start, content_start)` point inside a single block's
+/// content rather than needing the block's own index.
+///
+/// The new kind comes from the same [`classify_node`] the importer's whole-
+/// document walk uses (so a `heading`'s `level` attr clamps identically —
+/// the brief's explicit requirement — and `paragraph`/`codeBlock` map the
+/// same way), called with an *empty* ancestry chain: a standalone
+/// `replaceAround` step JSON carries no ancestry the way `import_doc`'s tree
+/// walk does, so a `paragraph` target always resolves to plain `PARAGRAPH`
+/// here, even if the block being converted is currently part of an active
+/// Bullet/Ordered/Quote `ContainerRun`. Accepted v1 approximation,
+/// consistent with `classify_node`'s own existing rule that a `heading` is
+/// *never* re-kinded by list/quote ancestry either — real `setBlockType`
+/// targets are only ever `paragraph`/`heading`/`codeBlock` (none of which
+/// `rekind_of_kind` treats as a container re-kind target), so the practical
+/// effect is just that converting *out of* an active run always drops the
+/// block from it; nothing this crate's `NeedsResync`/`resync` fallback
+/// can't recover if it ever mattered enough to notice via `verify`.
+///
+/// A kind change never moves a sentinel, but it can change which
+/// `ContainerRun` a block belongs to (dropping out of one, per the above) —
+/// so `posmap`/`containers` still go through the exact same
+/// [`finish_replace`] rebuild a mutating `replace` step uses, per the
+/// brief's explicit "containers derive from kinds via recompute — reuse the
+/// existing recompute path" instruction, rather than a new bespoke
+/// container-patching path.
+fn handle_replace_around(
+    bridge: &mut Bridge,
+    step_json: &Value,
+    author16: u16,
+    time: f64,
+) -> StepOutcome {
+    let Some((gap_from_pm, gap_to_pm, node)) = recognize_set_block_type(step_json) else {
+        return StepOutcome::NeedsResync("unrecognized replaceAround shape");
+    };
+
+    let type_name = node.get("type").and_then(Value::as_str).unwrap_or("");
+    let attrs = node.get("attrs").cloned().unwrap_or(Value::Null);
+    let category = classify_node(type_name, &attrs, &[], false);
+    let NodeCategory::Block(kind) = category else {
+        // Not reachable via any real `setBlockType` target (paragraph/
+        // heading/codeBlock all classify as `Block`) — defensive: a
+        // malformed or unanticipated node type never gets silently
+        // mis-applied under some other category's kind.
+        return StepOutcome::NeedsResync("replaceAround slice node isn't a block-level type");
+    };
+
+    let (flat_from, flat_to) = mapped_range(bridge, gap_from_pm, gap_to_pm);
+    bridge
+        .editor
+        .set_block_kind(flat_from, flat_to, kind, author16, time);
+    finish_replace(bridge);
+    StepOutcome::Applied
 }
 
 // ---------------------------------------------------------------------------
@@ -1555,5 +1698,199 @@ mod tests {
             before,
             "NeedsResync must never mutate the doc"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Task 5: replaceAround setBlockType recognition (see this module's
+    // doc comment's "`replaceAround` (`setBlockType` fast path)" section).
+    // ------------------------------------------------------------------
+
+    // Brief test 1: setBlockType para->h2 is recognized, kinds update, and
+    // the result verifies clean. Exercised on the *second* of two
+    // paragraphs (not just a lone block at the document start) so the gap
+    // mapping is checked against a non-trivial PM range too.
+    #[test]
+    fn set_block_type_para_to_heading_recognized_and_applied() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        assert_eq!(bridge.editor.len(), 11); // (1+2+1) + (1+5+1)
+
+        // The second paragraph spans PM [4, 11): open at 4, "hello" content
+        // [5, 10), close at 10. Its interior gap == [from+1, to-1) == [5, 10).
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 4,
+            "to": 11,
+            "gapFrom": 5,
+            "gapTo": 10,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert!(bridge.editor.validate());
+
+        let blocks = bridge.editor.blocks(0, 2);
+        assert_eq!(blocks[0].kind, PARAGRAPH);
+        assert_eq!(blocks[0].text, "aa");
+        assert_eq!(blocks[1].kind, block::H2);
+        assert_eq!(blocks[1].text, "hello");
+        assert!(
+            bridge.containers.is_empty(),
+            "a heading is never a container re-kind target"
+        );
+
+        let expected = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"aa"}]},
+            {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"hello"}]}
+        ]));
+        assert_eq!(verify(&bridge, &expected), vec![]);
+    }
+
+    // "Heading attrs {level} must map through the same clamp as import":
+    // level 9 (out of PM's 1..=6 schema range) clamps to 6, exactly
+    // matching `schema_map::heading_kind`'s own clamp via the *same*
+    // `classify_node` call this module reuses.
+    #[test]
+    fn set_block_type_heading_level_clamps_like_import() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hi"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 0,
+            "to": 4,
+            "gapFrom": 1,
+            "gapTo": 3,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":9}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert_eq!(outcome, StepOutcome::Applied);
+        assert_eq!(bridge.editor.block_kind(0), block::H6);
+    }
+
+    // Brief test 2: wrapIn(blockquote) is a *different* `replaceAround`
+    // shape (`Transform::wrap`'s gapFrom == from && gapTo == to, the entire
+    // wrapped range rather than one block's own interior) -- must not be
+    // misrecognized as setBlockType.
+    #[test]
+    fn replace_around_wrap_in_blockquote_shape_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 0,
+            "to": 7,
+            "gapFrom": 0,
+            "gapTo": 7,
+            "insert": 1,
+            "slice": {"content": [{"type":"blockquote"}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+        assert_eq!(bridge.editor.block_kind(0), PARAGRAPH);
+    }
+
+    // Brief test 4 ("sneaky"): otherwise indistinguishable from a real
+    // setBlockType shape (insert==1, structure:true, one contentless slice
+    // node) but `gapTo == to` instead of `to - 1` -- a gap that is neither
+    // the interior nor `wrapIn`'s own symmetric shape. Must still be
+    // NeedsResync, never misapplied to the wrong (off-by-one) range.
+    #[test]
+    fn replace_around_sneaky_non_interior_gap_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 0,
+            "to": 7,
+            "gapFrom": 1,
+            "gapTo": 7,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]},
+            "structure": true
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+        assert_eq!(bridge.editor.block_kind(0), PARAGRAPH);
+    }
+
+    // Defensive: an otherwise-matching shape missing (or false) `structure`
+    // is not `setBlockType` (every real `ReplaceAroundStep.toJSON()` for
+    // this shape sets it) -- NeedsResync, not misapplied.
+    #[test]
+    fn replace_around_missing_structure_flag_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+        let step = json!({
+            "stepType": "replaceAround",
+            "from": 0,
+            "to": 7,
+            "gapFrom": 1,
+            "gapTo": 6,
+            "insert": 1,
+            "slice": {"content": [{"type":"heading","attrs":{"level":2}}]}
+        });
+        let outcome = apply_step(&mut bridge, &step, 1, 2000).unwrap();
+        assert!(matches!(outcome, StepOutcome::NeedsResync(_)));
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
+    }
+
+    // Defensive: a slice with more than one content node, or whose sole
+    // node itself carries a `content` array, isn't the single-block
+    // setBlockType shape -- NeedsResync either way, never misapplied.
+    #[test]
+    fn replace_around_non_single_contentless_node_needs_resync() {
+        let pm = doc(json!([
+            {"type":"paragraph","content":[{"type":"text","text":"hello"}]}
+        ]));
+        let (mut bridge, _report) = import_doc(&pm, 1, 1000).unwrap();
+        let before = bridge.editor.text_content(0, bridge.editor.len());
+
+        let multi_node = json!({
+            "stepType": "replaceAround", "from": 0, "to": 7, "gapFrom": 1, "gapTo": 6,
+            "insert": 1, "structure": true,
+            "slice": {"content": [
+                {"type":"heading","attrs":{"level":2}},
+                {"type":"paragraph"}
+            ]}
+        });
+        assert!(matches!(
+            apply_step(&mut bridge, &multi_node, 1, 2000).unwrap(),
+            StepOutcome::NeedsResync(_)
+        ));
+
+        let node_with_content = json!({
+            "stepType": "replaceAround", "from": 0, "to": 7, "gapFrom": 1, "gapTo": 6,
+            "insert": 1, "structure": true,
+            "slice": {"content": [
+                {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"x"}]}
+            ]}
+        });
+        assert!(matches!(
+            apply_step(&mut bridge, &node_with_content, 1, 2000).unwrap(),
+            StepOutcome::NeedsResync(_)
+        ));
+
+        assert_eq!(bridge.editor.text_content(0, bridge.editor.len()), before);
     }
 }
