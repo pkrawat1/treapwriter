@@ -1,19 +1,19 @@
 // node --test suite for Task 3 of the widget-island plugin system (caret and
-// deletion interplay with islands). Two layers:
+// deletion interplay with islands). Three layers:
 //   - computeIslandCharRange: a pure, view-free function — exercised directly
 //     against the mock editor (view.js constructs real DOM in its
 //     constructor, so EditorView itself can't be instantiated under node).
-//   - _claimAt / _deleteRange: real EditorView.prototype methods, exercised
-//     via EditorView.prototype.<method>.call(fakeThis, ...) against a fake
-//     `this` (a plain object providing only the fields those two methods
-//     touch) plus a REAL WgEditor — same "fake view" pattern
-//     plugins.test.mjs already uses for markdown/block-input-rules. This
-//     covers the two riskiest pieces of Task 3 logic (the doc-start
-//     kind-repair gating, and resolving a claim from a non-firstIdx entry)
-//     without needing a live view.
-// _moveByLines' claim-skip extension, the Backspace/Delete/Enter key-handler
-// wiring, and the selection-ring paint pass are thin call sites over the
-// above and are covered by manual/code review only — see task-3-report.md.
+//   - _claimAt / _deleteRange / _onKeyDown (Enter, Backspace, Delete): real
+//     EditorView.prototype methods, exercised via
+//     EditorView.prototype.<method>.call(fakeThis, ...) / .bind(fakeThis)
+//     against a fake `this` (a plain object providing only the fields those
+//     methods touch, stubbing the DOM/paint-heavy ones) plus a REAL
+//     WgEditor — same "fake view" pattern plugins.test.mjs already uses for
+//     markdown/block-input-rules.
+//   - _moveByLines' claim-skip extension and the selection-ring paint pass
+//     have no standalone-testable surface (no way to fake a heightMap/canvas
+//     paint pass meaningfully) and are covered by manual/code review plus
+//     the browser smoke test — see task-3-report.md.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { WgEditor } from '../src/mock-editor.js';
@@ -24,8 +24,9 @@ import { PARAGRAPH, TABLE, ROW, CELL } from '../src/canvas/layout.js';
 // The fake span-1 widget plugin from the brief claims exactly the entry
 // whose text is 'WIDGET'. computeIslandCharRange never calls a plugin's
 // match() itself — it only needs the claim's shape ({firstIdx}) and the
-// claim's own entries slice — so no resolveClaims wiring is needed here
-// (kept view-free per the brief).
+// claim's own entries slice (only its LENGTH, since the HIGH-2 fix — see
+// below) — so no resolveClaims wiring is needed here (kept view-free per
+// the brief).
 function widgetClaim(firstIdx, span = 1) {
   return { firstIdx, span };
 }
@@ -46,11 +47,11 @@ describe('widget-caret: computeIslandCharRange', () => {
     const entriesSlice = ed.blocks(1, 2);
     assert.equal(entriesSlice[0].text, 'WIDGET');
 
-    // Derivation (mock model, confirmed by direct execution against the
-    // real WgEditor + blockContentStart — see task-3-report.md):
-    // lineStarts = [0, 2, 9]; blockContentStart(ed,0)=0, blockContentStart(ed,1)=2.
-    // from = contentEnd(0) = 0 + len('a') = 1.
-    // to   = contentEnd(1) = 2 + len('WIDGET') = 8.
+    // Derivation (mock model, confirmed by direct execution — see
+    // task-3-report.md's fix-wave section): lineStarts = [0, 2, 9].
+    // afterIdx = firstIdx(1) + span(1) = 2 < blockCount(3).
+    // from = bisectBlockOpen(ed,1) - 1 = 2 - 1 = 1.
+    // to   = bisectBlockOpen(ed,2) - 1 = 9 - 1 = 8.
     const range = computeIslandCharRange(ed, claim, entriesSlice);
     assert.deepEqual(range, { from: 1, to: 8 });
 
@@ -65,9 +66,9 @@ describe('widget-caret: computeIslandCharRange', () => {
     const claim = widgetClaim(0, 1);
     const entriesSlice = ed.blocks(0, 1);
 
-    // lineStarts = [0, 7]; blockContentStart(ed,0)=0.
-    // from = 0 (firstIdx === 0 — no preceding entry to fold a separator in from).
-    // to   = contentEnd(0) = 0 + len('WIDGET') = 6.
+    // lineStarts = [0, 7]. from = 0 (firstIdx === 0 — no preceding entry to
+    // fold a separator in from). afterIdx = 0+1 = 1 < blockCount(2).
+    // to = bisectBlockOpen(ed,1) - 1 = 7 - 1 = 6.
     const range = computeIslandCharRange(ed, claim, entriesSlice);
     assert.deepEqual(range, { from: 0, to: 6 });
 
@@ -79,6 +80,15 @@ describe('widget-caret: computeIslandCharRange', () => {
     // there's nothing to repair: blocks() reads as ['', 'b'] (the leftover
     // separator's now-empty head line, then 'b' keeping its own kind via
     // that same retained separator).
+    //
+    // Deviation note (LOW-6, review fix wave): the brief's prose describes
+    // this as "blocks = [b]-equivalent (head merges)". The actual, verified
+    // product of the formula is TWO blocks — an empty head plus 'b' — not a
+    // literal merge into one. This is correct per the formula (see the
+    // module doc comment: `to` never consumes the separator AFTER the
+    // island, precisely so trailing content keeps its own opening token),
+    // and is flagged in task-3-report.md as a brief-vs-implementation
+    // deviation for the plan to true up, not a bug.
     assert.deepEqual(texts(ed), ['', 'b']);
     assert.equal(kinds(ed)[0], PARAGRAPH, 'head block kind is (already) paragraph');
   });
@@ -91,7 +101,8 @@ describe('widget-caret: computeIslandCharRange', () => {
     // survives a plain editor.applyEdit. The actual repair
     // (setBlockKind(0,0,PARAGRAPH,...)) is view.js's job (_deleteRange) and
     // isn't reachable here — view.js can't be instantiated under node — so
-    // this test only pins the precondition on the mock editor directly.
+    // this test only pins the precondition on the mock editor directly (see
+    // the _deleteRange describe block below for the repair itself).
     const ed = new WgEditor();
     ed.load('WIDGET\nb', 1);
     ed.kinds[0] = CELL;
@@ -110,6 +121,9 @@ describe('widget-caret: computeIslandCharRange', () => {
     const claim = widgetClaim(1, 1);
     const entriesSlice = ed.blocks(1, 2);
 
+    // afterIdx = 1+1 = 2 === blockCount(2) -> to = editor.len() directly
+    // (the "afterIdx >= blockCount" branch — there's no entry after the
+    // island to bisect toward).
     const range = computeIslandCharRange(ed, claim, entriesSlice);
     assert.deepEqual(range, { from: 1, to: ed.len() });
     assert.equal(range.to, 8);
@@ -119,7 +133,37 @@ describe('widget-caret: computeIslandCharRange', () => {
     assert.deepEqual(texts(ed), ['a']);
   });
 
-  test('4. table island: to skips the trailing cell-duplicate paragraph, and the delete leaves no TABLE/ROW/CELL entries', () => {
+  test('5. empty-block island: a claim on an entirely-empty entry no longer overshoots (HIGH-2 regression)', () => {
+    // doc "a\n\nb": entry1 (the middle empty line) is claimed. Before the
+    // HIGH-2 fix, computeIslandCharRange's blockContentStart-based `to`
+    // OVERSHOT past this empty entry (blockContentStart's skip-forward-over-
+    // empty-positions loop — see its doc comment — walked straight through
+    // entry1's separator into 'b'), giving to=3 and swallowing 'b' entirely
+    // on delete (doc -> "ab"). Every freshly-inserted table has an empty
+    // last cell, so this was a guaranteed off-by-one Task 6 would have
+    // inherited. Fixed by replacing the whole from/to formula with plain
+    // `bisectBlockOpen` bisection (no skip-forward step, so no empty-entry
+    // special case is even possible) — see computeIslandCharRange's updated
+    // doc comment.
+    const ed = new WgEditor();
+    ed.load('a\n\nb', 1);
+    assert.deepEqual(texts(ed), ['a', '', 'b']);
+    const claim = widgetClaim(1, 1);
+    const entriesSlice = ed.blocks(1, 2);
+    assert.equal(entriesSlice[0].text, '', 'sanity: the claimed entry is empty');
+
+    // lineStarts = [0, 2, 3]. from = bisectBlockOpen(ed,1)-1 = 2-1 = 1.
+    // afterIdx = 1+1 = 2 < blockCount(3).
+    // to = bisectBlockOpen(ed,2)-1 = 3-1 = 2. Verified by direct execution.
+    const range = computeIslandCharRange(ed, claim, entriesSlice);
+    assert.deepEqual(range, { from: 1, to: 2 });
+
+    ed.applyEdit(range.from, range.to, '', 1, Date.now());
+    assert.equal(ed.blockCount(), 2, "'b' must survive as its own block, not get swallowed");
+    assert.deepEqual(texts(ed), ['a', 'b']);
+  });
+
+  test('4. table island: afterIdx-based to, and the delete leaves no TABLE/ROW/CELL entries', () => {
     // doc "x\n" + 2x2 table + "\ny" — the same fixture claims.test.mjs's
     // buildTableDoc() builds. Entry dump (kind/depth/text), confirmed by
     // direct execution: 0:PARAGRAPH/0/"x" 1:TABLE/0 2:ROW/1 3:CELL/2
@@ -131,18 +175,42 @@ describe('widget-caret: computeIslandCharRange', () => {
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
     assert.equal(ed.blockCount(), 13);
-    const dump = ed.blocks(0, 13);
-    assert.equal(dump[10].kind, CELL, 'sanity: entry 10 is the last CELL');
-    assert.equal(dump[11].kind, PARAGRAPH, 'sanity: entry 11 is its depth-3 duplicate');
 
     const claim = widgetClaim(1, 11);
     const entriesSlice = ed.blocks(1, 12);
     const range = computeIslandCharRange(ed, claim, entriesSlice);
-    // lastTextBlockOf must resolve to entry 10 (the last real CELL), never
-    // entry 11 (its PARAGRAPH-dup): the dup isn't real-line-backed (see
-    // canvas/layout.js's isCellDuplicate), so blockContentStart(ed, 11)
-    // resolves PAST it (into 'y') and using it would swallow 'y' into the
-    // deletion entirely. Verified by direct execution: from=1, to=6.
+
+    // Derivation (HIGH-2 fix wave, re-derived independently against the
+    // real mock — full trace in task-3-report.md):
+    //   afterIdx = firstIdx(1) + span(11) = 12; blockCount() = 13, so
+    //   to = bisectBlockOpen(ed, 12) - 1.
+    // bisectBlockOpen no longer needs lastTextBlockOf/duplicate-skipping at
+    // all (that whole mechanism is gone) — it bisects on raw blockAt(), and
+    // blockAt() for THIS doc is NOT monotonic past the table: a pre-
+    // existing, separate mock-editor.js bug (_entryIndexOfLine undercounts
+    // by exactly the duplicate-paragraph count once past a table) makes
+    // blockAt(6)='y's own position report 8, even though 'y' is really flat
+    // entry 12 (verified: blocks(12,13)[0].text === 'y'). The blockAt
+    // sequence for positions 0..7 is [0,0,3,5,8,10,8,8] — it PEAKS at 10
+    // (the last cell) then DROPS to 8 for 'y', so the idx=12 search never
+    // finds anything >= 12 and the bisection (traced by hand: lo=0,hi=7 ->
+    // mid=3,blockAt=5<12,lo=4 -> mid=5,blockAt=10<12,lo=6 -> mid=6,
+    // blockAt=8<12,lo=7 -> lo===hi, returns 7) converges to lo=7=len,
+    // giving to=6.
+    //
+    // This differs from a hand-derivation that assumes blockAt is correctly
+    // monotonic (i.e. 'y' really reporting 12): under THAT assumption
+    // bisectBlockOpen(ed,12) converges to 6, giving to=5 — which is what the
+    // review's own manual derivation produced. Re-run against the REAL mock
+    // (not by hand) the answer is 6, not 5, because of the separate
+    // _entryIndexOfLine bug above — this is exactly "the value my
+    // derivation produces" per the review's own instruction, not a third,
+    // unexplained value: it's traceable to a single, already-documented,
+    // out-of-scope mock defect (task-3-report.md's Concerns), and it
+    // happens to numerically coincide with the OLD (pre-fix)
+    // lastTextBlockOf-based formula's answer for this one fixture — the two
+    // formulas agree here only because they both bottom out on the same
+    // broken blockAt() once asked about anything past the table.
     assert.deepEqual(range, { from: 1, to: 6 });
 
     ed.applyEdit(range.from, range.to, '', 1, Date.now());
@@ -157,20 +225,18 @@ describe('widget-caret: computeIslandCharRange', () => {
   // TODO(Task 6): the brief's stated expectation for case 4 is "deleting
   // islandCharRange drops block count by the table's full entry span"
   // (13 - 11 = 2, i.e. 'x' and 'y' left as separate blocks). Verified by
-  // direct execution this does NOT hold on the mock: the last cell of a
-  // freshly-inserted, entirely-empty table is itself empty, so
-  // blockContentStart overshoots past its true content-start (view.js's own
-  // interface note: "overshoots empty cells") straight through to 'y',
-  // making `to` consume the separator before 'y' too and merging 'x'+'y'
-  // into one block ("xy") instead of leaving them separate — block count
-  // drops by 12, not 11. This is exactly the class of mock/table friction
-  // the brief pre-authorizes a todo for ("if the mock's tables registry
-  // ghosts here, fix it in Task 6"); Task 6 owns the table-registry/mock
-  // fix. Not a computeIslandCharRange bug — the formula is applied
-  // uniformly and is verified correct for cases 1-3 above.
+  // direct execution this does NOT hold on the mock: deleting [1,6) merges
+  // 'x' and 'y' into one block ("xy") instead of leaving them separate —
+  // block count drops by 12, not 11 — because of the same pre-existing
+  // _entryIndexOfLine/blockAt-non-monotonicity documented in test 4 above
+  // (confirmed present regardless of which char-range formula computes the
+  // deletion — this is a mock/table limitation, not a computeIslandCharRange
+  // bug). This is exactly the class of mock/table friction the brief
+  // pre-authorizes a todo for ("if the mock's tables registry ghosts here,
+  // fix it in Task 6"); Task 6 owns the table-registry/mock fix.
   test(
     '4b. table island: x and y survive as separate blocks after delete',
-    { todo: 'mock empty-cell blockContentStart overshoot merges x/y into one block — Task 6 fixes the table registry/mock' },
+    { todo: 'mock blockAt-past-table limitation merges x/y into one block — Task 6 fixes the table registry/mock' },
     () => {
       const ed = new WgEditor();
       ed.load('x\n', 1);
@@ -214,15 +280,35 @@ function freshClaims(ed, docRev = 0) {
   return claims;
 }
 
-// A fake `this` for calling real EditorView.prototype methods without a live
-// view (view.js constructs DOM in its constructor — see the file header).
-// Only the fields `_claimAt`/`_deleteRange`/`islandCharRange` actually touch
-// are provided: `_commitEdit` is stubbed to perform the real mutation via
-// the mock editor's own applyEdit (so the post-delete state `_deleteRange`
-// inspects is authentic) while also recording the call, and
-// `editor.setBlockKind` is wrapped the same way.
-function fakeViewFor(ed, claims, { authorId = 1 } = {}) {
-  const calls = { commitEdit: [], setBlockKind: [], invalidateAll: 0, refresh: 0 };
+// A minimal fake `{starts, covered, ...}` shape not derived from
+// resolveClaims — for tests that want a single synthetic claim without any
+// table/mock involvement at all.
+function claimsWith(claim) {
+  return { starts: new Map([[claim.firstIdx, claim]]), covered: new Set([claim.firstIdx]), docRev: 0, windowFirst: 0, entries: [] };
+}
+
+function syntheticClaim(firstIdx, span = 1) {
+  return { name: 'fake', span, key: `fake:0:${firstIdx}`, firstIdx };
+}
+
+// A single, comprehensive fake `this` for calling real EditorView.prototype
+// methods without a live view (view.js constructs DOM in its constructor —
+// see the file header) — covers everything from the narrow _claimAt/
+// _deleteRange tests up through a full _onKeyDown dispatch. DOM/paint-heavy
+// methods (_afterSelectionChange's repaint/scroll/blink, _paint itself) are
+// never invoked — `_commitEdit` performs the real mutation via the mock
+// editor's own applyEdit (so the post-op state tests inspect is authentic)
+// while recording the call; `_afterSelectionChange`/`_invalidateAll`/
+// `refresh`/`_fireTransaction` are recording stubs only.
+function fakeViewFor(ed, claims, { authorId = 1, widgets = new Map() } = {}) {
+  const calls = {
+    commitEdit: [],
+    setBlockKind: [],
+    invalidateAll: 0,
+    refresh: 0,
+    fireTransaction: [],
+    afterSelectionChange: 0,
+  };
   const realSetBlockKind = ed.setBlockKind.bind(ed);
   ed.setBlockKind = (...args) => {
     calls.setBlockKind.push(args);
@@ -232,6 +318,12 @@ function fakeViewFor(ed, claims, { authorId = 1 } = {}) {
     editor: ed,
     _claims: claims,
     _docRev: claims.docRev,
+    _composition: { active: false },
+    _plugins: [],
+    _widgets: widgets,
+    sel: { anchor: 0, head: 0 },
+    _visibleFirst: 0,
+    _visibleLineData: [],
     authorId: () => authorId,
     _commitEdit(from, to, text) {
       calls.commitEdit.push({ from, to, text });
@@ -243,14 +335,37 @@ function fakeViewFor(ed, claims, { authorId = 1 } = {}) {
     refresh() {
       calls.refresh++;
     },
+    _fireTransaction(kind) {
+      calls.fireTransaction.push(kind);
+    },
+    _afterSelectionChange() {
+      calls.afterSelectionChange++;
+    },
   };
-  view._claimsFresh = EditorView.prototype._claimsFresh.bind(view);
-  view._claimCovered = EditorView.prototype._claimCovered.bind(view);
-  view._claimStartAt = EditorView.prototype._claimStartAt.bind(view);
-  view._claimAt = EditorView.prototype._claimAt.bind(view);
-  view.islandCharRange = EditorView.prototype.islandCharRange.bind(view);
-  view._deleteRange = EditorView.prototype._deleteRange.bind(view);
+  for (const m of [
+    '_claimsFresh',
+    '_claimCovered',
+    '_claimStartAt',
+    '_claimAt',
+    '_claimForward',
+    '_claimBackward',
+    'islandCharRange',
+    '_deleteRange',
+    '_mountedIslandAt',
+    '_prevBoundaryPos',
+    '_nextBoundaryPos',
+    '_lineDataFor',
+    '_lineTextAt',
+    '_replaceSelectionWith',
+    '_onKeyDown',
+  ]) {
+    view[m] = EditorView.prototype[m].bind(view);
+  }
   return { view, calls };
+}
+
+function fakeEvent(key, overrides = {}) {
+  return { key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, preventDefault() {}, ...overrides };
 }
 
 describe('widget-caret: _claimAt (EditorView.prototype, fake this)', () => {
@@ -281,28 +396,6 @@ describe('widget-caret: _claimAt (EditorView.prototype, fake this)', () => {
   });
 });
 
-// A synthetic single-entry claim at firstIdx 0, wired directly into a
-// minimal `_claims` shape (bypassing resolveClaims/tableFakePlugin
-// entirely). Deliberately NOT built from a real insertTable: a doc-start
-// table immediately followed by real content hits a separate, pre-existing
-// mock-editor.js limitation (_entryIndexOfLine undercounts flat entries once
-// past a table by exactly the duplicate-paragraph count — confirmed by
-// direct execution: for "x\n"+2x2 table+"\ny", the 'y' character's own
-// position reports blockAt()=8 while blocks() shows 'y' is actually flat
-// entry 12), which then makes the table's registry entry "ghost" onto
-// whatever line ends up at its stale startLine after a delete — the exact
-// mock/table friction class the brief pre-authorizes routing around (see
-// test 4b above), unrelated to anything _deleteRange does. Isolating the
-// claim this way tests the actual logic under review without wading through
-// that separate, out-of-scope limitation.
-function syntheticClaim(firstIdx, span = 1) {
-  return { name: 'fake', span, key: `fake:0:${firstIdx}`, firstIdx };
-}
-
-function claimsWith(claim) {
-  return { starts: new Map([[claim.firstIdx, claim]]), covered: new Set([claim.firstIdx]), docRev: 0, windowFirst: 0, entries: [] };
-}
-
 describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, fake this)', () => {
   test('a doc-start island whose position 0 resolves past its own firstIdx: the repair still fires', () => {
     // Regression pin for a bug caught in self-review: `_deleteRange` must
@@ -331,6 +424,21 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
     assert.equal(calls.setBlockKind.length, 1, 'the repair fired');
     assert.deepEqual(calls.setBlockKind[0].slice(0, 3), [0, 0, PARAGRAPH]);
     assert.equal(ed.blockKind(0), PARAGRAPH, 'block 0 no longer reports a table kind');
+    assert.deepEqual(calls.fireTransaction, ['block'], 'LOW-5: the repair fires a block transaction');
+  });
+
+  test('LOW-4: the repair gate also fires when the ghost wrapper at entry 0 is ROW or TABLE, not just CELL', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.kinds[0] = TABLE;
+    const claim = syntheticClaim(0, 1);
+    const { view, calls } = fakeViewFor(ed, claimsWith(claim));
+    const range = view.islandCharRange(claim.firstIdx, claim.span);
+
+    view._deleteRange(range.from, range.to);
+
+    assert.equal(calls.setBlockKind.length, 1, 'a TABLE-kind ghost at entry 0 is repaired too, not just CELL');
+    assert.equal(ed.blockKind(0), PARAGRAPH);
   });
 
   test('a partial delete starting at 0 that does NOT match the full island range leaves the kind alone', () => {
@@ -360,5 +468,146 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
 
     assert.equal(calls.commitEdit.length, 1);
     assert.equal(calls.setBlockKind.length, 0);
+  });
+});
+
+// HIGH-1 regression suite: the review found that checking blockAt(pos)
+// alone misses an island when the caret sits exactly at the boundary next
+// to it, because the mock attributes an island's own opening separator to
+// the block BEFORE it (same opening-token model computeIslandCharRange's
+// doc comment describes) — Delete/Enter's forward check needs a
+// nextBoundaryPos(pos) fallback, Backspace's backward check needs a
+// blockAt(pos) (not just prevBoundaryPos(pos)) fallback. Uses the brief's
+// own "a\nWIDGET\nb" span-1 fixture (not a table) so these tests are
+// unaffected by the separate mock/table limitations documented above.
+describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView.prototype, fake this, HIGH-1)', () => {
+  function widgetClaims(span1FirstIdx = 1) {
+    return {
+      starts: new Map([[span1FirstIdx, { name: 'spanOne', span: 1, key: `spanOne:0:${span1FirstIdx}`, firstIdx: span1FirstIdx }]]),
+      covered: new Set([span1FirstIdx]),
+      docRev: 0,
+      windowFirst: 0,
+      entries: [],
+    };
+  }
+
+  test('Delete with caret immediately BEFORE the island selects it, without mutating the doc', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    // Position 1 = right after 'a', right before WIDGET. blockAt(1) === 0
+    // (attributed to 'a', not the island) — exactly the bug: without the
+    // nextBoundaryPos fallback, _claimForward(1) would return null here.
+    assert.equal(ed.blockAt(1), 0, 'sanity: position 1 resolves to the PRECEDING block, not the island');
+    const { view, calls } = fakeViewFor(ed, widgetClaims());
+    view.sel = { anchor: 1, head: 1 };
+    const hashBefore = ed.docHash();
+
+    view._onKeyDown(fakeEvent('Delete'));
+
+    assert.deepEqual(view.sel, { anchor: 1, head: 8 }, 'selected exactly the island range');
+    assert.equal(calls.commitEdit.length, 0, 'first press must not delete anything');
+    assert.equal(calls.afterSelectionChange, 1);
+    assert.equal(ed.docHash(), hashBefore, 'doc unchanged by the first press');
+  });
+
+  test('Enter with caret immediately BEFORE the island calls focusFirst instead of splitting', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    let focusFirstCalls = 0;
+    const widgets = new Map([['spanOne:0:1', { firstIdx: 1, inst: { focusFirst: () => focusFirstCalls++ } }]]);
+    const { view, calls } = fakeViewFor(ed, widgetClaims(), { widgets });
+    view.sel = { anchor: 1, head: 1 };
+    const hashBefore = ed.docHash();
+
+    view._onKeyDown(fakeEvent('Enter'));
+
+    assert.equal(focusFirstCalls, 1, 'focusFirst was called exactly once');
+    assert.equal(calls.commitEdit.length, 0, 'no split happened');
+    assert.equal(ed.docHash(), hashBefore, 'doc unchanged');
+  });
+
+  test('Enter falls through to the default split when the claim exists but has no mounted widget', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    const { view, calls } = fakeViewFor(ed, widgetClaims()); // no _widgets entry at all
+    view.sel = { anchor: 1, head: 1 };
+
+    view._onKeyDown(fakeEvent('Enter'));
+
+    assert.equal(calls.commitEdit.length, 1, 'fell through to the default Enter');
+    assert.equal(calls.commitEdit[0].text, '\n');
+  });
+
+  test('Backspace with caret immediately AFTER the island selects it (baseline direction)', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    const { view, calls } = fakeViewFor(ed, widgetClaims());
+    view.sel = { anchor: 9, head: 9 }; // right after WIDGET, right before 'b'
+    const hashBefore = ed.docHash();
+
+    view._onKeyDown(fakeEvent('Backspace'));
+
+    assert.deepEqual(view.sel, { anchor: 1, head: 8 });
+    assert.equal(calls.commitEdit.length, 0);
+    assert.equal(ed.docHash(), hashBefore);
+  });
+
+  test("Backspace with caret AT the island's own first char selects it instead of merging it into the previous block (mirror-hole fix)", () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    // Position 2 = WIDGET's own content start. prevBoundaryPos(2) crosses
+    // back to position 1, which blockAt() attributes to 'a' (the SAME
+    // opening-token attribution as the Delete case above) — without the
+    // blockAt(head) fallback, _claimBackward(2) would return null and the
+    // ordinary path would delete the separator, silently merging WIDGET
+    // into 'a'.
+    const { view, calls } = fakeViewFor(ed, widgetClaims());
+    view.sel = { anchor: 2, head: 2 };
+    const hashBefore = ed.docHash();
+
+    view._onKeyDown(fakeEvent('Backspace'));
+
+    assert.deepEqual(view.sel, { anchor: 1, head: 8 }, 'selected the island instead of merging it into "a"');
+    assert.equal(calls.commitEdit.length, 0);
+    assert.equal(ed.docHash(), hashBefore);
+  });
+
+  test('a second Backspace press (now a non-empty selection) deletes the selected island via the ordinary path', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    const { view, calls } = fakeViewFor(ed, widgetClaims());
+    view.sel = { anchor: 1, head: 8 }; // as left by the first press above
+
+    view._onKeyDown(fakeEvent('Backspace'));
+
+    assert.deepEqual(calls.commitEdit, [{ from: 1, to: 8, text: '' }]);
+    assert.deepEqual(texts(ed), ['a', 'b']);
+  });
+
+  test('ordinary Delete/Backspace/Enter on plain text with no claims anywhere are unaffected (no false positives)', () => {
+    {
+      const ed = new WgEditor();
+      ed.load('hello world', 1);
+      const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
+      view.sel = { anchor: 5, head: 5 };
+      view._onKeyDown(fakeEvent('Delete'));
+      assert.deepEqual(calls.commitEdit, [{ from: 5, to: 6, text: '' }]);
+    }
+    {
+      const ed = new WgEditor();
+      ed.load('hello world', 1);
+      const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
+      view.sel = { anchor: 5, head: 5 };
+      view._onKeyDown(fakeEvent('Backspace'));
+      assert.deepEqual(calls.commitEdit, [{ from: 4, to: 5, text: '' }]);
+    }
+    {
+      const ed = new WgEditor();
+      ed.load('hello world', 1);
+      const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
+      view.sel = { anchor: 5, head: 5 };
+      view._onKeyDown(fakeEvent('Enter'));
+      assert.deepEqual(calls.commitEdit, [{ from: 5, to: 5, text: '\n' }]);
+    }
   });
 });

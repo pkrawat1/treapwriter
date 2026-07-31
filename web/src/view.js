@@ -71,6 +71,24 @@ const isWrapperEntry = (entry) => entry.kind === TABLE || entry.kind === ROW;
 // length) + a tiny constant skip — never a doc-length scan, keeping caret
 // math viewport-cheap regardless of document size (spec §9).
 export function blockContentStart(editor, idx) {
+  const lo = bisectBlockOpen(editor, idx);
+  const len = editor.len();
+  let p = lo;
+  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
+  return p;
+}
+
+// The bisection half of `blockContentStart` (see its comment), without the
+// trailing sentinel-skip loop — the leftmost position whose `blockAt()`
+// first reaches (or exceeds) `idx`. Pulled out as its own pure, editor-
+// taking function (rather than duplicated between `blockContentStart` and
+// `EditorView#_bisectBlockOpen`, which now just forwards to this) because
+// `computeIslandCharRange` below also needs the bisection WITHOUT the
+// skip-forward step: that step is exactly what overshoots past an entirely
+// empty block into whatever follows it (see `_posFromXY`'s empty-CELL
+// comment), which is wrong for char-range math where an empty island's
+// boundary must be resolved on its own, never slid into a neighbor.
+function bisectBlockOpen(editor, idx) {
   const len = editor.len();
   let lo = 0;
   let hi = len;
@@ -81,57 +99,38 @@ export function blockContentStart(editor, idx) {
       else hi = mid;
     }
   }
-  let p = lo;
-  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
-  return p;
-}
-
-// The char-position end of entry `i`'s own content: its content-start plus
-// its text length. Lands exactly on the separator character immediately
-// after entry `i` (or editor.len() for the doc's last entry) — never inside
-// it — since a real entry's text never includes the block-boundary
-// sentinel (spec §5: blocks never carry newlines).
-function contentEnd(editor, i) {
-  const [entry] = editor.blocks(i, i + 1);
-  return blockContentStart(editor, i) + (entry ? entry.text.length : 0);
+  return lo;
 }
 
 // Pure: the sentinel-inclusive char range [from, to) that removes a claimed
 // island AND its block separators, merging cleanly per the mock/real core's
 // shared opening-token model (a line's kind rides its OPENING newline char —
-// see mock-editor.js's spliceKinds doc comment). Task 3 spec:
-//   from = firstIdx === 0 ? 0 : contentEnd(firstIdx - 1)
-//   to   = contentEnd(lastTextBlockOf(claim))
-// `from` folds in the separator BEFORE the island (so it disappears with
-// it), except at doc start where there is none. `to` deliberately stops
-// AT (not past) the separator AFTER the island, leaving it in place so
-// whatever follows keeps ITS OWN opening token — and therefore its own
-// kind — rather than inheriting the island's (see islandCharRange's doc
-// comment on the doc-start exception, where there's no such separator to
-// preserve and the caller must repair the surviving kind itself).
+// see mock-editor.js's spliceKinds doc comment).
 //
-// lastTextBlockOf: the claim's own TABLE/ROW wrapper entries (see
-// isWrapperEntry) and cell-duplicate paragraphs (see canvas/layout.js's
-// isCellDuplicate) are synthesized, not real-line-backed — blockContentStart
-// can't resolve a position for them (round-trips to the WRONG entry, same
-// reason `_moveByLines` already treats wrappers as transparent). Walk
-// backward from the claim's last entry, skipping both, to the last entry
-// whose content-end can actually be computed.
+// from = firstIdx === 0 ? 0 : bisectBlockOpen(editor, firstIdx) - 1
+// to   = afterIdx >= editor.blockCount() ? editor.len() : bisectBlockOpen(editor, afterIdx) - 1
+//   where afterIdx = firstIdx + span (entriesSlice.length stands in for
+//   span, so this never needs claim.span directly)
 //
-// `claim` needs only `firstIdx`; `entriesSlice` (the claim's own entries,
-// e.g. editor.blocks(firstIdx, firstIdx + span)) supplies the span via its
-// own length, so this never needs claim.span directly.
+// `bisectBlockOpen(editor, k) - 1` is "the separator character immediately
+// before entry k's content begins" — for `from` that's the separator
+// BEFORE the island (folding it into the deletion); for `to` it's the
+// separator AFTER the island (left in place, stopping there rather than
+// past it, so whatever follows keeps ITS OWN opening token — and therefore
+// its own kind — instead of inheriting the island's; see islandCharRange's
+// doc comment on the doc-start exception, where `from` has no such
+// separator to fold in and the caller must repair the surviving kind
+// itself). Using the RAW bisection (no skip-forward) is what makes this
+// correct even when the island's own last entry (or a wrapper/duplicate at
+// its tail) is empty — unlike `blockContentStart`, this never slides past
+// an empty entry into a neighbor's content, so no separate "walk back past
+// wrapper/duplicate entries to find a non-empty one" step is needed at all:
+// `afterIdx` is a plain index one past the claim's span, empty or not.
 export function computeIslandCharRange(editor, claim, entriesSlice) {
   const { firstIdx } = claim;
-  const from = firstIdx === 0 ? 0 : contentEnd(editor, firstIdx - 1);
-  let lastRel = entriesSlice.length - 1;
-  while (
-    lastRel > 0 &&
-    (isWrapperEntry(entriesSlice[lastRel]) || isCellDuplicate(entriesSlice[lastRel - 1], entriesSlice[lastRel]))
-  ) {
-    lastRel--;
-  }
-  const to = contentEnd(editor, firstIdx + lastRel);
+  const afterIdx = firstIdx + entriesSlice.length;
+  const from = firstIdx === 0 ? 0 : bisectBlockOpen(editor, firstIdx) - 1;
+  const to = afterIdx >= editor.blockCount() ? editor.len() : bisectBlockOpen(editor, afterIdx) - 1;
   return { from, to };
 }
 
@@ -958,6 +957,35 @@ export class EditorView {
     return null;
   }
 
+  // Behavior 3/5's "the position a forward-direction op (Delete, Enter)
+  // touches falls in a covered block" detection. `blockAt(pos)` ALONE is
+  // not enough: the mock attributes an island's own opening separator to
+  // the PRECEDING block (same opening-token model computeIslandCharRange's
+  // doc comment describes), so a caret parked exactly AT the boundary
+  // right before an island — e.g. right where `_moveByLines`'s skip lands
+  // it — has `blockAt(pos)` resolve to the block BEFORE the island, never
+  // the island itself. Falling back to `blockAt(nextBoundaryPos(pos))`
+  // steps one boundary forward, which DOES land inside the island in
+  // exactly that case. Never a false positive: both probes only ever
+  // return a claim when one of those two SPECIFIC entries is genuinely
+  // covered — this can't invent coverage that isn't there.
+  _claimForward(pos) {
+    return this._claimAt(this.editor.blockAt(pos)) ?? this._claimAt(this.editor.blockAt(this._nextBoundaryPos(pos)));
+  }
+
+  // Mirror of `_claimForward` for Backspace: the char a backspace at `pos`
+  // would consume is the one at `prevBoundaryPos(pos)`, so that's checked
+  // first — but a caret parked exactly AT an island's own first character
+  // has `prevBoundaryPos` cross back over the separator into the block
+  // BEFORE the island (the same opening-token attribution, symmetric
+  // case), missing the island there too. Falling back to `blockAt(pos)`
+  // itself catches that: `pos` sits directly inside the island in exactly
+  // that scenario.
+  _claimBackward(pos) {
+    const prev = this._prevBoundaryPos(pos);
+    return this._claimAt(this.editor.blockAt(prev)) ?? this._claimAt(this.editor.blockAt(pos));
+  }
+
   // Thin per the design: resolves the claim's own entries, then delegates
   // the actual math to the pure, view-independent `computeIslandCharRange`
   // (node-testable directly against a mock editor — see
@@ -1000,15 +1028,25 @@ export class EditorView {
       }
     }
     this._commitEdit(from, to, '');
+    // CELL, ROW, or TABLE: a ghost table-registry entry (mock-editor.js's
+    // `tables` array isn't pruned when its lines are deleted — see
+    // task-3-report.md's Concerns) can resynthesize a wrapper, not just a
+    // CELL, at flat entry 0 if its stale `startLine` still lines up with
+    // whatever real line ends up there post-delete.
     if (
       needsKindRepair &&
       typeof this.editor.blockKind === 'function' &&
       typeof this.editor.setBlockKind === 'function' &&
-      this.editor.blockKind(0) === CELL
+      [CELL, ROW, TABLE].includes(this.editor.blockKind(0))
     ) {
+      // Not undo-reversible in this mock (setBlockKind isn't wired into
+      // undo/redo — see mock-editor.js's file header): acceptable for v1,
+      // same documented limitation the view's own public `setBlockKind`
+      // method already lives with.
       this.editor.setBlockKind(0, 0, PARAGRAPH, this.authorId(), Date.now());
       this._invalidateAll();
       this.refresh();
+      this._fireTransaction('block');
     }
   }
 
@@ -1123,23 +1161,14 @@ export class EditorView {
     return blockContentStart(this.editor, entryIdx) + col;
   }
 
-  // The bisection half of `blockContentStart` (see its comment), without the
-  // trailing sentinel-skip loop — the leftmost content position whose
-  // `blockAt()` first reaches `idx`. Used only by the empty-CELL case above,
-  // where the skip loop's usual "walk forward off any leading sentinel"
-  // has nothing correct to walk to.
+  // Thin forward to the module-level `bisectBlockOpen` (see its doc comment)
+  // — the leftmost content position whose `blockAt()` first reaches `idx`,
+  // WITHOUT `blockContentStart`'s trailing sentinel-skip loop. Used by the
+  // empty-CELL case above, where the skip loop's usual "walk forward off
+  // any leading sentinel" has nothing correct to walk to, and shared with
+  // `computeIslandCharRange`'s char-range math for the same reason.
   _bisectBlockOpen(idx) {
-    const len = this.editor.len();
-    let lo = 0;
-    let hi = len;
-    if (idx > 0) {
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (this.editor.blockAt(mid) < idx) lo = mid + 1;
-        else hi = mid;
-      }
-    }
-    return lo;
+    return bisectBlockOpen(this.editor, idx);
   }
 
   _scrollCaretIntoView() {
@@ -1486,14 +1515,14 @@ export class EditorView {
       case 'Enter': {
         e.preventDefault();
         const { anchor, head } = this.sel;
-        // Mirrors Delete's forward covered-block detection (behavior 3):
-        // an empty caret whose forward boundary sits right at a mounted
+        // Reuses Delete's forward covered-block detection (behavior 3): an
+        // empty caret whose forward boundary sits right at a mounted
         // island enters it instead of splitting the block (spec: "Enter
         // when the caret sits immediately before it"). Falls through to
         // the default Enter when the claim isn't mounted or has no
         // focusFirst — nothing in this file besides Task 3 calls it.
         if (anchor === head && head < this.editor.len()) {
-          const claim = this._claimAt(this.editor.blockAt(head));
+          const claim = this._claimForward(head);
           const widget = claim && this._mountedIslandAt(claim.firstIdx);
           if (widget && typeof widget.inst.focusFirst === 'function') {
             widget.inst.focusFirst();
@@ -1510,7 +1539,7 @@ export class EditorView {
         // select the island instead of eating one of its characters — a
         // second Backspace then deletes it via the non-empty-selection
         // branch below.
-        const claim = anchor === head && head > 0 ? this._claimAt(this.editor.blockAt(this._prevBoundaryPos(head))) : null;
+        const claim = anchor === head && head > 0 ? this._claimBackward(head) : null;
         if (anchor !== head) {
           this._deleteRange(Math.min(anchor, head), Math.max(anchor, head));
         } else if (claim) {
@@ -1526,7 +1555,7 @@ export class EditorView {
         e.preventDefault();
         const { anchor, head } = this.sel;
         // Mirrors Backspace above, forward direction.
-        const claim = anchor === head && head < this.editor.len() ? this._claimAt(this.editor.blockAt(head)) : null;
+        const claim = anchor === head && head < this.editor.len() ? this._claimForward(head) : null;
         if (anchor !== head) {
           this._deleteRange(Math.min(anchor, head), Math.max(anchor, head));
         } else if (claim) {
