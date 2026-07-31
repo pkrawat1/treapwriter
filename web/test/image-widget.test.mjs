@@ -377,10 +377,10 @@ describe('image-widget: imageWidget()', () => {
     assert.equal(typeof item.run, 'function');
   });
 
-  test('2. toolbarItems[0].run(view) inserts "\\n![sample](data:image/svg+xml,...)\\n" at the caret -- exact resulting doc text, valid image pattern, under the 500-char line budget', () => {
+  test('2. toolbarItems[0].run(view) delegates to insertBlockLine(SAMPLE_IMAGE_LINE) -- exact resulting doc text, valid image pattern, under the 500-char line budget, no stray empty block', () => {
     const ed = new WgEditor();
     ed.load('before', 1);
-    const head = ed.len(); // caret at the end of "before"
+    const head = ed.len(); // caret at the end of "before" (doc end)
     const { view, calls } = recordingView(ed, 4, { delegate: true, head, withNotifyChange: true });
 
     imageWidget().toolbarItems[0].run(view);
@@ -393,19 +393,24 @@ describe('image-widget: imageWidget()', () => {
     assert.equal(typeof timeMs, 'number');
     assert.equal(marks, -1);
 
-    // The brief's own shape: leading + trailing '\n', replicating
-    // math-widget.js's toolbar insertion verbatim -- including its known
-    // blank-paragraph-mid-doc quirk, deliberately NOT fixed here so Task 12
-    // (per the plan's own carry-forward note) fixes one insertion shape
-    // shared by both plugins, not two independently-patched ones.
+    // insertBlockLine (Task 12): leading '\n' added (doc end is not already
+    // a boundary on the mock's char before it), trailing OMITTED (head is
+    // doc end -- adding one would leave a stray empty final block; this
+    // used to be replicated verbatim from math-widget.js's own former
+    // shape, including that same quirk -- now fixed in both uniformly, see
+    // insertBlockLine's own doc comment).
     assert.equal(insert[0], '\n');
-    assert.equal(insert[insert.length - 1], '\n');
-    const line = insert.slice(1, -1);
+    const line = insert.slice(1);
     assert.match(line, /^!\[sample\]\(data:image\/svg\+xml,/);
     assert.ok(line.length < 500, `whole inserted line must stay under 500 chars (was ${line.length})`);
     assert.notEqual(parseImagePattern(line), null, 'the inserted line itself is a valid, parseable image pattern');
 
-    assert.equal(ed.text(0, ed.len()), `before\n${line}\n`, 'exact resulting doc text');
+    assert.equal(ed.text(0, ed.len()), `before\n${line}`, 'exact resulting doc text -- no trailing empty block');
+    assert.deepEqual(
+      ed.blocks(0, ed.blockCount()).map((e) => e.text),
+      ['before', line],
+      'exactly two blocks -- no stray empty one',
+    );
     assert.deepEqual(view.setCaretCalls, [head + insert.length], 'caret lands right after the inserted text');
     assert.equal(view.refreshCalls, 1);
     assert.deepEqual(view.notifyChangeCalls, ['block']);
@@ -419,7 +424,7 @@ describe('image-widget: imageWidget()', () => {
     imageWidget().toolbarItems[0].run(view);
 
     const insert = calls[0][2];
-    const line = insert.slice(1, -1);
+    const line = insert.slice(1);
     const parsed = parseImagePattern(line);
     assert.equal(
       safeImageSrc(parsed.src, 'http://localhost/'),

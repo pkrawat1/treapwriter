@@ -7,6 +7,13 @@ import { getAuthor, allAuthors, setAuthorName, setAuthorColor, toHex, randomColo
 import { markdownInputRules } from './plugins/markdown-input-rules.js';
 import { blockInputRules } from './plugins/block-input-rules.js';
 import { searchHighlight, findMatches } from './plugins/search-highlight.js';
+import { tableWidget } from './plugins/table-widget.js';
+import { mathWidget } from './plugins/math-widget.js';
+import { imageWidget, SAMPLE_IMAGE_LINE } from './plugins/image-widget.js';
+import { codeHighlight } from './plugins/code-highlight.js';
+import { findFreshTable, emptyCellInsertPos } from './plugins/table-ops.js';
+import { renderToolbarItems } from './toolbar-items.js';
+import { buildSeed } from './seed.js';
 
 const MONKEY_ID = 3;
 const MONKEY_BITS = [' ', 'oo', 'ah', 'eek', '!', '.', 'banana', '🍌', 'a', 'the', ' ', ' ', '\n'];
@@ -38,7 +45,7 @@ const els = {
   randomColorBtn: document.getElementById('random-color-btn'),
   undoBtn: document.getElementById('undo-btn'),
   redoBtn: document.getElementById('redo-btn'),
-  insertTableBtn: document.getElementById('insert-table-btn'),
+  pluginToolbar: document.getElementById('plugin-toolbar'),
   loadBigBtn: document.getElementById('load-big-btn'),
   monkeyBtn: document.getElementById('monkey-btn'),
   editor: document.getElementById('editor'),
@@ -93,6 +100,19 @@ async function main() {
   view.use(markdownInputRules);
   view.use(blockInputRules);
   view.use(searchPlugin);
+
+  // Widget plugins (Tasks 7-11): table/math/image claim islands over the
+  // canvas; codeHighlight only decorates (Task 4's seam) so it additionally
+  // needs register(view) for its colors, not just view.use(...).
+  const tableP = tableWidget();
+  const mathP = mathWidget();
+  const imageP = imageWidget();
+  for (const p of [tableP, mathP, imageP]) view.use(p);
+  const ch = codeHighlight();
+  ch.register(view);
+  view.use(ch);
+
+  renderToolbarItems(els.pluginToolbar, view, [tableP, mathP, imageP]);
 
   function syncMarkButtons() {
     const active = view.activeMarks();
@@ -157,6 +177,11 @@ async function main() {
   }
   appendAs('\nAlice says: the colors work great! ', 1);
   const introEnd = appendAs('Bob agrees, and adds a sentence of his own.\n', 2);
+  // Plugin sample content (Task 12): one of each widget, author 0 so it
+  // renders unhighlighted like the rest of the seed above. Pulled into its
+  // own module (seed.js) so it's independently node-testable -- see that
+  // file's own header for why.
+  buildSeed(editor, { findFreshTable, emptyCellInsertPos, imageLine: SAMPLE_IMAGE_LINE });
   view.refresh();
   view.setCaret(introEnd);
   view.focus();
@@ -258,11 +283,6 @@ async function main() {
   });
   els.redoBtn.addEventListener('click', () => {
     view.redo();
-    view.focus();
-  });
-
-  els.insertTableBtn.addEventListener('click', () => {
-    view.insertTable(2, 2);
     view.focus();
   });
 

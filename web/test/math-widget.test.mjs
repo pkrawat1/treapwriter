@@ -199,10 +199,10 @@ describe('math-widget: mathWidget()', () => {
     assert.equal(typeof item.run, 'function');
   });
 
-  test('2. toolbarItems[0].run(view) inserts "\\n$$E = mc^2$$\\n" at the caret -- exact resulting doc text', () => {
+  test('2. toolbarItems[0].run(view) delegates to insertBlockLine("$$E = mc^2$$") -- exact resulting doc text, no stray empty block', () => {
     const ed = new WgEditor();
     ed.load('before', 1);
-    const head = ed.len(); // caret at the end of "before"
+    const head = ed.len(); // caret at the end of "before" (doc end)
     const { view, calls } = recordingView(ed, 4, { delegate: true, head, withNotifyChange: true });
 
     mathWidget().toolbarItems[0].run(view);
@@ -211,11 +211,20 @@ describe('math-widget: mathWidget()', () => {
     const [from, to, insert, authorId, timeMs, marks] = calls[0];
     assert.equal(from, head, 'inserted at the caret, nothing before it disturbed');
     assert.equal(to, head, 'pure insertion, nothing replaced');
-    assert.equal(insert, '\n$$E = mc^2$$\n');
+    // insertBlockLine (Task 12): leading '\n' added (doc end is not already
+    // a boundary on the mock's char before it), trailing OMITTED (head is
+    // doc end -- adding one would leave a stray empty final block, the
+    // Task 9 review finding this now fixes).
+    assert.equal(insert, '\n$$E = mc^2$$');
     assert.equal(authorId, 4);
     assert.equal(typeof timeMs, 'number');
     assert.equal(marks, -1);
-    assert.equal(ed.text(0, ed.len()), 'before\n$$E = mc^2$$\n', 'exact resulting doc text');
+    assert.equal(ed.text(0, ed.len()), 'before\n$$E = mc^2$$', 'exact resulting doc text -- no trailing empty block');
+    assert.deepEqual(
+      ed.blocks(0, ed.blockCount()).map((e) => e.text),
+      ['before', '$$E = mc^2$$'],
+      'exactly two blocks -- no stray empty one',
+    );
     assert.deepEqual(view.setCaretCalls, [head + insert.length], 'caret lands right after the inserted text');
     assert.equal(view.refreshCalls, 1);
     assert.deepEqual(view.notifyChangeCalls, ['block']);

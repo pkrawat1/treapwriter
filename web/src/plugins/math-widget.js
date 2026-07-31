@@ -13,6 +13,7 @@ import { parseMath } from './math-render.js';
 import { textDelta } from './table-model.js';
 import { blockContentStart } from '../view.js';
 import { PARAGRAPH } from '../canvas/layout.js';
+import { insertBlockLine } from '../toolbar-items.js';
 
 // Entire-paragraph pattern: the WHOLE block text, not a substring match --
 // anchored at both ^ and $ is what makes "a $$x$$" (leading prose before the
@@ -317,22 +318,14 @@ export function mathWidget() {
         id: 'insert-math',
         label: '∑ Math',
         title: 'Insert a math island at the caret',
-        // No editor.insertMath-style capability exists (unlike
-        // view.insertTable) -- the public path available here is a plain
-        // applyEdit against view.editor, mirroring (not calling)
-        // view._replaceSelectionWith's own semantics: caret lands at
-        // `head + text.length`, the same "position after a plain insert"
-        // convention _commitEdit/commitCellInput/markdown-input-rules.js's
-        // applyRule all use. Structural (adds a new block), so
-        // notifyChange('block') mirrors insertTable's own
-        // _fireTransaction('block') choice.
+        // insertBlockLine (Task 12) derives the correct leading/trailing
+        // separators from what's already adjacent to the caret -- this
+        // plugin no longer decides that itself (formerly a hardcoded
+        // '\n' + text + '\n', which left a stray empty block whenever the
+        // caret sat exactly at an existing block boundary; see that
+        // function's own doc comment for the full derivation).
         run(view) {
-          const head = view.sel.head;
-          const text = '\n$$E = mc^2$$\n';
-          view.editor.applyEdit(head, head, text, view.authorId(), Date.now(), -1);
-          view.setCaret?.(head + text.length);
-          view.refresh();
-          view.notifyChange?.('block');
+          insertBlockLine(view, '$$E = mc^2$$');
         },
       },
     ],

@@ -116,6 +116,14 @@ label.inline {
   margin: 0 2px;
 }
 
+/* Widget plugins' toolbar buttons (renderToolbarItems) are children of this
+   span, not direct children of .toolbar -- it needs its own flex/gap so they
+   line up like every other toolbar control instead of a cramped inline run. */
+.plugin-toolbar {
+  display: flex;
+  gap: 10px;
+}
+
 .spacer {
   flex: 1;
 }

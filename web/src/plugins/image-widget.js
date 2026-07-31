@@ -13,6 +13,7 @@
 import { textDelta } from './table-model.js';
 import { blockContentStart } from '../view.js';
 import { PARAGRAPH } from '../canvas/layout.js';
+import { insertBlockLine } from '../toolbar-items.js';
 
 // Entire-paragraph pattern (brief, verbatim): alt excludes ']' (so the alt
 // group can never swallow the closing bracket), src excludes ')' and
@@ -165,7 +166,9 @@ const SAMPLE_IMAGE_SVG =
   "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'>" +
   "<rect width='320' height='180' fill='#5b9dd9'/>" +
   "<circle cx='160' cy='90' r='50' fill='#fff'/></svg>";
-const SAMPLE_IMAGE_LINE = `![sample](data:image/svg+xml,${encodeURIComponent(SAMPLE_IMAGE_SVG)})`;
+// Exported (Task 12) so the demo seed (web/src/seed.js) can plant one real
+// image paragraph reusing this exact sample, rather than duplicating it.
+export const SAMPLE_IMAGE_LINE = `![sample](data:image/svg+xml,${encodeURIComponent(SAMPLE_IMAGE_SVG)})`;
 
 // One mounted island. `el` is a `<figure>` (brief: "Island: `<figure>` with
 // `<img src alt draggable=false>`") -- a semantic wrapper that naturally
@@ -376,19 +379,12 @@ export function imageWidget() {
         id: 'insert-image',
         label: '🖼 Image',
         title: 'Insert a sample image at the caret',
-        // Same public path math-widget.js's own toolbar item uses (plain
-        // applyEdit against view.editor, caret lands at head + text.length)
-        // -- including its "leaves a blank paragraph mid-doc" shape,
-        // replicated verbatim rather than fixed here so Task 12's own fix
-        // (spec-inherited, tracked there) only has ONE insertion shape to
-        // correct across both plugins, not two independently-patched ones.
+        // insertBlockLine (Task 12) derives the correct leading/trailing
+        // separators from what's already adjacent to the caret -- same
+        // fix as math-widget.js's own toolbar item, applied uniformly (see
+        // insertBlockLine's own doc comment for the full derivation).
         run(view) {
-          const head = view.sel.head;
-          const text = `\n${SAMPLE_IMAGE_LINE}\n`;
-          view.editor.applyEdit(head, head, text, view.authorId(), Date.now(), -1);
-          view.setCaret?.(head + text.length);
-          view.refresh();
-          view.notifyChange?.('block');
+          insertBlockLine(view, SAMPLE_IMAGE_LINE);
         },
       },
     ],
