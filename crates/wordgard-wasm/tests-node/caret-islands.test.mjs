@@ -31,14 +31,21 @@ import { EditorView, blockContentStart } from '../../../web/src/view.js';
 import { resolveClaims } from '../../../web/src/canvas/claims.js';
 import { HeightMap } from '../../../web/src/canvas/heightmap.js';
 import { DEFAULT_THEME, TABLE } from '../../../web/src/canvas/layout.js';
-import { match as tableMatch } from '../../../web/src/plugins/table-widget.js';
+import { tableWidget } from '../../../web/src/plugins/table-widget.js';
+import { mathWidget } from '../../../web/src/plugins/math-widget.js';
+import { imageWidget, SAMPLE_IMAGE_LINE } from '../../../web/src/plugins/image-widget.js';
 import { findFreshTable, emptyCellInsertPos } from '../../../web/src/plugins/table-ops.js';
 import { buildSeed } from '../../../web/src/seed.js';
 
 const require = createRequire(import.meta.url);
 const { WgEditor } = require('../pkg-node/wordgard_wasm.js');
 
-const IMAGE_LINE = '![img](https://example.invalid/y.png)';
+// The demo's OWN image line -- a ~270-character `data:image/svg+xml` URI. Its
+// length is load-bearing, not incidental: it makes the image island's
+// underlying text lay out over several rows at any realistic width, which is
+// the shape that turned a claimed island into a caret wall. A short
+// placeholder URL here lets every test in this file pass against the bug.
+const IMAGE_LINE = SAMPLE_IMAGE_LINE;
 
 // The demo document, built by the demo's OWN seed function (not a hand-rolled
 // approximation): prose paragraphs, then a 3x3 table with only its header row
@@ -51,21 +58,13 @@ function seededDemoDoc() {
   return ed;
 }
 
-// The demo's three widget plugins. Only the table's match() is the production
-// one -- math/image claim a single depth-0 paragraph each, which is all their
-// real match() does that matters here, and stubbing them keeps this file off
-// their DOM-heavy module surface.
-const demoPlugins = [
-  { name: 'table', widgets: { match: tableMatch } },
-  {
-    name: 'math',
-    widgets: { match: (e, i) => (e[i]?.depth === 0 && /^\$\$.*\$\$$/.test(e[i].text) ? { span: 1 } : null) },
-  },
-  {
-    name: 'image',
-    widgets: { match: (e, i) => (e[i]?.depth === 0 && e[i].text === IMAGE_LINE ? { span: 1 } : null) },
-  },
-];
+// The demo's three widget plugins, as main.js registers them -- the real
+// factories and the real match() functions, in registration order. Stubbed
+// span-1 fakes were what let the multi-row-island wall hide: nothing about
+// `match` was wrong, the defect lived in how _moveByLines treated a claimed
+// entry's LAYOUT, so the fixture has to carry real claim shapes over real
+// text. Mounting is never driven here, so their DOM code never runs.
+const demoPlugins = [tableWidget(), mathWidget(), imageWidget()];
 
 // [firstIdx, endIdx) of the table's true subtree: the TABLE entry plus every
 // following entry deeper than it. Derived from the document, never from a
@@ -151,6 +150,22 @@ function fakeView(ed, { viewportHeight = 300 } = {}) {
 
 const caretEntry = (v) => v.editor.blockAt(v.sel.head);
 
+// Guards the fixture's own discriminating property: at least one CLAIMED entry
+// must lay out over 2+ visual rows. If a future edit shortens the image line
+// or widens the fake viewport, every caret-walk test below would still pass
+// against a reintroduced wall, silently. Asserting it here makes that
+// impossible.
+function assertMultiRowIslandPresent(v, ed) {
+  const rows = [...v._claims.covered]
+    .map((idx) => ({ idx, n: v._ensureLayout(idx, ed.blocks(idx, idx + 1)[0]).rows.length }))
+    .filter((r) => r.n >= 2);
+  assert.ok(
+    rows.length > 0,
+    'fixture must contain a claimed entry whose layout wraps to 2+ rows (the caret-wall shape)',
+  );
+  return rows;
+}
+
 describe('caret-islands (real wasm build): position resolution inside empty blocks', () => {
   test('1. every block that owns a position resolves blockContentStart back to ITSELF', () => {
     const ed = seededDemoDoc();
@@ -232,6 +247,7 @@ describe('caret-islands (real wasm build): _moveByLines over adjacent islands', 
     v.sel = { anchor: 0, head: blockContentStart(ed, first - 2) }; // "Alice says hello there"
     v.paint();
     assert.equal(caretEntry(v), first - 2, 'sanity: caret starts in the last prose paragraph');
+    assertMultiRowIslandPresent(v, ed);
 
     v._moveByLines(1, 1, false);
     assert.equal(caretEntry(v), first - 1, 'first ArrowDown lands in the empty paragraph, not inside the table');
@@ -289,5 +305,75 @@ describe('caret-islands (real wasm build): _moveByLines over adjacent islands', 
       back.push(caretEntry(v));
     }
     assert.equal(back.at(-1), 0, `ArrowUp dead-ended at entry ${back.at(-1)}, expected entry 0`);
+  });
+
+  // The exact live repro. An island is ONE caret unit; how many visual rows
+  // its underlying text happens to occupy must not matter. With the row-step
+  // branch ungated, stepping into the image island (a ~270-char data URI, so
+  // 2+ rows at any real width) parked rowIdx at 0, the NEXT iteration took the
+  // row-step INSIDE the claimed entry, `remaining` hit 0 there, and the
+  // post-loop bail returned with the caret unmoved -- no exception, no
+  // movement, on every press. Live trace that pinned it:
+  //   down->36 k=0 claimed=true | down->37 k=0 claimed=true | row->1/2 | (end)
+  //   wouldBail=true finalIdx=37 finalRow=1 moved=false
+  test('8. a claimed island whose text wraps to several rows is not a caret wall', () => {
+    const ed = seededDemoDoc();
+    const { first } = tableSubtree(ed);
+    const count = ed.blockCount();
+    const v = fakeView(ed);
+    const emptyIdx = first - 1; // the empty paragraph the live session arrowed from
+
+    v.sel = { anchor: 0, head: blockContentStart(ed, emptyIdx) };
+    v.paint();
+    assert.equal(caretEntry(v), emptyIdx, 'sanity: caret starts in the empty paragraph');
+
+    // The island that does the walling, named explicitly.
+    const wide = assertMultiRowIslandPresent(v, ed);
+    const imgIdx = ed.blocks(0, count).findIndex((b) => b.text === IMAGE_LINE);
+    assert.ok(
+      wide.some((r) => r.idx === imgIdx),
+      `the image island (entry ${imgIdx}) must be one of the multi-row claimed entries`,
+    );
+    assert.ok(v._claimCovered(imgIdx), 'and it must actually be claimed');
+    assert.ok(
+      v._ensureLayout(imgIdx, ed.blocks(imgIdx, imgIdx + 1)[0]).rows.length >= 2,
+      'and its layout must genuinely wrap',
+    );
+
+    const before = v.sel.head;
+    v._moveByLines(1, 1, false);
+    assert.notEqual(v.sel.head, before, 'ArrowDown must move at all');
+    assert.equal(caretEntry(v), count - 1, 'and must clear every island to the CODE block');
+
+    // Symmetric upward path: entering an island from below sets rowIdx to its
+    // LAST row, so the ungated row-step walled it in that direction too.
+    const back = v.sel.head;
+    v._moveByLines(-1, 1, false);
+    assert.notEqual(v.sel.head, back, 'ArrowUp must move at all');
+    assert.equal(caretEntry(v), emptyIdx, 'and must clear every island back to the empty paragraph');
+  });
+
+  // Belt and braces for the same gate: a caret that somehow STARTS inside a
+  // claimed multi-row entry (a stale selection remapped by a structural edit)
+  // must be able to get out rather than row-step forever within it.
+  test('9. a caret parked inside a multi-row island can still arrow out of it', () => {
+    const ed = seededDemoDoc();
+    const count = ed.blockCount();
+    const v = fakeView(ed);
+    const imgIdx = ed.blocks(0, count).findIndex((b) => b.text === IMAGE_LINE);
+
+    v.sel = { anchor: 0, head: blockContentStart(ed, imgIdx) };
+    v.paint();
+    assert.equal(caretEntry(v), imgIdx, 'sanity: caret starts on the image island entry');
+    assert.ok(v._claimCovered(imgIdx));
+
+    v._moveByLines(1, 1, false);
+    assert.equal(v._claimCovered(caretEntry(v)), false, 'ArrowDown escapes the island');
+
+    v.sel = { anchor: 0, head: blockContentStart(ed, imgIdx) };
+    v.goalColumn = null;
+    v.paint();
+    v._moveByLines(-1, 1, false);
+    assert.equal(v._claimCovered(caretEntry(v)), false, 'ArrowUp escapes the island too');
   });
 });

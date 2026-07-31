@@ -1641,35 +1641,48 @@ export class EditorView {
     const { anchor, head } = this.sel;
     if (this.goalColumn === null) this.goalColumn = this._xyFromPos(head).x;
     let { entryIdx, entry, layout, rowIdx } = this._locate(head);
+    // TABLE/ROW wrapper entries own no real character position — they're
+    // synthesized grouping markers, not addressable text (see layout.js's
+    // TABLE/ROW doc comment), so `blockContentStart` can't resolve a position
+    // for them (round-trips to the WRONG entry via blockAt). They pass through
+    // as a single caret stop, same as the pre-canvas DOM renderer treating
+    // them as non-editable marker rows. A claimed island (Task 3) is skipped
+    // the same way — vertical motion rests before/after an island, never
+    // inside (spec: "Caret interplay").
+    //
+    // This gates the ROW-STEP branches too, not just the entry-step skips, and
+    // that is load-bearing: an island is ONE caret unit, never a set of
+    // addressable rows, however many rows its underlying text happens to lay
+    // out over. The demo's image line is a ~270-character `data:image/svg+xml`
+    // URI that wraps at any real width, and with the row-step ungated it was a
+    // caret WALL in both directions — stepping into the island parked rowIdx
+    // at 0, the next iteration took the row-step branch INSIDE the claimed
+    // entry, `remaining` hit 0 there, and the post-loop bail returned with the
+    // caret unmoved. No exception, no movement, indefinitely. Gating here also
+    // gets the caret back OUT of an island it somehow starts inside (a stale
+    // selection remapped by a structural edit), instead of trapping it.
+    const passing = (idx, e) => isWrapperEntry(e) || this._claimCovered(idx);
     let remaining = count;
     while (remaining > 0) {
       if (dir < 0) {
-        if (rowIdx > 0) {
+        if (rowIdx > 0 && !passing(entryIdx, entry)) {
           rowIdx--;
         } else if (entryIdx > 0) {
           entryIdx--;
           entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
           layout = this._ensureLayout(entryIdx, entry);
           rowIdx = layout.rows.length - 1;
-          // TABLE/ROW wrapper entries own no real character position — they're
-          // synthesized grouping markers, not addressable text (see layout.js's
-          // TABLE/ROW doc comment), so `blockContentStart` can't resolve a
-          // position for them (round-trips to the WRONG entry via blockAt).
-          // Pass through as a single caret stop, same as the pre-canvas DOM
-          // renderer treating them as non-editable marker rows. A claimed
-          // island (Task 3) is skipped the same way — vertical motion rests
-          // before/after an island, never inside (spec: "Caret interplay").
-          if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) continue;
+          if (passing(entryIdx, entry)) continue;
         } else break;
       } else {
-        if (rowIdx < layout.rows.length - 1) {
+        if (rowIdx < layout.rows.length - 1 && !passing(entryIdx, entry)) {
           rowIdx++;
         } else if (entryIdx < this.editor.blockCount() - 1) {
           entryIdx++;
           entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
           layout = this._ensureLayout(entryIdx, entry);
           rowIdx = 0;
-          if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) continue;
+          if (passing(entryIdx, entry)) continue;
         } else break;
       }
       remaining--;
@@ -1683,8 +1696,10 @@ export class EditorView {
     // `blockContentStart` below resolve a position for one (wrong entry, see
     // `isWrapperEntry`'s doc comment; a claimed entry has the same problem
     // when it's a synthesized wrapper, and even a real-line-backed claimed
-    // entry should never be a caret stop per spec).
-    if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) return;
+    // entry should never be a caret stop per spec). With the row-step gated
+    // above this is now reachable ONLY at a document boundary, which is the
+    // one case where "don't move" is the right answer.
+    if (passing(entryIdx, entry)) return;
     const { style } = layout;
     const row = layout.rows[rowIdx];
     const rowText = entry.text.slice(row.from, row.to);
