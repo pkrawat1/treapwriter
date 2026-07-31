@@ -146,7 +146,7 @@ test('layoutBlock: heading rows use the heading lineHeight', () => {
   assert.equal(l.height, l.rows.length * s.lineHeight);
 });
 
-import { styledSegments, isCellDuplicate, orderedStart } from '../src/canvas/layout.js';
+import { styledSegments, isCellDuplicate, orderedStart, decoTextColor } from '../src/canvas/layout.js';
 
 // --- styledSegments -----------------------------------------------------------
 
@@ -184,6 +184,53 @@ test('styledSegments: out-of-range decorations are clamped', () => {
 
 test('styledSegments: empty text -> no segments', () => {
   assert.deepEqual(styledSegments(entry(''), []), []);
+});
+
+test('styledSegments: a deco range produces a segment carrying its class over exactly that range', () => {
+  const segs = styledSegments(entry('abcdefgh'), [{ from: 3, to: 6, cls: 'wg-code-str' }]);
+  const withCls = segs.filter((s) => s.decoCls.includes('wg-code-str'));
+  assert.equal(withCls.length, 1, 'exactly one segment carries the class');
+  assert.equal(withCls[0].from, 3);
+  assert.equal(withCls[0].to, 6);
+  for (const s of segs) {
+    if (s !== withCls[0]) assert.ok(!s.decoCls.includes('wg-code-str'), 'class must not leak past its range');
+  }
+});
+
+// --- decoTextColor --------------------------------------------------------------
+// Task 11 (code-highlight) registers {color}-only classes; search-highlight's
+// fill-only (string-normalized) class must keep resolving to no text color.
+
+test('decoTextColor: no decoration classes -> null', () => {
+  assert.equal(decoTextColor([], {}), null);
+});
+
+test('decoTextColor: a fill-only (string-registered) class has no text color', () => {
+  // Mirrors the shape registerDecorationStyle normalizes a bare string into.
+  const styles = { 'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
+  assert.equal(decoTextColor(['wg-search-match'], styles), null);
+});
+
+test('decoTextColor: a class with a color returns it', () => {
+  const styles = { 'wg-code-kw': { color: '#c586c0' } };
+  assert.equal(decoTextColor(['wg-code-kw'], styles), '#c586c0');
+});
+
+test('decoTextColor: two color classes -> the last one (in decoCls order) wins', () => {
+  const styles = {
+    'wg-code-kw': { color: '#c586c0' },
+    'wg-code-str': { color: '#ce9178' },
+  };
+  assert.equal(decoTextColor(['wg-code-kw', 'wg-code-str'], styles), '#ce9178');
+  assert.equal(decoTextColor(['wg-code-str', 'wg-code-kw'], styles), '#c586c0');
+});
+
+test('decoTextColor: a fill-only class mixed with a color class -> the color wins', () => {
+  const styles = {
+    'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
+    'wg-code-kw': { color: '#c586c0' },
+  };
+  assert.equal(decoTextColor(['wg-search-match', 'wg-code-kw'], styles), '#c586c0');
 });
 
 // --- isCellDuplicate ------------------------------------------------------------

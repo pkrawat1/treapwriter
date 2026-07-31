@@ -194,6 +194,22 @@ export function styledSegments(entry, decos) {
   return segs;
 }
 
+// Foreground color for a styled segment's decoration classes. `styles` is the
+// view's decoration registry — normalized {fill?, color?} entries (see
+// registerDecorationStyle) keyed by class. Walks decoCls in order (the order
+// decorations were collected, i.e. plugin order) so a later plugin's color
+// wins over an earlier one's on an overlapping segment; fill-only entries
+// (search-highlight, and any string-registered style) are skipped since they
+// paint a background, not a glyph color.
+export function decoTextColor(decoCls, styles) {
+  let color = null;
+  for (const cls of decoCls) {
+    const s = styles[cls];
+    if (s && s.color) color = s.color;
+  }
+  return color;
+}
+
 // A CELL's own child paragraph is reported as a separate entry one depth
 // deeper immediately after it; painting both would double-render the cell
 // text. Structural (relative-depth) detection, NOT an absolute depth check —

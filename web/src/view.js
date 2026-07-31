@@ -26,6 +26,7 @@ import {
   styledSegments,
   isCellDuplicate,
   orderedStart,
+  decoTextColor,
   MARK_BOLD,
   MARK_ITALIC,
   MARK_UNDERLINE,
@@ -216,9 +217,10 @@ export class EditorView {
     this._a11yKey = '';
     this.heightMap = new HeightMap(this.editor.blockCount(), this._theme.lineHeight);
     // Canvas can't resolve plugin CSS classes, so decoration classes (from
-    // plugin.decorate()) map to fills through this registry instead. The
-    // search-highlight plugin's class is pre-registered here.
-    this._decorationFills = { 'wg-search-match': 'rgba(255, 214, 51, 0.38)' };
+    // plugin.decorate()) map to {fill?, color?} style objects through this
+    // registry instead (see registerDecorationStyle for the normalization).
+    // The search-highlight plugin's class is pre-registered here.
+    this._decorationFills = { 'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
 
     this._bindEvents();
     this._onResize();
@@ -414,9 +416,12 @@ export class EditorView {
   }
 
   // Canvas can't resolve plugin CSS classes for decorate() results (spec
-  // §10.5) — this registers the fill color a decoration `cls` paints as.
-  registerDecorationStyle(cls, fill) {
-    this._decorationFills[cls] = fill;
+  // §10.5) — this registers the style a decoration `cls` paints as. `style`
+  // is either a bare fill color (back-compat with search-highlight's original
+  // string form) or a {fill?, color?} object; normalized to the object shape
+  // here so the paint loop and decoTextColor have one shape to read.
+  registerDecorationStyle(cls, style) {
+    this._decorationFills[cls] = typeof style === 'string' ? { fill: style } : style;
   }
 
   // --- rendering ---------------------------------------------------------------
@@ -713,14 +718,14 @@ export class EditorView {
             ctx.fillRect(x, rowMidY - style.lineHeight / 2 + 2, width, style.lineHeight - 4);
           }
           for (const cls of seg.decoCls) {
-            const fill = this._decorationFills[cls];
+            const fill = this._decorationFills[cls]?.fill;
             if (fill) {
               ctx.fillStyle = fill;
               ctx.fillRect(x, rowMidY - style.lineHeight / 2 + 2, width, style.lineHeight - 4);
             }
           }
           ctx.font = font;
-          ctx.fillStyle = style.color;
+          ctx.fillStyle = decoTextColor(seg.decoCls, this._decorationFills) || style.color;
           ctx.fillText(expandTabsForMeasure(piece), x, rowMidY);
           if (seg.marks & MARK_UNDERLINE) {
             ctx.fillStyle = style.color;
