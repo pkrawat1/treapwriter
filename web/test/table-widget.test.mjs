@@ -88,7 +88,11 @@ describe('table-widget: match', () => {
     const ed = buildFilledTableDoc();
     const entries = ed.blocks(0, ed.blockCount());
     assert.equal(entries[1].kind, TABLE, 'sanity: entry 1 is the TABLE start');
-    assert.deepEqual(match(entries, 1), { span: 11 }, 'span 11 ground-truthed by table-model.test.mjs case 1');
+    assert.deepEqual(
+      match(entries, 1),
+      { span: 11, incomplete: false },
+      'span 11 ground-truthed by table-model.test.mjs case 1',
+    );
   });
 
   test('2. a non-TABLE entry (the leading paragraph) -> null', () => {
@@ -180,23 +184,24 @@ describe('table-widget: commitCellInput', () => {
     assert.deepEqual(view.notifyChangeCalls, []);
   });
 
-  test('5. first char typed into an EMPTY cell: base comes from emptyCellInsertPos, not blockContentStart', () => {
+  test('5. first char typed into an EMPTY cell: emptyCellInsertPos, and blockContentStart, both stay inside the cell', () => {
     const ed = buildMixedCellDoc();
-    // Sanity: the two position functions actually DISAGREE for this empty
-    // cell, even on the mock backend -- proving the oldText.length branch
-    // is load-bearing, not just technically different. Cell(0,1) (entry 5)
-    // owns exactly one position (its own trailing '\n'); the very next
-    // entry (6, the CELL's zero-width PARAGRAPH-dup) owns none at all, so
-    // blockContentStart's skip-forward-over-empty-positions loop slides
-    // straight past both and lands inside entry 7's ("y") real content --
-    // using it here would misfile the very first keystroke into the WRONG
-    // block entirely. emptyCellInsertPos (the raw bisection, no skip) stops
-    // at the cell's own position instead. Ground-truthed against a direct
-    // probe of the mock, not re-derived from this implementation's math.
+    // Cell(0,1) (entry 5) owns exactly one position (its own trailing '\n');
+    // the very next entry (6, the CELL's zero-width PARAGRAPH-dup) owns none
+    // at all. blockContentStart's sentinel-skip used to slide straight past
+    // both and land inside entry 7's ("y") real content, misfiling the very
+    // first keystroke into the WRONG block -- which is why commitCellInput
+    // routes empty cells through emptyCellInsertPos. Its ownership guard now
+    // stops it at the cell's own position, so the two agree here; the branch
+    // is kept because emptyCellInsertPos is the direct, backend-explicit
+    // statement of that position and table-ops.js shares it. Ground-truthed
+    // against a direct probe of the mock, not re-derived from this
+    // implementation's math.
     const viaBlockContentStart = blockContentStart(ed, 5);
     const viaEmptyCellInsertPos = emptyCellInsertPos(ed, 5);
-    assert.equal(viaBlockContentStart, 6, "would overshoot into entry 7's (\"y\") content");
     assert.equal(viaEmptyCellInsertPos, 5, "stays inside the empty cell's own position");
+    assert.equal(viaBlockContentStart, 5, 'no longer overshoots into entry 7\'s ("y") content');
+    assert.equal(ed.blockAt(viaBlockContentStart), 5, 'and the position really is the cell\'s');
 
     const base = viaEmptyCellInsertPos;
     const { view, calls } = recordingView(ed, 9);

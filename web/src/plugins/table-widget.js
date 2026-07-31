@@ -28,9 +28,14 @@ import { blockContentStart } from '../view.js';
 // already returns null for a non-TABLE start, so this just forwards its
 // span -- no separate kind check needed (and none added, to avoid the two
 // ever disagreeing about what counts as a valid table start).
+//
+// `incomplete` is forwarded verbatim: a span measured against a window that
+// stopped mid-table is a lower bound, not an answer, and the resolver needs
+// to be told that explicitly (see tableModel's own comment, and claims.js's
+// forward-extension loop).
 export function match(entries, i) {
   const model = tableModel(entries, i);
-  return model ? { span: model.span } : null;
+  return model ? { span: model.span, incomplete: model.incomplete } : null;
 }
 
 // Commits one cell's DOM text back into the document. Pure given its
@@ -38,11 +43,13 @@ export function match(entries, i) {
 // refresh/notifyChange), never inspected -- so it's testable with a fake
 // view over the real mock editor (see test/table-widget.test.mjs).
 //
-// Base position: an entirely-empty cell has no content of its own for
-// blockContentStart's sentinel-skip loop to land inside (it slides past an
-// empty block into whatever follows -- see view.js's doc comment on that
-// function, and table-ops.js's emptyCellInsertPos doc comment for the same
-// asymmetry from the ops side). `oldText` -- the cell's last-known text,
+// Base position: an entirely-empty cell has no content of its own, so its
+// only addressable position is the block's own sentinel. blockContentStart
+// resolves that correctly now (its skip is ownership-guarded), but this stays
+// routed through emptyCellInsertPos, which states the same position directly
+// per backend and is what table-ops.js's structural ops already build fresh
+// cells with -- one definition of "where a fresh cell's text goes", shared by
+// the ops and the typing path. `oldText` -- the cell's last-known text,
 // tracked by the DOM shell across commits -- is what's authoritative for
 // "is this cell empty right now", not a fresh read of the (possibly
 // mid-composition) DOM: it's exactly the string `newText` is being diffed

@@ -17,7 +17,9 @@ export function claimKey(name, docRev, firstIdx) {
 // editor:   backend exposing blocks(from, to) and blockCount() (§5 surface).
 // plugins:  the view's plugin list, in registration order — only entries with
 //           a `widgets` object participate; first plugin to return a claim
-//           for a given start index wins.
+//           for a given start index wins. match() returns null to decline, or
+//           {span, incomplete?} — `incomplete: true` meaning "span is a lower
+//           bound, I hit the end of the window before my structure ended".
 // matchCtx: opaque 3rd arg forwarded to match() (the view, at runtime).
 // cap:      max span a single claim may grow to before being declined, AND
 //           the max per-claim lookahead the resolver will fetch to find out
@@ -66,12 +68,14 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
     // falls through to the next plugin in registration order.
     let winner = null;
     let span = 0;
+    let incomplete = false;
     for (const p of plugins) {
       if (!p.widgets || typeof p.widgets.match !== 'function') continue;
       const result = p.widgets.match(entries, i, matchCtx);
       if (result != null && result.span >= 1) {
         winner = p;
         span = result.span;
+        incomplete = result.incomplete === true;
         break;
       }
     }
@@ -92,7 +96,22 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
     // still not fitting at that point necessarily exceeds cap and there is
     // no point fetching further — decline below. This bounds fetch work to
     // O(cap) regardless of how the plugin's sentinel behaves.
-    while (i + span > entries.length && entries.length - i < cap && windowFirst + entries.length < editor.blockCount()) {
+    //
+    // `incomplete` is the second, equally necessary trigger. A plugin whose
+    // structure ends at the window edge cannot report an over-long span to
+    // ask for more — its measured span is exactly `entries.length - i`, which
+    // FITS, so the fit test alone would accept a claim that stops halfway
+    // through a table and leave the rest unclaimed (phantom caret stops
+    // inside the island). `incomplete` lets it say "this number is a lower
+    // bound" instead. It deliberately does NOT force a decline: when the loop
+    // exits because the DOCUMENT ran out rather than the window, a structure
+    // that reaches the last entry really does end there, and the span it
+    // measured is exact.
+    while (
+      (i + span > entries.length || incomplete) &&
+      entries.length - i < cap &&
+      windowFirst + entries.length < editor.blockCount()
+    ) {
       const from = windowFirst + entries.length;
       const to = from + 64;
       const chunk = editor.blocks(from, to);
@@ -104,6 +123,7 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
         break;
       }
       span = rematch.span;
+      incomplete = rematch.incomplete === true;
     }
 
     // Decline whenever the claim still doesn't fit in what's been fetched

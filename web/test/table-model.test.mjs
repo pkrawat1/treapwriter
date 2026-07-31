@@ -61,6 +61,9 @@ describe('table-model: tableModel', () => {
         [{ entryIdx: 3, text: 'a' }, { entryIdx: 5, text: 'b' }],
         [{ entryIdx: 8, text: 'c' }, { entryIdx: 10, text: 'd' }],
       ],
+      // The walk stopped on the trailing "y" paragraph (a real depth-0
+      // boundary), not by running out of entries -- so the span is exact.
+      incomplete: false,
     });
   });
 
@@ -103,6 +106,7 @@ describe('table-model: tableModel', () => {
         [{ entryIdx: 2, text: 'a' }, { entryIdx: 4, text: 'b' }],
         [{ entryIdx: 7, text: 'c' }, null],
       ],
+      incomplete: true, // these entries end at the array edge, not at a boundary
     });
   });
 
@@ -120,6 +124,11 @@ describe('table-model: tableModel', () => {
       cols: 1,
       span: 3, // TABLE + ROW + CELL only; no duplicate to count
       grid: [[{ entryIdx: 2, text: 'z' }]],
+      // The whole point of the flag: span 3 here is a LOWER BOUND, and
+      // claims.js must not mistake it for a complete table (see its
+      // forward-extension loop -- 0 + 3 === entries.length "fits", so the fit
+      // test alone would accept a claim covering only this prefix).
+      incomplete: true,
     });
   });
 });

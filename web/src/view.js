@@ -71,24 +71,32 @@ const isWrapperEntry = (entry) => entry.kind === TABLE || entry.kind === ROW;
 // step is what makes the query correct against either one). O(log doc
 // length) + a tiny constant skip — never a doc-length scan, keeping caret
 // math viewport-cheap regardless of document size (spec §9).
+//
+// The skip is ownership-guarded (`blockAt(p + 1) === idx`) because an EMPTY
+// block's positions are ALL sentinels: an unguarded skip runs clean out of the
+// block and returns a position owned by some LATER block, so the caret
+// silently teleports out of every empty paragraph/cell it is asked to land in.
+// When the block it teleports INTO sits inside a claimed widget island, the
+// caret ends up parked in exactly the range vertical motion is supposed to
+// step over — the demo's "ArrowDown from the paragraph above lands inside the
+// table" defect. The guard stops on the last position the block still owns
+// (an empty block's sole addressable position); on a block that owns no
+// position at all — the mock's zero-width CELL paragraph-duplicates — it
+// degrades to the raw bisection, since no correct answer exists there.
 export function blockContentStart(editor, idx) {
-  const lo = bisectBlockOpen(editor, idx);
   const len = editor.len();
-  let p = lo;
-  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
+  let p = bisectBlockOpen(editor, idx);
+  while (p < len && editor.blockAt(p + 1) === idx && editor.textContent(p, p + 1).length === 0) p++;
   return p;
 }
 
 // The bisection half of `blockContentStart` (see its comment), without the
 // trailing sentinel-skip loop — the leftmost position whose `blockAt()`
 // first reaches (or exceeds) `idx`. Pulled out as its own pure, editor-
-// taking function (rather than duplicated between `blockContentStart` and
-// `EditorView#_bisectBlockOpen`, which now just forwards to this) because
-// `computeIslandCharRange` below also needs the bisection WITHOUT the
-// skip-forward step: that step is exactly what overshoots past an entirely
-// empty block into whatever follows it (see `_posFromXY`'s empty-CELL
-// comment), which is wrong for char-range math where an empty island's
-// boundary must be resolved on its own, never slid into a neighbor.
+// taking function because `computeIslandCharRange` below needs the bisection
+// WITHOUT the skip step at all: `blockContentStart`'s ownership guard keeps
+// the caret inside its block, but char-range math wants the block's OPENING
+// boundary (the sentinel itself), not its first addressable position.
 // Exported (Task 6 review fix wave) so table-ops.js's `emptyCellInsertPos`
 // can reuse this exact bisection instead of duplicating it — see that
 // function's doc comment for why a fresh cell's content-start position
@@ -1154,11 +1162,6 @@ export class EditorView {
       entryIdx++;
       [entry] = this.editor.blocks(entryIdx, entryIdx + 1);
     }
-    // Empty-CELL special case: preserved verbatim from the DOM renderer (see
-    // the long comment there for why blockContentStart can't be used here).
-    if (entry && entry.kind === CELL && entry.text === '') {
-      return this._bisectBlockOpen(entryIdx) + 1;
-    }
     const layout = this._ensureLayout(entryIdx, entry);
     const { style } = layout;
     const rowIdx = clamp(
@@ -1173,16 +1176,6 @@ export class EditorView {
     const x = xIn - this._theme.textPad - style.indent;
     const col = row.from + columnFromX(rowText, x, mfn, isRTLText(entry?.text ?? ''));
     return blockContentStart(this.editor, entryIdx) + col;
-  }
-
-  // Thin forward to the module-level `bisectBlockOpen` (see its doc comment)
-  // — the leftmost content position whose `blockAt()` first reaches `idx`,
-  // WITHOUT `blockContentStart`'s trailing sentinel-skip loop. Used by the
-  // empty-CELL case above, where the skip loop's usual "walk forward off
-  // any leading sentinel" has nothing correct to walk to, and shared with
-  // `computeIslandCharRange`'s char-range math for the same reason.
-  _bisectBlockOpen(idx) {
-    return bisectBlockOpen(this.editor, idx);
   }
 
   _scrollCaretIntoView() {
@@ -1699,14 +1692,7 @@ export class EditorView {
     const mfn = (t) => this._measureRow(t, font);
     const x = this.goalColumn - this._theme.textPad - style.indent;
     const col = row.from + columnFromX(rowText, x, mfn, isRTLText(entry.text));
-    // Empty-CELL special case (see `_posFromXY`'s matching comment):
-    // `blockContentStart`'s skip-forward-over-empty-positions loop overshoots
-    // past an entirely-empty cell into whatever follows it, so it cannot be
-    // used to land the caret inside one.
-    const targetPos =
-      entry.kind === CELL && entry.text === ''
-        ? this._bisectBlockOpen(entryIdx) + 1
-        : blockContentStart(this.editor, entryIdx) + clamp(col, 0, entry.text.length);
+    const targetPos = blockContentStart(this.editor, entryIdx) + clamp(col, 0, entry.text.length);
     this.sel = { anchor: extend ? anchor : targetPos, head: targetPos };
     this._afterSelectionChange(true);
   }

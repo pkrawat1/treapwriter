@@ -10,14 +10,16 @@
 //     methods touch, stubbing the DOM/paint-heavy ones) plus a REAL
 //     WgEditor — same "fake view" pattern plugins.test.mjs already uses for
 //     markdown/block-input-rules.
-//   - _moveByLines' claim-skip extension and the selection-ring paint pass
-//     have no standalone-testable surface (no way to fake a heightMap/canvas
-//     paint pass meaningfully) and are covered by manual/code review plus
-//     the browser smoke test — see task-3-report.md.
+//   - the selection-ring paint pass has no standalone-testable surface (no
+//     way to fake a canvas paint pass meaningfully) and is covered by
+//     manual/code review plus the browser smoke test — see task-3-report.md.
+//     _moveByLines' claim-skip WAS in that bucket too, and a demo-visible
+//     caret trap slipped through as a result; it now runs against a real
+//     HeightMap in crates/wordgard-wasm/tests-node/caret-islands.test.mjs.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { WgEditor } from '../src/mock-editor.js';
-import { EditorView, computeIslandCharRange } from '../src/view.js';
+import { EditorView, computeIslandCharRange, blockContentStart } from '../src/view.js';
 import { resolveClaims } from '../src/canvas/claims.js';
 import { PARAGRAPH, TABLE, ROW, CELL } from '../src/canvas/layout.js';
 
@@ -226,6 +228,39 @@ describe('widget-caret: computeIslandCharRange', () => {
     ed.applyEdit(range.from, range.to, '', 1, Date.now());
     assert.equal(ed.blockCount(), 2);
     assert.deepEqual(texts(ed), ['x', 'y']);
+  });
+});
+
+// An empty block's positions are ALL sentinels, so blockContentStart's
+// skip-forward loop used to run clean out of the block and hand back a
+// position owned by a LATER one -- the caret could never be placed in an
+// empty paragraph at all. Demo-visible because the seeded document puts an
+// empty paragraph immediately before the table island: the overshoot parked
+// the caret inside a claimed range. The wasm lane
+// (crates/wordgard-wasm/tests-node/caret-islands.test.mjs) is the authority
+// for this -- the real core's open/close sentinels give an empty block two
+// positions to get wrong, where the mock's single '\n' boundary gives it one.
+describe('widget-caret: blockContentStart stays inside empty blocks', () => {
+  test('an empty block resolves to a position it actually owns, not one in the next block', () => {
+    const ed = new WgEditor();
+    ed.load('a\n\nb', 1);
+    assert.deepEqual(texts(ed), ['a', '', 'b'], 'sanity: the middle block is empty');
+
+    const pos = blockContentStart(ed, 1);
+    assert.equal(ed.blockAt(pos), 1, `blockContentStart(1) = ${pos} landed in block ${ed.blockAt(pos)}`);
+    assert.ok(pos < blockContentStart(ed, 2), 'and still sorts before the following block');
+  });
+
+  test('consecutive empty blocks each resolve to their own distinct position', () => {
+    const ed = new WgEditor();
+    ed.load('\n\n\n', 1);
+    const seen = new Set();
+    for (let i = 0; i < ed.blockCount() - 1; i++) {
+      const pos = blockContentStart(ed, i);
+      assert.equal(ed.blockAt(pos), i, `block ${i} resolved into block ${ed.blockAt(pos)}`);
+      seen.add(pos);
+    }
+    assert.equal(seen.size, ed.blockCount() - 1, 'every empty block gets its own position');
   });
 });
 

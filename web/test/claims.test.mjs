@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { WgEditor } from '../src/mock-editor.js';
 import { TABLE } from '../src/canvas/layout.js';
 import { searchHighlight } from '../src/plugins/search-highlight.js';
+import { match as realTableMatch } from '../src/plugins/table-widget.js';
 import { claimKey, resolveClaims } from '../src/canvas/claims.js';
 
 // --- fake plugins shared across tests ---------------------------------------
@@ -337,5 +338,46 @@ describe('claims: resolveClaims', () => {
     // (the fetch that pushes the lookahead past cap still completes).
     const bound = initialWindow + cap + 64;
     assert.ok(proxy.fetched <= bound, `fetched ${proxy.fetched} entries, expected <= ${bound} (not O(document)'s 200)`);
+  });
+
+  // Regression: every fake plugin in this file signals "need more" with an
+  // over-long span, so the fit test alone (`i + span > entries.length`) was
+  // enough to drive forward extension and these tests all passed. The REAL
+  // table plugin cannot do that -- tableModel measures what it can see, so a
+  // window cut mid-table yields span === entries.length - i, which FITS. The
+  // resolver accepted that truncated claim and left the rest of the table
+  // unclaimed, which is what put phantom caret stops (and stray a11y mirror
+  // rows) inside a rendered island. Driven with the production match() rather
+  // than a fake precisely because the fakes are what hid this.
+  test('16. the REAL table plugin: a window ending mid-table still claims the whole subtree', () => {
+    const ed = buildTableDoc();
+    const plugins = [{ name: 'table', widgets: { match: realTableMatch } }];
+    const count = ed.blockCount();
+    const full = consecutive(1, 11); // the table subtree, entries [1, 12)
+
+    // Every window edge that cuts the table, plus the ones that don't.
+    for (let last = 2; last <= count; last++) {
+      const { starts, covered } = resolveClaims({ editor: ed, first: 0, last, plugins, docRev: 0 });
+      assert.equal(starts.get(1)?.span, 11, `window [0,${last}) must resolve the table's full span`);
+      for (const idx of full) {
+        assert.ok(covered.has(idx), `window [0,${last}) left entry ${idx} of the table unclaimed`);
+      }
+    }
+  });
+
+  // The other half of the `incomplete` contract: it must not turn a table
+  // that genuinely ends at the last entry into a decline. The walk runs off
+  // the end of `entries` there too, so `incomplete` is true, but the document
+  // has nothing more to fetch and the measured span is exact.
+  test('17. the REAL table plugin: a table at the very end of the document is still claimed', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    const plugins = [{ name: 'table', widgets: { match: realTableMatch } }];
+    const count = ed.blockCount();
+
+    const { starts, covered } = resolveClaims({ editor: ed, first: 0, last: count, plugins, docRev: 0 });
+    assert.equal(starts.get(1)?.span, count - 1, 'claim runs to the last entry');
+    for (let idx = 1; idx < count; idx++) assert.ok(covered.has(idx), `entry ${idx} unclaimed`);
   });
 });

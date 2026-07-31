@@ -14,6 +14,16 @@ import { snapOffSurrogate, isLowSurrogate } from '../utf16.js';
 // starting the walk at i+1 means that boundary is never entries[i] itself.
 // Ragged rows (a short final row from a capped fetch, or genuinely uneven
 // input) pad with `null` up to the widest row rather than throwing.
+//
+// `incomplete` reports WHY the walk stopped: true when it ran off the end of
+// `entries` (the window was cut mid-table) rather than reaching a boundary
+// entry. Without it a truncated window yields `span === entries.length - i`,
+// which claims.js reads as an exact, complete span — its forward extension
+// only triggers on `i + span > entries.length` — so the resolver accepts a
+// claim covering only the visible prefix of the table and leaves every entry
+// past the window edge unclaimed: phantom caret stops inside the island, and
+// stray rows in the a11y mirror. Callers holding a known-complete slice (a
+// mounted island's own claim) can ignore it.
 export function tableModel(entries, i) {
   const start = entries[i];
   if (!start || start.kind !== TABLE) return null;
@@ -45,7 +55,7 @@ export function tableModel(entries, i) {
     while (row.length < cols) row.push(null);
   }
 
-  return { rows: grid.length, cols, span, grid };
+  return { rows: grid.length, cols, span, grid, incomplete: j >= entries.length };
 }
 
 // Minimal prefix/suffix diff: returns null if the strings are identical,
