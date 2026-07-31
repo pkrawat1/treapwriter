@@ -379,6 +379,13 @@ label.inline {
   position: absolute;
 }
 
+/* Selection ring (Task 3): view.js's _syncWidgets toggles this class when
+   the current canvas selection fully encloses an island's char range —
+   e.g. after Backspace/Delete's first press selects the whole island. */
+.wg-editor-widgets > .wg-widget-selected {
+  outline: 2px solid var(--accent);
+}
+
 .wg-editor-a11y {
   position: absolute;
   width: 1px;

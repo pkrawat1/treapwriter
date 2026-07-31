@@ -31,6 +31,7 @@ import {
   MARK_UNDERLINE,
   MARK_CODE,
   ORDERED,
+  PARAGRAPH,
   TABLE,
   ROW,
   CELL,
@@ -83,6 +84,55 @@ export function blockContentStart(editor, idx) {
   let p = lo;
   while (p < len && editor.textContent(p, p + 1).length === 0) p++;
   return p;
+}
+
+// The char-position end of entry `i`'s own content: its content-start plus
+// its text length. Lands exactly on the separator character immediately
+// after entry `i` (or editor.len() for the doc's last entry) — never inside
+// it — since a real entry's text never includes the block-boundary
+// sentinel (spec §5: blocks never carry newlines).
+function contentEnd(editor, i) {
+  const [entry] = editor.blocks(i, i + 1);
+  return blockContentStart(editor, i) + (entry ? entry.text.length : 0);
+}
+
+// Pure: the sentinel-inclusive char range [from, to) that removes a claimed
+// island AND its block separators, merging cleanly per the mock/real core's
+// shared opening-token model (a line's kind rides its OPENING newline char —
+// see mock-editor.js's spliceKinds doc comment). Task 3 spec:
+//   from = firstIdx === 0 ? 0 : contentEnd(firstIdx - 1)
+//   to   = contentEnd(lastTextBlockOf(claim))
+// `from` folds in the separator BEFORE the island (so it disappears with
+// it), except at doc start where there is none. `to` deliberately stops
+// AT (not past) the separator AFTER the island, leaving it in place so
+// whatever follows keeps ITS OWN opening token — and therefore its own
+// kind — rather than inheriting the island's (see islandCharRange's doc
+// comment on the doc-start exception, where there's no such separator to
+// preserve and the caller must repair the surviving kind itself).
+//
+// lastTextBlockOf: the claim's own TABLE/ROW wrapper entries (see
+// isWrapperEntry) and cell-duplicate paragraphs (see canvas/layout.js's
+// isCellDuplicate) are synthesized, not real-line-backed — blockContentStart
+// can't resolve a position for them (round-trips to the WRONG entry, same
+// reason `_moveByLines` already treats wrappers as transparent). Walk
+// backward from the claim's last entry, skipping both, to the last entry
+// whose content-end can actually be computed.
+//
+// `claim` needs only `firstIdx`; `entriesSlice` (the claim's own entries,
+// e.g. editor.blocks(firstIdx, firstIdx + span)) supplies the span via its
+// own length, so this never needs claim.span directly.
+export function computeIslandCharRange(editor, claim, entriesSlice) {
+  const { firstIdx } = claim;
+  const from = firstIdx === 0 ? 0 : contentEnd(editor, firstIdx - 1);
+  let lastRel = entriesSlice.length - 1;
+  while (
+    lastRel > 0 &&
+    (isWrapperEntry(entriesSlice[lastRel]) || isCellDuplicate(entriesSlice[lastRel - 1], entriesSlice[lastRel]))
+  ) {
+    lastRel--;
+  }
+  const to = contentEnd(editor, firstIdx + lastRel);
+  return { from, to };
 }
 
 // Marks(u8) bitflags — frozen contract, spec §10.5. Imported (not duplicated)
@@ -399,10 +449,16 @@ export class EditorView {
     // A claimed entry's height belongs to the island (DOM/estimate — see
     // `_paint`'s measure pass), never to this plain-text layout. This method
     // is reachable for a claimed entryIdx from more than just `_paint`
-    // (caret math: `_locate`, `_posFromXY`, `_moveByLines`, before Task 3
-    // teaches those to skip islands) — guarding at this single source, not
-    // just in `_paint`, is what makes every call site safe. `_claims` is
-    // null without widget plugins, so the fast path is unaffected.
+    // (caret math: `_locate`, `_posFromXY`, `_moveByLines` all call this
+    // before checking whether the entry is claimed) — guarding at this
+    // single source, not just in `_paint`, is what makes every call site
+    // safe. `_claims` is null without widget plugins, so the fast path is
+    // unaffected.
+    // Reads raw `_claims` here, not the freshness-checked `_claimCovered` —
+    // deliberate: degrading a stale claim to "no claims" here would
+    // reintroduce the claimed-height clobber this guard exists to prevent,
+    // whereas a stale false-positive merely skips one write the next paint
+    // corrects.
     if (!this._claims?.covered.has(entryIdx)) {
       this._setMeasuredAnchored(entryIdx, layout.height);
     }
@@ -799,11 +855,21 @@ export class EditorView {
       if (w) w.firstIdx = firstIdx;
     }
 
+    const { anchor: selAnchor, head: selHead } = this.sel;
+    const selFrom = Math.min(selAnchor, selHead);
+    const selTo = Math.max(selAnchor, selHead);
     for (const [key, w] of this._widgets) {
       w.inst.el.style.top = `${this.heightMap.yOfBlock(w.firstIdx)}px`;
       const from = w.firstIdx - this._claims.windowFirst;
       const entries = this._claims.entries.slice(from, from + w.span);
       w.inst.update({ entries, firstIdx: w.firstIdx, key });
+      // Selection ring (Task 3): painted only when the current selection
+      // fully encloses the island's own char range — a partial overlap
+      // (e.g. a drag that ends mid-island, accepted v1 behavior) doesn't
+      // ring it, matching how a partial text selection isn't shown as fully
+      // selected either.
+      const range = this.islandCharRange(w.firstIdx, w.span);
+      w.inst.el.classList.toggle('wg-widget-selected', selFrom <= range.from && range.to <= selTo);
       // Re-anchor immediately: a brand-new mount/rebind had no DOM to read
       // during this paint's earlier measure pass (it used the `span *
       // lineHeight` estimate instead), so this corrects THIS frame's
@@ -877,6 +943,85 @@ export class EditorView {
 
   _claimStartAt(entryIdx) {
     return this._claimsFresh() ? (this._claims.starts.get(entryIdx) ?? null) : null;
+  }
+
+  // Walks backward from any covered `entryIdx` (not necessarily a claim's
+  // own firstIdx — e.g. landing mid-table) to the claim that covers it.
+  // Bounded by the claim's own span (claims don't overlap — canvas/claims.js
+  // — and a span is itself capped, default 1024), never an O(document) scan.
+  _claimAt(entryIdx) {
+    if (entryIdx < 0 || !this._claimCovered(entryIdx)) return null;
+    for (let j = entryIdx; j >= 0; j--) {
+      const claim = this._claimStartAt(j);
+      if (claim) return claim;
+    }
+    return null;
+  }
+
+  // Thin per the design: resolves the claim's own entries, then delegates
+  // the actual math to the pure, view-independent `computeIslandCharRange`
+  // (node-testable directly against a mock editor — see
+  // test/widget-caret.test.mjs). Also used by Task 6's delete-table op.
+  islandCharRange(firstIdx, span) {
+    const entriesSlice = this.editor.blocks(firstIdx, firstIdx + span);
+    return computeIslandCharRange(this.editor, { firstIdx, span }, entriesSlice);
+  }
+
+  // Deletes [from, to) via the ordinary commit path, then — ONLY when that
+  // exact range is (right now, before the delete) a claimed island's full
+  // computed range starting at document position 0 — repairs the
+  // surviving head block's kind. Doc-start islands have no preceding
+  // separator (islandCharRange's `from` stays 0), so mock-editor.js's
+  // spliceKinds carries the DELETED island's own former kind onto the new
+  // block 0 (see computeIslandCharRange's doc comment); if that kind is a
+  // table kind (CELL), it must be repaired back to paragraph.
+  //
+  // Deliberately re-derives "is this an island" from the claim rather than
+  // trusting a stashed flag from wherever `from`/`to` came from: it's cheap
+  // (claims are already resolved this paint) and correctly leaves an
+  // ordinary selection delete that merely STARTS at 0 alone — e.g. editing
+  // inside an actual table's first cell without removing the whole table
+  // must NOT strip that cell's kind, and only matching the island's FULL
+  // range (not just its start) tells the two apart.
+  _deleteRange(from, to) {
+    let needsKindRepair = false;
+    if (from === 0) {
+      // Flat entry index 0 directly — NOT `blockAt(0)`: for a doc-start
+      // TABLE claim, character position 0 lands in the first CELL several
+      // entries deep (the TABLE/ROW wrapper entries precede it), so
+      // `blockAt(0)` would resolve past the claim's own firstIdx entirely.
+      // A claim's firstIdx is itself an absolute flat entry index, so
+      // "does a claim start at the very first entry" is exactly
+      // `_claimStartAt(0)`, independent of character positions.
+      const claim = this._claimStartAt(0);
+      if (claim) {
+        const range = this.islandCharRange(claim.firstIdx, claim.span);
+        needsKindRepair = range.from === from && range.to === to;
+      }
+    }
+    this._commitEdit(from, to, '');
+    if (
+      needsKindRepair &&
+      typeof this.editor.blockKind === 'function' &&
+      typeof this.editor.setBlockKind === 'function' &&
+      this.editor.blockKind(0) === CELL
+    ) {
+      this.editor.setBlockKind(0, 0, PARAGRAPH, this.authorId(), Date.now());
+      this._invalidateAll();
+      this.refresh();
+    }
+  }
+
+  // Finds the mounted island instance for a claim's firstIdx — matched by
+  // firstIdx rather than `_widgets.get(claim.key)` so this stays correct
+  // even if a rebind (widget-lifecycle.js) has the instance parked under a
+  // key computed for a different paint than the one `claim` was just read
+  // from.
+  _mountedIslandAt(firstIdx) {
+    for (const w of this._widgets.values()) {
+      if (w.firstIdx === firstIdx) return w;
+    }
+    return null;
   }
 
   // Collects decorate() results from every plugin for one line, in registration
@@ -1338,22 +1483,59 @@ export class EditorView {
     }
 
     switch (e.key) {
-      case 'Enter':
+      case 'Enter': {
         e.preventDefault();
+        const { anchor, head } = this.sel;
+        // Mirrors Delete's forward covered-block detection (behavior 3):
+        // an empty caret whose forward boundary sits right at a mounted
+        // island enters it instead of splitting the block (spec: "Enter
+        // when the caret sits immediately before it"). Falls through to
+        // the default Enter when the claim isn't mounted or has no
+        // focusFirst — nothing in this file besides Task 3 calls it.
+        if (anchor === head && head < this.editor.len()) {
+          const claim = this._claimAt(this.editor.blockAt(head));
+          const widget = claim && this._mountedIslandAt(claim.firstIdx);
+          if (widget && typeof widget.inst.focusFirst === 'function') {
+            widget.inst.focusFirst();
+            return;
+          }
+        }
         this._replaceSelectionWith('\n');
         return;
+      }
       case 'Backspace': {
         e.preventDefault();
         const { anchor, head } = this.sel;
-        if (anchor !== head) this._commitEdit(Math.min(anchor, head), Math.max(anchor, head), '');
-        else this._commitEdit(this._prevBoundaryPos(head), head, '');
+        // The char Backspace would consume falls inside a covered block:
+        // select the island instead of eating one of its characters — a
+        // second Backspace then deletes it via the non-empty-selection
+        // branch below.
+        const claim = anchor === head && head > 0 ? this._claimAt(this.editor.blockAt(this._prevBoundaryPos(head))) : null;
+        if (anchor !== head) {
+          this._deleteRange(Math.min(anchor, head), Math.max(anchor, head));
+        } else if (claim) {
+          const range = this.islandCharRange(claim.firstIdx, claim.span);
+          this.sel = { anchor: range.from, head: range.to };
+          this._afterSelectionChange();
+        } else {
+          this._deleteRange(this._prevBoundaryPos(head), head);
+        }
         return;
       }
       case 'Delete': {
         e.preventDefault();
         const { anchor, head } = this.sel;
-        if (anchor !== head) this._commitEdit(Math.min(anchor, head), Math.max(anchor, head), '');
-        else this._commitEdit(head, this._nextBoundaryPos(head), '');
+        // Mirrors Backspace above, forward direction.
+        const claim = anchor === head && head < this.editor.len() ? this._claimAt(this.editor.blockAt(head)) : null;
+        if (anchor !== head) {
+          this._deleteRange(Math.min(anchor, head), Math.max(anchor, head));
+        } else if (claim) {
+          const range = this.islandCharRange(claim.firstIdx, claim.span);
+          this.sel = { anchor: range.from, head: range.to };
+          this._afterSelectionChange();
+        } else {
+          this._deleteRange(head, this._nextBoundaryPos(head));
+        }
         return;
       }
       case 'ArrowLeft': {
@@ -1438,8 +1620,10 @@ export class EditorView {
           // TABLE/ROW doc comment), so `blockContentStart` can't resolve a
           // position for them (round-trips to the WRONG entry via blockAt).
           // Pass through as a single caret stop, same as the pre-canvas DOM
-          // renderer treating them as non-editable marker rows.
-          if (isWrapperEntry(entry)) continue;
+          // renderer treating them as non-editable marker rows. A claimed
+          // island (Task 3) is skipped the same way — vertical motion rests
+          // before/after an island, never inside (spec: "Caret interplay").
+          if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) continue;
         } else break;
       } else {
         if (rowIdx < layout.rows.length - 1) {
@@ -1449,20 +1633,22 @@ export class EditorView {
           entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
           layout = this._ensureLayout(entryIdx, entry);
           rowIdx = 0;
-          if (isWrapperEntry(entry)) continue;
+          if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) continue;
         } else break;
       }
       remaining--;
     }
     // The transparent-skip above (the `continue` branches) only advances past
-    // a TABLE/ROW wrapper when there's a further entry to step to; if the
-    // wrapper sits at the document boundary (e.g. the doc ENDS with a table),
-    // the loop's `else break` exits while still parked on it. Landing here
-    // with `entry` still a wrapper means the skip failed to find a real stop
-    // in this direction — bail out rather than let `blockContentStart` below
-    // resolve a position for a wrapper entry (wrong entry, see
-    // `isWrapperEntry`'s doc comment).
-    if (isWrapperEntry(entry)) return;
+    // a TABLE/ROW wrapper or claimed island when there's a further entry to
+    // step to; if it sits at the document boundary (e.g. the doc ENDS with a
+    // table), the loop's `else break` exits while still parked on it. Landing
+    // here with `entry` still a wrapper/claimed means the skip failed to find
+    // a real stop in this direction — bail out rather than let
+    // `blockContentStart` below resolve a position for one (wrong entry, see
+    // `isWrapperEntry`'s doc comment; a claimed entry has the same problem
+    // when it's a synthesized wrapper, and even a real-line-backed claimed
+    // entry should never be a caret stop per spec).
+    if (isWrapperEntry(entry) || this._claimCovered(entryIdx)) return;
     const { style } = layout;
     const row = layout.rows[rowIdx];
     const rowText = entry.text.slice(row.from, row.to);
