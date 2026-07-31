@@ -155,13 +155,18 @@ function recordingView(ed, authorId, { withNotifyChange = false, delegate = fals
 }
 
 // Every case below derives its expected leading/trailing '\n' from ONE rule:
-// add a boundary character on a side ONLY if that side isn't ALREADY at one
-// (doc start/end count as an implicit boundary on their own side) --
-// verified by direct execution against the real mock, not hand-derived only
-// (see task-12-report.md for the full derivation, including the table-
-// adjacency case that this rule deliberately does NOT need to handle -- see
+// add a boundary character on a side ONLY if the caret is still strictly
+// inside its OWNING block's own content on that side (blockAt +
+// blockContentStart + that block's text length -- see insertBlockLine's own
+// doc comment for the full derivation, including why an earlier,
+// character-content-based version of this rule broke doc start/end on the
+// real backend specifically, which is why crates/wordgard-wasm/tests-node/
+// toolbar-items.test.mjs re-pins these same placements against pkg-node, not
+// just against this file's mock). Also verified by direct execution, not
+// hand-derived only. Table-adjacency (the caret landing inside a table's own
+// last, still-empty cell) is deliberately NOT handled by this rule -- see
 // web/src/seed.js's own doc comment for why the seed builder does not route
-// its post-table appends through this function).
+// its post-table appends through this function.
 describe('toolbar-items: insertBlockLine', () => {
   test('1. caret at doc start (non-empty first block, more content follows): no leading, trailing added', () => {
     const ed = new WgEditor();

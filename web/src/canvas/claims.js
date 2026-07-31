@@ -103,10 +103,11 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
     // FITS, so the fit test alone would accept a claim that stops halfway
     // through a table and leave the rest unclaimed (phantom caret stops
     // inside the island). `incomplete` lets it say "this number is a lower
-    // bound" instead. It deliberately does NOT force a decline: when the loop
-    // exits because the DOCUMENT ran out rather than the window, a structure
-    // that reaches the last entry really does end there, and the span it
-    // measured is exact.
+    // bound" instead. Whether that staying true past the loop forces a
+    // decline depends on WHY the loop stopped (see the decline check below):
+    // when it's because the DOCUMENT ran out rather than the window, a
+    // structure that reaches the last entry really does end there, and the
+    // span it measured is exact.
     while (
       (i + span > entries.length || incomplete) &&
       entries.length - i < cap &&
@@ -126,12 +127,36 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
       incomplete = rematch.incomplete === true;
     }
 
-    // Decline whenever the claim still doesn't fit in what's been fetched
-    // (the document ran out before a boundary was found) or exceeds cap —
-    // checked unconditionally, not only as a side effect of the loop above,
-    // so a claim that already exceeds cap without needing any extension is
-    // declined too.
-    if (span < 1 || span > cap || i + span > entries.length) {
+    // Decline whenever the claim still doesn't fit in what's been fetched,
+    // exceeds cap, or is STILL `incomplete` while the document has more to
+    // give — checked unconditionally, not only as a side effect of the loop
+    // above, so a claim that already exceeds cap (or is already incomplete)
+    // without needing any extension is declined too.
+    //
+    // The `incomplete` clause is load-bearing on its own, not merely
+    // belt-and-braces alongside `span > cap`: the extension loop above stops
+    // as soon as `entries.length - i` reaches `cap`, and a plugin reporting
+    // an honest lower bound (table-model.js's `incomplete: j >= entries.length`
+    // — span is exactly what it's been given, never an oversized "need more"
+    // sentinel) can have that span land EXACTLY on `cap` at that point —
+    // `span > cap` is false (equal, not greater) and `i + span > entries.length`
+    // is false too (span was set to exactly `entries.length - i`), so neither
+    // existing check catches it. Left unguarded, that accepted a truncated
+    // claim over a table whose real span exceeds `cap`, silently — the same
+    // phantom-caret-stops failure mode `incomplete` exists to prevent, just
+    // reached through the cap boundary instead of the window boundary
+    // (regression test: web/test/claims.test.mjs, small custom cap).
+    // `windowFirst + entries.length < editor.blockCount()` is what
+    // distinguishes this from the doc-genuinely-ends-here case the comment
+    // above the loop describes (test 17): there, the same `incomplete: true`
+    // is correct and must NOT be declined, because there is no more document
+    // to have possibly extended the span into.
+    if (
+      span < 1 ||
+      span > cap ||
+      i + span > entries.length ||
+      (incomplete && windowFirst + entries.length < editor.blockCount())
+    ) {
       i++;
       continue;
     }

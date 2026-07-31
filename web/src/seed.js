@@ -49,19 +49,24 @@ export function buildSeed(editor, { findFreshTable, emptyCellInsertPos, imageLin
   // --- 2-4: math paragraph, image line, CODE block --------------------------
   //
   // Each appended as its own new top-level block with an explicit, always-on
-  // leading '\n'. Deliberately NOT routed through toolbar-items.js's
-  // insertBlockLine: that function derives its leading/trailing separators
-  // from adjacent character content, which cannot distinguish "already past
-  // a real top-level boundary" from "sitting inside the table's own last,
-  // still-empty cell" -- both read as the identical literal '\n' on this
-  // mock. Confirmed by direct execution: calling it right after the table
-  // above types the next block's text INTO that empty trailing cell instead
-  // of starting a new paragraph after the table (task-12-report.md has the
-  // derivation). Every append below is a plain, fully-known "I am at doc
-  // end, right after ordinary non-table content" case -- the SAME shape
-  // insertBlockLine's own "doc end" rule handles (leading added, trailing
-  // omitted) -- so hardcoding that outcome here is simplest and correct;
-  // it's only the one seam right after the table that needs the override.
+  // leading '\n', hardcoded deliberately rather than routed through
+  // toolbar-items.js's insertBlockLine. insertBlockLine derives its
+  // leading/trailing separators from `head`'s OWNING block (`blockAt` +
+  // `blockContentStart` + that block's own text length) -- correct for an
+  // arbitrary, unknown caret position, but it has no notion of "exit the
+  // table first": right after the table above, `head`'s owning block is the
+  // table's own last (still-empty) CELL entry, and inserting there commits
+  // the next block's text AS that cell's content instead of as a new
+  // top-level paragraph after the table -- confirmed by direct execution,
+  // on both backends, regardless of which mechanism insertBlockLine uses
+  // internally to derive the separator (see task-12-report.md for the
+  // derivation; toolbar-items.js's own doc comment states this same
+  // limitation). seed.js doesn't need a general position-inspecting rule at
+  // all here: it has complete, static knowledge of its own build order (every
+  // append below always lands right after ordinary, non-table content, at
+  // the doc's own end), so hardcoding the one leading '\n' each of these
+  // needs is simplest and correct -- it's only the seam right after the
+  // table that would ever have disagreed with insertBlockLine's answer.
   let pos = editor.len();
   editor.applyEdit(pos, pos, '\n$$\\frac{a+b}{2} \\cdot x^2 = \\alpha$$', AUTHOR, Date.now());
 

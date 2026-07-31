@@ -380,4 +380,79 @@ describe('claims: resolveClaims', () => {
     assert.equal(starts.get(1)?.span, count - 1, 'claim runs to the last entry');
     for (let idx = 1; idx < count; idx++) assert.ok(covered.has(idx), `entry ${idx} unclaimed`);
   });
+
+  // Fold-in fix: neither existing fake models the REAL table plugin's honest
+  // shape -- `incomplete: j >= entries.length` with span EXACTLY what's been
+  // seen (table-model.js), never an oversized "need more" placeholder like
+  // greedyPlugin/lateBloomerPlugin/neverSettlesPlugin above. That distinction
+  // matters here: a small custom cap makes `entries.length - i` land EXACTLY
+  // on `cap` on the very first match() call (no extension needed to
+  // reproduce it), which is precisely what let a truncated, still-incomplete
+  // claim slip past both `span > cap` (false: equal, not greater) and
+  // `i + span > entries.length` (false: span was set to exactly fill it) --
+  // the real-world trigger was a >=1024-entry table whose chunked (64-entry)
+  // extension fetches happened to land the same way.
+  test('18. an `incomplete` claim whose span lands exactly on cap is declined, not accepted truncated', () => {
+    const ed = new WgEditor();
+    ed.load(['INCOMPLETE', ...Array.from({ length: 10 }, (_, i) => `p${i}`)].join('\n'), 1);
+    const cap = 4;
+    assert.ok(ed.blockCount() > cap, 'sanity: more document exists past the window below');
+
+    const honestIncomplete = {
+      name: 'honest',
+      widgets: {
+        match(entries, i) {
+          if (!entries[i] || entries[i].text !== 'INCOMPLETE') return null;
+          return { span: entries.length - i, incomplete: true }; // honest lower bound, never oversized
+        },
+      },
+    };
+
+    // first=0, last=cap: entries.length === cap exactly on the first (and
+    // only) match() call -- the extension loop's own `entries.length - i < cap`
+    // guard is already false, so it never even runs.
+    const { starts, covered } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: cap,
+      plugins: [honestIncomplete],
+      docRev: 0,
+      cap,
+    });
+
+    assert.deepEqual(starts, new Map(), 'must be declined -- accepting it would claim only a prefix of the table');
+    assert.deepEqual(covered, new Set());
+  });
+
+  // Companion: the SAME exact-cap alignment, but the document truly ends
+  // there (no more entries past the window) -- the decline must NOT fire,
+  // same exception test 17 pins for the real plugin.
+  test('19. [supplementary] an `incomplete` claim landing exactly on cap IS accepted when the document also ends there', () => {
+    const ed = new WgEditor();
+    ed.load('INCOMPLETE', 1); // a single block -- blockCount() === 1
+    const cap = 1;
+    assert.equal(ed.blockCount(), cap, 'sanity: the document ends exactly at the window/cap boundary too');
+
+    const honestIncomplete = {
+      name: 'honest',
+      widgets: {
+        match(entries, i) {
+          if (!entries[i] || entries[i].text !== 'INCOMPLETE') return null;
+          return { span: entries.length - i, incomplete: true };
+        },
+      },
+    };
+
+    const { starts, covered } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: cap,
+      plugins: [honestIncomplete],
+      docRev: 0,
+      cap,
+    });
+
+    assert.equal(starts.get(0)?.span, 1, 'accepted -- there is no more document to have extended into');
+    assert.deepEqual(covered, new Set([0]));
+  });
 });

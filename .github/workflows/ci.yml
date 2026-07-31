@@ -29,4 +29,4 @@ jobs:
       - name: JS mock tests
         run: node --test web/test/*.test.mjs
       - name: WASM integration tests
-        run: node --test crates/wordgard-wasm/tests-node/collab.test.mjs
+        run: node --test crates/wordgard-wasm/tests-node/*.test.mjs

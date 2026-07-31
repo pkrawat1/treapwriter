@@ -49,9 +49,12 @@ export function matchMath(entries, i) {
 // emptyCellInsertPos for a genuinely-empty cell. A math island's own block
 // text is NEVER actually empty: matchMath only ever claims a block whose
 // text already matches MATH_RE, which requires at least the 4 literal
-// characters '$$$$' -- so blockContentStart's skip-forward-over-empty-
-// positions loop always finds real content (the leading '$') right where
-// the bisection lands, with no empty-block overshoot to guard against.
+// characters '$$$$' -- so blockContentStart's skip-forward loop always
+// finds that real content (the leading '$') right where the bisection
+// lands. (blockContentStart's own ownership guard -- `blockAt(p + 1) ===
+// idx` -- would in any case keep it from ever overshooting into a LATER
+// block, even for a genuinely empty one; this fact about matchMath's own
+// claim just means that guard is never even exercised here.)
 //
 // view.refresh() always runs, unconditionally -- the SAME always-refresh
 // discipline the table widget's own review fix wave established (an

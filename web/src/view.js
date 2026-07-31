@@ -967,9 +967,15 @@ export class EditorView {
   }
 
   // Walks backward from any covered `entryIdx` (not necessarily a claim's
-  // own firstIdx — e.g. landing mid-table) to the claim that covers it.
-  // Bounded by the claim's own span (claims don't overlap — canvas/claims.js
-  // — and a span is itself capped, default 1024), never an O(document) scan.
+  // own firstIdx — e.g. landing mid-table) to the claim that covers it. This
+  // loop does not itself bound how far back it walks — it relies entirely on
+  // canvas/claims.js's own invariant that a claim's covered entries are a
+  // CONTIGUOUS run back to its firstIdx (no gap, no other claim's start
+  // interleaved), so the nearest `_claimStartAt` hit at or before `entryIdx`
+  // is always the right one, reached within the claim's own span (itself
+  // capped, default 1024) — not an independent guarantee this function
+  // enforces or checks, just the cost `_claimCovered`'s caller-side gate
+  // above plus that external contiguity invariant together produce.
   _claimAt(entryIdx) {
     if (entryIdx < 0 || !this._claimCovered(entryIdx)) return null;
     for (let j = entryIdx; j >= 0; j--) {
@@ -1670,16 +1676,21 @@ export class EditorView {
     // inside (spec: "Caret interplay").
     //
     // This gates the ROW-STEP branches too, not just the entry-step skips, and
-    // that is load-bearing: an island is ONE caret unit, never a set of
-    // addressable rows, however many rows its underlying text happens to lay
-    // out over. The demo's image line is a ~270-character `data:image/svg+xml`
-    // URI that wraps at any real width, and with the row-step ungated it was a
+    // that is load-bearing: crossing an island costs ZERO of `remaining` —
+    // every entry inside it is skipped via the `continue` branches above,
+    // never reaching the `remaining--` at the loop's bottom, however many
+    // rows its underlying text happens to lay out over. (The unit is still
+    // spent, same as any other move — just on whatever real, non-passing
+    // entry is reached right after the island, not on the island itself.)
+    // The demo's image line is a ~270-character `data:image/svg+xml` URI
+    // that wraps at any real width, and with the row-step ungated it was a
     // caret WALL in both directions — stepping into the island parked rowIdx
     // at 0, the next iteration took the row-step branch INSIDE the claimed
-    // entry, `remaining` hit 0 there, and the post-loop bail returned with the
-    // caret unmoved. No exception, no movement, indefinitely. Gating here also
-    // gets the caret back OUT of an island it somehow starts inside (a stale
-    // selection remapped by a structural edit), instead of trapping it.
+    // entry (bypassing the entry-step `continue` that skips it for free),
+    // `remaining` hit 0 there, and the post-loop bail returned with the
+    // caret unmoved. No exception, no movement, indefinitely. Gating here
+    // also gets the caret back OUT of an island it somehow starts inside (a
+    // stale selection remapped by a structural edit), instead of trapping it.
     const passing = (idx, e) => isWrapperEntry(e) || this._claimCovered(idx);
     let remaining = count;
     while (remaining > 0) {

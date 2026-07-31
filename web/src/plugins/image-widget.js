@@ -87,10 +87,13 @@ export function matchImage(entries, i) {
 // reasoning as commitMathSource's own doc comment -- matchImage only ever
 // claims a block whose text already matches IMAGE_RE, which requires at
 // least '![]()' (5 literal characters), so the block is NEVER actually
-// empty and blockContentStart's skip-forward-over-empty-positions loop
-// always lands on real content with no emptyCellInsertPos-style second
-// branch needed (task context: "image paragraphs are never empty when
-// matched").
+// empty and blockContentStart's skip-forward loop always lands on real
+// content, no emptyCellInsertPos-style second branch needed (task context:
+// "image paragraphs are never empty when matched"). (blockContentStart's
+// own ownership guard -- `blockAt(p + 1) === idx` -- would in any case keep
+// it from ever overshooting into a LATER block, even for a genuinely empty
+// one; this fact about matchImage's own claim just means that guard is
+// never even exercised here.)
 //
 // view.refresh() always runs, unconditionally -- the same always-refresh
 // discipline table-widget.js's review fix wave established (commitCellInput

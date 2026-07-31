@@ -9,11 +9,11 @@
 // leaks a permanent stray empty paragraph per rebuild on the real core's
 // sentinel/token block layout). This file pins both fixes stay fixed.
 //
-// NOTE: CI currently runs crates/wordgard-wasm/tests-node/collab.test.mjs
-// explicitly (see .github/workflows/ci.yml) — this file is not wired into
-// that step. It runs locally, or via a glob invocation over this whole
-// directory, same as this directory's other integration tests
-// (table.test.mjs, blocks.test.mjs, block-collab.test.mjs, remote.test.mjs).
+// CI runs this file too (a `*.test.mjs` glob over this whole directory —
+// see .github/workflows/ci.yml's "WASM integration tests" step), same as
+// this directory's other integration tests (table.test.mjs, blocks.test.mjs,
+// block-collab.test.mjs, remote.test.mjs, caret-islands.test.mjs,
+// toolbar-items.test.mjs).
 //
 // Build first:  wasm-pack build crates/wordgard-wasm --target nodejs --out-dir pkg-node --dev
 // Run:          node --test crates/wordgard-wasm/tests-node/table-ops.test.mjs
