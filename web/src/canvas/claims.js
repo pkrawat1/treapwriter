@@ -19,9 +19,13 @@ export function claimKey(name, docRev, firstIdx) {
 //           a `widgets` object participate; first plugin to return a claim
 //           for a given start index wins.
 // matchCtx: opaque 3rd arg forwarded to match() (the view, at runtime).
-// cap:      max span a single claim may grow to before being declined —
-//           bounds a pathological/runaway structure to the current
-//           stacked-text-parity behavior instead of an unbounded fetch.
+// cap:      max span a single claim may grow to before being declined, AND
+//           the max per-claim lookahead the resolver will fetch to find out
+//           — once entries.length - i reaches cap, any true span <= cap
+//           would already fit, so a plugin still not fitting at that point
+//           necessarily exceeds cap and is declined without fetching
+//           further. This bounds fetch work per claim to O(cap), never
+//           O(document), even for a plugin whose match() never settles.
 //
 // Returns { windowFirst, entries, starts, covered }:
 //   windowFirst: absolute entry index of entries[0] after backward extension
@@ -79,14 +83,16 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
     // Forward extension: a structure's true span is only knowable from
     // complete entries (e.g. a table's end), so keep fetching 64-entry
     // chunks and re-running the SAME winning plugin's match until the span
-    // fits or the document runs out. Deliberately NOT gated on `span <= cap`
-    // here: a plugin's "not yet known" sentinel is free to be a loose,
-    // oversized placeholder rather than a tight estimate (e.g. "bigger than
-    // anything I've seen so far") while the true structure is still being
-    // discovered. Gating the loop on cap would abandon a legitimately small,
-    // in-cap claim before a re-match with more entries ever got the chance
-    // to reveal it. Cap is enforced exactly once, unconditionally, below.
-    while (i + span > entries.length && windowFirst + entries.length < editor.blockCount()) {
+    // fits. NOT gated on `span <= cap` (a plugin's own reported span) —
+    // that let a plugin whose "not yet known" sentinel never settles cause
+    // fetching all the way to the end of the document (O(document), the
+    // exact cost this cap exists to prevent). Gated instead on our OWN
+    // fetch progress, `entries.length - i < cap`: once the lookahead from
+    // i reaches cap, any true span <= cap would already fit, so a plugin
+    // still not fitting at that point necessarily exceeds cap and there is
+    // no point fetching further — decline below. This bounds fetch work to
+    // O(cap) regardless of how the plugin's sentinel behaves.
+    while (i + span > entries.length && entries.length - i < cap && windowFirst + entries.length < editor.blockCount()) {
       const from = windowFirst + entries.length;
       const to = from + 64;
       const chunk = editor.blocks(from, to);

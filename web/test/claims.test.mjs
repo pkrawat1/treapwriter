@@ -75,6 +75,48 @@ function lateBloomerPlugin(name, trueSpan, readyAt) {
   };
 }
 
+// A plugin that never settles: its "need more" sentinel always outpaces
+// however much has been fetched, no matter how many entries become
+// visible — models a buggy plugin (or one not following the "need more"
+// convention) that never reveals a real, fitting span. Regression fake for
+// a bug where the extension loop's continuation condition had no bound tied
+// to `cap` at all (only `blockCount()`), so a plugin like this would cause
+// fetching all the way to the end of the document once per resolveClaims
+// call — this proves fetch work instead stays bounded by cap.
+function neverSettlesPlugin(name) {
+  return {
+    name,
+    widgets: {
+      match(entries, i) {
+        if (!entries[i] || entries[i].text !== 'NEVER') return null;
+        return { span: entries.length + 100 }; // never fits, never settles
+      },
+    },
+  };
+}
+
+// Wraps a real editor, counting every entry returned across all blocks()
+// calls resolveClaims makes — lets a test assert fetch work stays bounded
+// instead of only inferring it from wall-clock timing.
+function countingEditor(ed) {
+  let fetched = 0;
+  return {
+    editor: {
+      blocks(from, to) {
+        const result = ed.blocks(from, to);
+        fetched += result.length;
+        return result;
+      },
+      blockCount() {
+        return ed.blockCount();
+      },
+    },
+    get fetched() {
+      return fetched;
+    },
+  };
+}
+
 // Records every relative index a plugin's match() is actually invoked with,
 // so a test can assert indices covered by an earlier claim are never offered.
 function spy(plugin) {
@@ -252,15 +294,48 @@ describe('claims: resolveClaims', () => {
     ed.load(['LATE', ...Array.from({ length: 19 }, (_, i) => `p${i}`)].join('\n'), 1);
     assert.equal(ed.blockCount(), 20);
     const cap = 8;
+    // readyAt=6 is deliberately < cap=8: the true span must resolve WITHIN
+    // the cap-bounded lookahead, not merely because a single 64-entry fetch
+    // happened to reach the end of this (small) test document.
     const { starts, covered } = resolveClaims({
       editor: ed,
       first: 0,
       last: 1, // narrow initial window forces extension
-      plugins: [lateBloomerPlugin('late', 5, 10)], // true span 5 revealed once >=10 entries visible
+      plugins: [lateBloomerPlugin('late', 5, 6)], // true span 5 revealed once >=6 entries visible
       docRev: 0,
       cap,
     });
     assert.deepEqual(starts, new Map([[0, { name: 'late', span: 5, key: 'late:0:0', firstIdx: 0 }]]));
     assert.deepEqual(covered, consecutive(0, 5));
+  });
+
+  test('10. a plugin that never settles is declined with fetch work bounded by cap, not document size', () => {
+    const ed = new WgEditor();
+    // 'NEVER' at entry 0, plus 199 plain paragraphs — big enough that an
+    // O(document) regression here would be unmistakable (200 vs. a bound
+    // well under 100).
+    ed.load(['NEVER', ...Array.from({ length: 199 }, (_, i) => `p${i}`)].join('\n'), 1);
+    assert.equal(ed.blockCount(), 200);
+
+    const cap = 8;
+    const initialWindow = 1; // first=0, last=1
+    // `proxy.fetched` is a live getter — read it AFTER resolveClaims runs,
+    // never destructured early (that would just snapshot 0).
+    const proxy = countingEditor(ed);
+    const { starts, covered } = resolveClaims({
+      editor: proxy.editor,
+      first: 0,
+      last: initialWindow,
+      plugins: [neverSettlesPlugin('never')],
+      docRev: 0,
+      cap,
+    });
+
+    assert.deepEqual(starts, new Map());
+    assert.deepEqual(covered, new Set());
+    // Bound: initial window + cap-bounded lookahead + one chunk of slack
+    // (the fetch that pushes the lookahead past cap still completes).
+    const bound = initialWindow + cap + 64;
+    assert.ok(proxy.fetched <= bound, `fetched ${proxy.fetched} entries, expected <= ${bound} (not O(document)'s 200)`);
   });
 });
