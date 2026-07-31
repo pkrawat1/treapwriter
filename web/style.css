@@ -606,6 +606,79 @@ label.inline {
   font-size: 15px;
 }
 
+/* --- image widget island (Task 10) -----------------------------------------
+   `.wg-image-island` IS the mounted island's own root element (a <figure>)
+   -- `.wg-editor-widgets > *` already forces `position: absolute` on it and
+   `.wg-editor-widgets > .wg-widget-selected` already rings it on selection,
+   so neither is repeated here, same as table/math's own island rules. A
+   <figure> (not a plain <div>) is what naturally pairs with an optional
+   <figcaption> child below, without a separate wrapper -- being
+   `position`ed is itself enough of a containing block for the resize
+   handle positioned absolutely below. */
+.wg-image-island {
+  left: var(--wg-text-pad, 10px);
+  display: inline-block;
+  margin: 0;
+  line-height: 0; /* collapses the gap under img's default inline baseline alignment */
+}
+
+.wg-image-island img {
+  display: block;
+  max-width: 100%;
+  border-radius: var(--radius);
+}
+
+/* Hidden by default -- ImageIsland toggles `display` explicitly between
+   'none' and 'flex' (never relies on an empty-string fallback to this base
+   rule, same explicit-value discipline table-widget.js's own strip
+   show/hide uses), swapped in on a load error or a security-gate reject. */
+.wg-image-placeholder {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 160px;
+  min-height: 90px;
+  padding: 8px;
+  background: var(--bg-input);
+  border: 1px dashed var(--border-soft);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+
+.wg-image-caption {
+  margin-top: 4px;
+  line-height: 1.3;
+  color: var(--text-dim);
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+/* Corner resize handle: bottom-right, invisible until hovered -- same
+   reveal-on-hover restraint as .wg-col-grip so it never visually competes
+   with the image itself when idle. CSS-anchored to the figure's own corner
+   (right/bottom: 0) rather than JS-positioned like table's per-column
+   grips: a single corner tracks the figure's own box automatically as it
+   resizes, no equivalent of _positionGrips needed. */
+.wg-image-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  border-right: 2px solid transparent;
+  border-bottom: 2px solid transparent;
+}
+
+.wg-image-island:hover .wg-image-handle {
+  border-right-color: var(--accent-dim);
+  border-bottom-color: var(--accent-dim);
+}
+
 .toolbar input[type='search'] {
   width: 140px;
 }
