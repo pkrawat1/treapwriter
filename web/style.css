@@ -490,6 +490,122 @@ label.inline {
   white-space: nowrap;
 }
 
+/* --- math widget island (Task 9) -------------------------------------------
+   `.wg-math-island` is a plain <div> (no native element like <table> fits
+   "rendered LaTeX"), left-anchored at the text inset same as
+   `.wg-table-island` -- `.wg-editor-widgets > *` already forces `position:
+   absolute` and rings selection, so neither is repeated here. `display:
+   inline-flex` lays out the top-level node sequence (text/sym/frac/sqrt/
+   sup/sub siblings) in a row, centered vertically against tall children
+   like a stacked fraction. */
+.wg-math-island {
+  left: var(--wg-text-pad, 10px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 28px;
+  padding: 3px 10px;
+  background: var(--bg-editor);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 15px;
+  cursor: text;
+}
+
+.wg-math-island:hover {
+  outline: 1px solid var(--border-soft);
+}
+
+/* Nested node sequences (frac num/den, sqrt's arg, sup/sub's arg) get the
+   same row layout as the island's own top-level sequence. */
+.wg-math-seq {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* parseMath ok:false (malformed LaTeX) or an in-flight edit that's
+   momentarily broken MATH_RE -- shown as the raw source in a tinted <code>
+   rather than crashing on a tree that was never built. */
+.wg-math-error {
+  color: var(--danger);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1px 4px;
+  font-family: var(--mono);
+}
+
+.wg-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 0 2px;
+  vertical-align: middle;
+}
+
+.wg-math-frac-num,
+.wg-math-frac-den {
+  display: inline-flex;
+  padding: 0 2px;
+}
+
+/* The fraction bar sits between numerator and denominator, drawn as the
+   denominator's own border-top rather than a separate element. */
+.wg-math-frac-den {
+  border-top: 1px solid var(--text);
+}
+
+.wg-math-sqrt {
+  display: inline-flex;
+  align-items: flex-start;
+  margin: 0 2px;
+}
+
+.wg-math-sqrt-glyph {
+  padding-right: 1px;
+}
+
+/* The radical's overline, same border-top-as-rule technique as the
+   fraction bar above. */
+.wg-math-sqrt-arg {
+  display: inline-flex;
+  border-top: 1px solid var(--text);
+  padding-top: 1px;
+}
+
+/* Edit mode: textarea (raw LaTeX source) stacked above a live preview,
+   replacing the static centered-row layout above while editing. */
+.wg-math-island.wg-math-editing {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4px;
+  min-width: 220px;
+  cursor: default;
+}
+
+.wg-math-edit-source {
+  font-family: var(--mono);
+  font-size: 13px;
+  min-height: 44px;
+  resize: vertical;
+}
+
+.wg-math-edit-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px;
+  background: var(--bg-editor);
+  border: 1px dashed var(--border-soft);
+  border-radius: var(--radius);
+  font-family: var(--mono);
+  font-size: 15px;
+}
+
 .toolbar input[type='search'] {
   width: 140px;
 }
