@@ -141,6 +141,13 @@ function fakeView(ed, { viewportHeight = 300 } = {}) {
     '_computeVisibleRange',
     '_claimsFresh',
     '_claimCovered',
+    '_claimStartAt',
+    '_claimAt',
+    '_claimForward',
+    '_claimBackward',
+    '_prevBoundaryPos',
+    '_nextBoundaryPos',
+    'islandCharRange',
     '_moveByLines',
   ]) {
     v[m] = EditorView.prototype[m];
@@ -375,5 +382,147 @@ describe('caret-islands (real wasm build): _moveByLines over adjacent islands', 
     v.paint();
     v._moveByLines(-1, 1, false);
     assert.equal(v._claimCovered(caretEntry(v)), false, 'ArrowUp escapes the island too');
+  });
+});
+
+// Behavior 3/5's "select the island, don't eat a character of it" ring, on the
+// REAL backend. The detection used to probe CHARACTER positions
+// (`blockAt(prevBoundaryPos(head))`), which encodes the mock's attribution of
+// an island's opening separator to the PRECEDING block. On the real core that
+// separator resolves FORWARD, to the following block, so both probes missed
+// and Backspace took the ordinary boundary-delete path -- merging the CODE
+// block into the image island's own text block, which breaks the image pattern
+// and unclaims the island. Live-verified corruption; invisible to the mock lane.
+//
+// These drive view.js's Backspace/Delete branches verbatim (the real
+// `_claimBackward`/`_claimForward`/`islandCharRange`), committing the delete
+// with a plain applyEdit rather than `_deleteRange` -- `_commitEdit`'s
+// bookkeeping (heightMap splice, editSeq, transaction fire) needs a live DOM
+// view and is not what is under test here; the detection and the range math
+// are.
+describe('caret-islands (real wasm build): island ring on Backspace/Delete', () => {
+  const docText = (ed) => ed.textContent(0, ed.len());
+
+  // view.js `case 'Backspace'`, empty-selection path.
+  function pressBackspace(v) {
+    const ed = v.editor;
+    const { anchor, head } = v.sel;
+    const claim = anchor === head && head > 0 ? v._claimBackward(head) : null;
+    if (anchor !== head) {
+      ed.applyEdit(Math.min(anchor, head), Math.max(anchor, head), '', 0, Date.now());
+      v.sel = { anchor: Math.min(anchor, head), head: Math.min(anchor, head) };
+      return { deleted: true };
+    }
+    if (claim) {
+      const range = v.islandCharRange(claim.firstIdx, claim.span);
+      v.sel = { anchor: range.from, head: range.to };
+      return { rang: claim, range };
+    }
+    ed.applyEdit(v._prevBoundaryPos(head), head, '', 0, Date.now());
+    return { deleted: true };
+  }
+
+  // view.js `case 'Delete'`, empty-selection path.
+  function pressDelete(v) {
+    const ed = v.editor;
+    const { anchor, head } = v.sel;
+    const claim = anchor === head && head < ed.len() ? v._claimForward(head) : null;
+    if (anchor !== head) {
+      ed.applyEdit(Math.min(anchor, head), Math.max(anchor, head), '', 0, Date.now());
+      v.sel = { anchor: Math.min(anchor, head), head: Math.min(anchor, head) };
+      return { deleted: true };
+    }
+    if (claim) {
+      const range = v.islandCharRange(claim.firstIdx, claim.span);
+      v.sel = { anchor: range.from, head: range.to };
+      return { rang: claim, range };
+    }
+    ed.applyEdit(head, v._nextBoundaryPos(head), '', 0, Date.now());
+    return { deleted: true };
+  }
+
+  test('10. Backspace at the CODE block\'s content start rings the image island, leaving the doc untouched', () => {
+    const ed = seededDemoDoc();
+    const count = ed.blockCount();
+    const v = fakeView(ed);
+    const codeIdx = count - 1;
+    const imgIdx = codeIdx - 1;
+
+    const head = blockContentStart(ed, codeIdx);
+    v.sel = { anchor: head, head }; // an EMPTY caret -- the ring only fires for one
+    v.paint();
+    assert.equal(caretEntry(v), codeIdx, 'sanity: caret is on the CODE block');
+    assert.equal(ed.blocks(imgIdx, imgIdx + 1)[0].text, IMAGE_LINE, 'sanity: the image line precedes it');
+    assert.ok(v._claimCovered(imgIdx), 'sanity: the image island is claimed');
+    assert.equal(v._claimCovered(codeIdx), false, 'sanity: the CODE block is not');
+    // No empty paragraph between them -- the islands are adjacent, which is
+    // what makes the boundary probe's attribution assumption load-bearing.
+    const lenBefore = ed.len();
+    const textBefore = docText(ed);
+
+    const first = pressBackspace(v);
+    assert.ok(first.rang, 'first Backspace must ring the island, not delete');
+    assert.equal(first.rang.firstIdx, imgIdx, 'and it must be the IMAGE island that gets rung');
+    assert.equal(ed.len(), lenBefore, 'the document must be completely unchanged by the ring');
+    assert.equal(docText(ed), textBefore);
+    assert.deepEqual(
+      { anchor: v.sel.anchor, head: v.sel.head },
+      { anchor: first.range.from, head: first.range.to },
+      'the selection must be exactly the island\'s char range',
+    );
+
+    const second = pressBackspace(v);
+    assert.ok(second.deleted, 'second Backspace deletes the selected island');
+    const after = ed.blocks(0, ed.blockCount());
+    assert.equal(after.filter((b) => b.text === IMAGE_LINE).length, 0, 'the image line is gone');
+    assert.equal(
+      after.at(-1).text,
+      'const greet = (name) => \'hi \' + name; // demo',
+      'and the CODE block survives intact, not merged',
+    );
+    assert.equal(ed.blockCount(), count - 1, 'exactly the island\'s span of entries was removed');
+  });
+
+  // Companion guard, not a second regression pin: diffing the old character-
+  // boundary probes against entry adjacency over this whole document on the
+  // real backend, the ONLY position whose answer changes is entry 28's content
+  // start going BACKWARD (test 10). Forward detection already happened to be
+  // right here, because `nextBoundaryPos` at a content end does land inside
+  // the following entry on this core. This pins that the rewrite keeps it that
+  // way -- and that a table's multi-entry claim rings as a whole.
+  test('11. Delete at the content end of the block before the table rings the table island', () => {
+    const ed = seededDemoDoc();
+    const count = ed.blockCount();
+    const { first: tableIdx, end } = tableSubtree(ed);
+    const span = end - tableIdx;
+    const v = fakeView(ed);
+    const beforeIdx = tableIdx - 1; // the empty paragraph buildSeed leaves there
+
+    const entry = ed.blocks(beforeIdx, beforeIdx + 1)[0];
+    const head = blockContentStart(ed, beforeIdx) + entry.text.length;
+    v.sel = { anchor: head, head }; // an EMPTY caret -- the ring only fires for one
+    v.paint();
+    assert.equal(caretEntry(v), beforeIdx, 'sanity: caret is on the block before the table');
+    assert.ok(v._claimCovered(tableIdx), 'sanity: the table island is claimed');
+
+    const lenBefore = ed.len();
+    const textBefore = docText(ed);
+
+    const firstPress = pressDelete(v);
+    assert.ok(firstPress.rang, 'first Delete must ring the table island, not delete a character');
+    assert.equal(firstPress.rang.firstIdx, tableIdx);
+    assert.equal(firstPress.rang.span, span, 'the whole subtree is rung, not a partial claim');
+    assert.equal(ed.len(), lenBefore, 'the document must be completely unchanged by the ring');
+    assert.equal(docText(ed), textBefore);
+    assert.deepEqual(
+      { anchor: v.sel.anchor, head: v.sel.head },
+      { anchor: firstPress.range.from, head: firstPress.range.to },
+    );
+
+    const secondPress = pressDelete(v);
+    assert.ok(secondPress.deleted);
+    const after = ed.blocks(0, ed.blockCount());
+    assert.equal(after.filter((b) => b.kind === TABLE).length, 0, 'the table is gone');
+    assert.equal(ed.blockCount(), count - span, 'exactly the island\'s span of entries was removed');
   });
 });

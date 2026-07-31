@@ -979,33 +979,52 @@ export class EditorView {
     return null;
   }
 
-  // Behavior 3/5's "the position a forward-direction op (Delete, Enter)
-  // touches falls in a covered block" detection. `blockAt(pos)` ALONE is
-  // not enough: the mock attributes an island's own opening separator to
-  // the PRECEDING block (same opening-token model computeIslandCharRange's
-  // doc comment describes), so a caret parked exactly AT the boundary
-  // right before an island — e.g. right where `_moveByLines`'s skip lands
-  // it — has `blockAt(pos)` resolve to the block BEFORE the island, never
-  // the island itself. Falling back to `blockAt(nextBoundaryPos(pos))`
-  // steps one boundary forward, which DOES land inside the island in
-  // exactly that case. Never a false positive: both probes only ever
-  // return a claim when one of those two SPECIFIC entries is genuinely
-  // covered — this can't invent coverage that isn't there.
+  // Behavior 3/5's "the thing a direction-op (Backspace / Delete / Enter)
+  // is about to touch is a covered block" detection, in ENTRY-INDEX space.
+  //
+  // These used to probe CHARACTER positions — `blockAt(prevBoundaryPos(pos))`
+  // for backward, `blockAt(nextBoundaryPos(pos))` for forward — with a
+  // fallback for the other side. That encodes ONE backend's attribution of a
+  // block's opening separator: the mock gives it to the PRECEDING block, so
+  // both probes landed on the island. The real core resolves that same
+  // separator FORWARD, to the block it opens, so with two adjacent islands
+  // (the demo's image line immediately followed by the CODE block) both
+  // probes returned the uncovered CODE block, the ring never fired, and
+  // Backspace took the ordinary boundary delete — merging the CODE block into
+  // the image island's text block, breaking the image pattern and unclaiming
+  // the island. Exactly the corruption the ring exists to prevent, and the
+  // mock lane could not see it.
+  //
+  // Entry adjacency has no such assumption. A caret at its block's content
+  // START has the PREVIOUS entry behind it and a caret at its content END has
+  // the NEXT entry ahead of it, on every backend — `blockContentStart` is
+  // ownership-guarded, so it resolves to a position the block actually owns
+  // even when the block is empty. Claims cover every entry of their structure
+  // (wrappers and CELL paragraph-duplicates included), so the neighbour test
+  // hits a table's trailing duplicate just as surely as a span-1 image
+  // island, and `_claimAt` walks from whichever entry it lands on back to the
+  // claim's own firstIdx. Still no false positives: a claim comes back only
+  // when that specific neighbour entry is genuinely covered.
+  //
+  // The caret's OWN entry is checked first in both directions, unchanged in
+  // spirit from the old first probe: a caret sitting inside a covered block
+  // rings that block's island whichever way it is about to move.
   _claimForward(pos) {
-    return this._claimAt(this.editor.blockAt(pos)) ?? this._claimAt(this.editor.blockAt(this._nextBoundaryPos(pos)));
+    const entryIdx = this.editor.blockAt(pos);
+    const own = this._claimAt(entryIdx);
+    if (own) return own;
+    const entry = this.editor.blocks(entryIdx, entryIdx + 1)[0];
+    if (!entry) return null;
+    const atEnd = pos === blockContentStart(this.editor, entryIdx) + entry.text.length;
+    return atEnd ? this._claimAt(entryIdx + 1) : null;
   }
 
-  // Mirror of `_claimForward` for Backspace: the char a backspace at `pos`
-  // would consume is the one at `prevBoundaryPos(pos)`, so that's checked
-  // first — but a caret parked exactly AT an island's own first character
-  // has `prevBoundaryPos` cross back over the separator into the block
-  // BEFORE the island (the same opening-token attribution, symmetric
-  // case), missing the island there too. Falling back to `blockAt(pos)`
-  // itself catches that: `pos` sits directly inside the island in exactly
-  // that scenario.
+  // Mirror of `_claimForward` for Backspace — see its doc comment.
   _claimBackward(pos) {
-    const prev = this._prevBoundaryPos(pos);
-    return this._claimAt(this.editor.blockAt(prev)) ?? this._claimAt(this.editor.blockAt(pos));
+    const entryIdx = this.editor.blockAt(pos);
+    const own = this._claimAt(entryIdx);
+    if (own) return own;
+    return pos === blockContentStart(this.editor, entryIdx) ? this._claimAt(entryIdx - 1) : null;
   }
 
   // Thin per the design: resolves the claim's own entries, then delegates

@@ -550,6 +550,42 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
     assert.equal(calls.commitEdit[0].text, '\n');
   });
 
+  // Two ADJACENT islands with no plain block between them — the demo's image
+  // line immediately followed by the CODE block. The old backward probe
+  // consulted `blockAt(prevBoundaryPos(head))` FIRST, which on this mock
+  // crosses back over the separator into the PREVIOUS entry, so a caret
+  // sitting inside the second island rang the FIRST one. Entry adjacency
+  // checks the caret's own entry first, so it rings the island it is in.
+  function twoIslandClaims(a, b) {
+    return {
+      starts: new Map([
+        [a, { name: 'spanOne', span: 1, key: `spanOne:0:${a}`, firstIdx: a }],
+        [b, { name: 'spanOne', span: 1, key: `spanOne:0:${b}`, firstIdx: b }],
+      ]),
+      covered: new Set([a, b]),
+      docRev: 0,
+      windowFirst: 0,
+      entries: [],
+    };
+  }
+
+  test('Backspace inside the SECOND of two adjacent islands rings that island, not the one before it', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nWIDGET2\nb', 1);
+    const { view, calls } = fakeViewFor(ed, twoIslandClaims(1, 2));
+    const head = blockContentStart(ed, 2); // the second island's own content start
+    assert.equal(ed.blockAt(head), 2, 'sanity: that position belongs to the second island');
+    view.sel = { anchor: head, head };
+    const hashBefore = ed.docHash();
+
+    view._onKeyDown(fakeEvent('Backspace'));
+
+    const expected = computeIslandCharRange(ed, { firstIdx: 2, span: 1 }, ed.blocks(2, 3));
+    assert.deepEqual(view.sel, { anchor: expected.from, head: expected.to }, 'rings the SECOND island');
+    assert.equal(calls.commitEdit.length, 0, 'and mutates nothing');
+    assert.equal(ed.docHash(), hashBefore);
+  });
+
   test('Backspace with caret immediately AFTER the island selects it (baseline direction)', () => {
     const ed = new WgEditor();
     ed.load('a\nWIDGET\nb', 1);
