@@ -96,18 +96,23 @@
 //     it into an explicit, named, reusable capability check instead of a
 //     one-off nudge.
 //   - Undoing a deletion that removed a table (or undoing the insertTable
-//     half of a Task 6 structural-op rebuild) restores the original
-//     TEXT and per-author attribution exactly (plain `applyEdit`-undo, see
+//     half of a Task 6 structural-op rebuild) restores the original TEXT and
+//     per-author attribution exactly (plain `applyEdit`-undo, see
 //     `_applyUndoEntry`) but NOT the table's structural markup: `spliceKinds`
 //     always resets re-inserted lines to PARAGRAPH (it has no memory of
 //     "this used to be CELL"), and `this.tables` is never repopulated by
 //     undo/redo (only `insertTable()` itself pushes a registration). A
 //     restored table therefore reads back as plain paragraphs, one per old
-//     line, not as a re-nested TABLE/ROW/CELL tree — same class of gap as
-//     `setBlockKind` not being wired into undo/redo (a few bullets up):
-//     text/authorship round-trips exactly, structure does not. `docHash()`
-//     itself never reads `kinds`/`tables` either way (see next bullet for a
-//     SEPARATE reason it can still diverge on text/authorship it DOES read).
+//     line, not as a re-nested TABLE/ROW/CELL tree. Confirmed (Task 6 review
+//     fix wave) to be a BOTH-BACKENDS behavior, not a mock-only
+//     simplification: the real wasm core's own undo of a table-removing
+//     delete exhibits the identical residual (text/authorship round-trip
+//     exactly, structural sentinels/kinds do not) — same class of gap as
+//     `setBlockKind` not being wired into undo/redo (a few bullets up), and
+//     tracked as its own core-side follow-up (chip `task_82731779`), not
+//     something this mock is inaccurately modeling. `docHash()` itself never
+//     reads `kinds`/`tables` either way (see next bullet for a SEPARATE
+//     reason it can still diverge on text/authorship it DOES read).
 //   - `docHash()` hashes `this.pieces` RAW, without the same "re-coalesce
 //     live-adjacent-but-tombstone-separated runs" step `_rows()` performs for
 //     rendering (see `_rows`'s own comment on this). A piece that was

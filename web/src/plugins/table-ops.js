@@ -86,15 +86,31 @@ export function emptyCellInsertPos(editor, absIdx) {
 // exactly 2 entries after the TABLE entry (TABLE, ROW, CELL) — walking back
 // up to 3 covers that AND the real core's one-deeper PARAGRAPH-duplicate
 // case (3 back: TABLE, ROW, CELL, PARAGRAPH-dup).
-function findFreshTable(editor, insertAt, rows, cols) {
+//
+// `opName` is purely diagnostic: if the walk-back finds no TABLE (a
+// programming-error / mis-derived `insertAt`, not a data condition callers
+// should ever hit in normal operation), throwing here with the op name,
+// `insertAt`, `idx0`, and the kinds actually seen gives whoever debugs it a
+// starting point — the alternative is a bare `TypeError: Cannot read
+// properties of null (reading 'grid')` several lines later, once `tableModel`
+// on a bogus window returns null and `rebuild` tries to read `grid[0][0]`.
+function findFreshTable(editor, insertAt, rows, cols, opName) {
   const idx0 = editor.blockAt(insertAt);
-  let tableIdx = idx0;
+  let tableIdx = null;
+  const kindsSeen = [];
   for (let i = idx0; i >= 0 && i >= idx0 - 3; i--) {
     const [entry] = editor.blocks(i, i + 1);
+    kindsSeen.push(entry ? entry.kind : undefined);
     if (entry && entry.kind === TABLE) {
       tableIdx = i;
       break;
     }
+  }
+  if (tableIdx === null) {
+    throw new Error(
+      `table-ops.${opName}: could not locate the freshly-inserted table ` +
+        `(insertAt=${insertAt}, idx0=${idx0}, kinds seen walking back=${JSON.stringify(kindsSeen)})`,
+    );
   }
   // Exact window, not "fetch to end": the flat-entry shape a table produces
   // (1 TABLE + per row [1 ROW + per cell [1 CELL + 1 duplicate]]) is the
@@ -115,19 +131,48 @@ function findFreshTable(editor, insertAt, rows, cols) {
 // into the deleted range ("the separator BEFORE the island, folding it into
 // the deletion" — view.js's doc comment), so that separator must be
 // reinstated before the fresh table goes in, or the fresh table's first cell
-// glues onto whatever precedes the island — verified directly: a literal
-// `insertTable(from, ...)` (the brief's stated "insert point is `from`
-// clamped to the new doc length", taken without qualification) merges the
-// preceding block's text into the new first cell (e.g. 'x' + table becomes
-// one "xa" cell instead of 'x' staying its own block). Folding the missing
-// separator into the SAME edit as the delete — replacing [from,to) with
-// '\n' instead of '' whenever firstIdx!==0 — costs one fewer undo entry than
-// a separate follow-up insert and recreates exactly the missing boundary,
-// attributed to the acting author (a brand-new character, same as
-// everything else this rebuild creates). firstIdx===0 needs no bridge:
-// computeIslandCharRange's own doc-start case already has no leading
-// separator to restore, so `from` is already the correct insert point there.
-function rebuild(v, model, firstIdx, newRows) {
+// glues onto — or, worse, on the real core's sentinel/token model, actually
+// NESTS INSIDE — whatever precedes the island: verified directly against
+// both backends. On the mock, a literal `insertTable(from, ...)` (the
+// brief's stated "insert point is `from` clamped to the new doc length",
+// taken without qualification) merges the preceding block's text into the
+// new first cell (e.g. 'x' + table becomes one "xa" cell instead of 'x'
+// staying its own block — deviation-A). On the real wasm core, inserting
+// AT `from` (still strictly inside the preceding paragraph's own sentinel
+// scope, since its CLOSE token hasn't been reached yet) nests the entire
+// TABLE/ROW/CELL/PARAGRAPH subtree one depth level INSIDE that paragraph —
+// confirmed by direct execution (`load('x\ny')` then `insertTable` at the
+// position right after 'x\n': the TABLE block's own depth comes back 1, not
+// 0, a child of 'x' rather than 'x''s sibling).
+//
+// The fix is a POSITION nudge, not a bridge CHARACTER — the two backends
+// need different treatment here, which is why this doesn't just reuse
+// `emptyCellInsertPos`'s formula directly (that one nudges an ALREADY-
+// insertTable'd position; this nudges the point insertTable itself is
+// CALLED at):
+//   - mock (`blockModel === 'newline'`): a literal '\n' character must be
+//     RE-INSERTED as part of the same delete edit (replacing '' with '\n')
+//     — the mock's one-line-per-block model has no notion of a sentinel
+//     boundary independent of an actual newline CHARACTER, so the missing
+//     separator has to be a real character or the merge/nest recurs.
+//   - real core (anything else, `blockModel` is `undefined`): inserting
+//     that same '\n' as a real character LEAKS — each rebuild leaves one
+//     permanent, visible empty paragraph directly under where the table
+//     used to be (confirmed: 3 consecutive insertRows on the real backend
+//     left 3 stray empty top-level paragraphs; see the wasm-lane smoke
+//     test). The core's own sentinel/token model already gives the
+//     preceding paragraph a real close token at `from` once the delete
+//     lands — nothing needs inserting there — but `insertTable` still has
+//     to be called ONE PAST that boundary (`from + 1`, never just `from`)
+//     to land as a SIBLING rather than nesting inside it. Do NOT drop the
+//     nudge along with the bridge: `insertAt = from` (no bridge, no nudge)
+//     reproduces deviation-A's re-nesting on this backend just as surely as
+//     dropping the mock's '\n' would.
+// firstIdx===0 needs neither bridge nor nudge: computeIslandCharRange's own
+// doc-start case already has no leading separator/paragraph to fold into or
+// nest inside, so `from` is already the correct insert point there, on
+// either backend.
+function rebuild(v, model, firstIdx, newRows, opName) {
   const editor = v.editor;
   const author = v.authorId();
   const now = Date.now();
@@ -136,15 +181,15 @@ function rebuild(v, model, firstIdx, newRows) {
 
   const caretPos = withUndoGroup(editor, () => {
     const { from, to } = v.islandCharRange(firstIdx, model.span);
-    const bridge = firstIdx === 0 ? '' : '\n';
+    const bridge = firstIdx === 0 ? '' : editor.blockModel === 'newline' ? '\n' : '';
     editor.applyEdit(from, to, bridge, author, now);
-    const insertAt = Math.min(from + bridge.length, editor.len());
+    const insertAt = firstIdx === 0 ? from : Math.min(from + 1, editor.len());
     editor.insertTable(insertAt, rows, cols, author, now);
 
     // Re-locate the fresh table's real cell entry indices (portable across
     // backends — see findFreshTable's doc comment) rather than assuming any
     // fixed arithmetic relationship to insertAt.
-    const { tableIdx, model: freshModel } = findFreshTable(editor, insertAt, rows, cols);
+    const { tableIdx, model: freshModel } = findFreshTable(editor, insertAt, rows, cols, opName);
     const caret = emptyCellInsertPos(editor, tableIdx + freshModel.grid[0][0].entryIdx);
 
     // Fresh cells are all empty at this point, so `emptyCellInsertPos` gives
@@ -171,14 +216,14 @@ export function insertRow(v, model, firstIdx, at) {
   const texts = gridTexts(model);
   const row = clamp(at | 0, 0, model.rows);
   texts.splice(row, 0, new Array(model.cols).fill(''));
-  return rebuild(v, model, firstIdx, texts);
+  return rebuild(v, model, firstIdx, texts, 'insertRow');
 }
 
 export function insertCol(v, model, firstIdx, at) {
   const texts = gridTexts(model);
   const col = clamp(at | 0, 0, model.cols);
   for (const row of texts) row.splice(col, 0, '');
-  return rebuild(v, model, firstIdx, texts);
+  return rebuild(v, model, firstIdx, texts, 'insertCol');
 }
 
 // no-op when rows === 1 (use deleteTable): removing the table's last row
@@ -188,7 +233,7 @@ export function deleteRow(v, model, firstIdx, at) {
   const texts = gridTexts(model);
   const row = clamp(at | 0, 0, model.rows - 1);
   texts.splice(row, 1);
-  return rebuild(v, model, firstIdx, texts);
+  return rebuild(v, model, firstIdx, texts, 'deleteRow');
 }
 
 // Symmetric guard, same reasoning as deleteRow's rows===1 no-op: the brief
@@ -199,7 +244,7 @@ export function deleteCol(v, model, firstIdx, at) {
   const texts = gridTexts(model);
   const col = clamp(at | 0, 0, model.cols - 1);
   for (const row of texts) row.splice(col, 1);
-  return rebuild(v, model, firstIdx, texts);
+  return rebuild(v, model, firstIdx, texts, 'deleteCol');
 }
 
 // Not a rebuild — one plain delete IS one undo step already, so grouping is
