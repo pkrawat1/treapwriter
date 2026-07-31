@@ -94,7 +94,13 @@ export function emptyCellInsertPos(editor, absIdx) {
 // starting point — the alternative is a bare `TypeError: Cannot read
 // properties of null (reading 'grid')` several lines later, once `tableModel`
 // on a bogus window returns null and `rebuild` tries to read `grid[0][0]`.
-function findFreshTable(editor, insertAt, rows, cols, opName) {
+//
+// Exported (Task 7 review fix wave) so table-widget.js's structural-op
+// re-focus can reuse this exact O(table) primitive instead of an
+// O(document) `blocks(firstIdx, blockCount())` fetch: any position known to
+// land inside the fresh table (e.g. an op's own returned `caretPos`) seeds
+// it just as well as the `insertAt` this file calls it with internally.
+export function findFreshTable(editor, insertAt, rows, cols, opName) {
   const idx0 = editor.blockAt(insertAt);
   let tableIdx = null;
   const kindsSeen = [];

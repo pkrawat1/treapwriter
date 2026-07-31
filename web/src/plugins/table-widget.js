@@ -12,7 +12,15 @@
 // browser-verified in Task 12, same split table-ops.js/table-model.js use
 // between pure ops and (absent) DOM concerns.
 import { tableModel, textDelta } from './table-model.js';
-import { insertRow, insertCol, deleteRow, deleteCol, deleteTable, emptyCellInsertPos } from './table-ops.js';
+import {
+  insertRow,
+  insertCol,
+  deleteRow,
+  deleteCol,
+  deleteTable,
+  emptyCellInsertPos,
+  findFreshTable,
+} from './table-ops.js';
 import { blockContentStart } from '../view.js';
 
 // Task 2's claims.js contract: entries/i is the resolver's current fetch
@@ -27,7 +35,7 @@ export function match(entries, i) {
 
 // Commits one cell's DOM text back into the document. Pure given its
 // arguments -- `view` is only ever called through (editor reads, applyEdit,
-// notifyChange/refresh), never inspected -- so it's testable with a fake
+// refresh/notifyChange), never inspected -- so it's testable with a fake
 // view over the real mock editor (see test/table-widget.test.mjs).
 //
 // Base position: an entirely-empty cell has no content of its own for
@@ -39,6 +47,18 @@ export function match(entries, i) {
 // "is this cell empty right now", not a fresh read of the (possibly
 // mid-composition) DOM: it's exactly the string `newText` is being diffed
 // against, so the two can never disagree about which base applies.
+//
+// view.refresh() always runs: it's what drives the actual repaint AND
+// view.js's onChange callback (HUD counters, the changelog panel,
+// collab-main's hub.submit all key off refresh(), not off any plugin hook --
+// review fix wave: an earlier version of this called EITHER notifyChange OR
+// refresh, which left every one of those silently stale on a cell edit,
+// masked only by hub.js's incidental ~150ms poll). view.notifyChange('edit')
+// additionally fires whenever the view exposes it, since that is the
+// SEPARATE contract plugin onTransaction hooks rely on (view.js's own
+// notifyChange doc comment: "Plugins that mutate the editor directly ...
+// call this afterward so onTransaction listeners still see the change") --
+// it is not a substitute for refresh(), the two serve different subscribers.
 //
 // newCaret mirrors this codebase's one other "position after a plain
 // replace" convention (EditorView._commitEdit/undo/redo: `pos = from +
@@ -54,8 +74,8 @@ export function commitCellInput(view, cellEntryIdxAbs, oldText, newText) {
 
   view.editor.applyEdit(base + delta.from, base + delta.to, delta.insert, view.authorId(), Date.now(), -1);
 
+  view.refresh();
   if (typeof view.notifyChange === 'function') view.notifyChange('edit');
-  else view.refresh();
 
   return base + delta.from + delta.insert.length;
 }
@@ -146,8 +166,25 @@ class TableIsland {
 
     const shapeChanged = !this._model || this._model.rows !== model.rows || this._model.cols !== model.cols;
     this._model = model;
-    if (shapeChanged) this._rebuildGrid(model);
-    this._refreshCellText(model);
+    if (shapeChanged) {
+      // A shape change reaches here for ANY reason a repaint can happen --
+      // not just our own strip actions, which explicitly compute a target
+      // cell afterward (_refocusAfterOp). The page's Undo button (main.js
+      // wires it unconditionally, regardless of what has focus), a collab
+      // remote structural edit, or any other caller of view.refresh() all
+      // land here the same way, with no intentional "where should focus go"
+      // decision made anywhere else. _rebuildGrid wipes and recreates every
+      // <td>, which would otherwise silently drop focus (and whatever
+      // keystroke/IME state was in flight) out of the table entirely --
+      // capture/restore around it is what makes update() safe regardless of
+      // WHY the shape changed, not just the strip's own causes.
+      const focusSnapshot = this._captureFocus();
+      this._rebuildGrid(model);
+      this._refreshCellText(model);
+      this._restoreFocus(focusSnapshot, model);
+    } else {
+      this._refreshCellText(model);
+    }
     this._positionGrips();
     if (this._focusedCell) this._positionStrip();
   }
@@ -228,6 +265,77 @@ class TableIsland {
     }
   }
 
+  // --- focus preservation across a shape-changing rebuild -------------------
+
+  // Locates which (row, col) a <td> currently occupies in the live grid, or
+  // null if it isn't one of ours -- shared by focusin tracking and the
+  // capture step below (one lookup, not two independent copies of it).
+  _findCellCoords(td) {
+    for (let r = 0; r < this._tds.length; r++) {
+      const c = this._tds[r].indexOf(td);
+      if (c !== -1) return { r, c };
+    }
+    return null;
+  }
+
+  // Snapshots focus immediately before _rebuildGrid wipes the tbody, so
+  // update() can restore it afterward regardless of what triggered the
+  // rebuild (see update()'s own comment). Null when nothing is focused
+  // inside this island right now -- nothing to preserve.
+  _captureFocus() {
+    if (!this.el.contains(document.activeElement)) return null;
+    const td = document.activeElement;
+    const coords = this._findCellCoords(td);
+    if (!coords) return null;
+    return { ...coords, offset: this._caretOffsetIn(td) };
+  }
+
+  // A plaintext-only cell holds at most one Text node, so the caret's
+  // character offset within it is exactly the active Range's startOffset --
+  // guarded for the empty-cell case, where the Range can target the <td>
+  // itself (among its zero children) rather than a text node at all.
+  _caretOffsetIn(td) {
+    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.rangeCount === 0) return 0;
+    const range = sel.getRangeAt(0);
+    if (!td.contains(range.startContainer) || range.startContainer.nodeType !== Node.TEXT_NODE) return 0;
+    return range.startOffset;
+  }
+
+  // Re-focuses the same (row, col) a rebuild just wiped, clamped to the new
+  // shape if it shrank. This is also the one case that can't be made exact:
+  // if the focused cell's own row and/or column was itself the one just
+  // deleted, clamping (Math.min against the new last row/col) lands on the
+  // nearest surviving row/col -- not a special-cased "closest surviving
+  // cell" search, same rule a plain out-of-range index clamp would apply
+  // anywhere else. No-op when nothing was captured (`snapshot` is null) or
+  // the new shape is degenerate (defensive; the op layer never actually
+  // produces a 0-row/0-col table -- deleteRow/deleteCol no-op instead).
+  _restoreFocus(snapshot, model) {
+    if (!snapshot || model.rows === 0 || model.cols === 0) return;
+    const r = Math.min(snapshot.r, model.rows - 1);
+    const c = Math.min(snapshot.c, model.cols - 1);
+    const td = this._tds[r]?.[c];
+    if (!td) return;
+    td.focus();
+    this._setCaretOffset(td, snapshot.offset);
+  }
+
+  _setCaretOffset(td, offset) {
+    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    if (!sel) return;
+    const range = document.createRange();
+    const textNode = td.firstChild;
+    if (textNode && textNode.nodeType === Node.TEXT_NODE) {
+      range.setStart(textNode, Math.max(0, Math.min(offset, textNode.length)));
+    } else {
+      range.selectNodeContents(td);
+    }
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   // --- cell input / keyboard -----------------------------------------------
 
   _onCellInput(td) {
@@ -279,15 +387,11 @@ class TableIsland {
   _onFocusIn(e) {
     const td = e.target.closest ? e.target.closest('td') : null;
     if (!td) return;
-    for (let r = 0; r < this._tds.length; r++) {
-      const c = this._tds[r].indexOf(td);
-      if (c !== -1) {
-        this._focusedCell = { r, c };
-        this.strip.style.display = 'flex';
-        this._positionStrip();
-        return;
-      }
-    }
+    const coords = this._findCellCoords(td);
+    if (!coords) return;
+    this._focusedCell = coords;
+    this.strip.style.display = 'flex';
+    this._positionStrip();
   }
 
   _onFocusOut() {
@@ -311,11 +415,10 @@ class TableIsland {
     this.strip.style.top = `${td.offsetTop + td.offsetHeight}px`;
   }
 
-  // Re-derives the op's target row/col from whichever cell is focused, runs
-  // the Task 6 op, then re-focuses using its returned {caretPos} against a
-  // freshly rebuilt grid -- recomputed from the editor rather than trusted
-  // off `this` post-op, since the op's own `view.refresh()` may have already
-  // rebound (or, in the worst case, remounted) this exact instance.
+  // Derives the op's target row/col from whichever cell is focused, runs the
+  // Task 6 op, then hands its returned {caretPos} (plus the shape it's known
+  // to produce) to _refocusAfterOp -- see that method's own comment for the
+  // re-focus mechanics.
   _runStripAction(id) {
     if (!this._focusedCell || !this._model) return;
     const { r, c } = this._focusedCell;
@@ -334,48 +437,73 @@ class TableIsland {
     // op's own view.refresh() rebuilds the grid synchronously (on a
     // rebind -- see _refocusAfterOp's comment) and reads colWidths while
     // doing it, so the shift must already be in place by then. Row ops
-    // never touch column indices, so they're not covered here.
+    // never touch column indices, so they're not covered here. del-col's
+    // splice (and the del-row case, symmetrically) is guarded on the op
+    // actually applying: deleteRow/deleteCol no-op at rows<=1/cols<=1 (use
+    // deleteTable instead) -- splicing anyway on that no-op path would
+    // silently drop a real column's width for a change that never happened.
     let result;
+    let newRows = model.rows;
+    let newCols = model.cols;
     switch (id) {
       case 'row-above':
         result = insertRow(view, model, firstIdx, r);
+        newRows += 1;
         break;
       case 'row-below':
         result = insertRow(view, model, firstIdx, r + 1);
+        newRows += 1;
         break;
       case 'col-left':
         this.colWidths.splice(c, 0, undefined);
         result = insertCol(view, model, firstIdx, c);
+        newCols += 1;
         break;
       case 'col-right':
         this.colWidths.splice(c + 1, 0, undefined);
         result = insertCol(view, model, firstIdx, c + 1);
+        newCols += 1;
         break;
       case 'del-row':
         result = deleteRow(view, model, firstIdx, r);
+        if (model.rows > 1) newRows -= 1;
         break;
       case 'del-col':
-        this.colWidths.splice(c, 1);
+        if (model.cols > 1) this.colWidths.splice(c, 1);
         result = deleteCol(view, model, firstIdx, c);
+        if (model.cols > 1) newCols -= 1;
         break;
       default:
         return;
     }
-    this._refocusAfterOp(result.caretPos);
+    this._refocusAfterOp(result.caretPos, newRows, newCols);
   }
 
-  _refocusAfterOp(caretPos) {
+  // Re-focuses using the op's returned {caretPos} against a freshly
+  // re-derived grid -- recomputed from the editor rather than trusted off
+  // `this` post-op, since the op's own `view.refresh()` may already have
+  // rebound (or, worst case, remounted) this exact instance before control
+  // returns here. Re-derivation goes through table-ops.js's own
+  // `findFreshTable` (the same O(table) primitive `rebuild()` uses
+  // internally, now exported for this) rather than `editor.blocks(firstIdx,
+  // editor.blockCount())` -- fetching to the end of the document on every
+  // strip click, regardless of the table's own size, is exactly the
+  // O(document) cost this file's other position math takes care to avoid.
+  // `caretPos` always lands inside the fresh table's own cell(0,0) (see
+  // table-ops.js's `rebuild`), well within `findFreshTable`'s walk-back
+  // budget -- same as the `insertAt` it's seeded with internally.
+  _refocusAfterOp(caretPos, rows, cols) {
     const editor = this.view.editor;
-    const entries = editor.blocks(this._firstIdx, editor.blockCount());
-    const freshModel = tableModel(entries, 0);
+    const { tableIdx, model: freshModel } = findFreshTable(editor, caretPos, rows, cols, 'table-widget-refocus');
     if (!freshModel) return;
+    this._firstIdx = tableIdx;
 
     let target = { r: 0, c: 0 };
     outer: for (let r = 0; r < freshModel.rows; r++) {
       for (let c = 0; c < freshModel.cols; c++) {
         const cell = freshModel.grid[r][c];
         if (!cell) continue;
-        const absIdx = this._firstIdx + cell.entryIdx;
+        const absIdx = tableIdx + cell.entryIdx;
         const start = cell.text.length ? blockContentStart(editor, absIdx) : emptyCellInsertPos(editor, absIdx);
         if (start === caretPos) {
           target = { r, c };
@@ -386,8 +514,10 @@ class TableIsland {
 
     // The op's own view.refresh() already ran synchronously; on a rebind
     // that means update() already rebuilt this same instance against
-    // freshModel's shape. Only rebuild here defensively, for the case that
-    // didn't happen (e.g. no rebind fired).
+    // freshModel's shape (preserving whatever had focus via
+    // _captureFocus/_restoreFocus). Only rebuild here defensively, for the
+    // case that didn't happen (e.g. no rebind fired) -- this path always
+    // moves focus to the explicitly computed `target`, not a preserved one.
     if (!this._model || this._model.rows !== freshModel.rows || this._model.cols !== freshModel.cols) {
       this._model = freshModel;
       this._rebuildGrid(freshModel);

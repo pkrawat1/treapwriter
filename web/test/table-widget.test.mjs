@@ -9,6 +9,7 @@ import { WgEditor } from '../src/mock-editor.js';
 import { TABLE, ROW, CELL } from '../src/canvas/layout.js';
 import { blockContentStart } from '../src/view.js';
 import { emptyCellInsertPos } from '../src/plugins/table-ops.js';
+import { tableModel } from '../src/plugins/table-model.js';
 import { match, commitCellInput, nextCell } from '../src/plugins/table-widget.js';
 
 // doc "x\n" + 2x2 table (cells filled row-major a,b,c,d) + "\ny" -- identical
@@ -51,15 +52,21 @@ function buildMixedCellDoc() {
 
 // "Recording fake view" (brief's term): a fake view {editor, authorId(),
 // refresh(), notifyChange()?} layered over the REAL mock editor so
-// blockContentStart/emptyCellInsertPos resolve real bisection results, but
-// `applyEdit` itself is swapped for a pure recorder (no delegation, no doc
-// mutation) -- commitCellInput's own contract is "records exactly one
-// applyEdit with derived args", not "the doc ends up correctly edited"
-// (table-ops.test.mjs already covers real mutation through the op layer).
-function recordingView(ed, authorId, { withNotifyChange = false } = {}) {
+// blockContentStart/emptyCellInsertPos resolve real bisection results.
+// `applyEdit` itself is always recorded; by default (delegate: false) it's a
+// pure recorder with no doc mutation, since most of these tests' contract is
+// just "records exactly one applyEdit with derived args", not "the doc ends
+// up correctly edited" (table-ops.test.mjs already covers real mutation
+// through the op layer). `delegate: true` additionally applies each call for
+// real against the same `ed` -- used by the chained-commit test below, which
+// needs the SECOND call's oldText.length branch (and its blockContentStart
+// base) to see the doc state the FIRST call actually produced.
+function recordingView(ed, authorId, { withNotifyChange = false, delegate = false } = {}) {
   const calls = [];
+  const realApplyEdit = ed.applyEdit.bind(ed);
   ed.applyEdit = (...args) => {
     calls.push(args);
+    if (delegate) return realApplyEdit(...args);
   };
   const view = {
     editor: ed,
@@ -102,7 +109,7 @@ describe('table-widget: match', () => {
 });
 
 describe('table-widget: commitCellInput', () => {
-  test('1. append a char to a non-empty cell: one applyEdit at the blockContentStart-derived base; falls back to refresh() when notifyChange is absent', () => {
+  test('1. append a char to a non-empty cell: one applyEdit at the blockContentStart-derived base; refresh() always runs, notifyChange absent here', () => {
     const ed = buildMixedCellDoc();
     const base = blockContentStart(ed, 3); // pre-edit: cell(0,0)'s content start
     const { view, calls } = recordingView(ed, 7);
@@ -118,10 +125,10 @@ describe('table-widget: commitCellInput', () => {
     assert.equal(typeof timeMs, 'number');
     assert.equal(marks, -1, 'marks sentinel: inherit from the position left of the insertion');
     assert.equal(newCaret, base + 2 + 1, 'newCaret lands right after the inserted char');
-    assert.equal(view.refreshCalls, 1, 'no notifyChange on this view -> refresh() called');
+    assert.equal(view.refreshCalls, 1, 'refresh() always runs (drives paint + onChange)');
   });
 
-  test('2. delete a char from a non-empty cell: one applyEdit; uses notifyChange("edit") instead of refresh() when available', () => {
+  test('2. delete a char from a non-empty cell: one applyEdit; refresh() AND notifyChange("edit") both run when notifyChange is available', () => {
     const ed = buildMixedCellDoc();
     const base = blockContentStart(ed, 3);
     const { view, calls } = recordingView(ed, 7, { withNotifyChange: true });
@@ -136,8 +143,13 @@ describe('table-widget: commitCellInput', () => {
     assert.equal(authorId, 7);
     assert.equal(marks, -1);
     assert.equal(newCaret, base + 1, 'newCaret lands where the deletion happened');
-    assert.deepEqual(view.notifyChangeCalls, ['edit'], 'notifyChange("edit") used instead of refresh()');
-    assert.equal(view.refreshCalls, 0, 'refresh() not called when notifyChange is available');
+    // Review fix wave: an earlier version of this branched EITHER
+    // notifyChange OR refresh, so a view exposing notifyChange never
+    // actually repainted -- refresh() must fire regardless, since it (not
+    // notifyChange) drives HUD counts/changelog/collab onChange; notifyChange
+    // is the SEPARATE contract plugin onTransaction hooks rely on, additive.
+    assert.equal(view.refreshCalls, 1, 'refresh() still runs even though notifyChange is also available');
+    assert.deepEqual(view.notifyChangeCalls, ['edit'], 'notifyChange("edit") ALSO fires, additively');
   });
 
   test('3. IME-style whole-word replace in a non-empty cell: one applyEdit spanning the whole old text', () => {
@@ -199,6 +211,39 @@ describe('table-widget: commitCellInput', () => {
     assert.equal(authorId, 9);
     assert.equal(marks, -1);
     assert.equal(newCaret, base + 1);
+  });
+
+  test('6. chained commits into an empty cell: emptyCellInsertPos base first, blockContentStart base once non-empty -- editor text correct end-to-end', () => {
+    const ed = buildMixedCellDoc();
+    const { view, calls } = recordingView(ed, 3, { delegate: true });
+
+    // First keystroke: cell(0,1) is still empty, so the base comes from
+    // emptyCellInsertPos -- computed pre-edit, same ground-truth style as
+    // test 5.
+    const base1 = emptyCellInsertPos(ed, 5);
+    const caret1 = commitCellInput(view, 5, '', 'a');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].slice(0, 3), [base1, base1, 'a'], 'first commit: insert "a" at the empty cell\'s own position');
+    assert.equal(caret1, base1 + 1);
+
+    // Second keystroke: cell(0,1) is now "a" (real content), re-derived
+    // AFTER the first edit actually landed (delegate: true) -- this is the
+    // divergence test 5 already pins in isolation, exercised here as the
+    // natural two-keystroke sequence a DOM shell drives (oldText updates to
+    // 'a' after the first commit, so the second commit's own branch flips).
+    const base2 = blockContentStart(ed, 5);
+    const caret2 = commitCellInput(view, 5, 'a', 'ab');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].slice(0, 3), [base2 + 1, base2 + 1, 'b'], 'second commit: append "b" at blockContentStart + 1');
+    assert.equal(caret2, base2 + 2);
+
+    // Both commits actually landed for real (delegate: true) -- read back
+    // through the same tableModel/blocks() path a DOM shell would use, not
+    // raw character offsets re-deriving this test's own position math.
+    const entries = ed.blocks(0, ed.blockCount());
+    const model = tableModel(entries, 1);
+    assert.equal(model.grid[0][0].text, 'ab', 'cell(0,0) unaffected by edits to the other cell');
+    assert.equal(model.grid[0][1].text, 'ab', 'cell(0,1): "" -> "a" -> "ab", end to end');
   });
 });
 
