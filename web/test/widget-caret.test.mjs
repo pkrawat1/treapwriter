@@ -211,6 +211,15 @@ describe('widget-caret: computeIslandCharRange', () => {
     // lastTextBlockOf-based formula's answer for this one fixture — the two
     // formulas agree here only because they both bottom out on the same
     // broken blockAt() once asked about anything past the table.
+    //
+    // Re-review adjudication: 6 is confirmed correct for the mock as it
+    // behaves TODAY; 5 is what this SAME formula yields once Task 6 fixes
+    // mock-editor.js:650's `_entryIndexOfLine` (currently accumulates
+    // `1 + rows + rows*cols` when skipping past a table; should be
+    // `1 + rows + 2*rows*cols`, since each cell contributes a CELL entry
+    // AND its depth-3 duplicate). When that lands, this assertion MUST
+    // become { from: 1, to: 5 } — a failure here after that fix is the
+    // correct value arriving, not a regression.
     assert.deepEqual(range, { from: 1, to: 6 });
 
     ed.applyEdit(range.from, range.to, '', 1, Date.now());
@@ -228,15 +237,23 @@ describe('widget-caret: computeIslandCharRange', () => {
   // direct execution this does NOT hold on the mock: deleting [1,6) merges
   // 'x' and 'y' into one block ("xy") instead of leaving them separate —
   // block count drops by 12, not 11 — because of the same pre-existing
-  // _entryIndexOfLine/blockAt-non-monotonicity documented in test 4 above
-  // (confirmed present regardless of which char-range formula computes the
-  // deletion — this is a mock/table limitation, not a computeIslandCharRange
-  // bug). This is exactly the class of mock/table friction the brief
-  // pre-authorizes a todo for ("if the mock's tables registry ghosts here,
-  // fix it in Task 6"); Task 6 owns the table-registry/mock fix.
+  // _entryIndexOfLine/blockAt-non-monotonicity documented in test 4 above.
+  // Needs BOTH of Task 6's mock fixes to pass, not just one:
+  //   (a) _entryIndexOfLine's undercount (mock-editor.js:650) fixed, so
+  //       `to` itself becomes 5 (see test 4's updated comment) instead of 6
+  //       — today's `to=6` deletes one character too many (the separator
+  //       before 'y'), which is WHY x/y merge instead of staying separate;
+  //   (b) the `tables` registry pruned/kept consistent on delete, so a
+  //       stale entry doesn't ghost a TABLE/ROW/CELL wrapper back onto
+  //       whatever line ends up at its old startLine afterward.
+  // (a) is the actual root cause of x/y merging here; (b) is the broader
+  // registry-consistency issue the brief's "if the mock's tables registry
+  // ghosts here, fix it in Task 6" carve-out anticipates. Task 6 owns both.
   test(
     '4b. table island: x and y survive as separate blocks after delete',
-    { todo: 'mock blockAt-past-table limitation merges x/y into one block — Task 6 fixes the table registry/mock' },
+    {
+      todo: 'needs Task 6 to fix mock-editor.js:650 _entryIndexOfLine (so to=5, not 6) AND prune the tables registry on delete',
+    },
     () => {
       const ed = new WgEditor();
       ed.load('x\n', 1);
@@ -608,6 +625,42 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
       view.sel = { anchor: 5, head: 5 };
       view._onKeyDown(fakeEvent('Enter'));
       assert.deepEqual(calls.commitEdit, [{ from: 5, to: 5, text: '\n' }]);
+    }
+  });
+
+  test('a claim DOES exist, but far from the caret: Delete/Backspace still take the normal path (probe breadth check)', () => {
+    // doc "aa\nbb\ncc\nWIDGET" — the island is claimed at the LAST entry
+    // (firstIdx=3), but the caret sits two entries away, inside 'bb', with
+    // 'cc' entirely between it and the island. Distinct from the previous
+    // test (no claims at all anywhere): this pins that _claimForward/
+    // _claimBackward's two-step probe — checking blockAt(pos) AND
+    // blockAt(nextBoundaryPos(pos))/blockAt(prevBoundaryPos(pos)) — only
+    // ever resolves to entries genuinely adjacent to `pos`, and can't reach
+    // all the way to an unrelated claim elsewhere in the document.
+    const claims = {
+      starts: new Map([[3, { name: 'spanOne', span: 1, key: 'spanOne:0:3', firstIdx: 3 }]]),
+      covered: new Set([3]),
+      docRev: 0,
+      windowFirst: 0,
+      entries: [],
+    };
+    {
+      const ed = new WgEditor();
+      ed.load('aa\nbb\ncc\nWIDGET', 1);
+      const { view, calls } = fakeViewFor(ed, claims);
+      view.sel = { anchor: 4, head: 4 }; // between the two 'b's in 'bb'
+      view._onKeyDown(fakeEvent('Delete'));
+      assert.deepEqual(calls.commitEdit, [{ from: 4, to: 5, text: '' }], 'deleted forward normally, not the far-away island');
+      assert.deepEqual(texts(ed), ['aa', 'b', 'cc', 'WIDGET']);
+    }
+    {
+      const ed = new WgEditor();
+      ed.load('aa\nbb\ncc\nWIDGET', 1);
+      const { view, calls } = fakeViewFor(ed, claims);
+      view.sel = { anchor: 4, head: 4 };
+      view._onKeyDown(fakeEvent('Backspace'));
+      assert.deepEqual(calls.commitEdit, [{ from: 3, to: 4, text: '' }], 'deleted backward normally, not the far-away island');
+      assert.deepEqual(texts(ed), ['aa', 'b', 'cc', 'WIDGET']);
     }
   });
 });

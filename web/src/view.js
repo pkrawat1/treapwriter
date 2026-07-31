@@ -129,8 +129,13 @@ function bisectBlockOpen(editor, idx) {
 export function computeIslandCharRange(editor, claim, entriesSlice) {
   const { firstIdx } = claim;
   const afterIdx = firstIdx + entriesSlice.length;
-  const from = firstIdx === 0 ? 0 : bisectBlockOpen(editor, firstIdx) - 1;
-  const to = afterIdx >= editor.blockCount() ? editor.len() : bisectBlockOpen(editor, afterIdx) - 1;
+  // Clamped: `bisectBlockOpen(idx) - 1` can go negative for a malformed
+  // claim whose firstIdx is where blockAt(0) is already > 0 (a doc-start
+  // table's subtree — see _claimForward/_claimBackward's doc comments) —
+  // and this range flows straight into _deleteRange/selection, so it must
+  // never come out negative or inverted (to < from).
+  const from = Math.max(0, firstIdx === 0 ? 0 : bisectBlockOpen(editor, firstIdx) - 1);
+  const to = Math.max(from, afterIdx >= editor.blockCount() ? editor.len() : bisectBlockOpen(editor, afterIdx) - 1);
   return { from, to };
 }
 
