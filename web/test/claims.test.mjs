@@ -1,0 +1,227 @@
+// node --test suite for web/src/canvas/claims.js — the widget claim resolver.
+// Fakes here stand in for real widget plugins (Tasks 7/9/10): `spanOnePlugin`
+// claims a single entry by exact text match; `tableFakePlugin` claims a TABLE
+// subtree by walking depth, matching the brief's "claims TABLE runs by
+// walking depth" fake. Doc/index numbers in comments below are derived from
+// an actual entry dump of the mock (see task report), not guessed.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { WgEditor } from '../src/mock-editor.js';
+import { TABLE } from '../src/canvas/layout.js';
+import { searchHighlight } from '../src/plugins/search-highlight.js';
+import { claimKey, resolveClaims } from '../src/canvas/claims.js';
+
+// --- fake plugins shared across tests ---------------------------------------
+
+// Claims exactly one entry whose text is 'WIDGET'.
+function spanOnePlugin(name = 'spanOne') {
+  return {
+    name,
+    widgets: {
+      match(entries, i) {
+        return entries[i] && entries[i].text === 'WIDGET' ? { span: 1 } : null;
+      },
+    },
+  };
+}
+
+// Claims a TABLE entry's whole subtree by walking forward while depth stays
+// greater than the TABLE's own depth (mirrors Task 5's real tableModel
+// boundary rule closely enough for test purposes). When the walk runs off
+// the end of the currently-fetched `entries` without finding a shallower
+// sibling, it cannot yet tell whether the table truly ends there or
+// continues past the window — so it deliberately returns a span bigger than
+// what's visible, forcing resolveClaims to fetch more and re-ask (per the
+// brief: "a table's true span is only knowable from complete entries").
+function tableFakePlugin(name = 'table') {
+  return {
+    name,
+    widgets: {
+      match(entries, i) {
+        const start = entries[i];
+        if (!start || start.kind !== TABLE) return null;
+        let j = i + 1;
+        while (j < entries.length && entries[j].depth > start.depth) j++;
+        if (j < entries.length) return { span: j - i };
+        return { span: entries.length - i + 1 }; // "need more" signal
+      },
+    },
+  };
+}
+
+// Always claims whatever index it's asked about with a fixed, oversized
+// span — exercises the cap-decline path independent of any real structure.
+function greedyPlugin(name, span) {
+  return { name, widgets: { match: () => ({ span }) } };
+}
+
+// Records every relative index a plugin's match() is actually invoked with,
+// so a test can assert indices covered by an earlier claim are never offered.
+function spy(plugin) {
+  const calls = [];
+  const inner = plugin.widgets.match;
+  return {
+    calls,
+    plugin: {
+      name: plugin.name,
+      widgets: { match: (entries, i, ctx) => { calls.push(i); return inner(entries, i, ctx); } },
+    },
+  };
+}
+
+// doc "x\n" + 2x2 table + "\ny". Entry dump (kind/depth/text), derived from
+// the real mock: 0:PARAGRAPH/0/"x" 1:TABLE/0 2:ROW/1 3:CELL/2 4:PARAGRAPH-dup/3
+// 5:CELL/2 6:PARAGRAPH-dup/3 7:ROW/1 8:CELL/2 9:PARAGRAPH-dup/3 10:CELL/2
+// 11:PARAGRAPH-dup/3 12:PARAGRAPH/0/"y" — blockCount 13, table subtree is the
+// 11 consecutive entries [1, 12).
+function buildTableDoc() {
+  const ed = new WgEditor();
+  ed.load('x\n', 1);
+  ed.insertTable(ed.len(), 2, 2, 1, 0);
+  ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+  return ed;
+}
+
+function consecutive(base, count) {
+  return new Set(Array.from({ length: count }, (_, k) => base + k));
+}
+
+describe('claims: resolveClaims', () => {
+  test('1. no plugins, and plugins with no widgets object, resolve to nothing', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb', 1);
+
+    const empty = resolveClaims({ editor: ed, first: 0, last: 2, plugins: [], docRev: 0 });
+    assert.equal(empty.windowFirst, 0);
+    assert.deepEqual(empty.starts, new Map());
+    assert.deepEqual(empty.covered, new Set());
+
+    // searchHighlight() is a real plugin (decorate-only, no `widgets`) — must
+    // not participate.
+    const noWidgets = resolveClaims({ editor: ed, first: 0, last: 2, plugins: [searchHighlight()], docRev: 0 });
+    assert.equal(noWidgets.windowFirst, 0);
+    assert.deepEqual(noWidgets.starts, new Map());
+    assert.deepEqual(noWidgets.covered, new Set());
+  });
+
+  test('2. spanOne claims the one entry whose text is WIDGET', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    const { starts, covered, windowFirst } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 3,
+      plugins: [spanOnePlugin()],
+      docRev: 0,
+    });
+    assert.equal(windowFirst, 0);
+    assert.deepEqual(covered, new Set([1]));
+    assert.deepEqual(starts, new Map([[1, { name: 'spanOne', span: 1, key: 'spanOne:0:1', firstIdx: 1 }]]));
+  });
+
+  test('3. first-registered plugin wins when two plugins both match', () => {
+    const ed = new WgEditor();
+    ed.load('a\nWIDGET\nb', 1);
+    const pluginA = spanOnePlugin('pluginA');
+    const pluginB = spanOnePlugin('pluginB');
+    const { starts } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 3,
+      plugins: [pluginA, pluginB],
+      docRev: 0,
+    });
+    assert.deepEqual(starts, new Map([[1, { name: 'pluginA', span: 1, key: 'pluginA:0:1', firstIdx: 1 }]]));
+  });
+
+  test('4. a 2x2 table subtree spans exactly 11 entries', () => {
+    const ed = buildTableDoc();
+    assert.equal(ed.blockCount(), 13, 'sanity: "x" + 11-entry table subtree + "y"');
+    const { starts, covered, windowFirst } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 13,
+      plugins: [tableFakePlugin()],
+      docRev: 0,
+    });
+    assert.equal(windowFirst, 0);
+    assert.deepEqual(starts, new Map([[1, { name: 'table', span: 11, key: 'table:0:1', firstIdx: 1 }]]));
+    assert.deepEqual(covered, consecutive(1, 11));
+  });
+
+  test('5. forward windowing: a visible range ending mid-table still claims the full span', () => {
+    const ed = buildTableDoc();
+    // last=4 cuts right after the first CELL (idx 3), before its own
+    // duplicate PARAGRAPH (idx 4) — the resolver must extend forward.
+    const { starts, covered, windowFirst, entries } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 4,
+      plugins: [tableFakePlugin()],
+      docRev: 0,
+    });
+    assert.equal(windowFirst, 0);
+    assert.deepEqual(starts, new Map([[1, { name: 'table', span: 11, key: 'table:0:1', firstIdx: 1 }]]));
+    assert.deepEqual(covered, consecutive(1, 11));
+    assert.equal(entries.length, 13, 'resolver extended the window to see the whole table');
+  });
+
+  test('6. backward windowing: first landing on a depth-2 CELL walks back to the TABLE start', () => {
+    const ed = new WgEditor();
+    ed.insertTable(0, 2, 2, 1, 0); // table sits at the very start of the doc
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    assert.equal(ed.blocks(2, 3)[0].depth, 2, 'sanity: idx 2 is a depth-2 CELL');
+
+    const { starts, covered, windowFirst } = resolveClaims({
+      editor: ed,
+      first: 2,
+      last: 4,
+      plugins: [tableFakePlugin()],
+      docRev: 0,
+    });
+    assert.equal(windowFirst, 0, 'walked back to the TABLE entry itself (depth 0)');
+    assert.deepEqual(starts, new Map([[0, { name: 'table', span: 11, key: 'table:0:0', firstIdx: 0 }]]));
+    assert.deepEqual(covered, consecutive(0, 11));
+  });
+
+  test('7. a claim demanding more than the cap is declined and the resolver terminates', () => {
+    const ed = new WgEditor();
+    ed.load(Array.from({ length: 10 }, (_, i) => `p${i}`).join('\n'), 1);
+    assert.equal(ed.blockCount(), 10);
+    const cap = 5;
+    const { starts, covered } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 1,
+      plugins: [greedyPlugin('greedy', cap + 1)],
+      docRev: 0,
+      cap,
+    });
+    assert.deepEqual(starts, new Map());
+    assert.deepEqual(covered, new Set());
+  });
+
+  test('8. claims never overlap: spanOne is never offered indices already covered by an earlier table claim', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    // Fill cell (row0,col1) with 'WIDGET' so spanOne WOULD match it if it were
+    // ever given the chance — makes the "never offered" assertion meaningful.
+    const cellStart = ed.lineStarts[2];
+    ed.applyEdit(cellStart, cellStart, 'WIDGET', 1, 0);
+
+    const { calls, plugin: spiedSpanOne } = spy(spanOnePlugin());
+    const { starts, covered } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: ed.blockCount(),
+      plugins: [tableFakePlugin(), spiedSpanOne], // table registered first
+      docRev: 0,
+    });
+
+    assert.deepEqual(starts, new Map([[1, { name: 'table', span: 11, key: 'table:0:1', firstIdx: 1 }]]));
+    assert.deepEqual(covered, consecutive(1, 11));
+    assert.deepEqual(calls, [0, 12], 'spanOne was only ever asked about the two uncovered entries');
+  });
+});

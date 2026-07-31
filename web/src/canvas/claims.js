@@ -1,0 +1,117 @@
+// Widget claim resolver: decides which visible block entries belong to a
+// plugin-owned "island" (table, math, image, ...) instead of being painted as
+// plain text. Pure and DOM-free — the view (Task 2) calls this once per paint
+// and uses the result to skip layout/paint for claimed entries and to
+// mount/update/destroy DOM islands. See docs/superpowers/specs/2026-07-31-
+// demo-widget-plugins-design.md for the full design; this module implements
+// its "Complete-structure windowing" + "first-plugin-wins" rules exactly.
+
+// Claim identity: valid only within one doc revision, since entry indices
+// shift under structural edits (spec: "Lifecycle & identity").
+export function claimKey(name, docRev, firstIdx) {
+  return `${name}:${docRev}:${firstIdx}`;
+}
+
+// Resolve widget claims over (at least) the visible entry range [first, last).
+//
+// editor:   backend exposing blocks(from, to) and blockCount() (§5 surface).
+// plugins:  the view's plugin list, in registration order — only entries with
+//           a `widgets` object participate; first plugin to return a claim
+//           for a given start index wins.
+// matchCtx: opaque 3rd arg forwarded to match() (the view, at runtime).
+// cap:      max span a single claim may grow to before being declined —
+//           bounds a pathological/runaway structure to the current
+//           stacked-text-parity behavior instead of an unbounded fetch.
+//
+// Returns { windowFirst, entries, starts, covered }:
+//   windowFirst: absolute entry index of entries[0] after backward extension
+//   entries:     the fetched entry window (grows in place as claims extend it)
+//   starts:      Map<absoluteIdx, {name, span, key, firstIdx}> — claim starts
+//   covered:     Set<absoluteIdx> — every entry index inside any claim
+export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx = null, cap = 1024 }) {
+  let entries = editor.blocks(first, last);
+  let windowFirst = first;
+
+  // Backward extension: a claim must see a structure's start, but the visible
+  // range can begin mid-structure (scrolled into a tall table). Walk back to
+  // an entry at depth 0 in 64-entry chunks. Bounded at 1024 prepended entries
+  // — beyond that we give up and proceed; a claim that genuinely needs more
+  // than this is declined by the forward cap anyway, so this never produces
+  // an incomplete-but-accepted claim.
+  let prepended = 0;
+  while (windowFirst > 0 && entries.length > 0 && entries[0].depth > 0) {
+    const lo = Math.max(0, windowFirst - 64);
+    const prefix = editor.blocks(lo, windowFirst);
+    entries = prefix.concat(entries);
+    prepended += prefix.length;
+    windowFirst = lo;
+    if (prepended >= 1024) break;
+  }
+
+  const starts = new Map();
+  const covered = new Set();
+  let i = 0;
+  while (i < entries.length) {
+    const absIdx = windowFirst + i;
+    if (covered.has(absIdx)) {
+      i++;
+      continue;
+    }
+
+    // First non-null {span: >=1} wins; a decline (null, or span < 1) just
+    // falls through to the next plugin in registration order.
+    let winner = null;
+    let span = 0;
+    for (const p of plugins) {
+      if (!p.widgets || typeof p.widgets.match !== 'function') continue;
+      const result = p.widgets.match(entries, i, matchCtx);
+      if (result != null && result.span >= 1) {
+        winner = p;
+        span = result.span;
+        break;
+      }
+    }
+    if (!winner) {
+      i++;
+      continue;
+    }
+
+    // Forward extension: a structure's true span is only knowable from
+    // complete entries (e.g. a table's end), so keep fetching 64-entry
+    // chunks and re-running the SAME winning plugin's match until the span
+    // fits. The `span <= cap` loop guard stops fetching the moment the claim
+    // is already doomed to be declined, rather than only detecting that
+    // after another wasted round trip.
+    while (span <= cap && i + span > entries.length && windowFirst + entries.length < editor.blockCount()) {
+      const from = windowFirst + entries.length;
+      const to = from + 64;
+      const chunk = editor.blocks(from, to);
+      if (chunk.length === 0) break; // defensive: nothing left to fetch
+      entries = entries.concat(chunk);
+      const rematch = winner.widgets.match(entries, i, matchCtx);
+      if (rematch == null || !(rematch.span >= 1)) {
+        span = -1; // the plugin withdrew its claim on seeing more entries
+        break;
+      }
+      span = rematch.span;
+    }
+
+    // Decline whenever the claim still doesn't fit in what's been fetched
+    // (the document ran out before a boundary was found) or exceeds cap —
+    // checked unconditionally, not only as a side effect of the loop above,
+    // so a claim that already exceeds cap without needing any extension is
+    // declined too.
+    if (span < 1 || span > cap || i + span > entries.length) {
+      i++;
+      continue;
+    }
+
+    const firstIdx = absIdx;
+    const key = claimKey(winner.name, docRev, firstIdx);
+    starts.set(firstIdx, { name: winner.name, span, key, firstIdx });
+    for (let k = 0; k < span; k++) covered.add(firstIdx + k);
+    i += span;
+  }
+
+  return { windowFirst, entries, starts, covered };
+}
