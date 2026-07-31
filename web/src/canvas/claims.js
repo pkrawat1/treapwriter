@@ -79,10 +79,14 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
     // Forward extension: a structure's true span is only knowable from
     // complete entries (e.g. a table's end), so keep fetching 64-entry
     // chunks and re-running the SAME winning plugin's match until the span
-    // fits. The `span <= cap` loop guard stops fetching the moment the claim
-    // is already doomed to be declined, rather than only detecting that
-    // after another wasted round trip.
-    while (span <= cap && i + span > entries.length && windowFirst + entries.length < editor.blockCount()) {
+    // fits or the document runs out. Deliberately NOT gated on `span <= cap`
+    // here: a plugin's "not yet known" sentinel is free to be a loose,
+    // oversized placeholder rather than a tight estimate (e.g. "bigger than
+    // anything I've seen so far") while the true structure is still being
+    // discovered. Gating the loop on cap would abandon a legitimately small,
+    // in-cap claim before a re-match with more entries ever got the chance
+    // to reveal it. Cap is enforced exactly once, unconditionally, below.
+    while (i + span > entries.length && windowFirst + entries.length < editor.blockCount()) {
       const from = windowFirst + entries.length;
       const to = from + 64;
       const chunk = editor.blocks(from, to);

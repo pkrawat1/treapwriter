@@ -55,6 +55,26 @@ function greedyPlugin(name, span) {
   return { name, widgets: { match: () => ({ span }) } };
 }
 
+// A plugin whose "need more" signal is a loose, oversized placeholder (NOT a
+// tight, self-correcting estimate) until `readyAt` entries are visible from
+// i — at which point it reveals its true, small span. Regression fake for a
+// bug where the extension loop's own continuation condition gated on
+// `span <= cap`: an oversized-but-still-provisional sentinel would abandon
+// the claim before a re-match with more entries ever got the chance to
+// reveal a true span comfortably under cap.
+function lateBloomerPlugin(name, trueSpan, readyAt) {
+  return {
+    name,
+    widgets: {
+      match(entries, i) {
+        if (!entries[i] || entries[i].text !== 'LATE') return null;
+        if (entries.length - i >= readyAt) return { span: trueSpan };
+        return { span: entries.length + 100 }; // deliberately > cap
+      },
+    },
+  };
+}
+
 // Records every relative index a plugin's match() is actually invoked with,
 // so a test can assert indices covered by an earlier claim are never offered.
 function spy(plugin) {
@@ -223,5 +243,24 @@ describe('claims: resolveClaims', () => {
     assert.deepEqual(starts, new Map([[1, { name: 'table', span: 11, key: 'table:0:1', firstIdx: 1 }]]));
     assert.deepEqual(covered, consecutive(1, 11));
     assert.deepEqual(calls, [0, 12], 'spanOne was only ever asked about the two uncovered entries');
+  });
+
+  test('9. an oversized "need more" sentinel does not pre-decline a claim that resolves small once more entries are fetched', () => {
+    const ed = new WgEditor();
+    // 'LATE' at entry 0, plus 19 plain paragraphs so lateBloomerPlugin has
+    // somewhere to fetch into and only ever engages at index 0.
+    ed.load(['LATE', ...Array.from({ length: 19 }, (_, i) => `p${i}`)].join('\n'), 1);
+    assert.equal(ed.blockCount(), 20);
+    const cap = 8;
+    const { starts, covered } = resolveClaims({
+      editor: ed,
+      first: 0,
+      last: 1, // narrow initial window forces extension
+      plugins: [lateBloomerPlugin('late', 5, 10)], // true span 5 revealed once >=10 entries visible
+      docRev: 0,
+      cap,
+    });
+    assert.deepEqual(starts, new Map([[0, { name: 'late', span: 5, key: 'late:0:0', firstIdx: 0 }]]));
+    assert.deepEqual(covered, consecutive(0, 5));
   });
 });
