@@ -184,43 +184,16 @@ describe('widget-caret: computeIslandCharRange', () => {
     // real mock — full trace in task-3-report.md):
     //   afterIdx = firstIdx(1) + span(11) = 12; blockCount() = 13, so
     //   to = bisectBlockOpen(ed, 12) - 1.
-    // bisectBlockOpen no longer needs lastTextBlockOf/duplicate-skipping at
-    // all (that whole mechanism is gone) — it bisects on raw blockAt(), and
-    // blockAt() for THIS doc is NOT monotonic past the table: a pre-
-    // existing, separate mock-editor.js bug (_entryIndexOfLine undercounts
-    // by exactly the duplicate-paragraph count once past a table) makes
-    // blockAt(6)='y's own position report 8, even though 'y' is really flat
-    // entry 12 (verified: blocks(12,13)[0].text === 'y'). The blockAt
-    // sequence for positions 0..7 is [0,0,3,5,8,10,8,8] — it PEAKS at 10
-    // (the last cell) then DROPS to 8 for 'y', so the idx=12 search never
-    // finds anything >= 12 and the bisection (traced by hand: lo=0,hi=7 ->
-    // mid=3,blockAt=5<12,lo=4 -> mid=5,blockAt=10<12,lo=6 -> mid=6,
-    // blockAt=8<12,lo=7 -> lo===hi, returns 7) converges to lo=7=len,
-    // giving to=6.
-    //
-    // This differs from a hand-derivation that assumes blockAt is correctly
-    // monotonic (i.e. 'y' really reporting 12): under THAT assumption
-    // bisectBlockOpen(ed,12) converges to 6, giving to=5 — which is what the
-    // review's own manual derivation produced. Re-run against the REAL mock
-    // (not by hand) the answer is 6, not 5, because of the separate
-    // _entryIndexOfLine bug above — this is exactly "the value my
-    // derivation produces" per the review's own instruction, not a third,
-    // unexplained value: it's traceable to a single, already-documented,
-    // out-of-scope mock defect (task-3-report.md's Concerns), and it
-    // happens to numerically coincide with the OLD (pre-fix)
-    // lastTextBlockOf-based formula's answer for this one fixture — the two
-    // formulas agree here only because they both bottom out on the same
-    // broken blockAt() once asked about anything past the table.
-    //
-    // Re-review adjudication: 6 is confirmed correct for the mock as it
-    // behaves TODAY; 5 is what this SAME formula yields once Task 6 fixes
-    // mock-editor.js:650's `_entryIndexOfLine` (currently accumulates
-    // `1 + rows + rows*cols` when skipping past a table; should be
-    // `1 + rows + 2*rows*cols`, since each cell contributes a CELL entry
-    // AND its depth-3 duplicate). When that lands, this assertion MUST
-    // become { from: 1, to: 5 } — a failure here after that fix is the
-    // correct value arriving, not a regression.
-    assert.deepEqual(range, { from: 1, to: 6 });
+    // bisectBlockOpen bisects on raw blockAt() (no lastTextBlockOf/
+    // duplicate-skipping). Task 6 fixed a pre-existing mock-editor.js bug
+    // (_entryIndexOfLine undercounted by exactly the duplicate-paragraph
+    // count once past a table, making blockAt() non-monotonic there — see
+    // mock-editor.js's _entryIndexOfLine doc comment); with that fix,
+    // blockAt is monotonic past the table, so the bisection is sound:
+    // blockAt(5)=10 (the last real CELL entry, < 12) and blockAt(6)=12
+    // ('y', now correctly reporting its true flat index, >= 12), so
+    // bisectBlockOpen(ed,12) converges to 6, giving to=5.
+    assert.deepEqual(range, { from: 1, to: 5 });
 
     ed.applyEdit(range.from, range.to, '', 1, Date.now());
     const survivingKinds = kinds(ed);
@@ -231,42 +204,29 @@ describe('widget-caret: computeIslandCharRange', () => {
     );
   });
 
-  // TODO(Task 6): the brief's stated expectation for case 4 is "deleting
-  // islandCharRange drops block count by the table's full entry span"
-  // (13 - 11 = 2, i.e. 'x' and 'y' left as separate blocks). Verified by
-  // direct execution this does NOT hold on the mock: deleting [1,6) merges
-  // 'x' and 'y' into one block ("xy") instead of leaving them separate —
-  // block count drops by 12, not 11 — because of the same pre-existing
-  // _entryIndexOfLine/blockAt-non-monotonicity documented in test 4 above.
-  // Needs BOTH of Task 6's mock fixes to pass, not just one:
-  //   (a) _entryIndexOfLine's undercount (mock-editor.js:650) fixed, so
-  //       `to` itself becomes 5 (see test 4's updated comment) instead of 6
-  //       — today's `to=6` deletes one character too many (the separator
-  //       before 'y'), which is WHY x/y merge instead of staying separate;
-  //   (b) the `tables` registry pruned/kept consistent on delete, so a
-  //       stale entry doesn't ghost a TABLE/ROW/CELL wrapper back onto
-  //       whatever line ends up at its old startLine afterward.
-  // (a) is the actual root cause of x/y merging here; (b) is the broader
-  // registry-consistency issue the brief's "if the mock's tables registry
-  // ghosts here, fix it in Task 6" carve-out anticipates. Task 6 owns both.
-  test(
-    '4b. table island: x and y survive as separate blocks after delete',
-    {
-      todo: 'needs Task 6 to fix mock-editor.js:650 _entryIndexOfLine (so to=5, not 6) AND prune the tables registry on delete',
-    },
-    () => {
-      const ed = new WgEditor();
-      ed.load('x\n', 1);
-      ed.insertTable(ed.len(), 2, 2, 1, 0);
-      ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
-      const claim = widgetClaim(1, 11);
-      const entriesSlice = ed.blocks(1, 12);
-      const range = computeIslandCharRange(ed, claim, entriesSlice);
-      ed.applyEdit(range.from, range.to, '', 1, Date.now());
-      assert.equal(ed.blockCount(), 2);
-      assert.deepEqual(texts(ed), ['x', 'y']);
-    },
-  );
+  // The brief's stated expectation for case 4 is "deleting islandCharRange
+  // drops block count by the table's full entry span" (13 - 11 = 2, i.e. 'x'
+  // and 'y' left as separate blocks). This needed BOTH of Task 6's mock
+  // fixes, now landed: (a) _entryIndexOfLine's undercount (mock-editor.js,
+  // see its doc comment) fixed, so `to` itself is 5 (see test 4 above), not
+  // 6 — the old `to=6` deleted one character too many (the separator before
+  // 'y'), which was WHY x/y merged into one block instead of staying
+  // separate; (b) the `tables` registry is now pruned on a full-table
+  // delete (_spliceDocAndPieces), so a stale entry can't ghost a
+  // TABLE/ROW/CELL wrapper back onto whatever line ends up at its old
+  // startLine afterward.
+  test('4b. table island: x and y survive as separate blocks after delete', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    const claim = widgetClaim(1, 11);
+    const entriesSlice = ed.blocks(1, 12);
+    const range = computeIslandCharRange(ed, claim, entriesSlice);
+    ed.applyEdit(range.from, range.to, '', 1, Date.now());
+    assert.equal(ed.blockCount(), 2);
+    assert.deepEqual(texts(ed), ['x', 'y']);
+  });
 });
 
 // Claims a TABLE entry's whole subtree (mirrors claims.test.mjs's

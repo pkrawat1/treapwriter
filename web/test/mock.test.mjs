@@ -771,3 +771,112 @@ describe('tables (insertTable)', () => {
     assert.equal(ed.tables[0].startLine, 2, 'table start shifts by the inserted line count');
   });
 });
+
+// --- Task 6 hand-off: _entryIndexOfLine monotonicity + tables registry -----
+
+describe('blockAt monotonicity past a table (Task 6 hand-off: _entryIndexOfLine fix)', () => {
+  test('blockAt is monotonically non-decreasing across every position of a doc with a table plus trailing content', () => {
+    // Before this fix, _entryIndexOfLine advanced `idx` by `1 + rows +
+    // rows*cols` when skipping past a registered table, forgetting the
+    // per-cell duplicate PARAGRAPH _flatEntries also emits (rows*cols of
+    // them) — undercounting by exactly that amount, so blockAt() for
+    // content after a table PEAKED at the table's last cell then DROPPED
+    // for whatever followed (see widget-caret.test.mjs's case 4, pre-fix).
+    // Fixed to `1 + rows + 2*rows*cols`.
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    let prev = -1;
+    for (let pos = 0; pos <= ed.len(); pos++) {
+      const idx = ed.blockAt(pos);
+      assert.ok(idx >= prev, `blockAt(${pos})=${idx} must be >= blockAt(${pos - 1})=${prev}`);
+      prev = idx;
+    }
+    // Sanity: 'y' (the doc's last block) resolves to the last flat entry.
+    assert.equal(ed.blockAt(ed.len()), ed.blockCount() - 1);
+  });
+});
+
+describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand-off)', () => {
+  // Probe step from the brief, kept as a permanent regression test: insert a
+  // 2x2 table into "x\ny", delete its full islandCharRange, and confirm no
+  // TABLE/ROW/CELL entries survive — and, crucially, that the registry
+  // stays clean under a LATER, unrelated edit too (a stale `tables` entry
+  // would otherwise "ghost" a wrapper back onto whatever line ends up at
+  // its old startLine — see mock-editor.js's file header).
+  test('probe: full-table delete drops the registration; blocks() stays clean after a further unrelated edit', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    assert.equal(ed.blockCount(), 13);
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 2, cols: 2 }]);
+
+    // islandCharRange(firstIdx:1, span:11) for this exact fixture is
+    // {from:1,to:5} post-fix (derived and cross-checked directly against
+    // computeIslandCharRange in widget-caret.test.mjs's case 4).
+    ed.applyEdit(1, 5, '', 1, Date.now());
+
+    assert.deepEqual(ed.text(0, ed.len()), 'x\ny');
+    assert.equal(ed.blockCount(), 2);
+    assert.deepEqual(
+      ed.blocks(0, 2).map((b) => b.kind),
+      [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.PARAGRAPH],
+      'no TABLE/ROW/CELL entries survive the delete',
+    );
+    assert.deepEqual(ed.tables, [], 'the stale registration is dropped, not left to ghost');
+
+    // A later, unrelated edit must not resurrect anything.
+    ed.applyEdit(ed.len(), ed.len(), 'Z', 1, Date.now());
+    assert.equal(ed.blockCount(), 2, 'still exactly 2 blocks, not corrupted by a ghost wrapper');
+    assert.deepEqual(ed.text(0, ed.len()), 'x\nyZ');
+  });
+
+  test('a table entirely BEFORE the edited region is neither dropped nor shifted (containment check does not over-trigger)', () => {
+    const ed = new WgEditor();
+    ed.insertTable(0, 1, 2, 1, 0); // table occupies line 0-1
+    ed.applyEdit(ed.len(), ed.len(), '\nz\nw', 1, 0); // unrelated content well after it
+    assert.deepEqual(ed.tables, [{ startLine: 0, rows: 1, cols: 2 }]);
+    // Delete part of the trailing "z\nw" — entirely after the table.
+    const zLine = ed.lineStarts[2];
+    ed.applyEdit(zLine, zLine + 1, '', 1, Date.now());
+    assert.deepEqual(ed.tables, [{ startLine: 0, rows: 1, cols: 2 }], 'untouched: neither dropped nor shifted');
+  });
+
+  test('undo/redo of a grouped delete-old-table + insertTable-new-table stays consistent via public API', () => {
+    // Mirrors the shape of a Task 6 table-ops.js rebuild: delete the whole
+    // old table (bridging the leading separator back in, same trick
+    // table-ops.js's rebuild() uses — see its doc comment) then insertTable
+    // a differently-shaped new one, all in one group.
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    const preGroupText = ed.text(0, ed.len());
+
+    ed.beginUndoGroup();
+    ed.applyEdit(1, 5, '\n', 2, Date.now()); // delete the old 2x2 table, bridge the separator back in
+    ed.insertTable(2, 3, 3, 2, Date.now()); // insert a new 3x3 table right after the bridge
+    ed.endUndoGroup();
+    const postGroupText = ed.text(0, ed.len());
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 3, cols: 3 }]);
+
+    // One undo() call reverses the WHOLE group (it was pushed as a single
+    // group) — verified by the doc being back to preGroupText below, not by
+    // the exact caret value (that's just whatever the first-applied entry's
+    // own reversal returns: entry.from(1) + entry.deletedText.length(4) = 5).
+    ed.undo();
+    assert.deepEqual(ed.text(0, ed.len()), preGroupText, 'undo restores the exact prior text');
+    assert.deepEqual(ed.tables, [], 'no ghost registration left behind');
+    assert.deepEqual(
+      ed.blocks(0, ed.blockCount()).map((b) => b.kind),
+      new Array(ed.blockCount()).fill(BLOCK_KINDS.PARAGRAPH),
+      'no TABLE/ROW/CELL entries survive the undo (documented residual: structural markup does not round-trip through undo — see file header — only text/authorship do)',
+    );
+
+    ed.redo();
+    assert.deepEqual(ed.text(0, ed.len()), postGroupText, 'redo reapplies the exact post-group text');
+    assert.deepEqual(ed.tables, [], 'redo does not resurrect a ghost either (same documented residual, symmetric)');
+  });
+});

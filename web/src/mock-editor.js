@@ -63,14 +63,33 @@
 //     consecutive lines (kind CELL) spliced in via the same line machinery
 //     `applyEdit` uses, plus a `{ startLine, rows, cols }` entry in `this.tables`
 //     so `blocks()`/`blockAt()` can synthesize the TABLE > ROW > CELL >
-//     PARAGRAPH nesting the real core reports (see `_flatEntries`). Only a
+//     PARAGRAPH nesting the real core reports (see `_flatEntries`). A
 //     table's OWN startLine is tracked and shifted when unrelated edits change
 //     the line count before it (mirrors `spliceLineStarts`'s shift-in-place
-//     trick); an edit that touches a table's own lines (e.g. pressing Enter
-//     inside a cell to add a second paragraph) does NOT re-nest anything — the
-//     table's line span silently absorbs the extra line as an extra "cell"
-//     next call. This is a known, documented gap: the demo only exercises
-//     inserting a table and typing plain text (no Enter) inside a cell.
+//     trick), and the whole registration is DROPPED when an edit fully
+//     consumes the table's own line range (Task 6 hand-off — `_spliceDocAndPieces`
+//     — so a deleted table can't "ghost" a TABLE/ROW/CELL wrapper back onto
+//     whatever unrelated line ends up at its stale startLine). An edit that
+//     only PARTIALLY touches a table's own lines (e.g. pressing Enter inside
+//     a cell to add a second paragraph, or a delete that removes some but not
+//     all of a table's lines) is a known, documented gap neither of those
+//     handles: the table's line span silently absorbs/loses lines without
+//     re-nesting. The demo only exercises inserting a table, typing plain
+//     text (no Enter) inside a cell, and deleting a table's FULL span in one
+//     edit (islandCharRange's own contract — see view.js).
+//   - Undoing a deletion that removed a table (or undoing the insertTable
+//     half of a Task 6 structural-op rebuild) restores the original
+//     TEXT and per-author attribution exactly (plain `applyEdit`-undo, see
+//     `_applyUndoEntry`) but NOT the table's structural markup: `spliceKinds`
+//     always resets re-inserted lines to PARAGRAPH (it has no memory of
+//     "this used to be CELL"), and `this.tables` is never repopulated by
+//     undo/redo (only `insertTable()` itself pushes a registration). A
+//     restored table therefore reads back as plain paragraphs, one per old
+//     line, not as a re-nested TABLE/ROW/CELL tree — same class of gap as
+//     `setBlockKind` not being wired into undo/redo (a few bullets up):
+//     text/authorship round-trips exactly, structure does not.
+//     `docHash()` is unaffected either way (it hashes text + live spans only,
+//     never `kinds`/`tables`), so undo-equality checks built on it stay valid.
 //   - Because of the synthesized TABLE/ROW/PARAGRAPH-duplicate entries,
 //     `blocks()`/`blockCount()`/`blockAt()` operate in the same *flat entry
 //     index* space as the real wasm build (see `_flatEntries`), which no
@@ -361,21 +380,40 @@ export class WgEditor {
     const deletedText = this.doc.slice(from, to);
     const { deletedSpans } = spliceRuns(this.pieces, from, to, deletedText, insertRuns);
     // Must run before spliceLineStarts mutates this.lineStarts — see spliceKinds.
+    const editStartLine = lineIndexOf(this.lineStarts, from);
     const endLine = lineIndexOf(this.lineStarts, to);
     const linesBefore = this.lineStarts.length;
     spliceKinds(this.kinds, this.lineStarts, from, to, text);
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
-    // Shift table registrations that live entirely after the edited region by
-    // the same line-count delta the edit produced (mirrors spliceLineStarts's
-    // own shift-in-place trick). A table whose OWN lines were touched
-    // (startLine <= endLine) is a documented gap — see file header.
+    // Table registrations: shift ones that live entirely after the edited
+    // region by the same line-count delta the edit produced (mirrors
+    // spliceLineStarts's own shift-in-place trick), and DROP ones whose
+    // entire backing line range [startLine, startLine+rows*cols) was
+    // consumed by this edit — its old line slots don't exist anymore, and
+    // _flatEntries() keys purely off startLine, so leaving the stale entry
+    // in place would "ghost" a TABLE/ROW/CELL wrapper onto whatever
+    // unrelated line ends up at that startLine post-edit (Task 6 hand-off:
+    // this is what made blockAt non-monotonic past a deleted table before
+    // this fix). Containment is checked against the PRE-edit line indices
+    // (editStartLine/endLine above), independent of what got inserted — even
+    // a same-line-count replacement destroys the old lines' identity, since
+    // spliceLineStarts always rebuilds the touched span from scratch. A
+    // table only PARTIALLY overlapping the edited region (some but not all
+    // of its lines touched) is a separate, pre-existing gap — see file
+    // header — and is deliberately left untouched here, same as before this
+    // fix: only whole-table containment is handled.
     const lineDelta = this.lineStarts.length - linesBefore;
-    if (lineDelta !== 0 && this.tables.length) {
+    if (this.tables.length) {
+      const kept = [];
       for (const t of this.tables) {
-        if (t.startLine > endLine) t.startLine += lineDelta;
+        const tLastLine = t.startLine + t.rows * t.cols - 1;
+        if (editStartLine <= t.startLine && tLastLine <= endLine) continue; // fully consumed — drop
+        if (lineDelta !== 0 && t.startLine > endLine) t.startLine += lineDelta; // entirely after — shift
+        kept.push(t);
       }
+      this.tables = kept;
     }
     return { deletedSpans, deletedText };
   }
@@ -647,7 +685,7 @@ export class WgEditor {
           const c = offset % table.cols;
           return idx + 1 /* TABLE */ + r * (1 + 2 * table.cols) + 1 /* ROW */ + 2 * c;
         }
-        idx += 1 + table.rows + table.rows * table.cols;
+        idx += 1 + table.rows + 2 * table.rows * table.cols;
         l += n;
         continue;
       }
