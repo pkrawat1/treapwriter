@@ -123,4 +123,88 @@ describe('widget-lifecycle: planWidgetSync', () => {
     assert.deepEqual(destroy, []);
     assert.deepEqual(update, []);
   });
+
+  test('8. rebind distance cap: same-name claim more than 32 away -> destroy, not rebind', () => {
+    const mounted = new Map([['shape:0:10', { firstIdx: 10, name: 'shape' }]]);
+    const far = { name: 'shape', span: 1, key: 'shape:1:43', firstIdx: 43 }; // dist 33 > 32
+    const { mount, update, destroy, rebind } = planWidgetSync({
+      mounted,
+      starts: new Map([[43, far]]),
+      focusedKey: 'shape:0:10',
+    });
+    assert.deepEqual(destroy, ['shape:0:10']);
+    assert.deepEqual(rebind, []);
+    assert.deepEqual(mount, [far]);
+    assert.deepEqual(update, []);
+  });
+
+  test('9. rebind distance cap boundary: exactly 32 away still rebinds', () => {
+    const mounted = new Map([['shape:0:10', { firstIdx: 10, name: 'shape' }]]);
+    const claim = { name: 'shape', span: 1, key: 'shape:1:42', firstIdx: 42 }; // dist 32, at the cap
+    const { mount, update, destroy, rebind } = planWidgetSync({
+      mounted,
+      starts: new Map([[42, claim]]),
+      focusedKey: 'shape:0:10',
+    });
+    assert.deepEqual(rebind, [{ fromKey: 'shape:0:10', to: claim }]);
+    assert.deepEqual(destroy, []);
+    assert.deepEqual(mount, []);
+    assert.deepEqual(update, []);
+  });
+
+  test('10. equidistant rebind candidates: earlier firstIdx wins regardless of Map iteration order', () => {
+    const mounted = new Map([['shape:0:10', { firstIdx: 10, name: 'shape' }]]);
+    const later = { name: 'shape', span: 1, key: 'shape:1:14', firstIdx: 14 }; // dist 4
+    const earlier = { name: 'shape', span: 1, key: 'shape:1:6', firstIdx: 6 }; // dist 4, same distance
+    // `later` is inserted first so a naive "first strictly-smaller distance
+    // wins" scan would wrongly keep `later` — the tie-break must be
+    // explicit, not an accident of insertion order.
+    const { mount, update, destroy, rebind } = planWidgetSync({
+      mounted,
+      starts: new Map([
+        [14, later],
+        [6, earlier],
+      ]),
+      focusedKey: 'shape:0:10',
+    });
+    assert.deepEqual(rebind, [{ fromKey: 'shape:0:10', to: earlier }]);
+    assert.deepEqual(mount, [later]);
+    assert.deepEqual(destroy, []);
+    assert.deepEqual(update, []);
+  });
+
+  test('11. rebind never steals a claim already mounted under its own key', () => {
+    const mounted = new Map([
+      ['shapeA:0:10', { firstIdx: 10, name: 'shape' }], // orphaned: its key won't appear in starts
+      ['shapeB:0:11', { firstIdx: 11, name: 'shape' }], // already mounted under its OWN (still valid) key
+    ]);
+    const stillValid = { name: 'shape', span: 1, key: 'shapeB:0:11', firstIdx: 11 };
+    const { mount, update, destroy, rebind } = planWidgetSync({
+      mounted,
+      starts: new Map([[11, stillValid]]),
+      focusedKey: 'shapeA:0:10',
+    });
+    // The only same-name claim (`stillValid`, and the nearest possible one)
+    // is already mounted under its own key — it must stay a plain update
+    // for shapeB, never get hijacked as a rebind target for the orphaned
+    // shapeA, which has nothing left to attach to and is destroyed instead.
+    assert.deepEqual(update, [{ key: 'shapeB:0:11', firstIdx: 11 }]);
+    assert.deepEqual(rebind, []);
+    assert.deepEqual(destroy, ['shapeA:0:10']);
+    assert.deepEqual(mount, []);
+  });
+
+  test('12. focusedKey whose own key is still a valid claim -> plain update, no rebind attempted', () => {
+    const mounted = new Map([['shape:5:10', { firstIdx: 10, name: 'shape' }]]);
+    const claim = { name: 'shape', span: 1, key: 'shape:5:10', firstIdx: 10 }; // same key: nothing moved
+    const { mount, update, destroy, rebind } = planWidgetSync({
+      mounted,
+      starts: new Map([[10, claim]]),
+      focusedKey: 'shape:5:10',
+    });
+    assert.deepEqual(update, [{ key: 'shape:5:10', firstIdx: 10 }]);
+    assert.deepEqual(rebind, []);
+    assert.deepEqual(mount, []);
+    assert.deepEqual(destroy, []);
+  });
 });

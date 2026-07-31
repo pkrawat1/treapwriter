@@ -22,6 +22,18 @@
 //
 // Returns { mount: [claim], update: [{key, firstIdx}], destroy: [key],
 //           rebind: [{fromKey, to: claim}] }.
+
+// A rebind reunites the focused instance with "the same structure, shifted
+// a little" (e.g. inserting a heading above shifts every later firstIdx by
+// 1) — never with an unrelated same-named claim that happens to exist
+// elsewhere in a large document, whose own (if any) mounted instance may
+// carry unrelated internal state (scroll position, in-progress edits,
+// column widths) that has no business landing on a different structure. 32
+// is a deliberately generous but bounded neighborhood; a same-name claim
+// farther than this is treated as a different structure — the focused
+// instance is destroyed rather than transplanted onto it.
+const REBIND_MAX_DISTANCE = 32;
+
 export function planWidgetSync({ mounted, starts, focusedKey }) {
   const claims = [...starts.values()];
   const claimKeys = new Set(claims.map((c) => c.key));
@@ -41,7 +53,10 @@ export function planWidgetSync({ mounted, starts, focusedKey }) {
       if (mounted.has(c.key)) continue;
       if (c.name !== focused.name) continue;
       const dist = Math.abs(c.firstIdx - focused.firstIdx);
-      if (dist < bestDist) {
+      if (dist > REBIND_MAX_DISTANCE) continue;
+      // Tie-break explicitly on firstIdx (earlier wins) — never left to
+      // `starts`'s iteration order happening to favor one candidate.
+      if (best === null || dist < bestDist || (dist === bestDist && c.firstIdx < best.firstIdx)) {
         best = c;
         bestDist = dist;
       }
@@ -67,8 +82,9 @@ export function planWidgetSync({ mounted, starts, focusedKey }) {
 
   // Every mounted key not claimed this pass is destroyed, except the
   // focused key when it was just consumed by a rebind above — a focused key
-  // with no same-name claim at all (`rebindFromKey` stayed null) IS
-  // destroyed here: its structure is gone, there's nothing to rebind into.
+  // with no same-name claim within range at all (`rebindFromKey` stayed
+  // null) IS destroyed here: its structure is gone, there's nothing to
+  // rebind into.
   const destroy = [];
   for (const key of mounted.keys()) {
     if (claimKeys.has(key)) continue;

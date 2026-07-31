@@ -126,6 +126,10 @@ export class EditorView {
     this.goalColumn = null;
     this.stickyMarks = null; // null = inherit from doc; else an explicit bitmask armed for the next insertion
     this._plugins = [];
+    // Hoisted here and maintained by `use()` rather than rescanned every
+    // paint (see `_paint`'s fast path) — must exist before the very first
+    // `use()` call on the next line.
+    this._hasWidgetPlugins = false;
     this.use(formattingKeymapPlugin);
     this._composition = new CompositionTracker();
     this._dragging = false;
@@ -346,6 +350,8 @@ export class EditorView {
       w.inst.destroy();
     }
     this._widgets.clear();
+    this._widgetFocused = false;
+    this._claims = null;
     this.container.textContent = '';
   }
 
@@ -390,7 +396,16 @@ export class EditorView {
       }
     }
     this._layoutCache.set(entryIdx, { rev: this._docRev, wrapWidth: this._wrapWidth, layout });
-    this._setMeasuredAnchored(entryIdx, layout.height);
+    // A claimed entry's height belongs to the island (DOM/estimate — see
+    // `_paint`'s measure pass), never to this plain-text layout. This method
+    // is reachable for a claimed entryIdx from more than just `_paint`
+    // (caret math: `_locate`, `_posFromXY`, `_moveByLines`, before Task 3
+    // teaches those to skip islands) — guarding at this single source, not
+    // just in `_paint`, is what makes every call site safe. `_claims` is
+    // null without widget plugins, so the fast path is unaffected.
+    if (!this._claims?.covered.has(entryIdx)) {
+      this._setMeasuredAnchored(entryIdx, layout.height);
+    }
     return layout;
   }
 
@@ -465,8 +480,7 @@ export class EditorView {
     // Fast path: zero new work per paint when no registered plugin declares
     // `widgets` — resolveClaims is skipped entirely and every entry below
     // takes the exact pre-widget-islands code path (`_claims` stays null).
-    const hasWidgets = this._plugins.some((p) => p.widgets);
-    this._claims = hasWidgets
+    this._claims = this._hasWidgetPlugins
       ? resolveClaims({
           editor: this.editor,
           first,
@@ -476,15 +490,25 @@ export class EditorView {
           matchCtx: this,
         })
       : null;
+    // Stamped so `_claimCovered`/`_claimStartAt` (called from outside this
+    // paint, e.g. Task 3's caret math) can detect a docRev bump that's
+    // happened since this was resolved and answer "no information" instead
+    // of a stale (and possibly index-shifted) claim.
+    if (this._claims) this._claims.docRev = this._docRev;
 
     // Measure pass first: it can correct heights (and scrollTop, via
-    // anchoring), so all y math below reads a settled heightMap. Claimed
-    // entries get their height from DOM (once mounted) or a rough estimate
-    // (not yet mounted) instead of `layoutBlock` — islands paint themselves
-    // as real DOM in `_syncWidgets`, never on the canvas.
-    for (let i = 0; i < data.length; i++) {
-      const entryIdx = first + i;
-      if (this._claims && this._claims.covered.has(entryIdx)) {
+    // anchoring), so all y math below reads a settled heightMap.
+    //
+    // Claimed entries are written from the FULL resolver window
+    // (`_claims.starts`/`.covered`), not just the visible `data`
+    // ([first,last)) range: the resolver's backward/forward structure-
+    // completeness extension means a claim can cover entries outside what's
+    // currently visible (scrolled into the middle of, or just above, a tall
+    // table) — those entries' heightMap slots still need the island's
+    // 0/real-height split, or they keep stale `lineHeight` estimates
+    // (phantom gaps, un-anchored jumps once they scroll into view).
+    if (this._claims) {
+      for (const entryIdx of this._claims.covered) {
         const claim = this._claims.starts.get(entryIdx);
         if (claim) {
           const mounted = this._widgets.get(claim.key);
@@ -493,9 +517,15 @@ export class EditorView {
         } else {
           this._setMeasuredAnchored(entryIdx, 0);
         }
-      } else {
-        this._ensureLayout(entryIdx, data[i]);
       }
+    }
+    // Plain text layout for the visible range, skipping anything already
+    // handled above — islands paint themselves as real DOM in
+    // `_syncWidgets`, never via `layoutBlock`/the canvas.
+    for (let i = 0; i < data.length; i++) {
+      const entryIdx = first + i;
+      if (this._claims && this._claims.covered.has(entryIdx)) continue;
+      this._ensureLayout(entryIdx, data[i]);
     }
 
     const scrollTop = this.scrollEl.scrollTop;
@@ -734,6 +764,12 @@ export class EditorView {
     for (const key of destroy) {
       const w = this._widgets.get(key);
       if (!w) continue;
+      // Removing the focused island's DOM doesn't reliably fire `focusout`
+      // in every engine — clear the flag ourselves rather than depend on
+      // that, or `_widgetFocused` could stay stranded true forever
+      // (permanently suppressing the canvas caret). Just the flag: focus
+      // restoration afterward is the widget's/Task 3's concern.
+      if (w.inst.el.contains(document.activeElement)) this._widgetFocused = false;
       w._resizeObserver.disconnect();
       w.inst.destroy();
       w.inst.el.remove();
@@ -751,7 +787,8 @@ export class EditorView {
     }
 
     for (const claim of mount) {
-      this._widgets.set(claim.key, this._mountWidget(claim));
+      const record = this._mountWidget(claim);
+      if (record) this._widgets.set(claim.key, record);
     }
 
     // `update` entries only carry {key, firstIdx} (planWidgetSync's return
@@ -783,6 +820,11 @@ export class EditorView {
   // in place under a new key — see `_syncWidgets`'s rebind loop.
   _mountWidget(claim) {
     const plugin = this._plugins.find((p) => p.name === claim.name);
+    // Defensive: a claim was resolved against `this._plugins` moments ago
+    // (same paint), but if the owning plugin vanished (or never had
+    // `.widgets.create`) between then and now, skip the mount rather than
+    // throw — the claim is simply not realized as an island this pass.
+    if (!plugin?.widgets?.create) return null;
     const inst = plugin.widgets.create(this);
     const record = { inst, firstIdx: claim.firstIdx, span: claim.span, name: claim.name };
     record._resizeObserver = new ResizeObserver(() => {
@@ -799,6 +841,11 @@ export class EditorView {
   // then requests a repaint — unlike `_syncWidgets`'s own re-anchor, this
   // isn't necessarily called from inside an in-progress `_paint()`.
   setWidgetHeight(firstIdx, px) {
+    // Defends against a stale `firstIdx` (e.g. a doc-shrinking edit landed
+    // between this island's last reposition and an async ResizeObserver
+    // callback firing): writing past the current heightMap would read back
+    // as NaN and poison `totalHeight()`/the sizer's CSS height.
+    if (!this.heightMap || firstIdx >= this.heightMap.count) return;
     this._setMeasuredAnchored(firstIdx, px);
     this._schedulePaint();
   }
@@ -816,12 +863,20 @@ export class EditorView {
   // TABLE/ROW wrapper entries) — read whatever `_paint` last resolved, and
   // degrade to "no claims" when no widget plugin is registered (the fast
   // path never populates `_claims`).
+  // A stale `_claims` (resolved for a docRev that's since bumped — the
+  // caller ran between an edit's `_invalidateAll()` and the next `_paint()`)
+  // answers as "no information" rather than risk an index-shifted claim: a
+  // wrong-but-confident answer is worse for Task 3's caret math than none.
+  _claimsFresh() {
+    return this._claims != null && this._claims.docRev === this._docRev;
+  }
+
   _claimCovered(entryIdx) {
-    return this._claims ? this._claims.covered.has(entryIdx) : false;
+    return this._claimsFresh() ? this._claims.covered.has(entryIdx) : false;
   }
 
   _claimStartAt(entryIdx) {
-    return this._claims ? (this._claims.starts.get(entryIdx) ?? null) : null;
+    return this._claimsFresh() ? (this._claims.starts.get(entryIdx) ?? null) : null;
   }
 
   // Collects decorate() results from every plugin for one line, in registration
@@ -1049,6 +1104,7 @@ export class EditorView {
 
   use(plugin) {
     this._plugins.push(plugin);
+    if (plugin.widgets) this._hasWidgetPlugins = true;
     return this;
   }
 
@@ -1543,8 +1599,14 @@ export class EditorView {
     this._afterSelectionChange();
   }
 
+  // Deliberately does NOT check `.wg-editor-widgets` here (unlike mousedown/
+  // dblclick, which block a *new* interaction from starting inside an
+  // island): once a canvas selection drag is already in progress, it must
+  // keep tracking smoothly even while the cursor passes over island DOM —
+  // only starting a drag from inside an island is blocked, not continuing
+  // one that started on canvas text.
   _onMouseMove(e) {
-    if (!this._dragging || e.target.closest?.('.wg-editor-widgets')) return;
+    if (!this._dragging) return;
     const pos = this._posFromXY(e.clientX, e.clientY);
     this.sel = { anchor: this._dragAnchor, head: pos };
     this._afterSelectionChange();
