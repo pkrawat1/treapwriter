@@ -4,6 +4,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { WgEditor, WgServer, BLOCK_KINDS } from '../src/mock-editor.js';
+import { tableModel } from '../src/plugins/table-model.js';
 
 function linesText(ed, from, to) {
   return ed.blocks(from, to).map((l) => l.text);
@@ -878,5 +879,87 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
     ed.redo();
     assert.deepEqual(ed.text(0, ed.len()), postGroupText, 'redo reapplies the exact post-group text');
     assert.deepEqual(ed.tables, [], 'redo does not resurrect a ghost either (same documented residual, symmetric)');
+  });
+});
+
+describe('blockModel capability marker (Task 6 review fix wave)', () => {
+  test("WgEditor exposes blockModel === 'newline' (the real wasm editor has no such property)", () => {
+    const ed = new WgEditor();
+    assert.equal(ed.blockModel, 'newline');
+  });
+});
+
+// Task 6 review fix wave, HIGH-2: the registry drop condition was line-index
+// based and blind to whether anything was actually DELETED, so a zero-width
+// edit (typing) that merely landed on a table's one-and-only line (a 1x1
+// table's sole cell) dropped the registration outright — and table-ops.js's
+// OWN deleteRow-on-2x1/deleteCol-on-1x2 rebuilds tripped it (their surviving
+// cell became an unrecognized 1x1 "table"). Fixed to a char-range,
+// deletion-only containment check (`_spliceDocAndPieces`): drop only when
+// `to > from` (something was actually removed) AND the removed range fully
+// covers the table's own [start, end].
+describe('tables registry: char-range (not line-index) containment (Task 6 review fix wave, HIGH-2)', () => {
+  test('(a) typing into a 1x1 cell (zero-width insert) keeps the registration', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 1, 1, 1, 0);
+    const cellPos = ed.lineStarts[ed.tables[0].startLine];
+
+    ed.applyEdit(cellPos, cellPos, 'Q', 1, Date.now());
+
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 1, cols: 1 }]);
+    assert.equal(ed.text(0, ed.len()), 'x\nQ');
+  });
+
+  test('(b) a single-char delete inside a 1x1 cell whose text survives keeps the registration', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 1, 1, 1, 0);
+    const cellPos = ed.lineStarts[ed.tables[0].startLine];
+    ed.applyEdit(cellPos, cellPos, 'ab', 1, 0);
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 1, cols: 1 }], 'sanity: filling a cell must not itself drop it (this IS the HIGH-2 bug otherwise)');
+
+    ed.applyEdit(cellPos, cellPos + 1, '', 1, Date.now()); // delete just 'a'; 'b' survives
+
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 1, cols: 1 }]);
+    assert.equal(ed.text(0, ed.len()), 'x\nb');
+  });
+
+  test('(c) deleteRow-style rebuild on a 2x1 with text in the surviving cell yields a working 1x1 (tableModel non-null)', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 1, 1, 0);
+    ed.applyEdit(ed.lineStarts[ed.tables[0].startLine + 1], ed.lineStarts[ed.tables[0].startLine + 1], 'z', 1, 0);
+    const t = ed.tables[0];
+    const from = t.startLine === 0 ? 0 : ed.lineStarts[t.startLine] - 1;
+    const afterLine = t.startLine + t.rows * t.cols;
+    const to = afterLine < ed.lineStarts.length ? ed.lineStarts[afterLine] - 1 : ed.len();
+
+    // The same delete(+bridge)/insertTable/refill sequence table-ops.js's
+    // rebuild() performs for deleteRow(at=0) on this exact 2x1 shape.
+    ed.applyEdit(from, to, '\n', 1, Date.now());
+    const insertAt = from + 1;
+    ed.insertTable(insertAt, 1, 1, 1, Date.now());
+    ed.applyEdit(insertAt, insertAt, 'z', 1, Date.now());
+
+    assert.equal(ed.text(0, ed.len()), 'x\nz');
+    assert.deepEqual(ed.tables, [{ startLine: 1, rows: 1, cols: 1 }]);
+    const model = tableModel(ed.blocks(0, ed.blockCount()), ed.blockAt(insertAt) - 2);
+    assert.ok(model, 'tableModel must resolve a real table, not null, for the surviving 1x1');
+    assert.equal(model.grid[0][0].text, 'z');
+  });
+
+  test('(d) a full-range delete of the whole table still drops the registration (no regression)', () => {
+    // Same canonical fixture/scenario as the "probe" test above — restated
+    // explicitly here as the 4th of the review's 4 required (a)-(d) cases.
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+
+    ed.applyEdit(1, 5, '', 1, Date.now());
+
+    assert.deepEqual(ed.tables, []);
+    assert.equal(ed.text(0, ed.len()), 'x\ny');
   });
 });

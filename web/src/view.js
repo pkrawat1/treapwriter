@@ -89,7 +89,11 @@ export function blockContentStart(editor, idx) {
 // empty block into whatever follows it (see `_posFromXY`'s empty-CELL
 // comment), which is wrong for char-range math where an empty island's
 // boundary must be resolved on its own, never slid into a neighbor.
-function bisectBlockOpen(editor, idx) {
+// Exported (Task 6 review fix wave) so table-ops.js's `emptyCellInsertPos`
+// can reuse this exact bisection instead of duplicating it — see that
+// function's doc comment for why a fresh cell's content-start position
+// can't just be computed by fixed arithmetic in general.
+export function bisectBlockOpen(editor, idx) {
   const len = editor.len();
   let lo = 0;
   let hi = len;

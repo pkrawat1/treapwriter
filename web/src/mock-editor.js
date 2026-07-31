@@ -66,17 +66,35 @@
 //     PARAGRAPH nesting the real core reports (see `_flatEntries`). A
 //     table's OWN startLine is tracked and shifted when unrelated edits change
 //     the line count before it (mirrors `spliceLineStarts`'s shift-in-place
-//     trick), and the whole registration is DROPPED when an edit fully
-//     consumes the table's own line range (Task 6 hand-off — `_spliceDocAndPieces`
-//     — so a deleted table can't "ghost" a TABLE/ROW/CELL wrapper back onto
-//     whatever unrelated line ends up at its stale startLine). An edit that
-//     only PARTIALLY touches a table's own lines (e.g. pressing Enter inside
-//     a cell to add a second paragraph, or a delete that removes some but not
-//     all of a table's lines) is a known, documented gap neither of those
-//     handles: the table's line span silently absorbs/loses lines without
-//     re-nesting. The demo only exercises inserting a table, typing plain
-//     text (no Enter) inside a cell, and deleting a table's FULL span in one
-//     edit (islandCharRange's own contract — see view.js).
+//     trick), and the whole registration is DROPPED when an edit is an ACTUAL
+//     deletion (`to > from`) whose character range fully contains the
+//     table's own [start, end] (`_spliceDocAndPieces`, Task 6 review fix
+//     wave) — so a deleted table can't "ghost" a TABLE/ROW/CELL wrapper back
+//     onto whatever unrelated line ends up at its stale startLine. Char-range,
+//     not line-index: a zero-width edit (typing) that merely LANDS on a
+//     table's one-and-only line (a 1x1 table's sole cell) must never drop it
+//     — an earlier version of this check was line-index-only and did exactly
+//     that (Task 6 review HIGH-2). An edit that only PARTIALLY touches a
+//     table's own lines (e.g. pressing Enter inside a cell to add a second
+//     paragraph, or a delete that removes some but not all of a table's
+//     lines) is a known, documented gap neither shift nor drop handles: the
+//     table's line span silently absorbs/loses lines without re-nesting. The
+//     demo only exercises inserting a table, typing plain text (no Enter)
+//     inside a cell, and deleting a table's FULL span in one edit
+//     (islandCharRange's own contract — see view.js).
+//   - `this.blockModel = 'newline'` (set once, in the constructor — Task 6
+//     review fix wave) is a capability marker: every block here is backed by
+//     exactly one line, so a fresh (just-inserted, still-empty) block's
+//     content-start position is wherever `blockAt()` first reaches its flat
+//     entry index — no separate open/close sentinel run to skip past. The
+//     real wasm editor has no such property (reads as `undefined`), which
+//     `table-ops.js`'s `emptyCellInsertPos` treats as the sentinel/token
+//     block model default (content starts one position AFTER that, past the
+//     open token) — the same institutionalized asymmetry already covered by
+//     the "+1 nudge" bullet below and by `view.js`'s empty-CELL `_posFromXY`
+//     special case; `emptyCellInsertPos` is the first place that generalizes
+//     it into an explicit, named, reusable capability check instead of a
+//     one-off nudge.
 //   - Undoing a deletion that removed a table (or undoing the insertTable
 //     half of a Task 6 structural-op rebuild) restores the original
 //     TEXT and per-author attribution exactly (plain `applyEdit`-undo, see
@@ -342,6 +360,15 @@ function remapEntry(e, remap) {
 
 export class WgEditor {
   constructor() {
+    // Capability marker (Task 6 review fix wave — see file header): this
+    // mock backs every block with exactly one line, so a fresh block's
+    // content-start position IS where `blockAt()` first reaches its index.
+    // The real wasm editor has no such property (`undefined`), which
+    // `table-ops.js`'s `emptyCellInsertPos` treats as its sentinel/token
+    // block model default (content is one position AFTER that, past the
+    // open token) — never read `this.blockModel` to mean "the mock", only
+    // ever compare it against `'newline'` specifically.
+    this.blockModel = 'newline';
     this.load('', 0);
   }
 
@@ -401,9 +428,29 @@ export class WgEditor {
     const deletedText = this.doc.slice(from, to);
     const { deletedSpans } = spliceRuns(this.pieces, from, to, deletedText, insertRuns);
     // Must run before spliceLineStarts mutates this.lineStarts — see spliceKinds.
-    const editStartLine = lineIndexOf(this.lineStarts, from);
     const endLine = lineIndexOf(this.lineStarts, to);
     const linesBefore = this.lineStarts.length;
+    const docLenBefore = this.doc.length;
+    // Snapshot each table's own CHARACTER range — [start, end], both
+    // inclusive of the table's own boundary/separator characters — against
+    // the PRE-edit `this.lineStarts`/doc length, before spliceLineStarts
+    // mutates the array in place below. `end` is the position of the
+    // table's own trailing separator (one less than the next line's start),
+    // not that next line's start itself: islandCharRange deliberately stops
+    // ONE SHORT of consuming it (leaving it for whatever follows to inherit
+    // as ITS OWN opening token — see view.js's doc comment), so a delete
+    // that removes exactly a table's islandCharRange never reaches past
+    // this `end` either — using the next line's start instead would make a
+    // real full-table delete (Task 6 hand-off's own probe/case 4) fail to
+    // register as "fully consumed" (see mock.test.mjs's registry tests).
+    const tableRanges = this.tables.map((t) => {
+      const afterLine = t.startLine + t.rows * t.cols;
+      return {
+        t,
+        start: this.lineStarts[t.startLine],
+        end: afterLine < linesBefore ? this.lineStarts[afterLine] - 1 : docLenBefore,
+      };
+    });
     spliceKinds(this.kinds, this.lineStarts, from, to, text);
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
@@ -411,26 +458,28 @@ export class WgEditor {
     // Table registrations: shift ones that live entirely after the edited
     // region by the same line-count delta the edit produced (mirrors
     // spliceLineStarts's own shift-in-place trick), and DROP ones whose
-    // entire backing line range [startLine, startLine+rows*cols) was
-    // consumed by this edit — its old line slots don't exist anymore, and
-    // _flatEntries() keys purely off startLine, so leaving the stale entry
-    // in place would "ghost" a TABLE/ROW/CELL wrapper onto whatever
+    // whole character range was consumed by an ACTUAL deletion (`to > from`
+    // — a zero-width edit, e.g. typing inside a cell, never drops anything,
+    // regardless of where it lands) that starts at or before the table's
+    // own start and ends at or after the table's own end. Char-range based,
+    // not line-index based (Task 6 review fix wave): a line-index-only
+    // check can't distinguish "this edit deleted the table's own lines"
+    // from "this edit is a zero-width insert that merely LANDS on the
+    // table's one-and-only line" (a 1x1 table's sole cell) — the latter
+    // must never drop the registration. _flatEntries() keys purely off
+    // startLine, so leaving a stale entry in place after a genuine full
+    // removal would "ghost" a TABLE/ROW/CELL wrapper onto whatever
     // unrelated line ends up at that startLine post-edit (Task 6 hand-off:
     // this is what made blockAt non-monotonic past a deleted table before
-    // this fix). Containment is checked against the PRE-edit line indices
-    // (editStartLine/endLine above), independent of what got inserted — even
-    // a same-line-count replacement destroys the old lines' identity, since
-    // spliceLineStarts always rebuilds the touched span from scratch. A
-    // table only PARTIALLY overlapping the edited region (some but not all
-    // of its lines touched) is a separate, pre-existing gap — see file
-    // header — and is deliberately left untouched here, same as before this
-    // fix: only whole-table containment is handled.
+    // that fix). A table only PARTIALLY overlapping the edited region (some
+    // but not all of its lines touched) is a separate, pre-existing gap —
+    // see file header — and is deliberately left untouched here, same as
+    // before this fix: only whole-table containment is handled.
     const lineDelta = this.lineStarts.length - linesBefore;
     if (this.tables.length) {
       const kept = [];
-      for (const t of this.tables) {
-        const tLastLine = t.startLine + t.rows * t.cols - 1;
-        if (editStartLine <= t.startLine && tLastLine <= endLine) continue; // fully consumed — drop
+      for (const { t, start, end } of tableRanges) {
+        if (to > from && from <= start && to >= end) continue; // fully consumed by an actual deletion — drop
         if (lineDelta !== 0 && t.startLine > endLine) t.startLine += lineDelta; // entirely after — shift
         kept.push(t);
       }

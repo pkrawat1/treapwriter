@@ -20,7 +20,8 @@ import assert from 'node:assert/strict';
 import { WgEditor, BLOCK_KINDS } from '../src/mock-editor.js';
 import { computeIslandCharRange } from '../src/view.js';
 import { tableModel } from '../src/plugins/table-model.js';
-import { insertRow, insertCol, deleteRow, deleteCol, deleteTable } from '../src/plugins/table-ops.js';
+import { TABLE } from '../src/canvas/layout.js';
+import { insertRow, insertCol, deleteRow, deleteCol, deleteTable, emptyCellInsertPos } from '../src/plugins/table-ops.js';
 
 function fakeView(ed, authorId) {
   const view = {
@@ -212,6 +213,7 @@ describe('table-ops: deleteRow', () => {
     ed.insertTable(ed.len(), 1, 3, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
     const preDoc = ed.text(0, ed.len());
+    const preHash = ed.docHash();
     const model = modelAt(ed, 1);
     assert.equal(model.rows, 1);
 
@@ -219,8 +221,15 @@ describe('table-ops: deleteRow', () => {
     const { caretPos } = deleteRow(v, model, 1, 0);
 
     assert.equal(ed.text(0, ed.len()), preDoc, 'doc unchanged');
+    assert.equal(ed.docHash(), preHash, 'a true no-op changes nothing at all, not even authorship');
     assert.equal(v.refreshCalls, 0, 'a true no-op does not even trigger a repaint');
-    assert.equal(caretPos, ed.lineStarts[ed.tables[0].startLine], "reports the table's (unchanged) first cell position");
+    // Public API only: the table's own first cell's entryIdx (relative to
+    // blocks(1, ...), same +firstIdx convention as modelAt/gridText above)
+    // through the same portable emptyCellInsertPos the implementation uses —
+    // not `ed.lineStarts[ed.tables[0].startLine]`, which reaches into the
+    // mock's private fields.
+    const expected = emptyCellInsertPos(ed, 1 + model.grid[0][0].entryIdx);
+    assert.equal(caretPos, expected, "reports the table's (unchanged) first cell position");
   });
 });
 
@@ -246,6 +255,7 @@ describe('table-ops: deleteCol', () => {
     ed.insertTable(ed.len(), 3, 1, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
     const preDoc = ed.text(0, ed.len());
+    const preHash = ed.docHash();
     const model = modelAt(ed, 1);
     assert.equal(model.cols, 1);
 
@@ -253,6 +263,7 @@ describe('table-ops: deleteCol', () => {
     deleteCol(v, model, 1, 0);
 
     assert.equal(ed.text(0, ed.len()), preDoc);
+    assert.equal(ed.docHash(), preHash, 'a true no-op changes nothing at all, not even authorship');
     assert.equal(v.refreshCalls, 0);
   });
 });
@@ -356,5 +367,128 @@ describe('table-ops: doc-start / doc-end edges (case 6)', () => {
     assert.equal(ed.text(0, ed.len()), 'a');
     assert.equal(ed.blockCount(), 1);
     assert.equal(caretPos, 1);
+  });
+});
+
+// --- Task 6 review fix wave (HIGH-1): refill positions must come from a
+// portable, re-derived mechanism (blockAt + tableModel + emptyCellInsertPos),
+// never fixed arithmetic on insertAt — the mock's one-newline-per-block
+// layout made `insertAt + k` numerically coincide with the correct answer,
+// which is exactly why it went undetected against the mock and corrupted
+// documents on the real wasm backend (sentinel/token block layout) instead.
+describe('table-ops: mechanism (Task 6 review fix wave, HIGH-1)', () => {
+  test('mechanism: every refill position is derived from a freshly recomputed cell index at the moment of that fill, not fixed insertAt+k arithmetic', () => {
+    const ed = buildFilledMidDocTable(); // x/[[a,b],[c,d]] (author 7)/y
+    const model = modelAt(ed, 1);
+    const v = fakeView(ed, 3);
+    // Mirrors insertRow(at=1)'s own grid transform exactly, so this test
+    // knows which text belongs at which (r,c) independent of table-ops.js's
+    // internals.
+    const newRows = [
+      ['a', 'b'],
+      ['', ''],
+      ['c', 'd'],
+    ];
+
+    // Captured the moment insertTable returns (before any refill) — the
+    // SAME re-derivation findFreshTable performs, done independently here
+    // rather than importing that (unexported) helper.
+    let fresh = null;
+    const realInsertTable = ed.insertTable.bind(ed);
+    ed.insertTable = (pos, rows, cols, author, timeMs) => {
+      const result = realInsertTable(pos, rows, cols, author, timeMs);
+      const idx0 = ed.blockAt(pos);
+      let tableIdx = idx0;
+      for (let i = idx0; i >= 0 && i >= idx0 - 3; i--) {
+        const [entry] = ed.blocks(i, i + 1);
+        if (entry && entry.kind === TABLE) {
+          tableIdx = i;
+          break;
+        }
+      }
+      const span = 1 + rows * (1 + 2 * cols);
+      fresh = { tableIdx, grid: tableModel(ed.blocks(tableIdx, tableIdx + span), 0).grid };
+      return result;
+    };
+
+    // For each refill call, checked LIVE (before it lands) against
+    // emptyCellInsertPos of its cell's stable entryIdx: this is the only
+    // valid way to check it, since a LATER (lower-k) fill shifts the
+    // positions of cells filled EARLIER (higher-k) — recomputing once at
+    // the very end and comparing against the whole call history would be
+    // comparing positions from different points in time.
+    const checked = [];
+    const realApplyEdit = ed.applyEdit.bind(ed);
+    ed.applyEdit = (from, to, text, author, timeMs, marks) => {
+      if (fresh && from === to && text) {
+        outer: for (let r = 0; r < newRows.length; r++) {
+          for (let c = 0; c < newRows[r].length; c++) {
+            if (newRows[r][c] === text) {
+              const absIdx = fresh.tableIdx + fresh.grid[r][c].entryIdx;
+              checked.push({ text, from, expected: emptyCellInsertPos(ed, absIdx) });
+              break outer;
+            }
+          }
+        }
+      }
+      return realApplyEdit(from, to, text, author, timeMs, marks);
+    };
+
+    insertRow(v, model, 1, 1);
+    ed.insertTable = realInsertTable;
+    ed.applyEdit = realApplyEdit;
+
+    assert.equal(checked.length, 4, 'all 4 non-empty refills (a, b, c, d) were observed');
+    for (const { text, from, expected } of checked) {
+      assert.equal(from, expected, `fill of "${text}" at ${from} must equal emptyCellInsertPos of its recomputed cell (${expected})`);
+    }
+  });
+
+  test('multi-length refill: cells with differing text lengths survive insertRow, back-to-front, in the right places', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    ed.applyEdit(ed.lineStarts[1], ed.lineStarts[1], 'a', 7, 0);
+    ed.applyEdit(ed.lineStarts[2], ed.lineStarts[2], 'bb', 7, 0);
+    ed.applyEdit(ed.lineStarts[3], ed.lineStarts[3], 'ccc', 7, 0);
+    ed.applyEdit(ed.lineStarts[4], ed.lineStarts[4], 'dddddd', 7, 0);
+    const model = modelAt(ed, 1);
+    assert.deepEqual(gridText(model), [
+      ['a', 'bb'],
+      ['ccc', 'dddddd'],
+    ]);
+
+    const v = fakeView(ed, 3);
+    insertRow(v, model, 1, 1);
+
+    const m2 = modelAt(ed, 1);
+    assert.deepEqual(gridText(m2), [
+      ['a', 'bb'],
+      ['', ''],
+      ['ccc', 'dddddd'],
+    ]);
+  });
+
+  test('multi-length refill: cells with differing text lengths survive deleteCol, back-to-front, in the right places', () => {
+    const ed = new WgEditor();
+    ed.load('x\n', 1);
+    ed.insertTable(ed.len(), 2, 2, 1, 0);
+    ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
+    ed.applyEdit(ed.lineStarts[1], ed.lineStarts[1], 'p', 7, 0);
+    ed.applyEdit(ed.lineStarts[2], ed.lineStarts[2], 'r', 7, 0);
+    ed.applyEdit(ed.lineStarts[3], ed.lineStarts[3], 'qqqq', 7, 0);
+    ed.applyEdit(ed.lineStarts[4], ed.lineStarts[4], 'ssssss', 7, 0);
+    const model = modelAt(ed, 1);
+    assert.deepEqual(gridText(model), [
+      ['p', 'r'],
+      ['qqqq', 'ssssss'],
+    ]);
+
+    const v = fakeView(ed, 3);
+    deleteCol(v, model, 1, 1); // remove col 1 ("r", "ssssss")
+
+    const m2 = modelAt(ed, 1);
+    assert.deepEqual(gridText(m2), [['p'], ['qqqq']]);
   });
 });

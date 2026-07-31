@@ -8,6 +8,8 @@
 // there is nothing to preserve even if we wanted to. Core-native row/col ops
 // are the documented follow-up that removes this trade-off.
 import { TABLE, ROW, CELL, PARAGRAPH } from '../canvas/layout.js';
+import { bisectBlockOpen } from '../view.js';
+import { tableModel } from './table-model.js';
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -15,6 +17,21 @@ function clamp(n, lo, hi) {
 
 function gridTexts(model) {
   return model.grid.map((row) => row.map((cell) => (cell ? cell.text : '')));
+}
+
+// Capability-detected undo grouping (mirrors clipboard.js's `applyIR`, which
+// guards `beginUndoGroup`/`endUndoGroup` the same way for the identical
+// reason): an older backend without grouping still gets correct results
+// here, just at its old per-call undo granularity, degrading gracefully
+// instead of throwing on a missing method.
+function withUndoGroup(editor, fn) {
+  const canGroup = typeof editor.beginUndoGroup === 'function' && typeof editor.endUndoGroup === 'function';
+  if (canGroup) editor.beginUndoGroup();
+  try {
+    return fn();
+  } finally {
+    if (canGroup) editor.endUndoGroup();
+  }
 }
 
 // The table's first cell's CURRENT content-start position, derived from
@@ -29,6 +46,64 @@ function gridTexts(model) {
 function firstCellStart(v, firstIdx, span) {
   const { from } = v.islandCharRange(firstIdx, span);
   return firstIdx === 0 ? from : from + 1;
+}
+
+// Portable "where does an EMPTY cell's content start" position (Task 6
+// review fix wave — HIGH-1). This is NOT the same on every backend:
+// mock-editor.js backs every block with exactly one line, so the leftmost
+// position whose blockAt() reaches a block's index (`bisectBlockOpen`) IS
+// that block's content start. The real wasm core instead wraps each block
+// in open/close sentinel tokens (see wordgard-core's editor.rs test
+// `typing_enter_inside_a_cell_splits_within_the_cell`), so that SAME
+// bisection lands on the OPEN token, one position before the actual
+// content — the identical institutionalized asymmetry view.js's `_posFromXY`
+// already special-cases for a click into an empty CELL (see its comment)
+// and mock-editor.js's file header documents as the "+1 nudge" bullet.
+// `editor.blockModel === 'newline'` is the mock's own capability marker for
+// "I'm the one-line-per-block backend"; its absence (real wasm editor has no
+// such property) is the token-model default. Reuses `bisectBlockOpen`
+// (exported from view.js for exactly this) rather than duplicating the
+// bisection.
+export function emptyCellInsertPos(editor, absIdx) {
+  return bisectBlockOpen(editor, absIdx) + (editor.blockModel === 'newline' ? 0 : 1);
+}
+
+// Re-derives a just-inserted table's TABLE entry index and a fresh
+// `tableModel` over it, from nothing but the character position it was
+// inserted at. Needed because a fresh table's cells are NOT at
+// `entryIdx = fixed arithmetic offset from insertAt` in general — that
+// arithmetic only ever held for the mock's single-newline block layout (see
+// `emptyCellInsertPos`) — so cell positions must be located the same
+// backend-agnostic way any other caret math in this codebase does: via
+// `blockAt` + `blocks()`, never invented from the edit's own byte offsets.
+//
+// `blockAt(insertAt)` can land on the TABLE entry itself, a ROW, the first
+// CELL, or — on the real core, whose `blockAt` returns the DEEPEST block
+// containing a position (mock-editor.js's file header documents the mock's
+// own deliberate divergence from this) — the first CELL's PARAGRAPH
+// duplicate, one level deeper still. Derived directly against the mock:
+// inserting at a table's own start resolves `blockAt` to the first CELL,
+// exactly 2 entries after the TABLE entry (TABLE, ROW, CELL) — walking back
+// up to 3 covers that AND the real core's one-deeper PARAGRAPH-duplicate
+// case (3 back: TABLE, ROW, CELL, PARAGRAPH-dup).
+function findFreshTable(editor, insertAt, rows, cols) {
+  const idx0 = editor.blockAt(insertAt);
+  let tableIdx = idx0;
+  for (let i = idx0; i >= 0 && i >= idx0 - 3; i--) {
+    const [entry] = editor.blocks(i, i + 1);
+    if (entry && entry.kind === TABLE) {
+      tableIdx = i;
+      break;
+    }
+  }
+  // Exact window, not "fetch to end": the flat-entry shape a table produces
+  // (1 TABLE + per row [1 ROW + per cell [1 CELL + 1 duplicate]]) is the
+  // same shared, backend-agnostic contract `tableModel`/Task 1's span
+  // derivation already rely on, so this is knowable in advance from
+  // rows/cols alone — keeps this O(table size), never O(document).
+  const span = 1 + rows * (1 + 2 * cols);
+  const entries = editor.blocks(tableIdx, tableIdx + span);
+  return { tableIdx, model: tableModel(entries, 0) };
 }
 
 // Shared rebuild-in-undo-group algorithm (spec §2, "Structural ops (v1):
@@ -59,31 +134,37 @@ function rebuild(v, model, firstIdx, newRows) {
   const rows = newRows.length;
   const cols = rows ? newRows[0].length : 0;
 
-  editor.beginUndoGroup();
-  const { from, to } = v.islandCharRange(firstIdx, model.span);
-  const bridge = firstIdx === 0 ? '' : '\n';
-  editor.applyEdit(from, to, bridge, author, now);
-  const insertAt = Math.min(from + bridge.length, editor.len());
-  editor.insertTable(insertAt, rows, cols, author, now);
+  const caretPos = withUndoGroup(editor, () => {
+    const { from, to } = v.islandCharRange(firstIdx, model.span);
+    const bridge = firstIdx === 0 ? '' : '\n';
+    editor.applyEdit(from, to, bridge, author, now);
+    const insertAt = Math.min(from + bridge.length, editor.len());
+    editor.insertTable(insertAt, rows, cols, author, now);
 
-  // Fresh cells from insertTable are always empty single-line entries
-  // starting contiguously at insertAt, row-major (cell k's content-start is
-  // insertAt+k while it stays empty — insertTable's own inserted text is
-  // exactly (n-1) newlines joined between n empty cells, verified against
-  // mock-editor.js's insertTable). Filling back-to-front (last cell first)
-  // means each fill's insert point is never shifted by a LATER
-  // (already-processed, higher-k) fill — positions for lower k are only
-  // ever affected by inserts at or after them — so no re-derivation of cell
-  // positions via tableModel/blocks() is needed after the insert.
-  for (let k = rows * cols - 1; k >= 0; k--) {
-    const text = newRows[Math.floor(k / cols)][k % cols];
-    if (!text) continue;
-    const pos = insertAt + k;
-    editor.applyEdit(pos, pos, text, author, now);
-  }
-  editor.endUndoGroup();
+    // Re-locate the fresh table's real cell entry indices (portable across
+    // backends — see findFreshTable's doc comment) rather than assuming any
+    // fixed arithmetic relationship to insertAt.
+    const { tableIdx, model: freshModel } = findFreshTable(editor, insertAt, rows, cols);
+    const caret = emptyCellInsertPos(editor, tableIdx + freshModel.grid[0][0].entryIdx);
+
+    // Fresh cells are all empty at this point, so `emptyCellInsertPos` gives
+    // a valid insert position for every one of them regardless of fill
+    // order — but filling back-to-front (last cell first) means a fill's
+    // insertion point is never itself shifted by a LATER (already-
+    // processed, higher-k) fill, so no re-derivation is needed mid-loop.
+    for (let k = rows * cols - 1; k >= 0; k--) {
+      const r = Math.floor(k / cols);
+      const c = k % cols;
+      const text = newRows[r][c];
+      if (!text) continue;
+      const pos = emptyCellInsertPos(editor, tableIdx + freshModel.grid[r][c].entryIdx);
+      editor.applyEdit(pos, pos, text, author, now);
+    }
+    return caret;
+  });
+
   v.refresh();
-  return { caretPos: insertAt };
+  return { caretPos };
 }
 
 export function insertRow(v, model, firstIdx, at) {
@@ -121,36 +202,38 @@ export function deleteCol(v, model, firstIdx, at) {
   return rebuild(v, model, firstIdx, texts);
 }
 
-// Not a rebuild — one plain delete IS one undo step already, so no
-// beginUndoGroup/endUndoGroup is needed for that alone; it's still used here
-// so the (non-undo-reversible) kind repair below stays visually grouped with
-// its edit. Doc-start tables have no preceding separator for `from` to fold
-// in (islandCharRange's doc comment), so the surviving head block keeps the
-// DELETED table's own kind (CELL/ROW/TABLE) unless repaired — same gap
-// view.js's _deleteRange documents/fixes for canvas-driven deletes;
-// table-ops.js doesn't route through that method (its view-like arg has no
-// _deleteRange), so it repeats the repair here.
+// Not a rebuild — one plain delete IS one undo step already, so grouping is
+// not needed for that alone; it's still used here (capability-detected, same
+// as `rebuild`) so the (non-undo-reversible) kind repair below stays
+// visually grouped with its edit. Doc-start tables have no preceding
+// separator for `from` to fold in (islandCharRange's doc comment), so the
+// surviving head block keeps the DELETED table's own kind (CELL/ROW/TABLE)
+// unless repaired — same gap view.js's _deleteRange documents/fixes for
+// canvas-driven deletes; table-ops.js doesn't route through that method (its
+// view-like arg has no _deleteRange), so it repeats the repair here.
 export function deleteTable(v, model, firstIdx) {
   const editor = v.editor;
   const author = v.authorId();
   const now = Date.now();
-  const { from, to } = v.islandCharRange(firstIdx, model.span);
 
-  editor.beginUndoGroup();
-  editor.applyEdit(from, to, '', author, now);
-  if (
-    from === 0 &&
-    typeof editor.blockKind === 'function' &&
-    typeof editor.setBlockKind === 'function' &&
-    [TABLE, ROW, CELL].includes(editor.blockKind(0))
-  ) {
-    // Not undo-reversible in this mock (setBlockKind isn't wired into
-    // undo/redo — documented mock limitation, mock-editor.js's file header);
-    // acceptable for v1, same limitation view.js's own _deleteRange already
-    // lives with.
-    editor.setBlockKind(0, 0, PARAGRAPH, author, now);
-  }
-  editor.endUndoGroup();
+  const caretPos = withUndoGroup(editor, () => {
+    const { from, to } = v.islandCharRange(firstIdx, model.span);
+    editor.applyEdit(from, to, '', author, now);
+    if (
+      from === 0 &&
+      typeof editor.blockKind === 'function' &&
+      typeof editor.setBlockKind === 'function' &&
+      [TABLE, ROW, CELL].includes(editor.blockKind(0))
+    ) {
+      // Not undo-reversible in this mock (setBlockKind isn't wired into
+      // undo/redo — documented mock limitation, mock-editor.js's file
+      // header); acceptable for v1, same limitation view.js's own
+      // _deleteRange already lives with.
+      editor.setBlockKind(0, 0, PARAGRAPH, author, now);
+    }
+    return from; // the merge point, captured BEFORE the edit changes the doc
+  });
+
   v.refresh();
-  return { caretPos: from };
+  return { caretPos };
 }
