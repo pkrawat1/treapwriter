@@ -364,6 +364,21 @@ label.inline {
   width: 1px;
 }
 
+/* Widget islands (tables/math/images — plugin `widgets` capability):
+   click-through by default so empty layer space never blocks the canvas
+   underneath; only a mounted island's own root element (a direct child)
+   captures pointer events for its own interactions. */
+.wg-editor-widgets {
+  position: absolute;
+  inset: 0 0 auto 0;
+  pointer-events: none;
+}
+
+.wg-editor-widgets > * {
+  pointer-events: auto;
+  position: absolute;
+}
+
 .wg-editor-a11y {
   position: absolute;
   width: 1px;
