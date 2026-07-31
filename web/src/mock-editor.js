@@ -87,9 +87,30 @@
 //     restored table therefore reads back as plain paragraphs, one per old
 //     line, not as a re-nested TABLE/ROW/CELL tree — same class of gap as
 //     `setBlockKind` not being wired into undo/redo (a few bullets up):
-//     text/authorship round-trips exactly, structure does not.
-//     `docHash()` is unaffected either way (it hashes text + live spans only,
-//     never `kinds`/`tables`), so undo-equality checks built on it stay valid.
+//     text/authorship round-trips exactly, structure does not. `docHash()`
+//     itself never reads `kinds`/`tables` either way (see next bullet for a
+//     SEPARATE reason it can still diverge on text/authorship it DOES read).
+//   - `docHash()` hashes `this.pieces` RAW, without the same "re-coalesce
+//     live-adjacent-but-tombstone-separated runs" step `_rows()` performs for
+//     rendering (see `_rows`'s own comment on this). A piece that was
+//     originally coalesced (e.g. a line loaded as one string, one author) but
+//     later gets SPLIT by an edit — any edit landing strictly inside it, not
+//     just a table-related one — stays split into smaller array entries even
+//     after that edit is undone, once a tombstone sits between the two
+//     halves: `coalesceAround` only ever merges pieces immediately adjacent
+//     in the array, and the tombstone blocks that. Net effect: `docHash()`
+//     can report two documents as different even though their text AND
+//     effective per-position authorship (what `blocks()`/`textContent()`
+//     would show) are identical — confirmed with a minimal, table-free
+//     repro (`load('ab'); insert 'X' of a different author at position 1;
+//     undo()` — 'a' and 'b' never re-merge into their original one-piece
+//     run). Undo-equality checks that need to be robust to this should
+//     compare `text()`/`blocks()` output, not raw `docHash()`, UNLESS the
+//     edit's boundary is known to land on an already-existing piece boundary
+//     (e.g. a doc-start island, where there's nothing before it to split) —
+//     see table-ops.test.mjs's case 1 vs 1b for both sides of this
+//     distinction. Flagged as a follow-up; not fixed here (general, not
+//     table-specific — out of Task 6's scope).
 //   - Because of the synthesized TABLE/ROW/PARAGRAPH-duplicate entries,
 //     `blocks()`/`blockCount()`/`blockAt()` operate in the same *flat entry
 //     index* space as the real wasm build (see `_flatEntries`), which no
