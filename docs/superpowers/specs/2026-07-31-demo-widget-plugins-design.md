@@ -53,9 +53,12 @@ A plugin may declare `widgets: { match, create }`:
 ```js
 widgets: {
   // Called during the measure pass, only for visible entries, in plugin
-  // registration order (first claim wins). Return null to decline, or
-  // {span} to claim entries [i, i+span).
-  match(entries, i, view) -> { span: number } | null,
+  // registration order (first claim wins). Return null to decline, {span}
+  // to claim entries [i, i+span), or {span, incomplete: true} when span is
+  // only a lower bound — the window was cut mid-structure and the resolver
+  // keeps extending before deciding (required for a table a window-
+  // truncated fetch can't yet see the end of).
+  match(entries, i, view) -> { span: number, incomplete?: true } | null,
   // Called once per mounted island. Returns the instance contract.
   create(view) -> {
     el,                       // root element, position:absolute, view owns top/left
@@ -117,9 +120,12 @@ View-side mechanics:
 - **A11y:** islands are real DOM (real `<table>`, `<img alt>`, math elements
   with `aria-label`), so they're inherently accessible; the offscreen a11y
   mirror skips claimed ranges to avoid double announcement.
-- **Perf:** claims are computed only for visible entries (regex on short
-  paragraph text, O(viewport) per paint); island count is viewport-bounded.
-  The 10 MB doc path is unaffected — no islands, no cost.
+- **Perf:** claims are computed over the extended entry window described
+  above (backward to a structure boundary, forward to each claim's true
+  span), not just the visible range — O(window) = O(viewport + cap) per
+  paint, bounded regardless of document size since the window never grows
+  past the 1024-entry cap in either direction; island count is
+  viewport-bounded. The 10 MB doc path is unaffected — no islands, no cost.
 
 ### 2. Table plugin (`plugins/table-widget.js`) — the headline
 
@@ -211,7 +217,9 @@ node-tested; DOM shells thin:
   `cargo test --workspace` untouched by design — no Rust changes).
 - Browser verification on the demo (launch config `wordgard-demo`): insert
   each widget, edit cells, resize a column, structural ops + single undo,
-  math/image editing, code highlighting, 10 MB doc + monkey unaffected.
+  math/image editing, code highlighting, 10 MB doc + monkey unaffected
+  (verified controller-run, post-plan: 10,678,298-char doc, monkey clean,
+  steady-state paint 0.8–4.7 ms with plugins active — progress.md).
 
 ## Out of scope (v1)
 
