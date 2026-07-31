@@ -233,6 +233,18 @@ test('decoTextColor: a fill-only class mixed with a color class -> the color win
   assert.equal(decoTextColor(['wg-search-match', 'wg-code-kw'], styles), '#c586c0');
 });
 
+test('decoTextColor: a trailing fill-only class does not clear an earlier color', () => {
+  // Pins that resolution never unconditionally reassigns per iteration —
+  // only classes carrying a `color` update the running result, so a
+  // fill-only class (e.g. search-match) coming AFTER a color class in
+  // decoCls order must not null it back out.
+  const styles = {
+    'wg-code-kw': { color: '#c586c0' },
+    'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
+  };
+  assert.equal(decoTextColor(['wg-code-kw', 'wg-search-match'], styles), '#c586c0');
+});
+
 // --- isCellDuplicate ------------------------------------------------------------
 
 test('isCellDuplicate: PARAGRAPH one deeper right after a CELL is the duplicate', () => {
