@@ -221,6 +221,21 @@ impl StructureIndex {
         StructureIndex::from_entries(entries, patchable)
     }
 
+    /// Index of top-level sibling blocks given as `(open, close)` pairs in
+    /// order, for a caller that just wrote that sentinel sequence itself.
+    pub(crate) fn flat(spans: &[(usize, usize)]) -> Self {
+        let entries = spans
+            .iter()
+            .map(|&(pos, close)| Entry {
+                pos,
+                close,
+                depth: 0,
+                up: 0,
+            })
+            .collect();
+        StructureIndex::from_entries(entries, true)
+    }
+
     fn from_entries(entries: Vec<Entry>, patchable: bool) -> Self {
         let mut idx = StructureIndex {
             chunks: to_chunks(entries),

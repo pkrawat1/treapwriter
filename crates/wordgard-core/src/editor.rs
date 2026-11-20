@@ -148,14 +148,15 @@ impl Editor {
             .filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE)
             .collect();
         let mut content = String::new();
-        let mut open_positions: Vec<usize> = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut units = 0usize;
         for part in clean.split('\n') {
-            open_positions.push(units);
+            let open = units;
             content.push(SENTINEL_OPEN);
             units += 1;
             content.push_str(part);
             units += part.encode_utf16().count();
+            spans.push((open, units));
             content.push(SENTINEL_CLOSE);
             units += 1;
         }
@@ -164,7 +165,7 @@ impl Editor {
         self.authors = AuthorTree::new(TREE_SEED);
         self.authors.seed_initial(self.doc.len(), author);
         self.blocks = BlockTree::new();
-        for pos in open_positions {
+        for &(pos, _) in &spans {
             self.blocks.insert(pos, PARAGRAPH);
         }
         self.history.clear();
@@ -172,6 +173,12 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        // The structure is flat paragraphs whose spans are already known, so
+        // the first render after loading a big doc skips the full scan.
+        *self.structure_cache.get_mut() = StructureCache {
+            revision: self.doc_revision,
+            index: StructureIndex::flat(&spans),
+        };
     }
 
     // -- core apply ---------------------------------------------------------

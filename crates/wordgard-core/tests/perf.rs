@@ -61,7 +61,7 @@ fn repeated_blocks_viewport_calls_are_cheap_after_first() {
     e.load(&text, 1);
     assert!(e.block_count() >= 10_000);
 
-    // First call pays the O(doc length) scan and populates the cache.
+    // Warm-up call, kept out of the timed loop.
     let _ = e.blocks(0, 20);
 
     // Steady state: 5000 more viewport calls with no edits in between.

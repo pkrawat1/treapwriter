@@ -72,7 +72,7 @@ fn first_block_query_after_edit_on_10m_doc() {
         load
     );
     let (_, cold) = time(|| e.block_at(0));
-    println!("cold first block_at (full scan): {cold:?}");
+    println!("first block_at after load: {cold:?}");
 
     let mut worst = Duration::ZERO;
     let mut t = 1.0;

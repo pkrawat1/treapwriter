@@ -265,3 +265,16 @@ fn typing_enter_backspace_and_tables_patch_without_rebuild() {
     assert!(live(&e), "undo/redo");
     check(&e);
 }
+
+/// `load` knows the flat paragraph structure it creates, so the first render
+/// of a freshly loaded big doc should not pay a whole-document scan.
+#[test]
+fn load_builds_the_index_without_a_scan() {
+    let mut e = Editor::new();
+    e.load("a\n\u{1F680}b\n\nc", 1);
+    assert!(live(&e));
+    check(&e);
+    e.load("", 1);
+    assert!(live(&e));
+    check(&e);
+}

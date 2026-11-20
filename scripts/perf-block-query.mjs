@@ -24,7 +24,7 @@ ed.load(generate(10), 0);
 console.log(`doc: ${(ed.len() / 1e6).toFixed(2)}M units, ${ed.blockCount()} blocks, load ${ms(t)} ms`);
 t = performance.now();
 ed.blockAt(0);
-console.log(`cold blockAt (full scan): ${ms(t)} ms`);
+console.log(`first blockAt after load: ${ms(t)} ms`);
 
 // A position inside text, not on a sentinel, at or after `target`.
 function inText(target) {
