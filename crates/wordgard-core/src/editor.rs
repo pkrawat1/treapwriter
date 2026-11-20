@@ -195,6 +195,9 @@ struct TypingRun {
     /// Where the next edit must land to continue the run: the end of the
     /// last insert, or the left edge of the deleted span.
     edge: usize,
+    /// Where the run's text begins (`edge` for a delete run), so a remote
+    /// batch can tell whether it landed inside the run.
+    start: usize,
     time_ms: f64,
     /// `History::generation()` right after the run's last entry was
     /// recorded; any other history change since then ends the run.
@@ -726,14 +729,21 @@ impl Editor {
         if continues {
             self.history.merge_top_two();
         }
-        let edge = match kind {
-            TypingKind::Insert => s.from + s.ins_len,
-            TypingKind::Delete => s.from,
+        let (edge, start) = match kind {
+            TypingKind::Insert => {
+                let start = match &self.typing {
+                    Some(r) if continues => r.start,
+                    _ => s.from,
+                };
+                (s.from + s.ins_len, start)
+            }
+            TypingKind::Delete => (s.from, s.from),
         };
         self.typing = Some(TypingRun {
             author,
             kind,
             edge,
+            start,
             time_ms,
             generation: self.history.generation(),
         });
@@ -1801,6 +1811,11 @@ impl Editor {
             return positions.to_vec();
         }
 
+        let run_live = self
+            .typing
+            .as_ref()
+            .is_some_and(|r| r.generation == self.history.generation());
+
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
         let (u_new, r_applied) =
@@ -1819,6 +1834,7 @@ impl Editor {
         }
         self.history.rebase_over(&applied);
         self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
+        self.rebase_typing_run(run_live, &applied);
 
         positions
             .iter()
@@ -1847,6 +1863,35 @@ impl Editor {
                 Some(s)
             }
             _ => None,
+        }
+    }
+
+    /// Keep the typing run open across a remote batch that leaves its text
+    /// in one piece, so a peer typing elsewhere does not split every local
+    /// keystroke into its own undo press. Remote text inside the run (or a
+    /// remote delete of part of it) ends the run: one press would then undo
+    /// the local text around remote text it leaves behind. The start maps
+    /// after and the edge before a remote insert on them, so remote text
+    /// at either end counts as outside.
+    fn rebase_typing_run(&mut self, live: bool, applied: &[Step]) {
+        let generation = self.history.generation();
+        let Some(run) = self.typing.as_mut().filter(|_| live) else {
+            self.typing = None;
+            return;
+        };
+        let (mut start, mut edge) = (run.start, run.edge);
+        for s in applied {
+            if let Step::Replace(cs) = s {
+                start = cs.map_pos(start, Assoc::After);
+                edge = cs.map_pos(edge, Assoc::Before);
+            }
+        }
+        if edge.checked_sub(start) == Some(run.edge - run.start) {
+            run.start = start;
+            run.edge = edge;
+            run.generation = generation;
+        } else {
+            self.typing = None;
         }
     }
 
@@ -3095,7 +3140,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_batch_breaks_the_typing_run() {
+    fn a_remote_batch_outside_the_typing_run_keeps_it_open() {
         let mut a = Editor::new();
         a.load("hello", 1);
         let mut b = Editor::new();
@@ -3105,11 +3150,57 @@ mod tests {
 
         a.set_undo_coalesce_ms(500.0);
         a.apply_edit(6, 6, "1", 1, 0.0, None);
-        a.collab_receive(batch, false, &[]);
+        let caret = a.collab_receive(batch, false, &[7]);
+        assert_eq!(caret, vec![8]);
         a.apply_edit(8, 8, "2", 1, 10.0, None);
         assert_eq!(a.text_content(0, a.len()), "Xhello12");
         a.undo().unwrap();
-        assert_eq!(a.text_content(0, a.len()), "Xhello1");
+        assert_eq!(a.text_content(0, a.len()), "Xhello");
+        assert!(a.undo().is_none());
+    }
+
+    #[test]
+    fn a_remote_batch_keeps_a_backspace_run_open() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "X", 2, 0.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.set_undo_coalesce_ms(500.0);
+        a.apply_edit(5, 6, "", 1, 0.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(5, 6, "", 1, 10.0, None);
+        assert_eq!(a.text_content(0, a.len()), "Xhel");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "Xhello");
+    }
+
+    #[test]
+    fn remote_text_inside_the_typing_run_ends_it() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        a.set_undo_coalesce_ms(500.0);
+
+        a.apply_edit(6, 6, "1", 1, 0.0, None);
+        let mine = a.collab_sendable().unwrap().batch;
+        b.collab_receive(mine.clone(), false, &[]);
+        a.collab_receive(mine, true, &[]);
+        // The peer types after the "1" while "2" is still unconfirmed here.
+        b.apply_edit(7, 7, "X", 2, 5.0, None);
+        a.apply_edit(7, 7, "2", 1, 10.0, None);
+        let theirs = b.collab_sendable().unwrap().batch;
+        let caret = a.collab_receive(theirs, false, &[8]);
+        assert_eq!(a.text_content(0, a.len()), "hello1X2");
+        a.apply_edit(caret[0], caret[0], "3", 1, 20.0, None);
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "hello1X2");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "helloX");
     }
 
     #[test]
