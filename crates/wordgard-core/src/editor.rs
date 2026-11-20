@@ -877,13 +877,15 @@ impl Editor {
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
         let group = self.history.pop_undo()?;
-        let mut caret = self.doc.len();
+        let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
         for step in group.into_iter().rev() {
+            let is_text = matches!(step, Step::Replace(_));
             let (c, redo_step) = self.apply_undo_step(step);
-            caret = c;
+            caret.record(c, is_text);
             redo_steps.push(redo_step);
         }
+        let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
         // first); reverse it back to forward-application order so a later
         // redo() replays front-to-back like any freshly-recorded group.
@@ -897,15 +899,16 @@ impl Editor {
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
         let group = self.history.pop_redo()?;
-        let mut caret = self.doc.len();
+        let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
         for step in group {
+            let is_text = matches!(step, Step::Replace(_));
             let (c, undo_step) = self.apply_redo_step(step);
-            caret = c;
+            caret.record(c, is_text);
             undo_steps.push(undo_step);
         }
         self.history.push_undo_group(undo_steps);
-        Some(caret)
+        Some(caret.get(self.doc.len()))
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
@@ -1602,6 +1605,31 @@ impl Editor {
 }
 
 /// New-document position just after the last modified section (caret target).
+/// Where undo/redo of a group leaves the caret: the end of the last text
+/// change it applied, else the last step's position. A `Block` step's
+/// position is its open token, the gap before the block's content, so
+/// letting it win would park the caret outside the text that just changed.
+/// Only `Block`/`Mark` steps can follow the last text change, and neither
+/// moves positions, so that change's end is still valid when the group ends.
+#[derive(Default)]
+struct GroupCaret {
+    text: Option<usize>,
+    last: Option<usize>,
+}
+
+impl GroupCaret {
+    fn record(&mut self, pos: usize, is_text: bool) {
+        if is_text {
+            self.text = Some(pos);
+        }
+        self.last = Some(pos);
+    }
+
+    fn get(&self, doc_len: usize) -> usize {
+        self.text.or(self.last).unwrap_or(doc_len)
+    }
+}
+
 fn change_end_pos(cs: &ChangeSet) -> usize {
     let mut new_pos = 0usize;
     let mut end = 0usize;
@@ -2218,6 +2246,34 @@ mod tests {
         e.redo().unwrap();
         e.undo().unwrap();
         assert_eq!(e.doc_hash(), before);
+    }
+
+    /// Kind and mark steps in a group carry no useful caret (a block's open
+    /// token position is the gap before its content), so undo/redo land
+    /// the caret where the group's text change ends.
+    #[test]
+    fn undo_of_a_heading_join_puts_the_caret_at_the_restored_text() {
+        let mut e = Editor::new();
+        e.load("aa\nbb", 1);
+        let b = nth_open(&e, 1);
+        e.set_block_kind(b, b, H2, 1, 1.0);
+        // Backspace at the start of "bb": widens to the CLOSE+OPEN pair.
+        e.apply_edit(b, b + 1, "", 1, 2.0, None);
+        assert_eq!(e.text_content(0, e.len()), "aabb");
+
+        assert_eq!(e.undo(), Some(b + 1));
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2]);
+    }
+
+    #[test]
+    fn redo_of_insert_table_puts_the_caret_after_the_table() {
+        let mut e = Editor::new();
+        e.load("x", 1);
+        let before = e.len();
+        e.insert_table(1, 1, 1, 1, 1.0);
+        let table_len = e.len() - before;
+        e.undo().unwrap();
+        assert_eq!(e.redo(), Some(1 + table_len));
     }
 
     #[test]
