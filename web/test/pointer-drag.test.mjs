@@ -102,6 +102,22 @@ describe('pointer-drag: createPointerDrag', () => {
     assert.equal(doc.count(), 0);
   });
 
+  test('a down from the same pointer cancels the stale session and starts fresh', () => {
+    const doc = fakeTarget();
+    const rec = recorder();
+    const drag = createPointerDrag(rec);
+    const handle = fakeHandle(doc);
+
+    drag.start(down(), handle);
+    const attached = doc.count();
+    assert.equal(drag.start(down({ clientX: 300 }), handle), true);
+    assert.equal(doc.count(), attached, 'the stale listener pair is removed, not leaked');
+    doc.dispatch('pointermove', { pointerId: 1, clientX: 320 });
+    doc.dispatch('pointerup', { pointerId: 1 });
+    assert.deepEqual(rec.log, [['cancel'], ['move', 20], ['end']]);
+    assert.equal(doc.count(), 0);
+  });
+
   test('events from another pointer are ignored', () => {
     const doc = fakeTarget();
     const rec = recorder();

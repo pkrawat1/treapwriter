@@ -229,8 +229,11 @@ class ImageIsland {
       onEnd: () => commitImageWidth(this.view, this._firstIdx, this._lastText, this._liveWidth),
       // Nothing was committed, so the preview goes back to the width the
       // document still says.
+      // update() skipped every paint during the drag, so a remote change to
+      // this image would stay unrendered without a repaint.
       onCancel: () => {
         this.img.style.width = this._dragStartStyle;
+        this.view.refresh?.();
       },
     });
   }

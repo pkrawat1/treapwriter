@@ -252,10 +252,9 @@ class TableIsland {
     for (let c = 0; c < model.cols - 1; c++) {
       const grip = document.createElement('div');
       grip.className = 'wg-col-grip';
+      // The drag helper cancels pointerdown, which also suppresses the compat
+      // mousedown, so the focused cell keeps focus.
       grip.addEventListener('pointerdown', (e) => this._startColResize(e, c, grip));
-      // The compat mousedown would otherwise blur the focused cell; not every
-      // browser treats a cancelled pointerdown as cancelling the focus change.
-      grip.addEventListener('mousedown', (e) => e.preventDefault());
       this.el.appendChild(grip);
       this._grips.push(grip);
     }

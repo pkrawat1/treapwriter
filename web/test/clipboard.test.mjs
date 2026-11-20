@@ -344,8 +344,9 @@ describe('selectionToIR', () => {
   // Regression: clipboard.js carried its own copy of the pre-fix
   // blockContentStart whose sentinel skip had no ownership guard, so an empty
   // block's start resolved into the NEXT non-empty block. Every empty block
-  // in the selection then rescanned the whole run of blanks after it, and the
-  // column math for an empty first block came out negative.
+  // in the selection then rescanned the whole run of blanks after it. The IR
+  // assertions pass against the old copy too (its negative column clipped to
+  // nothing), so the probe bound is what catches the regression: keep it.
   test('a selection starting at an empty block: exact IR, and no rescan of the blank run', () => {
     const blanks = 40;
     const ed = new WgEditor();
