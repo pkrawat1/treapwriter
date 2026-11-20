@@ -1250,11 +1250,20 @@ export class EditorView {
     // frozen applyEdit contract uses for "no explicit marks given".
     const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
     const oldCount = this.editor.blockCount();
+    // Pre-edit indexes, read now because a block-count change shifts them.
+    const firstTouched = this.editor.blockAt(from);
+    const lastTouched = this.editor.blockAt(to);
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
-    if (this.editor.blockCount() !== oldCount) {
+    const newCount = this.editor.blockCount();
+    if (newCount !== oldCount) {
+      // Splice rather than let `_invalidateAll` rebuild the HeightMap, so
+      // every block outside the edit keeps its measured height. If the core
+      // widened the edit past these blocks the splice declines and the
+      // rebuild below still runs.
+      this.heightMap.replaceRange(firstTouched, lastTouched, newCount);
       this._invalidateAll();
     } else {
       // Targeted: the keystroke hot path relayouts only the touched block(s),

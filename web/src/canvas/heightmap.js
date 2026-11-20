@@ -85,6 +85,20 @@ export class HeightMap {
     this._measured[i] = true;
   }
 
+  // After an edit that touched blocks [first, last] (pre-edit indexes) and
+  // left `newCount` blocks in all: those blocks become fresh estimates and
+  // every other block keeps its measured height, which a reset would throw
+  // away (shifting everything above the caret back to estimates). Returns
+  // false, leaving the map alone, when the range cannot account for the
+  // count change; the caller then resets.
+  replaceRange(first, last, newCount) {
+    const removed = last - first + 1;
+    const inserted = removed + newCount - this.count;
+    if (first < 0 || removed < 1 || last >= this.count || inserted < 0) return false;
+    this.splice(first, removed, inserted);
+    return true;
+  }
+
   splice(index, removeCount, insertCount) {
     const inserted = new Array(insertCount).fill(this.defaultHeight);
     this._heights.splice(index, removeCount, ...inserted);
