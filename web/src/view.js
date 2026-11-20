@@ -1066,11 +1066,18 @@ export class EditorView {
   // must NOT strip that cell's kind, and only matching the island's FULL
   // range (not just its start) tells the two apart.
   _deleteRange(from, to) {
-    // The repair is part of the delete, so one undo press reverts both.
-    withUndoGroup(this.editor, () => this._deleteRangeUngrouped(from, to));
+    const needsKindRepair = this._deleteNeedsKindRepair(from, to);
+    // Only a delete with a repair gets a caller group: both backends turn
+    // typing coalescing off inside one, so grouping every plain Backspace
+    // would make each its own undo press.
+    if (needsKindRepair) {
+      withUndoGroup(this.editor, () => this._deleteRangeUngrouped(from, to, true));
+    } else {
+      this._deleteRangeUngrouped(from, to, false);
+    }
   }
 
-  _deleteRangeUngrouped(from, to) {
+  _deleteNeedsKindRepair(from, to) {
     let needsKindRepair = false;
     if (from === 0) {
       // Flat entry index 0 directly — NOT `blockAt(0)`: for a doc-start
@@ -1086,6 +1093,10 @@ export class EditorView {
         needsKindRepair = range.from === from && range.to === to;
       }
     }
+    return needsKindRepair;
+  }
+
+  _deleteRangeUngrouped(from, to, needsKindRepair) {
     this._commitEdit(from, to, '');
     // CELL, ROW, or TABLE: a ghost table-registry entry (mock-editor.js's
     // `tables` array isn't pruned when its lines are deleted — see

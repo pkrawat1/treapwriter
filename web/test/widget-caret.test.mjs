@@ -364,6 +364,7 @@ function fakeViewFor(ed, claims, { authorId = 1, widgets = new Map() } = {}) {
     'islandCharRange',
     '_deleteRange',
     '_deleteRangeUngrouped',
+    '_deleteNeedsKindRepair',
     '_mountedIslandAt',
     '_prevBoundaryPos',
     '_nextBoundaryPos',
@@ -488,6 +489,21 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
 
     assert.equal(calls.setBlockKind.length, 0, 'a partial delete must not strip the surviving block kind');
     assert.equal(ed.blockKind(0), CELL, 'unrepaired: the cell survives, so its kind must survive too');
+  });
+
+  test('a burst of plain Backspaces coalesces into one undo press', () => {
+    const ed = new WgEditor();
+    ed.load('hello', 1);
+    ed.setUndoCoalesceMs(500);
+    const claims = { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] };
+    const { view } = fakeViewFor(ed, claims);
+    for (let head = 5; head > 0; head--) {
+      view.sel = { anchor: head, head };
+      view._onKeyDown(fakeEvent('Backspace'));
+    }
+    assert.equal(ed.text(0, ed.len()), '');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'hello', 'one undo press puts back the whole burst');
   });
 
   test('an ordinary from=0 delete with no claim at all never touches setBlockKind', () => {
