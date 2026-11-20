@@ -100,9 +100,14 @@ export class HeightMap {
   }
 
   splice(index, removeCount, insertCount) {
-    const inserted = new Array(insertCount).fill(this.defaultHeight);
-    this._heights.splice(index, removeCount, ...inserted);
-    this._measured.splice(index, removeCount, ...new Array(insertCount).fill(false));
+    // concat, not splice(...spread): a spread passes every element as an
+    // argument and overflows the stack past ~125k, which an undo of a
+    // select-all delete on a large doc reaches.
+    const tail = index + removeCount;
+    this._heights = this._heights.slice(0, index)
+      .concat(new Array(insertCount).fill(this.defaultHeight), this._heights.slice(tail));
+    this._measured = this._measured.slice(0, index)
+      .concat(new Array(insertCount).fill(false), this._measured.slice(tail));
     this._rebuildSums(Math.floor(index / CHUNK));
   }
 }

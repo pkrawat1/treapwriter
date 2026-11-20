@@ -67,6 +67,20 @@ test('replaceRange: refuses a range too small to account for the count change', 
   assert.equal(hm.heightOf(4), 50);
 });
 
+// Undo of a select-all delete on the 192k-block bigdoc re-inserts every block
+// in one replaceRange; an argument spread of that size overflows the stack.
+test('replaceRange: inserting 200k blocks at once does not overflow the stack', () => {
+  const hm = new HeightMap(2, 22);
+  hm.setMeasured(1, 40);
+  assert.equal(hm.replaceRange(0, 0, 200_001), true);
+  assert.equal(hm.count, 200_001);
+  assert.equal(hm.isMeasured(0), false);
+  assert.equal(hm.isMeasured(199_999), false);
+  assert.equal(hm.heightOf(200_000), 40);
+  assert.equal(hm.isMeasured(200_000), true);
+  assert.equal(hm.totalHeight(), 200_000 * 22 + 40);
+});
+
 test('reset returns to all-default estimates at the new count', () => {
   const hm = new HeightMap(5, 22);
   hm.setMeasured(2, 50);
