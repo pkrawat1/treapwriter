@@ -497,7 +497,10 @@ fn caret_at_doc_end_after_trailing_astral_stays_char_aligned() {
 }
 
 /// The state above, reached by plain edits: B's replacement of the whole
-/// empty block, rebased over A's split, keeps B's text but not its block.
+/// empty block, rebased over A's split, keeps B's text but not its block,
+/// until B's structure repair gives that text a paragraph of its own. The
+/// doc then ends in an astral char and a close, so the end-of-doc caret
+/// still steps back next to the pair.
 #[test]
 fn caret_after_astral_text_stranded_by_concurrent_split_stays_char_aligned() {
     let mut server = CollabServer::new();
@@ -514,10 +517,9 @@ fn caret_after_astral_text_stranded_by_concurrent_split_stays_char_aligned() {
     sync(&mut a, &mut server, 1);
     sync(&mut b, &mut server, 2);
     assert!(
-        b.text(0, b.len()).ends_with("\u{FDD1}b\u{1F680}"),
-        "this test needs B's text past the final close; if structural OT \
-         now keeps it inside a block, the stray-batch test above still \
-         covers the caret"
+        b.text(0, b.len()).ends_with("\u{FDD1}\u{FDD0}b\u{1F680}\u{FDD1}"),
+        "B's stranded text should end the doc in a repaired paragraph: {:?}",
+        b.text(0, b.len())
     );
 
     let end = b.len();

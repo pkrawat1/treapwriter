@@ -63,6 +63,42 @@ fn oracle_closes(doc: &str, positions: &[usize]) -> Vec<usize> {
     out
 }
 
+/// The doc's sentinels and the block tree must describe the same blocks:
+/// every open in the rope is tracked and nothing else is, and opens and
+/// closes nest. Narrower than `Editor::validate`, which also enforces schema
+/// parents, so a structural slip is reported on its own and not hidden by a
+/// schema complaint. Returns the first disagreement.
+fn sentinel_mismatch(e: &Editor) -> Option<String> {
+    let text = e.doc.to_string();
+    let mut opens = Vec::new();
+    let mut depth = 0i64;
+    let mut unit = 0usize;
+    for ch in text.chars() {
+        match ch {
+            SENTINEL_OPEN => {
+                opens.push(unit);
+                depth += 1;
+            }
+            SENTINEL_CLOSE => {
+                depth -= 1;
+                if depth < 0 {
+                    return Some(format!("close at {unit} has no open"));
+                }
+            }
+            _ => {}
+        }
+        unit += ch.len_utf16();
+    }
+    if depth != 0 {
+        return Some(format!("{depth} open(s) never closed"));
+    }
+    let tracked = e.blocks.positions();
+    if tracked != opens {
+        return Some(format!("rope opens {opens:?} vs tracked {tracked:?}"));
+    }
+    None
+}
+
 /// Whether the index is still the patched one (not about to be rebuilt).
 fn live(e: &Editor) -> bool {
     e.structure_cache.borrow().revision == e.doc_revision
@@ -212,19 +248,66 @@ fn sync(client: &mut Editor, server: &mut CollabServer, author: AuthorId) {
 }
 
 /// Apply `ops` to clients that all start from `init`, checking the touched
-/// client's index after every op.
+/// client's sentinels and index after every op.
 fn run(init: &str, clients: usize, ops: Vec<Op>) {
-    let mut server = CollabServer::new();
-    let mut clients: Vec<Editor> = (0..clients).map(|_| Editor::new()).collect();
-    for c in clients.iter_mut() {
-        c.load(init, 0);
-        c.collab_join(server.version());
+    let mut sim = Sim::new(init, clients);
+    for c in &sim.clients {
         check(c);
     }
-    let mut t = 1.0;
     for op in ops {
-        t += 1.0;
-        let touched = match op {
+        let desc = format!("{op:?}");
+        let touched = sim.step(op);
+        let e = &sim.clients[touched];
+        if let Some(why) = sentinel_mismatch(e) {
+            panic!(
+                "sentinels and block tree disagree after {desc}: {why}\n{:?}",
+                e.doc.to_string()
+            );
+        }
+        check(e);
+    }
+    // A repair is a local step like any other, so it must not cost
+    // convergence: once everyone has synced, every replica is the server's.
+    for _ in 0..2 {
+        for i in 0..sim.clients.len() {
+            sync(&mut sim.clients[i], &mut sim.server, i as AuthorId + 1);
+        }
+    }
+    let docs: Vec<String> = sim.clients.iter().map(|c| c.doc.to_string()).collect();
+    assert!(docs.windows(2).all(|w| w[0] == w[1]), "diverged: {docs:?}");
+    for c in &sim.clients {
+        assert_eq!(sentinel_mismatch(c), None);
+    }
+}
+
+/// Clients that all start from `init`, sharing one server.
+struct Sim {
+    server: CollabServer,
+    clients: Vec<Editor>,
+    t: f64,
+}
+
+impl Sim {
+    fn new(init: &str, clients: usize) -> Self {
+        let server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..clients).map(|_| Editor::new()).collect();
+        for c in clients.iter_mut() {
+            c.load(init, 0);
+            c.collab_join(server.version());
+        }
+        Sim {
+            server,
+            clients,
+            t: 1.0,
+        }
+    }
+
+    /// Apply one op, returning the index of the client it touched.
+    fn step(&mut self, op: Op) -> usize {
+        self.t += 1.0;
+        let t = self.t;
+        let clients = &mut self.clients;
+        match op {
             Op::Edit {
                 client,
                 at,
@@ -263,12 +346,61 @@ fn run(init: &str, clients: usize, ops: Vec<Op>) {
                 client
             }
             Op::Sync(client) => {
-                sync(&mut clients[client], &mut server, client as AuthorId + 1);
+                sync(&mut clients[client], &mut self.server, client as AuthorId + 1);
                 client
             }
-        };
-        check(&clients[touched]);
+        }
     }
+}
+
+/// Not a gate: counts, over random two-client runs (2,000 unless
+/// `SENTINEL_CASES` says otherwise), the doc-changing ops that leave the
+/// touched client's sentinels and block tree disagreeing (only the first per
+/// run, since later ops start from a broken doc), and the runs whose
+/// clients still differ after a final sync.
+/// `cargo test -p wordgard-core --lib count_sentinel -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn count_sentinel_mismatches() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let cases: usize = std::env::var("SENTINEL_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2000);
+    let strategy = (init_text(), prop::collection::vec(op(2), 1..25));
+    let mut runner = TestRunner::deterministic();
+    let (mut changing, mut bad, mut diverged) = (0usize, Vec::new(), 0usize);
+    for _ in 0..cases {
+        let (init, ops) = strategy.new_tree(&mut runner).unwrap().current();
+        let mut sim = Sim::new(&init, 2);
+        for op in ops {
+            let desc = format!("{op:?}");
+            let revs: Vec<u64> = sim.clients.iter().map(|c| c.doc_revision).collect();
+            let touched = sim.step(op);
+            let e = &sim.clients[touched];
+            if e.doc_revision == revs[touched] {
+                continue;
+            }
+            changing += 1;
+            if let Some(why) = sentinel_mismatch(e) {
+                bad.push(format!("{desc}: {why}"));
+                break;
+            }
+        }
+        for _ in 0..2 {
+            sync(&mut sim.clients[0], &mut sim.server, 1);
+            sync(&mut sim.clients[1], &mut sim.server, 2);
+        }
+        if sim.clients[0].doc.to_string() != sim.clients[1].doc.to_string() {
+            diverged += 1;
+        }
+    }
+    for b in &bad {
+        println!("{b}");
+    }
+    println!("{} of {changing} doc-changing ops broke the invariant", bad.len());
+    println!("{diverged} of {cases} runs diverged after a final sync");
 }
 
 proptest! {
@@ -370,6 +502,87 @@ fn typing_at_every_position_around_a_table_stays_exact() {
         e.apply_edit(p, p, "x", 1, 0.0, None);
         check(&e);
     }
+}
+
+/// A delete that would take every block keeps one, and with a table nested
+/// in the only paragraph the last open in range is a cell's paragraph, whose
+/// ancestors' closes lie after it.
+#[test]
+fn deleting_every_block_around_a_nested_table_stays_balanced() {
+    let mut e = Editor::new();
+    e.load("xyzab", 0);
+    e.insert_table(1, 1, 1, 1, 1.0);
+    e.apply_edit(0, 6, "", 1, 2.0, None);
+    assert_eq!(sentinel_mismatch(&e), None, "{:?}", e.doc.to_string());
+    check(&e);
+}
+
+/// Two clients synced to the server, each loaded with `init`.
+fn pair(init: &str) -> (CollabServer, Editor, Editor) {
+    let server = CollabServer::new();
+    let (mut a, mut b) = (Editor::new(), Editor::new());
+    for e in [&mut a, &mut b] {
+        e.load(init, 0);
+        e.collab_join(server.version());
+    }
+    (server, a, b)
+}
+
+/// Each delete keeps the sentinels balanced, but they overlap on the second
+/// block's lone open, so together they take two closes and one open.
+#[test]
+fn concurrent_join_and_block_delete_stay_balanced_and_converge() {
+    let (mut server, mut a, mut b) = pair("\nab");
+    assert_eq!(a.doc.to_string(), "\u{fdd0}\u{fdd1}\u{fdd0}ab\u{fdd1}");
+    b.apply_edit(2, 6, "", 2, 1.0, None);
+    sync(&mut b, &mut server, 2);
+    // Backspace at the start of the second block joins it to the first.
+    a.apply_edit(1, 2, "", 1, 2.0, None);
+    sync(&mut a, &mut server, 1);
+    assert_eq!(sentinel_mismatch(&a), None, "{:?}", a.doc.to_string());
+    check(&a);
+    sync(&mut b, &mut server, 2);
+    assert_eq!(a.doc.to_string(), b.doc.to_string());
+    assert!(a.validate() && b.validate());
+}
+
+/// Text typed into a block that a peer deleted outlives its block.
+#[test]
+fn text_typed_into_a_block_a_peer_deleted_gets_a_paragraph() {
+    let (mut server, mut a, mut b) = pair("ab\nxyz");
+    a.apply_edit(4, 9, "", 1, 1.0, None);
+    sync(&mut a, &mut server, 1);
+    b.apply_edit(5, 5, "q", 2, 2.0, None);
+    sync(&mut b, &mut server, 2);
+    assert!(b.validate(), "{:?}", b.doc.to_string());
+    check(&b);
+    sync(&mut a, &mut server, 1);
+    assert_eq!(a.doc.to_string(), b.doc.to_string());
+    // Enter in the surviving text must not strand a close.
+    let at = b.len() - 1;
+    b.apply_edit(at, at, "\n", 2, 3.0, None);
+    assert_eq!(sentinel_mismatch(&b), None, "{:?}", b.doc.to_string());
+    assert!(b.validate(), "{:?}", b.doc.to_string());
+}
+
+/// An Enter whose block a peer deleted survives as a stray `close+open`; the
+/// undo of that Enter, rebased over the delete and the repair, then takes
+/// only the open.
+#[test]
+fn undoing_an_enter_into_a_block_a_peer_deleted_stays_balanced() {
+    let (mut server, mut a, mut b) = pair("ab\nxy");
+    a.apply_edit(0, 4, "", 1, 1.0, None);
+    sync(&mut a, &mut server, 1);
+    b.apply_edit(1, 1, "\n", 2, 2.0, None);
+    sync(&mut b, &mut server, 2);
+    assert_eq!(sentinel_mismatch(&b), None, "{:?}", b.doc.to_string());
+    b.undo();
+    assert_eq!(sentinel_mismatch(&b), None, "{:?}", b.doc.to_string());
+    check(&b);
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, 1);
+    assert_eq!(a.doc.to_string(), b.doc.to_string());
+    assert!(a.validate(), "{:?}", a.doc.to_string());
 }
 
 proptest! {
