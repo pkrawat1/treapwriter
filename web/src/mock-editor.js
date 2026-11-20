@@ -34,10 +34,10 @@
 //     skipped when folding). This is a documented mock-only limitation; the real
 //     WASM build implements the frozen mapping rule exactly.
 //   - Undo of a `toggleMark` restores the exact prior per-position bit-runs
-//     locally, but that "mixed runs" restore isn`t representable as a single wire
-//     `{mark, on}` step, so it is NOT re-sent to collab peers (documented mock
-//     limitation). Redo of a mark op IS just the original uniform toggle, so it
-//     re-syncs normally.
+//     and sends peers one uniform `{mark, on}` step per run, as the core does.
+//     Redo of a mark op is just the original uniform toggle. The runs' lengths
+//     are not remapped through remote edits that land inside them before the
+//     undo (same approximation as the previous bullet).
 //   - `Batch.author` is one author per batch (matches the Rust struct). A single
 //     WgEditor used by several authors locally (index.html's user switcher) can
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
@@ -98,19 +98,16 @@
 //   - Undoing a deletion that removed a table (or undoing the insertTable
 //     half of a Task 6 structural-op rebuild) restores the original TEXT and
 //     per-author attribution exactly (plain `applyEdit`-undo, see
-//     `_applyUndoEntry`) but NOT the table's structural markup: `spliceKinds`
-//     always resets re-inserted lines to PARAGRAPH (it has no memory of
-//     "this used to be CELL"), and `this.tables` is never repopulated by
-//     undo/redo (only `insertTable()` itself pushes a registration). A
-//     restored table therefore reads back as plain paragraphs, one per old
-//     line, not as a re-nested TABLE/ROW/CELL tree. Confirmed (Task 6 review
-//     fix wave) to be a BOTH-BACKENDS behavior, not a mock-only
-//     simplification: the real wasm core's own undo of a table-removing
-//     delete exhibits the identical residual (text/authorship round-trip
-//     exactly, structural sentinels/kinds do not) — same class of gap as
-//     `setBlockKind` not being wired into undo/redo (a few bullets up), and
-//     tracked as its own core-side follow-up (chip `task_82731779`), not
-//     something this mock is inaccurately modeling. `docHash()` itself never
+//     `_applyUndoEntry`) but NOT the table's structural markup: the edit's
+//     undo entry restores the kinds of the lines it merged away, except
+//     CELL, and `this.tables` is never repopulated by undo/redo (only
+//     `insertTable()` itself pushes a registration). A restored table
+//     therefore reads back as plain paragraphs, one per old line, not as a
+//     re-nested TABLE/ROW/CELL tree. This is a mock-only gap now: the real
+//     core records the kinds and marks a range delete destroys
+//     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
+//     (and heading/list) kinds and `docHash()` round-trips (pinned by
+//     crates/wordgard-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
 //     reads `kinds`/`tables` either way (see next bullet for a SEPARATE
 //     reason it can still diverge on text/authorship it DOES read).
 //   - `docHash()` hashes `this.pieces` RAW, without the same "re-coalesce
@@ -165,6 +162,9 @@
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
 const MARK_NAMES = { 1: 'bold', 2: 'italic', 4: 'underline', 8: 'code' };
+
+// wordgard-core's history::DEFAULT_UNDO_LIMIT.
+const DEFAULT_UNDO_LIMIT = 500;
 
 // Block kinds (u8) — one per line, frozen contract mirroring
 // crates/wordgard-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
@@ -374,7 +374,59 @@ export class WgEditor {
     // open token) — never read `this.blockModel` to mean "the mock", only
     // ever compare it against `'newline'` specifically.
     this.blockModel = 'newline';
+    // Both survive load(), as in the core.
+    this._coalesceMs = 0;
+    this._undoLimit = DEFAULT_UNDO_LIMIT;
     this.load('', 0);
+  }
+
+  // Mirrors Editor::set_undo_coalesce_ms: consecutive adjacent typing (or
+  // deleting) by one author within `ms` of the last edit is one undo press.
+  // 0, the default, keeps one press per applyEdit.
+  setUndoCoalesceMs(ms) {
+    this._coalesceMs = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    this._typing = null;
+  }
+
+  // Mirrors Editor::set_undo_limit: keep at most `limit` undo presses, 0
+  // keeps all.
+  setUndoLimit(limit) {
+    this._undoLimit = Math.max(0, limit | 0);
+    this._trimUndo();
+  }
+
+  _trimUndo() {
+    const excess = this.undoStack.length - this._undoLimit;
+    if (this._undoLimit > 0 && excess > 0) this.undoStack.splice(0, excess);
+  }
+
+  // The core's TypingRun rule, run after an ungrouped applyEdit has pushed
+  // its own entry: a newline on either side ends the run, a selection
+  // replace may start one but never extends one, and a continuing edit must
+  // sit at the run's edge. `group` pins the entry the run lives in, so
+  // anything else that pushed or popped an entry since also ends the run.
+  _coalesceTyping(from, to, text, deletedText, author, timeMs) {
+    const run = this._typing;
+    this._typing = null;
+    if (!(this._coalesceMs > 0) || text.includes('\n') || deletedText.includes('\n')) return;
+    const kind = text.length ? 'insert' : to > from ? 'delete' : null;
+    if (!kind) return;
+    const stack = this.undoStack;
+    const adjacent =
+      kind === 'insert' ? from === to && from === run?.edge : to === run?.edge || from === run?.edge;
+    if (
+      run &&
+      adjacent &&
+      run.author === author &&
+      run.kind === kind &&
+      run.group === stack[stack.length - 2] &&
+      timeMs >= run.timeMs &&
+      timeMs - run.timeMs <= this._coalesceMs
+    ) {
+      stack[stack.length - 2].push(...stack.pop());
+    }
+    const edge = kind === 'insert' ? from + text.length : from;
+    this._typing = { author, kind, edge, timeMs, group: stack[stack.length - 1] };
   }
 
   load(text, authorId) {
@@ -393,6 +445,7 @@ export class WgEditor {
     this.redoStack = [];
     this._pendingGroup = null;
     this._groupDepth = 0;
+    this._typing = null;
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
@@ -403,6 +456,7 @@ export class WgEditor {
   // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
   beginUndoGroup() {
     this._groupDepth++;
+    this._typing = null;
     if (!this._pendingGroup) this._pendingGroup = [];
   }
 
@@ -410,7 +464,10 @@ export class WgEditor {
   endUndoGroup() {
     if (this._groupDepth > 0) this._groupDepth--;
     if (this._groupDepth === 0) {
-      if (this._pendingGroup && this._pendingGroup.length) this.undoStack.push(this._pendingGroup);
+      if (this._pendingGroup && this._pendingGroup.length) {
+        this.undoStack.push(this._pendingGroup);
+        this._trimUndo();
+      }
       this._pendingGroup = null;
     }
   }
@@ -419,7 +476,22 @@ export class WgEditor {
   // group, ungrouped).
   _pushUndo(entry) {
     if (this._pendingGroup) this._pendingGroup.push(entry);
-    else this.undoStack.push([entry]);
+    else {
+      this.undoStack.push([entry]);
+      this._trimUndo();
+    }
+  }
+
+  // An open group's entries sit above the top of undoStack, so an undo/redo
+  // inside the group must see them first: move them onto undoStack as their
+  // own group and keep the group open (mirrors wordgard-core's
+  // History::seal_pending).
+  _sealPendingGroup() {
+    if (this._pendingGroup && this._pendingGroup.length) {
+      this.undoStack.push(this._pendingGroup);
+      this._trimUndo();
+      this._pendingGroup = [];
+    }
   }
 
   _clampRange(from, to) {
@@ -560,6 +632,10 @@ export class WgEditor {
     // spec §10.5. marksAt() already implements exactly that lookup.
     const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
     const insertRuns = text.length ? [{ author: authorId, len: text.length, marks: effMarks }] : [];
+    // Lines whose opening newline sits in [from, to): spliceKinds drops their
+    // kinds, so undo needs them back (the core's deletion_restore_steps).
+    const firstLine = lineIndexOf(this.lineStarts, from);
+    const deletedKinds = this.kinds.slice(firstLine + 1, lineIndexOf(this.lineStarts, to) + 1);
     const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
@@ -568,10 +644,13 @@ export class WgEditor {
       insertedMarks: effMarks,
       deletedText,
       deletedSpans,
+      deletedKinds,
       author: authorId,
       timeMs,
     });
     this.redoStack.length = 0;
+    if (this._groupDepth > 0) this._typing = null;
+    else this._coalesceTyping(from, to, text, deletedText, authorId, timeMs);
     this._afterCommit(from, to - from, text, authorId, timeMs, deletedText);
     return this.doc.length;
   }
@@ -587,6 +666,7 @@ export class WgEditor {
     this._applyMarkBit(from, to, mark, on);
     this._pushUndo({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
     this.redoStack.length = 0;
+    this._typing = null;
     this._afterMarkCommit(from, to, mark, on, author, timeMs);
   }
 
@@ -611,10 +691,16 @@ export class WgEditor {
   _applyUndoEntry(entry) {
     if (entry.kind === 'mark') {
       this._restoreMarkRuns(entry.from, entry.mark, entry.prevRuns);
-      // Local-only: restoring possibly-mixed prev bit-runs isn't expressible as a
-      // single wire {mark, on} step, so it does not go through _afterMarkCommit /
-      // _unconfirmed (documented mock limitation — see file header). It still gets
-      // a change-log entry so the undo is visible locally.
+      // Mixed prior runs are not one wire {mark, on} step, so peers get one
+      // uniform step per run, as the core sends them. One log entry covers
+      // the whole undo.
+      const timeMs = Date.now();
+      let pos = entry.from;
+      for (const [len, bit] of entry.prevRuns) {
+        const step = { from: pos, to: pos + len, mark: entry.mark, on: bit };
+        this._unconfirmed.push({ kind: 'mark', ...step, author: entry.author, timeMs });
+        pos += len;
+      }
       this.logEntries.push({
         kind: 'mark',
         author: entry.author,
@@ -629,6 +715,12 @@ export class WgEditor {
     }
     const to = entry.from + entry.insertedText.length;
     this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans);
+    // CELL stays a paragraph: undo never re-registers the table in
+    // `this.tables`, and a CELL line outside one has no ROW to sit in.
+    const head = lineIndexOf(this.lineStarts, entry.from);
+    (entry.deletedKinds || []).forEach((k, i) => {
+      if (k !== BLOCK_KINDS.CELL) this.kinds[head + 1 + i] = k;
+    });
     this._afterCommit(entry.from, entry.insertedText.length, entry.deletedText, entry.author, Date.now(), entry.insertedText);
     return entry.from + entry.deletedText.length;
   }
@@ -653,6 +745,8 @@ export class WgEditor {
   // up. The same group (its entries are reusable in either direction) moves
   // to redoStack unchanged.
   undo() {
+    this._typing = null;
+    this._sealPendingGroup();
     const group = this.undoStack.pop();
     if (!group) return -1;
     let caret = -1;
@@ -667,6 +761,8 @@ export class WgEditor {
   // order they were originally applied), then the group moves back to
   // undoStack unchanged.
   redo() {
+    this._typing = null;
+    this._sealPendingGroup();
     const group = this.redoStack.pop();
     if (!group) return -1;
     let caret = -1;
@@ -674,6 +770,7 @@ export class WgEditor {
       caret = this._applyRedoEntry(group[i]);
     }
     this.undoStack.push(group);
+    this._trimUndo();
     return caret;
   }
 
@@ -695,6 +792,7 @@ export class WgEditor {
     const n = rows * cols;
     const text = new Array(n).fill('').join('\n');
     this.applyEdit(pos, pos, text, author, timeMs);
+    this._typing = null;
     const startLine = lineIndexOf(this.lineStarts, pos);
     for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
     this.tables.push({ startLine, rows, cols });
@@ -881,6 +979,7 @@ export class WgEditor {
   setBlockKind(from, to, kind, _author, _timeMs) {
     [from, to] = this._clampRange(from, to);
     kind = kind | 0;
+    this._typing = null;
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
     for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
@@ -920,6 +1019,7 @@ export class WgEditor {
   }
 
   collabReceive(batch, own, positions = []) {
+    if (!own) this._typing = null;
     if (own) {
       this._unconfirmed.splice(0, batch.changes.length);
       this._collabVersion += batch.changes.length;
@@ -984,6 +1084,9 @@ export class WgEditor {
       for (const u of this._unconfirmed) remapEntry(u, remap);
       for (const group of this.undoStack) for (const e of group) remapEntry(e, remap);
       for (const group of this.redoStack) for (const e of group) remapEntry(e, remap);
+      // The remote change stays out of an open group, but the group's own
+      // entries must still shift over it.
+      for (const e of this._pendingGroup || []) remapEntry(e, remap);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;

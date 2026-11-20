@@ -79,6 +79,17 @@ describe('markdown-input-rules: apply() mutates a fake view (DOM-free)', () => {
     assert.deepEqual(view._calls.notifyChange, ['edit']);
   });
 
+  test('one undo reverts the whole rule: delimiters back, mark gone', () => {
+    const ed = new WgEditor();
+    ed.load('say **hi** now', 1);
+    const hit = matchRule('say **hi**', 0);
+    const boldRule = markdownInputRules.inputRules.find((r) => r.regex === hit.rule.regex);
+    boldRule.apply(fakeView(ed), hit.match, hit.from, hit.to);
+    assert.notEqual(ed.undo(), -1);
+    assert.equal(ed.text(0, ed.len()), 'say **hi** now');
+    assert.equal(ed.marksAt(7), 0);
+  });
+
   test('code rule unwraps backticks and applies the code mark', () => {
     const ed = new WgEditor();
     ed.load('`hey`', 2);
@@ -173,6 +184,25 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
     assert.equal(ed.text(0, ed.len()), 'buy milk\nsecond line');
     assert.equal(ed.blockKind(0), 9);
     assert.equal(ed.blockKind(1), 0);
+  });
+
+  // The mock does not record setBlockKind for undo, so this pins the grouping
+  // by call order; the wasm lane checks the real undo.
+  test('the prefix delete and the kind change share one undo group', () => {
+    const ed = new WgEditor();
+    ed.load('# hello', 1);
+    const log = [];
+    for (const m of ['beginUndoGroup', 'endUndoGroup', 'applyEdit', 'setBlockKind']) {
+      const real = ed[m].bind(ed);
+      ed[m] = (...args) => {
+        log.push(m);
+        return real(...args);
+      };
+    }
+    const hit = matchBlockRule('# ', 0);
+    const h1Rule = blockInputRules.inputRules.find((r) => r.regex === hit.rule.regex);
+    h1Rule.apply(fakeView(ed), hit.match, hit.from, hit.to);
+    assert.deepEqual(log, ['beginUndoGroup', 'applyEdit', 'setBlockKind', 'endUndoGroup']);
   });
 
   test('apply() is a no-op (leaves the typed prefix as plain text) when the backend lacks setBlockKind', () => {

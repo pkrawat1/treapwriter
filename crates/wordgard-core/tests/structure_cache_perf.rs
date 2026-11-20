@@ -115,6 +115,11 @@ fn first_block_query_after_edit_on_10m_doc() {
             "backspace at block {idx} should merge"
         );
         println!("backspace (merge) {label:>4}: apply_edit {edit:?}, first block_at {first:?}");
+        // A join's container check once rescanned the doc up to the caret.
+        assert!(
+            edit < Duration::from_millis(2),
+            "backspace merge at {label} took {edit:?}"
+        );
         worst = worst.max(first);
     }
     println!("worst first block query after an edit: {worst:?}");

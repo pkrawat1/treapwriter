@@ -192,6 +192,89 @@ proptest! {
     }
 }
 
+// Same fuzz with undo, redo and undo groups mixed in. A group may stay open
+// across syncs, so remote batches land inside it; its buffered steps must
+// rebase with the rest of the history or a later undo corrupts the doc.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn clients_converge_with_undo_redo_and_open_groups(
+        n in 2usize..=3,
+        initial in text_of(6),
+        events in prop::collection::vec(event(), 0..60),
+    ) {
+        let mut server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..n)
+            .map(|_| {
+                let mut e = Editor::new();
+                e.load(&initial, INIT_AUTHOR);
+                // Ops are 1ms apart, so adjacent typing merges entries too.
+                e.set_undo_coalesce_ms(3.0);
+                e
+            })
+            .collect();
+        let mut open = vec![false; n];
+
+        let mut time = 0.0;
+        for (ci, rf, rt, text, mask, action) in events {
+            let ci = ci % n;
+            let len = clients[ci].len();
+            let from = (rf as usize) % (len + 1);
+            let to = (rt as usize) % (len + 1);
+            let (from, to) = (from.min(to), from.max(to));
+            let c = &mut clients[ci];
+            match action % 20 {
+                0..=1 => {
+                    let kind = (action / 20) % (MAX_KIND + 1);
+                    c.set_block_kind(from, to, kind, client_author(ci), time);
+                }
+                2..=4 => {
+                    let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
+                    c.toggle_mark(from, to, bit, action & 0x40 != 0, client_author(ci), time);
+                }
+                5..=7 => {
+                    c.undo();
+                }
+                8..=9 => {
+                    c.redo();
+                }
+                10 => {
+                    if open[ci] {
+                        c.end_undo_group();
+                    } else {
+                        c.begin_undo_group();
+                    }
+                    open[ci] = !open[ci];
+                }
+                _ => {
+                    c.apply_edit(from, to, &text, client_author(ci), time, None);
+                }
+            }
+            time += 1.0;
+            assert_all_valid(&clients);
+
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    sync(c, &mut server, client_author(i));
+                }
+            }
+            assert_all_valid(&clients);
+        }
+
+        for (i, c) in clients.iter_mut().enumerate() {
+            if open[i] {
+                c.end_undo_group();
+            }
+            // Unwinding everything after the fuzz is the harshest check that
+            // the rebased stacks still line up with the doc.
+            while c.undo().is_some() {}
+        }
+        assert_all_valid(&clients);
+        prop_assert!(drain_and_check(&mut clients, &mut server, &initial));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Directed regression: the classic concurrent-insert-at-same-position tie.
 // ---------------------------------------------------------------------------
@@ -325,4 +408,41 @@ fn three_clients_disjoint_edits_converge() {
         clients[0].text_content(0, clients[0].len()),
         "A01234B56789C"
     );
+}
+
+// Undoing a mark toggle restores the exact prior runs locally. When those
+// runs were mixed, peers must get the same runs, not one uniform toggle.
+#[test]
+fn undo_of_a_toggle_over_mixed_marks_converges() {
+    let mut server = CollabServer::new();
+    let mut clients: Vec<Editor> = (0..2)
+        .map(|_| {
+            let mut e = Editor::new();
+            e.load("abc", INIT_AUTHOR);
+            e
+        })
+        .collect();
+    clients[0].toggle_mark(1, 2, 1, true, 1, 0.0);
+    clients[0].toggle_mark(1, 4, 1, true, 1, 1.0);
+    clients[0].undo();
+    assert_eq!(clients[0].marks_at(2) & 1, 1, "only the first char stays bold");
+    assert!(drain_and_check(&mut clients, &mut server, "abc"));
+}
+
+// Same, through undo of a delete: the restored text gets its partial marks
+// back on every peer, not bold across the whole range.
+#[test]
+fn undo_of_a_delete_over_partly_bold_text_converges() {
+    let mut server = CollabServer::new();
+    let mut clients: Vec<Editor> = (0..2)
+        .map(|_| {
+            let mut e = Editor::new();
+            e.load("abc", INIT_AUTHOR);
+            e
+        })
+        .collect();
+    clients[0].toggle_mark(1, 2, 1, true, 1, 0.0);
+    clients[0].apply_edit(1, 4, "", 1, 1.0, None);
+    clients[0].undo();
+    assert!(drain_and_check(&mut clients, &mut server, "abc"));
 }

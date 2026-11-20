@@ -363,6 +363,8 @@ function fakeViewFor(ed, claims, { authorId = 1, widgets = new Map() } = {}) {
     '_claimBackward',
     'islandCharRange',
     '_deleteRange',
+    '_deleteRangeUngrouped',
+    '_deleteNeedsKindRepair',
     '_mountedIslandAt',
     '_prevBoundaryPos',
     '_nextBoundaryPos',
@@ -439,6 +441,25 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
     assert.deepEqual(calls.fireTransaction, ['block'], 'LOW-5: the repair fires a block transaction');
   });
 
+  test('the delete and its kind repair share one undo group', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.kinds[0] = CELL;
+    const claim = syntheticClaim(0, 1);
+    const { view } = fakeViewFor(ed, claimsWith(claim));
+    const log = [];
+    for (const m of ['beginUndoGroup', 'endUndoGroup', 'applyEdit', 'setBlockKind']) {
+      const real = ed[m];
+      ed[m] = (...args) => {
+        log.push(m);
+        return real.apply(ed, args);
+      };
+    }
+    const range = view.islandCharRange(claim.firstIdx, claim.span);
+    view._deleteRange(range.from, range.to);
+    assert.deepEqual(log, ['beginUndoGroup', 'applyEdit', 'setBlockKind', 'endUndoGroup']);
+  });
+
   test('LOW-4: the repair gate also fires when the ghost wrapper at entry 0 is ROW or TABLE, not just CELL', () => {
     const ed = new WgEditor();
     ed.load('ab', 1);
@@ -468,6 +489,21 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
 
     assert.equal(calls.setBlockKind.length, 0, 'a partial delete must not strip the surviving block kind');
     assert.equal(ed.blockKind(0), CELL, 'unrepaired: the cell survives, so its kind must survive too');
+  });
+
+  test('a burst of plain Backspaces coalesces into one undo press', () => {
+    const ed = new WgEditor();
+    ed.load('hello', 1);
+    ed.setUndoCoalesceMs(500);
+    const claims = { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] };
+    const { view } = fakeViewFor(ed, claims);
+    for (let head = 5; head > 0; head--) {
+      view.sel = { anchor: head, head };
+      view._onKeyDown(fakeEvent('Backspace'));
+    }
+    assert.equal(ed.text(0, ed.len()), '');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'hello', 'one undo press puts back the whole burst');
   });
 
   test('an ordinary from=0 delete with no claim at all never touches setBlockKind', () => {

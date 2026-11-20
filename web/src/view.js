@@ -14,6 +14,7 @@
 import { authorColor, colorWithAlpha } from './colors.js';
 import { prevBoundary, nextBoundary } from './utf16.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from './clipboard.js';
+import { withUndoGroup } from './undo-group.js';
 import { isRTLText, xFromColumn, columnFromX } from './bidi.js';
 import { CompositionTracker } from './composition.js';
 import { TextMeasurer, expandTabsForMeasure } from './canvas/measure.js';
@@ -42,6 +43,9 @@ import { blockContentStart, bisectBlockOpen } from './block-pos.js';
 import { planWidgetSync } from './canvas/widget-lifecycle.js';
 
 const OVERSCAN = 8;
+// Keystrokes closer together than this undo as one press. Long enough to
+// span a typed word, short enough that a pause starts a new entry.
+const UNDO_COALESCE_MS = 500;
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -134,6 +138,9 @@ export class EditorView {
   constructor(container, editor, { authorId, onChange, onCaret } = {}) {
     this.container = container;
     this.editor = editor;
+    // Feature-detected so a backend without coalescing keeps one undo entry
+    // per edit instead of throwing.
+    if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
     this.authorId = authorId || (() => 1);
     this.onChange = onChange || (() => {});
     this.onCaret = onCaret || (() => {});
@@ -1030,6 +1037,18 @@ export class EditorView {
   // must NOT strip that cell's kind, and only matching the island's FULL
   // range (not just its start) tells the two apart.
   _deleteRange(from, to) {
+    const needsKindRepair = this._deleteNeedsKindRepair(from, to);
+    // Only a delete with a repair gets a caller group: both backends turn
+    // typing coalescing off inside one, so grouping every plain Backspace
+    // would make each its own undo press.
+    if (needsKindRepair) {
+      withUndoGroup(this.editor, () => this._deleteRangeUngrouped(from, to, true));
+    } else {
+      this._deleteRangeUngrouped(from, to, false);
+    }
+  }
+
+  _deleteNeedsKindRepair(from, to) {
     let needsKindRepair = false;
     if (from === 0) {
       // Flat entry index 0 directly — NOT `blockAt(0)`: for a doc-start
@@ -1045,6 +1064,10 @@ export class EditorView {
         needsKindRepair = range.from === from && range.to === to;
       }
     }
+    return needsKindRepair;
+  }
+
+  _deleteRangeUngrouped(from, to, needsKindRepair) {
     this._commitEdit(from, to, '');
     // CELL, ROW, or TABLE: a ghost table-registry entry (mock-editor.js's
     // `tables` array isn't pruned when its lines are deleted — see

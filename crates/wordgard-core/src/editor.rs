@@ -79,7 +79,10 @@ const TREE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 /// demotes to paragraph; any other kind (including paragraph itself)
 /// continues unchanged. Tree-design spec §2's "Enter" rule.
 fn kind_after_break(kind: BlockKind) -> BlockKind {
-    if (crate::block::H1..=crate::block::H6).contains(&kind) {
+    // A copied ROW or CELL lands wherever the break does, usually outside
+    // the parent its schema rule requires, and a copied TABLE has no rows.
+    let heading = (crate::block::H1..=crate::block::H6).contains(&kind);
+    if heading || matches!(kind, TABLE | ROW | CELL) {
         PARAGRAPH
     } else {
         kind
@@ -115,6 +118,38 @@ pub struct Editor {
     /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
     doc_revision: u64,
     structure_cache: RefCell<StructureCache>,
+    /// Typing-coalescing window; 0 disables it. See `coalesce_typing`.
+    coalesce_ms: f64,
+    /// The typing run the next `apply_edit` may extend.
+    typing: Option<TypingRun>,
+}
+
+/// Where `apply_edit` actually changed the doc, after normalization.
+#[derive(Clone, Copy)]
+struct EditShape {
+    from: usize,
+    to: usize,
+    ins_len: usize,
+    /// Inserted or deleted a block token.
+    structural: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypingKind {
+    Insert,
+    Delete,
+}
+
+struct TypingRun {
+    author: AuthorId,
+    kind: TypingKind,
+    /// Where the next edit must land to continue the run: the end of the
+    /// last insert, or the left edge of the deleted span.
+    edge: usize,
+    time_ms: f64,
+    /// `History::generation()` right after the run's last entry was
+    /// recorded; any other history change since then ends the run.
+    generation: u64,
 }
 
 impl Default for Editor {
@@ -136,6 +171,8 @@ impl Editor {
             last_time: 0.0,
             doc_revision: 0,
             structure_cache: RefCell::new(StructureCache::default()),
+            coalesce_ms: 0.0,
+            typing: None,
         }
     }
 
@@ -166,6 +203,7 @@ impl Editor {
         self.authors.seed_initial(self.doc.len(), author);
         self.blocks = BlockTree::from_sorted(spans.iter().map(|&(pos, _)| (pos, PARAGRAPH)));
         self.history.clear();
+        self.typing = None;
         self.collab.reset(author);
         self.log.clear();
         self.local_author = author;
@@ -369,6 +407,181 @@ impl Editor {
         (from, to)
     }
 
+    /// A balanced range whose ends sit in different blocks joins them: each
+    /// block still open at `from` takes the close token, and whatever
+    /// content is left, of a block opened inside the range. When a TABLE,
+    /// ROW or CELL is on either side and content is left, that join puts
+    /// ROW/CELL under the wrong parent or pours text straight into a table,
+    /// so `to` is cut back to the latest point where the range balances
+    /// without one (at worst `from`, deleting nothing). A join that leaves
+    /// nothing behind, such as a table island's range from the separator
+    /// before it to its own close, only hands over close tokens and stays.
+    fn cut_before_table_join(&self, from: usize, to: usize) -> usize {
+        let seg = self.doc.raw(from, to);
+        if !seg.contains([SENTINEL_OPEN, SENTINEL_CLOSE]) {
+            return to;
+        }
+        let is_container = |k: Option<BlockKind>| matches!(k, Some(TABLE | ROW | CELL));
+        // An unmatched close in the range closes the blocks enclosing `from`,
+        // innermost first, so only that many ancestors need a kind.
+        let mut depth = 0usize;
+        let mut needed = 0usize;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE if depth == 0 => needed += 1,
+                SENTINEL_CLOSE => depth -= 1,
+                _ => {}
+            }
+        }
+        let enclosing = if needed > 0 {
+            self.enclosing_kinds(from, needed)
+        } else {
+            Vec::new()
+        };
+        let mut open_containers: Vec<bool> = Vec::new();
+        let mut unmatched_closes = 0usize;
+        let mut closed_a_container = false;
+        let mut best = from;
+        let mut unit = from;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => open_containers.push(is_container(self.blocks.kind_at(unit))),
+                SENTINEL_CLOSE => {
+                    if open_containers.pop().is_none() {
+                        let closed = enclosing.get(unmatched_closes).copied();
+                        closed_a_container |= is_container(closed);
+                        unmatched_closes += 1;
+                    }
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
+            let joined = open_containers.len();
+            if joined != unmatched_closes {
+                continue;
+            }
+            let container_join = closed_a_container || open_containers.contains(&true);
+            if !container_join || self.only_closes(unit, joined) {
+                best = unit;
+            }
+        }
+        best
+    }
+
+    /// A range that closes more blocks than it opens leaves its start's
+    /// ancestors, and `snap_balance` would widen `from` back over them,
+    /// deleting text before the selection. When one of those ancestors is a
+    /// TABLE, ROW or CELL the join is refused anyway, so cut `to` back
+    /// against the caller's `from` first: only the selected text inside the
+    /// starting block goes.
+    fn cut_container_exit(&self, from: usize, to: usize) -> (usize, usize) {
+        let seg = self.doc.raw(from, to);
+        let mut depth = 0usize;
+        let mut excess_closes = 0usize;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE if depth == 0 => excess_closes += 1,
+                SENTINEL_CLOSE => depth -= 1,
+                _ => {}
+            }
+        }
+        if excess_closes <= depth {
+            return (from, to);
+        }
+        let leaves_container = self
+            .enclosing_kinds(from, excess_closes)
+            .into_iter()
+            .any(|k| matches!(k, TABLE | ROW | CELL));
+        if !leaves_container {
+            return (from, to);
+        }
+        (from, self.cut_before_table_join(from, to))
+    }
+
+    /// Whether `[pos, pos + n)` holds nothing but close tokens.
+    fn only_closes(&self, pos: usize, n: usize) -> bool {
+        pos + n <= self.doc.len()
+            && self
+                .doc
+                .raw(pos, pos + n)
+                .chars()
+                .all(|c| c == SENTINEL_CLOSE)
+    }
+
+    /// Kinds of the `n` innermost blocks that contain position `pos`,
+    /// innermost first (fewer if the nesting is shallower). Scans backward
+    /// in small slices and stops once `n` unmatched opens are found, so a
+    /// paragraph join costs its neighbourhood, not its offset into the doc.
+    fn enclosing_kinds(&self, pos: usize, n: usize) -> Vec<BlockKind> {
+        const STEP: usize = 256;
+        let mut kinds = Vec::with_capacity(n);
+        let mut skip = 0usize;
+        let mut end = self.doc.snap(pos);
+        while kinds.len() < n && end > 0 {
+            // `snap` rounds down, so `start < end` and the loop advances.
+            let start = self.doc.snap(end.saturating_sub(STEP));
+            let mut unit = end;
+            for ch in self.doc.raw(start, end).chars().rev() {
+                unit -= ch.len_utf16();
+                match ch {
+                    SENTINEL_CLOSE => skip += 1,
+                    SENTINEL_OPEN if skip > 0 => skip -= 1,
+                    SENTINEL_OPEN => {
+                        kinds.push(self.blocks.kind_at(unit).unwrap_or(PARAGRAPH));
+                        if kinds.len() == n {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            end = start;
+        }
+        kinds
+    }
+
+    /// Undo-direction steps that put back what deleting `[from, to)` destroys
+    /// beyond its text: the kind of every non-paragraph block whose open
+    /// token is in the range, and every mark bit set on it. The `Replace`
+    /// inverse alone cannot, because `apply_change` gives every re-inserted
+    /// open token the PARAGRAPH default and re-inserted text no marks (kinds
+    /// and marks only travel as their own steps, so peers converge).
+    ///
+    /// Each is the inverse of a forward "demote to PARAGRAPH" or "clear the
+    /// bit" step that is never applied or sent: the delete makes both
+    /// unobservable, and neither moves positions, so the history chain stays
+    /// valid for rebasing. Redo does apply them, just before the re-delete.
+    fn deletion_restore_steps(&self, from: usize, to: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if from >= to {
+            return steps;
+        }
+        for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+            let prev = self.authors.bit_runs(from, to, bit);
+            if prev.iter().any(|&(_, on)| on) {
+                steps.push(Step::Mark {
+                    from,
+                    to,
+                    mark: bit,
+                    on: true,
+                    prev,
+                });
+            }
+        }
+        for (open_pos, kind) in self.blocks.in_range(from, to) {
+            if kind != PARAGRAPH {
+                steps.push(Step::Block {
+                    open_pos,
+                    kind,
+                    prev: PARAGRAPH,
+                });
+            }
+        }
+        steps
+    }
+
     /// Build the actual insertion string for `apply_edit`: strip sentinel
     /// chars from user text (never user-supplied), then convert every `\n`
     /// into a `close+open` sentinel pair. A bare `"\n"` (Enter, no selection)
@@ -397,6 +610,10 @@ impl Editor {
     /// `None` inherits from the char left of the insertion (pos 0 -> right; empty
     /// doc -> none). Returns the new document length. Records history +
     /// unconfirmed + log.
+    ///
+    /// Everything one call records (the `Replace`, the restore steps for
+    /// what it deletes, the new blocks' kinds and the inserted text's marks)
+    /// is one undo group, so one `undo()` reverts the whole edit.
     pub fn apply_edit(
         &mut self,
         from: usize,
@@ -406,21 +623,141 @@ impl Editor {
         time_ms: f64,
         marks: Option<u8>,
     ) -> usize {
+        // A caller's own open group already decides what one press undoes.
+        let caller_grouping = self.history.is_grouping();
+        let generation = self.history.generation();
+        self.begin_undo_group();
+        let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks);
+        self.end_undo_group();
+        if !caller_grouping {
+            self.coalesce_typing(shape, author, time_ms, generation);
+        }
+        self.doc.len()
+    }
+
+    /// Typing coalescing: while `coalesce_ms > 0`, an edit that continues
+    /// the previous one (same author, same kind of plain insert or delete,
+    /// adjacent, within `coalesce_ms` of it, and nothing else recorded in
+    /// between) merges into its undo entry, so one press undoes a burst of
+    /// typing or deleting rather than one character. Edits that change
+    /// block structure never merge, so Enter and joins stay their own step.
+    fn coalesce_typing(
+        &mut self,
+        shape: Option<EditShape>,
+        author: AuthorId,
+        time_ms: f64,
+        generation_before: u64,
+    ) {
+        // Typing over a selection starts an insert run (so the typing after
+        // it undoes together with it) but never extends one.
+        let kind = match shape {
+            Some(s) if !s.structural && s.ins_len > 0 => TypingKind::Insert,
+            Some(s) if !s.structural && s.to > s.from => TypingKind::Delete,
+            _ => {
+                self.typing = None;
+                return;
+            }
+        };
+        let s = shape.unwrap();
+        let continues = self.coalesce_ms > 0.0
+            && self.typing.as_ref().is_some_and(|r| {
+                r.author == author
+                    && r.kind == kind
+                    && r.generation == generation_before
+                    && time_ms >= r.time_ms
+                    && time_ms - r.time_ms <= self.coalesce_ms
+                    && match kind {
+                        TypingKind::Insert => s.from == s.to && s.from == r.edge,
+                        // Backspace ends at the run's left edge; forward
+                        // delete starts there.
+                        TypingKind::Delete => s.to == r.edge || s.from == r.edge,
+                    }
+            });
+        if continues {
+            self.history.merge_top_two();
+        }
+        let edge = match kind {
+            TypingKind::Insert => s.from + s.ins_len,
+            TypingKind::Delete => s.from,
+        };
+        self.typing = Some(TypingRun {
+            author,
+            kind,
+            edge,
+            time_ms,
+            generation: self.history.generation(),
+        });
+    }
+
+    /// Merge consecutive plain inserts (or deletes) from one author into one
+    /// undo entry when each follows the last within `ms`. 0 (the default)
+    /// turns it off, keeping one entry per `apply_edit` call.
+    pub fn set_undo_coalesce_ms(&mut self, ms: f64) {
+        self.coalesce_ms = if ms.is_finite() && ms > 0.0 { ms } else { 0.0 };
+        self.typing = None;
+    }
+
+    /// Keep at most `limit` undo presses (0 keeps all; the default is
+    /// [`crate::history::DEFAULT_UNDO_LIMIT`]). Survives `load`.
+    pub fn set_undo_limit(&mut self, limit: usize) {
+        self.history.set_limit(limit);
+    }
+
+    fn apply_edit_inner(
+        &mut self,
+        from: usize,
+        to: usize,
+        text: &str,
+        author: AuthorId,
+        time_ms: f64,
+        marks: Option<u8>,
+    ) -> Option<EditShape> {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
         let (from, to) = self.widen_lone_sentinel(from, to);
+        let (from, to) = self.cut_container_exit(from, to);
         let (from, to) = self.snap_balance(from, to);
+        let to = self.cut_before_table_join(from, to);
         // The doc must always keep >=1 block (invariant 2: every inline unit
         // lies inside a block — an empty doc still needs somewhere for the
         // next typed char to go). If this range would remove every
         // remaining block, exempt the last one entirely (its open token and
-        // everything from there on survives untouched, balanced by
-        // construction) rather than leave zero blocks.
+        // everything from there on survives untouched) rather than leave
+        // zero blocks. The cut must leave a balanced range: with nesting the
+        // last open token can sit inside a container whose own open precedes
+        // it, so step back to the latest open where `[from, open)` balances
+        // (at worst `from` itself, deleting nothing).
         let (from, to) = {
             let removed = self.blocks.in_range(from, to);
             if !removed.is_empty() && removed.len() >= self.blocks.len() {
-                let last_open = removed.last().unwrap().0;
-                (from, last_open.max(from).min(to))
+                // One forward depth pass: the cut is the latest removed open
+                // at which the running open/close count over `[from, open)`
+                // is zero. A slice per candidate would be quadratic.
+                let mut opens = removed.iter().map(|&(p, _)| p.max(from).min(to)).peekable();
+                let mut depth = 0isize;
+                let mut unit = from;
+                let mut cut = from;
+                for ch in self.doc.raw(from, to).chars() {
+                    while let Some(&p) = opens.peek() {
+                        if p > unit {
+                            break;
+                        }
+                        if p == unit && depth == 0 {
+                            cut = p;
+                        }
+                        opens.next();
+                    }
+                    match ch {
+                        SENTINEL_OPEN => depth += 1,
+                        SENTINEL_CLOSE => depth -= 1,
+                        _ => {}
+                    }
+                    unit += ch.len_utf16();
+                }
+                if depth == 0 && opens.any(|p| p == unit) {
+                    cut = unit;
+                }
+                (from, cut)
             } else {
                 (from, to)
             }
@@ -503,18 +840,33 @@ impl Editor {
             }
         }
 
+        let restore = self.deletion_restore_steps(from, to);
+        let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
+        let shape = EditShape {
+            from,
+            to,
+            ins_len,
+            structural: built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel),
+        };
+
         let cs = ChangeSet::replace(self.doc.len(), from, to, &built);
         let applied = self.apply_change(&cs, author, true);
 
         // A no-op edit (empty insert at a caret) records nothing — an empty step
         // in `unconfirmed` would only complicate the step-list rebase.
         if applied.is_empty() {
-            return self.doc.len();
+            return None;
         }
 
         // Successive-states model: the new inverse is over the current doc, so
         // existing entries need no remapping. A new local edit clears redo.
         self.history.clear_redo();
+        // Pushed before the Replace inverse so undo, which replays the group
+        // back to front, re-inserts the text first and then restores kinds
+        // and marks onto it.
+        for step in restore {
+            self.history.push_undo(step);
+        }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
         self.history.push_undo(Step::Replace(inv));
@@ -558,7 +910,7 @@ impl Editor {
                 }
             }
         }
-        self.doc.len()
+        Some(shape)
     }
 
     /// Toggle a single `mark` bit over `[from, to)` (set if `on`), attributed to
@@ -650,9 +1002,8 @@ impl Editor {
     /// Set the block `kind` for every block touched by content range
     /// `[from, to)`, attributed to `author`. Emits one `Step::Block` per
     /// touched block (skipping any already at `kind`) so each rebases
-    /// independently through concurrent splits/edits — undoing a multi-block
-    /// set is one `undo()` per block, same as it would take one `apply_edit`
-    /// per block to have made them.
+    /// independently through concurrent splits/edits, all in one undo group
+    /// so a multi-block set is still one `undo()` press.
     ///
     /// The requested `kind` is normalized against the block's actual parent
     /// via [`schema::coerce`] before being applied — relabeling a block to
@@ -662,6 +1013,19 @@ impl Editor {
     /// reject mid-collab": the call always succeeds and always leaves the
     /// doc schema-valid, just possibly not at the literal kind requested.
     pub fn set_block_kind(
+        &mut self,
+        from: usize,
+        to: usize,
+        kind: BlockKind,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        self.begin_undo_group();
+        self.set_block_kind_inner(from, to, kind, author, time_ms);
+        self.end_undo_group();
+    }
+
+    fn set_block_kind_inner(
         &mut self,
         from: usize,
         to: usize,
@@ -681,10 +1045,15 @@ impl Editor {
             .unwrap_or(first_open)
             .max(first_open);
 
+        // Table containers are skipped: relabeling a TABLE or ROW orphans the
+        // ROW/CELL children whose schema rule names that parent, and a range
+        // that covers only part of a table would leave it schema-invalid. The
+        // paragraphs inside cells are still relabeled.
         let touched: Vec<usize> = self
             .blocks
             .in_range(first_open, last_open + 1)
             .into_iter()
+            .filter(|&(_, k)| !matches!(k, TABLE | ROW | CELL))
             .map(|(p, _)| p)
             .collect();
 
@@ -831,13 +1200,15 @@ impl Editor {
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
         let group = self.history.pop_undo()?;
-        let mut caret = self.doc.len();
+        let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
         for step in group.into_iter().rev() {
+            let is_text = matches!(step, Step::Replace(_));
             let (c, redo_step) = self.apply_undo_step(step);
-            caret = c;
+            caret.record(c, is_text);
             redo_steps.push(redo_step);
         }
+        let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
         // first); reverse it back to forward-application order so a later
         // redo() replays front-to-back like any freshly-recorded group.
@@ -851,15 +1222,16 @@ impl Editor {
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
         let group = self.history.pop_redo()?;
-        let mut caret = self.doc.len();
+        let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
         for step in group {
+            let is_text = matches!(step, Step::Replace(_));
             let (c, undo_step) = self.apply_redo_step(step);
-            caret = c;
+            caret.record(c, is_text);
             undo_steps.push(undo_step);
         }
         self.history.push_undo_group(undo_steps);
-        Some(caret)
+        Some(caret.get(self.doc.len()))
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
@@ -883,8 +1255,6 @@ impl Editor {
                 on,
                 prev,
             } => {
-                // Restore the captured prior runs (exact inverse).
-                self.authors.apply_bit_runs(from, &prev, mark);
                 let redo_entry = Step::Mark {
                     from,
                     to,
@@ -893,13 +1263,23 @@ impl Editor {
                     prev: prev.clone(),
                 }
                 .invert(); // re-toggle on redo
-                self.collab.unconfirmed.push(Step::Mark {
-                    from,
-                    to,
-                    mark,
-                    on,
-                    prev,
-                });
+                // Restore the captured prior runs (exact inverse). Peers
+                // apply a Mark as one uniform set, so each run goes out as
+                // its own step: a single `on` step over mixed runs would
+                // leave peers uniform where this doc is not.
+                let mut off = from;
+                for &(len, run_on) in &prev {
+                    let cur = self.authors.bit_runs(off, off + len, mark);
+                    self.authors.set_bit(off, off + len, mark, run_on);
+                    self.collab.unconfirmed.push(Step::Mark {
+                        from: off,
+                        to: off + len,
+                        mark,
+                        on: run_on,
+                        prev: cur,
+                    });
+                    off += len;
+                }
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
                 (to.min(self.doc.len()), redo_entry)
             }
@@ -1525,6 +1905,31 @@ impl Editor {
 }
 
 /// New-document position just after the last modified section (caret target).
+/// Where undo/redo of a group leaves the caret: the end of the last text
+/// change it applied, else the last step's position. A `Block` step's
+/// position is its open token, the gap before the block's content, so
+/// letting it win would park the caret outside the text that just changed.
+/// Only `Block`/`Mark` steps can follow the last text change, and neither
+/// moves positions, so that change's end is still valid when the group ends.
+#[derive(Default)]
+struct GroupCaret {
+    text: Option<usize>,
+    last: Option<usize>,
+}
+
+impl GroupCaret {
+    fn record(&mut self, pos: usize, is_text: bool) {
+        if is_text {
+            self.text = Some(pos);
+        }
+        self.last = Some(pos);
+    }
+
+    fn get(&self, doc_len: usize) -> usize {
+        self.text.or(self.last).unwrap_or(doc_len)
+    }
+}
+
 fn change_end_pos(cs: &ChangeSet) -> usize {
     let mut new_pos = 0usize;
     let mut end = 0usize;
@@ -1702,12 +2107,13 @@ mod tests {
         e.load("one\ntwo", 1);
         e.set_block_kind(0, e.len(), H2, 1, 1.0); // both blocks -> H2
         assert_eq!(kinds(&e), vec![H2, H2]);
-        e.undo().unwrap();
+        // One call over a multi-block selection is one undo press.
         e.undo().unwrap();
         assert_eq!(kinds(&e), vec![PARAGRAPH, PARAGRAPH]);
-        e.redo().unwrap();
+        assert!(e.undo().is_none());
         e.redo().unwrap();
         assert_eq!(kinds(&e), vec![H2, H2]);
+        assert!(e.redo().is_none());
         assert!(e.check_invariants());
     }
 
@@ -1919,6 +2325,212 @@ mod tests {
         assert_eq!(e.block_kind(0), crate::block::PARAGRAPH);
     }
 
+    /// The proptest seed `init = "a", ops = [InsertTable(1, 1, 1),
+    /// Edit(0, 1, "")]`: the delete snaps out to the whole doc, and keeping
+    /// the last block must not cut the range at a nested open token.
+    #[test]
+    fn deleting_everything_around_a_nested_table_stays_balanced() {
+        let mut e = Editor::new();
+        e.load("a", 0);
+        e.insert_table(1, 1, 1, 0, 0.0);
+        e.apply_edit(0, 1, "", 0, 0.0, None);
+        assert!(e.check_invariants());
+        assert!(e.block_count() >= 1);
+    }
+
+    /// `[x][TABLE[ROW[CELL[P]]]][y]`, with the table open at 3 and its
+    /// close at 10.
+    fn table_between_paragraphs() -> Editor {
+        let mut e = Editor::new();
+        e.load("x\ny", 0);
+        e.insert_table(3, 1, 1, 0, 0.0);
+        assert_eq!(e.blocks.kind_at(3), Some(TABLE));
+        assert_eq!(e.blocks.kind_at(11), Some(PARAGRAPH));
+        e
+    }
+
+    fn assert_table_intact(e: &Editor) {
+        assert!(e.check_invariants());
+        assert_eq!(kind_count(e, TABLE), 1);
+        assert_eq!(kind_count(e, ROW), 1);
+        assert_eq!(kind_count(e, CELL), 1);
+    }
+
+    /// Forward delete at the end of "x" would join the table into the
+    /// paragraph and leave its ROW under a PARAGRAPH.
+    #[test]
+    fn delete_before_a_table_does_not_join_it_into_the_paragraph() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(2, 3, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// Backspace at the start of "y" would pour the paragraph's text into
+    /// the TABLE itself.
+    #[test]
+    fn backspace_after_a_table_does_not_join_the_paragraph_into_it() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(11, 12, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// The coalescing proptest's seed shape: a range from inside a
+    /// paragraph to just past a table's open token. The text still goes;
+    /// the join does not happen.
+    #[test]
+    fn range_delete_ending_inside_a_table_keeps_the_table() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(1, 4, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.text_content(0, e.len()), "y");
+        assert_eq!(e.block_count(), 6);
+        e.undo();
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// `[x][TABLE[ROW[CELL[P a]]] ... [ROW[CELL[P c]]]][y]` with `rows`
+    /// rows, the last cell holding "c". Returns the editor and the position
+    /// of "c".
+    fn filled_table_between_paragraphs(rows: usize) -> (Editor, usize) {
+        let mut e = Editor::new();
+        e.load("x\ny", 0);
+        e.insert_table(3, rows, 1, 0, 0.0);
+        let last_cell = (0..e.len())
+            .rev()
+            .find(|&p| e.blocks.kind_at(p) == Some(CELL))
+            .unwrap();
+        // The cell's paragraph open sits right after the cell open.
+        let c = last_cell + 2;
+        e.apply_edit(c, c, "c", 0, 1.0, None);
+        assert_eq!(e.text_content(c, c + 1), "c");
+        (e, c)
+    }
+
+    fn y_pos(e: &Editor) -> usize {
+        (0..e.len()).rev().find(|&p| e.text_content(p, p + 1) == "y").unwrap()
+    }
+
+    /// A selection from the end of the last cell's text to the start of
+    /// the paragraph after the table selects no text, so nothing goes.
+    #[test]
+    fn selection_from_last_cell_end_to_after_table_deletes_nothing() {
+        for rows in [1, 2] {
+            let (mut e, c) = filled_table_between_paragraphs(rows);
+            let before = e.doc_hash();
+            let y = y_pos(&e);
+            e.apply_edit(c + 1, y, "", 0, 2.0, None);
+            assert!(e.check_invariants());
+            assert_eq!(kind_count(&e, ROW), rows, "rows={rows}");
+            assert_eq!(e.doc_hash(), before, "rows={rows}");
+        }
+    }
+
+    /// A selection from inside the last cell to past "y" deletes only the
+    /// selected text in the cell; the table and its rows stay.
+    #[test]
+    fn selection_from_last_cell_into_after_table_deletes_only_cell_text() {
+        for rows in [1, 2] {
+            let (mut e, c) = filled_table_between_paragraphs(rows);
+            let y = y_pos(&e);
+            e.apply_edit(c, y + 1, "", 0, 2.0, None);
+            assert!(e.check_invariants());
+            assert_eq!(kind_count(&e, TABLE), 1, "rows={rows}");
+            assert_eq!(kind_count(&e, ROW), rows, "rows={rows}");
+            assert_eq!(e.text_content(0, e.len()), "xy", "rows={rows}");
+        }
+    }
+
+    fn type_presses(e: &mut Editor, text: &str) {
+        for ch in text.chars() {
+            let end = e.len() - 1;
+            e.apply_edit(end, end, &ch.to_string(), 1, 0.0, None);
+        }
+    }
+
+    #[test]
+    fn undo_depth_stops_at_the_limit_and_keeps_the_newest_entries() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_limit(3);
+        type_presses(&mut e, "abcde");
+        for _ in 0..3 {
+            assert!(e.undo().is_some());
+        }
+        assert_eq!(e.undo(), None);
+        assert_eq!(e.text_content(0, e.len()), "ab");
+        for _ in 0..3 {
+            assert!(e.redo().is_some());
+        }
+        assert_eq!(e.text_content(0, e.len()), "abcde");
+    }
+
+    #[test]
+    fn lowering_the_undo_limit_drops_the_oldest_entries_at_once() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        type_presses(&mut e, "abcde");
+        e.set_undo_limit(2);
+        while e.undo().is_some() {}
+        assert_eq!(e.text_content(0, e.len()), "abc");
+    }
+
+    /// Every remote batch rebases every entry on both stacks, so an
+    /// unbounded stack makes each remote edit slower the longer a session
+    /// runs.
+    #[test]
+    fn undo_depth_has_a_default_limit() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        type_presses(&mut e, &"a".repeat(crate::history::DEFAULT_UNDO_LIMIT + 5));
+        let mut presses = 0;
+        while e.undo().is_some() {
+            presses += 1;
+        }
+        assert_eq!(presses, crate::history::DEFAULT_UNDO_LIMIT);
+    }
+
+    /// The web view's table island range runs from the separator before the
+    /// table to the table's own close; deleting it removes the whole table.
+    #[test]
+    fn deleting_a_table_island_range_still_removes_the_table() {
+        let mut e = table_between_paragraphs();
+        e.apply_edit(2, 10, "", 0, 1.0, None);
+        assert!(e.check_invariants());
+        assert_eq!(kinds(&e), vec![PARAGRAPH, PARAGRAPH]);
+        assert_eq!(e.text_content(0, e.len()), "xy");
+    }
+
+    /// Enter with the caret in a ROW or TABLE's own content (reachable once
+    /// edits have stripped a row's cells) used to copy ROW onto a block
+    /// created outside any table.
+    #[test]
+    fn a_break_never_creates_a_table_container() {
+        for kind in [TABLE, ROW, CELL] {
+            assert_eq!(kind_after_break(kind), PARAGRAPH);
+        }
+        assert_eq!(kind_after_break(crate::block::BULLET), crate::block::BULLET);
+    }
+
+    /// Relabeling a whole selection that spans a table (the block dropdown
+    /// over select-all) must not orphan ROW/CELL children.
+    #[test]
+    fn set_block_kind_across_a_table_keeps_its_containers() {
+        for kind in [PARAGRAPH, H1, QUOTE] {
+            let mut e = Editor::new();
+            e.load("x", 0);
+            e.insert_table(0, 2, 1, 0, 0.0);
+            e.set_block_kind(0, e.len(), kind, 0, 1.0);
+            assert!(e.check_invariants(), "kind {kind} broke the schema");
+            assert_eq!(kind_count(&e, TABLE), 1);
+            assert_eq!(kind_count(&e, ROW), 2);
+        }
+    }
+
     #[test]
     fn validate_accepts_well_nested_table() {
         let mut e = Editor::new();
@@ -2037,6 +2649,357 @@ mod tests {
         assert_eq!(e.text_content(0, e.len()), "");
         e.redo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    // -- undo of a range deletion restores what the deletion destroyed -----
+
+    /// `[start, end)` of the first top-level TABLE's balanced token span.
+    fn table_span(e: &Editor) -> (usize, usize) {
+        let first = e.blocks(0, e.block_count());
+        let idx = first.iter().position(|b| b.kind == TABLE).unwrap();
+        let start = nth_open(e, idx);
+        let mut depth = 0i32;
+        let mut unit = 0usize;
+        for ch in e.text(0, e.len()).chars() {
+            if unit >= start {
+                match ch {
+                    SENTINEL_OPEN => depth += 1,
+                    SENTINEL_CLOSE => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return (start, unit + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            unit += ch.len_utf16();
+        }
+        panic!("unbalanced table span");
+    }
+
+    fn kind_count(e: &Editor, kind: BlockKind) -> usize {
+        kinds(e).into_iter().filter(|&k| k == kind).count()
+    }
+
+    /// Filled 2x2 table followed by the doc's own trailing paragraph.
+    fn filled_table() -> Editor {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 2, 2, 1, 1.0);
+        // Back-to-front so earlier cells' positions are not shifted by fills.
+        for (n, text) in [(9usize, "d"), (7, "c"), (4, "b"), (2, "a")] {
+            // The cell paragraphs are OPEN tokens 3, 5, 8, 10; fill via the
+            // one right after each CELL open (n = CELL index + 1).
+            let p = nth_open(&e, n + 1) + 1;
+            e.apply_edit(p, p, text, 1, 2.0, None);
+        }
+        assert!(e.check_invariants());
+        e
+    }
+
+    #[test]
+    fn undo_of_a_table_range_delete_restores_table_structure() {
+        let mut e = filled_table();
+        let before = e.doc_hash();
+        let before_kinds = kinds(&e);
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+
+        let (start, end) = table_span(&e);
+        e.apply_edit(start, end, "", 1, 3.0, None);
+        assert_eq!(kind_count(&e, TABLE), 0);
+        assert!(e.check_invariants());
+        let deleted = e.doc_hash();
+
+        e.undo().unwrap();
+        assert_eq!(kinds(&e), before_kinds);
+        assert_eq!(kind_count(&e, TABLE), 1);
+        assert_eq!(kind_count(&e, ROW), 2);
+        assert_eq!(kind_count(&e, CELL), 4);
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+
+        e.redo().unwrap();
+        assert_eq!(e.doc_hash(), deleted);
+        assert!(e.check_invariants());
+
+        e.undo().unwrap();
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn undo_of_a_range_delete_restores_heading_and_list_kinds() {
+        use crate::block::BULLET;
+        let mut e = Editor::new();
+        e.load("aa\nbb\ncc\ndd", 1);
+        let b = nth_open(&e, 1);
+        let c = nth_open(&e, 2);
+        e.set_block_kind(b, b, H2, 1, 1.0);
+        e.set_block_kind(c, c, BULLET, 1, 1.0);
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2, BULLET, PARAGRAPH]);
+        let before = e.doc_hash();
+
+        // From inside "aa" to inside "dd": swallows the H2 and BULLET blocks
+        // whole and joins "a" with "d".
+        let d = nth_open(&e, 3);
+        e.apply_edit(2, d + 2, "", 1, 2.0, None);
+        assert_eq!(e.text_content(0, e.len()), "ad");
+        assert_eq!(kinds(&e), vec![PARAGRAPH]);
+
+        e.undo().unwrap();
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2, BULLET, PARAGRAPH]);
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn undo_of_a_delete_restores_the_deleted_text_marks() {
+        let mut e = Editor::new();
+        e.load("abc", 1);
+        e.toggle_mark(1, 3, crate::marks::Marks::BOLD, true, 1, 1.0);
+        let before = e.doc_hash();
+        e.apply_edit(1, 3, "", 1, 2.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.marks_at(2) & crate::marks::Marks::BOLD, crate::marks::Marks::BOLD);
+        assert_eq!(e.doc_hash(), before);
+        e.redo().unwrap();
+        e.undo().unwrap();
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// Kind and mark steps in a group carry no useful caret (a block's open
+    /// token position is the gap before its content), so undo/redo land
+    /// the caret where the group's text change ends.
+    #[test]
+    fn undo_of_a_heading_join_puts_the_caret_at_the_restored_text() {
+        let mut e = Editor::new();
+        e.load("aa\nbb", 1);
+        let b = nth_open(&e, 1);
+        e.set_block_kind(b, b, H2, 1, 1.0);
+        // Backspace at the start of "bb": widens to the CLOSE+OPEN pair.
+        e.apply_edit(b, b + 1, "", 1, 2.0, None);
+        assert_eq!(e.text_content(0, e.len()), "aabb");
+
+        assert_eq!(e.undo(), Some(b + 1));
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2]);
+    }
+
+    #[test]
+    fn redo_of_insert_table_puts_the_caret_after_the_table() {
+        let mut e = Editor::new();
+        e.load("x", 1);
+        let before = e.len();
+        e.insert_table(1, 1, 1, 1, 1.0);
+        let table_len = e.len() - before;
+        e.undo().unwrap();
+        assert_eq!(e.redo(), Some(1 + table_len));
+    }
+
+    #[test]
+    fn remote_batch_mid_group_rebases_the_open_group() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "XYZ", 2, 1.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.begin_undo_group();
+        a.apply_edit(6, 6, "!", 1, 1.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(1, 1, "<", 1, 2.0, None);
+        a.end_undo_group();
+        assert_eq!(a.text_content(0, a.len()), "<XYZhello!");
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "XYZhello");
+        assert!(a.check_invariants());
+        a.redo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "<XYZhello!");
+        assert!(a.check_invariants());
+    }
+
+    /// A redo group replays front to back, so its FIRST entry is over the
+    /// current doc (an undo group's last one is): rebasing must start there.
+    #[test]
+    fn remote_batch_rebases_a_multi_step_redo_group() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "XYZ", 2, 1.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.begin_undo_group();
+        a.apply_edit(6, 6, "!", 1, 1.0, None);
+        a.apply_edit(1, 1, "<", 1, 2.0, None);
+        a.end_undo_group();
+        a.undo().unwrap();
+        a.collab_receive(batch, false, &[]);
+        assert_eq!(a.text_content(0, a.len()), "XYZhello");
+
+        // "<" and "XYZ" tie at one position and the remote keeps it.
+        a.redo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "XYZ<hello!");
+        assert!(a.check_invariants());
+    }
+
+    #[test]
+    fn undo_inside_an_open_group_undoes_the_group_so_far() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.apply_edit(1, 1, "x", 1, 1.0, None);
+        e.begin_undo_group();
+        e.apply_edit(1, 1, "a", 1, 2.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        e.apply_edit(2, 2, "b", 1, 3.0, None);
+        e.end_undo_group();
+        assert_eq!(e.text_content(0, e.len()), "xb");
+
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "");
+        assert!(e.undo().is_none());
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn end_without_begin_and_empty_groups_push_nothing() {
+        let mut e = Editor::new();
+        e.load("ab", 1);
+        e.end_undo_group();
+        e.begin_undo_group();
+        e.end_undo_group();
+        assert!(e.undo().is_none());
+        e.apply_edit(1, 1, "x", 1, 1.0, None);
+        e.end_undo_group();
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    // -- typing coalescing (opt-in) -----------------------------------------
+
+    #[test]
+    fn coalescing_is_off_by_default() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 1, 10.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "a");
+    }
+
+    #[test]
+    fn typing_within_the_window_is_one_undo_press() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 1, 100.0, None);
+        e.apply_edit(3, 3, "c", 1, 200.0, None);
+        // A pause longer than the window starts a new entry.
+        e.apply_edit(4, 4, "d", 1, 900.0, None);
+
+        assert_eq!(e.undo(), Some(4));
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        assert_eq!(e.undo(), Some(1));
+        assert_eq!(e.text_content(0, e.len()), "");
+        assert!(e.undo().is_none());
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn typing_over_a_selection_then_on_is_one_undo_press() {
+        let mut e = Editor::new();
+        e.load("hello world", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(7, 12, "t", 1, 0.0, None);
+        e.apply_edit(8, 8, "h", 1, 10.0, None);
+        e.apply_edit(9, 9, "e", 1, 20.0, None);
+        assert_eq!(e.text_content(0, e.len()), "hello the");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "hello world");
+        assert!(e.undo().is_none());
+    }
+
+    #[test]
+    fn backspace_and_forward_delete_runs_coalesce() {
+        let mut e = Editor::new();
+        e.load("abcdef", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(6, 7, "", 1, 0.0, None); // backspace "f"
+        e.apply_edit(5, 6, "", 1, 50.0, None); // backspace "e"
+        e.apply_edit(1, 2, "", 1, 100.0, None); // caret jump: new entry
+        e.apply_edit(1, 2, "", 1, 150.0, None); // forward delete "b"
+        assert_eq!(e.text_content(0, e.len()), "cd");
+
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcdef");
+        assert!(e.undo().is_none());
+    }
+
+    #[test]
+    fn coalescing_breaks_on_author_newline_mark_and_undo() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 2, 10.0, None); // other author
+        e.apply_edit(3, 3, "\n", 2, 20.0, None); // block split
+        let p = e.len() - 1;
+        e.apply_edit(p, p, "c", 2, 30.0, None);
+        e.toggle_mark(p, p + 1, crate::marks::Marks::BOLD, true, 2, 40.0);
+        e.apply_edit(p + 1, p + 1, "d", 2, 50.0, None);
+        e.undo().unwrap(); // "d"
+        e.apply_edit(p + 1, p + 1, "e", 2, 60.0, None); // after an undo
+        e.undo().unwrap(); // "e" alone
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        e.undo().unwrap(); // bold
+        e.undo().unwrap(); // "c"
+        e.undo().unwrap(); // the split
+        assert_eq!(e.text_content(0, e.len()), "ab");
+        assert_eq!(e.block_count(), 1);
+        e.undo().unwrap(); // "b"
+        assert_eq!(e.text_content(0, e.len()), "a");
+    }
+
+    #[test]
+    fn a_remote_batch_breaks_the_typing_run() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "X", 2, 0.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.set_undo_coalesce_ms(500.0);
+        a.apply_edit(6, 6, "1", 1, 0.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(8, 8, "2", 1, 10.0, None);
+        assert_eq!(a.text_content(0, a.len()), "Xhello12");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "Xhello1");
+    }
+
+    #[test]
+    fn a_range_delete_is_one_undo_press() {
+        let mut e = filled_table();
+        let (start, end) = table_span(&e);
+        e.apply_edit(start, end, "", 1, 3.0, None);
+        e.undo().unwrap();
+        // The fills are the next undo entries; the table delete left nothing
+        // behind on the stack between them.
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "bcd");
     }
 }
 

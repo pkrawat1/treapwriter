@@ -395,6 +395,54 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 });
 
+// Same contract as wordgard-core's history: remote changes never join a local
+// group, but an open group's entries are the top of the undo chain.
+describe('undo groups: remote batches and undo while a group is open', () => {
+  test('a remote batch landing inside an open group is rebased under it', () => {
+    const ed = new WgEditor();
+    ed.load('hello', 1);
+    ed.beginUndoGroup();
+    ed.applyEdit(5, 5, '!', 1, 1);
+    ed.collabReceive({ author: 9, changes: [{ from: 0, delLen: 0, ins: 'XYZ', timeMs: 1 }] }, false, []);
+    ed.applyEdit(0, 0, '<', 1, 2);
+    ed.endUndoGroup();
+    assert.equal(ed.text(0, ed.len()), '<XYZhello!');
+
+    assert.notEqual(ed.undo(), -1);
+    assert.equal(ed.text(0, ed.len()), 'XYZhello');
+    assert.notEqual(ed.redo(), -1);
+    assert.equal(ed.text(0, ed.len()), '<XYZhello!');
+  });
+
+  test('undo inside an open group undoes the group so far', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.applyEdit(0, 0, 'x', 1, 1);
+    ed.beginUndoGroup();
+    ed.applyEdit(0, 0, 'a', 1, 2);
+    assert.notEqual(ed.undo(), -1);
+    assert.equal(ed.text(0, ed.len()), 'x');
+    ed.applyEdit(1, 1, 'b', 1, 3);
+    ed.endUndoGroup();
+    assert.equal(ed.text(0, ed.len()), 'xb');
+
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'x');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+    assert.equal(ed.undo(), -1);
+  });
+
+  test('end without begin and an empty group record nothing', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.endUndoGroup();
+    ed.beginUndoGroup();
+    ed.endUndoGroup();
+    assert.equal(ed.undo(), -1);
+  });
+});
+
 // --- v0.2 marks (spec §10.5) -------------------------------------------------
 
 describe('marks: toggleMark / marksAt', () => {
@@ -576,6 +624,32 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
     }
     assert.deepEqual(bob.blocks(0, 1)[0].spans, alice.blocks(0, 1)[0].spans);
     assert.equal(alice.docHash(), bob.docHash());
+  });
+
+  // The core sends one uniform Mark step per prior run; the mock used to
+  // restore the runs locally and send nothing, so peers kept the toggle.
+  test('undo of a toggle over mixed marks reaches the peer and both sides converge', () => {
+    const server = new WgServer();
+    const alice = new WgEditor();
+    const bob = new WgEditor();
+    alice.load('hello world', 0);
+    bob.load('hello world', 0);
+    const sync = (from, to) => {
+      const s = from.collabSendable();
+      if (!s) return;
+      server.tryReceive(s.version, s.batch);
+      from.collabReceive(s.batch, true, []);
+      for (const batch of server.changesSince(to.collabVersion())) to.collabReceive(batch, false, []);
+    };
+
+    alice.toggleMark(0, 3, 1, true, 1, 1); // "hel" bold
+    alice.toggleMark(0, 8, 1, true, 1, 2); // "hello wo" bold over mixed runs
+    sync(alice, bob);
+    alice.undo();
+    sync(alice, bob);
+
+    assert.equal(alice.docHash(), bob.docHash());
+    assert.deepEqual(bob.blocks(0, 1)[0].spans, alice.blocks(0, 1)[0].spans);
   });
 
   test('a remote mark op is position-shifted through a local unconfirmed insert', () => {
@@ -961,5 +1035,135 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
 
     assert.deepEqual(ed.tables, []);
     assert.equal(ed.text(0, ed.len()), 'x\ny');
+  });
+});
+
+// Mirrors wordgard-core's opt-in typing coalescing and undo limit, so the
+// view's undo granularity is the same on either backend.
+describe('undo coalescing and limit (core parity)', () => {
+  function typeAt(ed, pos, chars, t0, gapMs, author = 1) {
+    let t = t0;
+    for (const ch of chars) {
+      ed.applyEdit(pos, pos, ch, author, t);
+      pos += ch.length;
+      t += gapMs;
+    }
+    return pos;
+  }
+
+  test('off by default: every applyEdit is its own undo press', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    typeAt(ed, 0, 'ab', 0, 10);
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'a');
+  });
+
+  test('a burst within the window is one press; a pause starts the next', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    const end = typeAt(ed, 0, 'hello', 0, 80);
+    typeAt(ed, end, ' world', 2000, 80);
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'hello');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+    assert.equal(ed.undo(), -1);
+    ed.redo();
+    assert.equal(ed.text(0, ed.len()), 'hello');
+  });
+
+  test('backspacing is one press, and never merges with the typing before it', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    typeAt(ed, 0, 'abcd', 0, 10);
+    ed.applyEdit(3, 4, '', 1, 50);
+    ed.applyEdit(2, 3, '', 1, 60);
+    assert.equal(ed.text(0, ed.len()), 'ab');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'abcd');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+  });
+
+  test('a newline, another author, a mark, or an undo breaks the run', () => {
+    const cases = {
+      newline: (ed) => ed.applyEdit(2, 2, '\n', 1, 20),
+      author: (ed) => ed.applyEdit(2, 2, 'z', 2, 20),
+      mark: (ed) => ed.toggleMark(0, 1, 1, true, 1, 20),
+      undo: (ed) => {
+        ed.undo();
+        ed.redo();
+      },
+    };
+    for (const [name, breakRun] of Object.entries(cases)) {
+      const ed = new WgEditor();
+      ed.load('', 1);
+      ed.setUndoCoalesceMs(500);
+      typeAt(ed, 0, 'ab', 0, 10);
+      breakRun(ed);
+      const before = ed.text(0, ed.len());
+      ed.applyEdit(ed.len(), ed.len(), 'c', 1, 30);
+      ed.undo();
+      assert.equal(ed.text(0, ed.len()), before, name);
+    }
+  });
+
+  test('a remote batch breaks the run', () => {
+    const server = new WgServer();
+    const a = new WgEditor();
+    const b = new WgEditor();
+    a.load('', 1);
+    b.load('', 1);
+    a.setUndoCoalesceMs(500);
+    typeAt(a, 0, 'ab', 0, 10);
+    b.applyEdit(0, 0, 'Z', 2, 5);
+    const sent = b.collabSendable();
+    assert.equal(server.tryReceive(sent.version, sent.batch), 1);
+    for (const batch of server.changesSince(a.collabVersion())) {
+      a.collabReceive(batch, false, []);
+    }
+    const withRemote = a.text(0, a.len());
+    a.applyEdit(a.len(), a.len(), 'c', 1, 30);
+    a.undo();
+    assert.equal(a.text(0, a.len()), withRemote);
+  });
+
+  test('an explicit group never merges with the typing before it', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    typeAt(ed, 0, 'ab', 0, 10);
+    ed.beginUndoGroup();
+    ed.applyEdit(2, 2, 'c', 1, 20);
+    ed.endUndoGroup();
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'ab');
+  });
+
+  test('undo of a range delete restores the kinds of the lines it merged away', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb\nc', 1);
+    ed.setBlockKind(2, 2, BLOCK_KINDS.H1, 1, 0);
+    ed.setBlockKind(4, 4, BLOCK_KINDS.BULLET, 1, 0);
+    const kinds = () => [0, 1, 2].slice(0, ed.blockCount()).map((i) => ed.blockKind(i));
+    assert.deepEqual(kinds(), [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.H1, BLOCK_KINDS.BULLET]);
+
+    ed.applyEdit(1, 4, '', 1, 10);
+    assert.equal(ed.text(0, ed.len()), 'ac');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'a\nb\nc');
+    assert.deepEqual(kinds(), [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.H1, BLOCK_KINDS.BULLET]);
+  });
+
+  test('setUndoLimit keeps only the newest presses', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    typeAt(ed, 0, 'abcde', 0, 1000);
+    ed.setUndoLimit(2);
+    while (ed.undo() !== -1) {}
+    assert.equal(ed.text(0, ed.len()), 'abc');
   });
 });
