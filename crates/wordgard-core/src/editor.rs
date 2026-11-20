@@ -85,26 +85,26 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     }
 }
 
-/// Per-block results of the sentinel-structure scan (`compute_structure`),
-/// indexed by block order and keyed by `doc_revision` so `blocks()` does not
-/// re-walk the whole rope on every call (see the perf audit notes in
-/// tests/perf.rs). `apply_change` patches it in place across edits that move
-/// no sentinel, which is nearly every keystroke; any other edit, and `load`,
-/// leave it stale for a rescan. Block *kind* changes (`set_kind`) don't move
-/// sentinels, and opens are read from the `BlockTree`, so neither needs it
-/// invalidated.
+/// Per-block results of the sentinel-structure scan, indexed by block order
+/// and keyed by `doc_revision` so `blocks()` does not re-walk the whole rope
+/// on every call (see the perf audit notes in tests/perf.rs). `apply_change`
+/// keeps it valid across an edit by patching spans when no sentinel moves,
+/// and otherwise by rescanning only the top-level blocks the edit touched;
+/// `load` and anything unparseable leave it stale for a full rescan. Every
+/// field is either relative or untouched by edits outside a block's own
+/// top-level block, which is what makes a region splice sound. Block *kind*
+/// changes (`set_kind`) don't move sentinels, and opens are read from the
+/// `BlockTree`, so neither needs it invalidated.
 #[derive(Default)]
 struct StructureCache {
     revision: u64,
     depths: Vec<usize>,
     /// Close position minus open position, 0 for an OPEN with no matching
-    /// CLOSE. Relative, so an edit before a block leaves its entry alone.
+    /// CLOSE.
     spans: Vec<usize>,
-    /// Index of the nearest enclosing block, or `NO_PARENT`.
-    parents: Vec<u32>,
+    /// Index distance back to the nearest enclosing block, 0 for none.
+    parent_gaps: Vec<usize>,
 }
-
-const NO_PARENT: u32 = u32::MAX;
 
 impl StructureCache {
     fn close_of(&self, index: usize, open: usize) -> usize {
@@ -112,6 +112,56 @@ impl StructureCache {
             0 => 0,
             span => open + span,
         }
+    }
+
+    /// Scans `chars`, the doc from unit `start` on, for the blocks whose
+    /// opens are `positions` (ascending, which is also the order their OPENs
+    /// appear). A block's close is whichever CLOSE balances its own OPEN,
+    /// which once containers nest is not "the next open minus one". The
+    /// flag is false when the text did not parse as exactly those blocks,
+    /// balanced: a full scan tolerates that, a region splice must not.
+    fn scan(chars: impl Iterator<Item = char>, start: usize, positions: &[usize]) -> (Self, bool) {
+        const UNTRACKED: usize = usize::MAX;
+        let n = positions.len();
+        let mut depths = Vec::with_capacity(n);
+        let mut spans = vec![0usize; n];
+        let mut parent_gaps = Vec::with_capacity(n);
+        // Indices into `positions`. An OPEN the `BlockTree` does not track
+        // still gets an entry, so depth bookkeeping does not drift.
+        let mut stack: Vec<usize> = Vec::new();
+        let mut clean = true;
+        let mut unit = start;
+        for ch in chars {
+            match ch {
+                SENTINEL_OPEN => {
+                    let idx = depths.len();
+                    if idx < n && unit == positions[idx] {
+                        depths.push(stack.len());
+                        let parent = stack.iter().rev().find(|&&p| p != UNTRACKED);
+                        parent_gaps.push(parent.map_or(0, |&p| idx - p));
+                        stack.push(idx);
+                    } else {
+                        clean = false;
+                        stack.push(UNTRACKED);
+                    }
+                }
+                SENTINEL_CLOSE => match stack.pop() {
+                    Some(UNTRACKED) => {}
+                    Some(idx) => spans[idx] = unit - positions[idx],
+                    None => clean = false,
+                },
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        clean &= stack.is_empty() && depths.len() == n;
+        let cache = StructureCache {
+            revision: 0,
+            depths,
+            spans,
+            parent_gaps,
+        };
+        (cache, clean)
     }
 }
 
@@ -230,11 +280,15 @@ impl Editor {
                         changed = true;
                     }
                     let removed_text = self.doc.remove(from, to);
+                    let mut region = None;
                     if cache_fresh && (*del_len_u16 > 0 || *ins_len_u16 > 0) {
                         let has_sentinel = |t: &str| t.contains([SENTINEL_OPEN, SENTINEL_CLOSE]);
-                        cache_fresh = !has_sentinel(insert)
-                            && !has_sentinel(&removed_text)
-                            && self.patch_structure_cache(from, to, *ins_len_u16);
+                        cache_fresh = if has_sentinel(insert) || has_sentinel(&removed_text) {
+                            region = self.structure_region(from, to);
+                            region.is_some()
+                        } else {
+                            self.patch_structure_cache(from, to, *ins_len_u16)
+                        };
                     }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     if !insert.is_empty() {
@@ -274,6 +328,10 @@ impl Editor {
                             self.blocks.insert(from + unit_off, PARAGRAPH);
                         }
                         unit_off += ch.len_utf16();
+                    }
+                    if let Some(region) = region {
+                        let delta = *ins_len_u16 as i64 - *del_len_u16 as i64;
+                        cache_fresh = self.splice_structure_region(region, delta);
                     }
 
                     sections.push(Section::Replace {
@@ -1129,7 +1187,7 @@ impl Editor {
     fn structure_cache(&self) -> std::cell::Ref<'_, StructureCache> {
         let stale = self.structure_cache.borrow().revision != self.doc_revision;
         if stale {
-            let mut fresh = self.compute_structure(&self.blocks.positions());
+            let (mut fresh, _) = StructureCache::scan(self.doc.chars(), 0, &self.blocks.positions());
             fresh.revision = self.doc_revision;
             *self.structure_cache.borrow_mut() = fresh;
         }
@@ -1161,56 +1219,61 @@ impl Editor {
             if o < from && o + span >= to {
                 cache.spans[i] = span + ins_len - (to - from);
             }
-            match cache.parents[i] {
-                NO_PARENT => return true,
-                p => i = p as usize,
+            match cache.parent_gaps[i] {
+                0 => return true,
+                gap => i -= gap,
             }
         }
     }
 
-    /// One pass over the rope's sentinels for the blocks at `positions`
-    /// (ascending, which is also the order their OPENs appear in the rope):
-    /// each block's depth, its span to the CLOSE that balances its own OPEN
-    /// (once containers nest, not "the next open minus one"), and its nearest
-    /// enclosing block.
-    fn compute_structure(&self, positions: &[usize]) -> StructureCache {
-        let n = positions.len();
-        let mut depths = Vec::with_capacity(n);
-        let mut spans = vec![0usize; n];
-        let mut parents = Vec::with_capacity(n);
-        // Indices into `positions`. An OPEN the `BlockTree` does not track
-        // (the validator's job to reject) still gets an entry, so depth
-        // bookkeeping does not drift if one ever appears.
-        let mut stack: Vec<u32> = Vec::new();
-        let mut unit = 0usize;
-        for ch in self.doc.chars() {
-            match ch {
-                SENTINEL_OPEN => {
-                    let idx = depths.len();
-                    if idx < n && unit == positions[idx] {
-                        depths.push(stack.len());
-                        let parent = stack.iter().rev().copied().find(|&p| p != NO_PARENT);
-                        parents.push(parent.unwrap_or(NO_PARENT));
-                        stack.push(idx as u32);
-                    } else {
-                        stack.push(NO_PARENT);
-                    }
-                }
-                SENTINEL_CLOSE => {
-                    if let Some(idx) = stack.pop().filter(|&i| i != NO_PARENT) {
-                        spans[idx as usize] = unit - positions[idx as usize];
-                    }
-                }
-                _ => {}
+    /// For a `Replace` of `[from, to)` that moves sentinels: the pre-edit
+    /// extent of the whole top-level blocks it touches, as
+    /// `(start, end, first index, end index)`. Those blocks are the only
+    /// ones whose structure can change, so `splice_structure_region` rescans
+    /// just them. Must run before the `BlockTree` is rebased. `None` when the
+    /// cache cannot locate them (no blocks, or nesting the scan could not
+    /// attribute), which falls back to a full rescan.
+    fn structure_region(&self, from: usize, to: usize) -> Option<(usize, usize, usize, usize)> {
+        let cache = self.structure_cache.borrow();
+        if cache.depths.len() != self.blocks.len() {
+            return None;
+        }
+        let top_level = |pos: usize| -> Option<usize> {
+            let mut i = self.blocks.rank(self.blocks.open_at_or_before(pos)?);
+            while cache.parent_gaps[i] != 0 {
+                i -= cache.parent_gaps[i];
             }
-            unit += ch.len_utf16();
+            (cache.depths[i] == 0).then_some(i)
+        };
+        let first = top_level(from)?;
+        let last = top_level(to)?;
+        if cache.spans[last] == 0 {
+            return None;
         }
-        StructureCache {
-            revision: 0,
-            depths,
-            spans,
-            parents,
+        let start = self.blocks.nth(first)?;
+        let end = (self.blocks.nth(last)? + cache.spans[last] + 1).max(to);
+        Some((start, end, first, self.blocks.rank(end)))
+    }
+
+    /// Second half of `structure_region`, once the edit has landed in the
+    /// doc and the `BlockTree`: rescans the region, now shifted by `delta`,
+    /// and splices its entries over the old ones. Entries after the region
+    /// stay valid as they are because spans and parent links are relative.
+    /// Returns false, leaving the cache untouched, if the region no longer
+    /// parses as balanced blocks.
+    fn splice_structure_region(&self, region: (usize, usize, usize, usize), delta: i64) -> bool {
+        let (start, end, first, end_index) = region;
+        let end = (end as i64 + delta) as usize;
+        let positions: Vec<usize> = self.blocks.in_range(start, end).into_iter().map(|(p, _)| p).collect();
+        let (scanned, clean) = StructureCache::scan(self.doc.raw(start, end).chars(), start, &positions);
+        if !clean {
+            return false;
         }
+        let mut cache = self.structure_cache.borrow_mut();
+        cache.depths.splice(first..end_index, scanned.depths);
+        cache.spans.splice(first..end_index, scanned.spans);
+        cache.parent_gaps.splice(first..end_index, scanned.parent_gaps);
+        cache.depths.len() == self.blocks.len()
     }
 
     /// Tombstones (deleted-text anchors) within `[from, to]`.
@@ -2045,6 +2108,57 @@ mod tests {
         assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
     }
 
+    /// Enter and a block join move sentinels, but only inside the top-level
+    /// blocks they touch, so only those get rescanned: a whole-rope rescan
+    /// cost ~50ms per Enter on a 192k-block doc.
+    #[test]
+    fn enter_and_join_keep_structure_cache_fresh() {
+        let mut e = Editor::new();
+        e.load("alpha\nbeta\ngamma", 1);
+        let _ = e.blocks(0, 3);
+        e.apply_edit(3, 3, "\n", 1, 0.0, None);
+        assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
+        assert_eq!(e.block_count(), 4);
+        e.apply_edit(3, 5, "", 1, 0.0, None);
+        assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
+        assert_eq!(e.block_count(), 3);
+    }
+
+    /// Typing in a table spliced in by a region rescan must still grow every
+    /// enclosing block (cell, row, table), so the splice has to carry the
+    /// parent links the keystroke patch walks.
+    #[test]
+    fn typing_inside_a_spliced_table_keeps_cache_exact() {
+        let mut e = Editor::new();
+        e.load("one\ntwo", 1);
+        let _ = e.blocks(0, e.block_count());
+        e.insert_table(2, 2, 2, 1, 0.0);
+        assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
+        let len = e.len();
+        for p in 0..len {
+            e.apply_edit(p, p, "x", 1, 0.0, None);
+            assert_cache_matches_rescan(&e);
+        }
+    }
+
+    /// Compares the live (patched) cache, and what `blocks()` serves from
+    /// it, against a full rescan, then puts the live cache back so patches
+    /// keep accumulating across a test's whole edit sequence.
+    fn assert_cache_matches_rescan(e: &Editor) {
+        let n = e.block_count();
+        let patched = e.blocks(0, n);
+        let kept = std::mem::take(&mut *e.structure_cache.borrow_mut());
+        let rescanned = e.blocks(0, n);
+        {
+            let fresh = e.structure_cache.borrow();
+            assert_eq!(kept.depths, fresh.depths, "depths");
+            assert_eq!(kept.spans, fresh.spans, "spans");
+            assert_eq!(kept.parent_gaps, fresh.parent_gaps, "parent_gaps");
+        }
+        *e.structure_cache.borrow_mut() = kept;
+        assert_eq!(patched, rescanned);
+    }
+
     #[derive(Clone, Debug)]
     enum CacheOp {
         Edit(usize, usize, &'static str),
@@ -2082,11 +2196,7 @@ mod tests {
                         e.undo();
                     }
                 }
-                let n = e.block_count();
-                let patched = e.blocks(0, n);
-                e.structure_cache.borrow_mut().revision = u64::MAX;
-                let rescanned = e.blocks(0, n);
-                proptest::prop_assert_eq!(patched, rescanned);
+                assert_cache_matches_rescan(&e);
             }
         }
     }

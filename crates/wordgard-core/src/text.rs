@@ -60,7 +60,9 @@ impl Doc {
     /// Every char in order, without materializing the document as one
     /// `String` (10MB+ on large docs).
     pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
-        self.rope.chars()
+        // Per-chunk `str::chars` measured faster than ropey's own `Chars`
+        // over a 10M-char rope in wasm.
+        self.rope.chunks().flat_map(str::chars)
     }
 
     /// True if the document is empty.
