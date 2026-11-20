@@ -1029,3 +1029,98 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Each undo press lands exactly on the `doc_hash` (text, authorship, marks
+// and block kinds) from before its op, and each redo press on the one after.
+// Stepwise on purpose: a range delete destroys kinds and marks that only
+// separate steps put back, and undoing everything also undoes the ops that
+// set them, which would hide a lost restore.
+// ---------------------------------------------------------------------------
+
+/// Walk undo (or redo) to the end, checking it visits `states` in order.
+/// Consecutive duplicates are dropped first, and a press that leaves the
+/// hash unchanged is allowed: an op that changed nothing (a mark toggle
+/// over an already-set range) may still leave its own undo entry.
+fn walks_through(
+    e: &mut Editor,
+    states: &[u64],
+    mut press: impl FnMut(&mut Editor) -> bool,
+) -> Result<(), TestCaseError> {
+    let mut hs: Vec<u64> = states.to_vec();
+    hs.dedup();
+    let mut i = 0usize;
+    prop_assert_eq!(e.doc_hash(), hs[0]);
+    while press(e) {
+        let h = e.doc_hash();
+        if h == hs[i] {
+            continue;
+        }
+        i += 1;
+        prop_assert!(i < hs.len(), "walked past the recorded states");
+        prop_assert_eq!(h, hs[i], "press {} landed on an unrecorded state", i);
+    }
+    prop_assert_eq!(i, hs.len() - 1, "stopped before the last recorded state");
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+enum HOp {
+    Edit(usize, usize, String, AuthorId, Option<u8>),
+    Set(usize, usize, u8),
+    Mark(usize, usize, u8, bool),
+    InsertTable(usize, usize, usize),
+}
+
+fn history_op() -> impl Strategy<Value = HOp> {
+    prop_oneof![
+        4 => (any::<u16>(), any::<u16>(), block_text(), 0u16..3, prop::option::of(0u8..16))
+            .prop_map(|(f, t, ins, a, m)| HOp::Edit(f as usize, t as usize, ins, a, m)),
+        2 => (any::<u16>(), any::<u16>(), 0u8..11)
+            .prop_map(|(f, t, k)| HOp::Set(f as usize, t as usize, k)),
+        2 => (any::<u16>(), any::<u16>(), prop::sample::select(vec![1u8, 2, 4, 8]), any::<bool>())
+            .prop_map(|(f, t, m, on)| HOp::Mark(f as usize, t as usize, m, on)),
+        1 => (any::<u16>(), 1usize..3, 1usize..3)
+            .prop_map(|(p, r, c)| HOp::InsertTable(p as usize, r, c)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn undo_and_redo_step_through_every_prior_doc_hash(
+        init in block_text(),
+        ops in prop::collection::vec(history_op(), 0..25),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 0);
+        let mut states = vec![e.doc_hash()];
+
+        for op in ops {
+            let len = e.len();
+            match op {
+                HOp::Edit(f, t, ins, a, m) => {
+                    let (from, to) = clamp_range(f, t, len);
+                    e.apply_edit(from, to, &ins, a, 0.0, m);
+                }
+                HOp::Set(f, t, k) => {
+                    let (from, to) = clamp_range(f, t, len);
+                    e.set_block_kind(from, to, k, 0, 0.0);
+                }
+                HOp::Mark(f, t, m, on) => {
+                    let (from, to) = clamp_range(f, t, len);
+                    e.toggle_mark(from, to, m, on, 0, 0.0);
+                }
+                HOp::InsertTable(p, r, c) => {
+                    e.insert_table(p % (len + 1), r, c, 0, 0.0);
+                }
+            }
+            states.push(e.doc_hash());
+        }
+
+        let backwards: Vec<u64> = states.iter().rev().copied().collect();
+        walks_through(&mut e, &backwards, |e| e.undo().is_some())?;
+        walks_through(&mut e, &states, |e| e.redo().is_some())?;
+    }
+}
