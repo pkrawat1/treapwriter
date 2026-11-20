@@ -351,13 +351,13 @@ class ImageIsland {
   // --- corner resize handle --------------------------------------------------
 
   _startDrag(e) {
-    // Checked before touching the drag fields: a refused second pointerdown
-    // must not move the running drag's origin.
-    if (this._drag.active) return;
+    // The drag fields are set only after start() accepts: a refused second
+    // pointer must not move the running drag's origin, and a same-pointer
+    // restart reverts the stale drag (onCancel) with its own start style.
+    if (!this._drag.start(e, this._handle)) return;
     this._dragStartWidth = this.img.getBoundingClientRect().width || this.img.naturalWidth || 160;
     this._dragStartStyle = this.img.style.width;
     this._liveWidth = this._dragStartWidth;
-    this._drag.start(e, this._handle);
   }
 }
 

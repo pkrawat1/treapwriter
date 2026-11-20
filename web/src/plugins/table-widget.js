@@ -538,18 +538,18 @@ class TableIsland {
   }
 
   _startColResize(e, colIdx, grip) {
-    // Checked first so a refused second pointerdown cannot retarget the
-    // column the running drag is resizing.
-    if (this._colDrag.active) return;
     const td = this._tds[0]?.[colIdx];
     if (!td) return;
+    // _resizing is replaced only after start() accepts: a refused second
+    // pointer must not retarget the running drag, and a same-pointer restart
+    // reverts the stale drag (onCancel) against its own _resizing first.
+    if (!this._colDrag.start(e, grip)) return;
     this._resizing = {
       col: colIdx,
       startWidth: td.offsetWidth,
       prevWidth: this.colWidths[colIdx],
       prevStyle: this._cols[colIdx]?.style.width ?? '',
     };
-    this._colDrag.start(e, grip);
   }
 
   _setColWidth(colIdx, width) {
