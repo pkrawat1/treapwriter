@@ -1167,6 +1167,21 @@ describe('undo coalescing and limit (core parity)', () => {
     assert.equal(a.text(0, a.len()), 'helloX');
   });
 
+  test('a remote type-over inside the run ends it', () => {
+    const [a, b] = peers('hello');
+    typeAt(a, 5, 'abc', 0, 1);
+    const mine = a.collabSendable().batch;
+    b.collabReceive(mine, false, []);
+    a.collabReceive(mine, true, []);
+    // Same length as the run's text, so only a per-change check sees it.
+    b.applyEdit(6, 7, 'X', 2, 3);
+    a.collabReceive(b.collabSendable().batch, false, []);
+    assert.equal(a.text(0, a.len()), 'helloaXc');
+    a.applyEdit(8, 8, 'd', 1, 4);
+    a.undo();
+    assert.equal(a.text(0, a.len()), 'helloaXc');
+  });
+
   test('an explicit group never merges with the typing before it', () => {
     const ed = new WgEditor();
     ed.load('', 1);

@@ -446,9 +446,13 @@ export class WgEditor {
   _rebaseTypingRun(from, delLen, insLen) {
     const run = this._typing;
     if (!run) return;
+    // A type-over of run text keeps the net length, so the length check
+    // alone would miss it.
+    const deletes = delLen > 0 && from < run.edge && from + delLen > run.start;
+    const inserts = insLen > 0 && run.start < from && from < run.edge;
     const start = mapPos(run.start, from, delLen, insLen, 'right');
     const edge = mapPos(run.edge, from, delLen, insLen, 'left');
-    if (edge - start !== run.edge - run.start) {
+    if (deletes || inserts || edge - start !== run.edge - run.start) {
       this._typing = null;
       return;
     }
