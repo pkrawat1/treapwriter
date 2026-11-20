@@ -78,7 +78,10 @@ const TREE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 /// demotes to paragraph; any other kind (including paragraph itself)
 /// continues unchanged. Tree-design spec §2's "Enter" rule.
 fn kind_after_break(kind: BlockKind) -> BlockKind {
-    if (crate::block::H1..=crate::block::H6).contains(&kind) {
+    // A copied ROW or CELL lands wherever the break does, usually outside
+    // the parent its schema rule requires, and a copied TABLE has no rows.
+    let heading = (crate::block::H1..=crate::block::H6).contains(&kind);
+    if heading || matches!(kind, TABLE | ROW | CELL) {
         PARAGRAPH
     } else {
         kind
@@ -366,6 +369,86 @@ impl Editor {
         (from, to)
     }
 
+    /// A balanced range whose ends sit in different blocks joins them: each
+    /// block still open at `from` takes the close token, and whatever
+    /// content is left, of a block opened inside the range. When a TABLE,
+    /// ROW or CELL is on either side and content is left, that join puts
+    /// ROW/CELL under the wrong parent or pours text straight into a table,
+    /// so `to` is cut back to the latest point where the range balances
+    /// without one (at worst `from`, deleting nothing). A join that leaves
+    /// nothing behind, such as a table island's range from the separator
+    /// before it to its own close, only hands over close tokens and stays.
+    fn cut_before_table_join(&self, from: usize, to: usize) -> usize {
+        let seg = self.doc.raw(from, to);
+        if !seg.contains([SENTINEL_OPEN, SENTINEL_CLOSE]) {
+            return to;
+        }
+        let is_container = |k: Option<BlockKind>| matches!(k, Some(TABLE | ROW | CELL));
+        // Kinds of the blocks enclosing `from`, innermost last; an unmatched
+        // close in the range closes them innermost first. Only scanned for
+        // when the range has one, since it walks the doc up to `from`.
+        let mut enclosing: Option<Vec<BlockKind>> = None;
+        let mut open_containers: Vec<bool> = Vec::new();
+        let mut unmatched_closes = 0usize;
+        let mut closed_a_container = false;
+        let mut best = from;
+        let mut unit = from;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => open_containers.push(is_container(self.blocks.kind_at(unit))),
+                SENTINEL_CLOSE => {
+                    if open_containers.pop().is_none() {
+                        let kinds = enclosing.get_or_insert_with(|| self.enclosing_kinds(from));
+                        let closed = kinds
+                            .len()
+                            .checked_sub(1 + unmatched_closes)
+                            .map(|i| kinds[i]);
+                        closed_a_container |= is_container(closed);
+                        unmatched_closes += 1;
+                    }
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
+            let joined = open_containers.len();
+            if joined != unmatched_closes {
+                continue;
+            }
+            let container_join = closed_a_container || open_containers.contains(&true);
+            if !container_join || self.only_closes(unit, joined) {
+                best = unit;
+            }
+        }
+        best
+    }
+
+    /// Whether `[pos, pos + n)` holds nothing but close tokens.
+    fn only_closes(&self, pos: usize, n: usize) -> bool {
+        pos + n <= self.doc.len()
+            && self
+                .doc
+                .raw(pos, pos + n)
+                .chars()
+                .all(|c| c == SENTINEL_CLOSE)
+    }
+
+    /// Kinds of the blocks that contain position `pos`, outermost first.
+    fn enclosing_kinds(&self, pos: usize) -> Vec<BlockKind> {
+        let mut kinds = Vec::new();
+        let mut unit = 0usize;
+        for ch in self.doc.raw(0, pos).chars() {
+            match ch {
+                SENTINEL_OPEN => kinds.push(self.blocks.kind_at(unit).unwrap_or(PARAGRAPH)),
+                SENTINEL_CLOSE => {
+                    kinds.pop();
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        kinds
+    }
+
     /// Undo-direction steps that put back what deleting `[from, to)` destroys
     /// beyond its text: the kind of every non-paragraph block whose open
     /// token is in the range, and every mark bit set on it. The `Replace`
@@ -534,6 +617,7 @@ impl Editor {
         let to = self.doc.snap(to).max(from);
         let (from, to) = self.widen_lone_sentinel(from, to);
         let (from, to) = self.snap_balance(from, to);
+        let to = self.cut_before_table_join(from, to);
         // The doc must always keep >=1 block (invariant 2: every inline unit
         // lies inside a block — an empty doc still needs somewhere for the
         // next typed char to go). If this range would remove every
@@ -851,11 +935,16 @@ impl Editor {
             .unwrap_or(first_open)
             .max(first_open);
 
+        // Table containers are skipped: relabeling a TABLE or ROW orphans the
+        // ROW/CELL children whose schema rule names that parent, and a range
+        // that covers only part of a table would leave it schema-invalid. The
+        // paragraphs inside cells are still relabeled.
         let touched: Vec<usize> = self
             .blocks
             .positions()
             .into_iter()
             .filter(|&p| p >= first_open && p <= last_open)
+            .filter(|&p| !matches!(self.blocks.kind_at(p), Some(TABLE | ROW | CELL)))
             .collect();
 
         let mut changed = false;
@@ -2161,6 +2250,98 @@ mod tests {
         e.apply_edit(0, 1, "", 0, 0.0, None);
         assert!(e.check_invariants());
         assert!(e.block_count() >= 1);
+    }
+
+    /// `[x][TABLE[ROW[CELL[P]]]][y]`, with the table open at 3 and its
+    /// close at 10.
+    fn table_between_paragraphs() -> Editor {
+        let mut e = Editor::new();
+        e.load("x\ny", 0);
+        e.insert_table(3, 1, 1, 0, 0.0);
+        assert_eq!(e.blocks.kind_at(3), Some(TABLE));
+        assert_eq!(e.blocks.kind_at(11), Some(PARAGRAPH));
+        e
+    }
+
+    fn assert_table_intact(e: &Editor) {
+        assert!(e.check_invariants());
+        assert_eq!(kind_count(e, TABLE), 1);
+        assert_eq!(kind_count(e, ROW), 1);
+        assert_eq!(kind_count(e, CELL), 1);
+    }
+
+    /// Forward delete at the end of "x" would join the table into the
+    /// paragraph and leave its ROW under a PARAGRAPH.
+    #[test]
+    fn delete_before_a_table_does_not_join_it_into_the_paragraph() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(2, 3, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// Backspace at the start of "y" would pour the paragraph's text into
+    /// the TABLE itself.
+    #[test]
+    fn backspace_after_a_table_does_not_join_the_paragraph_into_it() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(11, 12, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// The coalescing proptest's seed shape: a range from inside a
+    /// paragraph to just past a table's open token. The text still goes;
+    /// the join does not happen.
+    #[test]
+    fn range_delete_ending_inside_a_table_keeps_the_table() {
+        let mut e = table_between_paragraphs();
+        let before = e.doc_hash();
+        e.apply_edit(1, 4, "", 0, 1.0, None);
+        assert_table_intact(&e);
+        assert_eq!(e.text_content(0, e.len()), "y");
+        assert_eq!(e.block_count(), 6);
+        e.undo();
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    /// The web view's table island range runs from the separator before the
+    /// table to the table's own close; deleting it removes the whole table.
+    #[test]
+    fn deleting_a_table_island_range_still_removes_the_table() {
+        let mut e = table_between_paragraphs();
+        e.apply_edit(2, 10, "", 0, 1.0, None);
+        assert!(e.check_invariants());
+        assert_eq!(kinds(&e), vec![PARAGRAPH, PARAGRAPH]);
+        assert_eq!(e.text_content(0, e.len()), "xy");
+    }
+
+    /// Enter with the caret in a ROW or TABLE's own content (reachable once
+    /// edits have stripped a row's cells) used to copy ROW onto a block
+    /// created outside any table.
+    #[test]
+    fn a_break_never_creates_a_table_container() {
+        for kind in [TABLE, ROW, CELL] {
+            assert_eq!(kind_after_break(kind), PARAGRAPH);
+        }
+        assert_eq!(kind_after_break(crate::block::BULLET), crate::block::BULLET);
+    }
+
+    /// Relabeling a whole selection that spans a table (the block dropdown
+    /// over select-all) must not orphan ROW/CELL children.
+    #[test]
+    fn set_block_kind_across_a_table_keeps_its_containers() {
+        for kind in [PARAGRAPH, H1, QUOTE] {
+            let mut e = Editor::new();
+            e.load("x", 0);
+            e.insert_table(0, 2, 1, 0, 0.0);
+            e.set_block_kind(0, e.len(), kind, 0, 1.0);
+            assert!(e.check_invariants(), "kind {kind} broke the schema");
+            assert_eq!(kind_count(&e, TABLE), 1);
+            assert_eq!(kind_count(&e, ROW), 2);
+        }
     }
 
     #[test]
