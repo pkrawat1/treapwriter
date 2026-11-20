@@ -469,6 +469,37 @@ impl Editor {
         best
     }
 
+    /// A range that closes more blocks than it opens leaves its start's
+    /// ancestors, and `snap_balance` would widen `from` back over them,
+    /// deleting text before the selection. When one of those ancestors is a
+    /// TABLE, ROW or CELL the join is refused anyway, so cut `to` back
+    /// against the caller's `from` first: only the selected text inside the
+    /// starting block goes.
+    fn cut_container_exit(&self, from: usize, to: usize) -> (usize, usize) {
+        let seg = self.doc.raw(from, to);
+        let mut depth = 0usize;
+        let mut excess_closes = 0usize;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE if depth == 0 => excess_closes += 1,
+                SENTINEL_CLOSE => depth -= 1,
+                _ => {}
+            }
+        }
+        if excess_closes <= depth {
+            return (from, to);
+        }
+        let leaves_container = self
+            .enclosing_kinds(from, excess_closes)
+            .into_iter()
+            .any(|k| matches!(k, TABLE | ROW | CELL));
+        if !leaves_container {
+            return (from, to);
+        }
+        (from, self.cut_before_table_join(from, to))
+    }
+
     /// Whether `[pos, pos + n)` holds nothing but close tokens.
     fn only_closes(&self, pos: usize, n: usize) -> bool {
         pos + n <= self.doc.len()
@@ -684,6 +715,7 @@ impl Editor {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
         let (from, to) = self.widen_lone_sentinel(from, to);
+        let (from, to) = self.cut_container_exit(from, to);
         let (from, to) = self.snap_balance(from, to);
         let to = self.cut_before_table_join(from, to);
         // The doc must always keep >=1 block (invariant 2: every inline unit
@@ -2359,6 +2391,58 @@ mod tests {
         assert_eq!(e.block_count(), 6);
         e.undo();
         assert_eq!(e.doc_hash(), before);
+    }
+
+    /// `[x][TABLE[ROW[CELL[P a]]] ... [ROW[CELL[P c]]]][y]` with `rows`
+    /// rows, the last cell holding "c". Returns the editor and the position
+    /// of "c".
+    fn filled_table_between_paragraphs(rows: usize) -> (Editor, usize) {
+        let mut e = Editor::new();
+        e.load("x\ny", 0);
+        e.insert_table(3, rows, 1, 0, 0.0);
+        let last_cell = (0..e.len())
+            .rev()
+            .find(|&p| e.blocks.kind_at(p) == Some(CELL))
+            .unwrap();
+        // The cell's paragraph open sits right after the cell open.
+        let c = last_cell + 2;
+        e.apply_edit(c, c, "c", 0, 1.0, None);
+        assert_eq!(e.text_content(c, c + 1), "c");
+        (e, c)
+    }
+
+    fn y_pos(e: &Editor) -> usize {
+        (0..e.len()).rev().find(|&p| e.text_content(p, p + 1) == "y").unwrap()
+    }
+
+    /// A selection from the end of the last cell's text to the start of
+    /// the paragraph after the table selects no text, so nothing goes.
+    #[test]
+    fn selection_from_last_cell_end_to_after_table_deletes_nothing() {
+        for rows in [1, 2] {
+            let (mut e, c) = filled_table_between_paragraphs(rows);
+            let before = e.doc_hash();
+            let y = y_pos(&e);
+            e.apply_edit(c + 1, y, "", 0, 2.0, None);
+            assert!(e.check_invariants());
+            assert_eq!(kind_count(&e, ROW), rows, "rows={rows}");
+            assert_eq!(e.doc_hash(), before, "rows={rows}");
+        }
+    }
+
+    /// A selection from inside the last cell to past "y" deletes only the
+    /// selected text in the cell; the table and its rows stay.
+    #[test]
+    fn selection_from_last_cell_into_after_table_deletes_only_cell_text() {
+        for rows in [1, 2] {
+            let (mut e, c) = filled_table_between_paragraphs(rows);
+            let y = y_pos(&e);
+            e.apply_edit(c, y + 1, "", 0, 2.0, None);
+            assert!(e.check_invariants());
+            assert_eq!(kind_count(&e, TABLE), 1, "rows={rows}");
+            assert_eq!(kind_count(&e, ROW), rows, "rows={rows}");
+            assert_eq!(e.text_content(0, e.len()), "xy", "rows={rows}");
+        }
     }
 
     fn type_presses(e: &mut Editor, text: &str) {
