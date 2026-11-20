@@ -28,9 +28,17 @@ function fakeViewFor(ed) {
     _runInputRules() {},
     _fireTransaction() {},
     onCaret() {},
+    goalColumn: null,
     _invalidateAll: EditorView.prototype._invalidateAll,
     _commitEdit: EditorView.prototype._commitEdit,
+    _spliceHeightsAround: EditorView.prototype._spliceHeightsAround,
+    undo: EditorView.prototype.undo,
+    redo: EditorView.prototype.redo,
   };
+}
+
+function measureAll(view) {
+  for (let i = 0; i < view.editor.blockCount(); i++) view.heightMap.setMeasured(i, 40 + i);
 }
 
 function measuredView(text) {
@@ -53,6 +61,25 @@ test('Enter re-estimates only the split block; the others keep measured heights'
   assert.equal(map.isMeasured(2), false);
   assert.deepEqual([3, 4].map((i) => map.heightOf(i)), [42, 43]);
   assert.equal(view._layoutCache.size, 0, 'layout cache keyed by index still clears');
+});
+
+test('undo and redo of Enter splice near the caret; distant blocks stay measured', () => {
+  const view = measuredView('aaa\nbbb\nccc\nddd\neee\nfff');
+  const map = view.heightMap;
+  view._commitEdit(5, 5, '\n'); // split "bbb"
+  measureAll(view);
+  view.undo();
+  assert.equal(view.editor.blockCount(), 6);
+  assert.equal(view.heightMap, map, 'undo splices in place');
+  assert.equal(map.count, 6);
+  assert.equal(map.heightOf(0), 40);
+  assert.deepEqual([4, 5].map((i) => [map.heightOf(i), map.isMeasured(i)]), [[45, true], [46, true]]);
+  measureAll(view);
+  view.redo();
+  assert.equal(view.editor.blockCount(), 7);
+  assert.equal(view.heightMap, map, 'redo splices in place');
+  assert.equal(map.heightOf(0), 40);
+  assert.deepEqual([5, 6].map((i) => [map.heightOf(i), map.isMeasured(i)]), [[44, true], [45, true]]);
 });
 
 test('a block join drops one height and keeps the blocks after it measured', () => {

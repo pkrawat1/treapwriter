@@ -1283,12 +1283,27 @@ export class EditorView {
     this.onCaret({ ...this.sel });
   }
 
+  // Undo/redo report only where the caret lands, not which blocks changed,
+  // so the HeightMap is spliced around the caret's block. Misplacing that
+  // window by a block or two is harmless: those blocks are on screen and get
+  // re-measured on the next paint, while every block elsewhere keeps its
+  // measured height instead of reverting to an estimate.
+  _spliceHeightsAround(pos, oldCount) {
+    const newCount = this.editor.blockCount();
+    if (newCount === oldCount) return;
+    const removed = Math.max(1, 1 + oldCount - newCount);
+    const first = Math.min(this.editor.blockAt(pos), oldCount - removed);
+    this.heightMap.replaceRange(first, first + removed - 1, newCount);
+  }
+
   undo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.undo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
+    this._spliceHeightsAround(pos, oldCount);
     this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
@@ -1301,10 +1316,12 @@ export class EditorView {
 
   redo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.redo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
+    this._spliceHeightsAround(pos, oldCount);
     this._invalidateAll();
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
