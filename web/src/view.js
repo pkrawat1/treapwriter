@@ -42,6 +42,9 @@ import { mirrorMarkup } from './canvas/a11y.js';
 import { planWidgetSync } from './canvas/widget-lifecycle.js';
 
 const OVERSCAN = 8;
+// Keystrokes closer together than this undo as one press. Long enough to
+// span a typed word, short enough that a pause starts a new entry.
+const UNDO_COALESCE_MS = 500;
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -186,6 +189,8 @@ export class EditorView {
   constructor(container, editor, { authorId, onChange, onCaret } = {}) {
     this.container = container;
     this.editor = editor;
+    // The mock backend has no coalescing; it keeps one undo entry per edit.
+    if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
     this.authorId = authorId || (() => 1);
     this.onChange = onChange || (() => {});
     this.onCaret = onCaret || (() => {});
