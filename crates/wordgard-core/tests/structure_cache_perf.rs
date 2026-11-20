@@ -118,4 +118,29 @@ fn first_block_query_after_edit_on_10m_doc() {
         worst = worst.max(first);
     }
     println!("worst first block query after an edit: {worst:?}");
+
+    // A structural edit inside a table rescans the whole top-level table, so
+    // its cost grows with the table, not the document.
+    for rows in [10, 500] {
+        let at = inside_block(&e, e.len() / 3);
+        let (_, edit) = time(|| e.insert_table(at, rows, 4, 1, t));
+        t += 1.0;
+        let (_, first) = time(|| e.block_at(at));
+        println!("insert {rows}x4 table: apply {edit:?}, first block_at {first:?}");
+        // The first empty cell paragraph: an open token at depth 3.
+        let cell = (at..e.len())
+            .find(|&p| {
+                e.text(p - 1, p).starts_with('\u{FDD0}')
+                    && e.blocks(e.block_at(p - 1), e.block_at(p - 1) + 1)[0].depth == 3
+            })
+            .unwrap();
+        let (_, edit) = time(|| e.apply_edit(cell, cell, "x", 1, t, None));
+        t += 1.0;
+        let (_, first) = time(|| e.block_at(cell));
+        println!("  type in a cell: apply_edit {edit:?}, first block_at {first:?}");
+        let (_, edit) = time(|| e.apply_edit(cell + 1, cell + 1, "\n", 1, t, None));
+        t += 1.0;
+        let (_, first) = time(|| e.block_at(cell));
+        println!("  enter in a cell: apply_edit {edit:?}, first block_at {first:?}");
+    }
 }
