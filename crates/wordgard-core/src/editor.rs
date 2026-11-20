@@ -30,6 +30,7 @@ use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
 use crate::marks::{mark_name, Marks};
 use crate::step::Step;
+use crate::structure::{has_sentinel, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1
@@ -85,21 +86,20 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     }
 }
 
-/// Cached result of the sentinel-structure scan (`compute_depths` +
-/// `compute_closes`), keyed by `doc_revision` so `blocks()`/`block_at` don't
-/// re-walk the whole rope on every call when nothing has changed since the
-/// last one — a real cost once docs/renders get large (see perf audit notes
-/// in tests/perf.rs). Invalidated whenever `doc_revision` is bumped, which
-/// happens exactly where sentinel positions can move: `apply_change` and
-/// `load`. Block *kind* changes (`set_kind`) don't move sentinels, so they
-/// don't need to invalidate this.
+/// The block-structure index, valid while `revision == doc_revision`.
+/// `load` builds it from the spans it writes, and `apply_change` patches it
+/// per `Replace` and carries it across its revision bump, so neither loading
+/// nor typing pays a full-document rescan. A patch the index refuses leaves
+/// it stale for a full rebuild on the next read. Block *kind* changes
+/// (`set_kind`) move no sentinel, so they don't touch it.
 #[derive(Default)]
 struct StructureCache {
     revision: u64,
-    positions: Vec<usize>,
-    depths: Vec<usize>,
-    closes: Vec<usize>,
+    index: StructureIndex,
 }
+
+/// A `revision` no real `doc_revision` reaches: marks the cache stale.
+const STALE: u64 = u64::MAX;
 
 /// The editor kernel.
 pub struct Editor {
@@ -148,14 +148,15 @@ impl Editor {
             .filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE)
             .collect();
         let mut content = String::new();
-        let mut open_positions: Vec<usize> = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
         let mut units = 0usize;
         for part in clean.split('\n') {
-            open_positions.push(units);
+            let open = units;
             content.push(SENTINEL_OPEN);
             units += 1;
             content.push_str(part);
             units += part.encode_utf16().count();
+            spans.push((open, units));
             content.push(SENTINEL_CLOSE);
             units += 1;
         }
@@ -164,7 +165,7 @@ impl Editor {
         self.authors = AuthorTree::new(TREE_SEED);
         self.authors.seed_initial(self.doc.len(), author);
         self.blocks = BlockTree::new();
-        for pos in open_positions {
+        for &(pos, _) in &spans {
             self.blocks.insert(pos, PARAGRAPH);
         }
         self.history.clear();
@@ -172,6 +173,12 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        // The structure is flat paragraphs whose spans are already known, so
+        // the first render after loading a big doc skips the full scan.
+        *self.structure_cache.get_mut() = StructureCache {
+            revision: self.doc_revision,
+            index: StructureIndex::flat(&spans),
+        };
     }
 
     // -- core apply ---------------------------------------------------------
@@ -255,6 +262,7 @@ impl Editor {
                         }
                         unit_off += ch.len_utf16();
                     }
+                    self.patch_structure(from, *del_len_u16, *ins_len_u16, &removed_text, insert);
 
                     sections.push(Section::Replace {
                         insert: insert.clone(),
@@ -269,9 +277,43 @@ impl Editor {
             }
         }
         if changed {
+            let cache = self.structure_cache.get_mut();
+            let live = cache.revision == self.doc_revision;
             self.doc_revision += 1;
+            if live {
+                cache.revision = self.doc_revision;
+            }
         }
         ChangeSet { sections }
+    }
+
+    /// Keep a valid structure index in step with one `Replace` that
+    /// `apply_change` just applied to `doc` and `blocks`. A stale index stays
+    /// stale: patching it would only be thrown away by the rebuild.
+    fn patch_structure(
+        &mut self,
+        from: usize,
+        del: usize,
+        ins: usize,
+        removed: &str,
+        inserted: &str,
+    ) {
+        let cache = self.structure_cache.get_mut();
+        if cache.revision != self.doc_revision {
+            return;
+        }
+        // The index shifts by the block tree's lengths; a clamped removal
+        // would leave the doc and the block tree disagreeing, so rebuild.
+        let consistent =
+            removed.encode_utf16().count() == del && inserted.encode_utf16().count() == ins;
+        let structural = has_sentinel(removed) || has_sentinel(inserted);
+        if !consistent
+            || !cache
+                .index
+                .replace(&self.doc, &self.blocks, from, del, ins, structural)
+        {
+            cache.revision = STALE;
+        }
     }
 
     // -- block-normalization helpers (apply_edit's pass, tree-design §2) -----
@@ -1060,9 +1102,9 @@ impl Editor {
     pub fn block_kind(&self, index: usize) -> BlockKind {
         let cache = self.structure_cache();
         cache
-            .positions
+            .index
             .get(index)
-            .and_then(|&p| self.blocks.kind_at(p))
+            .and_then(|e| self.blocks.kind_at(e.pos))
             .unwrap_or(PARAGRAPH)
     }
 
@@ -1071,7 +1113,7 @@ impl Editor {
         let cache = self.structure_cache();
         let open = self.blocks.open_at_or_before(pos.min(self.doc.len()));
         match open {
-            Some(p) => cache.positions.iter().position(|&q| q == p).unwrap_or(0),
+            Some(p) => cache.index.index_of(p).unwrap_or(0),
             None => 0,
         }
     }
@@ -1079,29 +1121,25 @@ impl Editor {
     /// Blocks `[from_idx, to_idx)`: kind + text (sentinels stripped) +
     /// authorship+marks spans over the block's inner content.
     ///
-    /// The sentinel-structure scan (`compute_depths`/`compute_closes`) is
-    /// O(doc length), not O(viewport) — nesting depth/close-matching is
-    /// inherently a whole-structure property, not a per-position one. What
-    /// *is* viewport-bound (and was the actual per-render cost before this
-    /// cache) is re-running that scan on every call: `structure_cache()`
-    /// memoizes it by `doc_revision`, so repeated `blocks()` calls between
-    /// edits (typical render-on-scroll) cost O(viewport) as the doc-comment
-    /// promises, and the O(doc length) scan happens at most once per edit.
+    /// Depth and close matching come from the structure index, which edits
+    /// patch in place (see `StructureCache`), so a viewport call costs
+    /// O(viewport) even right after an edit; only an edit the patch refuses
+    /// pays a whole-document scan.
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
         let cache = self.structure_cache();
-        let positions = &cache.positions;
-        let depths = &cache.depths;
-        let closes = &cache.closes;
-        let to_idx = to_idx.min(positions.len());
-        let from_idx = from_idx.min(to_idx);
-        let mut out = Vec::with_capacity(to_idx - from_idx);
-        for i in from_idx..to_idx {
-            let open_pos = positions[i];
-            let close_pos = closes[i];
-            let kind = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
-            let inner_from = (open_pos + 1).min(self.doc.len());
-            let inner_to = close_pos.max(inner_from).min(self.doc.len());
-            let text = self.doc.text_content(inner_from, inner_to);
+        let entries = cache.index.range(from_idx, to_idx);
+        let len = self.doc.len();
+        let inner: Vec<(usize, usize)> = entries
+            .iter()
+            .map(|e| {
+                let from = (e.pos + 1).min(len);
+                (from, e.close.max(from).min(len))
+            })
+            .collect();
+        let texts = self.inner_texts(&inner);
+        let mut out = Vec::with_capacity(entries.len());
+        for ((e, &(inner_from, inner_to)), text) in entries.iter().zip(&inner).zip(texts) {
+            let kind = self.blocks.kind_at(e.pos).unwrap_or(PARAGRAPH);
             let spans = self
                 .authors
                 .project(inner_from, inner_to)
@@ -1112,97 +1150,70 @@ impl Editor {
                 kind,
                 text,
                 spans,
-                depth: depths[i],
+                depth: e.depth,
             });
         }
         out
     }
 
-    /// Returns the memoized `(positions, depths, closes)` triple for the
-    /// current `doc_revision`, recomputing it first if stale. See
-    /// `StructureCache`.
+    /// `text_content` of each range, cut from one rope slice spanning them
+    /// all. Slicing per block costs several O(log n) rope position lookups
+    /// each, which was most of a viewport `blocks()` call on a big doc.
+    /// Consecutive blocks' ranges are separated only by sentinels, so the
+    /// spanning slice is barely longer than the text it returns.
+    fn inner_texts(&self, ranges: &[(usize, usize)]) -> Vec<String> {
+        let Some(lo) = ranges.iter().map(|r| r.0).min() else {
+            return Vec::new();
+        };
+        let lo = self.doc.snap(lo);
+        let hi = ranges.iter().map(|r| r.1).max().unwrap_or(lo).max(lo);
+        let raw = self.doc.raw(lo, hi);
+
+        // Byte offset in `raw` of every range boundary, rounded down to a
+        // char start the way `Doc::snap` rounds, found in one walk.
+        let mut marks: Vec<usize> = ranges
+            .iter()
+            .flat_map(|&(f, t)| [f.saturating_sub(lo), t.saturating_sub(lo)])
+            .collect();
+        marks.sort_unstable();
+        marks.dedup();
+        let mut byte_at = Vec::with_capacity(marks.len());
+        let mut unit = 0usize;
+        for (b, ch) in raw.char_indices() {
+            unit += ch.len_utf16();
+            while byte_at.len() < marks.len() && marks[byte_at.len()] < unit {
+                byte_at.push(b);
+            }
+            if byte_at.len() == marks.len() {
+                break;
+            }
+        }
+        byte_at.resize(marks.len(), raw.len());
+        let byte = |u: usize| byte_at[marks.partition_point(|&m| m < u.saturating_sub(lo))];
+
+        ranges
+            .iter()
+            .map(|&(f, t)| {
+                let (bf, bt) = (byte(f), byte(t));
+                raw[bf..bt.max(bf)]
+                    .chars()
+                    .filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The structure index for the current `doc_revision`, rebuilt by a full
+    /// scan first if stale. See `StructureCache`.
     fn structure_cache(&self) -> std::cell::Ref<'_, StructureCache> {
         let stale = self.structure_cache.borrow().revision != self.doc_revision;
         if stale {
-            let positions = self.blocks.positions();
-            let depths = self.compute_depths(&positions);
-            let closes = self.compute_closes(&positions);
             *self.structure_cache.borrow_mut() = StructureCache {
                 revision: self.doc_revision,
-                positions,
-                depths,
-                closes,
+                index: StructureIndex::build(&self.doc, &self.blocks),
             };
         }
         self.structure_cache.borrow()
-    }
-
-    /// Nesting depth (0 = top level) for every entry in `positions`, in the
-    /// same order — one pass over the rope's sentinel structure. `positions`
-    /// must be `self.blocks.positions()` (ascending open-token order), which
-    /// is also the order sentinel `OPEN`s appear in the rope, so a single
-    /// scan with a running depth counter suffices (no per-position lookup).
-    fn compute_depths(&self, positions: &[usize]) -> Vec<usize> {
-        let mut out = Vec::with_capacity(positions.len());
-        let mut depth = 0usize;
-        let mut idx = 0usize;
-        let mut unit = 0usize;
-        for ch in self.doc.to_string().chars() {
-            if idx >= positions.len() {
-                break;
-            }
-            match ch {
-                SENTINEL_OPEN => {
-                    if unit == positions[idx] {
-                        out.push(depth);
-                        idx += 1;
-                    }
-                    depth += 1;
-                }
-                SENTINEL_CLOSE => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            unit += ch.len_utf16();
-        }
-        out
-    }
-
-    /// Matching `SENTINEL_CLOSE` position for every entry in `positions`, in
-    /// the same order. A block's close is *not* generally "the next open
-    /// minus one" once containers nest (that only held in stage-1's flat
-    /// model, where every block was a top-level sibling) — it is whichever
-    /// `CLOSE` balances this block's own `OPEN` at the same depth, found via
-    /// a stack of open positions as the rope is scanned once.
-    fn compute_closes(&self, positions: &[usize]) -> Vec<usize> {
-        let mut out = vec![0usize; positions.len()];
-        let mut idx_stack: Vec<usize> = Vec::new(); // indices into `positions`
-        let mut next_idx = 0usize;
-        let mut unit = 0usize;
-        for ch in self.doc.to_string().chars() {
-            match ch {
-                SENTINEL_OPEN => {
-                    if next_idx < positions.len() && unit == positions[next_idx] {
-                        idx_stack.push(next_idx);
-                        next_idx += 1;
-                    } else {
-                        // An open token not tracked by `BlockTree` shouldn't
-                        // happen (validator's job), but push a sentinel so
-                        // depth bookkeeping doesn't drift if it ever does.
-                        idx_stack.push(usize::MAX);
-                    }
-                }
-                SENTINEL_CLOSE => {
-                    if let Some(open_idx) = idx_stack.pop() {
-                        if open_idx != usize::MAX {
-                            out[open_idx] = unit;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            unit += ch.len_utf16();
-        }
-        out
     }
 
     /// Tombstones (deleted-text anchors) within `[from, to]`.
@@ -2023,3 +2034,7 @@ mod tests {
         assert_eq!(e.text_content(0, e.len()), "ab");
     }
 }
+
+#[cfg(test)]
+#[path = "editor_structure_tests.rs"]
+mod structure_tests;
