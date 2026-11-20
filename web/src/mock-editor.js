@@ -103,14 +103,11 @@
 //     "this used to be CELL"), and `this.tables` is never repopulated by
 //     undo/redo (only `insertTable()` itself pushes a registration). A
 //     restored table therefore reads back as plain paragraphs, one per old
-//     line, not as a re-nested TABLE/ROW/CELL tree. Confirmed (Task 6 review
-//     fix wave) to be a BOTH-BACKENDS behavior, not a mock-only
-//     simplification: the real wasm core's own undo of a table-removing
-//     delete exhibits the identical residual (text/authorship round-trip
-//     exactly, structural sentinels/kinds do not) — same class of gap as
-//     `setBlockKind` not being wired into undo/redo (a few bullets up), and
-//     tracked as its own core-side follow-up (chip `task_82731779`), not
-//     something this mock is inaccurately modeling. `docHash()` itself never
+//     line, not as a re-nested TABLE/ROW/CELL tree. This is a mock-only gap
+//     now: the real core records the kinds and marks a range delete destroys
+//     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
+//     (and heading/list) kinds and `docHash()` round-trips (pinned by
+//     crates/wordgard-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
 //     reads `kinds`/`tables` either way (see next bullet for a SEPARATE
 //     reason it can still diverge on text/authorship it DOES read).
 //   - `docHash()` hashes `this.pieces` RAW, without the same "re-coalesce
