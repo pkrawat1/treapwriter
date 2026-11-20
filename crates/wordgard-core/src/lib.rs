@@ -22,6 +22,7 @@ pub mod history;
 pub mod marks;
 pub mod schema;
 pub mod step;
+mod structure;
 pub mod text;
 
 pub use authorship::{AuthorTree, Deletion};

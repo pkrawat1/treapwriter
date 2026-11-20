@@ -1,0 +1,267 @@
+//! The patched structure index must equal a from-scratch scan after any
+//! sequence of edits. The oracle is the pre-index O(doc) scan, kept here
+//! verbatim so the index build is checked against it too.
+
+use super::*;
+use crate::collab::CollabServer;
+use crate::structure::Entry;
+use proptest::prelude::*;
+
+/// Pre-index `compute_depths`: one running depth counter over the rope.
+fn oracle_depths(doc: &str, positions: &[usize]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(positions.len());
+    let mut depth = 0usize;
+    let mut idx = 0usize;
+    let mut unit = 0usize;
+    for ch in doc.chars() {
+        if idx >= positions.len() {
+            break;
+        }
+        match ch {
+            SENTINEL_OPEN => {
+                if unit == positions[idx] {
+                    out.push(depth);
+                    idx += 1;
+                }
+                depth += 1;
+            }
+            SENTINEL_CLOSE => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        unit += ch.len_utf16();
+    }
+    out
+}
+
+/// Pre-index `compute_closes`: a stack of open indices over the rope.
+fn oracle_closes(doc: &str, positions: &[usize]) -> Vec<usize> {
+    let mut out = vec![0usize; positions.len()];
+    let mut idx_stack: Vec<usize> = Vec::new();
+    let mut next_idx = 0usize;
+    let mut unit = 0usize;
+    for ch in doc.chars() {
+        match ch {
+            SENTINEL_OPEN => {
+                if next_idx < positions.len() && unit == positions[next_idx] {
+                    idx_stack.push(next_idx);
+                    next_idx += 1;
+                } else {
+                    idx_stack.push(usize::MAX);
+                }
+            }
+            SENTINEL_CLOSE => {
+                if let Some(open_idx) = idx_stack.pop() {
+                    if open_idx != usize::MAX {
+                        out[open_idx] = unit;
+                    }
+                }
+            }
+            _ => {}
+        }
+        unit += ch.len_utf16();
+    }
+    out
+}
+
+/// Whether the index is still the patched one (not about to be rebuilt).
+fn live(e: &Editor) -> bool {
+    e.structure_cache.borrow().revision == e.doc_revision
+}
+
+/// Assert the editor's index (patched if it was live) equals a fresh build,
+/// and that a fresh build equals the oracle scan.
+fn check(e: &Editor) {
+    let fresh = StructureIndex::build(&e.doc, &e.blocks);
+    let fresh_entries: Vec<Entry> = fresh.range(0, fresh.len());
+
+    let text = e.doc.to_string();
+    let positions = e.blocks.positions();
+    let depths = oracle_depths(&text, &positions);
+    let closes = oracle_closes(&text, &positions);
+    assert_eq!(fresh_entries.len(), positions.len());
+    for (i, ent) in fresh_entries.iter().enumerate() {
+        assert_eq!(ent.pos, positions[i], "build pos {i}");
+        assert_eq!(ent.close, closes[i], "build close {i}");
+        assert_eq!(
+            ent.depth,
+            depths.get(i).copied().unwrap_or(0),
+            "build depth {i}"
+        );
+    }
+
+    let cache = e.structure_cache();
+    let patched = cache.index.range(0, cache.index.len());
+    assert_eq!(
+        patched, fresh_entries,
+        "patched index diverged from a full rebuild"
+    );
+    drop(cache);
+
+    for p in 0..=e.len() + 1 {
+        let want = e
+            .blocks
+            .open_at_or_before(p.min(e.len()))
+            .and_then(|o| positions.iter().position(|&q| q == o))
+            .unwrap_or(0);
+        assert_eq!(e.block_at(p), want, "block_at({p})");
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Edit {
+        client: usize,
+        at: usize,
+        del: usize,
+        text: String,
+    },
+    Table {
+        client: usize,
+        at: usize,
+        rows: usize,
+        cols: usize,
+    },
+    Undo(usize),
+    Redo(usize),
+    Sync(usize),
+}
+
+fn text() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop::sample::select(vec!["a", "bc", "\u{e9}", "\u{1F680}", "\n", " "]),
+        0..5,
+    )
+    .prop_map(|v| v.concat())
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        6 => (0..2usize, 0..400usize, 0..6usize, text())
+            .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
+        1 => (0..2usize, 0..400usize, 1..3usize, 1..3usize)
+            .prop_map(|(client, at, rows, cols)| Op::Table { client, at, rows, cols }),
+        1 => (0..2usize).prop_map(Op::Undo),
+        1 => (0..2usize).prop_map(Op::Redo),
+        2 => (0..2usize).prop_map(Op::Sync),
+    ]
+}
+
+fn sync(client: &mut Editor, server: &mut CollabServer, author: AuthorId) {
+    for _ in 0..8 {
+        for batch in server.changes_since(client.collab_version()) {
+            let own = batch.author == author;
+            client.collab_receive(batch, own, &[]);
+        }
+        match client.collab_sendable() {
+            None => return,
+            Some(s) => {
+                let _ = server.try_receive(s.version, s.batch);
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn patched_index_matches_full_rebuild(
+        init in prop::collection::vec(prop::sample::select(vec!["ab", "\n", "\u{1F680}", "xyz"]), 0..12),
+        ops in prop::collection::vec(op(), 1..25),
+    ) {
+        let init = init.concat();
+        let mut server = CollabServer::new();
+        let mut clients = [Editor::new(), Editor::new()];
+        for (i, c) in clients.iter_mut().enumerate() {
+            c.load(&init, 0);
+            c.collab_join(server.version());
+            let _ = i;
+        }
+        for c in &clients {
+            check(c);
+        }
+        let mut t = 1.0;
+        for op in ops {
+            t += 1.0;
+            let touched = match op {
+                Op::Edit { client, at, del, text } => {
+                    let c = &mut clients[client];
+                    let from = at % (c.len() + 1);
+                    let to = (from + del).min(c.len());
+                    c.apply_edit(from, to, &text, client as AuthorId + 1, t, None);
+                    client
+                }
+                Op::Table { client, at, rows, cols } => {
+                    let c = &mut clients[client];
+                    let at = at % (c.len() + 1);
+                    c.insert_table(at, rows, cols, client as AuthorId + 1, t);
+                    client
+                }
+                Op::Undo(client) => {
+                    clients[client].undo();
+                    client
+                }
+                Op::Redo(client) => {
+                    clients[client].redo();
+                    client
+                }
+                Op::Sync(client) => {
+                    sync(&mut clients[client], &mut server, client as AuthorId + 1);
+                    client
+                }
+            };
+            check(&clients[touched]);
+        }
+    }
+}
+
+fn first_open_after(e: &Editor, pos: usize) -> usize {
+    (pos..e.len())
+        .find(|&p| e.text(p, p + 1).starts_with(SENTINEL_OPEN))
+        .expect("an open token after pos")
+}
+
+/// The common edits keep the index live (patched, not rebuilt), which is
+/// what makes them cheap; the property test above only proves that whatever
+/// the index holds is right.
+#[test]
+fn typing_enter_backspace_and_tables_patch_without_rebuild() {
+    let mut e = Editor::new();
+    e.load("alpha\nbeta\ngamma", 1);
+    let _ = e.block_count();
+    let _ = e.blocks(0, 3);
+    assert!(live(&e));
+
+    e.apply_edit(2, 2, "x", 1, 1.0, None);
+    assert!(live(&e), "plain typing");
+    check(&e);
+
+    e.apply_edit(4, 4, "\n", 1, 2.0, None);
+    assert!(live(&e), "enter");
+    check(&e);
+
+    let open = first_open_after(&e, 4);
+    e.apply_edit(open - 1, open + 1, "", 1, 3.0, None);
+    assert!(live(&e), "backspace merge");
+    check(&e);
+
+    e.insert_table(3, 2, 2, 1, 4.0);
+    assert!(live(&e), "insert table");
+    check(&e);
+
+    // Typing inside a table cell moves the closes of the enclosing cell,
+    // row and table, not just the paragraph's.
+    let cell_para = (0..e.block_count())
+        .find(|&i| e.blocks(i, i + 1)[0].depth == 3)
+        .expect("a paragraph inside a cell");
+    let pos = e.structure_cache().index.get(cell_para).unwrap().pos + 1;
+    e.apply_edit(pos, pos, "cell", 1, 5.0, None);
+    assert!(live(&e), "typing in a cell");
+    check(&e);
+
+    e.undo();
+    e.undo();
+    e.redo();
+    assert!(live(&e), "undo/redo");
+    check(&e);
+}
