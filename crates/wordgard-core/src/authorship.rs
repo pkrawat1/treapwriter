@@ -362,18 +362,18 @@ impl AuthorTree {
     }
 
     /// Tombstones whose anchor is within `[from, to]`, in document order.
+    /// Skips every subtree whose anchors all fall outside the window, so the
+    /// cost is O(log P + window) rather than O(P): the demo asks for the
+    /// viewport's deletions after every keystroke, and P grows with history.
     pub fn deletions(&self, from: usize, to: usize) -> Vec<Deletion> {
-        let mut out = Vec::new();
-        // Full iterative in-order (deletions view is not the hot path).
-        let mut stack: Vec<&Node> = Vec::new();
-        let mut cur = self.root.as_deref();
-        let mut pos = 0usize;
-        while cur.is_some() || !stack.is_empty() {
-            while let Some(n) = cur {
-                stack.push(n);
-                cur = n.left.as_deref();
+        fn walk(link: &Link, base: usize, from: usize, to: usize, out: &mut Vec<Deletion>) {
+            let Some(n) = link.as_deref() else { return };
+            // Anchors in this subtree span [base, base + sub_live].
+            if base > to || base + n.sub_live < from {
+                return;
             }
-            let n = stack.pop().unwrap();
+            let pos = base + live_of(&n.left);
+            walk(&n.left, base, from, to, out);
             if let Some(text) = &n.deleted_text {
                 if pos >= from && pos <= to {
                     out.push(Deletion {
@@ -383,11 +383,11 @@ impl AuthorTree {
                         marks: n.marks,
                     });
                 }
-            } else {
-                pos += n.len;
             }
-            cur = n.right.as_deref();
+            walk(&n.right, pos + n.self_live(), from, to, out);
         }
+        let mut out = Vec::new();
+        walk(&self.root, 0, from, to, &mut out);
         out
     }
 
@@ -589,6 +589,58 @@ mod tests {
     /// Insert-spec sugar: `(len, author)` with no marks.
     fn ins(pairs: &[(usize, AuthorId)]) -> Vec<(usize, AuthorId, u8)> {
         pairs.iter().map(|&(l, a)| (l, a, 0)).collect()
+    }
+
+    /// Every tombstone with its anchor, by a full in-order walk: the oracle
+    /// for the pruned `deletions`.
+    fn all_deletions(t: &AuthorTree) -> Vec<Deletion> {
+        fn walk(link: &Link, base: usize, out: &mut Vec<Deletion>) -> usize {
+            let Some(n) = link.as_deref() else {
+                return base;
+            };
+            let pos = walk(&n.left, base, out);
+            if let Some(text) = &n.deleted_text {
+                out.push(Deletion {
+                    pos,
+                    text: text.clone(),
+                    author: n.author,
+                    marks: n.marks,
+                });
+            }
+            walk(&n.right, pos + n.self_live(), out)
+        }
+        let mut out = Vec::new();
+        walk(&t.root, 0, &mut out);
+        out
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+        /// `deletions` on any window, with any tombstone layout, returns
+        /// exactly the tombstones a full walk anchors inside it.
+        #[test]
+        fn deletions_window_matches_full_walk(
+            ops in proptest::collection::vec((0usize..60, 0usize..6, 0usize..4, 1u16..4), 1..60),
+            windows in proptest::collection::vec((0usize..80, 0usize..30), 1..12),
+        ) {
+            let mut t = AuthorTree::new(9);
+            t.seed_initial(40, 1);
+            for (at, del, ins_len, author) in ops {
+                let live = t.live_len();
+                let from = at.min(live);
+                let to = (from + del).min(live);
+                let text = "z".repeat(to - from);
+                let insert = if ins_len > 0 { vec![(ins_len, author, 0)] } else { vec![] };
+                t.splice(from, to, &insert, &text, true);
+            }
+            let all = all_deletions(&t);
+            for (from, w) in windows {
+                let to = from + w;
+                let expect: Vec<Deletion> =
+                    all.iter().filter(|d| d.pos >= from && d.pos <= to).cloned().collect();
+                proptest::prop_assert_eq!(t.deletions(from, to), expect);
+            }
+        }
     }
 
     #[test]

@@ -359,3 +359,57 @@ fn load_builds_the_index_without_a_scan() {
     assert!(live(&e));
     check(&e);
 }
+
+/// Typing at every position of a doc holding a table grows the closes of
+/// whichever paragraph, cell, row and table enclose the keystroke, and the
+/// patches accumulate across the whole run without a rebuild in between.
+#[test]
+fn typing_at_every_position_around_a_table_stays_exact() {
+    let mut e = Editor::new();
+    e.load("one\ntwo", 1);
+    e.insert_table(2, 2, 2, 1, 0.0);
+    assert!(live(&e));
+    for p in 0..e.len() {
+        e.apply_edit(p, p, "x", 1, 0.0, None);
+        check(&e);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Raw multi-section changes, as remote steps arrive, may insert or
+    /// remove any sentinel and need not leave the doc balanced: each
+    /// section must patch the index or leave it stale for a rebuild, and
+    /// never serve a wrong one.
+    #[test]
+    fn raw_multi_section_changes_match_full_rebuild(
+        rounds in prop::collection::vec(
+            prop::collection::vec((0usize..80, 0usize..4, 0usize..5), 1..4),
+            1..8,
+        ),
+    ) {
+        let texts = [
+            String::from("x"),
+            String::new(),
+            String::from("yz"),
+            format!("{SENTINEL_CLOSE}{SENTINEL_OPEN}"),
+            format!("{SENTINEL_OPEN}q{SENTINEL_CLOSE}"),
+        ];
+        let mut e = Editor::new();
+        e.load("one\ntwo three\n\nfour\nfive", 1);
+        e.insert_table(9, 2, 2, 1, 0.0);
+        for round in rounds {
+            let _ = e.blocks(0, e.block_count());
+            let mut cs = ChangeSet::replace(e.len(), 0, 0, "");
+            for (at, del, which) in round {
+                let len = cs.len_after();
+                let from = at % (len + 1);
+                let to = (from + del).min(len);
+                cs = cs.compose(&ChangeSet::replace(len, from, to, &texts[which]));
+            }
+            e.apply_change(&cs, 1, true);
+            check(&e);
+        }
+    }
+}

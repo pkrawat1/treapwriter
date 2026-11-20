@@ -23,12 +23,12 @@ use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
 use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
-use crate::schema;
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
 use crate::marks::{mark_name, Marks};
+use crate::schema;
 use crate::step::Step;
 use crate::structure::{has_sentinel, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
@@ -164,10 +164,7 @@ impl Editor {
         self.doc = Doc::from_str(&content);
         self.authors = AuthorTree::new(TREE_SEED);
         self.authors.seed_initial(self.doc.len(), author);
-        self.blocks = BlockTree::new();
-        for &(pos, _) in &spans {
-            self.blocks.insert(pos, PARAGRAPH);
-        }
+        self.blocks = BlockTree::from_sorted(spans.iter().map(|&(pos, _)| (pos, PARAGRAPH)));
         self.history.clear();
         self.collab.reset(author);
         self.log.clear();
@@ -222,7 +219,6 @@ impl Editor {
                         changed = true;
                     }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
-
                     let removed_text = self.doc.remove(from, to);
                     if !insert.is_empty() {
                         self.doc.insert_raw(from, insert);
@@ -421,14 +417,9 @@ impl Editor {
         // everything from there on survives untouched, balanced by
         // construction) rather than leave zero blocks.
         let (from, to) = {
-            let removed: Vec<usize> = self
-                .blocks
-                .positions()
-                .into_iter()
-                .filter(|&p| p >= from && p < to)
-                .collect();
+            let removed = self.blocks.in_range(from, to);
             if !removed.is_empty() && removed.len() >= self.blocks.len() {
-                let last_open = *removed.last().unwrap();
+                let last_open = removed.last().unwrap().0;
                 (from, last_open.max(from).min(to))
             } else {
                 (from, to)
@@ -692,9 +683,9 @@ impl Editor {
 
         let touched: Vec<usize> = self
             .blocks
-            .positions()
+            .in_range(first_open, last_open + 1)
             .into_iter()
-            .filter(|&p| p >= first_open && p <= last_open)
+            .map(|(p, _)| p)
             .collect();
 
         let mut changed = false;
@@ -1814,7 +1805,14 @@ mod tests {
         // Enter mid-text inside the cell's paragraph must split *that*
         // paragraph (staying at depth 3, inside the same cell) rather than
         // escaping the table.
-        e.apply_edit(cell_para_content + 1, cell_para_content + 1, "\n", 1, 3.0, None);
+        e.apply_edit(
+            cell_para_content + 1,
+            cell_para_content + 1,
+            "\n",
+            1,
+            3.0,
+            None,
+        );
         assert!(e.check_invariants());
         let all = e.blocks(0, e.block_count());
         let inner_paragraphs: Vec<_> = all
@@ -1992,7 +1990,14 @@ mod tests {
         };
         e.set_block_kind(heading_block_start, heading_block_start, H1, 1, 1.0);
         let bold_start = e.len() - 1 - "bold".len(); // just before "bold"'s content ends
-        e.toggle_mark(bold_start, bold_start + 4, crate::marks::Marks::BOLD, true, 1, 1.0);
+        e.toggle_mark(
+            bold_start,
+            bold_start + 4,
+            crate::marks::Marks::BOLD,
+            true,
+            1,
+            1.0,
+        );
         e.end_undo_group();
 
         assert_eq!(kinds(&e), vec![PARAGRAPH, H1, PARAGRAPH]);

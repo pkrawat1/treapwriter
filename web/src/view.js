@@ -476,15 +476,16 @@ export class EditorView {
   _invalidateEditedBlocks(first, last, oldCount, newCount) {
     const lo = Math.max(0, Math.min(first, last) - 1);
     const hi = Math.min(oldCount - 1, Math.max(first, last) + 1);
-    const removed = hi - lo + 1;
-    const inserted = removed + (newCount - oldCount);
-    if (oldCount === 0 || this.heightMap.count !== oldCount || inserted < 0) {
+    if (
+      oldCount === 0 ||
+      this.heightMap.count !== oldCount ||
+      !this.heightMap.replaceRange(lo, hi, newCount)
+    ) {
       this._invalidateAll();
       return;
     }
     this._docRev++;
     this._layoutCache.clear();
-    this.heightMap.splice(lo, removed, inserted);
   }
 
   refresh() {
@@ -1247,13 +1248,35 @@ export class EditorView {
     this.onCaret({ ...this.sel });
   }
 
+  // Undo/redo report only where the caret lands, the END of the change, not
+  // which blocks changed, so the HeightMap is spliced over the window that
+  // ends at the caret's block. When the count grew, the blocks the change
+  // inserted sit before that block, so the window starts `grown` blocks
+  // earlier in old indexes. Misplacing it by a block or two (a multi-edit
+  // undo group) is harmless: those blocks are near the caret, on screen, and
+  // get re-measured on the next paint, while every block elsewhere keeps its
+  // measured height instead of reverting to an estimate.
+  _spliceHeightsAround(pos, oldCount) {
+    const newCount = this.editor.blockCount();
+    if (newCount === oldCount) {
+      this._invalidateAll();
+      return;
+    }
+    const removed = Math.max(1, 1 + oldCount - newCount);
+    const grown = Math.max(0, newCount - oldCount);
+    const caretBlock = this.editor.blockAt(pos);
+    const first = Math.max(0, Math.min(caretBlock - grown, oldCount - removed));
+    this._invalidateEditedBlocks(first, first + removed - 1, oldCount, newCount);
+  }
+
   undo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.undo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
-    this._invalidateAll();
+    this._spliceHeightsAround(pos, oldCount);
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
@@ -1265,11 +1288,12 @@ export class EditorView {
 
   redo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.redo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
-    this._invalidateAll();
+    this._spliceHeightsAround(pos, oldCount);
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
