@@ -1047,6 +1047,25 @@ fn walks_through(
     states: &[u64],
     mut press: impl FnMut(&mut Editor) -> bool,
 ) -> Result<(), TestCaseError> {
+    walk(e, states, false, &mut press)
+}
+
+/// As `walks_through`, but a press may skip recorded states, as long as it
+/// lands on a later one: with typing coalescing one press spans several ops.
+fn walks_forward_through(
+    e: &mut Editor,
+    states: &[u64],
+    mut press: impl FnMut(&mut Editor) -> bool,
+) -> Result<(), TestCaseError> {
+    walk(e, states, true, &mut press)
+}
+
+fn walk(
+    e: &mut Editor,
+    states: &[u64],
+    may_skip: bool,
+    press: &mut impl FnMut(&mut Editor) -> bool,
+) -> Result<(), TestCaseError> {
     let mut hs: Vec<u64> = states.to_vec();
     hs.dedup();
     let mut i = 0usize;
@@ -1056,11 +1075,23 @@ fn walks_through(
         if h == hs[i] {
             continue;
         }
-        i += 1;
-        prop_assert!(i < hs.len(), "walked past the recorded states");
-        prop_assert_eq!(h, hs[i], "press {} landed on an unrecorded state", i);
+        let next = if may_skip {
+            hs[i + 1..].iter().position(|&x| x == h).map(|k| i + 1 + k)
+        } else {
+            (hs.get(i + 1) == Some(&h)).then_some(i + 1)
+        };
+        prop_assert!(
+            next.is_some(),
+            "press after state {} landed on an unrecorded state",
+            i
+        );
+        i = next.unwrap();
     }
-    prop_assert_eq!(i, hs.len() - 1, "stopped before the last recorded state");
+    prop_assert_eq!(
+        hs[i],
+        hs[hs.len() - 1],
+        "stopped before the last recorded state"
+    );
     Ok(())
 }
 
@@ -1122,5 +1153,88 @@ proptest! {
         let backwards: Vec<u64> = states.iter().rev().copied().collect();
         walks_through(&mut e, &backwards, |e| e.undo().is_some())?;
         walks_through(&mut e, &states, |e| e.redo().is_some())?;
+    }
+}
+
+/// Typing at the caret, backspacing, or anything else; `gap` is the ms
+/// since the previous op, so some runs coalesce and some time out.
+#[derive(Clone, Debug)]
+enum TOp {
+    Type(String, u8),
+    Backspace(u8),
+    Other(HOp, u8),
+}
+
+fn typing_op() -> impl Strategy<Value = TOp> {
+    prop_oneof![
+        5 => (prop::sample::select(vec!["a", "b", "β", "🦀", "\n"]), 0u8..8)
+            .prop_map(|(s, g)| TOp::Type(s.to_string(), g)),
+        2 => (0u8..8).prop_map(TOp::Backspace),
+        1 => (history_op(), 0u8..8).prop_map(|(o, g)| TOp::Other(o, g)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn coalesced_undo_and_redo_land_only_on_prior_doc_hashes(
+        init in block_text(),
+        ops in prop::collection::vec(typing_op(), 0..40),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 0);
+        e.set_undo_coalesce_ms(4.0);
+        let mut states = vec![e.doc_hash()];
+        let mut caret = 1usize.min(e.len());
+        let mut t = 0.0;
+
+        for op in ops {
+            match op {
+                TOp::Type(s, gap) => {
+                    t += gap as f64;
+                    let before = e.len();
+                    e.apply_edit(caret, caret, &s, 1, t, None);
+                    caret = (caret + (e.len() - before)).min(e.len());
+                }
+                TOp::Backspace(gap) => {
+                    t += gap as f64;
+                    if caret > 0 {
+                        let before = e.len();
+                        e.apply_edit(caret - 1, caret, "", 1, t, None);
+                        caret = caret.saturating_sub(before - e.len());
+                    }
+                }
+                TOp::Other(op, gap) => {
+                    t += gap as f64;
+                    let len = e.len();
+                    match op {
+                        HOp::Edit(f, to, ins, a, m) => {
+                            let (from, to) = clamp_range(f, to, len);
+                            e.apply_edit(from, to, &ins, a, t, m);
+                        }
+                        HOp::Set(f, to, k) => {
+                            let (from, to) = clamp_range(f, to, len);
+                            e.set_block_kind(from, to, k, 1, t);
+                        }
+                        HOp::Mark(f, to, m, on) => {
+                            let (from, to) = clamp_range(f, to, len);
+                            e.toggle_mark(from, to, m, on, 1, t);
+                        }
+                        HOp::InsertTable(p, r, c) => {
+                            e.insert_table(p % (len + 1), r, c, 1, t);
+                        }
+                    }
+                    caret = caret.min(e.len());
+                }
+            }
+            prop_assert!(e.check_invariants(), "forward op broke invariants");
+            states.push(e.doc_hash());
+        }
+
+        let backwards: Vec<u64> = states.iter().rev().copied().collect();
+        walks_forward_through(&mut e, &backwards, |e| e.undo().is_some())?;
+        walks_forward_through(&mut e, &states, |e| e.redo().is_some())?;
+        prop_assert!(e.check_invariants());
     }
 }
