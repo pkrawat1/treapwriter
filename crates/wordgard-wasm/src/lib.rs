@@ -240,6 +240,17 @@ impl WgEditor {
         Ok(mapped.into_iter().map(|p| p as u32).collect())
     }
 
+    /// `[first, oldLen, newLen]`: the last `collabReceive` turned blocks
+    /// `[first, first + oldLen)` into `[first, first + newLen)`. `null` before
+    /// any receive or once a local change, undo or load came after it.
+    #[wasm_bindgen(js_name = lastBlockSplice)]
+    pub fn last_block_splice(&self) -> Result<JsValue, JsError> {
+        match self.inner.last_block_splice() {
+            None => Ok(JsValue::NULL),
+            Some((first, old_len, new_len)) => to_js(&[first as u32, old_len as u32, new_len as u32]),
+        }
+    }
+
     /// Most recent steps, newest first.
     #[wasm_bindgen(js_name = changeLog)]
     pub fn change_log(&self, max: u32) -> Result<JsValue, JsError> {

@@ -1111,24 +1111,75 @@ describe('undo coalescing and limit (core parity)', () => {
     }
   });
 
-  test('a remote batch breaks the run', () => {
-    const server = new WgServer();
+  function peers(text) {
     const a = new WgEditor();
     const b = new WgEditor();
-    a.load('', 1);
-    b.load('', 1);
+    a.load(text, 1);
+    b.load(text, 1);
     a.setUndoCoalesceMs(500);
+    return [a, b];
+  }
+
+  test('a remote batch outside the run keeps it open', () => {
+    const server = new WgServer();
+    const [a, b] = peers('');
     typeAt(a, 0, 'ab', 0, 10);
     b.applyEdit(0, 0, 'Z', 2, 5);
     const sent = b.collabSendable();
     assert.equal(server.tryReceive(sent.version, sent.batch), 1);
+    let caret = 2;
     for (const batch of server.changesSince(a.collabVersion())) {
-      a.collabReceive(batch, false, []);
+      [caret] = a.collabReceive(batch, false, [caret]);
     }
-    const withRemote = a.text(0, a.len());
-    a.applyEdit(a.len(), a.len(), 'c', 1, 30);
+    a.applyEdit(caret, caret, 'c', 1, 30);
+    assert.equal(a.text(0, a.len()), 'Zabc');
     a.undo();
-    assert.equal(a.text(0, a.len()), withRemote);
+    assert.equal(a.text(0, a.len()), 'Z');
+    assert.equal(a.undo(), -1);
+  });
+
+  test('a remote batch keeps a backspace run open', () => {
+    const [a, b] = peers('hello');
+    b.applyEdit(0, 0, 'X', 2, 0);
+    a.applyEdit(4, 5, '', 1, 0);
+    a.collabReceive(b.collabSendable().batch, false, []);
+    a.applyEdit(4, 5, '', 1, 10);
+    assert.equal(a.text(0, a.len()), 'Xhel');
+    a.undo();
+    assert.equal(a.text(0, a.len()), 'Xhello');
+  });
+
+  test('remote text inside the run ends it', () => {
+    const [a, b] = peers('hello');
+    a.applyEdit(5, 5, '1', 1, 0);
+    const mine = a.collabSendable().batch;
+    b.collabReceive(mine, false, []);
+    a.collabReceive(mine, true, []);
+    // The peer types after the "1" while "2" is still unconfirmed here.
+    b.applyEdit(6, 6, 'X', 2, 5);
+    a.applyEdit(6, 6, '2', 1, 10);
+    const [caret] = a.collabReceive(b.collabSendable().batch, false, [7]);
+    assert.equal(a.text(0, a.len()), 'hello1X2');
+    a.applyEdit(caret, caret, '3', 1, 20);
+    a.undo();
+    assert.equal(a.text(0, a.len()), 'hello1X2');
+    a.undo();
+    assert.equal(a.text(0, a.len()), 'helloX');
+  });
+
+  test('a remote type-over inside the run ends it', () => {
+    const [a, b] = peers('hello');
+    typeAt(a, 5, 'abc', 0, 1);
+    const mine = a.collabSendable().batch;
+    b.collabReceive(mine, false, []);
+    a.collabReceive(mine, true, []);
+    // Same length as the run's text, so only a per-change check sees it.
+    b.applyEdit(6, 7, 'X', 2, 3);
+    a.collabReceive(b.collabSendable().batch, false, []);
+    assert.equal(a.text(0, a.len()), 'helloaXc');
+    a.applyEdit(8, 8, 'd', 1, 4);
+    a.undo();
+    assert.equal(a.text(0, a.len()), 'helloaXc');
   });
 
   test('an explicit group never merges with the typing before it', () => {

@@ -1246,12 +1246,18 @@ export class EditorView {
     const oldCount = this.editor.blockCount();
     const oldFirst = oldCount ? this.editor.blockAt(from) : 0;
     const oldLast = oldCount ? this.editor.blockAt(to) : 0;
+    const ownerUnknown = oldCount > 0 && (this._pastBlockAt(from) || this._pastBlockAt(to));
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     const newCount = this.editor.blockCount();
-    if (newCount !== oldCount) {
+    if (ownerUnknown) {
+      // The block that owns the edited text is an ancestor of `oldFirst`
+      // somewhere before it, so no window around `oldFirst` is known to
+      // cover it.
+      this._invalidateAll();
+    } else if (newCount !== oldCount) {
       this._invalidateEditedBlocks(oldFirst, oldLast, oldCount, newCount);
     } else {
       // Targeted: the keystroke hot path relayouts only the touched block(s),
@@ -1269,6 +1275,17 @@ export class EditorView {
     if (text.length) this._runInputRules();
     this._fireTransaction('edit');
     this.onCaret({ ...this.sel });
+  }
+
+  // `blockAt` names the last block opened at or before `pos`, so text a parent
+  // continues after a nested child ("hel" + table + "lo") reads as the
+  // child's. Only a nested block can be that child, which keeps the extra
+  // lookups off the top-level typing path.
+  _pastBlockAt(pos) {
+    const idx = this.editor.blockAt(pos);
+    const data = this._lineDataFor(idx) ?? this.editor.blocks(idx, idx + 1)[0];
+    if (!data?.depth) return false;
+    return pos > blockContentStart(this.editor, idx) + data.text.length;
   }
 
   // Undo/redo report only where the caret lands, the END of the change, not
@@ -1516,10 +1533,35 @@ export class EditorView {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
     this._editSeq++;
-    this._invalidateAll();
+    this._invalidateRemoteEdit();
     this.refresh(); // re-renders lines (doc changed) and caret/selection together
     this._fireTransaction('remote');
     this.onCaret({ ...this.sel });
+  }
+
+  // The editor's `lastBlockSplice()` names the blocks the receive changed,
+  // so a peer's edit splices the HeightMap like a local one and the local
+  // scroll offset keeps every other measured height. It is null when
+  // something else changed the doc since the receive (the demo bot edits
+  // locally, then calls `applyRemote`), and the view then resets.
+  _invalidateRemoteEdit() {
+    const splice = this.editor.lastBlockSplice?.();
+    if (!splice) {
+      this._invalidateAll();
+      return;
+    }
+    const [first, oldLen, newLen] = splice;
+    const newCount = this.editor.blockCount();
+    const oldCount = newCount - newLen + oldLen;
+    if (oldCount !== this.heightMap.count) {
+      this._invalidateAll();
+      return;
+    }
+    if (oldLen === newLen) {
+      for (let b = first; b < first + newLen; b++) this._layoutCache.delete(b);
+      return;
+    }
+    this._invalidateEditedBlocks(first, first + oldLen - 1, oldCount, newCount);
   }
 
   // --- keyboard ---------------------------------------------------------------

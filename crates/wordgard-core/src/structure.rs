@@ -321,6 +321,21 @@ impl StructureIndex {
         self.lower_bound(p.saturating_add(1)).checked_sub(1)
     }
 
+    /// Innermost block whose open is at or before `lo` and whose close is at
+    /// or after `hi`. When no block spans both, the top-level block at or
+    /// before `lo`, since no block earlier in index order holds a position
+    /// past `lo` either.
+    pub(crate) fn owner_from(&self, lo: usize, hi: usize) -> Option<usize> {
+        let mut i = self.last_at_or_before(lo)?;
+        while self.entry(i).close < hi {
+            match self.parent(i) {
+                Some(p) => i = p,
+                None => break,
+            }
+        }
+        Some(i)
+    }
+
     fn parent(&self, i: usize) -> Option<usize> {
         let up = self.entry(i).up;
         (up > 0).then(|| i - up)

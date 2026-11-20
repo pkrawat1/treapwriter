@@ -356,6 +356,18 @@ function mapPos(pos, from, delLen, insLen, bias) {
   return from; // was strictly inside the replaced range: collapse to the edit start
 }
 
+// Mirrors the core's compose_splice: folds `step` (over the doc `acc` left)
+// into `acc`, both `[first, oldLen, newLen]`.
+function composeSplice(acc, step) {
+  if (!acc) return step;
+  const [first, oldLen, newLen] = acc;
+  const [a, o, n] = step;
+  const lo = Math.min(first, a);
+  const hi = Math.max(first + newLen, a + o);
+  const oldHi = hi - newLen + oldLen;
+  return [lo, oldHi - lo, hi - lo - o + n];
+}
+
 // Remaps the position(s) an undo/redo/unconfirmed entry carries. Edit entries
 // only ever store `from`; mark entries also store `to` (the toggle's range end).
 function remapEntry(e, remap) {
@@ -414,19 +426,38 @@ export class WgEditor {
     const stack = this.undoStack;
     const adjacent =
       kind === 'insert' ? from === to && from === run?.edge : to === run?.edge || from === run?.edge;
-    if (
+    const continues =
       run &&
       adjacent &&
       run.author === author &&
       run.kind === kind &&
       run.group === stack[stack.length - 2] &&
       timeMs >= run.timeMs &&
-      timeMs - run.timeMs <= this._coalesceMs
-    ) {
-      stack[stack.length - 2].push(...stack.pop());
-    }
+      timeMs - run.timeMs <= this._coalesceMs;
+    if (continues) stack[stack.length - 2].push(...stack.pop());
     const edge = kind === 'insert' ? from + text.length : from;
-    this._typing = { author, kind, edge, timeMs, group: stack[stack.length - 1] };
+    const start = kind === 'insert' && continues ? run.start : from;
+    this._typing = { author, kind, edge, start, timeMs, group: stack[stack.length - 1] };
+  }
+
+  // Mirrors Editor::rebase_typing_run: the run stays open across a remote
+  // change that leaves its text in one piece. The start maps right and the
+  // edge left of an insert on them, so remote text at either end is outside.
+  _rebaseTypingRun(from, delLen, insLen) {
+    const run = this._typing;
+    if (!run) return;
+    // A type-over of run text keeps the net length, so the length check
+    // alone would miss it.
+    const deletes = delLen > 0 && from < run.edge && from + delLen > run.start;
+    const inserts = insLen > 0 && run.start < from && from < run.edge;
+    const start = mapPos(run.start, from, delLen, insLen, 'right');
+    const edge = mapPos(run.edge, from, delLen, insLen, 'left');
+    if (deletes || inserts || edge - start !== run.edge - run.start) {
+      this._typing = null;
+      return;
+    }
+    run.start = start;
+    run.edge = edge;
   }
 
   load(text, authorId) {
@@ -446,6 +477,7 @@ export class WgEditor {
     this._pendingGroup = null;
     this._groupDepth = 0;
     this._typing = null;
+    this._blockSplice = null;
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
@@ -566,6 +598,7 @@ export class WgEditor {
   }
 
   _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview) {
+    this._blockSplice = null;
     this._unconfirmed.push({ kind: 'edit', from, delLen, ins: insText, author, timeMs });
     this.logEntries.push({
       kind: 'edit',
@@ -579,6 +612,7 @@ export class WgEditor {
   }
 
   _afterMarkCommit(from, to, mark, on, author, timeMs) {
+    this._blockSplice = null;
     this._unconfirmed.push({ kind: 'mark', from, to, mark, on, author, timeMs });
     this.logEntries.push({ kind: 'mark', author, timeMs, from, to, mark, on, preview: markPreview(mark, on) });
   }
@@ -746,6 +780,7 @@ export class WgEditor {
   // to redoStack unchanged.
   undo() {
     this._typing = null;
+    this._blockSplice = null;
     this._sealPendingGroup();
     const group = this.undoStack.pop();
     if (!group) return -1;
@@ -762,6 +797,7 @@ export class WgEditor {
   // undoStack unchanged.
   redo() {
     this._typing = null;
+    this._blockSplice = null;
     this._sealPendingGroup();
     const group = this.redoStack.pop();
     if (!group) return -1;
@@ -980,6 +1016,7 @@ export class WgEditor {
     [from, to] = this._clampRange(from, to);
     kind = kind | 0;
     this._typing = null;
+    this._blockSplice = null;
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
     for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
@@ -1018,14 +1055,21 @@ export class WgEditor {
     };
   }
 
+  // Mirrors Editor::last_block_splice: `[first, oldLen, newLen]` for the
+  // blocks the last collabReceive changed, null once anything else did.
+  lastBlockSplice() {
+    return this._blockSplice ? this._blockSplice.slice() : null;
+  }
+
   collabReceive(batch, own, positions = []) {
-    if (!own) this._typing = null;
     if (own) {
       this._unconfirmed.splice(0, batch.changes.length);
       this._collabVersion += batch.changes.length;
+      this._blockSplice = [0, 0, 0];
       return positions.slice();
     }
     let mapped = positions.slice();
+    let splice = null;
     for (const change of batch.changes) {
       if (change.kind === 'mark') {
         // Position-shift only (documented mock limitation, see file header): fold
@@ -1039,6 +1083,9 @@ export class WgEditor {
           mTo = mapPos(mTo, u.from, u.delLen, u.ins.length, 'left');
         }
         this._applyMarkBit(mFrom, mTo, change.mark, change.on);
+        const mFirst = this.blockAt(mFrom);
+        const mLen = this.blockAt(Math.max(mTo, mFrom + 1) - 1) - mFirst + 1;
+        splice = composeSplice(splice, [mFirst, mLen, mLen]);
         this.logEntries.push({
           kind: 'mark',
           author: batch.author,
@@ -1067,7 +1114,20 @@ export class WgEditor {
       //    marks the same way a local insert would (marksAt at the mapped point).
       const effMarks = change.ins.length ? this.marksAt(mFrom) : 0;
       const insertRuns = change.ins.length ? [{ author: batch.author, len: change.ins.length, marks: effMarks }] : [];
+      // A line's '\n' belongs to it, so the line holding `mFrom` keeps its
+      // start and anchors both sides of the splice.
+      const countBefore = this.blockCount();
+      const first = this.blockAt(mFrom);
+      const lastOld = this.blockAt(mFrom + mDelLen);
       this._spliceDocAndPieces(mFrom, mFrom + mDelLen, change.ins, insertRuns);
+      const lastNew = this.blockAt(mFrom + change.ins.length);
+      if (mDelLen || change.ins.length) {
+        const step =
+          lastOld >= first && lastNew >= first
+            ? [first, lastOld - first + 1, lastNew - first + 1]
+            : [0, countBefore, this.blockCount()];
+        splice = composeSplice(splice, step);
+      }
       this.logEntries.push({
         kind: 'edit',
         author: batch.author,
@@ -1087,9 +1147,11 @@ export class WgEditor {
       // The remote change stays out of an open group, but the group's own
       // entries must still shift over it.
       for (const e of this._pendingGroup || []) remapEntry(e, remap);
+      this._rebaseTypingRun(mFrom, mDelLen, change.ins.length);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;
+    this._blockSplice = splice || [0, 0, 0];
     return mapped;
   }
 

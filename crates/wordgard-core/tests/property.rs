@@ -9,6 +9,9 @@ use wordgard_core::change::Section;
 use wordgard_core::marks::Marks;
 use wordgard_core::step::Step;
 use wordgard_core::{AuthorId, ChangeSet, Editor};
+use wordgard_core::block::{BlockKind, CELL, ROW, TABLE};
+use wordgard_core::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
+use std::hash::{Hash, Hasher};
 
 // ---------------------------------------------------------------------------
 // Reference model — UTF-16 units, parallel per-unit author + marks bytes.
@@ -1047,7 +1050,7 @@ fn walks_through(
     states: &[u64],
     mut press: impl FnMut(&mut Editor) -> bool,
 ) -> Result<(), TestCaseError> {
-    walk(e, states, false, &mut press)
+    walk(e, states, false, Editor::doc_hash, &mut press)
 }
 
 /// As `walks_through`, but a press may skip recorded states, as long as it
@@ -1057,21 +1060,32 @@ fn walks_forward_through(
     states: &[u64],
     mut press: impl FnMut(&mut Editor) -> bool,
 ) -> Result<(), TestCaseError> {
-    walk(e, states, true, &mut press)
+    walk(e, states, true, Editor::doc_hash, &mut press)
+}
+
+/// As `walks_forward_through`, comparing states by `hash`.
+fn walks_forward_through_by(
+    e: &mut Editor,
+    states: &[u64],
+    hash: fn(&Editor) -> u64,
+    mut press: impl FnMut(&mut Editor) -> bool,
+) -> Result<(), TestCaseError> {
+    walk(e, states, true, hash, &mut press)
 }
 
 fn walk(
     e: &mut Editor,
     states: &[u64],
     may_skip: bool,
+    hash: fn(&Editor) -> u64,
     press: &mut impl FnMut(&mut Editor) -> bool,
 ) -> Result<(), TestCaseError> {
     let mut hs: Vec<u64> = states.to_vec();
     hs.dedup();
     let mut i = 0usize;
-    prop_assert_eq!(e.doc_hash(), hs[0]);
+    prop_assert_eq!(hash(e), hs[0]);
     while press(e) {
-        let h = e.doc_hash();
+        let h = hash(e);
         if h == hs[i] {
             continue;
         }
@@ -1190,44 +1204,7 @@ proptest! {
         let mut t = 0.0;
 
         for op in ops {
-            match op {
-                TOp::Type(s, gap) => {
-                    t += gap as f64;
-                    let before = e.len();
-                    e.apply_edit(caret, caret, &s, 1, t, None);
-                    caret = (caret + (e.len() - before)).min(e.len());
-                }
-                TOp::Backspace(gap) => {
-                    t += gap as f64;
-                    if caret > 0 {
-                        let before = e.len();
-                        e.apply_edit(caret - 1, caret, "", 1, t, None);
-                        caret = caret.saturating_sub(before - e.len());
-                    }
-                }
-                TOp::Other(op, gap) => {
-                    t += gap as f64;
-                    let len = e.len();
-                    match op {
-                        HOp::Edit(f, to, ins, a, m) => {
-                            let (from, to) = clamp_range(f, to, len);
-                            e.apply_edit(from, to, &ins, a, t, m);
-                        }
-                        HOp::Set(f, to, k) => {
-                            let (from, to) = clamp_range(f, to, len);
-                            e.set_block_kind(from, to, k, 1, t);
-                        }
-                        HOp::Mark(f, to, m, on) => {
-                            let (from, to) = clamp_range(f, to, len);
-                            e.toggle_mark(from, to, m, on, 1, t);
-                        }
-                        HOp::InsertTable(p, r, c) => {
-                            e.insert_table(p % (len + 1), r, c, 1, t);
-                        }
-                    }
-                    caret = caret.min(e.len());
-                }
-            }
+            apply_typing_op(&mut e, op, &mut caret, &mut t);
             prop_assert!(e.check_invariants(), "forward op broke invariants");
             states.push(e.doc_hash());
         }
@@ -1235,6 +1212,158 @@ proptest! {
         let backwards: Vec<u64> = states.iter().rev().copied().collect();
         walks_forward_through(&mut e, &backwards, |e| e.undo().is_some())?;
         walks_forward_through(&mut e, &states, |e| e.redo().is_some())?;
+        prop_assert!(e.check_invariants());
+    }
+}
+
+/// Apply one local op at `caret` as author 1, advancing the clock `t`.
+fn apply_typing_op(e: &mut Editor, op: TOp, caret: &mut usize, t: &mut f64) {
+    match op {
+        TOp::Type(s, gap) => {
+            *t += gap as f64;
+            let before = e.len();
+            e.apply_edit(*caret, *caret, &s, 1, *t, None);
+            *caret = (*caret + (e.len() - before)).min(e.len());
+        }
+        TOp::Backspace(gap) => {
+            *t += gap as f64;
+            if *caret > 0 {
+                let before = e.len();
+                e.apply_edit(*caret - 1, *caret, "", 1, *t, None);
+                *caret = caret.saturating_sub(before - e.len());
+            }
+        }
+        TOp::Other(op, gap) => {
+            *t += gap as f64;
+            let len = e.len();
+            match op {
+                HOp::Edit(f, to, ins, a, m) => {
+                    let (from, to) = clamp_range(f, to, len);
+                    e.apply_edit(from, to, &ins, a, *t, m);
+                }
+                HOp::Set(f, to, k) => {
+                    let (from, to) = clamp_range(f, to, len);
+                    e.set_block_kind(from, to, k, 1, *t);
+                }
+                HOp::Mark(f, to, m, on) => {
+                    let (from, to) = clamp_range(f, to, len);
+                    e.toggle_mark(from, to, m, on, 1, *t);
+                }
+                HOp::InsertTable(p, r, c) => {
+                    e.insert_table(p % (len + 1), r, c, 1, *t);
+                }
+            }
+            *caret = (*caret).min(e.len());
+        }
+    }
+}
+
+const PEER: AuthorId = 9;
+
+/// The doc with the peer's text left out. Local undo never removes remote
+/// text, so this is what it must step back through.
+fn local_hash(e: &Editor) -> u64 {
+    type Unit = (u16, AuthorId, u8);
+    let mut units: Vec<(BlockKind, usize, Vec<Unit>)> = Vec::new();
+    for b in e.blocks(0, e.block_count()) {
+        let text: Vec<u16> = b.text.encode_utf16().collect();
+        let mut kept = Vec::new();
+        let mut at = 0usize;
+        for (len, author, marks) in b.spans {
+            let end = (at + len as usize).min(text.len());
+            if author != PEER {
+                kept.extend(text[at.min(end)..end].iter().map(|&u| (u, author, marks)));
+            }
+            at = end;
+        }
+        units.push((b.kind, b.depth, kept));
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    units.hash(&mut h);
+    h.finish()
+}
+
+/// Just past the open token of a block that holds text directly.
+fn peer_insert_pos(p: &Editor, k: usize) -> Option<usize> {
+    let mut spots = Vec::new();
+    let mut unit = 0usize;
+    let mut after_open = false;
+    for ch in p.text(0, p.len()).chars() {
+        if after_open && ch != SENTINEL_OPEN && !matches!(p.block_kind(p.block_at(unit)), TABLE | ROW | CELL) {
+            spots.push(unit);
+        }
+        after_open = ch == SENTINEL_OPEN;
+        unit += ch.len_utf16();
+    }
+    (!spots.is_empty()).then(|| spots[k % spots.len()])
+}
+
+/// Local deletes of a block token are left out next to remote batches: a
+/// remote insert into a block deleted here lands outside every block, a
+/// rebase gap separate from the undo behaviour this property checks.
+fn deletes_a_token(e: &Editor, op: &TOp, caret: usize) -> bool {
+    let (from, to) = match op {
+        TOp::Backspace(_) if caret > 0 => (caret - 1, caret),
+        TOp::Other(HOp::Edit(f, t, ..), _) => clamp_range(*f, *t, e.len()),
+        _ => return false,
+    };
+    e.text(from, to)
+        .chars()
+        .any(|c| c == SENTINEL_OPEN || c == SENTINEL_CLOSE)
+}
+
+#[derive(Clone, Debug)]
+enum ROp {
+    Local(TOp),
+    /// The peer inserts text and its batch arrives here.
+    Remote(u16),
+}
+
+fn remote_typing_op() -> impl Strategy<Value = ROp> {
+    prop_oneof![
+        4 => typing_op().prop_map(ROp::Local),
+        1 => any::<u16>().prop_map(ROp::Remote),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    #[test]
+    fn coalesced_undo_and_redo_with_remote_batches_land_only_on_prior_local_states(
+        init in block_text(),
+        ops in prop::collection::vec(remote_typing_op(), 0..40),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 0);
+        e.set_undo_coalesce_ms(4.0);
+        let mut peer = Editor::new();
+        peer.load(&init, 0);
+        let mut states = vec![local_hash(&e)];
+        let mut caret = 1usize.min(e.len());
+        let mut t = 0.0;
+
+        for op in ops {
+            match op {
+                ROp::Local(op) if deletes_a_token(&e, &op, caret) => continue,
+                ROp::Local(op) => apply_typing_op(&mut e, op, &mut caret, &mut t),
+                ROp::Remote(k) => {
+                    let Some(pos) = peer_insert_pos(&peer, k as usize) else {
+                        continue;
+                    };
+                    peer.apply_edit(pos, pos, "xy", PEER, 0.0, None);
+                    let batch = peer.collab_sendable().unwrap().batch;
+                    peer.collab_receive(batch.clone(), true, &[]);
+                    caret = e.collab_receive(batch, false, &[caret])[0];
+                }
+            }
+            prop_assert!(e.check_invariants(), "forward op broke invariants");
+            states.push(local_hash(&e));
+        }
+
+        let backwards: Vec<u64> = states.iter().rev().copied().collect();
+        walks_forward_through_by(&mut e, &backwards, local_hash, |e| e.undo().is_some())?;
+        walks_forward_through_by(&mut e, &states, local_hash, |e| e.redo().is_some())?;
         prop_assert!(e.check_invariants());
     }
 }
