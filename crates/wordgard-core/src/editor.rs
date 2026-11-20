@@ -633,13 +633,21 @@ impl Editor {
         let seg = self.doc.raw(from, to);
         let mut depth = 0usize;
         let mut excess_closes = 0usize;
+        let mut first_exit = to;
+        let mut unit = from;
         for ch in seg.chars() {
             match ch {
                 SENTINEL_OPEN => depth += 1,
-                SENTINEL_CLOSE if depth == 0 => excess_closes += 1,
+                SENTINEL_CLOSE if depth == 0 => {
+                    if excess_closes == 0 {
+                        first_exit = unit;
+                    }
+                    excess_closes += 1;
+                }
                 SENTINEL_CLOSE => depth -= 1,
                 _ => {}
             }
+            unit += ch.len_utf16();
         }
         if excess_closes <= depth {
             return (from, to);
@@ -651,7 +659,105 @@ impl Editor {
         if !leaves_container {
             return (from, to);
         }
-        (from, self.cut_before_table_join(from, to))
+        // Not `cut_before_table_join`: its close-handover rule would merge a
+        // fully selected later row into the starting one. The other reached
+        // cells' text goes through `clear_cell_text` instead.
+        (from, first_exit)
+    }
+
+    /// The mirror of `cut_container_exit`: a range that opens more blocks
+    /// than it closes enters them, and `snap_balance` would widen `to` over
+    /// the rest of each one. When one is a TABLE, ROW or CELL that swallows
+    /// cells the selection never reached, or whole tables, so cut `to` back
+    /// against the caller's `to` and leave the reached cells' text to
+    /// `clear_cell_text`.
+    fn cut_container_entry(&self, from: usize, to: usize) -> usize {
+        let seg = self.doc.raw(from, to);
+        if !seg.contains(SENTINEL_OPEN) {
+            return to;
+        }
+        let mut entered: Vec<bool> = Vec::new();
+        let mut unit = from;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => {
+                    let kind = self.blocks.kind_at(unit);
+                    entered.push(matches!(kind, Some(TABLE | ROW | CELL)));
+                }
+                SENTINEL_CLOSE => {
+                    entered.pop();
+                }
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        if entered.contains(&true) {
+            self.cut_before_table_join(from, to)
+        } else {
+            to
+        }
+    }
+
+    /// Deletes the text in `[lo, hi)` that sits inside a table cell, one
+    /// token-free run at a time and back to front, so no run moves a token
+    /// or another run. Returns whether any run went.
+    fn clear_cell_text(&mut self, lo: usize, hi: usize, author: AuthorId, time_ms: f64) -> bool {
+        let runs = self.cell_text_runs(lo, hi);
+        for &(a, b) in runs.iter().rev() {
+            self.apply_edit_inner(a, b, "", author, time_ms, None);
+        }
+        !runs.is_empty()
+    }
+
+    fn cell_text_runs(&self, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        let mut start = None;
+        let mut unit = lo;
+        for ch in self.doc.raw(lo, hi).chars() {
+            if ch == SENTINEL_OPEN || ch == SENTINEL_CLOSE {
+                if let Some(s) = start.take() {
+                    runs.push((s, unit));
+                }
+            } else if start.is_none() {
+                start = Some(unit);
+            }
+            unit += ch.len_utf16();
+        }
+        if let Some(s) = start {
+            runs.push((s, unit));
+        }
+        if runs.is_empty() {
+            return runs;
+        }
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        let in_cell = |a: usize| {
+            let Some(mut i) = index.owner_from(a.saturating_sub(1), a) else {
+                return false;
+            };
+            let Some(mut e) = index.get(i) else {
+                return false;
+            };
+            // `owner_from` falls back to a top-level block that misses `a`.
+            if e.pos >= a || e.close < a {
+                return false;
+            }
+            loop {
+                if self.blocks.kind_at(e.pos) == Some(CELL) {
+                    return true;
+                }
+                if e.up == 0 {
+                    return false;
+                }
+                i -= e.up;
+                match index.get(i) {
+                    Some(p) => e = p,
+                    None => return false,
+                }
+            }
+        };
+        runs.retain(|&(a, _)| in_cell(a));
+        runs
     }
 
     /// Whether `[pos, pos + n)` holds nothing but close tokens.
@@ -1133,9 +1239,15 @@ impl Editor {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
         let (from, to) = self.widen_lone_sentinel(from, to);
+        let selected_to = to;
         let (from, to) = self.cut_container_exit(from, to);
+        let to = self.cut_container_entry(from, to);
         let (from, to) = self.snap_balance(from, to);
         let to = self.cut_before_table_join(from, to);
+        // The cuts keep the table's structure, so the selected text of the
+        // cells they left out goes separately. Those runs all lie past `to`,
+        // so `[from, to)` keeps its offsets.
+        let cleared = to < selected_to && self.clear_cell_text(to, selected_to, author, time_ms);
         // The doc must always keep >=1 block (invariant 2: every inline unit
         // lies inside a block — an empty doc still needs somewhere for the
         // next typed char to go). If this range would remove every
@@ -1277,7 +1389,9 @@ impl Editor {
             from,
             to,
             ins_len,
-            structural: built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel),
+            structural: cleared
+                || built.contains(is_sentinel)
+                || self.doc.raw(from, to).contains(is_sentinel),
         };
 
         let cs = ChangeSet::replace(self.doc.len(), from, to, &built);
@@ -3108,6 +3222,73 @@ mod tests {
             assert_eq!(kind_count(&e, ROW), rows, "rows={rows}");
             assert_eq!(e.text_content(0, e.len()), "xy", "rows={rows}");
         }
+    }
+
+    /// `filled_table_between_paragraphs` with the last cell holding "cd"
+    /// and, for 2 rows, the first holding "a". Returns the position of "c".
+    fn texted_table_between_paragraphs(rows: usize) -> (Editor, usize) {
+        let (mut e, c) = filled_table_between_paragraphs(rows);
+        e.apply_edit(c + 1, c + 1, "d", 0, 1.0, None);
+        if rows > 1 {
+            let first_cell = (0..e.len())
+                .find(|&p| e.blocks.kind_at(p) == Some(CELL))
+                .unwrap();
+            e.apply_edit(first_cell + 2, first_cell + 2, "a", 0, 1.0, None);
+        }
+        let c = (0..e.len())
+            .find(|&p| e.text_content(p, p + 1) == "c")
+            .unwrap();
+        (e, c)
+    }
+
+    fn assert_rows_intact(e: &Editor, rows: usize) {
+        assert!(e.check_invariants(), "rows={rows}");
+        assert_eq!(kind_count(e, TABLE), 1, "rows={rows}");
+        assert_eq!(kind_count(e, ROW), rows, "rows={rows}");
+        assert_eq!(kind_count(e, CELL), rows, "rows={rows}");
+    }
+
+    /// A selection from "x" into the table deletes the paragraph part and
+    /// the selected text of every cell it reaches; the cells stay.
+    #[test]
+    fn selection_from_paragraph_into_table_clears_the_reached_cells() {
+        for rows in [1, 2] {
+            for (end, left) in [(1, "dy"), (2, "y")] {
+                let (mut e, c) = texted_table_between_paragraphs(rows);
+                let before = e.doc_hash();
+                e.apply_edit(1, c + end, "", 0, 2.0, None);
+                assert_rows_intact(&e, rows);
+                assert_eq!(e.text_content(0, e.len()), left, "rows={rows}");
+                let after = e.doc_hash();
+                e.undo();
+                assert!(e.check_invariants(), "rows={rows}");
+                assert_eq!(e.doc_hash(), before, "rows={rows} end={end}");
+                e.redo();
+                assert_rows_intact(&e, rows);
+                assert_eq!(e.doc_hash(), after, "rows={rows} end={end}");
+            }
+        }
+    }
+
+    /// The reverse direction: from the first cell to past "y" clears the
+    /// selected text of every reached cell and keeps the paragraph after.
+    #[test]
+    fn selection_from_first_cell_into_after_table_clears_the_reached_cells() {
+        let (mut e, _) = texted_table_between_paragraphs(2);
+        let before = e.doc_hash();
+        let a = (0..e.len())
+            .find(|&p| e.text_content(p, p + 1) == "a")
+            .unwrap();
+        let y = y_pos(&e);
+        e.apply_edit(a, y + 1, "", 0, 2.0, None);
+        assert_rows_intact(&e, 2);
+        assert_eq!(e.text_content(0, e.len()), "xy");
+        let after = e.doc_hash();
+        e.undo();
+        assert_eq!(e.doc_hash(), before);
+        e.redo();
+        assert_rows_intact(&e, 2);
+        assert_eq!(e.doc_hash(), after);
     }
 
     fn type_presses(e: &mut Editor, text: &str) {
