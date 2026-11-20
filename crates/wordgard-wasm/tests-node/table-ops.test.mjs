@@ -161,6 +161,38 @@ describe('table-ops (real wasm build): structural ops smoke test', () => {
     assert.equal(top[2].text, 'y');
   });
 
+  // A rebuild deletes the old table's whole char range. Undo re-inserts its
+  // tokens, and before the core recorded the kinds a range delete destroys,
+  // every one of them came back as a plain paragraph.
+  test('undo of insertRow restores the original table exactly', () => {
+    const e = new WgEditor();
+    const tableIdx = buildSandwich(e, 2, 2);
+    fillGridBackToFront(e, tableIdx, modelAt(e, tableIdx), [
+      ['a', 'b'],
+      ['c', 'd'],
+    ]);
+    const kindsOf = () => e.blocks(0, e.blockCount()).map((b) => b.kind);
+    const hash = e.docHash();
+    const kinds = kindsOf();
+
+    insertRow(fakeView(e, 3), modelAt(e, tableIdx), tableIdx, 1);
+    const grown = e.docHash();
+    assert.equal(modelAt(e, tableIdx).rows, 3);
+
+    assert.notEqual(e.undo(), -1);
+    assert.deepEqual(kindsOf(), kinds);
+    assert.deepEqual(gridText(modelAt(e, tableIdx)), [
+      ['a', 'b'],
+      ['c', 'd'],
+    ]);
+    assert.equal(e.docHash(), hash);
+
+    assert.notEqual(e.redo(), -1);
+    assert.equal(e.docHash(), grown);
+    assert.notEqual(e.undo(), -1);
+    assert.equal(e.docHash(), hash);
+  });
+
   test('deleteTable mid-doc leaves exactly the two neighbor paragraphs', () => {
     const e = new WgEditor();
     const tableIdx = buildSandwich(e, 2, 2);

@@ -331,6 +331,46 @@ impl Editor {
         (from, to)
     }
 
+    /// Undo-direction steps that put back what deleting `[from, to)` destroys
+    /// beyond its text: the kind of every non-paragraph block whose open
+    /// token is in the range, and every mark bit set on it. The `Replace`
+    /// inverse alone cannot, because `apply_change` gives every re-inserted
+    /// open token the PARAGRAPH default and re-inserted text no marks (kinds
+    /// and marks only travel as their own steps, so peers converge).
+    ///
+    /// Each is the inverse of a forward "demote to PARAGRAPH" or "clear the
+    /// bit" step that is never applied or sent: the delete makes both
+    /// unobservable, and neither moves positions, so the history chain stays
+    /// valid for rebasing. Redo does apply them, just before the re-delete.
+    fn deletion_restore_steps(&self, from: usize, to: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if from >= to {
+            return steps;
+        }
+        for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+            let prev = self.authors.bit_runs(from, to, bit);
+            if prev.iter().any(|&(_, on)| on) {
+                steps.push(Step::Mark {
+                    from,
+                    to,
+                    mark: bit,
+                    on: true,
+                    prev,
+                });
+            }
+        }
+        for (open_pos, kind) in self.blocks.in_range(from, to) {
+            if kind != PARAGRAPH {
+                steps.push(Step::Block {
+                    open_pos,
+                    kind,
+                    prev: PARAGRAPH,
+                });
+            }
+        }
+        steps
+    }
+
     /// Build the actual insertion string for `apply_edit`: strip sentinel
     /// chars from user text (never user-supplied), then convert every `\n`
     /// into a `close+open` sentinel pair. A bare `"\n"` (Enter, no selection)
@@ -359,7 +399,26 @@ impl Editor {
     /// `None` inherits from the char left of the insertion (pos 0 -> right; empty
     /// doc -> none). Returns the new document length. Records history +
     /// unconfirmed + log.
+    ///
+    /// Everything one call records (the `Replace`, the restore steps for
+    /// what it deletes, the new blocks' kinds and the inserted text's marks)
+    /// is one undo group, so one `undo()` reverts the whole edit.
     pub fn apply_edit(
+        &mut self,
+        from: usize,
+        to: usize,
+        text: &str,
+        author: AuthorId,
+        time_ms: f64,
+        marks: Option<u8>,
+    ) -> usize {
+        self.begin_undo_group();
+        let len = self.apply_edit_inner(from, to, text, author, time_ms, marks);
+        self.end_undo_group();
+        len
+    }
+
+    fn apply_edit_inner(
         &mut self,
         from: usize,
         to: usize,
@@ -470,6 +529,8 @@ impl Editor {
             }
         }
 
+        let restore = self.deletion_restore_steps(from, to);
+
         let cs = ChangeSet::replace(self.doc.len(), from, to, &built);
         let applied = self.apply_change(&cs, author, true);
 
@@ -482,6 +543,12 @@ impl Editor {
         // Successive-states model: the new inverse is over the current doc, so
         // existing entries need no remapping. A new local edit clears redo.
         self.history.clear_redo();
+        // Pushed before the Replace inverse so undo, which replays the group
+        // back to front, re-inserts the text first and then restores kinds
+        // and marks onto it.
+        for step in restore {
+            self.history.push_undo(step);
+        }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
         self.history.push_undo(Step::Replace(inv));
@@ -2021,5 +2088,134 @@ mod tests {
         assert_eq!(e.text_content(0, e.len()), "");
         e.redo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    // -- undo of a range deletion restores what the deletion destroyed -----
+
+    /// `[start, end)` of the first top-level TABLE's balanced token span.
+    fn table_span(e: &Editor) -> (usize, usize) {
+        let first = e.blocks(0, e.block_count());
+        let idx = first.iter().position(|b| b.kind == TABLE).unwrap();
+        let start = nth_open(e, idx);
+        let mut depth = 0i32;
+        let mut unit = 0usize;
+        for ch in e.text(0, e.len()).chars() {
+            if unit >= start {
+                match ch {
+                    SENTINEL_OPEN => depth += 1,
+                    SENTINEL_CLOSE => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return (start, unit + 1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            unit += ch.len_utf16();
+        }
+        panic!("unbalanced table span");
+    }
+
+    fn kind_count(e: &Editor, kind: BlockKind) -> usize {
+        kinds(e).into_iter().filter(|&k| k == kind).count()
+    }
+
+    /// Filled 2x2 table followed by the doc's own trailing paragraph.
+    fn filled_table() -> Editor {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.insert_table(0, 2, 2, 1, 1.0);
+        // Back-to-front so earlier cells' positions are not shifted by fills.
+        for (n, text) in [(9usize, "d"), (7, "c"), (4, "b"), (2, "a")] {
+            // The cell paragraphs are OPEN tokens 3, 5, 8, 10; fill via the
+            // one right after each CELL open (n = CELL index + 1).
+            let p = nth_open(&e, n + 1) + 1;
+            e.apply_edit(p, p, text, 1, 2.0, None);
+        }
+        assert!(e.check_invariants());
+        e
+    }
+
+    #[test]
+    fn undo_of_a_table_range_delete_restores_table_structure() {
+        let mut e = filled_table();
+        let before = e.doc_hash();
+        let before_kinds = kinds(&e);
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+
+        let (start, end) = table_span(&e);
+        e.apply_edit(start, end, "", 1, 3.0, None);
+        assert_eq!(kind_count(&e, TABLE), 0);
+        assert!(e.check_invariants());
+        let deleted = e.doc_hash();
+
+        e.undo().unwrap();
+        assert_eq!(kinds(&e), before_kinds);
+        assert_eq!(kind_count(&e, TABLE), 1);
+        assert_eq!(kind_count(&e, ROW), 2);
+        assert_eq!(kind_count(&e, CELL), 4);
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+
+        e.redo().unwrap();
+        assert_eq!(e.doc_hash(), deleted);
+        assert!(e.check_invariants());
+
+        e.undo().unwrap();
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn undo_of_a_range_delete_restores_heading_and_list_kinds() {
+        use crate::block::BULLET;
+        let mut e = Editor::new();
+        e.load("aa\nbb\ncc\ndd", 1);
+        let b = nth_open(&e, 1);
+        let c = nth_open(&e, 2);
+        e.set_block_kind(b, b, H2, 1, 1.0);
+        e.set_block_kind(c, c, BULLET, 1, 1.0);
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2, BULLET, PARAGRAPH]);
+        let before = e.doc_hash();
+
+        // From inside "aa" to inside "dd": swallows the H2 and BULLET blocks
+        // whole and joins "a" with "d".
+        let d = nth_open(&e, 3);
+        e.apply_edit(2, d + 2, "", 1, 2.0, None);
+        assert_eq!(e.text_content(0, e.len()), "ad");
+        assert_eq!(kinds(&e), vec![PARAGRAPH]);
+
+        e.undo().unwrap();
+        assert_eq!(kinds(&e), vec![PARAGRAPH, H2, BULLET, PARAGRAPH]);
+        assert_eq!(e.doc_hash(), before);
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn undo_of_a_delete_restores_the_deleted_text_marks() {
+        let mut e = Editor::new();
+        e.load("abc", 1);
+        e.toggle_mark(1, 3, crate::marks::Marks::BOLD, true, 1, 1.0);
+        let before = e.doc_hash();
+        e.apply_edit(1, 3, "", 1, 2.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.marks_at(2) & crate::marks::Marks::BOLD, crate::marks::Marks::BOLD);
+        assert_eq!(e.doc_hash(), before);
+        e.redo().unwrap();
+        e.undo().unwrap();
+        assert_eq!(e.doc_hash(), before);
+    }
+
+    #[test]
+    fn a_range_delete_is_one_undo_press() {
+        let mut e = filled_table();
+        let (start, end) = table_span(&e);
+        e.apply_edit(start, end, "", 1, 3.0, None);
+        e.undo().unwrap();
+        // The fills are the next undo entries; the table delete left nothing
+        // behind on the stack between them.
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "bcd");
     }
 }
