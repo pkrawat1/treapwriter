@@ -426,19 +426,34 @@ export class WgEditor {
     const stack = this.undoStack;
     const adjacent =
       kind === 'insert' ? from === to && from === run?.edge : to === run?.edge || from === run?.edge;
-    if (
+    const continues =
       run &&
       adjacent &&
       run.author === author &&
       run.kind === kind &&
       run.group === stack[stack.length - 2] &&
       timeMs >= run.timeMs &&
-      timeMs - run.timeMs <= this._coalesceMs
-    ) {
-      stack[stack.length - 2].push(...stack.pop());
-    }
+      timeMs - run.timeMs <= this._coalesceMs;
+    if (continues) stack[stack.length - 2].push(...stack.pop());
     const edge = kind === 'insert' ? from + text.length : from;
-    this._typing = { author, kind, edge, timeMs, group: stack[stack.length - 1] };
+    const start = kind === 'insert' && continues ? run.start : from;
+    this._typing = { author, kind, edge, start, timeMs, group: stack[stack.length - 1] };
+  }
+
+  // Mirrors Editor::rebase_typing_run: the run stays open across a remote
+  // change that leaves its text in one piece. The start maps right and the
+  // edge left of an insert on them, so remote text at either end is outside.
+  _rebaseTypingRun(from, delLen, insLen) {
+    const run = this._typing;
+    if (!run) return;
+    const start = mapPos(run.start, from, delLen, insLen, 'right');
+    const edge = mapPos(run.edge, from, delLen, insLen, 'left');
+    if (edge - start !== run.edge - run.start) {
+      this._typing = null;
+      return;
+    }
+    run.start = start;
+    run.edge = edge;
   }
 
   load(text, authorId) {
@@ -1043,7 +1058,6 @@ export class WgEditor {
   }
 
   collabReceive(batch, own, positions = []) {
-    if (!own) this._typing = null;
     if (own) {
       this._unconfirmed.splice(0, batch.changes.length);
       this._collabVersion += batch.changes.length;
@@ -1129,6 +1143,7 @@ export class WgEditor {
       // The remote change stays out of an open group, but the group's own
       // entries must still shift over it.
       for (const e of this._pendingGroup || []) remapEntry(e, remap);
+      this._rebaseTypingRun(mFrom, mDelLen, change.ins.length);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;
