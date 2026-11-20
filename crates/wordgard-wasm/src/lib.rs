@@ -113,6 +113,14 @@ impl WgEditor {
         self.inner.end_undo_group();
     }
 
+    /// Merge consecutive adjacent typing (or deleting) by one author into
+    /// one undo entry while each `applyEdit` follows the last within `ms`
+    /// (by its `timeMs`). 0, the default, keeps one entry per call.
+    #[wasm_bindgen(js_name = setUndoCoalesceMs)]
+    pub fn set_undo_coalesce_ms(&mut self, ms: f64) {
+        self.inner.set_undo_coalesce_ms(ms);
+    }
+
     /// Caret position after the undo, or -1 if there was nothing to undo.
     pub fn undo(&mut self) -> f64 {
         self.inner.undo().map_or(-1.0, |p| p as f64)
