@@ -173,6 +173,33 @@ fn replaced_span(cs: &ChangeSet) -> Option<(usize, usize, usize)> {
     span
 }
 
+/// Whether any section of `cs` deletes from `[start, edge)` or inserts
+/// strictly inside it; an insert at either end leaves the run's text whole.
+fn touches_run(cs: &ChangeSet, start: usize, edge: usize) -> bool {
+    let mut old = 0usize;
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => old += n,
+            Section::Replace {
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                let deletes = *del_len_u16 > 0 && old < edge && old + del_len_u16 > start;
+                let inserts = *ins_len_u16 > 0 && start < old && old < edge;
+                if deletes || inserts {
+                    return true;
+                }
+                old += del_len_u16;
+            }
+        }
+        if old >= edge {
+            return false;
+        }
+    }
+    false
+}
+
 /// Where `apply_edit` actually changed the doc, after normalization.
 #[derive(Clone, Copy)]
 struct EditShape {
@@ -1880,13 +1907,17 @@ impl Editor {
             return;
         };
         let (mut start, mut edge) = (run.start, run.edge);
+        let mut hit = false;
         for s in applied {
             if let Step::Replace(cs) = s {
+                // Per section: a type-over of run text keeps the net length,
+                // so the length check below alone would miss it.
+                hit |= touches_run(cs, start, edge);
                 start = cs.map_pos(start, Assoc::After);
                 edge = cs.map_pos(edge, Assoc::Before);
             }
         }
-        if edge.checked_sub(start) == Some(run.edge - run.start) {
+        if !hit && edge.checked_sub(start) == Some(run.edge - run.start) {
             run.start = start;
             run.edge = edge;
             run.generation = generation;
@@ -3201,6 +3232,31 @@ mod tests {
         assert_eq!(a.text_content(0, a.len()), "hello1X2");
         a.undo().unwrap();
         assert_eq!(a.text_content(0, a.len()), "helloX");
+    }
+
+    #[test]
+    fn a_remote_type_over_inside_the_typing_run_ends_it() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        a.set_undo_coalesce_ms(500.0);
+
+        a.apply_edit(6, 6, "a", 1, 0.0, None);
+        a.apply_edit(7, 7, "b", 1, 1.0, None);
+        a.apply_edit(8, 8, "c", 1, 2.0, None);
+        let mine = a.collab_sendable().unwrap().batch;
+        b.collab_receive(mine.clone(), false, &[]);
+        a.collab_receive(mine, true, &[]);
+        // Same length as the run's text, so only a per-section check sees it.
+        b.apply_edit(7, 8, "X", 2, 3.0, None);
+        let theirs = b.collab_sendable().unwrap().batch;
+        a.collab_receive(theirs, false, &[]);
+        assert_eq!(a.text_content(0, a.len()), "helloaXc");
+        a.apply_edit(9, 9, "d", 1, 4.0, None);
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "helloaXc");
     }
 
     #[test]
