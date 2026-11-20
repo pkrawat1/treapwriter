@@ -1245,11 +1245,20 @@ impl Editor {
         // applied afterward as explicit `Step::Block`s (see the comment on
         // the `SENTINEL_OPEN` scan in `apply_change`) so it converges
         // deterministically under collab replay.
-        let base_kind = self
-            .blocks
-            .open_at_or_before(from)
-            .and_then(|p| self.blocks.kind_at(p))
-            .unwrap_or(PARAGRAPH);
+        // The last open before `from` can be a nested child that closed
+        // before it ("hel" + table + "lo"), so the split block is the
+        // innermost one still open there. Only an edit that opens blocks
+        // pays for the backward scan.
+        let base_kind = if !built.contains(SENTINEL_OPEN) {
+            PARAGRAPH
+        } else if let Some(kind) = self.blocks.kind_at(from) {
+            kind
+        } else {
+            self.enclosing_kinds(from, 1)
+                .first()
+                .copied()
+                .unwrap_or(PARAGRAPH)
+        };
         let new_block_kind = kind_after_break(base_kind);
         let mut new_open_positions: Vec<usize> = Vec::new();
         if new_block_kind != PARAGRAPH {
@@ -2675,6 +2684,56 @@ mod tests {
         assert_eq!(blocks[0].text, "hel");
         assert_eq!(blocks[1].text, "lo");
         assert!(e.check_invariants());
+    }
+
+    /// "hel" + table + "lo" with the parent at `kind` and the cell's
+    /// paragraph at ORDERED, which Enter in "lo" must not copy.
+    fn kinded_parent_split_by_table(kind: BlockKind) -> Editor {
+        let mut e = Editor::new();
+        e.load("hello", 1);
+        e.set_block_kind(1, 1, kind, 1, 1.0);
+        e.insert_table(3, 1, 1, 1, 2.0);
+        let cell_par = e.blocks.nth(4).unwrap();
+        e.set_block_kind(cell_par + 1, cell_par + 1, crate::block::ORDERED, 1, 3.0);
+        let o = crate::block::ORDERED;
+        assert_eq!(kinds(&e), vec![kind, TABLE, ROW, CELL, o]);
+        e
+    }
+
+    #[test]
+    fn enter_takes_the_kind_of_the_block_holding_the_caret() {
+        use crate::block::{BULLET, CODE};
+        for kind in [H1, BULLET, QUOTE, CODE] {
+            let mut flat = Editor::new();
+            flat.load("hello", 1);
+            flat.set_block_kind(1, 1, kind, 1, 1.0);
+            flat.apply_edit(4, 4, "\n", 1, 2.0, None);
+            let want = vec![kind, kind_after_break(kind)];
+            assert_eq!(kinds(&flat), want, "kind={kind}");
+
+            let mut e = kinded_parent_split_by_table(kind);
+            let pos = e.len() - 2;
+            e.apply_edit(pos, pos, "\n", 1, 4.0, None);
+            assert!(e.check_invariants());
+            let ks = kinds(&e);
+            assert_eq!(ks.len(), 6, "kind={kind}");
+            assert_eq!(ks[0], kind, "kind={kind}");
+            assert_eq!(ks[5], kind_after_break(kind), "kind={kind}");
+            assert_eq!(e.blocks(5, 6)[0].text, "o", "kind={kind}");
+        }
+    }
+
+    /// Enter inside the cell's paragraph still splits within the cell and
+    /// copies that paragraph's kind, not the cell's or the table's.
+    #[test]
+    fn enter_inside_a_nested_cell_splits_within_the_cell() {
+        let mut e = kinded_parent_split_by_table(QUOTE);
+        let cell_par = e.blocks.nth(4).unwrap();
+        e.apply_edit(cell_par + 1, cell_par + 1, "ab", 1, 4.0, None);
+        e.apply_edit(cell_par + 2, cell_par + 2, "\n", 1, 5.0, None);
+        assert!(e.check_invariants());
+        let o = crate::block::ORDERED;
+        assert_eq!(kinds(&e), vec![QUOTE, TABLE, ROW, CELL, o, o]);
     }
 
     #[test]
