@@ -8,7 +8,7 @@
 // there is nothing to preserve even if we wanted to. Core-native row/col ops
 // are the documented follow-up that removes this trade-off.
 import { TABLE, ROW, CELL, PARAGRAPH } from '../canvas/layout.js';
-import { bisectBlockOpen } from '../view.js';
+import { bisectBlockOpen, blockContentStart } from '../block-pos.js';
 import { tableModel } from './table-model.js';
 
 function clamp(n, lo, hi) {
@@ -34,18 +34,26 @@ function withUndoGroup(editor, fn) {
   }
 }
 
-// The table's first cell's CURRENT content-start position, derived from
-// islandCharRange without touching the doc — used by the delete ops' no-op
-// paths (rows===1 / cols===1), where nothing is rebuilt so there is no fresh
-// insert position to report instead. Mirrors computeIslandCharRange's own
-// doc-start asymmetry (view.js): firstIdx===0 has no leading separator to
-// skip past (the table's first cell starts exactly at `from`); every other
-// position does — that separator IS `from` itself under the opening-token
-// model (mock-editor.js's spliceKinds doc comment), so the first cell's
-// content starts one past it.
-function firstCellStart(v, firstIdx, span) {
-  const { from } = v.islandCharRange(firstIdx, span);
-  return firstIdx === 0 ? from : from + 1;
+// Where the caret belongs in a cell: an empty cell has no content character
+// for blockContentStart to find, so it takes the insert position instead.
+// Shared with table-widget.js's refocus, which matches cells against an op's
+// reported caretPos and must derive positions the same way.
+export function cellCaretPos(editor, absIdx, text) {
+  return text ? blockContentStart(editor, absIdx) : emptyCellInsertPos(editor, absIdx);
+}
+
+// The cell an op should leave the caret in, clamped to the post-op grid so a
+// deleted last row or column falls back to its nearest surviving neighbor.
+function focusCell(rows, cols, r, c) {
+  return { r: clamp(r | 0, 0, rows - 1), c: clamp(c | 0, 0, cols - 1) };
+}
+
+// A no-op delete leaves the table untouched, so the caret stays in the cell
+// it was asked about, at its current position.
+function noOpResult(v, model, firstIdx, focus) {
+  const { r, c } = focusCell(model.rows, model.cols, focus.r, focus.c);
+  const cell = model.grid[r][c] ?? model.grid[0][0];
+  return { caretPos: cellCaretPos(v.editor, firstIdx + cell.entryIdx, cell.text), cell: { r, c }, tableIdx: firstIdx };
 }
 
 // Portable "where does an EMPTY cell's content start" position (Task 6
@@ -95,11 +103,9 @@ export function emptyCellInsertPos(editor, absIdx) {
 // properties of null (reading 'grid')` several lines later, once `tableModel`
 // on a bogus window returns null and `rebuild` tries to read `grid[0][0]`.
 //
-// Exported (Task 7 review fix wave) so table-widget.js's structural-op
-// re-focus can reuse this exact O(table) primitive instead of an
-// O(document) `blocks(firstIdx, blockCount())` fetch: any position known to
-// land inside the fresh table (e.g. an op's own returned `caretPos`) seeds
-// it just as well as the `insertAt` this file calls it with internally.
+// The seed must sit in the table's FIRST cell (within the 3-entry walk-back).
+// An op's returned `caretPos` does not qualify, since it can name any cell;
+// callers holding an op result use its `tableIdx` with `tableModelAt`.
 export function findFreshTable(editor, insertAt, rows, cols, opName) {
   const idx0 = editor.blockAt(insertAt);
   let tableIdx = null;
@@ -118,14 +124,18 @@ export function findFreshTable(editor, insertAt, rows, cols, opName) {
         `(insertAt=${insertAt}, idx0=${idx0}, kinds seen walking back=${JSON.stringify(kindsSeen)})`,
     );
   }
-  // Exact window, not "fetch to end": the flat-entry shape a table produces
-  // (1 TABLE + per row [1 ROW + per cell [1 CELL + 1 duplicate]]) is the
-  // same shared, backend-agnostic contract `tableModel`/Task 1's span
-  // derivation already rely on, so this is knowable in advance from
-  // rows/cols alone — keeps this O(table size), never O(document).
+  return { tableIdx, model: tableModelAt(editor, tableIdx, rows, cols) };
+}
+
+// The model of a table whose TABLE entry index and shape are already known.
+// Exact window, not "fetch to end": the flat-entry shape a table produces
+// (1 TABLE + per row [1 ROW + per cell [1 CELL + 1 duplicate]]) is the
+// same shared, backend-agnostic contract `tableModel`/Task 1's span
+// derivation already rely on, so this is knowable in advance from
+// rows/cols alone — keeps this O(table size), never O(document).
+export function tableModelAt(editor, tableIdx, rows, cols) {
   const span = 1 + rows * (1 + 2 * cols);
-  const entries = editor.blocks(tableIdx, tableIdx + span);
-  return { tableIdx, model: tableModel(entries, 0) };
+  return tableModel(editor.blocks(tableIdx, tableIdx + span), 0);
 }
 
 // Shared rebuild-in-undo-group algorithm (spec §2, "Structural ops (v1):
@@ -178,12 +188,15 @@ export function findFreshTable(editor, insertAt, rows, cols, opName) {
 // doc-start case already has no leading separator/paragraph to fold into or
 // nest inside, so `from` is already the correct insert point there, on
 // either backend.
-function rebuild(v, model, firstIdx, newRows, opName) {
+function rebuild(v, model, firstIdx, newRows, opName, focus) {
   const editor = v.editor;
   const author = v.authorId();
   const now = Date.now();
   const rows = newRows.length;
   const cols = rows ? newRows[0].length : 0;
+
+  const cell = focusCell(rows, cols, focus.r, focus.c);
+  let tableIdx = null;
 
   const caretPos = withUndoGroup(editor, () => {
     const { from, to } = v.islandCharRange(firstIdx, model.span);
@@ -195,8 +208,9 @@ function rebuild(v, model, firstIdx, newRows, opName) {
     // Re-locate the fresh table's real cell entry indices (portable across
     // backends — see findFreshTable's doc comment) rather than assuming any
     // fixed arithmetic relationship to insertAt.
-    const { tableIdx, model: freshModel } = findFreshTable(editor, insertAt, rows, cols, opName);
-    const caret = emptyCellInsertPos(editor, tableIdx + freshModel.grid[0][0].entryIdx);
+    const fresh = findFreshTable(editor, insertAt, rows, cols, opName);
+    tableIdx = fresh.tableIdx;
+    const freshModel = fresh.model;
 
     // Fresh cells are all empty at this point, so `emptyCellInsertPos` gives
     // a valid insert position for every one of them regardless of fill
@@ -211,46 +225,54 @@ function rebuild(v, model, firstIdx, newRows, opName) {
       const pos = emptyCellInsertPos(editor, tableIdx + freshModel.grid[r][c].entryIdx);
       editor.applyEdit(pos, pos, text, author, now);
     }
-    return caret;
+    // After the refill, not before: the target cell's own text decides
+    // between its content start and the empty-cell insert position.
+    const target = freshModel.grid[cell.r][cell.c];
+    return cellCaretPos(editor, tableIdx + target.entryIdx, newRows[cell.r][cell.c]);
   });
 
   v.refresh();
-  return { caretPos };
+  return { caretPos, cell, tableIdx };
 }
 
-export function insertRow(v, model, firstIdx, at) {
+// Every row/col op takes the caret's cross coordinate (`col` for a row op,
+// `row` for a column op) so the caret can come back on the acted-on row or
+// column without jumping sideways. The returned {caretPos, cell, tableIdx}
+// names that cell; tableIdx lets the widget re-derive the fresh grid without
+// walking back from a caret that may sit deep inside the table.
+export function insertRow(v, model, firstIdx, at, col = 0) {
   const texts = gridTexts(model);
   const row = clamp(at | 0, 0, model.rows);
   texts.splice(row, 0, new Array(model.cols).fill(''));
-  return rebuild(v, model, firstIdx, texts, 'insertRow');
+  return rebuild(v, model, firstIdx, texts, 'insertRow', { r: row, c: col });
 }
 
-export function insertCol(v, model, firstIdx, at) {
+export function insertCol(v, model, firstIdx, at, row = 0) {
   const texts = gridTexts(model);
   const col = clamp(at | 0, 0, model.cols);
-  for (const row of texts) row.splice(col, 0, '');
-  return rebuild(v, model, firstIdx, texts, 'insertCol');
+  for (const r of texts) r.splice(col, 0, '');
+  return rebuild(v, model, firstIdx, texts, 'insertCol', { r: row, c: col });
 }
 
 // no-op when rows === 1 (use deleteTable): removing the table's last row
 // would leave a 0-row table, which isn't a table at all.
-export function deleteRow(v, model, firstIdx, at) {
-  if (model.rows <= 1) return { caretPos: firstCellStart(v, firstIdx, model.span) };
+export function deleteRow(v, model, firstIdx, at, col = 0) {
+  if (model.rows <= 1) return noOpResult(v, model, firstIdx, { r: at, c: col });
   const texts = gridTexts(model);
   const row = clamp(at | 0, 0, model.rows - 1);
   texts.splice(row, 1);
-  return rebuild(v, model, firstIdx, texts, 'deleteRow');
+  return rebuild(v, model, firstIdx, texts, 'deleteRow', { r: row, c: col });
 }
 
 // Symmetric guard, same reasoning as deleteRow's rows===1 no-op: the brief
 // only calls this out for rows, but a 0-col table is equally degenerate —
 // deleteTable is the correct op for removing the whole thing either way.
-export function deleteCol(v, model, firstIdx, at) {
-  if (model.cols <= 1) return { caretPos: firstCellStart(v, firstIdx, model.span) };
+export function deleteCol(v, model, firstIdx, at, row = 0) {
+  if (model.cols <= 1) return noOpResult(v, model, firstIdx, { r: row, c: at });
   const texts = gridTexts(model);
   const col = clamp(at | 0, 0, model.cols - 1);
-  for (const row of texts) row.splice(col, 1);
-  return rebuild(v, model, firstIdx, texts, 'deleteCol');
+  for (const r of texts) r.splice(col, 1);
+  return rebuild(v, model, firstIdx, texts, 'deleteCol', { r: row, c: col });
 }
 
 // Not a rebuild — one plain delete IS one undo step already, so grouping is

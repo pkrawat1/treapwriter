@@ -19,7 +19,7 @@ import {
   deleteCol,
   deleteTable,
   emptyCellInsertPos,
-  findFreshTable,
+  tableModelAt,
 } from './table-ops.js';
 import { blockContentStart } from '../view.js';
 import { createPointerDrag } from './pointer-drag.js';
@@ -434,8 +434,8 @@ class TableIsland {
   }
 
   // Derives the op's target row/col from whichever cell is focused, runs the
-  // Task 6 op, then hands its returned {caretPos} (plus the shape it's known
-  // to produce) to _refocusAfterOp -- see that method's own comment for the
+  // Task 6 op, then hands its returned {cell, tableIdx} (plus the shape it's
+  // known to produce) to _refocusAfterOp -- see that method's own comment for the
   // re-focus mechanics.
   _runStripAction(id) {
     if (!this._focusedCell || !this._model) return;
@@ -465,70 +465,51 @@ class TableIsland {
     let newCols = model.cols;
     switch (id) {
       case 'row-above':
-        result = insertRow(view, model, firstIdx, r);
+        result = insertRow(view, model, firstIdx, r, c);
         newRows += 1;
         break;
       case 'row-below':
-        result = insertRow(view, model, firstIdx, r + 1);
+        result = insertRow(view, model, firstIdx, r + 1, c);
         newRows += 1;
         break;
       case 'col-left':
         this.colWidths.splice(c, 0, undefined);
-        result = insertCol(view, model, firstIdx, c);
+        result = insertCol(view, model, firstIdx, c, r);
         newCols += 1;
         break;
       case 'col-right':
         this.colWidths.splice(c + 1, 0, undefined);
-        result = insertCol(view, model, firstIdx, c + 1);
+        result = insertCol(view, model, firstIdx, c + 1, r);
         newCols += 1;
         break;
       case 'del-row':
-        result = deleteRow(view, model, firstIdx, r);
+        result = deleteRow(view, model, firstIdx, r, c);
         if (model.rows > 1) newRows -= 1;
         break;
       case 'del-col':
         if (model.cols > 1) this.colWidths.splice(c, 1);
-        result = deleteCol(view, model, firstIdx, c);
+        result = deleteCol(view, model, firstIdx, c, r);
         if (model.cols > 1) newCols -= 1;
         break;
       default:
         return;
     }
-    this._refocusAfterOp(result.caretPos, newRows, newCols);
+    this._refocusAfterOp(result, newRows, newCols);
   }
 
-  // Re-focuses using the op's returned {caretPos} against a freshly
-  // re-derived grid -- recomputed from the editor rather than trusted off
-  // `this` post-op, since the op's own `view.refresh()` may already have
+  // Re-focuses the cell the op names (the acted-on row or column) against a
+  // freshly re-derived grid -- recomputed from the editor rather than trusted
+  // off `this` post-op, since the op's own `view.refresh()` may already have
   // rebound (or, worst case, remounted) this exact instance before control
-  // returns here. Re-derivation goes through table-ops.js's own
-  // `findFreshTable` (the same O(table) primitive `rebuild()` uses
-  // internally, now exported for this) rather than `editor.blocks(firstIdx,
-  // editor.blockCount())` -- fetching to the end of the document on every
-  // strip click, regardless of the table's own size, is exactly the
-  // O(document) cost this file's other position math takes care to avoid.
-  // `caretPos` always lands inside the fresh table's own cell(0,0) (see
-  // table-ops.js's `rebuild`), well within `findFreshTable`'s walk-back
-  // budget -- same as the `insertAt` it's seeded with internally.
-  _refocusAfterOp(caretPos, rows, cols) {
+  // returns here. The op reports the fresh table's entry index directly:
+  // its caret can now sit in any cell, too deep inside the table for
+  // `findFreshTable`'s short walk-back to reach the TABLE entry from it.
+  _refocusAfterOp({ cell, tableIdx }, rows, cols) {
     const editor = this.view.editor;
-    const { tableIdx, model: freshModel } = findFreshTable(editor, caretPos, rows, cols, 'table-widget-refocus');
+    const freshModel = tableModelAt(editor, tableIdx, rows, cols);
     if (!freshModel) return;
     this._firstIdx = tableIdx;
-
-    let target = { r: 0, c: 0 };
-    outer: for (let r = 0; r < freshModel.rows; r++) {
-      for (let c = 0; c < freshModel.cols; c++) {
-        const cell = freshModel.grid[r][c];
-        if (!cell) continue;
-        const absIdx = tableIdx + cell.entryIdx;
-        const start = cell.text.length ? blockContentStart(editor, absIdx) : emptyCellInsertPos(editor, absIdx);
-        if (start === caretPos) {
-          target = { r, c };
-          break outer;
-        }
-      }
-    }
+    const target = cell ?? { r: 0, c: 0 };
 
     // The op's own view.refresh() already ran synchronously; on a rebind
     // that means update() already rebuilt this same instance against
