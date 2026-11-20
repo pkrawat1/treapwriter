@@ -684,9 +684,8 @@ impl Editor {
     /// Set the block `kind` for every block touched by content range
     /// `[from, to)`, attributed to `author`. Emits one `Step::Block` per
     /// touched block (skipping any already at `kind`) so each rebases
-    /// independently through concurrent splits/edits — undoing a multi-block
-    /// set is one `undo()` per block, same as it would take one `apply_edit`
-    /// per block to have made them.
+    /// independently through concurrent splits/edits, all in one undo group
+    /// so a multi-block set is still one `undo()` press.
     ///
     /// The requested `kind` is normalized against the block's actual parent
     /// via [`schema::coerce`] before being applied — relabeling a block to
@@ -696,6 +695,19 @@ impl Editor {
     /// reject mid-collab": the call always succeeds and always leaves the
     /// doc schema-valid, just possibly not at the literal kind requested.
     pub fn set_block_kind(
+        &mut self,
+        from: usize,
+        to: usize,
+        kind: BlockKind,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        self.begin_undo_group();
+        self.set_block_kind_inner(from, to, kind, author, time_ms);
+        self.end_undo_group();
+    }
+
+    fn set_block_kind_inner(
         &mut self,
         from: usize,
         to: usize,
@@ -1767,12 +1779,13 @@ mod tests {
         e.load("one\ntwo", 1);
         e.set_block_kind(0, e.len(), H2, 1, 1.0); // both blocks -> H2
         assert_eq!(kinds(&e), vec![H2, H2]);
-        e.undo().unwrap();
+        // One call over a multi-block selection is one undo press.
         e.undo().unwrap();
         assert_eq!(kinds(&e), vec![PARAGRAPH, PARAGRAPH]);
-        e.redo().unwrap();
+        assert!(e.undo().is_none());
         e.redo().unwrap();
         assert_eq!(kinds(&e), vec![H2, H2]);
+        assert!(e.redo().is_none());
         assert!(e.check_invariants());
     }
 
