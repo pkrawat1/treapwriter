@@ -14,6 +14,7 @@ import { textDelta } from './table-model.js';
 import { blockContentStart } from '../view.js';
 import { PARAGRAPH } from '../canvas/layout.js';
 import { insertBlockLine } from '../toolbar-items.js';
+import { createPointerDrag } from './pointer-drag.js';
 
 // Entire-paragraph pattern (brief, verbatim): alt excludes ']' (so the alt
 // group can never swallow the closing bracket), src excludes ')' and
@@ -217,8 +218,21 @@ class ImageIsland {
     this._alt = '';
     this._src = '';
     this._broken = false; // true once the CURRENT src has fired 'error'
-    this._dragging = false; // true between pointerdown and pointerup on the handle
-    this._dragCleanup = null; // set while dragging; document-scoped listener teardown
+    this._dragStartWidth = 0;
+    this._dragStartStyle = '';
+    this._liveWidth = 0;
+    this._drag = createPointerDrag({
+      onMove: (dx) => {
+        this._liveWidth = Math.max(40, Math.round(this._dragStartWidth + dx));
+        this.img.style.width = `${this._liveWidth}px`;
+      },
+      onEnd: () => commitImageWidth(this.view, this._firstIdx, this._lastText, this._liveWidth),
+      // Nothing was committed, so the preview goes back to the width the
+      // document still says.
+      onCancel: () => {
+        this.img.style.width = this._dragStartStyle;
+      },
+    });
   }
 
   // --- Task 2 instance contract -------------------------------------------
@@ -235,7 +249,7 @@ class ImageIsland {
     // pointerup commits it, and a repaint here -- this instance's own
     // eventual commit included, or an unrelated remote/collab edit -- must
     // never overwrite that live value out from under the user's hand.
-    if (this._dragging) return;
+    if (this._drag.active) return;
     const entry = entries[0];
     if (!entry) return; // defensive: our own claim always starts on a matching PARAGRAPH
     if (entry.text === this._lastText) return; // nothing changed since the last render -- O(1) skip
@@ -246,13 +260,12 @@ class ImageIsland {
     // Mid-drag destroy (this instance loses its claim, or a docRev-bump
     // rebuild replaces it with a fresh instance while the pointer is still
     // down): detach the document-level pointer listeners the same way a
-    // natural pointerup would -- table-widget.js's own `_colResizeCleanup`
-    // precedent for anything document/window-scoped a widget instance
-    // starts (element-scoped listeners on `img`/`_handle` need no explicit
+    // natural pointerup would, as table-widget.js does for its column grips
+    // (element-scoped listeners on `img`/`_handle` need no explicit
     // teardown here: `el.remove()` -- the view's own destroy path -- drops
     // the only remaining reference to them along with the subtree).
-    // Deliberately detach-only, NEVER commit: `_dragCleanup` (unlike
-    // `onUp` below) never calls commitImageWidth. A destroy reachable
+    // Deliberately detach-only, NEVER commit: `abort()` (unlike the drag's
+    // onEnd) never calls commitImageWidth. A destroy reachable
     // mid-drag is, by construction, caused by an unrelated structural edit
     // bumping docRev (see update()'s own comment -- nothing THIS drag does
     // touches the document before release), which is exactly the case
@@ -261,7 +274,7 @@ class ImageIsland {
     // stale index instead of this island's own. Discarding an in-flight
     // resize on destroy matches table-widget.js's own choice for its
     // (also session-only, also not committed on destroy) column widths.
-    if (this._dragCleanup) this._dragCleanup();
+    this._drag.abort();
   }
 
   // --- rendering -------------------------------------------------------------
@@ -335,32 +348,13 @@ class ImageIsland {
   // --- corner resize handle --------------------------------------------------
 
   _startDrag(e) {
-    e.preventDefault();
-    this._dragging = true;
-    const startX = e.clientX;
-    const startWidth = this.img.getBoundingClientRect().width || this.img.naturalWidth || 160;
-    let liveWidth = startWidth;
-
-    const onMove = (moveEvt) => {
-      liveWidth = Math.max(40, Math.round(startWidth + (moveEvt.clientX - startX)));
-      this.img.style.width = `${liveWidth}px`;
-    };
-    // Split from `onUp` so `destroy()` (see its own comment) can detach
-    // without ever committing: `_dragCleanup` is this function alone, never
-    // the commit.
-    const detach = () => {
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
-      this._dragging = false;
-      this._dragCleanup = null;
-    };
-    const onUp = () => {
-      detach();
-      commitImageWidth(this.view, this._firstIdx, this._lastText, liveWidth);
-    };
-    this._dragCleanup = detach;
-    document.addEventListener('pointermove', onMove);
-    document.addEventListener('pointerup', onUp);
+    // Checked before touching the drag fields: a refused second pointerdown
+    // must not move the running drag's origin.
+    if (this._drag.active) return;
+    this._dragStartWidth = this.img.getBoundingClientRect().width || this.img.naturalWidth || 160;
+    this._dragStartStyle = this.img.style.width;
+    this._liveWidth = this._dragStartWidth;
+    this._drag.start(e, this._handle);
   }
 }
 
