@@ -37,6 +37,8 @@ function fakeView() {
   };
   v._invalidateAll = EditorView.prototype._invalidateAll.bind(v);
   v._invalidateEditedBlocks = EditorView.prototype._invalidateEditedBlocks.bind(v);
+  v._pastBlockAt = EditorView.prototype._pastBlockAt.bind(v);
+  v._lineDataFor = () => null;
   // Distinct measured heights so a shift or a reset is visible.
   for (let i = 0; i < v.heightMap.count; i++) v.heightMap.setMeasured(i, 100 + i);
   return v;

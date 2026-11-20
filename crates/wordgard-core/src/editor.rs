@@ -126,7 +126,84 @@ pub struct Editor {
     /// Until it has, undo and redo replay exact inverses of balanced edits,
     /// so they skip `repair_structure`.
     history_rebased: bool,
+    /// The last `collab_receive`'s splice, stamped with the `doc_revision`
+    /// and history generation it left, so a later local change retires it.
+    block_splice: Option<(u64, u64, BlockSplice)>,
 }
+
+/// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
+/// `[first, first + new_len)`; every other block is untouched.
+pub type BlockSplice = (usize, usize, usize);
+
+/// Fold `step`'s splice (over the doc `acc` produced) into `acc`.
+fn compose_splice(acc: Option<BlockSplice>, step: BlockSplice) -> BlockSplice {
+    let Some((first, old_len, new_len)) = acc else {
+        return step;
+    };
+    let (a, o, n) = step;
+    let lo = first.min(a);
+    let hi = (first + new_len).max(a + o);
+    // `hi` is at or past the end of `acc`'s new blocks, so mapping it back
+    // to pre-batch indexes undoes only `acc`'s count change.
+    let old_hi = hi - new_len + old_len;
+    (lo, old_hi - lo, hi - lo - o + n)
+}
+
+/// `(from, to_old, to_new)`: the span from the first to the last section
+/// `cs` changes, as its end sits before and after `cs`. `None` for a no-op.
+fn replaced_span(cs: &ChangeSet) -> Option<(usize, usize, usize)> {
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut span: Option<(usize, usize, usize)> = None;
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => {
+                old += n;
+                new += n;
+            }
+            Section::Replace {
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                let start = old;
+                old += del_len_u16;
+                new += ins_len_u16;
+                if *del_len_u16 > 0 || *ins_len_u16 > 0 {
+                    span = Some((span.map_or(start, |(f, _, _)| f), old, new));
+                }
+            }
+        }
+    }
+    span
+}
+
+/// Whether any section of `cs` deletes from `[start, edge)` or inserts
+/// strictly inside it; an insert at either end leaves the run's text whole.
+fn touches_run(cs: &ChangeSet, start: usize, edge: usize) -> bool {
+    let mut old = 0usize;
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => old += n,
+            Section::Replace {
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                let deletes = *del_len_u16 > 0 && old < edge && old + del_len_u16 > start;
+                let inserts = *ins_len_u16 > 0 && start < old && old < edge;
+                if deletes || inserts {
+                    return true;
+                }
+                old += del_len_u16;
+            }
+        }
+        if old >= edge {
+            return false;
+        }
+    }
+    false
+}
+
 
 /// The whole top-level blocks `[from, to)` around a run of steps, in the doc
 /// as it was before they applied, plus that doc's length and the length
@@ -208,6 +285,9 @@ struct TypingRun {
     /// Where the next edit must land to continue the run: the end of the
     /// last insert, or the left edge of the deleted span.
     edge: usize,
+    /// Where the run's text begins (`edge` for a delete run), so a remote
+    /// batch can tell whether it landed inside the run.
+    start: usize,
     time_ms: f64,
     /// `History::generation()` right after the run's last entry was
     /// recorded; any other history change since then ends the run.
@@ -236,6 +316,7 @@ impl Editor {
             coalesce_ms: 0.0,
             typing: None,
             history_rebased: false,
+            block_splice: None,
         }
     }
 
@@ -937,14 +1018,21 @@ impl Editor {
         if continues {
             self.history.merge_top_two();
         }
-        let edge = match kind {
-            TypingKind::Insert => s.from + s.ins_len,
-            TypingKind::Delete => s.from,
+        let (edge, start) = match kind {
+            TypingKind::Insert => {
+                let start = match &self.typing {
+                    Some(r) if continues => r.start,
+                    _ => s.from,
+                };
+                (s.from + s.ins_len, start)
+            }
+            TypingKind::Delete => (s.from, s.from),
         };
         self.typing = Some(TypingRun {
             author,
             kind,
             edge,
+            start,
             time_ms,
             generation: self.history.generation(),
         });
@@ -2015,11 +2103,13 @@ impl Editor {
             let drop = n.min(self.collab.unconfirmed.len());
             self.collab.unconfirmed.drain(0..drop);
             self.collab.version += n as u64;
+            self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
 
         self.collab.version += batch.changes.len() as u64;
         if batch.changes.is_empty() {
+            self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
 
@@ -2028,6 +2118,10 @@ impl Editor {
         // touched is still the server's.
         let had_unconfirmed = !self.collab.unconfirmed.is_empty();
         let mut may_unbalance = self.collab.unconfirmed.iter().any(moves_sentinels);
+        let run_live = self
+            .typing
+            .as_ref()
+            .is_some_and(|r| r.generation == self.history.generation());
 
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
@@ -2042,16 +2136,33 @@ impl Editor {
 
         // Apply the rebased remote steps, in order, to the current document.
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
+        let mut splice: Option<BlockSplice> = None;
         for step in r_applied {
-            applied.push(self.apply_step_remote(step, batch.author));
+            let (filled, step_splice) = self.apply_step_remote_spliced(step, batch.author);
+            if let Some(s) = step_splice {
+                splice = Some(compose_splice(splice, s));
+            }
+            applied.push(filled);
         }
         self.history.rebase_over(&applied);
         self.history_rebased = true;
         may_unbalance |= applied.iter().any(moves_sentinels);
+        let mut repaired = false;
         if had_unconfirmed && may_unbalance {
             // The caller's positions move with the repair like with any step.
-            applied.extend(self.repair_structure(scope));
+            if let Some(step) = self.repair_structure(scope) {
+                applied.push(step);
+                repaired = true;
+            }
         }
+        self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
+        if repaired {
+            // The splice was folded from the remote steps alone, so it says
+            // nothing about blocks the repair added or dropped; no splice
+            // makes the view fall back to a full reset.
+            self.block_splice = None;
+        }
+        self.rebase_typing_run(run_live, &applied);
 
         positions
             .iter()
@@ -2065,6 +2176,121 @@ impl Editor {
                 q
             })
             .collect()
+    }
+
+    /// The block range the last `collab_receive` changed, as
+    /// `(first, old_len, new_len)` (see [`BlockSplice`]), so a view can keep
+    /// the layout of every other block. `(0, 0, 0)` when it changed nothing;
+    /// `None` before any receive or once anything else changed the doc or
+    /// the undo history, since the range no longer describes the last change.
+    pub fn last_block_splice(&self) -> Option<BlockSplice> {
+        match self.block_splice {
+            Some((rev, generation, s))
+                if rev == self.doc_revision && generation == self.history.generation() =>
+            {
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    /// Keep the typing run open across a remote batch that leaves its text
+    /// in one piece, so a peer typing elsewhere does not split every local
+    /// keystroke into its own undo press. Remote text inside the run (or a
+    /// remote delete of part of it) ends the run: one press would then undo
+    /// the local text around remote text it leaves behind. The start maps
+    /// after and the edge before a remote insert on them, so remote text
+    /// at either end counts as outside.
+    fn rebase_typing_run(&mut self, live: bool, applied: &[Step]) {
+        let generation = self.history.generation();
+        let Some(run) = self.typing.as_mut().filter(|_| live) else {
+            self.typing = None;
+            return;
+        };
+        let (mut start, mut edge) = (run.start, run.edge);
+        let mut hit = false;
+        for s in applied {
+            if let Step::Replace(cs) = s {
+                // Per section: a type-over of run text keeps the net length,
+                // so the length check below alone would miss it.
+                hit |= touches_run(cs, start, edge);
+                start = cs.map_pos(start, Assoc::After);
+                edge = cs.map_pos(edge, Assoc::Before);
+            }
+        }
+        if !hit && edge.checked_sub(start) == Some(run.edge - run.start) {
+            run.start = start;
+            run.edge = edge;
+            run.generation = generation;
+        } else {
+            self.typing = None;
+        }
+    }
+
+    fn stamp_block_splice(&mut self, s: BlockSplice) {
+        self.block_splice = Some((self.doc_revision, self.history.generation(), s));
+    }
+
+    /// Index of the last block whose open token is at or before `pos`; the
+    /// structure cache may be stale mid-batch, the block tree never is.
+    fn block_index_at(&self, pos: usize) -> usize {
+        self.blocks.rank(pos + 1).saturating_sub(1)
+    }
+
+    /// The lowest block index a change over `[from, to)` can alter: the
+    /// innermost block holding both the char before `from` and `to`. The
+    /// last block opened before `from` is not enough, since a parent's text
+    /// can continue after a nested child ("hel" + table + "lo"). `None`
+    /// while the structure index is stale, as rebuilding it per step of a
+    /// batch would cost a whole-document scan each.
+    fn splice_first(&self, from: usize, to: usize) -> Option<usize> {
+        let cache = self.structure_cache.borrow();
+        if cache.revision != self.doc_revision {
+            return None;
+        }
+        let first = cache.index.owner_from(from.saturating_sub(1), to);
+        Some(first.unwrap_or(0))
+    }
+
+    /// `apply_step_remote`, plus the blocks the step changed (`None` for a
+    /// no-op). Indexes count open tokens up to a position, so the count up
+    /// to the end of a replaced span differs across the step by exactly the
+    /// block-count change, whatever nesting the span cuts through.
+    fn apply_step_remote_spliced(
+        &mut self,
+        step: Step,
+        author: AuthorId,
+    ) -> (Step, Option<BlockSplice>) {
+        let count_before = self.blocks.len();
+        let splice = match &step {
+            Step::Replace(cs) => {
+                let Some((from, to_old, to_new)) = replaced_span(cs) else {
+                    return (self.apply_step_remote(step, author), None);
+                };
+                // The block holding the char before `from` keeps its open
+                // token, so its index anchors both sides of the splice.
+                let first = self.splice_first(from, to_old);
+                let last_old = self.block_index_at(to_old);
+                let filled = self.apply_step_remote(step, author);
+                let last_new = self.block_index_at(to_new);
+                let splice = match first {
+                    Some(first) if last_old >= first && last_new >= first => {
+                        (first, last_old - first + 1, last_new - first + 1)
+                    }
+                    _ => (0, count_before, self.blocks.len()),
+                };
+                return (filled, Some(splice));
+            }
+            Step::Mark { from, to, .. } => {
+                let last = self.block_index_at((*to).max(*from + 1) - 1);
+                match self.splice_first(*from, *to) {
+                    Some(first) if last >= first => (first, last - first + 1, last - first + 1),
+                    _ => (0, count_before, count_before),
+                }
+            }
+            Step::Block { open_pos, .. } => (self.block_index_at(*open_pos), 1, 1),
+        };
+        (self.apply_step_remote(step, author), Some(splice))
     }
 
     /// Apply one rebased remote step (`Replace` -> doc/authors/blocks; `Mark`
@@ -3285,7 +3511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_batch_breaks_the_typing_run() {
+    fn a_remote_batch_outside_the_typing_run_keeps_it_open() {
         let mut a = Editor::new();
         a.load("hello", 1);
         let mut b = Editor::new();
@@ -3295,11 +3521,82 @@ mod tests {
 
         a.set_undo_coalesce_ms(500.0);
         a.apply_edit(6, 6, "1", 1, 0.0, None);
-        a.collab_receive(batch, false, &[]);
+        let caret = a.collab_receive(batch, false, &[7]);
+        assert_eq!(caret, vec![8]);
         a.apply_edit(8, 8, "2", 1, 10.0, None);
         assert_eq!(a.text_content(0, a.len()), "Xhello12");
         a.undo().unwrap();
-        assert_eq!(a.text_content(0, a.len()), "Xhello1");
+        assert_eq!(a.text_content(0, a.len()), "Xhello");
+        assert!(a.undo().is_none());
+    }
+
+    #[test]
+    fn a_remote_batch_keeps_a_backspace_run_open() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "X", 2, 0.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.set_undo_coalesce_ms(500.0);
+        a.apply_edit(5, 6, "", 1, 0.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(5, 6, "", 1, 10.0, None);
+        assert_eq!(a.text_content(0, a.len()), "Xhel");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "Xhello");
+    }
+
+    #[test]
+    fn remote_text_inside_the_typing_run_ends_it() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        a.set_undo_coalesce_ms(500.0);
+
+        a.apply_edit(6, 6, "1", 1, 0.0, None);
+        let mine = a.collab_sendable().unwrap().batch;
+        b.collab_receive(mine.clone(), false, &[]);
+        a.collab_receive(mine, true, &[]);
+        // The peer types after the "1" while "2" is still unconfirmed here.
+        b.apply_edit(7, 7, "X", 2, 5.0, None);
+        a.apply_edit(7, 7, "2", 1, 10.0, None);
+        let theirs = b.collab_sendable().unwrap().batch;
+        let caret = a.collab_receive(theirs, false, &[8]);
+        assert_eq!(a.text_content(0, a.len()), "hello1X2");
+        a.apply_edit(caret[0], caret[0], "3", 1, 20.0, None);
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "hello1X2");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "helloX");
+    }
+
+    #[test]
+    fn a_remote_type_over_inside_the_typing_run_ends_it() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        a.set_undo_coalesce_ms(500.0);
+
+        a.apply_edit(6, 6, "a", 1, 0.0, None);
+        a.apply_edit(7, 7, "b", 1, 1.0, None);
+        a.apply_edit(8, 8, "c", 1, 2.0, None);
+        let mine = a.collab_sendable().unwrap().batch;
+        b.collab_receive(mine.clone(), false, &[]);
+        a.collab_receive(mine, true, &[]);
+        // Same length as the run's text, so only a per-section check sees it.
+        b.apply_edit(7, 8, "X", 2, 3.0, None);
+        let theirs = b.collab_sendable().unwrap().batch;
+        a.collab_receive(theirs, false, &[]);
+        assert_eq!(a.text_content(0, a.len()), "helloaXc");
+        a.apply_edit(9, 9, "d", 1, 4.0, None);
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "helloaXc");
     }
 
     #[test]
@@ -3318,3 +3615,7 @@ mod tests {
 #[cfg(test)]
 #[path = "editor_structure_tests.rs"]
 mod structure_tests;
+
+#[cfg(test)]
+#[path = "editor_remote_tests.rs"]
+mod remote_tests;
