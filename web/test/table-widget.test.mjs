@@ -280,3 +280,19 @@ describe('table-widget: nextCell', () => {
     assert.equal(nextCell(model, 0, 0, -1), null);
   });
 });
+
+describe('historyShortcut', async () => {
+  const { historyShortcut } = await import('../src/plugins/table-widget.js');
+  const k = (key, mods = {}) => ({ key, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods });
+  test('Cmd on mac, Ctrl elsewhere', () => {
+    assert.equal(historyShortcut(k('z', { metaKey: true }), true), 'undo');
+    assert.equal(historyShortcut(k('z', { ctrlKey: true }), true), null);
+    assert.equal(historyShortcut(k('z', { ctrlKey: true }), false), 'undo');
+  });
+  test('Shift+Z and Y redo; Alt and plain keys do nothing', () => {
+    assert.equal(historyShortcut(k('Z', { metaKey: true, shiftKey: true }), true), 'redo');
+    assert.equal(historyShortcut(k('y', { ctrlKey: true }), false), 'redo');
+    assert.equal(historyShortcut(k('z', { metaKey: true, altKey: true }), true), null);
+    assert.equal(historyShortcut(k('z'), true), null);
+  });
+});

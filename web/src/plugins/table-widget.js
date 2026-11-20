@@ -21,7 +21,7 @@ import {
   emptyCellInsertPos,
   tableModelAt,
 } from './table-ops.js';
-import { blockContentStart } from '../view.js';
+import { blockContentStart, isMac } from '../view.js';
 import { createPointerDrag } from './pointer-drag.js';
 
 // Task 2's claims.js contract: entries/i is the resolver's current fetch
@@ -103,6 +103,17 @@ export function nextCell(model, r, c, dir) {
   }
   if (c - 1 >= 0) return { r, c: c - 1 };
   if (r - 1 >= 0) return { r: r - 1, c: model.cols - 1 };
+  return null;
+}
+
+// Same bindings as the editor's own keymap: Mod+Z undo, Mod+Shift+Z and
+// Mod+Y redo, where Mod is Cmd on Apple platforms and Ctrl elsewhere.
+export function historyShortcut(e, mac) {
+  const mod = mac ? e.metaKey : e.ctrlKey;
+  if (!mod || e.altKey) return null;
+  const k = (e.key || '').toLowerCase();
+  if (k === 'z') return e.shiftKey ? 'redo' : 'undo';
+  if (k === 'y') return 'redo';
   return null;
 }
 
@@ -363,6 +374,16 @@ class TableIsland {
   }
 
   _onCellKeydown(e, r, c) {
+    const history = historyShortcut(e, isMac());
+    if (history) {
+      // The cell's native contenteditable undo stack knows nothing about the
+      // document, so it is suppressed and the editor's history runs instead.
+      e.preventDefault();
+      if (history === 'undo') this.view.undo();
+      else this.view.redo();
+      this._resyncFocusedCell();
+      return;
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
       const next = nextCell(this._model, r, c, e.shiftKey ? -1 : 1);
@@ -372,6 +393,21 @@ class TableIsland {
       const range = this.view.islandCharRange(this._firstIdx, this._model.span);
       this.view.exitWidget(Math.min(range.to, this.view.editor.len()));
     }
+  }
+
+  // update() never rewrites the focused cell, to protect live keystrokes; an
+  // undo or redo is the one change to it that did not come from the cell, so
+  // its text is pulled from the model here. The caret goes to the end.
+  _resyncFocusedCell() {
+    if (!this.el.isConnected || !this._model) return;
+    const td = document.activeElement;
+    const coords = td ? this._findCellCoords(td) : null;
+    if (!coords) return;
+    const cell = this._model.grid[coords.r]?.[coords.c];
+    if (!cell || td._wgText === cell.text) return;
+    td.textContent = cell.text;
+    td._wgText = cell.text;
+    this._setCaretOffset(td, cell.text.length);
   }
 
   _focusCell(r, c) {
