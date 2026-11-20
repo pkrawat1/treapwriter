@@ -115,6 +115,13 @@ impl Doc {
         self.slice(from, to)
     }
 
+    /// The whole text as borrowed pieces in order, so a full-document scan
+    /// (the block-structure index rebuild) need not copy a multi-megabyte
+    /// rope into one `String` first. ropey never splits a char across pieces.
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = &str> {
+        self.rope.chunks()
+    }
+
     /// Text of `[from, to)` with block sentinels stripped — the display/wire
     /// form (`text_content` vs `raw`, tree-design spec §3).
     pub fn text_content(&self, from: usize, to: usize) -> String {

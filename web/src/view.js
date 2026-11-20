@@ -39,6 +39,7 @@ import {
   CELL,
 } from './canvas/layout.js';
 import { mirrorMarkup } from './canvas/a11y.js';
+import { blockContentStart, bisectBlockOpen } from './block-pos.js';
 import { planWidgetSync } from './canvas/widget-lifecycle.js';
 
 const OVERSCAN = 8;
@@ -64,60 +65,8 @@ const isWordChar = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
 // of them as non-editable marker rows.
 const isWrapperEntry = (entry) => entry.kind === TABLE || entry.kind === ROW;
 
-// Position of the first content character of block `idx`. The frozen §5 API
-// only exposes the position -> block-index direction (`blockAt`); this
-// derives the reverse by bisecting for the leftmost position whose blockAt()
-// is `idx`, then skipping forward over any leading sentinel/boundary
-// position(s) (`textContent(p, p+1)` is empty exactly when `p` is itself a
-// sentinel — the real core wraps each block in open/close sentinels, this
-// mock uses a single '\n' boundary with no separate sentinel, so the two
-// backends' bisection result differs by 0-or-1 positions here, and this skip
-// step is what makes the query correct against either one). O(log doc
-// length) + a tiny constant skip — never a doc-length scan, keeping caret
-// math viewport-cheap regardless of document size (spec §9).
-//
-// The skip is ownership-guarded (`blockAt(p + 1) === idx`) because an EMPTY
-// block's positions are ALL sentinels: an unguarded skip runs clean out of the
-// block and returns a position owned by some LATER block, so the caret
-// silently teleports out of every empty paragraph/cell it is asked to land in.
-// When the block it teleports INTO sits inside a claimed widget island, the
-// caret ends up parked in exactly the range vertical motion is supposed to
-// step over — the demo's "ArrowDown from the paragraph above lands inside the
-// table" defect. The guard stops on the last position the block still owns
-// (an empty block's sole addressable position); on a block that owns no
-// position at all — the mock's zero-width CELL paragraph-duplicates — it
-// degrades to the raw bisection, since no correct answer exists there.
-export function blockContentStart(editor, idx) {
-  const len = editor.len();
-  let p = bisectBlockOpen(editor, idx);
-  while (p < len && editor.blockAt(p + 1) === idx && editor.textContent(p, p + 1).length === 0) p++;
-  return p;
-}
-
-// The bisection half of `blockContentStart` (see its comment), without the
-// trailing sentinel-skip loop — the leftmost position whose `blockAt()`
-// first reaches (or exceeds) `idx`. Pulled out as its own pure, editor-
-// taking function because `computeIslandCharRange` below needs the bisection
-// WITHOUT the skip step at all: `blockContentStart`'s ownership guard keeps
-// the caret inside its block, but char-range math wants the block's OPENING
-// boundary (the sentinel itself), not its first addressable position.
-// Exported (Task 6 review fix wave) so table-ops.js's `emptyCellInsertPos`
-// can reuse this exact bisection instead of duplicating it — see that
-// function's doc comment for why a fresh cell's content-start position
-// can't just be computed by fixed arithmetic in general.
-export function bisectBlockOpen(editor, idx) {
-  const len = editor.len();
-  let lo = 0;
-  let hi = len;
-  if (idx > 0) {
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (editor.blockAt(mid) < idx) lo = mid + 1;
-      else hi = mid;
-    }
-  }
-  return lo;
-}
+// Re-exported so existing importers of view.js keep working.
+export { blockContentStart, bisectBlockOpen };
 
 // Pure: the sentinel-inclusive char range [from, to) that removes a claimed
 // island AND its block separators, merging cleanly per the mock/real core's
@@ -522,6 +471,28 @@ export class EditorView {
     if (count !== this.heightMap.count) {
       this.heightMap = new HeightMap(count, this._theme.lineHeight);
     }
+  }
+
+  // Structural edit with a known extent: only blocks [first, last] of the old
+  // document changed, so every other measured height survives and the ones
+  // after the edit shift by the count delta. A full reset would drop all
+  // measurements and move the caret line's y by the estimate error of every
+  // block above it. The range is widened by one block per side because the
+  // wasm backend attributes a position on a block boundary to the following
+  // block's sentinel, unlike the mock.
+  _invalidateEditedBlocks(first, last, oldCount, newCount) {
+    const lo = Math.max(0, Math.min(first, last) - 1);
+    const hi = Math.min(oldCount - 1, Math.max(first, last) + 1);
+    if (
+      oldCount === 0 ||
+      this.heightMap.count !== oldCount ||
+      !this.heightMap.replaceRange(lo, hi, newCount)
+    ) {
+      this._invalidateAll();
+      return;
+    }
+    this._docRev++;
+    this._layoutCache.clear();
   }
 
   refresh() {
@@ -1273,12 +1244,15 @@ export class EditorView {
     // frozen applyEdit contract uses for "no explicit marks given".
     const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
     const oldCount = this.editor.blockCount();
+    const oldFirst = oldCount ? this.editor.blockAt(from) : 0;
+    const oldLast = oldCount ? this.editor.blockAt(to) : 0;
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
-    if (this.editor.blockCount() !== oldCount) {
-      this._invalidateAll();
+    const newCount = this.editor.blockCount();
+    if (newCount !== oldCount) {
+      this._invalidateEditedBlocks(oldFirst, oldLast, oldCount, newCount);
     } else {
       // Targeted: the keystroke hot path relayouts only the touched block(s),
       // never the whole cache.
@@ -1297,13 +1271,35 @@ export class EditorView {
     this.onCaret({ ...this.sel });
   }
 
+  // Undo/redo report only where the caret lands, the END of the change, not
+  // which blocks changed, so the HeightMap is spliced over the window that
+  // ends at the caret's block. When the count grew, the blocks the change
+  // inserted sit before that block, so the window starts `grown` blocks
+  // earlier in old indexes. Misplacing it by a block or two (a multi-edit
+  // undo group) is harmless: those blocks are near the caret, on screen, and
+  // get re-measured on the next paint, while every block elsewhere keeps its
+  // measured height instead of reverting to an estimate.
+  _spliceHeightsAround(pos, oldCount) {
+    const newCount = this.editor.blockCount();
+    if (newCount === oldCount) {
+      this._invalidateAll();
+      return;
+    }
+    const removed = Math.max(1, 1 + oldCount - newCount);
+    const grown = Math.max(0, newCount - oldCount);
+    const caretBlock = this.editor.blockAt(pos);
+    const first = Math.max(0, Math.min(caretBlock - grown, oldCount - removed));
+    this._invalidateEditedBlocks(first, first + removed - 1, oldCount, newCount);
+  }
+
   undo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.undo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
-    this._invalidateAll();
+    this._spliceHeightsAround(pos, oldCount);
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
@@ -1315,11 +1311,12 @@ export class EditorView {
 
   redo() {
     const t0 = performance.now();
+    const oldCount = this.editor.blockCount();
     const pos = this.editor.redo();
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     if (pos === -1) return;
     this._editSeq++;
-    this._invalidateAll();
+    this._spliceHeightsAround(pos, oldCount);
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();

@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { computeIslandCharRange, bisectBlockOpen } from '../../../web/src/view.js';
 import { tableModel } from '../../../web/src/plugins/table-model.js';
-import { insertRow, deleteTable, emptyCellInsertPos } from '../../../web/src/plugins/table-ops.js';
+import { insertRow, insertCol, deleteRow, deleteCol, deleteTable, emptyCellInsertPos } from '../../../web/src/plugins/table-ops.js';
 
 const require = createRequire(import.meta.url);
 const { WgEditor } = require('../pkg-node/wordgard_wasm.js');
@@ -192,6 +192,31 @@ describe('table-ops (real wasm build): structural ops smoke test', () => {
     assert.notEqual(e.undo(), -1);
     assert.equal(e.docHash(), hash);
   });
+
+  // The sentinel token model puts an empty cell's insert position one past
+  // its bisected open token, unlike the mock, so this pins that the caret
+  // each op reports really is inside the acted-on cell here too: typing at
+  // it must land in that cell and nowhere else.
+  const caretCases = [
+    ['insertRow', (v, m, t) => insertRow(v, m, t, 1, 1), { r: 1, c: 1 }, [['a', 'b'], ['', 'Z'], ['c', 'd']]],
+    ['insertCol', (v, m, t) => insertCol(v, m, t, 2, 0), { r: 0, c: 2 }, [['a', 'b', 'Z'], ['c', 'd', '']]],
+    ['deleteRow', (v, m, t) => deleteRow(v, m, t, 1, 1), { r: 0, c: 1 }, [['a', 'Zb']]],
+    ['deleteCol', (v, m, t) => deleteCol(v, m, t, 0, 1), { r: 1, c: 0 }, [['b'], ['Zd']]],
+  ];
+  for (const [name, op, expectedCell, expectedGrid] of caretCases) {
+    test(`${name} reports a caret inside the acted-on cell`, () => {
+      const e = new WgEditor();
+      const tableIdx = buildSandwich(e, 2, 2);
+      fillGridBackToFront(e, tableIdx, modelAt(e, tableIdx), [
+        ['a', 'b'],
+        ['c', 'd'],
+      ]);
+      const { caretPos, cell } = op(fakeView(e, 3), modelAt(e, tableIdx), tableIdx);
+      assert.deepEqual(cell, expectedCell);
+      e.applyEdit(caretPos, caretPos, 'Z', 3, now());
+      assert.deepEqual(gridText(modelAt(e, tableIdx)), expectedGrid);
+    });
+  }
 
   test('deleteTable mid-doc leaves exactly the two neighbor paragraphs', () => {
     const e = new WgEditor();

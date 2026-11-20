@@ -85,10 +85,29 @@ export class HeightMap {
     this._measured[i] = true;
   }
 
+  // After an edit that touched blocks [first, last] (pre-edit indexes) and
+  // left `newCount` blocks in all: those blocks become fresh estimates and
+  // every other block keeps its measured height, which a reset would throw
+  // away (shifting everything above the caret back to estimates). Returns
+  // false, leaving the map alone, when the range cannot account for the
+  // count change; the caller then resets.
+  replaceRange(first, last, newCount) {
+    const removed = last - first + 1;
+    const inserted = removed + newCount - this.count;
+    if (first < 0 || removed < 1 || last >= this.count || inserted < 0) return false;
+    this.splice(first, removed, inserted);
+    return true;
+  }
+
   splice(index, removeCount, insertCount) {
-    const inserted = new Array(insertCount).fill(this.defaultHeight);
-    this._heights.splice(index, removeCount, ...inserted);
-    this._measured.splice(index, removeCount, ...new Array(insertCount).fill(false));
+    // concat, not splice(...spread): a spread passes every element as an
+    // argument and overflows the stack past ~125k, which an undo of a
+    // select-all delete on a large doc reaches.
+    const tail = index + removeCount;
+    this._heights = this._heights.slice(0, index)
+      .concat(new Array(insertCount).fill(this.defaultHeight), this._heights.slice(tail));
+    this._measured = this._measured.slice(0, index)
+      .concat(new Array(insertCount).fill(false), this._measured.slice(tail));
     this._rebuildSums(Math.floor(index / CHUNK));
   }
 }

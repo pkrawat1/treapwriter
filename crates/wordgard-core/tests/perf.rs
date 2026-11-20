@@ -61,7 +61,7 @@ fn repeated_blocks_viewport_calls_are_cheap_after_first() {
     e.load(&text, 1);
     assert!(e.block_count() >= 10_000);
 
-    // First call pays the O(doc length) scan and populates the cache.
+    // Warm-up call, kept out of the timed loop.
     let _ = e.blocks(0, 20);
 
     // Steady state: 5000 more viewport calls with no edits in between.
@@ -82,12 +82,10 @@ fn repeated_blocks_viewport_calls_are_cheap_after_first() {
     );
 }
 
-/// Interleaved edit + render on a doc with many blocks: each edit invalidates
-/// the structure cache (doc_revision bump) so the O(doc length) scan reruns,
-/// but that's still just one scan per edit, not per render call. Guards
-/// against a regression where `blocks()` is called multiple times per edit
-/// (e.g. once for depths, once for closes, each re-scanning) or where the
-/// cache fails to amortize across a realistic edit-then-render loop.
+/// Interleaved edit + render on a doc with many blocks: each edit patches the
+/// structure index in place, so a render right after it should not rescan
+/// the document. Guards against a regression where an edit invalidates the
+/// index (one O(doc length) scan per edit) or `blocks()` rescans per call.
 #[test]
 fn interleaved_edits_and_viewport_renders_on_many_blocks() {
     let mut e = Editor::new();

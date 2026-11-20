@@ -1,8 +1,14 @@
 // Headless perf smoke against the real WASM build (spec §9 targets).
 // Build first: ./scripts/build-wasm.sh   Run: node scripts/perf-smoke.mjs
+// pkg-node is a dev-profile build; for release numbers point WG_PKG at a
+// `wasm-pack build --target nodejs --release` output dir.
 import { createRequire } from 'node:module';
+import path from 'node:path';
 const require = createRequire(import.meta.url);
-const { WgEditor } = require('../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+const pkgDir = process.env.WG_PKG
+  ? path.resolve(process.env.WG_PKG)
+  : new URL('../crates/wordgard-wasm/pkg-node', import.meta.url).pathname;
+const { WgEditor } = require(path.join(pkgDir, 'wordgard_wasm.js'));
 
 const WORDS = ['lorem', 'ipsum', 'dolor', 'sit', 'amet🦀', 'wordgard', 'rust', 'editor', 'βeta'];
 function genDoc(targetMb) {
@@ -28,7 +34,7 @@ const ed = new WgEditor();
 let t = performance.now();
 ed.load(doc, 0);
 console.log(`load:            ${ms(t)} ms   (target < 1500)`);
-console.log(`lines: ${ed.lineCount()}`);
+console.log(`blocks: ${ed.blockCount()}`);
 
 let seed = 12345;
 const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
@@ -41,9 +47,9 @@ for (let k = 0; k < N; k++) {
 console.log(`applyEdit avg:   ${((performance.now() - t) / N * 1000).toFixed(0)} µs  (target < 1000)`);
 
 t = performance.now();
-const mid = Math.floor(ed.lineCount() / 2);
-for (let k = 0; k < 100; k++) ed.lines(mid + k, mid + k + 60);
-console.log(`60-line query:   ${((performance.now() - t) / 100).toFixed(2)} ms  (target < 8 incl. render)`);
+const mid = Math.floor(ed.blockCount() / 2);
+for (let k = 0; k < 100; k++) ed.blocks(mid + k, mid + k + 60);
+console.log(`60-block query:  ${((performance.now() - t) / 100).toFixed(2)} ms  (target < 8 incl. render)`);
 
 t = performance.now();
 for (let k = 0; k < 100; k++) ed.undo();
