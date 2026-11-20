@@ -466,6 +466,8 @@ label.inline {
   top: 0;
   width: 6px;
   cursor: col-resize;
+  /* Same reason as .wg-image-handle: a touch drag here is a resize. */
+  touch-action: none;
   background: transparent;
 }
 
@@ -678,6 +680,9 @@ label.inline {
   width: 14px;
   height: 14px;
   cursor: nwse-resize;
+  /* A touch drag on the handle is a resize, not a page pan; without this the
+     browser claims the gesture and sends pointercancel. */
+  touch-action: none;
   border-right: 2px solid transparent;
   border-bottom: 2px solid transparent;
 }

@@ -11,6 +11,8 @@
 // compute per-block line offsets by walking inline text lengths plus one '\n'
 // between consecutive blocks.
 
+import { blockContentStart } from './block-pos.js';
+
 // Marks(u8) bitflags — frozen contract, spec §10.5. Duplicated (not imported)
 // from mock-editor.js: like view.js, this file must stay backend-agnostic (it
 // runs against the real WASM editor too), so it can't depend on the mock.
@@ -83,32 +85,6 @@ const TAG_MARK_BIT = {
 // hands htmlToIR `doc.body`, not the full document.
 const SANITIZE_IGNORE_TAGS = new Set(['script', 'style', 'head']);
 
-// Position of the first content character of block `idx` — the frozen §5 API
-// has no direct "start of block N" query (blockAt only maps the other
-// direction, content-position -> block index), so this derives it: bisect for
-// the leftmost position whose blockAt() is `idx` (this may land ON a
-// sentinel/boundary char rather than the first content char — the real core
-// wraps each block in open+close sentinels, the mock uses a single '\n'
-// boundary with no separate sentinel, so the two backends disagree by 0-or-1
-// positions here), then skip forward over any non-content position(s)
-// (`textContent(p, p+1)` is empty exactly when `p` is itself a sentinel).
-// O(log doc length) bisection + a tiny constant skip, never a doc-length scan.
-function blockContentStart(editor, idx) {
-  const len = editor.len();
-  let lo = 0;
-  let hi = len;
-  if (idx > 0) {
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (editor.blockAt(mid) < idx) lo = mid + 1;
-      else hi = mid;
-    }
-  }
-  let p = lo;
-  while (p < len && editor.textContent(p, p + 1).length === 0) p++;
-  return p;
-}
-
 function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -146,7 +122,9 @@ function inlinesFromSpans(line, startCol, endCol) {
     const runTo = pos + len;
     pos = runTo;
     const clipFrom = Math.max(runFrom, startCol);
-    const clipTo = Math.min(runTo, endCol);
+    // Capped at the text length: a span may also cover the block's boundary
+    // character, which has no text of its own and would clip to an empty run.
+    const clipTo = Math.min(runTo, endCol, line.text.length);
     if (clipTo <= clipFrom) continue;
     const text = line.text.slice(clipFrom, clipTo);
     const m = marks | 0;

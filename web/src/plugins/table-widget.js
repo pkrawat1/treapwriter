@@ -19,9 +19,10 @@ import {
   deleteCol,
   deleteTable,
   emptyCellInsertPos,
-  findFreshTable,
+  tableModelAt,
 } from './table-ops.js';
 import { blockContentStart } from '../view.js';
+import { createPointerDrag } from './pointer-drag.js';
 
 // Task 2's claims.js contract: entries/i is the resolver's current fetch
 // window/cursor, not necessarily this table's own firstIdx. tableModel()
@@ -156,6 +157,13 @@ class TableIsland {
     this._focusedCell = null; // {r, c} | null
 
     this._grips = [];
+    // One drag for all grips: resizing two columns at once (two fingers) has
+    // no sensible meaning, so the helper's refusal of a second start covers it.
+    this._resizing = { col: -1, startWidth: 0, prevWidth: undefined, prevStyle: '' };
+    this._colDrag = createPointerDrag({
+      onMove: (dx) => this._setColWidth(this._resizing.col, Math.max(24, this._resizing.startWidth + dx)),
+      onCancel: () => this._revertColResize(),
+    });
     this.strip = this._buildStrip();
     this.el.appendChild(this.strip);
 
@@ -198,7 +206,7 @@ class TableIsland {
 
   destroy() {
     for (const grip of this._grips) grip.remove();
-    if (this._colResizeCleanup) this._colResizeCleanup();
+    this._colDrag.abort();
   }
 
   focusFirst() {
@@ -244,7 +252,10 @@ class TableIsland {
     for (let c = 0; c < model.cols - 1; c++) {
       const grip = document.createElement('div');
       grip.className = 'wg-col-grip';
-      grip.addEventListener('mousedown', (e) => this._startColResize(e, c));
+      grip.addEventListener('pointerdown', (e) => this._startColResize(e, c, grip));
+      // The compat mousedown would otherwise blur the focused cell; not every
+      // browser treats a cancelled pointerdown as cancelling the focus change.
+      grip.addEventListener('mousedown', (e) => e.preventDefault());
       this.el.appendChild(grip);
       this._grips.push(grip);
     }
@@ -423,8 +434,8 @@ class TableIsland {
   }
 
   // Derives the op's target row/col from whichever cell is focused, runs the
-  // Task 6 op, then hands its returned {caretPos} (plus the shape it's known
-  // to produce) to _refocusAfterOp -- see that method's own comment for the
+  // Task 6 op, then hands its returned {cell, tableIdx} (plus the shape it's
+  // known to produce) to _refocusAfterOp -- see that method's own comment for the
   // re-focus mechanics.
   _runStripAction(id) {
     if (!this._focusedCell || !this._model) return;
@@ -454,70 +465,51 @@ class TableIsland {
     let newCols = model.cols;
     switch (id) {
       case 'row-above':
-        result = insertRow(view, model, firstIdx, r);
+        result = insertRow(view, model, firstIdx, r, c);
         newRows += 1;
         break;
       case 'row-below':
-        result = insertRow(view, model, firstIdx, r + 1);
+        result = insertRow(view, model, firstIdx, r + 1, c);
         newRows += 1;
         break;
       case 'col-left':
         this.colWidths.splice(c, 0, undefined);
-        result = insertCol(view, model, firstIdx, c);
+        result = insertCol(view, model, firstIdx, c, r);
         newCols += 1;
         break;
       case 'col-right':
         this.colWidths.splice(c + 1, 0, undefined);
-        result = insertCol(view, model, firstIdx, c + 1);
+        result = insertCol(view, model, firstIdx, c + 1, r);
         newCols += 1;
         break;
       case 'del-row':
-        result = deleteRow(view, model, firstIdx, r);
+        result = deleteRow(view, model, firstIdx, r, c);
         if (model.rows > 1) newRows -= 1;
         break;
       case 'del-col':
         if (model.cols > 1) this.colWidths.splice(c, 1);
-        result = deleteCol(view, model, firstIdx, c);
+        result = deleteCol(view, model, firstIdx, c, r);
         if (model.cols > 1) newCols -= 1;
         break;
       default:
         return;
     }
-    this._refocusAfterOp(result.caretPos, newRows, newCols);
+    this._refocusAfterOp(result, newRows, newCols);
   }
 
-  // Re-focuses using the op's returned {caretPos} against a freshly
-  // re-derived grid -- recomputed from the editor rather than trusted off
-  // `this` post-op, since the op's own `view.refresh()` may already have
+  // Re-focuses the cell the op names (the acted-on row or column) against a
+  // freshly re-derived grid -- recomputed from the editor rather than trusted
+  // off `this` post-op, since the op's own `view.refresh()` may already have
   // rebound (or, worst case, remounted) this exact instance before control
-  // returns here. Re-derivation goes through table-ops.js's own
-  // `findFreshTable` (the same O(table) primitive `rebuild()` uses
-  // internally, now exported for this) rather than `editor.blocks(firstIdx,
-  // editor.blockCount())` -- fetching to the end of the document on every
-  // strip click, regardless of the table's own size, is exactly the
-  // O(document) cost this file's other position math takes care to avoid.
-  // `caretPos` always lands inside the fresh table's own cell(0,0) (see
-  // table-ops.js's `rebuild`), well within `findFreshTable`'s walk-back
-  // budget -- same as the `insertAt` it's seeded with internally.
-  _refocusAfterOp(caretPos, rows, cols) {
+  // returns here. The op reports the fresh table's entry index directly:
+  // its caret can now sit in any cell, too deep inside the table for
+  // `findFreshTable`'s short walk-back to reach the TABLE entry from it.
+  _refocusAfterOp({ cell, tableIdx }, rows, cols) {
     const editor = this.view.editor;
-    const { tableIdx, model: freshModel } = findFreshTable(editor, caretPos, rows, cols, 'table-widget-refocus');
+    const freshModel = tableModelAt(editor, tableIdx, rows, cols);
     if (!freshModel) return;
     this._firstIdx = tableIdx;
-
-    let target = { r: 0, c: 0 };
-    outer: for (let r = 0; r < freshModel.rows; r++) {
-      for (let c = 0; c < freshModel.cols; c++) {
-        const cell = freshModel.grid[r][c];
-        if (!cell) continue;
-        const absIdx = tableIdx + cell.entryIdx;
-        const start = cell.text.length ? blockContentStart(editor, absIdx) : emptyCellInsertPos(editor, absIdx);
-        if (start === caretPos) {
-          target = { r, c };
-          break outer;
-        }
-      }
-    }
+    const target = cell ?? { r: 0, c: 0 };
 
     // The op's own view.refresh() already ran synchronously; on a rebind
     // that means update() already rebuilt this same instance against
@@ -546,24 +538,35 @@ class TableIsland {
     }
   }
 
-  _startColResize(e, colIdx) {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startWidth = this._tds[0][colIdx].offsetWidth;
-    const onMove = (moveEvt) => {
-      const width = Math.max(24, startWidth + (moveEvt.clientX - startX));
-      this.colWidths[colIdx] = width;
-      if (this._cols[colIdx]) this._cols[colIdx].style.width = `${width}px`;
-      this._positionGrips();
+  _startColResize(e, colIdx, grip) {
+    // Checked first so a refused second pointerdown cannot retarget the
+    // column the running drag is resizing.
+    if (this._colDrag.active) return;
+    const td = this._tds[0]?.[colIdx];
+    if (!td) return;
+    this._resizing = {
+      col: colIdx,
+      startWidth: td.offsetWidth,
+      prevWidth: this.colWidths[colIdx],
+      prevStyle: this._cols[colIdx]?.style.width ?? '',
     };
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-      this._colResizeCleanup = null;
-    };
-    this._colResizeCleanup = onUp;
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    this._colDrag.start(e, grip);
+  }
+
+  _setColWidth(colIdx, width) {
+    this.colWidths[colIdx] = width;
+    if (this._cols[colIdx]) this._cols[colIdx].style.width = `${width}px`;
+    this._positionGrips();
+  }
+
+  // A cancelled gesture was never a deliberate resize, so the column goes
+  // back to what it was, including "never resized".
+  _revertColResize() {
+    const { col, prevWidth, prevStyle } = this._resizing;
+    if (col < 0) return;
+    this.colWidths[col] = prevWidth;
+    if (this._cols[col]) this._cols[col].style.width = prevStyle;
+    this._positionGrips();
   }
 }
 

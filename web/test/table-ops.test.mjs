@@ -19,6 +19,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { WgEditor, BLOCK_KINDS } from '../src/mock-editor.js';
 import { computeIslandCharRange } from '../src/view.js';
+import { blockContentStart } from '../src/block-pos.js';
 import { tableModel } from '../src/plugins/table-model.js';
 import { TABLE } from '../src/canvas/layout.js';
 import { insertRow, insertCol, deleteRow, deleteCol, deleteTable, emptyCellInsertPos } from '../src/plugins/table-ops.js';
@@ -47,6 +48,14 @@ function modelAt(ed, firstIdx) {
 
 function gridText(model) {
   return model.grid.map((row) => row.map((cell) => (cell ? cell.text : null)));
+}
+
+// Where the caret belongs in cell (r, c) of the table at `firstIdx`, derived
+// through the same portable helpers the view uses, never by arithmetic.
+function cellCaret(ed, firstIdx, r, c) {
+  const cell = modelAt(ed, firstIdx).grid[r][c];
+  const absIdx = firstIdx + cell.entryIdx;
+  return cell.text ? blockContentStart(ed, absIdx) : emptyCellInsertPos(ed, absIdx);
 }
 
 // blocks() filtered down to real, line-backed entries only (drops the
@@ -94,7 +103,7 @@ describe('table-ops: insertRow', () => {
     ]);
 
     const v = fakeView(ed, 3); // acting author 3, DIFFERENT from the original author 7
-    const { caretPos } = insertRow(v, model, 1, 1);
+    const { caretPos, cell } = insertRow(v, model, 1, 1, 1);
 
     const m2 = modelAt(ed, 1);
     assert.deepEqual(gridText(m2), [
@@ -105,7 +114,8 @@ describe('table-ops: insertRow', () => {
     assert.equal(m2.rows, 3);
     assert.equal(m2.cols, 2);
     assert.equal(ed.text(0, ed.len()), 'x\na\nb\n\n\nc\nd\ny');
-    assert.equal(caretPos, 2, "the rebuilt table's first cell (right after 'x\\n')");
+    assert.deepEqual(cell, { r: 1, c: 1 }, 'the inserted row, in the column the caret was in');
+    assert.equal(caretPos, cellCaret(ed, 1, 1, 1));
     assert.equal(v.refreshCalls, 1);
 
     // One undo() call reverses the WHOLE rebuild group (delete + insertTable
@@ -181,7 +191,7 @@ describe('table-ops: insertCol', () => {
     const ed = buildFilledMidDocTable();
     const model = modelAt(ed, 1);
     const v = fakeView(ed, 3);
-    const { caretPos } = insertCol(v, model, 1, 0);
+    const { caretPos, cell } = insertCol(v, model, 1, 0, 1);
 
     const m2 = modelAt(ed, 1);
     assert.deepEqual(gridText(m2), [
@@ -190,7 +200,8 @@ describe('table-ops: insertCol', () => {
     ]);
     assert.equal(m2.rows, 2);
     assert.equal(m2.cols, 3);
-    assert.equal(caretPos, 2);
+    assert.deepEqual(cell, { r: 1, c: 0 }, 'the inserted column, in the row the caret was in');
+    assert.equal(caretPos, cellCaret(ed, 1, 1, 0));
   });
 });
 
@@ -199,12 +210,23 @@ describe('table-ops: deleteRow', () => {
     const ed = buildFilledMidDocTable();
     const model = modelAt(ed, 1);
     const v = fakeView(ed, 3);
-    deleteRow(v, model, 1, 0);
+    const { caretPos, cell } = deleteRow(v, model, 1, 0, 1);
 
     const m2 = modelAt(ed, 1);
     assert.deepEqual(gridText(m2), [['c', 'd']]);
     assert.equal(m2.rows, 1);
     assert.equal(m2.cols, 2);
+    assert.deepEqual(cell, { r: 0, c: 1 }, 'the row that moved up into the deleted slot, same column');
+    assert.equal(caretPos, cellCaret(ed, 1, 0, 1));
+  });
+
+  test('3c. deleteRow of the LAST row lands on the new last row, same column', () => {
+    const ed = buildFilledMidDocTable();
+    const v = fakeView(ed, 3);
+    const { caretPos, cell } = deleteRow(v, modelAt(ed, 1), 1, 1, 1);
+    assert.deepEqual(gridText(modelAt(ed, 1)), [['a', 'b']]);
+    assert.deepEqual(cell, { r: 0, c: 1 });
+    assert.equal(caretPos, cellCaret(ed, 1, 0, 1));
   });
 
   test('3b. deleteRow on a 1xN table is a no-op (doc unchanged) — use deleteTable instead', () => {
@@ -238,12 +260,14 @@ describe('table-ops: deleteCol', () => {
     const ed = buildFilledMidDocTable();
     const model = modelAt(ed, 1);
     const v = fakeView(ed, 3);
-    deleteCol(v, model, 1, 1);
+    const { caretPos, cell } = deleteCol(v, model, 1, 1, 1);
 
     const m2 = modelAt(ed, 1);
     assert.deepEqual(gridText(m2), [['a'], ['c']]);
     assert.equal(m2.rows, 2);
     assert.equal(m2.cols, 1);
+    assert.deepEqual(cell, { r: 1, c: 0 }, 'nearest surviving column, same row');
+    assert.equal(caretPos, cellCaret(ed, 1, 1, 0));
   });
 
   // Symmetric to deleteRow's rows===1 no-op (table-ops.js's own deliberate
@@ -348,7 +372,7 @@ describe('table-ops: doc-start / doc-end edges (case 6)', () => {
       ['', ''],
     ]);
     assert.equal(ed.text(0, ed.len()), 'a\np\nq\nr\ns\n\n');
-    assert.equal(caretPos, 2, "the rebuilt table's first cell (right after 'a\\n')");
+    assert.equal(caretPos, cellCaret(ed, 1, 2, 0), 'the appended row, first column (the default)');
 
     ed.undo();
     assert.equal(ed.text(0, ed.len()), preDoc);
@@ -491,4 +515,24 @@ describe('table-ops: mechanism (Task 6 review fix wave, HIGH-1)', () => {
     const m2 = modelAt(ed, 1);
     assert.deepEqual(gridText(m2), [['p'], ['qqqq']]);
   });
+});
+
+// End to end: whatever caretPos an op reports, typing there must land in the
+// cell it named. This is the property the widget's refocus relies on.
+describe('table-ops: the reported caret is where typing lands', () => {
+  const cases = [
+    ['insertRow above', (v, m) => insertRow(v, m, 1, 1, 1), [['a', 'b'], ['', 'Z'], ['c', 'd']]],
+    ['insertRow below', (v, m) => insertRow(v, m, 1, 2, 0), [['a', 'b'], ['c', 'd'], ['Z', '']]],
+    ['insertCol', (v, m) => insertCol(v, m, 1, 1, 1), [['a', '', 'b'], ['c', 'Z', 'd']]],
+    ['deleteRow', (v, m) => deleteRow(v, m, 1, 0, 1), [['c', 'Zd']]],
+    ['deleteCol', (v, m) => deleteCol(v, m, 1, 0, 1), [['b'], ['Zd']]],
+  ];
+  for (const [name, op, expected] of cases) {
+    test(name, () => {
+      const ed = buildFilledMidDocTable();
+      const { caretPos } = op(fakeView(ed, 3), modelAt(ed, 1));
+      ed.applyEdit(caretPos, caretPos, 'Z', 3, 0);
+      assert.deepEqual(gridText(modelAt(ed, 1)), expected);
+    });
+  }
 });
