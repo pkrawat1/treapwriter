@@ -472,9 +472,11 @@ impl Editor {
         time_ms: f64,
         generation_before: u64,
     ) {
+        // Typing over a selection starts an insert run (so the typing after
+        // it undoes together with it) but never extends one.
         let kind = match shape {
-            Some(s) if !s.structural && s.from == s.to && s.ins_len > 0 => TypingKind::Insert,
-            Some(s) if !s.structural && s.ins_len == 0 && s.to > s.from => TypingKind::Delete,
+            Some(s) if !s.structural && s.ins_len > 0 => TypingKind::Insert,
+            Some(s) if !s.structural && s.to > s.from => TypingKind::Delete,
             _ => {
                 self.typing = None;
                 return;
@@ -489,7 +491,7 @@ impl Editor {
                     && time_ms >= r.time_ms
                     && time_ms - r.time_ms <= self.coalesce_ms
                     && match kind {
-                        TypingKind::Insert => s.from == r.edge,
+                        TypingKind::Insert => s.from == s.to && s.from == r.edge,
                         // Backspace ends at the run's left edge; forward
                         // delete starts there.
                         TypingKind::Delete => s.to == r.edge || s.from == r.edge,
@@ -2536,6 +2538,20 @@ mod tests {
         e.redo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "abcd");
         assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn typing_over_a_selection_then_on_is_one_undo_press() {
+        let mut e = Editor::new();
+        e.load("hello world", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(7, 12, "t", 1, 0.0, None);
+        e.apply_edit(8, 8, "h", 1, 10.0, None);
+        e.apply_edit(9, 9, "e", 1, 20.0, None);
+        assert_eq!(e.text_content(0, e.len()), "hello the");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "hello world");
+        assert!(e.undo().is_none());
     }
 
     #[test]
