@@ -189,7 +189,8 @@ export class EditorView {
   constructor(container, editor, { authorId, onChange, onCaret } = {}) {
     this.container = container;
     this.editor = editor;
-    // The mock backend has no coalescing; it keeps one undo entry per edit.
+    // Feature-detected so a backend without coalescing keeps one undo entry
+    // per edit instead of throwing.
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
     this.authorId = authorId || (() => 1);
     this.onChange = onChange || (() => {});

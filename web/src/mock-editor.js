@@ -163,6 +163,9 @@
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
 const MARK_NAMES = { 1: 'bold', 2: 'italic', 4: 'underline', 8: 'code' };
 
+// wordgard-core's history::DEFAULT_UNDO_LIMIT.
+const DEFAULT_UNDO_LIMIT = 500;
+
 // Block kinds (u8) — one per line, frozen contract mirroring
 // crates/wordgard-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
 // 9=bullet, 10=ordered.
@@ -371,7 +374,59 @@ export class WgEditor {
     // open token) — never read `this.blockModel` to mean "the mock", only
     // ever compare it against `'newline'` specifically.
     this.blockModel = 'newline';
+    // Both survive load(), as in the core.
+    this._coalesceMs = 0;
+    this._undoLimit = DEFAULT_UNDO_LIMIT;
     this.load('', 0);
+  }
+
+  // Mirrors Editor::set_undo_coalesce_ms: consecutive adjacent typing (or
+  // deleting) by one author within `ms` of the last edit is one undo press.
+  // 0, the default, keeps one press per applyEdit.
+  setUndoCoalesceMs(ms) {
+    this._coalesceMs = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    this._typing = null;
+  }
+
+  // Mirrors Editor::set_undo_limit: keep at most `limit` undo presses, 0
+  // keeps all.
+  setUndoLimit(limit) {
+    this._undoLimit = Math.max(0, limit | 0);
+    this._trimUndo();
+  }
+
+  _trimUndo() {
+    const excess = this.undoStack.length - this._undoLimit;
+    if (this._undoLimit > 0 && excess > 0) this.undoStack.splice(0, excess);
+  }
+
+  // The core's TypingRun rule, run after an ungrouped applyEdit has pushed
+  // its own entry: a newline on either side ends the run, a selection
+  // replace may start one but never extends one, and a continuing edit must
+  // sit at the run's edge. `group` pins the entry the run lives in, so
+  // anything else that pushed or popped an entry since also ends the run.
+  _coalesceTyping(from, to, text, deletedText, author, timeMs) {
+    const run = this._typing;
+    this._typing = null;
+    if (!(this._coalesceMs > 0) || text.includes('\n') || deletedText.includes('\n')) return;
+    const kind = text.length ? 'insert' : to > from ? 'delete' : null;
+    if (!kind) return;
+    const stack = this.undoStack;
+    const adjacent =
+      kind === 'insert' ? from === to && from === run?.edge : to === run?.edge || from === run?.edge;
+    if (
+      run &&
+      adjacent &&
+      run.author === author &&
+      run.kind === kind &&
+      run.group === stack[stack.length - 2] &&
+      timeMs >= run.timeMs &&
+      timeMs - run.timeMs <= this._coalesceMs
+    ) {
+      stack[stack.length - 2].push(...stack.pop());
+    }
+    const edge = kind === 'insert' ? from + text.length : from;
+    this._typing = { author, kind, edge, timeMs, group: stack[stack.length - 1] };
   }
 
   load(text, authorId) {
@@ -390,6 +445,7 @@ export class WgEditor {
     this.redoStack = [];
     this._pendingGroup = null;
     this._groupDepth = 0;
+    this._typing = null;
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
@@ -400,6 +456,7 @@ export class WgEditor {
   // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
   beginUndoGroup() {
     this._groupDepth++;
+    this._typing = null;
     if (!this._pendingGroup) this._pendingGroup = [];
   }
 
@@ -407,7 +464,10 @@ export class WgEditor {
   endUndoGroup() {
     if (this._groupDepth > 0) this._groupDepth--;
     if (this._groupDepth === 0) {
-      if (this._pendingGroup && this._pendingGroup.length) this.undoStack.push(this._pendingGroup);
+      if (this._pendingGroup && this._pendingGroup.length) {
+        this.undoStack.push(this._pendingGroup);
+        this._trimUndo();
+      }
       this._pendingGroup = null;
     }
   }
@@ -416,7 +476,10 @@ export class WgEditor {
   // group, ungrouped).
   _pushUndo(entry) {
     if (this._pendingGroup) this._pendingGroup.push(entry);
-    else this.undoStack.push([entry]);
+    else {
+      this.undoStack.push([entry]);
+      this._trimUndo();
+    }
   }
 
   // An open group's entries sit above the top of undoStack, so an undo/redo
@@ -426,6 +489,7 @@ export class WgEditor {
   _sealPendingGroup() {
     if (this._pendingGroup && this._pendingGroup.length) {
       this.undoStack.push(this._pendingGroup);
+      this._trimUndo();
       this._pendingGroup = [];
     }
   }
@@ -580,6 +644,8 @@ export class WgEditor {
       timeMs,
     });
     this.redoStack.length = 0;
+    if (this._groupDepth > 0) this._typing = null;
+    else this._coalesceTyping(from, to, text, deletedText, authorId, timeMs);
     this._afterCommit(from, to - from, text, authorId, timeMs, deletedText);
     return this.doc.length;
   }
@@ -595,6 +661,7 @@ export class WgEditor {
     this._applyMarkBit(from, to, mark, on);
     this._pushUndo({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
     this.redoStack.length = 0;
+    this._typing = null;
     this._afterMarkCommit(from, to, mark, on, author, timeMs);
   }
 
@@ -661,6 +728,7 @@ export class WgEditor {
   // up. The same group (its entries are reusable in either direction) moves
   // to redoStack unchanged.
   undo() {
+    this._typing = null;
     this._sealPendingGroup();
     const group = this.undoStack.pop();
     if (!group) return -1;
@@ -676,6 +744,7 @@ export class WgEditor {
   // order they were originally applied), then the group moves back to
   // undoStack unchanged.
   redo() {
+    this._typing = null;
     this._sealPendingGroup();
     const group = this.redoStack.pop();
     if (!group) return -1;
@@ -684,6 +753,7 @@ export class WgEditor {
       caret = this._applyRedoEntry(group[i]);
     }
     this.undoStack.push(group);
+    this._trimUndo();
     return caret;
   }
 
@@ -705,6 +775,7 @@ export class WgEditor {
     const n = rows * cols;
     const text = new Array(n).fill('').join('\n');
     this.applyEdit(pos, pos, text, author, timeMs);
+    this._typing = null;
     const startLine = lineIndexOf(this.lineStarts, pos);
     for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
     this.tables.push({ startLine, rows, cols });
@@ -891,6 +962,7 @@ export class WgEditor {
   setBlockKind(from, to, kind, _author, _timeMs) {
     [from, to] = this._clampRange(from, to);
     kind = kind | 0;
+    this._typing = null;
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
     for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
@@ -930,6 +1002,7 @@ export class WgEditor {
   }
 
   collabReceive(batch, own, positions = []) {
+    if (!own) this._typing = null;
     if (own) {
       this._unconfirmed.splice(0, batch.changes.length);
       this._collabVersion += batch.changes.length;

@@ -1011,3 +1011,118 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
     assert.equal(ed.text(0, ed.len()), 'x\ny');
   });
 });
+
+// Mirrors wordgard-core's opt-in typing coalescing and undo limit, so the
+// view's undo granularity is the same on either backend.
+describe('undo coalescing and limit (core parity)', () => {
+  function typeAt(ed, pos, chars, t0, gapMs, author = 1) {
+    let t = t0;
+    for (const ch of chars) {
+      ed.applyEdit(pos, pos, ch, author, t);
+      pos += ch.length;
+      t += gapMs;
+    }
+    return pos;
+  }
+
+  test('off by default: every applyEdit is its own undo press', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    typeAt(ed, 0, 'ab', 0, 10);
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'a');
+  });
+
+  test('a burst within the window is one press; a pause starts the next', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    const end = typeAt(ed, 0, 'hello', 0, 80);
+    typeAt(ed, end, ' world', 2000, 80);
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'hello');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+    assert.equal(ed.undo(), -1);
+    ed.redo();
+    assert.equal(ed.text(0, ed.len()), 'hello');
+  });
+
+  test('backspacing is one press, and never merges with the typing before it', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    typeAt(ed, 0, 'abcd', 0, 10);
+    ed.applyEdit(3, 4, '', 1, 50);
+    ed.applyEdit(2, 3, '', 1, 60);
+    assert.equal(ed.text(0, ed.len()), 'ab');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'abcd');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+  });
+
+  test('a newline, another author, a mark, or an undo breaks the run', () => {
+    const cases = {
+      newline: (ed) => ed.applyEdit(2, 2, '\n', 1, 20),
+      author: (ed) => ed.applyEdit(2, 2, 'z', 2, 20),
+      mark: (ed) => ed.toggleMark(0, 1, 1, true, 1, 20),
+      undo: (ed) => {
+        ed.undo();
+        ed.redo();
+      },
+    };
+    for (const [name, breakRun] of Object.entries(cases)) {
+      const ed = new WgEditor();
+      ed.load('', 1);
+      ed.setUndoCoalesceMs(500);
+      typeAt(ed, 0, 'ab', 0, 10);
+      breakRun(ed);
+      const before = ed.text(0, ed.len());
+      ed.applyEdit(ed.len(), ed.len(), 'c', 1, 30);
+      ed.undo();
+      assert.equal(ed.text(0, ed.len()), before, name);
+    }
+  });
+
+  test('a remote batch breaks the run', () => {
+    const server = new WgServer();
+    const a = new WgEditor();
+    const b = new WgEditor();
+    a.load('', 1);
+    b.load('', 1);
+    a.setUndoCoalesceMs(500);
+    typeAt(a, 0, 'ab', 0, 10);
+    b.applyEdit(0, 0, 'Z', 2, 5);
+    const sent = b.collabSendable();
+    assert.equal(server.tryReceive(sent.version, sent.batch), 1);
+    for (const batch of server.changesSince(a.collabVersion())) {
+      a.collabReceive(batch, false, []);
+    }
+    const withRemote = a.text(0, a.len());
+    a.applyEdit(a.len(), a.len(), 'c', 1, 30);
+    a.undo();
+    assert.equal(a.text(0, a.len()), withRemote);
+  });
+
+  test('an explicit group never merges with the typing before it', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.setUndoCoalesceMs(500);
+    typeAt(ed, 0, 'ab', 0, 10);
+    ed.beginUndoGroup();
+    ed.applyEdit(2, 2, 'c', 1, 20);
+    ed.endUndoGroup();
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'ab');
+  });
+
+  test('setUndoLimit keeps only the newest presses', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    typeAt(ed, 0, 'abcde', 0, 1000);
+    ed.setUndoLimit(2);
+    while (ed.undo() !== -1) {}
+    assert.equal(ed.text(0, ed.len()), 'abc');
+  });
+});
