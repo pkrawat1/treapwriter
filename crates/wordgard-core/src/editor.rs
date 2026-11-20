@@ -218,6 +218,15 @@ impl Editor {
                     if *del_len_u16 > 0 || *ins_len_u16 > 0 {
                         changed = true;
                     }
+                    // `Doc` snaps a mid-pair position silently, but the step
+                    // keeps it, and a peer's transform later slices its own
+                    // captured text there and panics far from the cause.
+                    debug_assert!(
+                        [from, to]
+                            .iter()
+                            .all(|&p| self.doc.snap(p) == p.min(self.doc.len())),
+                        "step splits a surrogate pair within [{from}, {to})"
+                    );
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     let removed_text = self.doc.remove(from, to);
                     if !insert.is_empty() {
@@ -435,7 +444,11 @@ impl Editor {
             let p = if self.blocks.kind_at(from).is_some() {
                 from + 1
             } else if from >= self.doc.len() {
-                self.doc.len().saturating_sub(1)
+                // The last unit is a close token only while the doc is
+                // well-formed; concurrent structural edits can leave content
+                // past it, and stepping back one unit from an astral char
+                // there would emit a step that splits its surrogate pair.
+                self.doc.snap(self.doc.len().saturating_sub(1))
             } else {
                 from
             };

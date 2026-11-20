@@ -22,7 +22,7 @@ use proptest::prelude::*;
 // tests, not full fuzz — a table-aware op would need to build/track real
 // nesting, which this harness does not attempt yet.
 use wordgard_core::block::MAX_KIND;
-use wordgard_core::{AuthorId, CollabServer, Editor};
+use wordgard_core::{AuthorId, Batch, ChangeSet, CollabServer, Editor, Step};
 
 /// The document authorship shared by the initial load across all participants.
 const INIT_AUTHOR: AuthorId = 100;
@@ -99,8 +99,11 @@ fn drain_and_check(clients: &mut [Editor], server: &mut CollabServer, initial: &
 // exercise `\n` against an independent oracle. Revisiting fully-random
 // multi-client structural fuzz is future work (tracked alongside stage 2's
 // nested-container OT).
+// Two astral chars with different high surrogates: a step that splits a
+// pair can rejoin halves into a valid but different char, which only
+// `doc_hash` would catch, and that needs more than one astral char to happen.
 fn token() -> impl Strategy<Value = &'static str> {
-    prop::sample::select(vec!["a", "b", "β", "🦀"])
+    prop::sample::select(vec!["a", "b", "β", "🦀", "\u{1F600}"])
 }
 
 /// Assert the structural validator on every client — the "run the validator
@@ -325,4 +328,85 @@ fn three_clients_disjoint_edits_converge() {
         clients[0].text_content(0, clients[0].len()),
         "A01234B56789C"
     );
+}
+
+/// Concurrent structural edits can leave content past the final close token
+/// (see the note on `token()`), and a caret at the very end of the doc steps
+/// back one unit into it. When that content ends in an astral char, one unit
+/// back is the middle of its surrogate pair. The local doc snaps the insert
+/// down, but the step a peer receives keeps the raw position, so the peer
+/// slices its own captured text there and panics on half a pair.
+#[test]
+fn caret_at_doc_end_after_trailing_astral_stays_char_aligned() {
+    let mut server = CollabServer::new();
+    let mut a = Editor::new();
+    a.load("ab", INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load("ab", INIT_AUTHOR);
+
+    // Layout: OPEN "ab" CLOSE, then a rocket past the close, as a stray
+    // remote insert leaves it.
+    let close_end = a.len();
+    let stray = Batch {
+        author: 9,
+        changes: vec![Step::Replace(ChangeSet::replace(
+            close_end,
+            close_end,
+            close_end,
+            "\u{1F680}",
+        ))],
+    };
+    server.try_receive(0, stray).unwrap();
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+
+    let end = a.len();
+    a.apply_edit(end, end, "x", 1, 1.0, None);
+    // B's pending delete of the rocket is what gets sliced at A's position.
+    b.apply_edit(close_end, end, "", 2, 1.0, None);
+
+    for _ in 0..3 {
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+    }
+
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert_eq!(a.text_content(0, a.len()), "abx");
+    assert_eq!(a.collab_version(), 3);
+    assert_eq!(b.collab_version(), 3);
+}
+
+/// The state above, reached by plain edits: B's replacement of the whole
+/// empty block, rebased over A's split, keeps B's text but not its block.
+#[test]
+fn caret_after_astral_text_stranded_by_concurrent_split_stays_char_aligned() {
+    let mut server = CollabServer::new();
+    let mut a = Editor::new();
+    a.load("", INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load("", INIT_AUTHOR);
+
+    // Both start as OPEN CLOSE.
+    a.apply_edit(0, 2, "\n", 1, 1.0, None);
+    b.apply_edit(0, 2, "b\u{1F680}", 2, 1.0, None);
+    a.apply_edit(0, 3, "\u{1F680}\u{1F680}", 1, 2.0, None);
+    a.apply_edit(6, 8, "\u{1F680}", 1, 3.0, None);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    assert!(
+        b.text(0, b.len()).ends_with("\u{FDD1}b\u{1F680}"),
+        "this test needs B's text past the final close; if structural OT \
+         now keeps it inside a block, the stray-batch test above still \
+         covers the caret"
+    );
+
+    let end = b.len();
+    b.apply_edit(end, end, "a", 2, 4.0, None);
+    for _ in 0..3 {
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+    }
+
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert_eq!(a.collab_version(), b.collab_version());
 }

@@ -162,24 +162,21 @@ enum Op {
     Sync(usize),
 }
 
-/// Typed text. `astral` adds a surrogate-pair char; the two-client run leaves
-/// it out because rebasing concurrent astral inserts can split a surrogate
-/// pair and panic in `ChangeSet` composition, a bug that predates the index.
-fn text(astral: bool) -> impl Strategy<Value = String> {
-    let mut alphabet = vec!["a", "bc", "\u{e9}", "\n", " "];
-    if astral {
-        alphabet.push("\u{1F680}");
-    }
-    prop::collection::vec(prop::sample::select(alphabet), 0..5).prop_map(|v| v.concat())
+fn text() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop::sample::select(vec!["a", "bc", "\u{e9}", "\n", " ", "\u{1F680}"]),
+        0..5,
+    )
+    .prop_map(|v| v.concat())
 }
 
-fn op(clients: usize, astral: bool) -> impl Strategy<Value = Op> {
+fn op(clients: usize) -> impl Strategy<Value = Op> {
     let c = 0..clients;
     prop_oneof![
-        6 => (c.clone(), 0..400usize, 0..6usize, text(astral))
+        6 => (c.clone(), 0..400usize, 0..6usize, text())
             .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
         // Wide deletes span several blocks, tables included.
-        1 => (c.clone(), 0..400usize, 6..80usize, text(astral))
+        1 => (c.clone(), 0..400usize, 6..80usize, text())
             .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
         1 => (c.clone(), 0..400usize, 1..3usize, 1..3usize)
             .prop_map(|(client, at, rows, cols)| Op::Table { client, at, rows, cols }),
@@ -282,15 +279,15 @@ proptest! {
     #[test]
     fn patched_index_matches_full_rebuild_across_collab(
         init in init_text(),
-        ops in prop::collection::vec(op(2, false), 1..25),
+        ops in prop::collection::vec(op(2), 1..25),
     ) {
         run(&init, 2, ops);
     }
 
     #[test]
-    fn patched_index_matches_full_rebuild_with_astral_text(
+    fn patched_index_matches_full_rebuild_single_client(
         init in init_text(),
-        ops in prop::collection::vec(op(1, true), 1..25),
+        ops in prop::collection::vec(op(1), 1..25),
     ) {
         run(&init, 1, ops);
     }
