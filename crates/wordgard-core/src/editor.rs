@@ -2208,6 +2208,65 @@ mod tests {
     }
 
     #[test]
+    fn remote_batch_mid_group_rebases_the_open_group() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "XYZ", 2, 1.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.begin_undo_group();
+        a.apply_edit(6, 6, "!", 1, 1.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(1, 1, "<", 1, 2.0, None);
+        a.end_undo_group();
+        assert_eq!(a.text_content(0, a.len()), "<XYZhello!");
+
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "XYZhello");
+        assert!(a.check_invariants());
+        a.redo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "<XYZhello!");
+        assert!(a.check_invariants());
+    }
+
+    #[test]
+    fn undo_inside_an_open_group_undoes_the_group_so_far() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.apply_edit(1, 1, "x", 1, 1.0, None);
+        e.begin_undo_group();
+        e.apply_edit(1, 1, "a", 1, 2.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        e.apply_edit(2, 2, "b", 1, 3.0, None);
+        e.end_undo_group();
+        assert_eq!(e.text_content(0, e.len()), "xb");
+
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "");
+        assert!(e.undo().is_none());
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn end_without_begin_and_empty_groups_push_nothing() {
+        let mut e = Editor::new();
+        e.load("ab", 1);
+        e.end_undo_group();
+        e.begin_undo_group();
+        e.end_undo_group();
+        assert!(e.undo().is_none());
+        e.apply_edit(1, 1, "x", 1, 1.0, None);
+        e.end_undo_group();
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    #[test]
     fn a_range_delete_is_one_undo_press() {
         let mut e = filled_table();
         let (start, end) = table_span(&e);

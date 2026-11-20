@@ -173,6 +173,31 @@ test('undo propagates through collab and restores authorship', () => {
   assert.ok(fullText(a.editor).includes('from-b'), 'other author text intact');
 });
 
+// The remote batch never joins A's group, but it lands between the group's
+// two edits, so the group's first step must be rebased over it or the undo
+// deletes the wrong character.
+test('remote batch landing inside an open undo group: one undo reverts only the local group', () => {
+  const server = new WgServer();
+  const a = new Client(1, 'hello');
+  const b = new Client(2, 'hello');
+  const clients = [a, b];
+  b.editor.applyEdit(1, 1, 'XYZ', 2, now());
+  b.flush(server, clients);
+
+  a.editor.beginUndoGroup();
+  a.editor.applyEdit(6, 6, '!', 1, now());
+  a.drainInbox();
+  a.editor.applyEdit(1, 1, '<', 1, now());
+  a.editor.endUndoGroup();
+  assert.equal(a.editor.textContent(0, a.editor.len()), '<XYZhello!');
+
+  assert.notEqual(a.editor.undo(), -1);
+  assert.equal(a.editor.textContent(0, a.editor.len()), 'XYZhello');
+  a.flush(server, clients);
+  b.drainInbox();
+  assert.equal(a.editor.docHash(), b.editor.docHash());
+});
+
 test('concurrent bold vs overlapping insert converges; foreign text stays unstyled', () => {
   const BOLD = 1;
   const seed = '0123456789\n';

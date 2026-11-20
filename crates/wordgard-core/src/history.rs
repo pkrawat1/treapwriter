@@ -55,7 +55,7 @@ impl History {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() || self.pending.as_ref().is_some_and(|p| !p.is_empty())
     }
 
     pub fn can_redo(&self) -> bool {
@@ -128,45 +128,79 @@ impl History {
     /// Pop the most recent undo group, in push (forward-application) order —
     /// the caller replays it back-to-front.
     pub fn pop_undo(&mut self) -> Option<Vec<Step>> {
+        self.seal_pending();
         self.undo.pop()
     }
 
     /// Pop the most recent redo group, in forward-application order — the
     /// caller replays it front-to-back.
     pub fn pop_redo(&mut self) -> Option<Vec<Step>> {
+        self.seal_pending();
         self.redo.pop()
+    }
+
+    /// An open group's buffered steps sit above the top of `undo`, so an
+    /// undo or redo inside the group must see them there first. Moves them
+    /// onto `undo` as their own entry and leaves the group open, so steps
+    /// pushed before the matching `end_group()` form the next entry. Without
+    /// this, an undo mid-group (or after a `begin_group` whose `end_group`
+    /// never came) pops an older entry that is not over the current doc.
+    fn seal_pending(&mut self) {
+        if let Some(buf) = &mut self.pending {
+            if !buf.is_empty() {
+                self.undo.push(std::mem::take(buf));
+            }
+        }
     }
 
     /// Rebase both chains over a just-applied remote step-list (over the same
     /// document the current top groups are over). Keeps undo working mid-collab.
+    ///
+    /// Remote steps never join an open group (they are not ours to undo),
+    /// but the group's buffered steps are the top of the undo chain, so they
+    /// rebase first and the remote carries down from them into `undo`. The
+    /// group stays open even if every buffered step rebases away.
     pub fn rebase_over(&mut self, remote: &[Step]) {
-        rebase_topdown(&mut self.undo, remote);
-        rebase_topdown(&mut self.redo, remote);
+        let mut r = remote.to_vec();
+        if let Some(buf) = self.pending.take() {
+            let (rebuilt, r_down) = rebase_group(buf, r);
+            self.pending = Some(rebuilt);
+            r = r_down;
+        }
+        rebase_topdown(&mut self.undo, r);
+        rebase_topdown(&mut self.redo, remote.to_vec());
     }
 }
 
-fn rebase_topdown(stack: &mut Vec<Vec<Step>>, remote: &[Step]) {
-    let old = std::mem::take(stack);
-    let mut r = remote.to_vec();
-    let mut rebuilt: Vec<Vec<Step>> = Vec::with_capacity(old.len());
-    // Walk top (over the current doc) to bottom, group by group; within each
-    // group, walk its own entries top (last pushed) to bottom the same way —
-    // `r` carries down through both levels so later groups/entries rebase
-    // over everything already unwound above them.
-    for group in old.into_iter().rev() {
-        let mut rebuilt_group: Vec<Step> = Vec::with_capacity(group.len());
-        for entry in group.into_iter().rev() {
-            // list_before = true so the remote (list) keeps authority (before=true)
-            // and the entry maps over the remote with before=false.
-            let (r_down, entry_new) = rebase_list_over_single(&r, &entry, true);
-            r = r_down;
-            for e in entry_new {
-                if !e.is_empty() {
-                    rebuilt_group.push(e);
-                }
+/// Rebase one group's entries over `r` (over the doc the group's last entry
+/// is over), walking its entries top (last pushed) to bottom. Returns the
+/// rebuilt group in push order and `r` carried down below it.
+fn rebase_group(group: Vec<Step>, mut r: Vec<Step>) -> (Vec<Step>, Vec<Step>) {
+    let mut rebuilt_group: Vec<Step> = Vec::with_capacity(group.len());
+    for entry in group.into_iter().rev() {
+        // list_before = true so the remote (list) keeps authority (before=true)
+        // and the entry maps over the remote with before=false.
+        let (r_down, entry_new) = rebase_list_over_single(&r, &entry, true);
+        r = r_down;
+        for e in entry_new {
+            if !e.is_empty() {
+                rebuilt_group.push(e);
             }
         }
-        rebuilt_group.reverse();
+    }
+    rebuilt_group.reverse();
+    (rebuilt_group, r)
+}
+
+fn rebase_topdown(stack: &mut Vec<Vec<Step>>, remote: Vec<Step>) {
+    let old = std::mem::take(stack);
+    let mut r = remote;
+    let mut rebuilt: Vec<Vec<Step>> = Vec::with_capacity(old.len());
+    // Walk top (over the current doc) to bottom, group by group, so `r`
+    // carries down past everything already unwound above each group.
+    for group in old.into_iter().rev() {
+        let (rebuilt_group, r_down) = rebase_group(group, r);
+        r = r_down;
         if !rebuilt_group.is_empty() {
             rebuilt.push(rebuilt_group);
         }
