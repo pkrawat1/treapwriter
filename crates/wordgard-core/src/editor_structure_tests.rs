@@ -623,3 +623,124 @@ proptest! {
         }
     }
 }
+
+/// One raw change over `e`'s current doc: the `(at, del, text)` cuts that do
+/// not overlap an earlier one, snapped off surrogate pairs, as remote steps
+/// and undo inverses arrive (any sentinel in or out, balanced or not).
+fn raw_step(e: &Editor, cuts: &[(usize, usize, usize)], texts: &[String]) -> ChangeSet {
+    let len = e.len();
+    let mut cuts: Vec<(usize, usize, &str)> = cuts
+        .iter()
+        .map(|&(at, del, which)| {
+            let from = e.doc.snap(at % (len + 1));
+            let to = e.doc.snap((from + del).min(len));
+            (from, to, texts[which].as_str())
+        })
+        .collect();
+    cuts.sort_unstable();
+    let mut sections = Vec::new();
+    let mut pos = 0usize;
+    for (from, to, insert) in cuts {
+        if from < pos {
+            continue;
+        }
+        if from > pos {
+            sections.push(Section::Retain(from - pos));
+        }
+        sections.push(Section::Replace {
+            insert: insert.to_string(),
+            ins_len_u16: insert.encode_utf16().count(),
+            deleted: String::new(),
+            del_len_u16: to - from,
+            deleted_spans: Vec::new(),
+            insert_spans: None,
+        });
+        pos = to;
+    }
+    if len > pos {
+        sections.push(Section::Retain(len - pos));
+    }
+    ChangeSet { sections }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// The scope taken before a run of raw steps lands on a balanced doc
+    /// must make the scoped repair equal the full scan, whatever the steps
+    /// leave unbalanced. A second editor built the same way finds where each
+    /// step lands, since the scope is taken before any of them applies.
+    #[test]
+    fn scoped_repair_matches_full_scan_on_raw_steps(
+        init in init_text(),
+        table_at in 0usize..60,
+        steps in prop::collection::vec(
+            prop::collection::vec((0usize..80, 0usize..8, 0usize..6), 1..4),
+            1..5,
+        ),
+    ) {
+        let texts = [
+            String::from("x"),
+            String::new(),
+            String::from("\u{1F680}"),
+            format!("{SENTINEL_CLOSE}{SENTINEL_OPEN}"),
+            format!("{SENTINEL_OPEN}q{SENTINEL_CLOSE}"),
+            SENTINEL_CLOSE.to_string(),
+        ];
+        let build = || {
+            let mut e = Editor::new();
+            e.load(&init, 1);
+            let at = e.doc.snap(table_at % (e.len() + 1));
+            e.insert_table(at, 2, 2, 1, 0.0);
+            e
+        };
+        let (mut probe, mut e) = (build(), build());
+        prop_assert_eq!(e.structure_repair(), None);
+        let mut run_steps = Vec::new();
+        for cuts in &steps {
+            let cs = raw_step(&probe, cuts, &texts);
+            probe.apply_change(&cs, 1, true);
+            run_steps.push(Step::Replace(cs));
+        }
+        let _ = e.blocks(0, e.block_count());
+        let scope = e.repair_scope(&run_steps);
+        prop_assert!(scope.is_some());
+        for step in &run_steps {
+            if let Step::Replace(cs) = step {
+                e.apply_change(cs, 1, true);
+            }
+        }
+        let window = e.repair_window(scope);
+        prop_assert!(window.is_some());
+        prop_assert_eq!(e.structure_repair_in(window), e.structure_repair());
+    }
+
+    /// `repair_structure` checks its scoped scan against the full one in
+    /// every debug build, so these runs hold the two equal across collab,
+    /// undo and redo with tables and astral text, on top of the balance and
+    /// convergence checks in `run`.
+    #[test]
+    fn scoped_repair_matches_full_scan_across_collab_undo_redo(
+        init in init_text(),
+        ops in prop::collection::vec(op(2), 1..40),
+    ) {
+        run(&init, 2, ops);
+    }
+}
+
+/// The collab runs above prove nothing if every repair fell back to the
+/// full scan, or if no scoped one ever had anything to repair.
+#[test]
+fn collab_undo_redo_repairs_take_the_scoped_path() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    SCOPED_REPAIRS.with(|n| n.set((0, 0)));
+    let strategy = (init_text(), prop::collection::vec(op(2), 1..40));
+    let mut runner = TestRunner::deterministic();
+    for _ in 0..300 {
+        let (init, ops) = strategy.new_tree(&mut runner).unwrap().current();
+        run(&init, 2, ops);
+    }
+    let (scoped, repaired) = SCOPED_REPAIRS.with(|n| n.get());
+    assert!(scoped > 0 && repaired > 0, "scoped {scoped}, repaired {repaired}");
+}

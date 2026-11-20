@@ -388,6 +388,42 @@ impl StructureIndex {
         true
     }
 
+    /// The whole top-level blocks around `[from, to]`: the index of the first
+    /// one, where it opens (0 when none opens at or before `from`), and just
+    /// past the close of the one holding `to` (`to` itself when none does).
+    fn window(&self, from: usize, to: usize) -> (usize, usize, usize) {
+        let (a, w0) = match self.last_at_or_before(from) {
+            Some(j) => {
+                let r = self.root(j);
+                (r, self.entry(r).pos)
+            }
+            None => (0, 0),
+        };
+        let w1 = match self.last_at_or_before(to) {
+            Some(m) => {
+                let close = self.entry(self.root(m)).close;
+                if close >= to {
+                    close + 1
+                } else {
+                    to
+                }
+            }
+            None => to,
+        };
+        (a, w0, w1)
+    }
+
+    /// `window` for a caller outside the patch, as `(start, end)`. `None`
+    /// when the doc is not well formed, since depth then is not the
+    /// sentinel stack's and a root need not start at depth 0.
+    pub(crate) fn top_level_span(&self, from: usize, to: usize) -> Option<(usize, usize)> {
+        if !self.patchable {
+            return None;
+        }
+        let (_, w0, w1) = self.window(from, to);
+        Some((w0, w1))
+    }
+
     /// Structural patch: rescan whole top-level blocks around the edit. The
     /// window starts at a depth-0 open (or the doc start) and ends where the
     /// old sentinel stack was empty, so if the new text of the window also
@@ -401,25 +437,7 @@ impl StructureIndex {
         del: usize,
         ins: usize,
     ) -> bool {
-        let end = from + del;
-        let (a, w0) = match self.last_at_or_before(from) {
-            Some(j) => {
-                let r = self.root(j);
-                (r, self.entry(r).pos)
-            }
-            None => (0, 0),
-        };
-        let w1 = match self.last_at_or_before(end) {
-            Some(m) => {
-                let close = self.entry(self.root(m)).close;
-                if close >= end {
-                    close + 1
-                } else {
-                    end
-                }
-            }
-            None => end,
-        };
+        let (a, w0, w1) = self.window(from, from + del);
         let b = self.lower_bound(w1);
         let delta = ins as isize - del as isize;
         let w1_new = w1 as isize + delta;
