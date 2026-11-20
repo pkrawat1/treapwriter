@@ -379,14 +379,9 @@ impl Editor {
         // everything from there on survives untouched, balanced by
         // construction) rather than leave zero blocks.
         let (from, to) = {
-            let removed: Vec<usize> = self
-                .blocks
-                .positions()
-                .into_iter()
-                .filter(|&p| p >= from && p < to)
-                .collect();
+            let removed = self.blocks.in_range(from, to);
             if !removed.is_empty() && removed.len() >= self.blocks.len() {
-                let last_open = *removed.last().unwrap();
+                let last_open = removed.last().unwrap().0;
                 (from, last_open.max(from).min(to))
             } else {
                 (from, to)
