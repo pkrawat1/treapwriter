@@ -5,6 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
+import { EditorView } from '../../../web/src/view.js';
+import { HeightMap } from '../../../web/src/canvas/heightmap.js';
+
 const require = createRequire(import.meta.url);
 const { WgEditor } = require('../pkg-node/wordgard_wasm.js');
 
@@ -46,4 +49,71 @@ test('own receives report nothing changed; a local edit retires the splice', () 
   assert.deepEqual(e.lastBlockSplice(), [0, 0, 0]);
   e.applyEdit(content(1), content(1), 'Y', 1, 0, -1);
   assert.equal(e.lastBlockSplice(), null);
+});
+
+// "hel" + a 1x2 table + "lo": the table nests inside the paragraph, so the
+// text after it belongs to block 0 while `blockAt` there names the last cell.
+function splitByTable() {
+  const local = new WgEditor();
+  local.load('hello', 1);
+  local.insertTable(3, 1, 2, 1, 0);
+  const peer = new WgEditor();
+  peer.load('hello', 1);
+  const mine = local.collabSendable().batch;
+  peer.collabReceive(mine, false, []);
+  local.collabReceive(mine, true, []);
+  return [local, peer];
+}
+
+function fakeView(ed) {
+  const v = {
+    editor: ed,
+    heightMap: new HeightMap(ed.blockCount(), 20),
+    _layoutCache: new Map(),
+    _docRev: 0,
+    _editSeq: 0,
+    _theme: { lineHeight: 20 },
+    sel: { anchor: 0, head: 0 },
+    stickyMarks: null,
+    _visibleFirst: 0,
+    _visibleLineData: [],
+    authorId: () => 1,
+    _scrollCaretIntoView() {},
+    _restartBlink() {},
+    _runInputRules() {},
+    refresh() {},
+    _fireTransaction() {},
+    onCaret() {},
+  };
+  for (const m of [
+    '_invalidateAll',
+    '_invalidateEditedBlocks',
+    '_invalidateRemoteEdit',
+    'applyRemote',
+    '_commitEdit',
+    '_pastBlockAt',
+    '_lineDataFor',
+  ]) {
+    v[m] = EditorView.prototype[m].bind(v);
+  }
+  for (let i = 0; i < ed.blockCount(); i++) v._layoutCache.set(i, { rev: 0 });
+  return v;
+}
+
+test('text after a nested table reports and relayouts the block that owns it', () => {
+  const [local, peer] = splitByTable();
+  assert.equal(local.blocks(0, 1)[0].text, 'hello');
+  const v = fakeView(local);
+  // Between the "l" and the "o", before the root's close.
+  const pos = peer.len() - 2;
+  peer.applyEdit(pos, pos, 'X', 2, 0, -1);
+  v.applyRemote(local.collabReceive(peer.collabSendable().batch, false, [0, 0]));
+  assert.equal(local.blocks(0, 1)[0].text, 'hellXo');
+  assert.equal(local.lastBlockSplice()[0], 0);
+  assert.ok(!v._layoutCache.has(0), 'remote');
+
+  for (let i = 0; i < local.blockCount(); i++) v._layoutCache.set(i, { rev: 0 });
+  v._commitEdit(pos + 1, pos + 1, 'Y');
+  assert.equal(local.blocks(0, 1)[0].text, 'hellXYo');
+  assert.ok(!v._layoutCache.has(0), 'local');
 });
