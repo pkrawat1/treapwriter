@@ -121,29 +121,51 @@ enum Op {
         rows: usize,
         cols: usize,
     },
+    Kind {
+        client: usize,
+        at: usize,
+        kind: BlockKind,
+    },
     Undo(usize),
     Redo(usize),
     Sync(usize),
 }
 
-fn text() -> impl Strategy<Value = String> {
-    prop::collection::vec(
-        prop::sample::select(vec!["a", "bc", "\u{e9}", "\u{1F680}", "\n", " "]),
-        0..5,
-    )
-    .prop_map(|v| v.concat())
+/// Typed text. `astral` adds a surrogate-pair char; the two-client run leaves
+/// it out because rebasing concurrent astral inserts can split a surrogate
+/// pair and panic in `ChangeSet` composition, a bug that predates the index.
+fn text(astral: bool) -> impl Strategy<Value = String> {
+    let mut alphabet = vec!["a", "bc", "\u{e9}", "\n", " "];
+    if astral {
+        alphabet.push("\u{1F680}");
+    }
+    prop::collection::vec(prop::sample::select(alphabet), 0..5).prop_map(|v| v.concat())
 }
 
-fn op() -> impl Strategy<Value = Op> {
+fn op(clients: usize, astral: bool) -> impl Strategy<Value = Op> {
+    let c = 0..clients;
     prop_oneof![
-        6 => (0..2usize, 0..400usize, 0..6usize, text())
+        6 => (c.clone(), 0..400usize, 0..6usize, text(astral))
             .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
-        1 => (0..2usize, 0..400usize, 1..3usize, 1..3usize)
+        // Wide deletes span several blocks, tables included.
+        1 => (c.clone(), 0..400usize, 6..80usize, text(astral))
+            .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
+        1 => (c.clone(), 0..400usize, 1..3usize, 1..3usize)
             .prop_map(|(client, at, rows, cols)| Op::Table { client, at, rows, cols }),
-        1 => (0..2usize).prop_map(Op::Undo),
-        1 => (0..2usize).prop_map(Op::Redo),
-        2 => (0..2usize).prop_map(Op::Sync),
+        1 => (c.clone(), 0..400usize, 0..4u8)
+            .prop_map(|(client, at, kind)| Op::Kind { client, at, kind }),
+        1 => c.clone().prop_map(Op::Undo),
+        1 => c.clone().prop_map(Op::Redo),
+        2 => c.prop_map(Op::Sync),
     ]
+}
+
+fn init_text() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop::sample::select(vec!["ab", "\n", "\u{1F680}", "xyz"]),
+        0..12,
+    )
+    .prop_map(|v| v.concat())
 }
 
 fn sync(client: &mut Editor, server: &mut CollabServer, author: AuthorId) {
@@ -161,57 +183,85 @@ fn sync(client: &mut Editor, server: &mut CollabServer, author: AuthorId) {
     }
 }
 
+/// Apply `ops` to clients that all start from `init`, checking the touched
+/// client's index after every op.
+fn run(init: &str, clients: usize, ops: Vec<Op>) {
+    let mut server = CollabServer::new();
+    let mut clients: Vec<Editor> = (0..clients).map(|_| Editor::new()).collect();
+    for c in clients.iter_mut() {
+        c.load(init, 0);
+        c.collab_join(server.version());
+        check(c);
+    }
+    let mut t = 1.0;
+    for op in ops {
+        t += 1.0;
+        let touched = match op {
+            Op::Edit {
+                client,
+                at,
+                del,
+                text,
+            } => {
+                let c = &mut clients[client];
+                let from = at % (c.len() + 1);
+                let to = (from + del).min(c.len());
+                c.apply_edit(from, to, &text, client as AuthorId + 1, t, None);
+                client
+            }
+            Op::Table {
+                client,
+                at,
+                rows,
+                cols,
+            } => {
+                let c = &mut clients[client];
+                let at = at % (c.len() + 1);
+                c.insert_table(at, rows, cols, client as AuthorId + 1, t);
+                client
+            }
+            Op::Kind { client, at, kind } => {
+                let c = &mut clients[client];
+                let at = at % (c.len() + 1);
+                c.set_block_kind(at, at, kind, client as AuthorId + 1, t);
+                client
+            }
+            Op::Undo(client) => {
+                clients[client].undo();
+                client
+            }
+            Op::Redo(client) => {
+                clients[client].redo();
+                client
+            }
+            Op::Sync(client) => {
+                sync(&mut clients[client], &mut server, client as AuthorId + 1);
+                client
+            }
+        };
+        check(&clients[touched]);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
+    /// Remote steps reach `apply_change` rebased and possibly split into
+    /// several `Replace` sections, each patched in turn.
     #[test]
-    fn patched_index_matches_full_rebuild(
-        init in prop::collection::vec(prop::sample::select(vec!["ab", "\n", "\u{1F680}", "xyz"]), 0..12),
-        ops in prop::collection::vec(op(), 1..25),
+    fn patched_index_matches_full_rebuild_across_collab(
+        init in init_text(),
+        ops in prop::collection::vec(op(2, false), 1..25),
     ) {
-        let init = init.concat();
-        let mut server = CollabServer::new();
-        let mut clients = [Editor::new(), Editor::new()];
-        for (i, c) in clients.iter_mut().enumerate() {
-            c.load(&init, 0);
-            c.collab_join(server.version());
-            let _ = i;
-        }
-        for c in &clients {
-            check(c);
-        }
-        let mut t = 1.0;
-        for op in ops {
-            t += 1.0;
-            let touched = match op {
-                Op::Edit { client, at, del, text } => {
-                    let c = &mut clients[client];
-                    let from = at % (c.len() + 1);
-                    let to = (from + del).min(c.len());
-                    c.apply_edit(from, to, &text, client as AuthorId + 1, t, None);
-                    client
-                }
-                Op::Table { client, at, rows, cols } => {
-                    let c = &mut clients[client];
-                    let at = at % (c.len() + 1);
-                    c.insert_table(at, rows, cols, client as AuthorId + 1, t);
-                    client
-                }
-                Op::Undo(client) => {
-                    clients[client].undo();
-                    client
-                }
-                Op::Redo(client) => {
-                    clients[client].redo();
-                    client
-                }
-                Op::Sync(client) => {
-                    sync(&mut clients[client], &mut server, client as AuthorId + 1);
-                    client
-                }
-            };
-            check(&clients[touched]);
-        }
+        run(&init, 2, ops);
+    }
+
+    #[test]
+    fn patched_index_matches_full_rebuild_with_astral_text(
+        init in init_text(),
+        ops in prop::collection::vec(op(1, true), 1..25),
+    ) {
+        run(&init, 1, ops);
     }
 }
 

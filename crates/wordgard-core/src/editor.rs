@@ -87,11 +87,11 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
 }
 
 /// The block-structure index, valid while `revision == doc_revision`.
-/// `apply_change` patches a valid index per `Replace` and carries it across
-/// its revision bump, so typing never pays the full-document rescan; `load`
-/// and any patch the index refuses leave it stale for a full rebuild on the
-/// next read. Block *kind* changes (`set_kind`) move no sentinel, so they
-/// don't touch it.
+/// `load` builds it from the spans it writes, and `apply_change` patches it
+/// per `Replace` and carries it across its revision bump, so neither loading
+/// nor typing pays a full-document rescan. A patch the index refuses leaves
+/// it stale for a full rebuild on the next read. Block *kind* changes
+/// (`set_kind`) move no sentinel, so they don't touch it.
 #[derive(Default)]
 struct StructureCache {
     revision: u64,
@@ -1123,8 +1123,8 @@ impl Editor {
     ///
     /// Depth and close matching come from the structure index, which edits
     /// patch in place (see `StructureCache`), so a viewport call costs
-    /// O(viewport) even right after an edit; only a fresh `load` or an edit
-    /// the patch refuses pays a whole-document scan.
+    /// O(viewport) even right after an edit; only an edit the patch refuses
+    /// pays a whole-document scan.
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
         let cache = self.structure_cache();
         let entries = cache.index.range(from_idx, to_idx);
