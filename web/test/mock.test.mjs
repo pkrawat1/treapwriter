@@ -1117,6 +1117,21 @@ describe('undo coalescing and limit (core parity)', () => {
     assert.equal(ed.text(0, ed.len()), 'ab');
   });
 
+  test('undo of a range delete restores the kinds of the lines it merged away', () => {
+    const ed = new WgEditor();
+    ed.load('a\nb\nc', 1);
+    ed.setBlockKind(2, 2, BLOCK_KINDS.H1, 1, 0);
+    ed.setBlockKind(4, 4, BLOCK_KINDS.BULLET, 1, 0);
+    const kinds = () => [0, 1, 2].slice(0, ed.blockCount()).map((i) => ed.blockKind(i));
+    assert.deepEqual(kinds(), [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.H1, BLOCK_KINDS.BULLET]);
+
+    ed.applyEdit(1, 4, '', 1, 10);
+    assert.equal(ed.text(0, ed.len()), 'ac');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'a\nb\nc');
+    assert.deepEqual(kinds(), [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.H1, BLOCK_KINDS.BULLET]);
+  });
+
   test('setUndoLimit keeps only the newest presses', () => {
     const ed = new WgEditor();
     ed.load('', 1);

@@ -98,13 +98,13 @@
 //   - Undoing a deletion that removed a table (or undoing the insertTable
 //     half of a Task 6 structural-op rebuild) restores the original TEXT and
 //     per-author attribution exactly (plain `applyEdit`-undo, see
-//     `_applyUndoEntry`) but NOT the table's structural markup: `spliceKinds`
-//     always resets re-inserted lines to PARAGRAPH (it has no memory of
-//     "this used to be CELL"), and `this.tables` is never repopulated by
-//     undo/redo (only `insertTable()` itself pushes a registration). A
-//     restored table therefore reads back as plain paragraphs, one per old
-//     line, not as a re-nested TABLE/ROW/CELL tree. This is a mock-only gap
-//     now: the real core records the kinds and marks a range delete destroys
+//     `_applyUndoEntry`) but NOT the table's structural markup: the edit's
+//     undo entry restores the kinds of the lines it merged away, except
+//     CELL, and `this.tables` is never repopulated by undo/redo (only
+//     `insertTable()` itself pushes a registration). A restored table
+//     therefore reads back as plain paragraphs, one per old line, not as a
+//     re-nested TABLE/ROW/CELL tree. This is a mock-only gap now: the real
+//     core records the kinds and marks a range delete destroys
 //     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
 //     (and heading/list) kinds and `docHash()` round-trips (pinned by
 //     crates/wordgard-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
@@ -632,6 +632,10 @@ export class WgEditor {
     // spec §10.5. marksAt() already implements exactly that lookup.
     const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
     const insertRuns = text.length ? [{ author: authorId, len: text.length, marks: effMarks }] : [];
+    // Lines whose opening newline sits in [from, to): spliceKinds drops their
+    // kinds, so undo needs them back (the core's deletion_restore_steps).
+    const firstLine = lineIndexOf(this.lineStarts, from);
+    const deletedKinds = this.kinds.slice(firstLine + 1, lineIndexOf(this.lineStarts, to) + 1);
     const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
@@ -640,6 +644,7 @@ export class WgEditor {
       insertedMarks: effMarks,
       deletedText,
       deletedSpans,
+      deletedKinds,
       author: authorId,
       timeMs,
     });
@@ -704,6 +709,12 @@ export class WgEditor {
     }
     const to = entry.from + entry.insertedText.length;
     this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans);
+    // CELL stays a paragraph: undo never re-registers the table in
+    // `this.tables`, and a CELL line outside one has no ROW to sit in.
+    const head = lineIndexOf(this.lineStarts, entry.from);
+    (entry.deletedKinds || []).forEach((k, i) => {
+      if (k !== BLOCK_KINDS.CELL) this.kinds[head + 1 + i] = k;
+    });
     this._afterCommit(entry.from, entry.insertedText.length, entry.deletedText, entry.author, Date.now(), entry.insertedText);
     return entry.from + entry.deletedText.length;
   }
