@@ -1516,10 +1516,35 @@ export class EditorView {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
     this._editSeq++;
-    this._invalidateAll();
+    this._invalidateRemoteEdit();
     this.refresh(); // re-renders lines (doc changed) and caret/selection together
     this._fireTransaction('remote');
     this.onCaret({ ...this.sel });
+  }
+
+  // The editor's `lastBlockSplice()` names the blocks the receive changed,
+  // so a peer's edit splices the HeightMap like a local one and the local
+  // scroll offset keeps every other measured height. It is null when
+  // something else changed the doc since the receive (the demo bot edits
+  // locally, then calls `applyRemote`), and the view then resets.
+  _invalidateRemoteEdit() {
+    const splice = this.editor.lastBlockSplice?.();
+    if (!splice) {
+      this._invalidateAll();
+      return;
+    }
+    const [first, oldLen, newLen] = splice;
+    const newCount = this.editor.blockCount();
+    const oldCount = newCount - newLen + oldLen;
+    if (oldCount !== this.heightMap.count) {
+      this._invalidateAll();
+      return;
+    }
+    if (oldLen === newLen) {
+      for (let b = first; b < first + newLen; b++) this._layoutCache.delete(b);
+      return;
+    }
+    this._invalidateEditedBlocks(first, first + oldLen - 1, oldCount, newCount);
   }
 
   // --- keyboard ---------------------------------------------------------------
