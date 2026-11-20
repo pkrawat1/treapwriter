@@ -9,6 +9,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { WgEditor } from '../src/mock-editor.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from '../src/clipboard.js';
+import { blockContentStart } from '../src/block-pos.js';
 
 // Block kinds / mark bits (frozen contract) — spelled out here so the tests
 // read against named constants, not bare magic numbers.
@@ -338,6 +339,41 @@ describe('selectionToIR', () => {
   });
   test('an empty (collapsed) selection yields no blocks', () => {
     assert.deepEqual(selectionToIR(seed(), 5, 5), []);
+  });
+
+  // Regression: clipboard.js carried its own copy of the pre-fix
+  // blockContentStart whose sentinel skip had no ownership guard, so an empty
+  // block's start resolved into the NEXT non-empty block. Every empty block
+  // in the selection then rescanned the whole run of blanks after it, and the
+  // column math for an empty first block came out negative.
+  test('a selection starting at an empty block: exact IR, and no rescan of the blank run', () => {
+    const blanks = 40;
+    const ed = new WgEditor();
+    ed.load(`ab\n${'\n'.repeat(blanks)}cd`, 1);
+    let probes = 0;
+    const counted = new Proxy(ed, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop);
+        if (prop === 'textContent') return (...args) => (probes++, value.apply(target, args));
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const from = blockContentStart(ed, 1);
+    const to = blockContentStart(ed, blanks + 1) + 1; // through the "c"
+    const ir = selectionToIR(counted, from, to);
+    const expected = [
+      ...Array.from({ length: blanks }, () => ({ kind: PARAGRAPH, inlines: [] })),
+      { kind: PARAGRAPH, inlines: [{ text: 'c', marks: 0 }] },
+    ];
+    assert.deepEqual(ir, expected);
+    assert.ok(probes <= 3 * (blanks + 1), `${probes} textContent probes for ${blanks + 1} blocks`);
+  });
+
+  test('an empty block selected on its own yields one empty block, not a phantom inline', () => {
+    const ed = new WgEditor();
+    ed.load('ab\n\ncd', 1);
+    const at = blockContentStart(ed, 1);
+    assert.deepEqual(selectionToIR(ed, at, at + 1), [{ kind: PARAGRAPH, inlines: [] }]);
   });
 });
 
