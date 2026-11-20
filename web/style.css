@@ -466,6 +466,8 @@ label.inline {
   top: 0;
   width: 6px;
   cursor: col-resize;
+  /* Same reason as .wg-image-handle: a touch drag here is a resize. */
+  touch-action: none;
   background: transparent;
 }
 
