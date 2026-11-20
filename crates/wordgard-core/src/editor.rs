@@ -227,10 +227,7 @@ impl Editor {
         self.doc = Doc::from_str(&content);
         self.authors = AuthorTree::new(TREE_SEED);
         self.authors.seed_initial(self.doc.len(), author);
-        self.blocks = BlockTree::new();
-        for pos in open_positions {
-            self.blocks.insert(pos, PARAGRAPH);
-        }
+        self.blocks = BlockTree::from_sorted(open_positions.into_iter().map(|p| (p, PARAGRAPH)));
         self.history.clear();
         self.collab.reset(author);
         self.log.clear();
