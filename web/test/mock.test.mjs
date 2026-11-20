@@ -626,6 +626,32 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
     assert.equal(alice.docHash(), bob.docHash());
   });
 
+  // The core sends one uniform Mark step per prior run; the mock used to
+  // restore the runs locally and send nothing, so peers kept the toggle.
+  test('undo of a toggle over mixed marks reaches the peer and both sides converge', () => {
+    const server = new WgServer();
+    const alice = new WgEditor();
+    const bob = new WgEditor();
+    alice.load('hello world', 0);
+    bob.load('hello world', 0);
+    const sync = (from, to) => {
+      const s = from.collabSendable();
+      if (!s) return;
+      server.tryReceive(s.version, s.batch);
+      from.collabReceive(s.batch, true, []);
+      for (const batch of server.changesSince(to.collabVersion())) to.collabReceive(batch, false, []);
+    };
+
+    alice.toggleMark(0, 3, 1, true, 1, 1); // "hel" bold
+    alice.toggleMark(0, 8, 1, true, 1, 2); // "hello wo" bold over mixed runs
+    sync(alice, bob);
+    alice.undo();
+    sync(alice, bob);
+
+    assert.equal(alice.docHash(), bob.docHash());
+    assert.deepEqual(bob.blocks(0, 1)[0].spans, alice.blocks(0, 1)[0].spans);
+  });
+
   test('a remote mark op is position-shifted through a local unconfirmed insert', () => {
     const ed = new WgEditor();
     ed.load('hello world', 0);

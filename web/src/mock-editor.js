@@ -34,10 +34,10 @@
 //     skipped when folding). This is a documented mock-only limitation; the real
 //     WASM build implements the frozen mapping rule exactly.
 //   - Undo of a `toggleMark` restores the exact prior per-position bit-runs
-//     locally, but that "mixed runs" restore isn`t representable as a single wire
-//     `{mark, on}` step, so it is NOT re-sent to collab peers (documented mock
-//     limitation). Redo of a mark op IS just the original uniform toggle, so it
-//     re-syncs normally.
+//     and sends peers one uniform `{mark, on}` step per run, as the core does.
+//     Redo of a mark op is just the original uniform toggle. The runs' lengths
+//     are not remapped through remote edits that land inside them before the
+//     undo (same approximation as the previous bullet).
 //   - `Batch.author` is one author per batch (matches the Rust struct). A single
 //     WgEditor used by several authors locally (index.html's user switcher) can
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
@@ -691,10 +691,16 @@ export class WgEditor {
   _applyUndoEntry(entry) {
     if (entry.kind === 'mark') {
       this._restoreMarkRuns(entry.from, entry.mark, entry.prevRuns);
-      // Local-only: restoring possibly-mixed prev bit-runs isn't expressible as a
-      // single wire {mark, on} step, so it does not go through _afterMarkCommit /
-      // _unconfirmed (documented mock limitation — see file header). It still gets
-      // a change-log entry so the undo is visible locally.
+      // Mixed prior runs are not one wire {mark, on} step, so peers get one
+      // uniform step per run, as the core sends them. One log entry covers
+      // the whole undo.
+      const timeMs = Date.now();
+      let pos = entry.from;
+      for (const [len, bit] of entry.prevRuns) {
+        const step = { from: pos, to: pos + len, mark: entry.mark, on: bit };
+        this._unconfirmed.push({ kind: 'mark', ...step, author: entry.author, timeMs });
+        pos += len;
+      }
       this.logEntries.push({
         kind: 'mark',
         author: entry.author,
