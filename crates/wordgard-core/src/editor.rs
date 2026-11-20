@@ -2199,6 +2199,43 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+        /// Raw multi-section changes, as remote steps arrive, may move any
+        /// sentinel and need not stay balanced: each section must patch,
+        /// splice, or fall back to a rescan, and never serve a wrong cache.
+        #[test]
+        fn multi_section_changes_keep_cache_exact(
+            rounds in proptest::collection::vec(
+                proptest::collection::vec((0usize..80, 0usize..4, 0usize..5), 1..4),
+                1..8,
+            ),
+        ) {
+            let texts = [
+                String::from("x"),
+                String::new(),
+                String::from("yz"),
+                format!("{SENTINEL_CLOSE}{SENTINEL_OPEN}"),
+                format!("{SENTINEL_OPEN}q{SENTINEL_CLOSE}"),
+            ];
+            let mut e = Editor::new();
+            e.load("one\ntwo three\n\nfour\nfive", 1);
+            e.insert_table(9, 2, 2, 1, 0.0);
+            for round in rounds {
+                let _ = e.blocks(0, e.block_count());
+                let mut cs = ChangeSet::replace(e.len(), 0, 0, "");
+                for (at, del, which) in round {
+                    let len = cs.len_after();
+                    let from = at % (len + 1);
+                    let to = (from + del).min(len);
+                    cs = cs.compose(&ChangeSet::replace(len, from, to, &texts[which]));
+                }
+                e.apply_change(&cs, 1, true);
+                assert_cache_matches_rescan(&e);
+            }
+        }
+    }
+
+    proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
         /// Whatever a patched cache serves must equal a full rescan.
         #[test]
