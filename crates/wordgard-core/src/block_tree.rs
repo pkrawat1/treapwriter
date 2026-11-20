@@ -173,6 +173,45 @@ impl BlockTree {
         pos.checked_add(1).and_then(|p| self.first_at_or_after(p))
     }
 
+    /// Open position of the `index`-th block in document order.
+    pub fn nth(&self, mut index: usize) -> Option<usize> {
+        let (mut t, mut base) = (self.root, 0);
+        while t != NIL {
+            let n = &self.nodes[t as usize];
+            let left = self.size(n.left);
+            if index < left {
+                t = n.left;
+                continue;
+            }
+            let abs = base + self.sum(n.left) + n.gap;
+            if index == left {
+                return Some(abs);
+            }
+            index -= left + 1;
+            base = abs;
+            t = n.right;
+        }
+        None
+    }
+
+    /// Number of blocks whose open token lies before `pos`; for an open
+    /// position, its block's index.
+    pub fn rank(&self, pos: usize) -> usize {
+        let (mut t, mut base, mut count) = (self.root, 0, 0);
+        while t != NIL {
+            let n = &self.nodes[t as usize];
+            let abs = base + self.sum(n.left) + n.gap;
+            if abs < pos {
+                count += self.size(n.left) + 1;
+                base = abs;
+                t = n.right;
+            } else {
+                t = n.left;
+            }
+        }
+        count
+    }
+
     /// All `(pos, kind)` pairs whose open token lies within `[from, to)`.
     pub fn in_range(&self, from: usize, to: usize) -> Vec<(usize, u8)> {
         let mut out = Vec::new();
@@ -503,7 +542,12 @@ mod tests {
         assert_eq!(t.positions(), expect);
         assert_eq!(t.len(), n.0.len());
         assert_eq!(t.is_empty(), n.0.is_empty());
+        for (i, &p) in expect.iter().enumerate() {
+            assert_eq!(t.nth(i), Some(p), "nth({i})");
+        }
+        assert_eq!(t.nth(expect.len()), None);
         for &p in probe {
+            assert_eq!(t.rank(p), n.0.range(..p).count(), "rank({p})");
             assert_eq!(t.kind_at(p), n.0.get(&p).copied(), "kind_at({p})");
             assert_eq!(
                 t.open_at_or_before(p),

@@ -85,20 +85,34 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     }
 }
 
-/// Cached result of the sentinel-structure scan (`compute_depths` +
-/// `compute_closes`), keyed by `doc_revision` so `blocks()`/`block_at` don't
-/// re-walk the whole rope on every call when nothing has changed since the
-/// last one — a real cost once docs/renders get large (see perf audit notes
-/// in tests/perf.rs). Invalidated whenever `doc_revision` is bumped, which
-/// happens exactly where sentinel positions can move: `apply_change` and
-/// `load`. Block *kind* changes (`set_kind`) don't move sentinels, so they
-/// don't need to invalidate this.
+/// Per-block results of the sentinel-structure scan (`compute_structure`),
+/// indexed by block order and keyed by `doc_revision` so `blocks()` does not
+/// re-walk the whole rope on every call (see the perf audit notes in
+/// tests/perf.rs). `apply_change` patches it in place across edits that move
+/// no sentinel, which is nearly every keystroke; any other edit, and `load`,
+/// leave it stale for a rescan. Block *kind* changes (`set_kind`) don't move
+/// sentinels, and opens are read from the `BlockTree`, so neither needs it
+/// invalidated.
 #[derive(Default)]
 struct StructureCache {
     revision: u64,
-    positions: Vec<usize>,
     depths: Vec<usize>,
-    closes: Vec<usize>,
+    /// Close position minus open position, 0 for an OPEN with no matching
+    /// CLOSE. Relative, so an edit before a block leaves its entry alone.
+    spans: Vec<usize>,
+    /// Index of the nearest enclosing block, or `NO_PARENT`.
+    parents: Vec<u32>,
+}
+
+const NO_PARENT: u32 = u32::MAX;
+
+impl StructureCache {
+    fn close_of(&self, index: usize, open: usize) -> usize {
+        match self.spans[index] {
+            0 => 0,
+            span => open + span,
+        }
+    }
 }
 
 /// The editor kernel.
@@ -196,6 +210,7 @@ impl Editor {
         let mut sections = Vec::with_capacity(cs.sections.len());
         let mut pos = 0usize; // position in the doc as mutated so far
         let mut changed = false;
+        let mut cache_fresh = self.structure_cache.borrow().revision == self.doc_revision;
         for s in &cs.sections {
             match s {
                 Section::Retain(n) => {
@@ -214,9 +229,14 @@ impl Editor {
                     if *del_len_u16 > 0 || *ins_len_u16 > 0 {
                         changed = true;
                     }
-                    self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
-
                     let removed_text = self.doc.remove(from, to);
+                    if cache_fresh && (*del_len_u16 > 0 || *ins_len_u16 > 0) {
+                        let has_sentinel = |t: &str| t.contains([SENTINEL_OPEN, SENTINEL_CLOSE]);
+                        cache_fresh = !has_sentinel(insert)
+                            && !has_sentinel(&removed_text)
+                            && self.patch_structure_cache(from, to, *ins_len_u16);
+                    }
+                    self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     if !insert.is_empty() {
                         self.doc.insert_raw(from, insert);
                     }
@@ -270,6 +290,9 @@ impl Editor {
         }
         if changed {
             self.doc_revision += 1;
+            if cache_fresh {
+                self.structure_cache.borrow_mut().revision = self.doc_revision;
+            }
         }
         ChangeSet { sections }
     }
@@ -645,9 +668,9 @@ impl Editor {
 
         let touched: Vec<usize> = self
             .blocks
-            .positions()
+            .in_range(first_open, last_open + 1)
             .into_iter()
-            .filter(|&p| p >= first_open && p <= last_open)
+            .map(|(p, _)| p)
             .collect();
 
         let mut changed = false;
@@ -1053,46 +1076,34 @@ impl Editor {
 
     /// Block kind at `index` (clamped: out-of-range reads as paragraph).
     pub fn block_kind(&self, index: usize) -> BlockKind {
-        let cache = self.structure_cache();
-        cache
-            .positions
-            .get(index)
-            .and_then(|&p| self.blocks.kind_at(p))
+        self.blocks
+            .nth(index)
+            .and_then(|p| self.blocks.kind_at(p))
             .unwrap_or(PARAGRAPH)
     }
 
     /// Index of the block containing content position `pos`.
     pub fn block_at(&self, pos: usize) -> usize {
-        let cache = self.structure_cache();
-        let open = self.blocks.open_at_or_before(pos.min(self.doc.len()));
-        match open {
-            Some(p) => cache.positions.iter().position(|&q| q == p).unwrap_or(0),
-            None => 0,
-        }
+        self.blocks
+            .open_at_or_before(pos.min(self.doc.len()))
+            .map_or(0, |p| self.blocks.rank(p))
     }
 
     /// Blocks `[from_idx, to_idx)`: kind + text (sentinels stripped) +
     /// authorship+marks spans over the block's inner content.
     ///
-    /// The sentinel-structure scan (`compute_depths`/`compute_closes`) is
-    /// O(doc length), not O(viewport) — nesting depth/close-matching is
-    /// inherently a whole-structure property, not a per-position one. What
-    /// *is* viewport-bound (and was the actual per-render cost before this
-    /// cache) is re-running that scan on every call: `structure_cache()`
-    /// memoizes it by `doc_revision`, so repeated `blocks()` calls between
-    /// edits (typical render-on-scroll) cost O(viewport) as the doc-comment
-    /// promises, and the O(doc length) scan happens at most once per edit.
+    /// Depth and close-matching are whole-structure properties, so they come
+    /// from `structure_cache()`: a full rope scan only after an edit that
+    /// moved a sentinel, otherwise patched in place by `apply_change`. The
+    /// rest of a call is O(viewport · log n).
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
         let cache = self.structure_cache();
-        let positions = &cache.positions;
-        let depths = &cache.depths;
-        let closes = &cache.closes;
-        let to_idx = to_idx.min(positions.len());
+        let to_idx = to_idx.min(cache.depths.len());
         let from_idx = from_idx.min(to_idx);
         let mut out = Vec::with_capacity(to_idx - from_idx);
         for i in from_idx..to_idx {
-            let open_pos = positions[i];
-            let close_pos = closes[i];
+            let Some(open_pos) = self.blocks.nth(i) else { break };
+            let close_pos = cache.close_of(i, open_pos);
             let kind = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
             let inner_from = (open_pos + 1).min(self.doc.len());
             let inner_to = close_pos.max(inner_from).min(self.doc.len());
@@ -1107,97 +1118,99 @@ impl Editor {
                 kind,
                 text,
                 spans,
-                depth: depths[i],
+                depth: cache.depths[i],
             });
         }
         out
     }
 
-    /// Returns the memoized `(positions, depths, closes)` triple for the
-    /// current `doc_revision`, recomputing it first if stale. See
-    /// `StructureCache`.
+    /// Returns the `StructureCache` for the current `doc_revision`,
+    /// rescanning the rope first if stale.
     fn structure_cache(&self) -> std::cell::Ref<'_, StructureCache> {
         let stale = self.structure_cache.borrow().revision != self.doc_revision;
         if stale {
-            let positions = self.blocks.positions();
-            let depths = self.compute_depths(&positions);
-            let closes = self.compute_closes(&positions);
-            *self.structure_cache.borrow_mut() = StructureCache {
-                revision: self.doc_revision,
-                positions,
-                depths,
-                closes,
-            };
+            let mut fresh = self.compute_structure(&self.blocks.positions());
+            fresh.revision = self.doc_revision;
+            *self.structure_cache.borrow_mut() = fresh;
         }
         self.structure_cache.borrow()
     }
 
-    /// Nesting depth (0 = top level) for every entry in `positions`, in the
-    /// same order — one pass over the rope's sentinel structure. `positions`
-    /// must be `self.blocks.positions()` (ascending open-token order), which
-    /// is also the order sentinel `OPEN`s appear in the rope, so a single
-    /// scan with a running depth counter suffices (no per-position lookup).
-    fn compute_depths(&self, positions: &[usize]) -> Vec<usize> {
-        let mut out = Vec::with_capacity(positions.len());
-        let mut depth = 0usize;
-        let mut idx = 0usize;
-        let mut unit = 0usize;
-        for ch in self.doc.to_string().chars() {
-            if idx >= positions.len() {
-                break;
-            }
-            match ch {
-                SENTINEL_OPEN => {
-                    if unit == positions[idx] {
-                        out.push(depth);
-                        idx += 1;
-                    }
-                    depth += 1;
-                }
-                SENTINEL_CLOSE => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            unit += ch.len_utf16();
+    /// Keeps a fresh `StructureCache` valid across a `Replace` of
+    /// `[from, to)` by `ins_len` units that removes and inserts no sentinel.
+    /// Depths and parents cannot change then, later blocks' opens move with
+    /// the `BlockTree`, and the only spans that change are those of the
+    /// blocks enclosing the edit: at most `MAX_DEPTH` of them, found by
+    /// walking up from the nearest open. Must run before the `BlockTree` is
+    /// rebased, while it still holds pre-edit positions. Returns false when
+    /// the cache cannot be patched and must be rescanned instead.
+    fn patch_structure_cache(&self, from: usize, to: usize, ins_len: usize) -> bool {
+        let mut cache = self.structure_cache.borrow_mut();
+        if cache.depths.len() != self.blocks.len() {
+            return false;
         }
-        out
+        let Some(open) = self.blocks.open_at_or_before(from) else {
+            return true;
+        };
+        let mut i = self.blocks.rank(open);
+        loop {
+            let Some(o) = self.blocks.nth(i) else {
+                return false;
+            };
+            let span = cache.spans[i];
+            if o < from && o + span >= to {
+                cache.spans[i] = span + ins_len - (to - from);
+            }
+            match cache.parents[i] {
+                NO_PARENT => return true,
+                p => i = p as usize,
+            }
+        }
     }
 
-    /// Matching `SENTINEL_CLOSE` position for every entry in `positions`, in
-    /// the same order. A block's close is *not* generally "the next open
-    /// minus one" once containers nest (that only held in stage-1's flat
-    /// model, where every block was a top-level sibling) — it is whichever
-    /// `CLOSE` balances this block's own `OPEN` at the same depth, found via
-    /// a stack of open positions as the rope is scanned once.
-    fn compute_closes(&self, positions: &[usize]) -> Vec<usize> {
-        let mut out = vec![0usize; positions.len()];
-        let mut idx_stack: Vec<usize> = Vec::new(); // indices into `positions`
-        let mut next_idx = 0usize;
+    /// One pass over the rope's sentinels for the blocks at `positions`
+    /// (ascending, which is also the order their OPENs appear in the rope):
+    /// each block's depth, its span to the CLOSE that balances its own OPEN
+    /// (once containers nest, not "the next open minus one"), and its nearest
+    /// enclosing block.
+    fn compute_structure(&self, positions: &[usize]) -> StructureCache {
+        let n = positions.len();
+        let mut depths = Vec::with_capacity(n);
+        let mut spans = vec![0usize; n];
+        let mut parents = Vec::with_capacity(n);
+        // Indices into `positions`. An OPEN the `BlockTree` does not track
+        // (the validator's job to reject) still gets an entry, so depth
+        // bookkeeping does not drift if one ever appears.
+        let mut stack: Vec<u32> = Vec::new();
         let mut unit = 0usize;
-        for ch in self.doc.to_string().chars() {
+        for ch in self.doc.chars() {
             match ch {
                 SENTINEL_OPEN => {
-                    if next_idx < positions.len() && unit == positions[next_idx] {
-                        idx_stack.push(next_idx);
-                        next_idx += 1;
+                    let idx = depths.len();
+                    if idx < n && unit == positions[idx] {
+                        depths.push(stack.len());
+                        let parent = stack.iter().rev().copied().find(|&p| p != NO_PARENT);
+                        parents.push(parent.unwrap_or(NO_PARENT));
+                        stack.push(idx as u32);
                     } else {
-                        // An open token not tracked by `BlockTree` shouldn't
-                        // happen (validator's job), but push a sentinel so
-                        // depth bookkeeping doesn't drift if it ever does.
-                        idx_stack.push(usize::MAX);
+                        stack.push(NO_PARENT);
                     }
                 }
                 SENTINEL_CLOSE => {
-                    if let Some(open_idx) = idx_stack.pop() {
-                        if open_idx != usize::MAX {
-                            out[open_idx] = unit;
-                        }
+                    if let Some(idx) = stack.pop().filter(|&i| i != NO_PARENT) {
+                        spans[idx as usize] = unit - positions[idx as usize];
                     }
                 }
                 _ => {}
             }
             unit += ch.len_utf16();
         }
-        out
+        StructureCache {
+            revision: 0,
+            depths,
+            spans,
+            parents,
+        }
     }
 
     /// Tombstones (deleted-text anchors) within `[from, to]`.
@@ -2016,5 +2029,65 @@ mod tests {
         assert_eq!(e.text_content(0, e.len()), "");
         e.redo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    /// A keystroke that moves no sentinel must keep the structure cache
+    /// valid by patching it: rescanning the rope on the next `blocks()` read
+    /// cost ~40ms per keystroke on a 192k-block doc.
+    #[test]
+    fn plain_keystroke_keeps_structure_cache_fresh() {
+        let mut e = Editor::new();
+        e.load("alpha\nbeta\ngamma", 1);
+        let _ = e.blocks(0, 3);
+        e.apply_edit(3, 3, "x", 1, 0.0, None);
+        assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
+        e.apply_edit(9, 10, "", 1, 0.0, None);
+        assert_eq!(e.structure_cache.borrow().revision, e.doc_revision);
+    }
+
+    #[derive(Clone, Debug)]
+    enum CacheOp {
+        Edit(usize, usize, &'static str),
+        Table(usize),
+        Undo,
+    }
+
+    fn cache_op() -> impl proptest::strategy::Strategy<Value = CacheOp> {
+        use proptest::prelude::*;
+        prop_oneof![
+            8 => (0usize..400, 0usize..3, prop::sample::select(vec!["x", "", "yz", "\n", "a\nb"]))
+                .prop_map(|(f, d, t)| CacheOp::Edit(f, d, t)),
+            1 => (0usize..400).prop_map(CacheOp::Table),
+            1 => Just(CacheOp::Undo),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+        /// Whatever a patched cache serves must equal a full rescan.
+        #[test]
+        fn patched_structure_cache_matches_rescan(ops in proptest::collection::vec(cache_op(), 1..40)) {
+            let mut e = Editor::new();
+            e.load("one\ntwo three\n\nfour", 1);
+            for op in ops {
+                match op {
+                    CacheOp::Edit(f, d, t) => {
+                        let f = f % (e.len() + 1);
+                        e.apply_edit(f, f + d, t, 1, 0.0, None);
+                    }
+                    CacheOp::Table(p) => {
+                        e.insert_table(p % (e.len() + 1), 2, 2, 1, 0.0);
+                    }
+                    CacheOp::Undo => {
+                        e.undo();
+                    }
+                }
+                let n = e.block_count();
+                let patched = e.blocks(0, n);
+                e.structure_cache.borrow_mut().revision = u64::MAX;
+                let rescanned = e.blocks(0, n);
+                proptest::prop_assert_eq!(patched, rescanned);
+            }
+        }
     }
 }

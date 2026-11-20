@@ -57,6 +57,12 @@ impl Doc {
         self.rope.len_utf16_cu()
     }
 
+    /// Every char in order, without materializing the document as one
+    /// `String` (10MB+ on large docs).
+    pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
+        self.rope.chars()
+    }
+
     /// True if the document is empty.
     pub fn is_empty(&self) -> bool {
         self.rope.len_chars() == 0
