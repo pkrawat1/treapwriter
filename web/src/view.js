@@ -1246,12 +1246,18 @@ export class EditorView {
     const oldCount = this.editor.blockCount();
     const oldFirst = oldCount ? this.editor.blockAt(from) : 0;
     const oldLast = oldCount ? this.editor.blockAt(to) : 0;
+    const ownerUnknown = oldCount > 0 && (this._pastBlockAt(from) || this._pastBlockAt(to));
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
     const newCount = this.editor.blockCount();
-    if (newCount !== oldCount) {
+    if (ownerUnknown) {
+      // The block that owns the edited text is an ancestor of `oldFirst`
+      // somewhere before it, so no window around `oldFirst` is known to
+      // cover it.
+      this._invalidateAll();
+    } else if (newCount !== oldCount) {
       this._invalidateEditedBlocks(oldFirst, oldLast, oldCount, newCount);
     } else {
       // Targeted: the keystroke hot path relayouts only the touched block(s),
@@ -1269,6 +1275,17 @@ export class EditorView {
     if (text.length) this._runInputRules();
     this._fireTransaction('edit');
     this.onCaret({ ...this.sel });
+  }
+
+  // `blockAt` names the last block opened at or before `pos`, so text a parent
+  // continues after a nested child ("hel" + table + "lo") reads as the
+  // child's. Only a nested block can be that child, which keeps the extra
+  // lookups off the top-level typing path.
+  _pastBlockAt(pos) {
+    const idx = this.editor.blockAt(pos);
+    const data = this._lineDataFor(idx) ?? this.editor.blocks(idx, idx + 1)[0];
+    if (!data?.depth) return false;
+    return pos > blockContentStart(this.editor, idx) + data.text.length;
   }
 
   // Undo/redo report only where the caret lands, the END of the change, not

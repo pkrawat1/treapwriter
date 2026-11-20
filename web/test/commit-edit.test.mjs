@@ -34,6 +34,8 @@ function fakeViewFor(ed) {
     _invalidateAll: EditorView.prototype._invalidateAll,
     _invalidateEditedBlocks: EditorView.prototype._invalidateEditedBlocks,
     _commitEdit: EditorView.prototype._commitEdit,
+    _pastBlockAt: EditorView.prototype._pastBlockAt,
+    _lineDataFor: () => null,
     _spliceHeightsAround: EditorView.prototype._spliceHeightsAround,
     undo: EditorView.prototype.undo,
     redo: EditorView.prototype.redo,

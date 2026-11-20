@@ -28,11 +28,26 @@ function fakeView(ed = editor()) {
     _editSeq: 0,
     _theme: { lineHeight: LH },
     sel: { anchor: 0, head: 0 },
+    stickyMarks: null,
+    _visibleFirst: 0,
+    _visibleLineData: [],
+    authorId: () => 1,
+    _scrollCaretIntoView() {},
+    _restartBlink() {},
+    _runInputRules() {},
     refresh() {},
     _fireTransaction() {},
     onCaret() {},
   };
-  for (const m of ['_invalidateAll', '_invalidateEditedBlocks', '_invalidateRemoteEdit', 'applyRemote']) {
+  for (const m of [
+    '_invalidateAll',
+    '_invalidateEditedBlocks',
+    '_invalidateRemoteEdit',
+    'applyRemote',
+    '_commitEdit',
+    '_pastBlockAt',
+    '_lineDataFor',
+  ]) {
     v[m] = EditorView.prototype[m].bind(v);
   }
   // Distinct measured heights so a shift or a reset is visible.
@@ -126,4 +141,40 @@ test('mock lastBlockSplice matches the core on keystrokes, Enter, joins and own 
   assert.deepEqual(e.lastBlockSplice(), [0, 0, 0]);
   e.applyEdit(1, 1, 'y', 1, 0, -1);
   assert.equal(e.lastBlockSplice(), null);
+});
+
+// "hel" + a 1x2 table + "lo". The core nests the table inside the paragraph,
+// where `blockAt` in "lo" names the last cell; the mock splits the line
+// instead, so this pins that the flat shape stays on the targeted path.
+function splitByTable() {
+  const local = new WgEditor();
+  local.load('hello', 1);
+  local.insertTable(3, 1, 2, 1, 0);
+  const peer = new WgEditor();
+  peer.load('hello', 1);
+  const mine = local.collabSendable().batch;
+  peer.collabReceive(mine, false, []);
+  local.collabReceive(mine, true, []);
+  return [local, peer];
+}
+
+// The outermost block whose text holds `ch`: the parent in the core, and in
+// the mock the CELL it draws rather than its phantom paragraph.
+const owner = (e, ch) => e.blocks(0, e.blockCount()).findIndex((b) => b.text.includes(ch));
+
+test('a keystroke in text after a table relayouts the block holding it, remote or local', () => {
+  const [local, peer] = splitByTable();
+  const v = fakeView(local);
+  const pos = peer.len() - 1;
+  peer.applyEdit(pos, pos, 'X', 2, 0, -1);
+  v.applyRemote(local.collabReceive(peer.collabSendable().batch, false, [0, 0]));
+  assert.ok(owner(local, 'X') >= 0);
+  assert.ok(!v._layoutCache.has(owner(local, 'X')));
+  assert.equal(v._layoutCache.size, local.blockCount() - 1);
+
+  for (let i = 0; i < local.blockCount(); i++) v._layoutCache.set(i, { rev: 0 });
+  v._commitEdit(pos + 1, pos + 1, 'Y');
+  assert.ok(owner(local, 'Y') >= 0);
+  assert.ok(!v._layoutCache.has(owner(local, 'Y')));
+  assert.equal(v._layoutCache.size, local.blockCount() - 1);
 });
