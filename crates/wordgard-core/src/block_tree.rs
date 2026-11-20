@@ -171,7 +171,10 @@ impl BlockTree {
     /// was no block there — a no-op).
     pub fn set_kind(&mut self, pos: usize, kind: u8) -> Option<u8> {
         let n = self.find(pos)?;
-        Some(std::mem::replace(&mut self.nodes[n as usize].meta.kind, kind))
+        Some(std::mem::replace(
+            &mut self.nodes[n as usize].meta.kind,
+            kind,
+        ))
     }
 
     /// Open-token positions in ascending order.
@@ -249,7 +252,9 @@ impl BlockTree {
     pub fn in_range(&self, from: usize, to: usize) -> Vec<(usize, u8)> {
         let mut out = Vec::new();
         if from < to {
-            self.visit(self.root, 0, from, to, &mut |pos, m| out.push((pos, m.kind)));
+            self.visit(self.root, 0, from, to, &mut |pos, m| {
+                out.push((pos, m.kind))
+            });
         }
         out
     }
@@ -377,13 +382,13 @@ impl BlockTree {
         while t != NIL {
             let n = &self.nodes[t as usize];
             let abs = base + self.sum(n.left) + n.gap;
-            if pos < abs {
-                t = n.left;
-            } else if pos > abs {
-                base = abs;
-                t = n.right;
-            } else {
-                return Some(t);
+            match pos.cmp(&abs) {
+                std::cmp::Ordering::Less => t = n.left,
+                std::cmp::Ordering::Greater => {
+                    base = abs;
+                    t = n.right;
+                }
+                std::cmp::Ordering::Equal => return Some(t),
             }
         }
         None
@@ -407,7 +412,14 @@ impl BlockTree {
 
     /// In-order walk of the opens in `[from, to)` under `t`, whose subtree
     /// starts at offset `base`.
-    fn visit(&self, t: u32, base: usize, from: usize, to: usize, f: &mut impl FnMut(usize, &BlockMeta)) {
+    fn visit(
+        &self,
+        t: u32,
+        base: usize,
+        from: usize,
+        to: usize,
+        f: &mut impl FnMut(usize, &BlockMeta),
+    ) {
         if t == NIL {
             return;
         }
@@ -559,7 +571,13 @@ mod tests {
             self.0 = std::mem::take(&mut self.0)
                 .into_iter()
                 .filter(|&(p, _)| p < from || p >= to)
-                .map(|(p, k)| if p >= to { ((p as i64 + delta) as usize, k) } else { (p, k) })
+                .map(|(p, k)| {
+                    if p >= to {
+                        ((p as i64 + delta) as usize, k)
+                    } else {
+                        (p, k)
+                    }
+                })
                 .collect();
         }
     }

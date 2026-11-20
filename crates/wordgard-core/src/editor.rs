@@ -23,12 +23,12 @@ use std::collections::VecDeque;
 
 use crate::authorship::{AuthorTree, Deletion};
 use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
-use crate::schema;
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
 use crate::marks::{mark_name, Marks};
+use crate::schema;
 use crate::step::Step;
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
@@ -1157,7 +1157,9 @@ impl Editor {
         let from_idx = from_idx.min(to_idx);
         let mut out = Vec::with_capacity(to_idx - from_idx);
         for i in from_idx..to_idx {
-            let Some(open_pos) = self.blocks.nth(i) else { break };
+            let Some(open_pos) = self.blocks.nth(i) else {
+                break;
+            };
             let close_pos = cache.close_of(i, open_pos);
             let kind = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
             let inner_from = (open_pos + 1).min(self.doc.len());
@@ -1184,7 +1186,8 @@ impl Editor {
     fn structure_cache(&self) -> std::cell::Ref<'_, StructureCache> {
         let stale = self.structure_cache.borrow().revision != self.doc_revision;
         if stale {
-            let (mut fresh, _) = StructureCache::scan(self.doc.chars(), 0, &self.blocks.positions());
+            let (mut fresh, _) =
+                StructureCache::scan(self.doc.chars(), 0, &self.blocks.positions());
             fresh.revision = self.doc_revision;
             *self.structure_cache.borrow_mut() = fresh;
         }
@@ -1261,15 +1264,23 @@ impl Editor {
     fn splice_structure_region(&self, region: (usize, usize, usize, usize), delta: i64) -> bool {
         let (start, end, first, end_index) = region;
         let end = (end as i64 + delta) as usize;
-        let positions: Vec<usize> = self.blocks.in_range(start, end).into_iter().map(|(p, _)| p).collect();
-        let (scanned, clean) = StructureCache::scan(self.doc.raw(start, end).chars(), start, &positions);
+        let positions: Vec<usize> = self
+            .blocks
+            .in_range(start, end)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let (scanned, clean) =
+            StructureCache::scan(self.doc.raw(start, end).chars(), start, &positions);
         if !clean {
             return false;
         }
         let mut cache = self.structure_cache.borrow_mut();
         cache.depths.splice(first..end_index, scanned.depths);
         cache.spans.splice(first..end_index, scanned.spans);
-        cache.parent_gaps.splice(first..end_index, scanned.parent_gaps);
+        cache
+            .parent_gaps
+            .splice(first..end_index, scanned.parent_gaps);
         cache.depths.len() == self.blocks.len()
     }
 
@@ -1871,7 +1882,14 @@ mod tests {
         // Enter mid-text inside the cell's paragraph must split *that*
         // paragraph (staying at depth 3, inside the same cell) rather than
         // escaping the table.
-        e.apply_edit(cell_para_content + 1, cell_para_content + 1, "\n", 1, 3.0, None);
+        e.apply_edit(
+            cell_para_content + 1,
+            cell_para_content + 1,
+            "\n",
+            1,
+            3.0,
+            None,
+        );
         assert!(e.check_invariants());
         let all = e.blocks(0, e.block_count());
         let inner_paragraphs: Vec<_> = all
@@ -2049,7 +2067,14 @@ mod tests {
         };
         e.set_block_kind(heading_block_start, heading_block_start, H1, 1, 1.0);
         let bold_start = e.len() - 1 - "bold".len(); // just before "bold"'s content ends
-        e.toggle_mark(bold_start, bold_start + 4, crate::marks::Marks::BOLD, true, 1, 1.0);
+        e.toggle_mark(
+            bold_start,
+            bold_start + 4,
+            crate::marks::Marks::BOLD,
+            true,
+            1,
+            1.0,
+        );
         e.end_undo_group();
 
         assert_eq!(kinds(&e), vec![PARAGRAPH, H1, PARAGRAPH]);
