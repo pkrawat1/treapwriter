@@ -101,12 +101,31 @@ for (const [name, idx] of targets) {
     ed.applyEdit(pos, pos + 1, '', AUTHOR, r, -1);
     del.push(performance.now() - t0);
   }
+  // Enter then rejoin: structural edits, which move sentinels, timed
+  // apply + the view's follow-up reads together.
+  const enter = [];
+  for (let r = 0; r < Math.min(REPS, 8); r++) {
+    t0 = performance.now();
+    ed.applyEdit(pos, pos, '\n', AUTHOR, r, -1);
+    ed.blocks(Math.max(0, ed.blockAt(pos) - 30), ed.blockAt(pos) + 30);
+    ed.applyEdit(pos, pos + 2, '', AUTHOR, r, -1);
+    ed.blocks(Math.max(0, ed.blockAt(pos) - 30), ed.blockAt(pos) + 30);
+    enter.push((performance.now() - t0) / 2);
+  }
   if (ed.blockCount() !== count) throw new Error('bench edits changed the block count');
-  results[name] = { block: bi, pos, insert: stats(ins), delete: stats(del), view: stats(view) };
+  results[name] = {
+    block: bi,
+    pos,
+    insert: stats(ins),
+    delete: stats(del),
+    view: stats(view),
+    enter: stats(enter),
+  };
   console.log(`${name.padEnd(6)} block ${bi} pos ${pos}`);
   console.log(`  insert apply   ${fmt(results[name].insert)} ms`);
   console.log(`  delete apply   ${fmt(results[name].delete)} ms`);
   console.log(`  blockAt+blocks ${fmt(results[name].view)} ms`);
+  console.log(`  enter|join+view ${fmt(results[name].enter)} ms`);
 }
 
 if (process.env.WG_JSON) console.log(JSON.stringify(results));
