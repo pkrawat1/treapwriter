@@ -124,8 +124,66 @@ pub struct Editor {
     typing: Option<TypingRun>,
     /// Whether history has been rebased over a remote step since `load`.
     /// Until it has, undo and redo replay exact inverses of balanced edits,
-    /// so they skip the full-doc sentinel scan of `repair_structure`.
+    /// so they skip `repair_structure`.
     history_rebased: bool,
+}
+
+/// The whole top-level blocks `[from, to)` around a run of steps, in the doc
+/// as it was before they applied, plus that doc's length and the length
+/// change the steps make. See `Editor::repair_scope`.
+#[derive(Clone, Copy, Debug)]
+struct RepairScope {
+    from: usize,
+    to: usize,
+    len: usize,
+    delta: isize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Repairs that took the scoped path, and those of them that changed the
+    /// doc, so a test can tell the path ran on both outcomes.
+    static SCOPED_REPAIRS: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Running state of `structure_repair_in`.
+#[derive(Default)]
+struct RepairScan {
+    /// Ascending, coalesced where one ends where the next starts.
+    edits: Vec<(usize, usize, String)>,
+    depth: usize,
+    /// Just past the previous sentinel: at depth 0, any gap between it and
+    /// the next sentinel is text outside every block.
+    prev_end: usize,
+}
+
+impl RepairScan {
+    fn push(&mut self, from: usize, to: usize, insert: &str) {
+        match self.edits.last_mut() {
+            Some(last) if last.1 == from => {
+                last.1 = to;
+                last.2.push_str(insert);
+            }
+            _ => self.edits.push((from, to, insert.to_string())),
+        }
+    }
+
+    fn visit(&mut self, unit: usize, is_open: bool) {
+        if self.depth == 0 && unit > self.prev_end {
+            let prev_end = self.prev_end;
+            self.push(prev_end, prev_end, &SENTINEL_OPEN.to_string());
+            self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+        }
+        if is_open {
+            self.depth += 1;
+        } else if self.depth == 0 {
+            self.push(unit, unit + 1, "");
+        } else {
+            self.depth -= 1;
+        }
+        self.prev_end = unit + 1;
+    }
 }
 
 /// Where `apply_edit` actually changed the doc, after normalization.
@@ -602,50 +660,51 @@ impl Editor {
     /// paragraph of its own, opens still unmatched at the end are closed
     /// there, and an empty doc gets one empty paragraph.
     fn structure_repair(&self) -> Option<ChangeSet> {
+        self.structure_repair_in(None)
+    }
+
+    /// `structure_repair` reading only `window` of the doc, or all of it for
+    /// `None`. Equal to the full scan when the window is a `RepairScope`'s:
+    /// the blocks before it are balanced and end at depth 0, and those after
+    /// it are balanced on their own, so past the window the full scan only
+    /// closes what the window left open, at the doc end, or wraps a trailing
+    /// gap up to the next open, which sits at the window end.
+    fn structure_repair_in(&self, window: Option<(usize, usize)>) -> Option<ChangeSet> {
         let len = self.doc.len();
-        // Ascending, coalesced where one ends where the next starts.
-        let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        let mut push = |from: usize, to: usize, insert: &str| match edits.last_mut() {
-            Some(last) if last.1 == from => {
-                last.1 = to;
-                last.2.push_str(insert);
+        let mut scan = RepairScan::default();
+        let end = match window {
+            None => {
+                let mut base = 0usize;
+                for chunk in self.doc.chunks() {
+                    base = scan_sentinels(chunk, base, |unit, is_open| {
+                        scan.visit(unit, is_open);
+                        true
+                    })
+                    .unwrap_or(base);
+                }
+                len
             }
-            _ => edits.push((from, to, insert.to_string())),
+            Some((from, to)) => {
+                scan.prev_end = from;
+                scan_sentinels(&self.doc.raw(from, to), from, |unit, is_open| {
+                    scan.visit(unit, is_open);
+                    true
+                });
+                to
+            }
         };
         let (open, close) = (SENTINEL_OPEN.to_string(), SENTINEL_CLOSE.to_string());
-        let mut depth = 0usize;
-        // Just past the previous sentinel: at depth 0, any gap between it and
-        // the next sentinel is text outside every block.
-        let mut prev_end = 0usize;
-        let mut base = 0usize;
-        for chunk in self.doc.chunks() {
-            let scanned = scan_sentinels(chunk, base, |unit, is_open| {
-                if depth == 0 && unit > prev_end {
-                    push(prev_end, prev_end, &open);
-                    push(unit, unit, &close);
-                }
-                if is_open {
-                    depth += 1;
-                } else if depth == 0 {
-                    push(unit, unit + 1, "");
-                } else {
-                    depth -= 1;
-                }
-                prev_end = unit + 1;
-                true
-            });
-            base = scanned.unwrap_or(base);
+        if scan.depth == 0 && end > scan.prev_end {
+            scan.push(scan.prev_end, scan.prev_end, &open);
+            scan.push(end, end, &close);
         }
-        if depth == 0 && len > prev_end {
-            push(prev_end, prev_end, &open);
-            push(len, len, &close);
-        }
-        if depth > 0 {
-            push(len, len, &close.repeat(depth));
+        if scan.depth > 0 {
+            scan.push(len, len, &close.repeat(scan.depth));
         }
         if len == 0 {
-            push(0, 0, &format!("{open}{close}"));
+            scan.push(0, 0, &format!("{open}{close}"));
         }
+        let edits = scan.edits;
         if edits.is_empty() {
             return None;
         }
@@ -682,8 +741,21 @@ impl Editor {
     /// and the server's doc stays balanced: a replica with nothing
     /// unconfirmed applies an already balanced doc and never repairs. It is
     /// not an undo entry; history is only rebased over it.
-    fn repair_structure(&mut self) -> Option<Step> {
-        let cs = self.structure_repair()?;
+    ///
+    /// `scope`, taken before the steps applied, limits the scan to the
+    /// blocks they touched; `None` scans the whole doc.
+    fn repair_structure(&mut self, scope: Option<RepairScope>) -> Option<Step> {
+        let window = self.repair_window(scope);
+        let cs = self.structure_repair_in(window);
+        debug_assert_eq!(cs, self.structure_repair(), "scoped repair in {window:?}");
+        #[cfg(test)]
+        if window.is_some() {
+            SCOPED_REPAIRS.with(|n| {
+                let (scoped, repaired) = n.get();
+                n.set((scoped + 1, repaired + cs.is_some() as usize));
+            });
+        }
+        let cs = cs?;
         let applied = self.apply_change(&cs, self.local_author, true);
         let step = Step::Replace(applied.clone());
         self.history.rebase_over(std::slice::from_ref(&step));
@@ -694,14 +766,81 @@ impl Editor {
 
     /// `repair_structure` for undo and redo, keeping their caret on the
     /// same character.
-    fn repair_structure_after(&mut self, caret: usize) -> usize {
+    fn repair_structure_after(&mut self, caret: usize, scope: Option<RepairScope>) -> usize {
         if !self.history_rebased {
             return caret;
         }
-        match self.repair_structure() {
+        match self.repair_structure(scope) {
             Some(Step::Replace(cs)) => cs.map_pos(caret, Assoc::After),
             _ => caret,
         }
+    }
+
+    /// `scope` in the doc's current coordinates, once its steps applied.
+    fn repair_window(&self, scope: Option<RepairScope>) -> Option<(usize, usize)> {
+        let s = scope?;
+        // A delete clamped at the doc end leaves the doc longer than the
+        // steps said, and then the scope's positions are off.
+        (self.doc.len() as isize == s.len as isize + s.delta)
+            .then_some((s.from, (s.to as isize + s.delta) as usize))
+    }
+
+    /// Where `steps`, about to apply in this order to the current doc, can
+    /// leave it needing a repair. The doc is balanced before them (every
+    /// local edit keeps it so and every repair restores it), so it stays
+    /// balanced outside what they touch, and the scan can stop at the whole
+    /// top-level blocks around that. `None` when the index is stale or not
+    /// well formed, since finding those blocks would then take a full scan.
+    fn repair_scope<'a>(&self, steps: impl IntoIterator<Item = &'a Step>) -> Option<RepairScope> {
+        // `[lo, hi)` in the doc as changed so far holds every change; the
+        // text before it and after it is the current doc's.
+        let mut hull: Option<(usize, usize)> = None;
+        let mut delta = 0isize;
+        for step in steps {
+            let Step::Replace(cs) = step else { continue };
+            let (mut at, mut first, mut last_end, mut d) = (0usize, None, 0usize, 0isize);
+            for s in &cs.sections {
+                match s {
+                    Section::Retain(n) => at += n,
+                    Section::Replace {
+                        ins_len_u16,
+                        del_len_u16,
+                        ..
+                    } => {
+                        if *ins_len_u16 > 0 || *del_len_u16 > 0 {
+                            first.get_or_insert(at);
+                            last_end = at + del_len_u16;
+                            d += *ins_len_u16 as isize - *del_len_u16 as isize;
+                        }
+                        at += del_len_u16;
+                    }
+                }
+            }
+            let Some(first) = first else { continue };
+            let (lo, hi) = match hull {
+                Some((lo, hi)) => (lo.min(first), hi.max(last_end)),
+                None => (first, last_end),
+            };
+            hull = Some((lo, (hi as isize + d) as usize));
+            delta += d;
+        }
+        let (lo, hi) = hull.unwrap_or((0, 0));
+        let hi = usize::try_from(hi as isize - delta).ok()?;
+        let len = self.doc.len();
+        if lo > hi || hi > len {
+            return None;
+        }
+        let cache = self.structure_cache.borrow();
+        if cache.revision != self.doc_revision {
+            return None;
+        }
+        let (from, to) = cache.index.top_level_span(lo, hi)?;
+        Some(RepairScope {
+            from,
+            to,
+            len,
+            delta,
+        })
     }
 
     /// Build the actual insertion string for `apply_edit`: strip sentinel
@@ -1326,6 +1465,10 @@ impl Editor {
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
         let group = self.history.pop_undo()?;
+        let scope = self
+            .history_rebased
+            .then(|| self.repair_scope(group.iter().rev()))
+            .flatten();
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
         for step in group.into_iter().rev() {
@@ -1340,7 +1483,7 @@ impl Editor {
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
         self.history.push_redo_group(redo_steps);
-        Some(self.repair_structure_after(caret))
+        Some(self.repair_structure_after(caret, scope))
     }
 
     /// Redo the most recently undone local group. Replays its steps
@@ -1348,6 +1491,10 @@ impl Editor {
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
         let group = self.history.pop_redo()?;
+        let scope = self
+            .history_rebased
+            .then(|| self.repair_scope(&group))
+            .flatten();
         let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
         for step in group {
@@ -1358,7 +1505,7 @@ impl Editor {
         }
         self.history.push_undo_group(undo_steps);
         let caret = caret.get(self.doc.len());
-        Some(self.repair_structure_after(caret))
+        Some(self.repair_structure_after(caret, scope))
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
@@ -1887,6 +2034,7 @@ impl Editor {
         let (u_new, r_applied) =
             crate::step::rebase_lists(&self.collab.unconfirmed, &batch.changes, false);
         self.collab.unconfirmed = u_new;
+        let scope = self.repair_scope(&r_applied);
 
         // Apply the rebased remote steps, in order, to the current document.
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
@@ -1898,7 +2046,7 @@ impl Editor {
         may_unbalance |= applied.iter().any(moves_sentinels);
         if had_unconfirmed && may_unbalance {
             // The caller's positions move with the repair like with any step.
-            applied.extend(self.repair_structure());
+            applied.extend(self.repair_structure(scope));
         }
 
         positions
