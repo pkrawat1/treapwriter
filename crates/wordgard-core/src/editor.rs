@@ -30,7 +30,7 @@ use crate::history::History;
 use crate::marks::{mark_name, Marks};
 use crate::schema;
 use crate::step::Step;
-use crate::structure::{has_sentinel, StructureIndex};
+use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1
@@ -115,6 +115,10 @@ pub struct Editor {
     /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
     doc_revision: u64,
     structure_cache: RefCell<StructureCache>,
+    /// Whether history has been rebased over a remote step since `load`.
+    /// Until it has, undo and redo replay exact inverses of balanced edits,
+    /// so they skip the full-doc sentinel scan of `repair_structure`.
+    history_rebased: bool,
 }
 
 impl Default for Editor {
@@ -136,6 +140,7 @@ impl Editor {
             last_time: 0.0,
             doc_revision: 0,
             structure_cache: RefCell::new(StructureCache::default()),
+            history_rebased: false,
         }
     }
 
@@ -166,6 +171,7 @@ impl Editor {
         self.authors.seed_initial(self.doc.len(), author);
         self.blocks = BlockTree::from_sorted(spans.iter().map(|&(pos, _)| (pos, PARAGRAPH)));
         self.history.clear();
+        self.history_rebased = false;
         self.collab.reset(author);
         self.log.clear();
         self.local_author = author;
@@ -369,6 +375,135 @@ impl Editor {
         (from, to)
     }
 
+    /// Open position of the last block in `[from, to)` that no other block
+    /// in the range encloses.
+    fn last_outermost_open(&self, from: usize, to: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut unit = from;
+        let mut last = None;
+        for ch in self.doc.raw(from, to).chars() {
+            match ch {
+                SENTINEL_OPEN => {
+                    if depth == 0 {
+                        last = Some(unit);
+                    }
+                    depth += 1;
+                }
+                SENTINEL_CLOSE => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            unit += ch.len_utf16();
+        }
+        last
+    }
+
+    /// The change that rebalances the doc's sentinels, or `None` when they
+    /// already are: an unmatched close goes, text outside every block gets a
+    /// paragraph of its own, opens still unmatched at the end are closed
+    /// there, and an empty doc gets one empty paragraph.
+    fn structure_repair(&self) -> Option<ChangeSet> {
+        let len = self.doc.len();
+        // Ascending, coalesced where one ends where the next starts.
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        let mut push = |from: usize, to: usize, insert: &str| match edits.last_mut() {
+            Some(last) if last.1 == from => {
+                last.1 = to;
+                last.2.push_str(insert);
+            }
+            _ => edits.push((from, to, insert.to_string())),
+        };
+        let (open, close) = (SENTINEL_OPEN.to_string(), SENTINEL_CLOSE.to_string());
+        let mut depth = 0usize;
+        // Just past the previous sentinel: at depth 0, any gap between it and
+        // the next sentinel is text outside every block.
+        let mut prev_end = 0usize;
+        let mut base = 0usize;
+        for chunk in self.doc.chunks() {
+            let scanned = scan_sentinels(chunk, base, |unit, is_open| {
+                if depth == 0 && unit > prev_end {
+                    push(prev_end, prev_end, &open);
+                    push(unit, unit, &close);
+                }
+                if is_open {
+                    depth += 1;
+                } else if depth == 0 {
+                    push(unit, unit + 1, "");
+                } else {
+                    depth -= 1;
+                }
+                prev_end = unit + 1;
+                true
+            });
+            base = scanned.unwrap_or(base);
+        }
+        if depth == 0 && len > prev_end {
+            push(prev_end, prev_end, &open);
+            push(len, len, &close);
+        }
+        if depth > 0 {
+            push(len, len, &close.repeat(depth));
+        }
+        if len == 0 {
+            push(0, 0, &format!("{open}{close}"));
+        }
+        if edits.is_empty() {
+            return None;
+        }
+        let mut sections = Vec::with_capacity(edits.len() * 2 + 1);
+        let mut at = 0usize;
+        for (from, to, insert) in edits {
+            if from > at {
+                sections.push(Section::Retain(from - at));
+            }
+            sections.push(Section::Replace {
+                ins_len_u16: insert.encode_utf16().count(),
+                insert,
+                deleted: String::new(),
+                del_len_u16: to - from,
+                deleted_spans: Vec::new(),
+                insert_spans: None,
+            });
+            at = to;
+        }
+        if len > at {
+            sections.push(Section::Retain(len - at));
+        }
+        Some(ChangeSet { sections })
+    }
+
+    /// Rebalance the doc after a change that no local edit normalized: a
+    /// remote step rebased over unconfirmed local ones, or an undo or redo
+    /// rebased over remote ones. Each change keeps the sentinels balanced on
+    /// its own, but two concurrent deletes that overlap on an unbalanced span
+    /// do not (a join that took `close+open` and a delete that took the
+    /// joined block whole), and text typed into a block a peer deleted
+    /// survives outside every block. The repair goes to the server as an
+    /// ordinary local step, so its order makes every replica converge on it,
+    /// and the server's doc stays balanced: a replica with nothing
+    /// unconfirmed applies an already balanced doc and never repairs. It is
+    /// not an undo entry; history is only rebased over it.
+    fn repair_structure(&mut self) -> Option<Step> {
+        let cs = self.structure_repair()?;
+        let applied = self.apply_change(&cs, self.local_author, true);
+        let step = Step::Replace(applied.clone());
+        self.history.rebase_over(std::slice::from_ref(&step));
+        self.collab.unconfirmed.push(step.clone());
+        self.push_log_replace(&applied, self.local_author, self.last_time);
+        Some(step)
+    }
+
+    /// `repair_structure` for undo and redo, keeping their caret on the
+    /// same character.
+    fn repair_structure_after(&mut self, caret: usize) -> usize {
+        if !self.history_rebased {
+            return caret;
+        }
+        match self.repair_structure() {
+            Some(Step::Replace(cs)) => cs.map_pos(caret, Assoc::After),
+            _ => caret,
+        }
+    }
+
     /// Build the actual insertion string for `apply_edit`: strip sentinel
     /// chars from user text (never user-supplied), then convert every `\n`
     /// into a `close+open` sentinel pair. A bare `"\n"` (Enter, no selection)
@@ -419,8 +554,12 @@ impl Editor {
         let (from, to) = {
             let removed = self.blocks.in_range(from, to);
             if !removed.is_empty() && removed.len() >= self.blocks.len() {
-                let last_open = removed.last().unwrap().0;
-                (from, last_open.max(from).min(to))
+                // The kept block must be an outermost one: keeping a nested
+                // block would delete its ancestors' opens but not their closes.
+                let keep = self
+                    .last_outermost_open(from, to)
+                    .unwrap_or(removed.last().unwrap().0);
+                (from, keep.max(from).min(to))
             } else {
                 (from, to)
             }
@@ -843,7 +982,7 @@ impl Editor {
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
         self.history.push_redo_group(redo_steps);
-        Some(caret)
+        Some(self.repair_structure_after(caret))
     }
 
     /// Redo the most recently undone local group. Replays its steps
@@ -859,7 +998,7 @@ impl Editor {
             undo_steps.push(undo_step);
         }
         self.history.push_undo_group(undo_steps);
-        Some(caret)
+        Some(self.repair_structure_after(caret))
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
@@ -1369,6 +1508,12 @@ impl Editor {
             return positions.to_vec();
         }
 
+        // With nothing unconfirmed the doc lands on the server's, which every
+        // client keeps balanced, and a sentinel skeleton that neither side
+        // touched is still the server's.
+        let had_unconfirmed = !self.collab.unconfirmed.is_empty();
+        let mut may_unbalance = self.collab.unconfirmed.iter().any(moves_sentinels);
+
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
         let (u_new, r_applied) =
@@ -1381,6 +1526,12 @@ impl Editor {
             applied.push(self.apply_step_remote(step, batch.author));
         }
         self.history.rebase_over(&applied);
+        self.history_rebased = true;
+        may_unbalance |= applied.iter().any(moves_sentinels);
+        if had_unconfirmed && may_unbalance {
+            // The caller's positions move with the repair like with any step.
+            applied.extend(self.repair_structure());
+        }
 
         positions
             .iter()
@@ -1538,6 +1689,27 @@ fn change_end_pos(cs: &ChangeSet) -> usize {
         }
     }
     end
+}
+
+/// Whether `step` may have moved a sentinel. A delete whose text was not
+/// captured counts, since what it took is unknown.
+fn moves_sentinels(step: &Step) -> bool {
+    let Step::Replace(cs) = step else {
+        return false;
+    };
+    cs.sections.iter().any(|s| match s {
+        Section::Retain(_) => false,
+        Section::Replace {
+            insert,
+            deleted,
+            del_len_u16,
+            ..
+        } => {
+            has_sentinel(insert)
+                || has_sentinel(deleted)
+                || deleted.encode_utf16().count() != *del_len_u16
+        }
+    })
 }
 
 fn truncate_chars(s: &str, n: usize) -> String {

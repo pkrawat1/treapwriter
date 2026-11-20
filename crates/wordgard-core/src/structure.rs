@@ -94,7 +94,7 @@ impl Default for StructureIndex {
 /// sits at UTF-16 position `base`, and returns the position just past it.
 /// Searching for the two sentinel chars with `str::find` lets std's memchr
 /// skip over the plain text between them, which is most of any document.
-fn scan_sentinels(
+pub(crate) fn scan_sentinels(
     text: &str,
     base: usize,
     mut f: impl FnMut(usize, bool) -> bool,
