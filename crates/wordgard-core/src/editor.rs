@@ -733,43 +733,27 @@ impl Editor {
     /// The `(open_pos, kind, prev)` retags, ascending, that make every block
     /// inside `window` (all of the doc for `None`) fit the schema once the
     /// sentinels balance: a ROW or CELL whose parent changed becomes a
-    /// PARAGRAPH, and so does a TABLE left with no ROW. A balancing repair
-    /// that drops a close re-parents everything after it, which no peer's
-    /// own coercion saw.
+    /// PARAGRAPH. A balancing repair that drops a close re-parents everything
+    /// after it, which no peer's own coercion saw. A TABLE left with no ROW
+    /// stays, since the schema accepts it and `set_block_kind` makes one.
     ///
-    /// The window starts at depth 0, and a block it leaves open is closed at
-    /// the doc end around top-level blocks that were schema-valid there, so
-    /// none of them is a ROW: deciding such a TABLE at the window end agrees
-    /// with the full scan.
+    /// The window starts at depth 0, so each block in it sees the parents the
+    /// full scan would.
     fn kind_repair_in(&self, window: Option<(usize, usize)>) -> Vec<(usize, BlockKind, BlockKind)> {
-        // Open position, kind once coerced, kind now, and whether it holds a ROW.
-        let mut stack: Vec<(usize, BlockKind, BlockKind, bool)> = Vec::new();
+        // Kinds once coerced, so a retagged block is the parent its children see.
+        let mut stack: Vec<BlockKind> = Vec::new();
         let mut retags = Vec::new();
-        let mut close = |stack: &mut Vec<(usize, BlockKind, BlockKind, bool)>| {
-            if let Some((pos, kind, prev, has_row)) = stack.pop() {
-                let kind = if kind == TABLE && !has_row {
-                    PARAGRAPH
-                } else {
-                    kind
-                };
-                if kind != prev {
-                    retags.push((pos, kind, prev));
-                }
-            }
-        };
         let mut visit = |unit: usize, is_open: bool| {
             if !is_open {
-                close(&mut stack);
+                stack.pop();
                 return true;
             }
             let prev = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-            let kind = schema::coerce(prev, stack.last().map(|b| b.1));
-            if kind == ROW {
-                if let Some(parent) = stack.last_mut() {
-                    parent.3 = true;
-                }
+            let kind = schema::coerce(prev, stack.last().copied());
+            if kind != prev {
+                retags.push((unit, kind, prev));
             }
-            stack.push((unit, kind, prev, false));
+            stack.push(kind);
             true
         };
         match window {
@@ -783,10 +767,6 @@ impl Editor {
                 scan_sentinels(&self.doc.raw(from, to), from, &mut visit);
             }
         }
-        while !stack.is_empty() {
-            close(&mut stack);
-        }
-        retags.sort_unstable();
         retags
     }
 

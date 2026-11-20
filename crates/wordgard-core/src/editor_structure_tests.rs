@@ -3,6 +3,7 @@
 //! verbatim so the index build is checked against it too.
 
 use super::*;
+use crate::block::MAX_KIND;
 use crate::collab::CollabServer;
 use crate::structure::Entry;
 use proptest::prelude::*;
@@ -216,7 +217,7 @@ fn op(clients: usize) -> impl Strategy<Value = Op> {
             .prop_map(|(client, at, del, text)| Op::Edit { client, at, del, text }),
         1 => (c.clone(), 0..400usize, 1..3usize, 1..3usize)
             .prop_map(|(client, at, rows, cols)| Op::Table { client, at, rows, cols }),
-        1 => (c.clone(), 0..400usize, 0..4u8)
+        1 => (c.clone(), 0..400usize, 0..=MAX_KIND)
             .prop_map(|(client, at, kind)| Op::Kind { client, at, kind }),
         1 => c.clone().prop_map(Op::Undo),
         1 => c.clone().prop_map(Op::Redo),
@@ -667,6 +668,10 @@ fn a_sync_that_strands_a_row_at_top_level_stays_schema_valid() {
 fn repair_retags_rows_left_at_top_level() {
     let mut e = Editor::new();
     e.load("\n\n\n\n\u{e9}bc\n", 0);
+    let loaded = e.doc.to_string();
+    // With an entry already in history, an undo that reached the repair's
+    // retags would show up as ROW kinds coming back.
+    e.apply_edit(1, 1, "z", 1, 1.0, None);
     let opens = {
         let mut p = e.blocks.positions();
         p.sort_unstable();
@@ -689,14 +694,17 @@ fn repair_retags_rows_left_at_top_level() {
             ..
         }
     )));
-    assert_eq!(e.collab.unconfirmed, steps);
+    assert!(e.collab.unconfirmed.ends_with(&steps));
+    assert!(e.undo().is_some());
+    assert_eq!(e.doc.to_string(), loaded);
+    assert_eq!(kinds(&e), vec![PARAGRAPH; 6]);
     assert_eq!(e.undo(), None);
 }
 
-/// A TABLE whose rows all went holds content no table view can lay out, so
-/// the repair hands it back as a paragraph; a table that kept a row stays.
+/// The schema accepts a TABLE with no ROW, and `set_block_kind` makes one
+/// from any paragraph, so the repair must not undo a peer's choice.
 #[test]
-fn repair_retags_a_table_left_with_no_rows() {
+fn repair_keeps_a_table_left_with_no_rows() {
     let mut e = Editor::new();
     e.load("x\ny", 0);
     e.insert_table(3, 1, 1, 0, 0.0);
@@ -717,15 +725,40 @@ fn repair_retags_a_table_left_with_no_rows() {
     }
     assert!(e.validate());
     let steps = e.repair_structure(None);
+    assert_eq!(steps, vec![]);
+    assert_eq!(e.blocks.kind_at(tables[0]), Some(TABLE));
+    assert_eq!(e.blocks.kind_at(tables[1]), Some(TABLE));
+    assert!(e.validate());
+}
+
+/// A window that holds both a stranded ROW and a rowless TABLE retags only
+/// the ROW.
+#[test]
+fn kind_repair_leaves_a_rowless_table_in_its_window_alone() {
+    let mut e = Editor::new();
+    e.load("x\ny\nz", 0);
+    let opens = {
+        let mut p = e.blocks.positions();
+        p.sort_unstable();
+        p
+    };
+    assert_eq!(opens.len(), 3);
+    e.set_block_kind(opens[1] + 1, opens[1] + 1, TABLE, 1, 1.0);
+    assert_eq!(e.blocks.kind_at(opens[1]), Some(TABLE));
+    e.blocks.set_kind(opens[2], ROW);
+    assert!(!e.validate());
+    let row_retag = vec![(opens[2], PARAGRAPH, ROW)];
+    assert_eq!(e.kind_repair_in(Some((0, e.len()))), row_retag);
+    let steps = e.repair_structure(None);
     assert_eq!(
         steps,
         vec![Step::Block {
-            open_pos: tables[0],
+            open_pos: opens[2],
             kind: PARAGRAPH,
-            prev: TABLE
+            prev: ROW
         }]
     );
-    assert_eq!(e.blocks.kind_at(tables[1]), Some(TABLE));
+    assert_eq!(e.blocks.kind_at(opens[1]), Some(TABLE));
     assert!(e.validate());
 }
 
