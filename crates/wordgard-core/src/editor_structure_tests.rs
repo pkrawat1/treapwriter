@@ -265,6 +265,12 @@ fn run(init: &str, clients: usize, ops: Vec<Op>) {
             );
         }
         check(e);
+        assert!(
+            e.validate(),
+            "schema broken after {desc}: {:?} kinds {:?}",
+            e.doc.to_string(),
+            kinds(e)
+        );
     }
     // A repair is a local step like any other, so it must not cost
     // convergence: once everyone has synced, every replica is the server's.
@@ -277,6 +283,7 @@ fn run(init: &str, clients: usize, ops: Vec<Op>) {
     assert!(docs.windows(2).all(|w| w[0] == w[1]), "diverged: {docs:?}");
     for c in &sim.clients {
         assert_eq!(sentinel_mismatch(c), None);
+        assert!(c.validate(), "{:?} kinds {:?}", c.doc.to_string(), kinds(c));
     }
 }
 
@@ -371,12 +378,15 @@ fn count_sentinel_mismatches() {
     let strategy = (init_text(), prop::collection::vec(op(2), 1..25));
     let mut runner = TestRunner::deterministic();
     let (mut changing, mut bad, mut diverged) = (0usize, Vec::new(), 0usize);
+    let mut invalid = Vec::new();
     for _ in 0..cases {
         let (init, ops) = strategy.new_tree(&mut runner).unwrap().current();
         let mut sim = Sim::new(&init, 2);
+        let all_ops = ops.clone();
         for op in ops {
             let desc = format!("{op:?}");
             let revs: Vec<u64> = sim.clients.iter().map(|c| c.doc_revision).collect();
+            let was_valid = sim.clients[0].validate() && sim.clients[1].validate();
             let touched = sim.step(op);
             let e = &sim.clients[touched];
             if e.doc_revision == revs[touched] {
@@ -385,6 +395,14 @@ fn count_sentinel_mismatches() {
             changing += 1;
             if let Some(why) = sentinel_mismatch(e) {
                 bad.push(format!("{desc}: {why}"));
+                break;
+            }
+            if was_valid && !e.validate() {
+                invalid.push(format!(
+                    "{desc}: {:?} kinds {:?}\n  from {init:?} {all_ops:?}",
+                    e.doc.to_string(),
+                    kinds(e)
+                ));
                 break;
             }
         }
@@ -399,8 +417,24 @@ fn count_sentinel_mismatches() {
     for b in &bad {
         println!("{b}");
     }
+    for b in &invalid {
+        println!("{b}");
+    }
     println!("{} of {changing} doc-changing ops broke the invariant", bad.len());
+    println!(
+        "{} of {changing} doc-changing ops took a valid doc to an invalid one",
+        invalid.len()
+    );
     println!("{diverged} of {cases} runs diverged after a final sync");
+}
+
+fn kinds(e: &Editor) -> Vec<BlockKind> {
+    let mut positions = e.blocks.positions();
+    positions.sort_unstable();
+    positions
+        .iter()
+        .map(|&p| e.blocks.kind_at(p).unwrap_or(PARAGRAPH))
+        .collect()
 }
 
 proptest! {
@@ -585,6 +619,116 @@ fn undoing_an_enter_into_a_block_a_peer_deleted_stays_balanced() {
     assert!(a.validate(), "{:?}", a.doc.to_string());
 }
 
+/// The counting harness's seed: the final sync's balancing repair dropped
+/// the close that kept a ROW inside its TABLE, leaving it at top level.
+#[test]
+fn a_sync_that_strands_a_row_at_top_level_stays_schema_valid() {
+    use Op::{Redo, Sync, Undo};
+    let edit = |client, at, del, text: &str| Op::Edit {
+        client,
+        at,
+        del,
+        text: text.into(),
+    };
+    let table = |client, at, rows, cols| Op::Table {
+        client,
+        at,
+        rows,
+        cols,
+    };
+    let ops = vec![
+        edit(1, 187, 1, "\n\u{e9}"),
+        Undo(0),
+        table(0, 215, 2, 1),
+        edit(1, 251, 0, ""),
+        Sync(1),
+        Sync(1),
+        edit(0, 183, 1, "\u{1F680}\n\n"),
+        table(0, 265, 2, 1),
+        Sync(0),
+        Redo(1),
+        edit(0, 352, 57, "\n\n\u{1F680} "),
+        edit(1, 349, 4, ""),
+        Undo(0),
+        Redo(0),
+        Sync(1),
+        edit(1, 396, 59, ""),
+        Undo(0),
+        Sync(0),
+        Sync(1),
+    ];
+    run("xyzab\u{1F680}\u{1F680}\nabxyzabab\u{1F680}", 2, ops);
+}
+
+/// The reviewer's post-sync shape, `O C O C O C O C O ébc C O C` with the
+/// last two blocks still ROW: the repair retags both, as `Block` steps a
+/// peer receives, and leaves no undo entry behind.
+#[test]
+fn repair_retags_rows_left_at_top_level() {
+    let mut e = Editor::new();
+    e.load("\n\n\n\n\u{e9}bc\n", 0);
+    let opens = {
+        let mut p = e.blocks.positions();
+        p.sort_unstable();
+        p
+    };
+    assert_eq!(opens.len(), 6);
+    for &p in &opens[4..] {
+        e.blocks.set_kind(p, ROW);
+    }
+    assert!(!e.validate());
+    let steps = e.repair_structure(None);
+    assert!(e.validate(), "kinds {:?}", kinds(&e));
+    assert_eq!(kinds(&e), vec![PARAGRAPH; 6]);
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|s| matches!(
+        s,
+        Step::Block {
+            kind: PARAGRAPH,
+            prev: ROW,
+            ..
+        }
+    )));
+    assert_eq!(e.collab.unconfirmed, steps);
+    assert_eq!(e.undo(), None);
+}
+
+/// A TABLE whose rows all went holds content no table view can lay out, so
+/// the repair hands it back as a paragraph; a table that kept a row stays.
+#[test]
+fn repair_retags_a_table_left_with_no_rows() {
+    let mut e = Editor::new();
+    e.load("x\ny", 0);
+    e.insert_table(3, 1, 1, 0, 0.0);
+    let kept = e.len();
+    e.insert_table(kept - 3, 1, 1, 0, 0.0);
+    let tables: Vec<usize> = e
+        .blocks
+        .in_range(0, e.len())
+        .into_iter()
+        .filter(|&(_, k)| k == TABLE)
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(tables.len(), 2);
+    for (p, k) in e.blocks.in_range(tables[0], tables[0] + 4) {
+        if matches!(k, ROW | CELL) {
+            e.blocks.set_kind(p, PARAGRAPH);
+        }
+    }
+    assert!(e.validate());
+    let steps = e.repair_structure(None);
+    assert_eq!(
+        steps,
+        vec![Step::Block {
+            open_pos: tables[0],
+            kind: PARAGRAPH,
+            prev: TABLE
+        }]
+    );
+    assert_eq!(e.blocks.kind_at(tables[1]), Some(TABLE));
+    assert!(e.validate());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -713,6 +857,11 @@ proptest! {
         let window = e.repair_window(scope);
         prop_assert!(window.is_some());
         prop_assert_eq!(e.structure_repair_in(window), e.structure_repair());
+        // Raw steps strand ROW and CELL opens no editor command would. They
+        // bypass history, so it no longer fits the doc the repair rebases.
+        e.history.clear();
+        e.repair_structure(scope);
+        prop_assert!(e.validate(), "{:?} kinds {:?}", e.doc.to_string(), kinds(&e));
     }
 
     /// `repair_structure` checks its scoped scan against the full one in

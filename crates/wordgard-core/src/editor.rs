@@ -730,6 +730,66 @@ impl Editor {
         Some(ChangeSet { sections })
     }
 
+    /// The `(open_pos, kind, prev)` retags, ascending, that make every block
+    /// inside `window` (all of the doc for `None`) fit the schema once the
+    /// sentinels balance: a ROW or CELL whose parent changed becomes a
+    /// PARAGRAPH, and so does a TABLE left with no ROW. A balancing repair
+    /// that drops a close re-parents everything after it, which no peer's
+    /// own coercion saw.
+    ///
+    /// The window starts at depth 0, and a block it leaves open is closed at
+    /// the doc end around top-level blocks that were schema-valid there, so
+    /// none of them is a ROW: deciding such a TABLE at the window end agrees
+    /// with the full scan.
+    fn kind_repair_in(&self, window: Option<(usize, usize)>) -> Vec<(usize, BlockKind, BlockKind)> {
+        // Open position, kind once coerced, kind now, and whether it holds a ROW.
+        let mut stack: Vec<(usize, BlockKind, BlockKind, bool)> = Vec::new();
+        let mut retags = Vec::new();
+        let mut close = |stack: &mut Vec<(usize, BlockKind, BlockKind, bool)>| {
+            if let Some((pos, kind, prev, has_row)) = stack.pop() {
+                let kind = if kind == TABLE && !has_row {
+                    PARAGRAPH
+                } else {
+                    kind
+                };
+                if kind != prev {
+                    retags.push((pos, kind, prev));
+                }
+            }
+        };
+        let mut visit = |unit: usize, is_open: bool| {
+            if !is_open {
+                close(&mut stack);
+                return true;
+            }
+            let prev = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
+            let kind = schema::coerce(prev, stack.last().map(|b| b.1));
+            if kind == ROW {
+                if let Some(parent) = stack.last_mut() {
+                    parent.3 = true;
+                }
+            }
+            stack.push((unit, kind, prev, false));
+            true
+        };
+        match window {
+            None => {
+                let mut base = 0usize;
+                for chunk in self.doc.chunks() {
+                    base = scan_sentinels(chunk, base, &mut visit).unwrap_or(base);
+                }
+            }
+            Some((from, to)) => {
+                scan_sentinels(&self.doc.raw(from, to), from, &mut visit);
+            }
+        }
+        while !stack.is_empty() {
+            close(&mut stack);
+        }
+        retags.sort_unstable();
+        retags
+    }
+
     /// Rebalance the doc after a change that no local edit normalized: a
     /// remote step rebased over unconfirmed local ones, or an undo or redo
     /// rebased over remote ones. Each change keeps the sentinels balanced on
@@ -743,25 +803,54 @@ impl Editor {
     /// not an undo entry; history is only rebased over it.
     ///
     /// `scope`, taken before the steps applied, limits the scan to the
-    /// blocks they touched; `None` scans the whole doc.
-    fn repair_structure(&mut self, scope: Option<RepairScope>) -> Option<Step> {
-        let window = self.repair_window(scope);
+    /// blocks they touched; `None` scans the whole doc. The retags of
+    /// `kind_repair_in` follow the balancing change as `Block` steps.
+    fn repair_structure(&mut self, scope: Option<RepairScope>) -> Vec<Step> {
+        let mut window = self.repair_window(scope);
         let cs = self.structure_repair_in(window);
         debug_assert_eq!(cs, self.structure_repair(), "scoped repair in {window:?}");
+        let mut steps = Vec::new();
+        if let Some(cs) = cs {
+            let applied = self.apply_change(&cs, self.local_author, true);
+            // Opens the repair adds at the window start and closes at its end
+            // belong to the window's blocks.
+            window = window.map(|(from, to)| {
+                (
+                    applied.map_pos(from, Assoc::Before),
+                    applied.map_pos(to, Assoc::After),
+                )
+            });
+            self.push_log_replace(&applied, self.local_author, self.last_time);
+            steps.push(Step::Replace(applied));
+        }
+        let retags = self.kind_repair_in(window);
+        debug_assert_eq!(
+            retags,
+            self.kind_repair_in(None)
+                .into_iter()
+                .filter(|r| window.map_or(true, |(from, to)| (from..to).contains(&r.0)))
+                .collect::<Vec<_>>(),
+            "scoped kind repair in {window:?}"
+        );
+        for (open_pos, kind, prev) in retags {
+            self.blocks.set_kind(open_pos, kind);
+            self.push_log_block(open_pos, kind, self.local_author, self.last_time);
+            steps.push(Step::Block {
+                open_pos,
+                kind,
+                prev,
+            });
+        }
         #[cfg(test)]
         if window.is_some() {
             SCOPED_REPAIRS.with(|n| {
                 let (scoped, repaired) = n.get();
-                n.set((scoped + 1, repaired + cs.is_some() as usize));
+                n.set((scoped + 1, repaired + !steps.is_empty() as usize));
             });
         }
-        let cs = cs?;
-        let applied = self.apply_change(&cs, self.local_author, true);
-        let step = Step::Replace(applied.clone());
-        self.history.rebase_over(std::slice::from_ref(&step));
-        self.collab.unconfirmed.push(step.clone());
-        self.push_log_replace(&applied, self.local_author, self.last_time);
-        Some(step)
+        self.history.rebase_over(&steps);
+        self.collab.unconfirmed.extend(steps.iter().cloned());
+        steps
     }
 
     /// `repair_structure` for undo and redo, keeping their caret on the
@@ -770,7 +859,7 @@ impl Editor {
         if !self.history_rebased {
             return caret;
         }
-        match self.repair_structure(scope) {
+        match self.repair_structure(scope).first() {
             Some(Step::Replace(cs)) => cs.map_pos(caret, Assoc::After),
             _ => caret,
         }
