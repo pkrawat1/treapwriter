@@ -115,6 +115,38 @@ pub struct Editor {
     /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
     doc_revision: u64,
     structure_cache: RefCell<StructureCache>,
+    /// Typing-coalescing window; 0 disables it. See `coalesce_typing`.
+    coalesce_ms: f64,
+    /// The typing run the next `apply_edit` may extend.
+    typing: Option<TypingRun>,
+}
+
+/// Where `apply_edit` actually changed the doc, after normalization.
+#[derive(Clone, Copy)]
+struct EditShape {
+    from: usize,
+    to: usize,
+    ins_len: usize,
+    /// Inserted or deleted a block token.
+    structural: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypingKind {
+    Insert,
+    Delete,
+}
+
+struct TypingRun {
+    author: AuthorId,
+    kind: TypingKind,
+    /// Where the next edit must land to continue the run: the end of the
+    /// last insert, or the left edge of the deleted span.
+    edge: usize,
+    time_ms: f64,
+    /// `History::generation()` right after the run's last entry was
+    /// recorded; any other history change since then ends the run.
+    generation: u64,
 }
 
 impl Default for Editor {
@@ -136,6 +168,8 @@ impl Editor {
             last_time: 0.0,
             doc_revision: 0,
             structure_cache: RefCell::new(StructureCache::default()),
+            coalesce_ms: 0.0,
+            typing: None,
         }
     }
 
@@ -168,6 +202,7 @@ impl Editor {
             self.blocks.insert(pos, PARAGRAPH);
         }
         self.history.clear();
+        self.typing = None;
         self.collab.reset(author);
         self.log.clear();
         self.local_author = author;
@@ -412,10 +447,76 @@ impl Editor {
         time_ms: f64,
         marks: Option<u8>,
     ) -> usize {
+        // A caller's own open group already decides what one press undoes.
+        let caller_grouping = self.history.is_grouping();
+        let generation = self.history.generation();
         self.begin_undo_group();
-        let len = self.apply_edit_inner(from, to, text, author, time_ms, marks);
+        let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks);
         self.end_undo_group();
-        len
+        if !caller_grouping {
+            self.coalesce_typing(shape, author, time_ms, generation);
+        }
+        self.doc.len()
+    }
+
+    /// Typing coalescing: while `coalesce_ms > 0`, an edit that continues
+    /// the previous one (same author, same kind of plain insert or delete,
+    /// adjacent, within `coalesce_ms` of it, and nothing else recorded in
+    /// between) merges into its undo entry, so one press undoes a burst of
+    /// typing or deleting rather than one character. Edits that change
+    /// block structure never merge, so Enter and joins stay their own step.
+    fn coalesce_typing(
+        &mut self,
+        shape: Option<EditShape>,
+        author: AuthorId,
+        time_ms: f64,
+        generation_before: u64,
+    ) {
+        let kind = match shape {
+            Some(s) if !s.structural && s.from == s.to && s.ins_len > 0 => TypingKind::Insert,
+            Some(s) if !s.structural && s.ins_len == 0 && s.to > s.from => TypingKind::Delete,
+            _ => {
+                self.typing = None;
+                return;
+            }
+        };
+        let s = shape.unwrap();
+        let continues = self.coalesce_ms > 0.0
+            && self.typing.as_ref().is_some_and(|r| {
+                r.author == author
+                    && r.kind == kind
+                    && r.generation == generation_before
+                    && time_ms >= r.time_ms
+                    && time_ms - r.time_ms <= self.coalesce_ms
+                    && match kind {
+                        TypingKind::Insert => s.from == r.edge,
+                        // Backspace ends at the run's left edge; forward
+                        // delete starts there.
+                        TypingKind::Delete => s.to == r.edge || s.from == r.edge,
+                    }
+            });
+        if continues {
+            self.history.merge_top_two();
+        }
+        let edge = match kind {
+            TypingKind::Insert => s.from + s.ins_len,
+            TypingKind::Delete => s.from,
+        };
+        self.typing = Some(TypingRun {
+            author,
+            kind,
+            edge,
+            time_ms,
+            generation: self.history.generation(),
+        });
+    }
+
+    /// Merge consecutive plain inserts (or deletes) from one author into one
+    /// undo entry when each follows the last within `ms`. 0 (the default)
+    /// turns it off, keeping one entry per `apply_edit` call.
+    pub fn set_undo_coalesce_ms(&mut self, ms: f64) {
+        self.coalesce_ms = if ms.is_finite() && ms > 0.0 { ms } else { 0.0 };
+        self.typing = None;
     }
 
     fn apply_edit_inner(
@@ -426,7 +527,7 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
         marks: Option<u8>,
-    ) -> usize {
+    ) -> Option<EditShape> {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
         let (from, to) = self.widen_lone_sentinel(from, to);
@@ -530,6 +631,13 @@ impl Editor {
         }
 
         let restore = self.deletion_restore_steps(from, to);
+        let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
+        let shape = EditShape {
+            from,
+            to,
+            ins_len,
+            structural: built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel),
+        };
 
         let cs = ChangeSet::replace(self.doc.len(), from, to, &built);
         let applied = self.apply_change(&cs, author, true);
@@ -537,7 +645,7 @@ impl Editor {
         // A no-op edit (empty insert at a caret) records nothing — an empty step
         // in `unconfirmed` would only complicate the step-list rebase.
         if applied.is_empty() {
-            return self.doc.len();
+            return None;
         }
 
         // Successive-states model: the new inverse is over the current doc, so
@@ -592,7 +700,7 @@ impl Editor {
                 }
             }
         }
-        self.doc.len()
+        Some(shape)
     }
 
     /// Toggle a single `mark` bit over `[from, to)` (set if `on`), attributed to
@@ -2366,6 +2474,102 @@ mod tests {
         e.end_undo_group();
         e.undo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "ab");
+    }
+
+    // -- typing coalescing (opt-in) -----------------------------------------
+
+    #[test]
+    fn coalescing_is_off_by_default() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 1, 10.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "a");
+    }
+
+    #[test]
+    fn typing_within_the_window_is_one_undo_press() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 1, 100.0, None);
+        e.apply_edit(3, 3, "c", 1, 200.0, None);
+        // A pause longer than the window starts a new entry.
+        e.apply_edit(4, 4, "d", 1, 900.0, None);
+
+        assert_eq!(e.undo(), Some(4));
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        assert_eq!(e.undo(), Some(1));
+        assert_eq!(e.text_content(0, e.len()), "");
+        assert!(e.undo().is_none());
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        e.redo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+        assert!(e.check_invariants());
+    }
+
+    #[test]
+    fn backspace_and_forward_delete_runs_coalesce() {
+        let mut e = Editor::new();
+        e.load("abcdef", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(6, 7, "", 1, 0.0, None); // backspace "f"
+        e.apply_edit(5, 6, "", 1, 50.0, None); // backspace "e"
+        e.apply_edit(1, 2, "", 1, 100.0, None); // caret jump: new entry
+        e.apply_edit(1, 2, "", 1, 150.0, None); // forward delete "b"
+        assert_eq!(e.text_content(0, e.len()), "cd");
+
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcd");
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abcdef");
+        assert!(e.undo().is_none());
+    }
+
+    #[test]
+    fn coalescing_breaks_on_author_newline_mark_and_undo() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_coalesce_ms(500.0);
+        e.apply_edit(1, 1, "a", 1, 0.0, None);
+        e.apply_edit(2, 2, "b", 2, 10.0, None); // other author
+        e.apply_edit(3, 3, "\n", 2, 20.0, None); // block split
+        let p = e.len() - 1;
+        e.apply_edit(p, p, "c", 2, 30.0, None);
+        e.toggle_mark(p, p + 1, crate::marks::Marks::BOLD, true, 2, 40.0);
+        e.apply_edit(p + 1, p + 1, "d", 2, 50.0, None);
+        e.undo().unwrap(); // "d"
+        e.apply_edit(p + 1, p + 1, "e", 2, 60.0, None); // after an undo
+        e.undo().unwrap(); // "e" alone
+        assert_eq!(e.text_content(0, e.len()), "abc");
+        e.undo().unwrap(); // bold
+        e.undo().unwrap(); // "c"
+        e.undo().unwrap(); // the split
+        assert_eq!(e.text_content(0, e.len()), "ab");
+        assert_eq!(e.block_count(), 1);
+        e.undo().unwrap(); // "b"
+        assert_eq!(e.text_content(0, e.len()), "a");
+    }
+
+    #[test]
+    fn a_remote_batch_breaks_the_typing_run() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "X", 2, 0.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.set_undo_coalesce_ms(500.0);
+        a.apply_edit(6, 6, "1", 1, 0.0, None);
+        a.collab_receive(batch, false, &[]);
+        a.apply_edit(8, 8, "2", 1, 10.0, None);
+        assert_eq!(a.text_content(0, a.len()), "Xhello12");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "Xhello1");
     }
 
     #[test]

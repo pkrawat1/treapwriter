@@ -36,6 +36,9 @@ pub struct History {
     /// can itself invoke another already-grouped operation without splitting
     /// the transaction.
     depth: u32,
+    /// Bumped by every change to the stacks, so a caller can tell whether
+    /// anything was recorded, undone or rebased since it last looked.
+    generation: u64,
 }
 
 impl History {
@@ -43,11 +46,33 @@ impl History {
         History::default()
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_grouping(&self) -> bool {
+        self.depth > 0
+    }
+
     pub fn clear(&mut self) {
+        self.generation += 1;
         self.undo.clear();
         self.redo.clear();
         self.pending = None;
         self.depth = 0;
+    }
+
+    /// Fold the top undo entry into the one below it, so one press undoes
+    /// both. The two stay a valid chain: the top entry's steps are over the
+    /// state the lower entry's steps produce, and undo replays the merged
+    /// entry back to front.
+    pub fn merge_top_two(&mut self) {
+        if self.undo.len() < 2 {
+            return;
+        }
+        self.generation += 1;
+        let top = self.undo.pop().unwrap();
+        self.undo.last_mut().unwrap().extend(top);
     }
 
     pub fn clear_redo(&mut self) {
@@ -66,6 +91,7 @@ impl History {
     /// `push_undo` until the matching `end_group()` coalesce into one undo
     /// entry. Nestable — only the outermost pair flushes.
     pub fn begin_group(&mut self) {
+        self.generation += 1;
         self.depth += 1;
         if self.pending.is_none() {
             self.pending = Some(Vec::new());
@@ -76,6 +102,7 @@ impl History {
     /// `undo` as a single group (a group that ended up empty — every step
     /// pushed inside it was itself a no-op — pushes nothing).
     pub fn end_group(&mut self) {
+        self.generation += 1;
         if self.depth > 0 {
             self.depth -= 1;
         }
@@ -95,6 +122,7 @@ impl History {
         if s.is_empty() {
             return;
         }
+        self.generation += 1;
         match &mut self.pending {
             Some(buf) => buf.push(s),
             None => self.undo.push(vec![s]),
@@ -104,6 +132,7 @@ impl History {
     /// Push one step directly as its own top-level redo entry (used by
     /// `Editor::undo`/`redo` for single ungrouped steps).
     pub fn push_redo(&mut self, s: Step) {
+        self.generation += 1;
         if !s.is_empty() {
             self.redo.push(vec![s]);
         }
@@ -112,6 +141,7 @@ impl History {
     /// Push an already-assembled group of steps as one top-level undo entry
     /// (used by `Editor::redo` when replaying a whole batched group forward).
     pub fn push_undo_group(&mut self, steps: Vec<Step>) {
+        self.generation += 1;
         if !steps.is_empty() {
             self.undo.push(steps);
         }
@@ -120,6 +150,7 @@ impl History {
     /// Push an already-assembled group of steps as one top-level redo entry
     /// (used by `Editor::undo` when unwinding a whole batched group).
     pub fn push_redo_group(&mut self, steps: Vec<Step>) {
+        self.generation += 1;
         if !steps.is_empty() {
             self.redo.push(steps);
         }
@@ -128,6 +159,7 @@ impl History {
     /// Pop the most recent undo group, in push (forward-application) order —
     /// the caller replays it back-to-front.
     pub fn pop_undo(&mut self) -> Option<Vec<Step>> {
+        self.generation += 1;
         self.seal_pending();
         self.undo.pop()
     }
@@ -135,6 +167,7 @@ impl History {
     /// Pop the most recent redo group, in forward-application order — the
     /// caller replays it front-to-back.
     pub fn pop_redo(&mut self) -> Option<Vec<Step>> {
+        self.generation += 1;
         self.seal_pending();
         self.redo.pop()
     }
@@ -161,6 +194,7 @@ impl History {
     /// rebase first and the remote carries down from them into `undo`. The
     /// group stays open even if every buffered step rebases away.
     pub fn rebase_over(&mut self, remote: &[Step]) {
+        self.generation += 1;
         let mut r = remote.to_vec();
         if let Some(buf) = self.pending.take() {
             let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront);

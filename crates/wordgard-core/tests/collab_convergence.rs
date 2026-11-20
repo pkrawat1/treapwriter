@@ -209,6 +209,8 @@ proptest! {
             .map(|_| {
                 let mut e = Editor::new();
                 e.load(&initial, INIT_AUTHOR);
+                // Ops are 1ms apart, so adjacent typing merges entries too.
+                e.set_undo_coalesce_ms(3.0);
                 e
             })
             .collect();
