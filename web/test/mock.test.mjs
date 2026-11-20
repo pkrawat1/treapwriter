@@ -395,6 +395,54 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 });
 
+// Same contract as wordgard-core's history: remote changes never join a local
+// group, but an open group's entries are the top of the undo chain.
+describe('undo groups: remote batches and undo while a group is open', () => {
+  test('a remote batch landing inside an open group is rebased under it', () => {
+    const ed = new WgEditor();
+    ed.load('hello', 1);
+    ed.beginUndoGroup();
+    ed.applyEdit(5, 5, '!', 1, 1);
+    ed.collabReceive({ author: 9, changes: [{ from: 0, delLen: 0, ins: 'XYZ', timeMs: 1 }] }, false, []);
+    ed.applyEdit(0, 0, '<', 1, 2);
+    ed.endUndoGroup();
+    assert.equal(ed.text(0, ed.len()), '<XYZhello!');
+
+    assert.notEqual(ed.undo(), -1);
+    assert.equal(ed.text(0, ed.len()), 'XYZhello');
+    assert.notEqual(ed.redo(), -1);
+    assert.equal(ed.text(0, ed.len()), '<XYZhello!');
+  });
+
+  test('undo inside an open group undoes the group so far', () => {
+    const ed = new WgEditor();
+    ed.load('', 1);
+    ed.applyEdit(0, 0, 'x', 1, 1);
+    ed.beginUndoGroup();
+    ed.applyEdit(0, 0, 'a', 1, 2);
+    assert.notEqual(ed.undo(), -1);
+    assert.equal(ed.text(0, ed.len()), 'x');
+    ed.applyEdit(1, 1, 'b', 1, 3);
+    ed.endUndoGroup();
+    assert.equal(ed.text(0, ed.len()), 'xb');
+
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), 'x');
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), '');
+    assert.equal(ed.undo(), -1);
+  });
+
+  test('end without begin and an empty group record nothing', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.endUndoGroup();
+    ed.beginUndoGroup();
+    ed.endUndoGroup();
+    assert.equal(ed.undo(), -1);
+  });
+});
+
 // --- v0.2 marks (spec §10.5) -------------------------------------------------
 
 describe('marks: toggleMark / marksAt', () => {

@@ -422,6 +422,17 @@ export class WgEditor {
     else this.undoStack.push([entry]);
   }
 
+  // An open group's entries sit above the top of undoStack, so an undo/redo
+  // inside the group must see them first: move them onto undoStack as their
+  // own group and keep the group open (mirrors wordgard-core's
+  // History::seal_pending).
+  _sealPendingGroup() {
+    if (this._pendingGroup && this._pendingGroup.length) {
+      this.undoStack.push(this._pendingGroup);
+      this._pendingGroup = [];
+    }
+  }
+
   _clampRange(from, to) {
     from = clamp(from | 0, 0, this.doc.length);
     to = clamp(to | 0, 0, this.doc.length);
@@ -653,6 +664,7 @@ export class WgEditor {
   // up. The same group (its entries are reusable in either direction) moves
   // to redoStack unchanged.
   undo() {
+    this._sealPendingGroup();
     const group = this.undoStack.pop();
     if (!group) return -1;
     let caret = -1;
@@ -667,6 +679,7 @@ export class WgEditor {
   // order they were originally applied), then the group moves back to
   // undoStack unchanged.
   redo() {
+    this._sealPendingGroup();
     const group = this.redoStack.pop();
     if (!group) return -1;
     let caret = -1;
@@ -984,6 +997,9 @@ export class WgEditor {
       for (const u of this._unconfirmed) remapEntry(u, remap);
       for (const group of this.undoStack) for (const e of group) remapEntry(e, remap);
       for (const group of this.redoStack) for (const e of group) remapEntry(e, remap);
+      // The remote change stays out of an open group, but the group's own
+      // entries must still shift over it.
+      for (const e of this._pendingGroup || []) remapEntry(e, remap);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;
