@@ -422,10 +422,23 @@ impl Editor {
             return to;
         }
         let is_container = |k: Option<BlockKind>| matches!(k, Some(TABLE | ROW | CELL));
-        // Kinds of the blocks enclosing `from`, innermost last; an unmatched
-        // close in the range closes them innermost first. Only scanned for
-        // when the range has one, since it walks the doc up to `from`.
-        let mut enclosing: Option<Vec<BlockKind>> = None;
+        // An unmatched close in the range closes the blocks enclosing `from`,
+        // innermost first, so only that many ancestors need a kind.
+        let mut depth = 0usize;
+        let mut needed = 0usize;
+        for ch in seg.chars() {
+            match ch {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE if depth == 0 => needed += 1,
+                SENTINEL_CLOSE => depth -= 1,
+                _ => {}
+            }
+        }
+        let enclosing = if needed > 0 {
+            self.enclosing_kinds(from, needed)
+        } else {
+            Vec::new()
+        };
         let mut open_containers: Vec<bool> = Vec::new();
         let mut unmatched_closes = 0usize;
         let mut closed_a_container = false;
@@ -436,11 +449,7 @@ impl Editor {
                 SENTINEL_OPEN => open_containers.push(is_container(self.blocks.kind_at(unit))),
                 SENTINEL_CLOSE => {
                     if open_containers.pop().is_none() {
-                        let kinds = enclosing.get_or_insert_with(|| self.enclosing_kinds(from));
-                        let closed = kinds
-                            .len()
-                            .checked_sub(1 + unmatched_closes)
-                            .map(|i| kinds[i]);
+                        let closed = enclosing.get(unmatched_closes).copied();
                         closed_a_container |= is_container(closed);
                         unmatched_closes += 1;
                     }
@@ -470,19 +479,34 @@ impl Editor {
                 .all(|c| c == SENTINEL_CLOSE)
     }
 
-    /// Kinds of the blocks that contain position `pos`, outermost first.
-    fn enclosing_kinds(&self, pos: usize) -> Vec<BlockKind> {
-        let mut kinds = Vec::new();
-        let mut unit = 0usize;
-        for ch in self.doc.raw(0, pos).chars() {
-            match ch {
-                SENTINEL_OPEN => kinds.push(self.blocks.kind_at(unit).unwrap_or(PARAGRAPH)),
-                SENTINEL_CLOSE => {
-                    kinds.pop();
+    /// Kinds of the `n` innermost blocks that contain position `pos`,
+    /// innermost first (fewer if the nesting is shallower). Scans backward
+    /// in small slices and stops once `n` unmatched opens are found, so a
+    /// paragraph join costs its neighbourhood, not its offset into the doc.
+    fn enclosing_kinds(&self, pos: usize, n: usize) -> Vec<BlockKind> {
+        const STEP: usize = 256;
+        let mut kinds = Vec::with_capacity(n);
+        let mut skip = 0usize;
+        let mut end = self.doc.snap(pos);
+        while kinds.len() < n && end > 0 {
+            // `snap` rounds down, so `start < end` and the loop advances.
+            let start = self.doc.snap(end.saturating_sub(STEP));
+            let mut unit = end;
+            for ch in self.doc.raw(start, end).chars().rev() {
+                unit -= ch.len_utf16();
+                match ch {
+                    SENTINEL_CLOSE => skip += 1,
+                    SENTINEL_OPEN if skip > 0 => skip -= 1,
+                    SENTINEL_OPEN => {
+                        kinds.push(self.blocks.kind_at(unit).unwrap_or(PARAGRAPH));
+                        if kinds.len() == n {
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-            unit += ch.len_utf16();
+            end = start;
         }
         kinds
     }
