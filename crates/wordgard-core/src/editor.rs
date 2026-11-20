@@ -122,6 +122,55 @@ pub struct Editor {
     coalesce_ms: f64,
     /// The typing run the next `apply_edit` may extend.
     typing: Option<TypingRun>,
+    /// The last `collab_receive`'s splice, stamped with the `doc_revision`
+    /// and history generation it left, so a later local change retires it.
+    block_splice: Option<(u64, u64, BlockSplice)>,
+}
+
+/// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
+/// `[first, first + new_len)`; every other block is untouched.
+pub type BlockSplice = (usize, usize, usize);
+
+/// Fold `step`'s splice (over the doc `acc` produced) into `acc`.
+fn compose_splice(acc: Option<BlockSplice>, step: BlockSplice) -> BlockSplice {
+    let Some((first, old_len, new_len)) = acc else {
+        return step;
+    };
+    let (a, o, n) = step;
+    let lo = first.min(a);
+    let hi = (first + new_len).max(a + o);
+    // `hi` is at or past the end of `acc`'s new blocks, so mapping it back
+    // to pre-batch indexes undoes only `acc`'s count change.
+    let old_hi = hi - new_len + old_len;
+    (lo, old_hi - lo, hi - lo - o + n)
+}
+
+/// `(from, to_old, to_new)`: the span from the first to the last section
+/// `cs` changes, as its end sits before and after `cs`. `None` for a no-op.
+fn replaced_span(cs: &ChangeSet) -> Option<(usize, usize, usize)> {
+    let (mut old, mut new) = (0usize, 0usize);
+    let mut span: Option<(usize, usize, usize)> = None;
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => {
+                old += n;
+                new += n;
+            }
+            Section::Replace {
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                let start = old;
+                old += del_len_u16;
+                new += ins_len_u16;
+                if *del_len_u16 > 0 || *ins_len_u16 > 0 {
+                    span = Some((span.map_or(start, |(f, _, _)| f), old, new));
+                }
+            }
+        }
+    }
+    span
 }
 
 /// Where `apply_edit` actually changed the doc, after normalization.
@@ -173,6 +222,7 @@ impl Editor {
             structure_cache: RefCell::new(StructureCache::default()),
             coalesce_ms: 0.0,
             typing: None,
+            block_splice: None,
         }
     }
 
@@ -1741,11 +1791,13 @@ impl Editor {
             let drop = n.min(self.collab.unconfirmed.len());
             self.collab.unconfirmed.drain(0..drop);
             self.collab.version += n as u64;
+            self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
 
         self.collab.version += batch.changes.len() as u64;
         if batch.changes.is_empty() {
+            self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
 
@@ -1757,10 +1809,16 @@ impl Editor {
 
         // Apply the rebased remote steps, in order, to the current document.
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
+        let mut splice: Option<BlockSplice> = None;
         for step in r_applied {
-            applied.push(self.apply_step_remote(step, batch.author));
+            let (filled, step_splice) = self.apply_step_remote_spliced(step, batch.author);
+            if let Some(s) = step_splice {
+                splice = Some(compose_splice(splice, s));
+            }
+            applied.push(filled);
         }
         self.history.rebase_over(&applied);
+        self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
 
         positions
             .iter()
@@ -1774,6 +1832,70 @@ impl Editor {
                 q
             })
             .collect()
+    }
+
+    /// The block range the last `collab_receive` changed, as
+    /// `(first, old_len, new_len)` (see [`BlockSplice`]), so a view can keep
+    /// the layout of every other block. `(0, 0, 0)` when it changed nothing;
+    /// `None` before any receive or once anything else changed the doc or
+    /// the undo history, since the range no longer describes the last change.
+    pub fn last_block_splice(&self) -> Option<BlockSplice> {
+        match self.block_splice {
+            Some((rev, generation, s))
+                if rev == self.doc_revision && generation == self.history.generation() =>
+            {
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    fn stamp_block_splice(&mut self, s: BlockSplice) {
+        self.block_splice = Some((self.doc_revision, self.history.generation(), s));
+    }
+
+    /// Index of the last block whose open token is at or before `pos`; the
+    /// structure cache may be stale mid-batch, the block tree never is.
+    fn block_index_at(&self, pos: usize) -> usize {
+        self.blocks.rank(pos + 1).saturating_sub(1)
+    }
+
+    /// `apply_step_remote`, plus the blocks the step changed (`None` for a
+    /// no-op). Indexes count open tokens up to a position, so the count up
+    /// to the end of a replaced span differs across the step by exactly the
+    /// block-count change, whatever nesting the span cuts through.
+    fn apply_step_remote_spliced(
+        &mut self,
+        step: Step,
+        author: AuthorId,
+    ) -> (Step, Option<BlockSplice>) {
+        let count_before = self.blocks.len();
+        let splice = match &step {
+            Step::Replace(cs) => {
+                let Some((from, to_old, to_new)) = replaced_span(cs) else {
+                    return (self.apply_step_remote(step, author), None);
+                };
+                // The block holding the char before `from` keeps its open
+                // token, so its index anchors both sides of the splice.
+                let first = self.block_index_at(from.saturating_sub(1));
+                let last_old = self.block_index_at(to_old);
+                let filled = self.apply_step_remote(step, author);
+                let last_new = self.block_index_at(to_new);
+                let splice = if last_old >= first && last_new >= first {
+                    (first, last_old - first + 1, last_new - first + 1)
+                } else {
+                    (0, count_before, self.blocks.len())
+                };
+                return (filled, Some(splice));
+            }
+            Step::Mark { from, to, .. } => {
+                let first = self.block_index_at(*from);
+                let last = self.block_index_at((*to).max(*from + 1) - 1);
+                (first, last - first + 1, last - first + 1)
+            }
+            Step::Block { open_pos, .. } => (self.block_index_at(*open_pos), 1, 1),
+        };
+        (self.apply_step_remote(step, author), Some(splice))
     }
 
     /// Apply one rebased remote step (`Replace` -> doc/authors/blocks; `Mark`
@@ -3006,3 +3128,7 @@ mod tests {
 #[cfg(test)]
 #[path = "editor_structure_tests.rs"]
 mod structure_tests;
+
+#[cfg(test)]
+#[path = "editor_remote_tests.rs"]
+mod remote_tests;

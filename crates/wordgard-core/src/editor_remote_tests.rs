@@ -1,0 +1,151 @@
+//! `last_block_splice`: the block range a remote batch changed, so a view
+//! can keep every other block's measured height.
+
+use super::*;
+
+const DOC: &str = "p0\np1\np2\np3\np4";
+
+/// Content start of block `i` in `DOC` (each block is open + 2 chars + close).
+fn content(i: usize) -> usize {
+    4 * i + 1
+}
+
+type Blocks = Vec<(BlockKind, String, usize)>;
+
+fn snapshot(e: &Editor) -> Blocks {
+    e.blocks(0, e.block_count())
+        .into_iter()
+        .map(|b| (b.kind, b.text, b.depth))
+        .collect()
+}
+
+/// Apply `edit` on a peer, ship its batch to `local`, and return the
+/// reported splice with the blocks before and after.
+fn receive(local: &mut Editor, edit: impl FnOnce(&mut Editor)) -> (Option<(usize, usize, usize)>, Blocks, Blocks) {
+    let mut peer = Editor::new();
+    peer.load(DOC, 1);
+    edit(&mut peer);
+    let batch = peer.collab_sendable().unwrap().batch;
+    let before = snapshot(local);
+    local.collab_receive(batch, false, &[]);
+    (local.last_block_splice(), before, snapshot(local))
+}
+
+/// Every block outside the splice is unchanged, and the splice accounts
+/// for the count change.
+fn assert_outside_unchanged(splice: (usize, usize, usize), before: &Blocks, after: &Blocks) {
+    let (first, old_len, new_len) = splice;
+    assert_eq!(after.len() + old_len, before.len() + new_len, "{splice:?}");
+    assert_eq!(before[..first], after[..first], "{splice:?}");
+    assert_eq!(before[first + old_len..], after[first + new_len..], "{splice:?}");
+}
+
+fn local() -> Editor {
+    let mut e = Editor::new();
+    e.load(DOC, 1);
+    e
+}
+
+#[test]
+fn a_plain_insert_reports_only_its_block() {
+    let mut e = local();
+    let (splice, before, after) = receive(&mut e, |p| {
+        p.apply_edit(content(2) + 1, content(2) + 1, "X", 2, 0.0, None);
+    });
+    assert_eq!(splice, Some((2, 1, 1)));
+    assert_outside_unchanged(splice.unwrap(), &before, &after);
+}
+
+#[test]
+fn enter_reports_one_block_becoming_two() {
+    let mut e = local();
+    let (splice, before, after) = receive(&mut e, |p| {
+        p.apply_edit(content(2) + 1, content(2) + 1, "\n", 2, 0.0, None);
+    });
+    assert_eq!(splice, Some((2, 1, 2)));
+    assert_outside_unchanged(splice.unwrap(), &before, &after);
+}
+
+#[test]
+fn a_join_reports_two_blocks_becoming_one() {
+    let mut e = local();
+    let (splice, before, after) = receive(&mut e, |p| {
+        // Backspace at the start of p3: its open and p2's close go.
+        p.apply_edit(content(3) - 2, content(3), "", 2, 0.0, None);
+    });
+    assert_eq!(e.text_content(0, e.len()), "p0p1p2p3p4");
+    assert_eq!(e.block_count(), 4);
+    assert_eq!(splice, Some((2, 2, 1)));
+    assert_outside_unchanged(splice.unwrap(), &before, &after);
+}
+
+#[test]
+fn a_table_insert_reports_its_new_blocks() {
+    let mut e = local();
+    let (splice, before, after) = receive(&mut e, |p| {
+        p.insert_table(content(2) + 2, 2, 2, 2, 0.0);
+    });
+    let (first, old_len, new_len) = splice.unwrap();
+    assert!(after.len() > before.len());
+    assert!((2..=3).contains(&first), "{splice:?}");
+    assert!(first + old_len <= 4, "p4 untouched: {splice:?}");
+    assert!(new_len > old_len);
+    assert_outside_unchanged((first, old_len, new_len), &before, &after);
+}
+
+#[test]
+fn a_multi_step_batch_reports_the_union() {
+    let mut e = local();
+    let (splice, before, after) = receive(&mut e, |p| {
+        p.apply_edit(content(1) + 1, content(1) + 1, "X", 2, 0.0, None);
+        // Later blocks moved right by the "X".
+        p.apply_edit(content(3) + 2, content(3) + 2, "\n", 2, 1.0, None);
+        p.toggle_mark(content(2) + 1, content(2) + 3, crate::marks::Marks::BOLD, true, 2, 2.0);
+    });
+    assert_eq!(splice, Some((1, 3, 4)));
+    assert_outside_unchanged(splice.unwrap(), &before, &after);
+}
+
+#[test]
+fn a_batch_rebased_over_local_edits_still_reports_its_blocks() {
+    let mut e = local();
+    // Unconfirmed local Enter in p0 shifts every later block by one.
+    e.apply_edit(content(0) + 1, content(0) + 1, "\n", 1, 0.0, None);
+    let (splice, before, after) = receive(&mut e, |p| {
+        p.apply_edit(content(3) + 1, content(3) + 1, "\n", 2, 0.0, None);
+    });
+    assert_eq!(splice, Some((4, 1, 2)));
+    assert_outside_unchanged(splice.unwrap(), &before, &after);
+}
+
+#[test]
+fn own_and_empty_receives_report_an_empty_splice() {
+    let mut e = local();
+    e.apply_edit(content(1), content(1), "X", 1, 0.0, None);
+    let batch = e.collab_sendable().unwrap().batch;
+    e.collab_receive(batch, true, &[]);
+    assert_eq!(e.last_block_splice(), Some((0, 0, 0)));
+}
+
+#[test]
+fn a_later_local_change_retires_the_splice() {
+    let mut e = local();
+    receive(&mut e, |p| {
+        p.apply_edit(content(2), content(2), "X", 2, 0.0, None);
+    });
+    assert!(e.last_block_splice().is_some());
+    e.apply_edit(content(0), content(0), "Y", 1, 0.0, None);
+    assert_eq!(e.last_block_splice(), None);
+
+    let mut e = local();
+    receive(&mut e, |p| {
+        p.apply_edit(content(2), content(2), "X", 2, 0.0, None);
+    });
+    e.set_block_kind(content(0), content(0), crate::block::H1, 1, 0.0);
+    assert_eq!(e.last_block_splice(), None);
+
+    let mut e = local();
+    assert_eq!(e.last_block_splice(), None, "nothing received yet");
+    e.load(DOC, 1);
+    assert_eq!(e.last_block_splice(), None);
+}
