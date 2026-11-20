@@ -536,8 +536,11 @@ impl Editor {
         // lies inside a block — an empty doc still needs somewhere for the
         // next typed char to go). If this range would remove every
         // remaining block, exempt the last one entirely (its open token and
-        // everything from there on survives untouched, balanced by
-        // construction) rather than leave zero blocks.
+        // everything from there on survives untouched) rather than leave
+        // zero blocks. The cut must leave a balanced range: with nesting the
+        // last open token can sit inside a container whose own open precedes
+        // it, so step back to the latest open where `[from, open)` balances
+        // (at worst `from` itself, deleting nothing).
         let (from, to) = {
             let removed: Vec<usize> = self
                 .blocks
@@ -546,8 +549,19 @@ impl Editor {
                 .filter(|&p| p >= from && p < to)
                 .collect();
             if !removed.is_empty() && removed.len() >= self.blocks.len() {
-                let last_open = *removed.last().unwrap();
-                (from, last_open.max(from).min(to))
+                let balanced = |end: usize| {
+                    let seg = self.doc.raw(from, end);
+                    let opens = seg.chars().filter(|&c| c == SENTINEL_OPEN).count();
+                    let closes = seg.chars().filter(|&c| c == SENTINEL_CLOSE).count();
+                    opens == closes
+                };
+                let cut = removed
+                    .iter()
+                    .rev()
+                    .map(|&p| p.max(from).min(to))
+                    .find(|&p| balanced(p))
+                    .unwrap_or(from);
+                (from, cut)
             } else {
                 (from, to)
             }
@@ -2132,6 +2146,19 @@ mod tests {
         e.set_block_kind(0, 0, ROW, 1, 1.0);
         assert!(e.validate());
         assert_eq!(e.block_kind(0), crate::block::PARAGRAPH);
+    }
+
+    /// The proptest seed `init = "a", ops = [InsertTable(1, 1, 1),
+    /// Edit(0, 1, "")]`: the delete snaps out to the whole doc, and keeping
+    /// the last block must not cut the range at a nested open token.
+    #[test]
+    fn deleting_everything_around_a_nested_table_stays_balanced() {
+        let mut e = Editor::new();
+        e.load("a", 0);
+        e.insert_table(1, 1, 1, 0, 0.0);
+        e.apply_edit(0, 1, "", 0, 0.0, None);
+        assert!(e.check_invariants());
+        assert!(e.block_count() >= 1);
     }
 
     #[test]
