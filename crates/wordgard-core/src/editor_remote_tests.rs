@@ -149,3 +149,31 @@ fn a_later_local_change_retires_the_splice() {
     e.load(DOC, 1);
     assert_eq!(e.last_block_splice(), None);
 }
+
+/// "hel" + a 1x2 table + "lo": block 0's text continues after its child.
+fn split_by_table() -> (Editor, Editor) {
+    let mut local = Editor::new();
+    local.load("hello", 1);
+    local.insert_table(3, 1, 2, 1, 0.0);
+    let mut peer = Editor::new();
+    peer.load("hello", 1);
+    let mine = local.collab_sendable().unwrap().batch;
+    peer.collab_receive(mine.clone(), false, &[]);
+    local.collab_receive(mine, true, &[]);
+    (local, peer)
+}
+
+#[test]
+fn text_after_a_nested_child_reports_the_block_that_owns_it() {
+    let (mut e, mut peer) = split_by_table();
+    // Between the "l" and the "o" after the table, before the root's close.
+    let pos = peer.len() - 2;
+    peer.apply_edit(pos, pos, "X", 2, 1.0, None);
+    peer.toggle_mark(pos, pos + 1, crate::marks::Marks::BOLD, true, 2, 2.0);
+    let before = snapshot(&e);
+    e.collab_receive(peer.collab_sendable().unwrap().batch, false, &[]);
+    assert!(e.text_content(0, e.len()).ends_with("lXo"));
+    let splice = e.last_block_splice().unwrap();
+    assert_eq!(splice.0, 0, "{splice:?}");
+    assert_outside_unchanged(splice, &before, &snapshot(&e));
+}

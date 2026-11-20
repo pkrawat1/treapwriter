@@ -1936,6 +1936,21 @@ impl Editor {
         self.blocks.rank(pos + 1).saturating_sub(1)
     }
 
+    /// The lowest block index a change over `[from, to)` can alter: the
+    /// innermost block holding both the char before `from` and `to`. The
+    /// last block opened before `from` is not enough, since a parent's text
+    /// can continue after a nested child ("hel" + table + "lo"). `None`
+    /// while the structure index is stale, as rebuilding it per step of a
+    /// batch would cost a whole-document scan each.
+    fn splice_first(&self, from: usize, to: usize) -> Option<usize> {
+        let cache = self.structure_cache.borrow();
+        if cache.revision != self.doc_revision {
+            return None;
+        }
+        let first = cache.index.owner_from(from.saturating_sub(1), to);
+        Some(first.unwrap_or(0))
+    }
+
     /// `apply_step_remote`, plus the blocks the step changed (`None` for a
     /// no-op). Indexes count open tokens up to a position, so the count up
     /// to the end of a replaced span differs across the step by exactly the
@@ -1953,21 +1968,24 @@ impl Editor {
                 };
                 // The block holding the char before `from` keeps its open
                 // token, so its index anchors both sides of the splice.
-                let first = self.block_index_at(from.saturating_sub(1));
+                let first = self.splice_first(from, to_old);
                 let last_old = self.block_index_at(to_old);
                 let filled = self.apply_step_remote(step, author);
                 let last_new = self.block_index_at(to_new);
-                let splice = if last_old >= first && last_new >= first {
-                    (first, last_old - first + 1, last_new - first + 1)
-                } else {
-                    (0, count_before, self.blocks.len())
+                let splice = match first {
+                    Some(first) if last_old >= first && last_new >= first => {
+                        (first, last_old - first + 1, last_new - first + 1)
+                    }
+                    _ => (0, count_before, self.blocks.len()),
                 };
                 return (filled, Some(splice));
             }
             Step::Mark { from, to, .. } => {
-                let first = self.block_index_at(*from);
                 let last = self.block_index_at((*to).max(*from + 1) - 1);
-                (first, last - first + 1, last - first + 1)
+                match self.splice_first(*from, *to) {
+                    Some(first) if last >= first => (first, last - first + 1, last - first + 1),
+                    _ => (0, count_before, count_before),
+                }
             }
             Step::Block { open_pos, .. } => (self.block_index_at(*open_pos), 1, 1),
         };
