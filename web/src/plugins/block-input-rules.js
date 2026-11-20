@@ -7,6 +7,7 @@
 // directly against a fake `view` — no EditorView/DOM required, only
 // `{ editor, refresh(), setCaret(), notifyChange(), authorId() }`, which the
 // real WgEditor mock already satisfies for `.editor`.
+import { withUndoGroup } from '../undo-group.js';
 
 // Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
 // Duplicated (not imported from mock-editor.js) for the same backend-agnostic
@@ -57,8 +58,10 @@ function applyRule(view, rule, from, to) {
   if (typeof view.editor.setBlockKind !== 'function') return;
   const author = typeof view.authorId === 'function' ? view.authorId() : 0;
   const now = Date.now();
-  view.editor.applyEdit(from, to, '', author, now);
-  view.editor.setBlockKind(from, from, rule.kind, author, now); // from === to: still resolves to this (now-empty) line
+  withUndoGroup(view.editor, () => {
+    view.editor.applyEdit(from, to, '', author, now);
+    view.editor.setBlockKind(from, from, rule.kind, author, now); // from === to: still resolves to this (now-empty) line
+  });
   view.setCaret?.(from);
   view.refresh();
   view.notifyChange?.('block');

@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { matchBlockRule, blockInputRules } from '../../../web/src/plugins/block-input-rules.js';
 
 const require = createRequire(import.meta.url);
 const { WgEditor } = require('../pkg-node/wordgard_wasm.js');
@@ -94,4 +95,34 @@ test('blockAt maps a content position to its containing block index', () => {
   const lastBlock = e.blockAt(e.len());
   assert.equal(mid0, 0, 'position inside first block resolves to block 0');
   assert.equal(lastBlock, 2, 'position at end of doc resolves to the last block');
+});
+
+test('one undo reverts a setBlockKind that spans several blocks', () => {
+  const e = new WgEditor();
+  e.load('a\nb\nc', 1);
+  e.setBlockKind(0, e.len(), QUOTE, 1, now());
+  assert.deepEqual([0, 1, 2].map((i) => e.blockKind(i)), [QUOTE, QUOTE, QUOTE]);
+
+  assert.notEqual(e.undo(), -1);
+  assert.deepEqual([0, 1, 2].map((i) => e.blockKind(i)), [PARAGRAPH, PARAGRAPH, PARAGRAPH]);
+  assert.equal(e.undo(), -1);
+});
+
+// The mock does not record kinds for undo, so web/test only pins the call
+// order of this rule; this is the real-core check that one press reverts it.
+test('the "# " input rule is one undo press: prefix back, kind back', () => {
+  const e = new WgEditor();
+  e.load('# hello', 1);
+  const before = e.docHash();
+  const contentStart = 1; // just past block 0's open token
+  const hit = matchBlockRule('# ', contentStart);
+  const rule = blockInputRules.inputRules.find((r) => r.regex === hit.rule.regex);
+  rule.apply({ editor: e, authorId: () => 1, refresh() {} }, hit.match, hit.from, hit.to);
+  assert.equal(e.textContent(0, e.len()), 'hello');
+  assert.equal(e.blockKind(0), H1);
+
+  assert.notEqual(e.undo(), -1);
+  assert.equal(e.textContent(0, e.len()), '# hello');
+  assert.equal(e.blockKind(0), PARAGRAPH);
+  assert.equal(e.docHash(), before);
 });

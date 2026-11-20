@@ -363,6 +363,7 @@ function fakeViewFor(ed, claims, { authorId = 1, widgets = new Map() } = {}) {
     '_claimBackward',
     'islandCharRange',
     '_deleteRange',
+    '_deleteRangeUngrouped',
     '_mountedIslandAt',
     '_prevBoundaryPos',
     '_nextBoundaryPos',
@@ -437,6 +438,25 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
     assert.deepEqual(calls.setBlockKind[0].slice(0, 3), [0, 0, PARAGRAPH]);
     assert.equal(ed.blockKind(0), PARAGRAPH, 'block 0 no longer reports a table kind');
     assert.deepEqual(calls.fireTransaction, ['block'], 'LOW-5: the repair fires a block transaction');
+  });
+
+  test('the delete and its kind repair share one undo group', () => {
+    const ed = new WgEditor();
+    ed.load('ab', 1);
+    ed.kinds[0] = CELL;
+    const claim = syntheticClaim(0, 1);
+    const { view } = fakeViewFor(ed, claimsWith(claim));
+    const log = [];
+    for (const m of ['beginUndoGroup', 'endUndoGroup', 'applyEdit', 'setBlockKind']) {
+      const real = ed[m];
+      ed[m] = (...args) => {
+        log.push(m);
+        return real.apply(ed, args);
+      };
+    }
+    const range = view.islandCharRange(claim.firstIdx, claim.span);
+    view._deleteRange(range.from, range.to);
+    assert.deepEqual(log, ['beginUndoGroup', 'applyEdit', 'setBlockKind', 'endUndoGroup']);
   });
 
   test('LOW-4: the repair gate also fires when the ghost wrapper at entry 0 is ROW or TABLE, not just CELL', () => {

@@ -5,6 +5,7 @@
 // is unit-testable directly against a fake `view` — no EditorView/DOM required,
 // only `{ editor, refresh(), setCaret(), notifyChange() }`, which the real
 // WgEditor mock already satisfies for `.editor`.
+import { withUndoGroup } from '../undo-group.js';
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 const BOLD = 1;
@@ -42,8 +43,10 @@ function applyRule(view, rule, match, from, to) {
   const inner = match[1];
   const author = typeof view.authorId === 'function' ? view.authorId() : 0;
   const now = Date.now();
-  view.editor.applyEdit(from, to, inner, author, now);
-  if (inner.length) view.editor.toggleMark(from, from + inner.length, rule.mark, true, author, now);
+  withUndoGroup(view.editor, () => {
+    view.editor.applyEdit(from, to, inner, author, now);
+    if (inner.length) view.editor.toggleMark(from, from + inner.length, rule.mark, true, author, now);
+  });
   view.setCaret?.(from + inner.length);
   view.refresh();
   view.notifyChange?.('edit');

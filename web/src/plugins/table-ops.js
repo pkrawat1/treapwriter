@@ -10,6 +10,7 @@
 import { TABLE, ROW, CELL, PARAGRAPH } from '../canvas/layout.js';
 import { bisectBlockOpen } from '../view.js';
 import { tableModel } from './table-model.js';
+import { withUndoGroup } from '../undo-group.js';
 
 function clamp(n, lo, hi) {
   return Math.max(lo, Math.min(hi, n));
@@ -17,21 +18,6 @@ function clamp(n, lo, hi) {
 
 function gridTexts(model) {
   return model.grid.map((row) => row.map((cell) => (cell ? cell.text : '')));
-}
-
-// Capability-detected undo grouping (mirrors clipboard.js's `applyIR`, which
-// guards `beginUndoGroup`/`endUndoGroup` the same way for the identical
-// reason): an older backend without grouping still gets correct results
-// here, just at its old per-call undo granularity, degrading gracefully
-// instead of throwing on a missing method.
-function withUndoGroup(editor, fn) {
-  const canGroup = typeof editor.beginUndoGroup === 'function' && typeof editor.endUndoGroup === 'function';
-  if (canGroup) editor.beginUndoGroup();
-  try {
-    return fn();
-  } finally {
-    if (canGroup) editor.endUndoGroup();
-  }
 }
 
 // The table's first cell's CURRENT content-start position, derived from

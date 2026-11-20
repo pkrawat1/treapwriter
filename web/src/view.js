@@ -14,6 +14,7 @@
 import { authorColor, colorWithAlpha } from './colors.js';
 import { prevBoundary, nextBoundary } from './utf16.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from './clipboard.js';
+import { withUndoGroup } from './undo-group.js';
 import { isRTLText, xFromColumn, columnFromX } from './bidi.js';
 import { CompositionTracker } from './composition.js';
 import { TextMeasurer, expandTabsForMeasure } from './canvas/measure.js';
@@ -1059,6 +1060,11 @@ export class EditorView {
   // must NOT strip that cell's kind, and only matching the island's FULL
   // range (not just its start) tells the two apart.
   _deleteRange(from, to) {
+    // The repair is part of the delete, so one undo press reverts both.
+    withUndoGroup(this.editor, () => this._deleteRangeUngrouped(from, to));
+  }
+
+  _deleteRangeUngrouped(from, to) {
     let needsKindRepair = false;
     if (from === 0) {
       // Flat entry index 0 directly — NOT `blockAt(0)`: for a doc-start
