@@ -121,6 +121,13 @@ impl WgEditor {
         self.inner.set_undo_coalesce_ms(ms);
     }
 
+    /// Keep at most `limit` undo presses, dropping the oldest; 0 keeps all.
+    /// The core defaults to 500.
+    #[wasm_bindgen(js_name = setUndoLimit)]
+    pub fn set_undo_limit(&mut self, limit: u32) {
+        self.inner.set_undo_limit(limit as usize);
+    }
+
     /// Caret position after the undo, or -1 if there was nothing to undo.
     pub fn undo(&mut self) -> f64 {
         self.inner.undo().map_or(-1.0, |p| p as f64)

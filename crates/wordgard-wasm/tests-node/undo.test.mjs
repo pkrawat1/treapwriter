@@ -28,6 +28,17 @@ test('without setUndoCoalesceMs every applyEdit is its own undo entry', () => {
   assert.equal(e.textContent(0, e.len()), 'a');
 });
 
+test('setUndoLimit keeps only the newest undo presses', () => {
+  const e = new WgEditor();
+  e.load('', 1);
+  e.setUndoLimit(2);
+  typeAt(e, 1, 'abcd', 0, 1000);
+  assert.notEqual(e.undo(), -1);
+  assert.notEqual(e.undo(), -1);
+  assert.equal(e.undo(), -1);
+  assert.equal(e.textContent(0, e.len()), 'ab');
+});
+
 test('setUndoCoalesceMs merges a typing burst; a pause starts a new entry', () => {
   const e = new WgEditor();
   e.load('', 1);
