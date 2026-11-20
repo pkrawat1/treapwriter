@@ -151,6 +151,10 @@ struct Scanner<'a> {
     out: Vec<Entry>,
     stack: Vec<usize>,
     untracked: bool,
+    // A stray close leaves the stack empty, so without this flag a doc that
+    // the scoped structure repair must not trust would still read as well
+    // formed and the repair would be skipped instead of taking the full scan.
+    stray_close: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -160,6 +164,7 @@ impl<'a> Scanner<'a> {
             out: Vec::with_capacity(tracked.len()),
             stack: Vec::new(),
             untracked: false,
+            stray_close: false,
         }
     }
 
@@ -186,11 +191,16 @@ impl<'a> Scanner<'a> {
             if i != usize::MAX {
                 self.out[i].close = unit;
             }
+        } else {
+            self.stray_close = true;
         }
     }
 
     fn well_formed(&self) -> bool {
-        !self.untracked && self.stack.is_empty() && self.out.len() == self.tracked.len()
+        !self.untracked
+            && !self.stray_close
+            && self.stack.is_empty()
+            && self.out.len() == self.tracked.len()
     }
 }
 
@@ -515,6 +525,21 @@ fn to_chunks(entries: Vec<Entry>) -> Vec<Chunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stray_close_is_not_well_formed() {
+        let tracked = [0usize];
+        let mut balanced = Scanner::new(&tracked);
+        balanced.visit(0, true);
+        balanced.visit(1, false);
+        assert!(balanced.well_formed());
+
+        let mut stray = Scanner::new(&tracked);
+        stray.visit(0, true);
+        stray.visit(1, false);
+        stray.visit(2, false);
+        assert!(!stray.well_formed());
+    }
 
     #[test]
     fn utf16_len_counts_astral_chars_twice() {

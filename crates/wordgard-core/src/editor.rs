@@ -2034,7 +2034,11 @@ impl Editor {
         let (u_new, r_applied) =
             crate::step::rebase_lists(&self.collab.unconfirmed, &batch.changes, false);
         self.collab.unconfirmed = u_new;
-        let scope = self.repair_scope(&r_applied);
+        let scope = if had_unconfirmed {
+            self.repair_scope(&r_applied)
+        } else {
+            None
+        };
 
         // Apply the rebased remote steps, in order, to the current document.
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
