@@ -71,3 +71,21 @@ test('a peer typing elsewhere keeps the local typing run one undo press', () => 
   assert.equal(a.textContent(0, a.len()), 'Xhello');
   assert.equal(a.undo(), -1);
 });
+
+test('a peer typing over the local typing run ends it', () => {
+  const a = new WgEditor();
+  const b = new WgEditor();
+  a.load('hello', 1);
+  b.load('hello', 1);
+  a.setUndoCoalesceMs(500);
+  typeAt(a, 6, 'abc', 0, 1);
+  const mine = a.collabSendable().batch;
+  b.collabReceive(mine, false, []);
+  a.collabReceive(mine, true, []);
+  b.applyEdit(7, 8, 'X', 2, 3);
+  a.collabReceive(b.collabSendable().batch, false, []);
+  assert.equal(a.textContent(0, a.len()), 'helloaXc');
+  a.applyEdit(9, 9, 'd', 1, 4);
+  a.undo();
+  assert.equal(a.textContent(0, a.len()), 'helloaXc');
+});
