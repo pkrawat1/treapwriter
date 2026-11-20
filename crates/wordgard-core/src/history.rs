@@ -23,8 +23,13 @@
 
 use crate::step::{rebase_list_over_single, Step};
 
+/// Undo entries kept by default. Every remote batch rebases every entry on
+/// both stacks, so an unbounded stack makes each remote edit slower the
+/// longer a session runs. With typing coalescing on, 500 presses reach back
+/// well past a typical editing session's useful history.
+pub const DEFAULT_UNDO_LIMIT: usize = 500;
+
 /// Undo/redo state. Each stack is a chain of groups (see module docs).
-#[derive(Default)]
 pub struct History {
     undo: Vec<Vec<Step>>,
     redo: Vec<Vec<Step>>,
@@ -39,11 +44,42 @@ pub struct History {
     /// Bumped by every change to the stacks, so a caller can tell whether
     /// anything was recorded, undone or rebased since it last looked.
     generation: u64,
+    /// Most entries `undo` keeps; 0 keeps every one.
+    limit: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        History {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            pending: None,
+            depth: 0,
+            generation: 0,
+            limit: DEFAULT_UNDO_LIMIT,
+        }
+    }
 }
 
 impl History {
     pub fn new() -> Self {
         History::default()
+    }
+
+    /// Keep at most `limit` undo entries (0 keeps all), dropping the oldest
+    /// now if there are more. Dropping from the bottom of the chain is safe:
+    /// every entry above it is still over the state below it.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.generation += 1;
+        self.limit = limit;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        if self.limit > 0 && self.undo.len() > self.limit {
+            let excess = self.undo.len() - self.limit;
+            self.undo.drain(..excess);
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -110,6 +146,7 @@ impl History {
             if let Some(g) = self.pending.take() {
                 if !g.is_empty() {
                     self.undo.push(g);
+                    self.trim();
                 }
             }
         }
@@ -125,7 +162,10 @@ impl History {
         self.generation += 1;
         match &mut self.pending {
             Some(buf) => buf.push(s),
-            None => self.undo.push(vec![s]),
+            None => {
+                self.undo.push(vec![s]);
+                self.trim();
+            }
         }
     }
 
@@ -144,6 +184,7 @@ impl History {
         self.generation += 1;
         if !steps.is_empty() {
             self.undo.push(steps);
+            self.trim();
         }
     }
 
@@ -182,6 +223,7 @@ impl History {
         if let Some(buf) = &mut self.pending {
             if !buf.is_empty() {
                 self.undo.push(std::mem::take(buf));
+                self.trim();
             }
         }
     }

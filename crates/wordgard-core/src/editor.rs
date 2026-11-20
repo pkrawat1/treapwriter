@@ -604,6 +604,12 @@ impl Editor {
         self.typing = None;
     }
 
+    /// Keep at most `limit` undo presses (0 keeps all; the default is
+    /// [`crate::history::DEFAULT_UNDO_LIMIT`]). Survives `load`.
+    pub fn set_undo_limit(&mut self, limit: usize) {
+        self.history.set_limit(limit);
+    }
+
     fn apply_edit_inner(
         &mut self,
         from: usize,
@@ -2305,6 +2311,55 @@ mod tests {
         assert_eq!(e.block_count(), 6);
         e.undo();
         assert_eq!(e.doc_hash(), before);
+    }
+
+    fn type_presses(e: &mut Editor, text: &str) {
+        for ch in text.chars() {
+            let end = e.len() - 1;
+            e.apply_edit(end, end, &ch.to_string(), 1, 0.0, None);
+        }
+    }
+
+    #[test]
+    fn undo_depth_stops_at_the_limit_and_keeps_the_newest_entries() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        e.set_undo_limit(3);
+        type_presses(&mut e, "abcde");
+        for _ in 0..3 {
+            assert!(e.undo().is_some());
+        }
+        assert_eq!(e.undo(), None);
+        assert_eq!(e.text_content(0, e.len()), "ab");
+        for _ in 0..3 {
+            assert!(e.redo().is_some());
+        }
+        assert_eq!(e.text_content(0, e.len()), "abcde");
+    }
+
+    #[test]
+    fn lowering_the_undo_limit_drops_the_oldest_entries_at_once() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        type_presses(&mut e, "abcde");
+        e.set_undo_limit(2);
+        while e.undo().is_some() {}
+        assert_eq!(e.text_content(0, e.len()), "abc");
+    }
+
+    /// Every remote batch rebases every entry on both stacks, so an
+    /// unbounded stack makes each remote edit slower the longer a session
+    /// runs.
+    #[test]
+    fn undo_depth_has_a_default_limit() {
+        let mut e = Editor::new();
+        e.load("", 1);
+        type_presses(&mut e, &"a".repeat(crate::history::DEFAULT_UNDO_LIMIT + 5));
+        let mut presses = 0;
+        while e.undo().is_some() {
+            presses += 1;
+        }
+        assert_eq!(presses, crate::history::DEFAULT_UNDO_LIMIT);
     }
 
     /// The web view's table island range runs from the separator before the
