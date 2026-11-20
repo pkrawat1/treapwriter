@@ -163,21 +163,34 @@ impl History {
     pub fn rebase_over(&mut self, remote: &[Step]) {
         let mut r = remote.to_vec();
         if let Some(buf) = self.pending.take() {
-            let (rebuilt, r_down) = rebase_group(buf, r);
+            let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront);
             self.pending = Some(rebuilt);
             r = r_down;
         }
-        rebase_topdown(&mut self.undo, r);
-        rebase_topdown(&mut self.redo, remote.to_vec());
+        rebase_topdown(&mut self.undo, r, Replay::BackToFront);
+        rebase_topdown(&mut self.redo, remote.to_vec(), Replay::FrontToBack);
     }
 }
 
-/// Rebase one group's entries over `r` (over the doc the group's last entry
-/// is over), walking its entries top (last pushed) to bottom. Returns the
-/// rebuilt group in push order and `r` carried down below it.
-fn rebase_group(group: Vec<Step>, mut r: Vec<Step>) -> (Vec<Step>, Vec<Step>) {
-    let mut rebuilt_group: Vec<Step> = Vec::with_capacity(group.len());
-    for entry in group.into_iter().rev() {
+/// Which end of a group is over the newest doc state: the entry its replay
+/// applies first. Undo replays back to front, so an undo group's last entry
+/// is; redo replays front to back, so a redo group's first entry is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    BackToFront,
+    FrontToBack,
+}
+
+/// Rebase one group's entries over `r` (over the doc the group's
+/// first-replayed entry is over), walking them in replay order. Returns the
+/// rebuilt group in its stored order and `r` carried down below it.
+fn rebase_group(group: Vec<Step>, mut r: Vec<Step>, replay: Replay) -> (Vec<Step>, Vec<Step>) {
+    let mut entries = group;
+    if replay == Replay::BackToFront {
+        entries.reverse();
+    }
+    let mut rebuilt_group: Vec<Step> = Vec::with_capacity(entries.len());
+    for entry in entries {
         // list_before = true so the remote (list) keeps authority (before=true)
         // and the entry maps over the remote with before=false.
         let (r_down, entry_new) = rebase_list_over_single(&r, &entry, true);
@@ -188,18 +201,20 @@ fn rebase_group(group: Vec<Step>, mut r: Vec<Step>) -> (Vec<Step>, Vec<Step>) {
             }
         }
     }
-    rebuilt_group.reverse();
+    if replay == Replay::BackToFront {
+        rebuilt_group.reverse();
+    }
     (rebuilt_group, r)
 }
 
-fn rebase_topdown(stack: &mut Vec<Vec<Step>>, remote: Vec<Step>) {
+fn rebase_topdown(stack: &mut Vec<Vec<Step>>, remote: Vec<Step>, replay: Replay) {
     let old = std::mem::take(stack);
     let mut r = remote;
     let mut rebuilt: Vec<Vec<Step>> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `r`
     // carries down past everything already unwound above each group.
     for group in old.into_iter().rev() {
-        let (rebuilt_group, r_down) = rebase_group(group, r);
+        let (rebuilt_group, r_down) = rebase_group(group, r, replay);
         r = r_down;
         if !rebuilt_group.is_empty() {
             rebuilt.push(rebuilt_group);

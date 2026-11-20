@@ -932,8 +932,6 @@ impl Editor {
                 on,
                 prev,
             } => {
-                // Restore the captured prior runs (exact inverse).
-                self.authors.apply_bit_runs(from, &prev, mark);
                 let redo_entry = Step::Mark {
                     from,
                     to,
@@ -942,13 +940,23 @@ impl Editor {
                     prev: prev.clone(),
                 }
                 .invert(); // re-toggle on redo
-                self.collab.unconfirmed.push(Step::Mark {
-                    from,
-                    to,
-                    mark,
-                    on,
-                    prev,
-                });
+                // Restore the captured prior runs (exact inverse). Peers
+                // apply a Mark as one uniform set, so each run goes out as
+                // its own step: a single `on` step over mixed runs would
+                // leave peers uniform where this doc is not.
+                let mut off = from;
+                for &(len, run_on) in &prev {
+                    let cur = self.authors.bit_runs(off, off + len, mark);
+                    self.authors.set_bit(off, off + len, mark, run_on);
+                    self.collab.unconfirmed.push(Step::Mark {
+                        from: off,
+                        to: off + len,
+                        mark,
+                        on: run_on,
+                        prev: cur,
+                    });
+                    off += len;
+                }
                 self.push_log_mark(from, to, mark, on, self.local_author, self.last_time);
                 (to.min(self.doc.len()), redo_entry)
             }
@@ -2297,6 +2305,31 @@ mod tests {
         assert!(a.check_invariants());
         a.redo().unwrap();
         assert_eq!(a.text_content(0, a.len()), "<XYZhello!");
+        assert!(a.check_invariants());
+    }
+
+    /// A redo group replays front to back, so its FIRST entry is over the
+    /// current doc (an undo group's last one is): rebasing must start there.
+    #[test]
+    fn remote_batch_rebases_a_multi_step_redo_group() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        b.apply_edit(1, 1, "XYZ", 2, 1.0, None);
+        let batch = b.collab_sendable().unwrap().batch;
+
+        a.begin_undo_group();
+        a.apply_edit(6, 6, "!", 1, 1.0, None);
+        a.apply_edit(1, 1, "<", 1, 2.0, None);
+        a.end_undo_group();
+        a.undo().unwrap();
+        a.collab_receive(batch, false, &[]);
+        assert_eq!(a.text_content(0, a.len()), "XYZhello");
+
+        // "<" and "XYZ" tie at one position and the remote keeps it.
+        a.redo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "XYZ<hello!");
         assert!(a.check_invariants());
     }
 
