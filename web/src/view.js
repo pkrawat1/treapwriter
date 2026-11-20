@@ -517,6 +517,27 @@ export class EditorView {
     }
   }
 
+  // Structural edit with a known extent: only blocks [first, last] of the old
+  // document changed, so every other measured height survives and the ones
+  // after the edit shift by the count delta. A full reset would drop all
+  // measurements and move the caret line's y by the estimate error of every
+  // block above it. The range is widened by one block per side because the
+  // wasm backend attributes a position on a block boundary to the following
+  // block's sentinel, unlike the mock.
+  _invalidateEditedBlocks(first, last, oldCount, newCount) {
+    const lo = Math.max(0, Math.min(first, last) - 1);
+    const hi = Math.min(oldCount - 1, Math.max(first, last) + 1);
+    const removed = hi - lo + 1;
+    const inserted = removed + (newCount - oldCount);
+    if (oldCount === 0 || this.heightMap.count !== oldCount || inserted < 0) {
+      this._invalidateAll();
+      return;
+    }
+    this._docRev++;
+    this._layoutCache.clear();
+    this.heightMap.splice(lo, removed, inserted);
+  }
+
   refresh() {
     const blockCount = this.editor.blockCount();
     if (blockCount !== this.heightMap.count) this._invalidateAll();
@@ -1250,12 +1271,15 @@ export class EditorView {
     // frozen applyEdit contract uses for "no explicit marks given".
     const marksArg = this.stickyMarks !== null ? this.stickyMarks : -1;
     const oldCount = this.editor.blockCount();
+    const oldFirst = oldCount ? this.editor.blockAt(from) : 0;
+    const oldLast = oldCount ? this.editor.blockAt(to) : 0;
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
-    if (this.editor.blockCount() !== oldCount) {
-      this._invalidateAll();
+    const newCount = this.editor.blockCount();
+    if (newCount !== oldCount) {
+      this._invalidateEditedBlocks(oldFirst, oldLast, oldCount, newCount);
     } else {
       // Targeted: the keystroke hot path relayouts only the touched block(s),
       // never the whole cache.
