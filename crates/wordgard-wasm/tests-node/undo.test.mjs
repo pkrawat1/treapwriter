@@ -55,3 +55,19 @@ test('setUndoCoalesceMs merges a typing burst; a pause starts a new entry', () =
   e.redo();
   assert.equal(e.textContent(0, e.len()), 'hello');
 });
+
+test('a peer typing elsewhere keeps the local typing run one undo press', () => {
+  const a = new WgEditor();
+  const b = new WgEditor();
+  a.load('hello', 1);
+  b.load('hello', 1);
+  a.setUndoCoalesceMs(500);
+  b.applyEdit(1, 1, 'X', 2, 0);
+  a.applyEdit(6, 6, '1', 1, 0);
+  const [caret] = a.collabReceive(b.collabSendable().batch, false, [7]);
+  a.applyEdit(caret, caret, '2', 1, 10);
+  assert.equal(a.textContent(0, a.len()), 'Xhello12');
+  a.undo();
+  assert.equal(a.textContent(0, a.len()), 'Xhello');
+  assert.equal(a.undo(), -1);
+});
