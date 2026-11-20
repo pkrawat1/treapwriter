@@ -105,6 +105,37 @@ fn check(e: &Editor) {
             .unwrap_or(0);
         assert_eq!(e.block_at(p), want, "block_at({p})");
     }
+
+    // `blocks()` against one text/authorship lookup per block, over every
+    // window start so a window may open inside a table as well as on it.
+    let len = e.doc.len();
+    let want: Vec<BlockData> = fresh_entries
+        .iter()
+        .map(|ent| {
+            let inner_from = (ent.pos + 1).min(len);
+            let inner_to = ent.close.max(inner_from).min(len);
+            BlockData {
+                kind: e.blocks.kind_at(ent.pos).unwrap_or(PARAGRAPH),
+                text: e.doc.text_content(inner_from, inner_to),
+                spans: e
+                    .authors
+                    .project(inner_from, inner_to)
+                    .into_iter()
+                    .map(|(l, a, m)| (l as u32, a, m))
+                    .collect(),
+                depth: ent.depth,
+            }
+        })
+        .collect();
+    let n = want.len();
+    assert_eq!(e.blocks(0, n + 2), want, "blocks(0, all)");
+    for i in 0..n {
+        assert_eq!(
+            e.blocks(i, i + 3),
+            want[i..(i + 3).min(n)],
+            "blocks({i}, +3)"
+        );
+    }
 }
 
 #[derive(Debug, Clone)]

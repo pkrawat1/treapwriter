@@ -1128,14 +1128,18 @@ impl Editor {
     pub fn blocks(&self, from_idx: usize, to_idx: usize) -> Vec<BlockData> {
         let cache = self.structure_cache();
         let entries = cache.index.range(from_idx, to_idx);
+        let len = self.doc.len();
+        let inner: Vec<(usize, usize)> = entries
+            .iter()
+            .map(|e| {
+                let from = (e.pos + 1).min(len);
+                (from, e.close.max(from).min(len))
+            })
+            .collect();
+        let texts = self.inner_texts(&inner);
         let mut out = Vec::with_capacity(entries.len());
-        for e in entries {
-            let open_pos = e.pos;
-            let close_pos = e.close;
-            let kind = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
-            let inner_from = (open_pos + 1).min(self.doc.len());
-            let inner_to = close_pos.max(inner_from).min(self.doc.len());
-            let text = self.doc.text_content(inner_from, inner_to);
+        for ((e, &(inner_from, inner_to)), text) in entries.iter().zip(&inner).zip(texts) {
+            let kind = self.blocks.kind_at(e.pos).unwrap_or(PARAGRAPH);
             let spans = self
                 .authors
                 .project(inner_from, inner_to)
@@ -1150,6 +1154,53 @@ impl Editor {
             });
         }
         out
+    }
+
+    /// `text_content` of each range, cut from one rope slice spanning them
+    /// all. Slicing per block costs several O(log n) rope position lookups
+    /// each, which was most of a viewport `blocks()` call on a big doc.
+    /// Consecutive blocks' ranges are separated only by sentinels, so the
+    /// spanning slice is barely longer than the text it returns.
+    fn inner_texts(&self, ranges: &[(usize, usize)]) -> Vec<String> {
+        let Some(lo) = ranges.iter().map(|r| r.0).min() else {
+            return Vec::new();
+        };
+        let lo = self.doc.snap(lo);
+        let hi = ranges.iter().map(|r| r.1).max().unwrap_or(lo).max(lo);
+        let raw = self.doc.raw(lo, hi);
+
+        // Byte offset in `raw` of every range boundary, rounded down to a
+        // char start the way `Doc::snap` rounds, found in one walk.
+        let mut marks: Vec<usize> = ranges
+            .iter()
+            .flat_map(|&(f, t)| [f.saturating_sub(lo), t.saturating_sub(lo)])
+            .collect();
+        marks.sort_unstable();
+        marks.dedup();
+        let mut byte_at = Vec::with_capacity(marks.len());
+        let mut unit = 0usize;
+        for (b, ch) in raw.char_indices() {
+            unit += ch.len_utf16();
+            while byte_at.len() < marks.len() && marks[byte_at.len()] < unit {
+                byte_at.push(b);
+            }
+            if byte_at.len() == marks.len() {
+                break;
+            }
+        }
+        byte_at.resize(marks.len(), raw.len());
+        let byte = |u: usize| byte_at[marks.partition_point(|&m| m < u.saturating_sub(lo))];
+
+        ranges
+            .iter()
+            .map(|&(f, t)| {
+                let (bf, bt) = (byte(f), byte(t));
+                raw[bf..bt.max(bf)]
+                    .chars()
+                    .filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE)
+                    .collect()
+            })
+            .collect()
     }
 
     /// The structure index for the current `doc_revision`, rebuilt by a full
