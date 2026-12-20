@@ -562,3 +562,12 @@ body {
   white-space: nowrap;
   color: #1155cc;
 }
+
+.wg-fmt-toolbar select[data-cmd='font'] {
+  min-width: 112px;
+  max-width: 132px;
+}
+
+.wg-fmt-toolbar select[data-cmd='size'] {
+  min-width: 58px;
+}

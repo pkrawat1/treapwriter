@@ -378,6 +378,30 @@ def colour_and_highlight_pickers(ed):
 
 
 @test
+def font_and_size_selects(ed):
+    fresh(ed, [[0, 'small big text']])
+    s = ed.leaf('small')['start']
+    ed.select(s + 6, s + 9)
+    ed.page.select_option(f'{TB} [data-cmd="size"]', '18pt')
+    ed.page.select_option(f'{TB} [data-cmd="font"]', 'Georgia')
+    eq(spans(ed, 0)[1], ['big', 0, {'font': 'Georgia', 'size': '18pt'}])
+    eq(ed.js("(() => { const n = document.querySelector('#editor span[style]'); return [n.textContent, n.style.fontSize, n.style.fontFamily]; })()"),
+       ['big', '18pt', 'Georgia'])
+    eq(ed.js('document.activeElement.id'), 'editor')
+    # A size from elsewhere that the list lacks is still shown.
+    set_mark_attr(ed, s, s + 5, 'size', '13pt')
+    ed.select(s + 1, s + 1)
+    ed.page.wait_for_timeout(50)
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="size"]\').value'), '13pt')
+    ed.select(s + 7, s + 7)
+    ed.page.wait_for_timeout(50)
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="size"]\').value'), '18pt')
+    ed.select(s + 6, s + 9)
+    ed.page.select_option(f'{TB} [data-cmd="size"]', '')
+    eq(spans(ed, 0)[2], ['big', 0, {'font': 'Georgia'}])
+
+
+@test
 def clear_formatting_keeps_links(ed):
     fresh(ed, [[0, 'all of this text']])
     s = ed.leaf('all')['start']

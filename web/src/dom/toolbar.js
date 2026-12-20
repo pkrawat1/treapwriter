@@ -64,6 +64,9 @@ export const HIGHLIGHT_COLORS = [
   ['#00ffff', 'Cyan'], ['#ff00ff', 'Pink'],
 ];
 
+export const FONTS = ['Arial', 'Georgia', 'Times New Roman', 'Courier New', 'Verdana', 'Trebuchet MS'];
+export const SIZES = ['8pt', '9pt', '10pt', '11pt', '12pt', '14pt', '18pt', '24pt', '30pt', '36pt'];
+
 const ALIGNS = [['left', 'Align left', 'L'], ['center', 'Center', 'E'], ['right', 'Align right', 'R'], ['justify', 'Justify', 'J']];
 const LISTS = [['bullet', BULLET, 'Bulleted list', '8'], ['ordered', ORDERED, 'Numbered list', '7'], ['task', TASK, 'Checklist', '9']];
 
@@ -139,7 +142,9 @@ export class FormatToolbar {
       this._after();
     });
     this.styleSelect = select;
-    host.append(select, this._sep());
+    this.fontSelect = this._valueSelect('font', 'Font', FONTS.map((f) => [f, f]), 'Default font');
+    this.sizeSelect = this._valueSelect('size', 'Font size', SIZES.map((v) => [v, v.replace('pt', '')]), 'Size');
+    host.append(select, this.fontSelect, this.sizeSelect, this._sep());
 
     for (const [cmd, bit, label, html, key] of MARK_BUTTONS) {
       const b = this._button(cmd, label, html, key, () => toggleMark(this.view, bit));
@@ -171,6 +176,47 @@ export class FormatToolbar {
       this._sep(),
       this._button('clear', 'Clear formatting', ICONS.clear, '\\', () => clearFormatting(this.view)),
     );
+  }
+
+  // Font and size: '' is the document default and removes the mark. A
+  // value the list lacks (from a paste or a peer) shows as its own entry.
+  _valueSelect(key, label, options, defaultLabel) {
+    const doc = this.doc;
+    const select = doc.createElement('select');
+    select.dataset.cmd = key;
+    select.setAttribute('aria-label', label);
+    select.title = label;
+    for (const [value, text] of [['', defaultLabel], ...options]) {
+      const o = doc.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      select.appendChild(o);
+    }
+    select.addEventListener('change', () => {
+      if (!this.view) return;
+      setStyle(this.view, key, select.value || null);
+      this._after();
+    });
+    return select;
+  }
+
+  _showValue(select, value) {
+    if (this.doc.activeElement === select) return;
+    const v = value ?? '';
+    let extra = select.querySelector('option[data-extra]');
+    const known = [...select.options].some((o) => o.value === v && !o.hasAttribute('data-extra'));
+    if (!known) {
+      if (!extra) {
+        extra = this.doc.createElement('option');
+        extra.dataset.extra = '';
+        select.appendChild(extra);
+      }
+      extra.value = v;
+      extra.textContent = v.replace(/pt$/, '');
+    } else if (extra) {
+      extra.remove();
+    }
+    select.value = v;
   }
 
   // A swatch button with a fixed palette under it.
@@ -264,6 +310,8 @@ export class FormatToolbar {
       this.styleSelect.value = STYLES.some(([k]) => String(k) === v) ? v : '0';
     }
     this.buttons.outdent.disabled = st.indent === 0;
+    this._showValue(this.fontSelect, st.font);
+    this._showValue(this.sizeSelect, st.size);
     this._bar('color', safeColor(st.color) ?? '#000000');
     this._bar('highlight', safeColor(st.highlight) ?? 'transparent');
   }

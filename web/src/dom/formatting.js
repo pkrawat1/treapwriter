@@ -5,7 +5,7 @@
 // (command, toggleMark, getSelection, stickyMarks/stickyAttrs).
 import { withUndoGroup } from '../undo-group.js';
 import { BULLET, ORDERED, CODE, isListKind } from './model.js';
-import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref } from './format.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
 import {
   setBlockAttrIn, changeIndent, toggleList, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
@@ -104,10 +104,13 @@ function listTab(view, delta) {
 }
 
 // Enter after a URL links it before the paragraph splits. Never consumes
-// the key.
+// the key, and runs no command at all unless a URL ends at the caret.
 function autolinkOnBreak(view) {
   const { anchor, head } = view.getSelection();
-  if (anchor === head) view.command((ctx, from, to, sel) => (autolinkAt(ctx, head) ? sel : null), 'format');
+  if (anchor !== head) return false;
+  const leaf = view.index.leafAt(head);
+  if (!leaf || head <= leaf.start || !trailingUrl(leaf.text.slice(0, head - leaf.start))) return false;
+  view.command((ctx, from, to, sel) => (autolinkAt(ctx, head) ? sel : null), 'format');
   return false;
 }
 
