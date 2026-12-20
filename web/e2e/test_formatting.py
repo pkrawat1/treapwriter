@@ -497,6 +497,28 @@ def undo_right_after_autoformat_restores_the_typed_prefix(ed):
 
 
 @test
+def toolbar_is_reachable_from_the_keyboard(ed):
+    fresh(ed, [[0, 'some text']])
+    s = ed.leaf('some')['start']
+    ed.select(s, s + 4)
+    ed.press('Alt+F10')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'style')
+    ed.press('Tab')
+    ed.press('Tab')
+    ed.press('Tab')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'bold')
+    ed.press('ArrowRight')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'italic')
+    ed.press('Enter')
+    eq(spans(ed, 0)[0][:2], ['some', 2])
+    eq(ed.js('document.activeElement.id'), 'editor', 'a pressed control hands focus back')
+    eq(ed.sel(), {'anchor': s, 'head': s + 4})
+    ed.press('Alt+F10')
+    ed.press('Escape')
+    eq(ed.js('document.activeElement.id'), 'editor')
+
+
+@test
 def formatting_sample_renders(ed):
     ed.open('sample=formatting')
     got = ed.js("""(() => {

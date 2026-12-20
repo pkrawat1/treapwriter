@@ -81,6 +81,7 @@ export class FormatToolbar {
     host.setAttribute('role', 'group');
     host.setAttribute('aria-label', 'Text formatting');
     this._build();
+    host.addEventListener('keydown', (e) => this._onKeyDown(e));
     // A palette closes when the user presses anywhere else.
     this.doc.addEventListener('mousedown', (e) => {
       if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
@@ -89,7 +90,35 @@ export class FormatToolbar {
 
   attach(view) {
     this.view = view;
+    // Tab belongs to the document, so the toolbar is reached the way
+    // CKEditor 5 does it.
+    view.use({ name: 'format-toolbar', keymap: { 'Alt-F10': () => this.focus() } });
     this.update();
+  }
+
+  focus() {
+    this._controls()[0]?.focus();
+    return true;
+  }
+
+  _controls() {
+    return [...this.host.querySelectorAll('select, button')].filter((c) => !c.disabled && !c.closest('[hidden]'));
+  }
+
+  // Arrow keys move between controls, Escape goes back to the text.
+  _onKeyDown(e) {
+    const t = e.target;
+    if (e.key === 'Escape' && !this.openPalette) {
+      e.preventDefault();
+      this.view?.focus();
+      return;
+    }
+    if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || t.nodeName === 'SELECT' || t.closest('.wg-tb-palette')) return;
+    const list = this._controls().filter((c) => !c.closest('.wg-tb-palette'));
+    const i = list.indexOf(t);
+    if (i < 0) return;
+    e.preventDefault();
+    list[(i + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length].focus();
   }
 
   _button(cmd, label, html, shortcut, run) {
