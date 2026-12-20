@@ -39,7 +39,7 @@ def narrow_row_uses_a_select_and_an_overflow_menu(ed):
     assert ed.js("document.querySelector('.wg-overflow-menu').hidden")
     ed.page.click('.wg-overflow-btn')
     eq(ed.js("document.querySelector('.wg-overflow-btn').getAttribute('aria-expanded')"), 'true')
-    eq(ed.js("document.activeElement.textContent"), 'Insert table')
+    eq(ed.js("document.activeElement.textContent"), 'File')
     box = ed.js("document.querySelector('.wg-overflow-menu').getBoundingClientRect().toJSON()")
     assert box['left'] >= 0 and box['right'] <= 375, box
     ed.press('Escape')
@@ -48,12 +48,16 @@ def narrow_row_uses_a_select_and_an_overflow_menu(ed):
     tables = ed.js("document.querySelectorAll('#editor > table').length")
     ed.press('Enter')
     ed.press('ArrowDown')
-    eq(ed.js("document.activeElement.textContent"), 'Find')
+    eq(ed.js("document.activeElement.textContent"), 'Insert table')
     ed.press('Home')
+    eq(ed.js("document.activeElement.textContent"), 'File')
+    ed.press('ArrowDown')
     ed.press('Enter')
     eq(ed.js("document.querySelectorAll('#editor > table').length"), tables + 1, 'Insert table ran')
     ed.page.click('.wg-overflow-btn')
-    ed.press('ArrowDown')
+    for _ in range(3):
+        ed.press('ArrowDown')
+    eq(ed.js("document.activeElement.textContent"), 'Find')
     ed.press('Enter')
     assert ed.page.is_visible('.wg-find .wg-find-input'), 'Find opened'
     assert ed.js(OVERFLOW) <= 0
