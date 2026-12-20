@@ -1,0 +1,184 @@
+// Formatting commands for the DOM view: block attributes (alignment,
+// indent, task state), list toggles, valued marks and clearing. Like
+// commands.js they take a ctx ({editor, index, author, now}) and model
+// positions only, so node tests run them on both backends. Each returns
+// true when it changed the document; the view keeps the selection.
+import { withUndoGroup } from '../undo-group.js';
+import { PARAGRAPH, CODE, isListKind } from './model.js';
+import { MARK_CODE } from '../canvas/layout.js';
+import { TASK, MAX_INDENT, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
+
+export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
+const ALL_BITS = 0x7f;
+
+const leavesIn = (ctx, from, to) => ctx.index.leavesIn(Math.min(from, to), Math.max(from, to));
+
+// `key` = `value` (null removes it) on every block the range touches. The
+// core's range form skips table containers and is one undo press.
+export function setBlockAttrIn(ctx, from, to, key, value) {
+  const leaves = leavesIn(ctx, from, to);
+  if (!leaves.length || leaves.every((r) => (r.attrs[key] ?? null) === value)) return false;
+  ctx.editor.setBlockAttr(Math.min(from, to), Math.max(from, to), key, value, ctx.author, ctx.now());
+  return true;
+}
+
+// Moves every block in the range `delta` indent levels, clamped to 0..8.
+// `listsOnly` limits it to list items, which is what Tab does.
+export function changeIndent(ctx, from, to, delta, listsOnly = false) {
+  const changes = [];
+  for (const r of leavesIn(ctx, from, to)) {
+    if (listsOnly && !isListKind(r.kind)) continue;
+    const cur = indentOf(r.attrs);
+    const next = Math.max(0, Math.min(MAX_INDENT, cur + delta));
+    if (next !== cur) changes.push([r, next]);
+  }
+  if (!changes.length) return false;
+  withUndoGroup(ctx.editor, () => {
+    for (const [r, next] of changes) {
+      ctx.editor.setBlockAttr(r.start, r.start, 'indent', next ? String(next) : null, ctx.author, ctx.now());
+    }
+  });
+  return true;
+}
+
+// Bulleted, numbered and checklist buttons: when every block in the range
+// is already `kind` they become paragraphs, otherwise they all become
+// `kind`, keeping their indent (Docs and Word). Atoms stay paragraphs.
+export function toggleList(ctx, from, to, kind) {
+  const leaves = leavesIn(ctx, from, to).filter((r) => !r.atom);
+  if (!leaves.length) return false;
+  const off = leaves.every((r) => r.kind === kind);
+  withUndoGroup(ctx.editor, () => {
+    for (const r of leaves) {
+      const target = off ? PARAGRAPH : kind;
+      if (r.kind !== target) ctx.editor.setBlockKind(r.start, r.start, target, ctx.author, ctx.now());
+      // A task's state means nothing on another kind and would come back
+      // stale if it were turned into a task again.
+      if (target !== TASK && r.attrs.checked != null) {
+        ctx.editor.setBlockAttr(r.start, r.start, 'checked', null, ctx.author, ctx.now());
+      }
+    }
+  });
+  return true;
+}
+
+// Ticks or unticks the task item holding `pos`.
+export function toggleChecked(ctx, pos) {
+  const leaf = ctx.index.leafAt(pos);
+  if (!leaf || leaf.kind !== TASK) return false;
+  const value = leaf.attrs.checked === 'true' ? null : 'true';
+  ctx.editor.setBlockAttr(leaf.start, leaf.start, 'checked', value, ctx.author, ctx.now());
+  return true;
+}
+
+// What formatting the range carries: OR of mark bits and the set of valued
+// mark keys, over the characters in [from, to).
+function formatsIn(ctx, from, to) {
+  let bits = 0;
+  const keys = new Set();
+  for (const r of leavesIn(ctx, from, to)) {
+    let off = r.start;
+    for (const [len, , marks, attrs] of r.spans) {
+      const a = Math.max(off, from);
+      const b = Math.min(off + len, to, r.start + r.len);
+      off += len;
+      if (b <= a) continue;
+      bits |= marks;
+      for (const k of Object.keys(attrs ?? {})) keys.add(k);
+    }
+  }
+  return { bits, keys };
+}
+
+// Mod-\ and the clear button: every mark bit and every valued mark except
+// the link goes, as Docs' "Clear formatting" keeps hyperlinks.
+export function clearInline(ctx, from, to) {
+  if (from > to) [from, to] = [to, from];
+  if (from === to) return false;
+  const { bits, keys } = formatsIn(ctx, from, to);
+  const styleKeys = STYLE_KEYS.filter((k) => keys.has(k));
+  if (!(bits & ALL_BITS) && !styleKeys.length) return false;
+  withUndoGroup(ctx.editor, () => {
+    for (let bit = 1; bit <= 64; bit <<= 1) {
+      if (bits & bit) ctx.editor.toggleMark(from, to, bit, false, ctx.author, ctx.now());
+    }
+    for (const k of styleKeys) ctx.editor.setMarkAttr(from, to, k, null, ctx.author, ctx.now());
+  });
+  return true;
+}
+
+export function setMarkAttrIn(ctx, from, to, key, value) {
+  if (from > to) [from, to] = [to, from];
+  if (from === to) return false;
+  ctx.editor.setMarkAttr(from, to, key, value, ctx.author, ctx.now());
+  return true;
+}
+
+// The link around `pos` as absolute {from, to, href}, or null.
+export function linkAt(index, pos) {
+  const leaf = index.leafAt(pos);
+  if (!leaf || leaf.atom || pos < leaf.start || pos > leaf.start + leaf.len) return null;
+  const ext = linkExtent(leaf.text, leaf.spans, pos - leaf.start);
+  return ext ? { from: leaf.start + ext.from, to: leaf.start + ext.to, href: ext.href } : null;
+}
+
+// Inserts `text` at `pos` as a link, keeping the colour and the like that
+// typing there would get. Returns the position after it.
+export function insertLinkedText(ctx, pos, text, href, marks = -1) {
+  const attrs = { ...ctx.editor.markAttrsAt(pos), link: href };
+  const before = ctx.editor.len();
+  ctx.editor.applyEdit(pos, pos, text, ctx.author, ctx.now(), marks, attrs);
+  return pos + (ctx.editor.len() - before);
+}
+
+// Turns the URL ending at `pos` into a link, as a space or Enter after one
+// does in Docs and Word. Code, existing links and atoms are left alone.
+export function autolinkAt(ctx, pos) {
+  const leaf = ctx.index.leafAt(pos);
+  if (!leaf || leaf.atom || leaf.kind === CODE || pos <= leaf.start || pos > leaf.start + leaf.len) return false;
+  const found = trailingUrl(leaf.text.slice(0, pos - leaf.start));
+  if (!found) return false;
+  let off = 0;
+  for (const [len, , marks, attrs] of leaf.spans) {
+    if (off < found.end && off + len > found.start && ((marks & MARK_CODE) || attrs?.link)) return false;
+    off += len;
+  }
+  ctx.editor.setMarkAttr(leaf.start + found.start, leaf.start + found.end, 'link', found.href, ctx.author, ctx.now());
+  return true;
+}
+
+// What the toolbar shows for a selection: the focus block's kind and block
+// attributes, and each valued mark's value when the range has one.
+export function formatState(index, editor, sel, stickyAttrs = null) {
+  const from = Math.min(sel.anchor, sel.head);
+  const to = Math.max(sel.anchor, sel.head);
+  const leaf = index.leafAt(sel.head);
+  const state = {
+    kind: leaf ? leaf.kind : PARAGRAPH,
+    align: leaf?.attrs.align ?? 'left',
+    indent: leaf ? indentOf(leaf.attrs) : 0,
+    checked: leaf?.attrs.checked === 'true',
+    lang: leaf?.attrs.lang ?? null,
+    link: null,
+  };
+  const leaves = from === to ? (leaf ? [leaf] : []) : index.leavesIn(from, to);
+  for (const key of STYLE_KEYS) {
+    if (from === to && stickyAttrs) {
+      state[key] = stickyAttrs[key] ?? null;
+      continue;
+    }
+    let value;
+    for (const r of leaves) {
+      const a = Math.max(from, r.start) - r.start;
+      const b = Math.min(to, r.start + r.len) - r.start;
+      if (from !== to && b <= a && leaves.length > 1) continue;
+      const v = uniformAttr(r.text, r.spans, a, b, key);
+      if (value === undefined) value = v;
+      else if (value !== v) value = null;
+    }
+    state[key] = value ?? null;
+  }
+  const link = linkAt(index, sel.head);
+  if (link && (from === to || (link.from <= from && link.to >= to) || linkAt(index, from)?.href === link.href)) state.link = link;
+  return state;
+}

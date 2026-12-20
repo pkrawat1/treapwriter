@@ -9,8 +9,9 @@ import {
 } from './model.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, indentOf } from './format.js';
 
-const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
+const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -38,9 +39,10 @@ export function nextGrapheme(text, off) {
 
 // Replace [from, to) and report where the caret lands: the core may grow a
 // '\n' into two sentinels, so the inserted width comes from the length.
-function replace(ctx, from, to, text, marks = -1) {
+function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
   const before = ctx.editor.len();
-  ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks);
+  if (attrs) ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks, attrs);
+  else ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks);
   return from + (ctx.editor.len() - before) + (to - from);
 }
 
@@ -69,7 +71,9 @@ function blockRange(index, row) {
   return [row.start - 1, endOf(row) + 1];
 }
 
-export function insertText(ctx, from, to, text, marks = -1) {
+// `attrs`, when given, are the exact valued marks for the new text (a colour
+// picked at a caret); otherwise the core inherits them as typing would.
+export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
   const { index } = ctx;
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(index, from, to);
@@ -86,7 +90,7 @@ export function insertText(ctx, from, to, text, marks = -1) {
   // `shape` tells the view's undo history this was one plain core edit
   // the core may fold into the previous typing entry.
   const structural = text.includes('\n') || crossesBlocks(ctx, from, to);
-  const head = replace(ctx, from, to, text, marks);
+  const head = replace(ctx, from, to, text, marks, attrs);
   return { anchor: head, head, shape: { from, to, insLen: head - from, structural } };
 }
 
@@ -116,8 +120,13 @@ export function deleteBackward(ctx, pos, hint = null) {
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
   const sameContainer = prev && index.cellOf(prev) === cell;
-  // Lists lift out first (Docs, CKEditor, ProseMirror); quote and code
-  // lines join a line of their own kind and lift out otherwise.
+  // Lists lift out first (Docs, CKEditor, ProseMirror), a nested item one
+  // level at a time; quote and code lines join a line of their own kind
+  // and lift out otherwise.
+  if (isListKind(leaf.kind) && indentOf(leaf.attrs)) {
+    outdentLeaf(ctx, leaf);
+    return caretAt(pos);
+  }
   if (isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !(sameContainer && prev.kind === leaf.kind))) {
     editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
     return caretAt(pos);
@@ -193,6 +202,10 @@ export function splitBlock(ctx, from, to) {
       if (pos >= endOf(leaf)) return caretAt(replace(ctx, endOf(leaf), endOf(leaf), '\n'));
       return caretAt(replace(ctx, leaf.start, leaf.start, '\n'));
     }
+    if (leaf.len === 0 && isListKind(leaf.kind) && indentOf(leaf.attrs)) {
+      outdentLeaf(ctx, leaf);
+      return caretAt(pos);
+    }
     if (leaf.len === 0 && (isListKind(leaf.kind) || leaf.kind === QUOTE || leaf.kind === CODE)) {
       editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
       return caretAt(pos);
@@ -205,6 +218,12 @@ export function splitBlock(ctx, from, to) {
     }
     return caretAt(newStart);
   });
+}
+
+// One indent level up; level 0 drops the attribute rather than storing "0".
+function outdentLeaf(ctx, leaf) {
+  const next = indentOf(leaf.attrs) - 1;
+  ctx.editor.setBlockAttr(leaf.start, leaf.start, 'indent', next > 0 ? String(next) : null, ctx.author, ctx.now());
 }
 
 export function softBreak(ctx, from, to) {
