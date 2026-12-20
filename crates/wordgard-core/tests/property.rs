@@ -647,7 +647,7 @@ fn apply_step_ref(r: &mut Ref, step: &Step, author: AuthorId) {
         } => r.set_bit(*from, *to, *mark, *on),
         // This reference model tracks text/authorship/marks only; the tests using
         // it never generate Block steps (block collab is covered separately).
-        Step::Block { .. } => {}
+        Step::Block { .. } | Step::BlockAttr { .. } => {}
     }
 }
 

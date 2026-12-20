@@ -19,7 +19,7 @@
 //! itself is always a plain `Replace` — OT/collab/history need no new theory.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::authorship::{AuthorTree, Deletion};
 use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
@@ -49,6 +49,11 @@ pub struct BlockData {
     /// open token, per the wire spec so a renderer can reconstruct
     /// TABLE > ROW > CELL > … containment without re-scanning the rope.
     pub depth: usize,
+    /// Content start: the position just after the block's open token, where
+    /// its first character (or a caret in an empty block) sits.
+    pub pos: usize,
+    /// Block attributes (see [`crate::block::attr`]).
+    pub attrs: BTreeMap<String, String>,
 }
 
 /// Whether a change-log entry was a text edit, a mark toggle, or a block change.
@@ -87,6 +92,13 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     } else {
         kind
     }
+}
+
+/// Whether the editor's own setters accept `value` for block attribute
+/// `key`: a known key, and either a removal or a well-formed value.
+fn block_attr_allowed(key: &str, value: Option<&str>) -> bool {
+    crate::block::attr::KEYS.contains(&key)
+        && value.map_or(true, |v| crate::block::attr::valid(key, v))
 }
 
 /// The block-structure index, valid while `revision == doc_revision`.
@@ -775,11 +787,20 @@ impl Editor {
     /// in small slices and stops once `n` unmatched opens are found, so a
     /// paragraph join costs its neighbourhood, not its offset into the doc.
     fn enclosing_kinds(&self, pos: usize, n: usize) -> Vec<BlockKind> {
+        self.enclosing_opens(pos, n)
+            .into_iter()
+            .map(|p| self.blocks.kind_at(p).unwrap_or(PARAGRAPH))
+            .collect()
+    }
+
+    /// Open positions of the `n` innermost blocks that contain `pos`, as
+    /// [`Editor::enclosing_kinds`] finds them.
+    fn enclosing_opens(&self, pos: usize, n: usize) -> Vec<usize> {
         const STEP: usize = 256;
-        let mut kinds = Vec::with_capacity(n);
+        let mut opens = Vec::with_capacity(n);
         let mut skip = 0usize;
         let mut end = self.doc.snap(pos);
-        while kinds.len() < n && end > 0 {
+        while opens.len() < n && end > 0 {
             // `snap` rounds down, so `start < end` and the loop advances.
             let start = self.doc.snap(end.saturating_sub(STEP));
             let mut unit = end;
@@ -789,8 +810,8 @@ impl Editor {
                     SENTINEL_CLOSE => skip += 1,
                     SENTINEL_OPEN if skip > 0 => skip -= 1,
                     SENTINEL_OPEN => {
-                        kinds.push(self.blocks.kind_at(unit).unwrap_or(PARAGRAPH));
-                        if kinds.len() == n {
+                        opens.push(unit);
+                        if opens.len() == n {
                             break;
                         }
                     }
@@ -799,11 +820,11 @@ impl Editor {
             }
             end = start;
         }
-        kinds
+        opens
     }
 
     /// Undo-direction steps that put back what deleting `[from, to)` destroys
-    /// beyond its text: the kind of every non-paragraph block whose open
+    /// beyond its text: the kind and attributes of every block whose open
     /// token is in the range, and every mark bit set on it. The `Replace`
     /// inverse alone cannot, because `apply_change` gives every re-inserted
     /// open token the PARAGRAPH default and re-inserted text no marks (kinds
@@ -836,6 +857,16 @@ impl Editor {
                     open_pos,
                     kind,
                     prev: PARAGRAPH,
+                });
+            }
+        }
+        for (open_pos, attrs) in self.blocks.attrs_in_range(from, to) {
+            for (key, value) in attrs {
+                steps.push(Step::BlockAttr {
+                    open_pos,
+                    key,
+                    value: Some(value),
+                    prev: None,
                 });
             }
         }
@@ -1361,19 +1392,28 @@ impl Editor {
         // before it ("hel" + table + "lo"), so the split block is the
         // innermost one still open there. Only an edit that opens blocks
         // pays for the backward scan.
-        let base_kind = if !built.contains(SENTINEL_OPEN) {
-            PARAGRAPH
-        } else if let Some(kind) = self.blocks.kind_at(from) {
-            kind
+        let base_open = if !built.contains(SENTINEL_OPEN) {
+            None
+        } else if self.blocks.kind_at(from).is_some() {
+            Some(from)
         } else {
-            self.enclosing_kinds(from, 1)
-                .first()
-                .copied()
-                .unwrap_or(PARAGRAPH)
+            self.enclosing_opens(from, 1).first().copied()
         };
+        let base_kind = base_open
+            .and_then(|p| self.blocks.kind_at(p))
+            .unwrap_or(PARAGRAPH);
         let new_block_kind = kind_after_break(base_kind);
+        // The attributes a new block copies from the one it splits off, set
+        // as explicit steps for the same reason as its kind.
+        let carried: Vec<(String, String)> = base_open
+            .and_then(|p| self.blocks.attrs_at(p))
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| crate::block::attr::carries_on_split(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut new_open_positions: Vec<usize> = Vec::new();
-        if new_block_kind != PARAGRAPH {
+        if new_block_kind != PARAGRAPH || !carried.is_empty() {
             let mut off = 0usize;
             for ch in built.chars() {
                 if ch == SENTINEL_OPEN {
@@ -1425,14 +1465,27 @@ impl Editor {
         // Upgrade any newly-created block(s) from the generic paragraph
         // default to the decided kind, as its own convergent step.
         for open_pos in new_open_positions {
-            self.blocks.set_kind(open_pos, new_block_kind);
-            let fwd = Step::Block {
-                open_pos,
-                kind: new_block_kind,
-                prev: PARAGRAPH,
-            };
-            self.history.push_undo(fwd.invert());
-            self.collab.unconfirmed.push(fwd);
+            if new_block_kind != PARAGRAPH {
+                self.blocks.set_kind(open_pos, new_block_kind);
+                let fwd = Step::Block {
+                    open_pos,
+                    kind: new_block_kind,
+                    prev: PARAGRAPH,
+                };
+                self.history.push_undo(fwd.invert());
+                self.collab.unconfirmed.push(fwd);
+            }
+            for (key, value) in &carried {
+                self.blocks.set_attr(open_pos, key, Some(value.clone()));
+                let fwd = Step::BlockAttr {
+                    open_pos,
+                    key: key.clone(),
+                    value: Some(value.clone()),
+                    prev: None,
+                };
+                self.history.push_undo(fwd.invert());
+                self.collab.unconfirmed.push(fwd);
+            }
         }
 
         // Emit the insert's resolved marks as follow-up Mark steps (one per bit)
@@ -1647,6 +1700,99 @@ impl Editor {
             self.last_time = time_ms;
             self.push_log_block(sf, kind, author, time_ms);
         }
+    }
+
+    /// Set (`Some`) or remove (`None`) block attribute `key` (see
+    /// [`crate::block::attr`]) on every block touched by content range
+    /// `[from, to)` except table containers, as one undo press, like
+    /// [`Editor::set_block_kind`]. Unknown keys and malformed values are
+    /// ignored, so nothing invalid reaches a peer. Table geometry keys go
+    /// through [`Editor::set_block_attr_at`], which can name a container.
+    pub fn set_block_attr(
+        &mut self,
+        from: usize,
+        to: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        if !block_attr_allowed(key, value) {
+            return;
+        }
+        let sf = self.doc.snap(from);
+        let st = self.doc.snap(to).max(sf);
+        let Some(first_open) = self.blocks.open_at_or_before(sf) else {
+            return;
+        };
+        let last_pos = if st > sf { st - 1 } else { sf };
+        let last_open = self
+            .blocks
+            .open_at_or_before(last_pos)
+            .unwrap_or(first_open)
+            .max(first_open);
+        let touched: Vec<usize> = self
+            .blocks
+            .in_range(first_open, last_open + 1)
+            .into_iter()
+            .filter(|&(_, k)| !matches!(k, TABLE | ROW | CELL))
+            .map(|(p, _)| p)
+            .collect();
+        self.begin_undo_group();
+        for open_pos in touched {
+            self.set_block_attr_inner(open_pos, key, value, author, time_ms);
+        }
+        self.end_undo_group();
+    }
+
+    /// [`Editor::set_block_attr`] on the single block at flat index `index`
+    /// (as [`Editor::blocks`] numbers them), table containers included.
+    pub fn set_block_attr_at(
+        &mut self,
+        index: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        if !block_attr_allowed(key, value) {
+            return;
+        }
+        let open_pos = self.structure_cache().index.get(index).map(|e| e.pos);
+        if let Some(open_pos) = open_pos {
+            self.set_block_attr_inner(open_pos, key, value, author, time_ms);
+        }
+    }
+
+    fn set_block_attr_inner(
+        &mut self,
+        open_pos: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let value = value.map(str::to_string);
+        let Some(prev) = self.blocks.attrs_at(open_pos).map(|a| a.get(key).cloned()) else {
+            return;
+        };
+        if prev == value {
+            return;
+        }
+        self.history.clear_redo();
+        self.blocks.set_attr(open_pos, key, value.clone());
+        self.push_log_block_attr(open_pos, key, value.as_deref(), author, time_ms);
+        let fwd = Step::BlockAttr {
+            open_pos,
+            key: key.to_string(),
+            value,
+            prev,
+        };
+        self.history.push_undo(fwd.invert());
+        self.collab.unconfirmed.push(fwd);
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time_ms;
     }
 
     /// Insert a balanced `rows` x `cols` table at `pos` as a single edit:
@@ -1876,6 +2022,11 @@ impl Editor {
                 self.push_log_block(open_pos, kind, self.local_author, self.last_time);
                 (open_pos.min(self.doc.len()), redo_entry)
             }
+            Step::BlockAttr { open_pos, .. } => {
+                // Already the undo-direction step, like the Block arm.
+                self.apply_block_attr(&step);
+                (open_pos.min(self.doc.len()), step.invert())
+            }
         }
     }
 
@@ -1943,7 +2094,33 @@ impl Editor {
                 self.push_log_block(open_pos, kind, self.local_author, self.last_time);
                 (open_pos.min(self.doc.len()), undo_entry)
             }
+            Step::BlockAttr { open_pos, .. } => {
+                self.apply_block_attr(&step);
+                (open_pos.min(self.doc.len()), step.invert())
+            }
         }
+    }
+
+    /// Apply a local undo or redo `BlockAttr`: set it, send it, log it.
+    fn apply_block_attr(&mut self, step: &Step) {
+        let Step::BlockAttr {
+            open_pos,
+            key,
+            value,
+            ..
+        } = step
+        else {
+            return;
+        };
+        self.blocks.set_attr(*open_pos, key, value.clone());
+        self.collab.unconfirmed.push(step.clone());
+        self.push_log_block_attr(
+            *open_pos,
+            key,
+            value.as_deref(),
+            self.local_author,
+            self.last_time,
+        );
     }
 
     // -- queries ------------------------------------------------------------
@@ -2049,6 +2226,17 @@ impl Editor {
             .unwrap_or(PARAGRAPH)
     }
 
+    /// Attributes of the block at flat `index` (empty when out of range).
+    pub fn block_attrs(&self, index: usize) -> BTreeMap<String, String> {
+        let cache = self.structure_cache();
+        cache
+            .index
+            .get(index)
+            .and_then(|e| self.blocks.attrs_at(e.pos))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Index of the block containing content position `pos`.
     pub fn block_at(&self, pos: usize) -> usize {
         let cache = self.structure_cache();
@@ -2092,6 +2280,8 @@ impl Editor {
                 text,
                 spans,
                 depth: e.depth,
+                pos: inner_from,
+                attrs: self.blocks.attrs_at(e.pos).cloned().unwrap_or_default(),
             });
         }
         out
@@ -2202,6 +2392,19 @@ impl Editor {
             }
             h ^= self.blocks.kind_at(pos).unwrap_or(0) as u64;
             h = h.wrapping_mul(PRIME);
+            for (k, v) in self.blocks.attrs_at(pos).into_iter().flatten() {
+                // Length-prefixed so "ab"+"c" and "a"+"bc" hash apart.
+                for part in [k, v] {
+                    for b in (part.len() as u64)
+                        .to_le_bytes()
+                        .iter()
+                        .chain(part.as_bytes())
+                    {
+                        h ^= *b as u64;
+                        h = h.wrapping_mul(PRIME);
+                    }
+                }
+            }
         }
         h
     }
@@ -2495,7 +2698,9 @@ impl Editor {
                     _ => (0, count_before, count_before),
                 }
             }
-            Step::Block { open_pos, .. } => (self.block_index_at(*open_pos), 1, 1),
+            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
+                (self.block_index_at(*open_pos), 1, 1)
+            }
         };
         (self.apply_step_remote(step, author), Some(splice))
     }
@@ -2537,6 +2742,15 @@ impl Editor {
                     kind,
                     prev,
                 }
+            }
+            Step::BlockAttr {
+                open_pos,
+                ref key,
+                ref value,
+                ..
+            } => {
+                self.blocks.set_attr(open_pos, key, value.clone());
+                step
             }
         }
     }
@@ -2602,6 +2816,32 @@ impl Editor {
             author,
             time_ms,
             kind: LogKind::Mark,
+            from,
+            ins_len: 0,
+            del_len: 0,
+            preview,
+        });
+        if self.log.len() > LOG_CAP {
+            self.log.truncate(LOG_CAP);
+        }
+    }
+
+    fn push_log_block_attr(
+        &mut self,
+        from: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let preview = match value {
+            Some(v) => truncate_chars(&format!("{key}={v}"), 32),
+            None => format!("-{key}"),
+        };
+        self.log.push_front(LogEntry {
+            author,
+            time_ms,
+            kind: LogKind::Block,
             from,
             ins_len: 0,
             del_len: 0,

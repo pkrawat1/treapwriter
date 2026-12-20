@@ -14,10 +14,7 @@
 use std::collections::BTreeMap;
 
 /// Per-block metadata: structural kind (see [`crate::block::BlockKind`]) plus
-/// open-ended string attrs (heading level beyond what `kind` encodes, list
-/// ordinal/indent, codeblock lang, table cell span, …). Stage 1 does not yet
-/// populate `attrs` from any public API — the field exists so `Step::Block`'s
-/// wire shape and stage-2 (tables) land without another structural change.
+/// string attrs (see [`crate::block::attr`] for the keys the editor sets).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BlockMeta {
     pub kind: u8,
@@ -175,6 +172,42 @@ impl BlockTree {
             &mut self.nodes[n as usize].meta.kind,
             kind,
         ))
+    }
+
+    /// The attrs of the block at `pos`, `None` if no block opens there.
+    pub fn attrs_at(&self, pos: usize) -> Option<&BTreeMap<String, String>> {
+        self.find(pos).map(|n| &self.nodes[n as usize].meta.attrs)
+    }
+
+    /// Set (`Some`) or remove (`None`) one attr of the block at `pos`,
+    /// returning its previous value, or `None` (a no-op) if no block opens
+    /// there.
+    pub fn set_attr(
+        &mut self,
+        pos: usize,
+        key: &str,
+        value: Option<String>,
+    ) -> Option<Option<String>> {
+        let n = self.find(pos)?;
+        let attrs = &mut self.nodes[n as usize].meta.attrs;
+        Some(match value {
+            Some(v) => attrs.insert(key.to_string(), v),
+            None => attrs.remove(key),
+        })
+    }
+
+    /// `(pos, attrs)` of every block opening within `[from, to)` that has
+    /// any attrs.
+    pub fn attrs_in_range(&self, from: usize, to: usize) -> Vec<(usize, BTreeMap<String, String>)> {
+        let mut out = Vec::new();
+        if from < to {
+            self.visit(self.root, 0, from, to, &mut |pos, m| {
+                if !m.attrs.is_empty() {
+                    out.push((pos, m.attrs.clone()));
+                }
+            });
+        }
+        out
     }
 
     /// Open-token positions in ascending order.
@@ -557,6 +590,25 @@ mod tests {
         t.rebase_replace(9, 3, 0); // delete [9,12) — swallows the open at 10
         assert_eq!(t.positions(), vec![0, 17]);
         assert_eq!(t.kind_at(17), Some(2));
+    }
+
+    #[test]
+    fn attrs_ride_their_block_through_shifts_and_drop_with_it() {
+        let mut t = BlockTree::new();
+        t.reset_single(0);
+        t.insert(10, 1);
+        t.insert(20, 2);
+        assert_eq!(t.set_attr(10, "align", Some("center".into())), Some(None));
+        assert_eq!(t.set_attr(20, "indent", Some("2".into())), Some(None));
+        assert_eq!(t.set_attr(5, "align", Some("left".into())), None);
+        t.rebase_replace(3, 0, 4);
+        assert_eq!(t.attrs_at(14).unwrap()["align"], "center");
+        t.rebase_replace(13, 2, 0); // deletes the open at 14
+        assert_eq!(t.positions(), vec![0, 22]);
+        assert_eq!(t.attrs_at(22).unwrap()["indent"], "2");
+        assert_eq!(t.attrs_in_range(0, 100).len(), 1);
+        assert_eq!(t.set_attr(22, "indent", None), Some(Some("2".into())));
+        assert!(t.attrs_in_range(0, 100).is_empty());
     }
 
     /// The pre-treap `BTreeMap` implementation, kept as the oracle: the

@@ -45,6 +45,17 @@ pub enum Step {
         kind: BlockKind,
         prev: BlockKind,
     },
+    /// Set (`Some`) or remove (`None`) one attribute of one block (see
+    /// [`crate::block::attr`]). Rides the open token exactly like `Block`,
+    /// so it converges the same way; one key per step keeps concurrent
+    /// changes to different keys of a block from overwriting each other.
+    /// `prev` is the key's prior value, for local invert.
+    BlockAttr {
+        open_pos: usize,
+        key: String,
+        value: Option<String>,
+        prev: Option<String>,
+    },
 }
 
 impl Step {
@@ -54,7 +65,7 @@ impl Step {
             Step::Replace(cs) => cs.is_empty(),
             Step::Mark { from, to, .. } => from >= to,
             // A Block always targets exactly one line.
-            Step::Block { .. } => false,
+            Step::Block { .. } | Step::BlockAttr { .. } => false,
         }
     }
 
@@ -89,6 +100,17 @@ impl Step {
                 kind: *prev,
                 prev: *kind,
             },
+            Step::BlockAttr {
+                open_pos,
+                key,
+                value,
+                prev,
+            } => Step::BlockAttr {
+                open_pos: *open_pos,
+                key: key.clone(),
+                value: prev.clone(),
+                prev: value.clone(),
+            },
         }
     }
 
@@ -112,6 +134,8 @@ impl Step {
     ///   remote one before it confirms.
     /// - `Block` over `Mark`, `Mark` over `Block` → clone (orthogonal fields
     ///   of the same node; neither moves text nor conflicts with the other).
+    /// - `BlockAttr` maps like `Block`, its same-slot rule keyed by open
+    ///   token and attribute key; every other pairing with it is a clone.
     pub fn map(&self, over: &Step, before: bool) -> Vec<Step> {
         match (self, over) {
             (Step::Replace(a), Step::Replace(b)) => vec![Step::Replace(a.map(b, before))],
@@ -166,8 +190,31 @@ impl Step {
                     ..
                 },
             ) => map_block_over_block(*open_pos, *kind, *prev, *oopen_pos, before),
-            // `over` moves no text (Mark/Block) → self's positions are unchanged.
-            (_, Step::Mark { .. }) | (_, Step::Block { .. }) => vec![self.clone()],
+            (Step::BlockAttr { open_pos, .. }, Step::Replace(b)) => {
+                match map_char_over_replace(*open_pos, b) {
+                    Some(np) => {
+                        let mut s = self.clone();
+                        if let Step::BlockAttr { open_pos, .. } = &mut s {
+                            *open_pos = np;
+                        }
+                        vec![s]
+                    }
+                    None => vec![],
+                }
+            }
+            // Same last-writer-wins rule as `map_block_over_block`, per key.
+            (
+                Step::BlockAttr { open_pos, key, .. },
+                Step::BlockAttr {
+                    open_pos: oopen_pos,
+                    key: okey,
+                    ..
+                },
+            ) if before && open_pos == oopen_pos && key == okey => vec![],
+            // `over` moves no text → self's positions are unchanged.
+            (_, Step::Mark { .. }) | (_, Step::Block { .. }) | (_, Step::BlockAttr { .. }) => {
+                vec![self.clone()]
+            }
         }
     }
 }
@@ -485,10 +532,20 @@ struct BlockWire {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct BlockAttrWire {
+    open_pos: usize,
+    key: String,
+    value: Option<String>,
+    prev: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum StepWire {
     Replace(ChangeSet),
     Mark(MarkWire),
     Block(BlockWire),
+    BlockAttr(BlockAttrWire),
 }
 
 impl Serialize for Step {
@@ -517,6 +574,17 @@ impl Serialize for Step {
                 kind: *kind,
                 prev: *prev,
             }),
+            Step::BlockAttr {
+                open_pos,
+                key,
+                value,
+                prev,
+            } => StepWire::BlockAttr(BlockAttrWire {
+                open_pos: *open_pos,
+                key: key.clone(),
+                value: value.clone(),
+                prev: prev.clone(),
+            }),
         };
         w.serialize(s)
     }
@@ -536,6 +604,12 @@ impl<'de> Deserialize<'de> for Step {
             StepWire::Block(b) => Step::Block {
                 open_pos: b.open_pos,
                 kind: b.kind,
+                prev: b.prev,
+            },
+            StepWire::BlockAttr(b) => Step::BlockAttr {
+                open_pos: b.open_pos,
+                key: b.key,
+                value: b.value,
                 prev: b.prev,
             },
         })
@@ -774,6 +848,66 @@ mod tests {
                 prev: 0,
             }]
         );
+    }
+
+    fn block_attr(open_pos: usize, key: &str, value: Option<&str>, prev: Option<&str>) -> Step {
+        Step::BlockAttr {
+            open_pos,
+            key: key.into(),
+            value: value.map(Into::into),
+            prev: prev.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn block_attr_invert_swaps_value_and_prev() {
+        let s = block_attr(3, "align", Some("center"), None);
+        assert_eq!(s.invert(), block_attr(3, "align", None, Some("center")));
+        assert_eq!(s.invert().invert(), s);
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn block_attr_rides_its_open_token_over_replace() {
+        let s = block_attr(3, "indent", Some("1"), None);
+        let before = Step::Replace(ChangeSet::replace(6, 1, 1, "xy"));
+        assert_eq!(
+            s.map(&before, false),
+            vec![block_attr(5, "indent", Some("1"), None)]
+        );
+        let kills = Step::Replace(ChangeSet::replace(6, 2, 4, ""));
+        assert_eq!(s.map(&kills, false), vec![]);
+    }
+
+    #[test]
+    fn block_attr_same_slot_and_key_drops_only_when_before() {
+        let a = block_attr(3, "align", Some("left"), None);
+        let same = block_attr(3, "align", Some("right"), None);
+        let other_key = block_attr(3, "indent", Some("2"), None);
+        let other_block = block_attr(4, "align", Some("right"), None);
+        assert_eq!(a.map(&same, true), vec![]);
+        assert_eq!(a.map(&same, false), vec![a.clone()]);
+        assert_eq!(a.map(&other_key, true), vec![a.clone()]);
+        assert_eq!(a.map(&other_block, true), vec![a.clone()]);
+        let kind = Step::Block {
+            open_pos: 3,
+            kind: 9,
+            prev: 0,
+        };
+        assert_eq!(a.map(&kind, true), vec![a.clone()]);
+        assert_eq!(kind.map(&a, true), vec![kind.clone()]);
+    }
+
+    #[test]
+    fn serde_block_attr_round_trip() {
+        let step = block_attr(7, "checked", Some("true"), None);
+        let json = serde_json::to_string(&step).unwrap();
+        assert_eq!(
+            json,
+            r#"{"blockAttr":{"openPos":7,"key":"checked","value":"true","prev":null}}"#
+        );
+        let back: Step = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, step);
     }
 
     #[test]

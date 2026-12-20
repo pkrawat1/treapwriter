@@ -161,6 +161,8 @@ fn check(e: &Editor) {
                     .map(|(l, a, m)| (l as u32, a, m))
                     .collect(),
                 depth: ent.depth,
+                pos: inner_from,
+                attrs: e.blocks.attrs_at(ent.pos).cloned().unwrap_or_default(),
             }
         })
         .collect();

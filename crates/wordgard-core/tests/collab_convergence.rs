@@ -117,6 +117,22 @@ fn assert_all_valid(clients: &[Editor]) {
     }
 }
 
+/// A block attribute change picked by `action`: few keys and values, so
+/// concurrent sets of one key on one block collide often.
+fn block_attr_op(action: u8) -> (&'static str, Option<&'static str>) {
+    let key = ["align", "indent", "checked"][(action / 20) as usize % 3];
+    let value = match (key, action / 60) {
+        (_, 0) => None,
+        ("align", 1) => Some("center"),
+        ("align", _) => Some("right"),
+        ("indent", 1) => Some("1"),
+        ("indent", _) => Some("8"),
+        (_, 1) => Some("true"),
+        _ => Some("false"),
+    };
+    (key, value)
+}
+
 fn text_of(max: usize) -> impl Strategy<Value = String> {
     prop::collection::vec(token(), 0..max).prop_map(|v| v.concat())
 }
@@ -170,9 +186,12 @@ proptest! {
             // block kind riding the opening-newline character through the
             // same treap machinery as marks is what makes this converge.
             let bucket = action % 20;
-            if bucket < 3 {
+            if bucket < 2 {
                 let kind = (action / 20) % (MAX_KIND + 1);
                 clients[ci].set_block_kind(from, to, kind, client_author(ci), time);
+            } else if bucket < 3 {
+                let (key, value) = block_attr_op(action);
+                clients[ci].set_block_attr(from, to, key, value, client_author(ci), time);
             } else if bucket < 7 {
                 let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                 let on = action & 0x40 != 0;
@@ -242,6 +261,10 @@ proptest! {
                 }
                 8..=9 => {
                     c.redo();
+                }
+                11 => {
+                    let (key, value) = block_attr_op(action);
+                    c.set_block_attr(from, to, key, value, client_author(ci), time);
                 }
                 10 => {
                     if open[ci] {
