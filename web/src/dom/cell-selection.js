@@ -85,7 +85,7 @@ export class CellSelection {
 
   // Selects the cells from the one holding `anchor` to the one holding
   // `head` (positions inside them).
-  select(anchor, head) {
+  select(anchor, head, remember = false) {
     this.anchor = anchor;
     this.head = head;
     this._mirrored = null;
@@ -93,8 +93,27 @@ export class CellSelection {
     if (!st) return this.paint();
     this._mirror(st, true);
     this.paint(st);
+    if (remember) this._rememberAfter();
     this.view.onSelectionChange(this.view.getSelection());
     return st;
+  }
+
+  // Marks the history entry just recorded as ending in this cell selection,
+  // so redo restores the cells and not the caret the command left.
+  _rememberAfter() {
+    const top = this.view.history.done[this.view.history.done.length - 1];
+    if (top) top.after = { ...this.view.sel, cells: true };
+  }
+
+  // Undo and redo hand back the text range a cell selection mirrors,
+  // flagged; this puts the cells back. A flag whose cells no longer exist
+  // (a peer deleted the table) leaves the text range.
+  restore(sel) {
+    const v = this.view;
+    const grid = typeof v.editor.tableAt === 'function' ? v.editor.tableAt(sel.anchor) : null;
+    const a = grid && cellHolding(grid, sel.anchor);
+    const h = grid && cellHolding(grid, sel.head);
+    if (a && h && a !== h) this.select(a.pos, h.pos);
   }
 
   drop() {
@@ -255,12 +274,14 @@ export class CellSelection {
     return false;
   }
 
-  // Paste goes into the anchor cell, replacing its text.
+  // Paste that does not spread over cells (cell-paste.js) goes into the
+  // anchor cell, replacing its text.
   beforePaste() {
     const st = this.state();
-    if (!st) return;
+    if (!st) return false;
     const a = cellContent(this.view.index, st.a);
     this.collapse(a.from, a.to);
+    return true;
   }
 
   // Empties the selected cells as one undo step and keeps them selected.
@@ -275,7 +296,7 @@ export class CellSelection {
     });
     const a = cellAfter(v.editor, first, slots[0], slots[1]);
     const h = cellAfter(v.editor, first, slots[2], slots[3]);
-    if (a && h) this.select(a.pos, h.pos);
+    if (a && h) this.select(a.pos, h.pos, true);
     return true;
   }
 

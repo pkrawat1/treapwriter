@@ -15,6 +15,9 @@ import { PresenceBook } from './presence.js';
 import { Comments } from './comments.js';
 import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
+import { TableToolbar } from './table-ui.js';
+import { FindBar } from './find.js';
+import { addHook } from './view-hooks.js';
 import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
@@ -153,6 +156,22 @@ function mountView(client, extra = {}) {
     client.comments.bindButton(btn);
   }
   client.comments.attach(view);
+  // The table bar, right-click menu and column resizer, and a find bar, per
+  // column, so this page edits tables and searches as dom.html does.
+  if (!client.tableBar) client.tableBar = new TableToolbar(view, client.ui.page);
+  client.tableBar.view = view;
+  for (const hook of ['onChange', 'onSelectionChange', 'onRender', 'applyRemote']) addHook(view, hook, () => client.tableBar.update());
+  if (!client.find) {
+    const section = client.ui.section;
+    client.find = new FindBar({ container: section, scope: section });
+    // The bar is fixed to the viewport; line it up with its own column.
+    const open = client.find.open.bind(client.find);
+    client.find.open = (o) => {
+      open(o);
+      client.find.el.style.right = `${Math.max(8, window.innerWidth - section.getBoundingClientRect().right + 8)}px`;
+    };
+  }
+  client.find.attach(view);
   client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });
 }
 
