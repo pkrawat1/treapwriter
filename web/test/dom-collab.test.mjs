@@ -194,3 +194,82 @@ test('safeColor keeps plain colors and refuses anything else', () => {
     assert.equal(safeColor(bad, 'F'), 'F', String(bad));
   }
 });
+
+// --- Hub: the in-page network the demo pages use
+
+import { Hub } from '../src/hub.js';
+
+for (const { name, WgEditor } of backends) {
+  test(`${name}: hub deliveries stay in order when a latency drops mid-flight`, async () => {
+    const { WgServer } = name === 'wasm' ? await import('./dom-backends.mjs').then(() => wasmServer()) : await import('../src/mock-editor.js');
+    const hub = new Hub(WgServer);
+    const a = new WgEditor();
+    const b = new WgEditor();
+    a.load('abc', 0);
+    b.load('abc', 0);
+    const seen = [];
+    const spy = new Proxy(b, {
+      get(t, k) {
+        if (k === 'collabReceive') return (batch, own, pos) => (seen.push(t.collabVersion()), t.collabReceive(batch, own, pos));
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      },
+    });
+    hub.registerClient('a', { editor: a, latency: 0 });
+    hub.registerClient('b', { editor: spy, latency: 120 });
+    const start = a.blockModel === 'newline' ? 0 : 1;
+    a.applyEdit(start, start, 'X', 1, 0, -1);
+    hub.submit('a');
+    await new Promise((r) => setTimeout(r, 10));
+    hub.setLatency('b', 0);
+    a.applyEdit(start + 1, start + 1, 'Y', 1, 0, -1);
+    hub.submit('a');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(seen, [0, 1]);
+    assert.equal(b.textContent(0, b.len()), a.textContent(0, a.len()));
+  });
+}
+
+function wasmServer() {
+  return import('node:module').then(({ createRequire }) => {
+    const require = createRequire(import.meta.url);
+    return require('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+  });
+}
+
+// Three clients editing at random through the hub, with latencies changing
+// under in-flight batches, end on the same document.
+for (const { name, WgEditor } of backends.filter((b) => b.name === 'wasm')) {
+  test(`${name}: hub fuzz with changing latencies converges`, async () => {
+    const { WgServer } = await wasmServer();
+    for (let seed = 1; seed <= 4; seed++) {
+      const r = rng(seed);
+      const text = 'One line\nTwo line\nThree line';
+      const shadow = new WgEditor();
+      shadow.load(text, 0);
+      const hub = new Hub(WgServer, { shadow });
+      const eds = [0, 1, 2].map((i) => {
+        const e = new WgEditor();
+        e.load(text, 0);
+        hub.registerClient(`c${i}`, { editor: e, latency: 30 });
+        hub.startAutoSubmit(`c${i}`, 20);
+        return e;
+      });
+      for (let k = 0; k < 40; k++) {
+        const i = Math.floor(r() * 3);
+        const e = eds[i];
+        if (r() < 0.25) hub.setLatency(`c${i}`, Math.floor(r() * 60));
+        const len = e.len();
+        const from = Math.floor(r() * (len + 1));
+        const to = Math.min(len, from + (r() < 0.3 ? Math.floor(r() * 4) : 0));
+        const ins = ['a', 'bc', '\n', ''][Math.floor(r() * 4)];
+        if (from !== to || ins) e.applyEdit(from, to, ins, i + 1, 0, -1);
+        await new Promise((res) => setTimeout(res, r() * 8));
+      }
+      for (let t = 0; t < 200 && !hub.isQuiescent(); t++) await new Promise((res) => setTimeout(res, 10));
+      for (let i = 0; i < 3; i++) hub.stopAutoSubmit(`c${i}`);
+      assert.ok(hub.isQuiescent(), `seed ${seed} settles`);
+      assert.equal(hub.converged(), true, `seed ${seed} converges`);
+    }
+  });
+}

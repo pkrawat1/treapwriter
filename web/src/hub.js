@@ -43,6 +43,8 @@ export class Hub {
       submitting: false,
       autoTimer: null,
       deliveredThrough: 0,
+      inbox: [], // broadcasts on their way to this client, in log order
+      pumpTimer: null,
     });
   }
 
@@ -141,14 +143,30 @@ export class Hub {
       // latency timer below fires — so a stale-rejection's catch-up (running
       // on a different, possibly shorter timer) never re-applies it.
       c.deliveredThrough = Math.max(c.deliveredThrough, resultVersion);
-      setTimeout(() => {
-        if (c.offline) {
-          c.queue.push({ batch, own });
-          return;
-        }
-        this._deliver(id, batch, own);
-      }, c.latency);
+      // Deliveries stay in log order even when the latency drops while
+      // earlier ones are still on their way: a client applying batch n+1
+      // before batch n panics in the core (its base length no longer fits).
+      // One timer per client drains a FIFO, since timers of different
+      // lengths that come due in the same millisecond can fire either way.
+      const at = Math.max(Date.now() + c.latency, c.inbox.at(-1)?.at ?? 0);
+      c.inbox.push({ batch, own, at });
+      this._pump(id);
     }
+  }
+
+  _pump(id) {
+    const c = this.clients.get(id);
+    if (!c || c.pumpTimer || !c.inbox.length) return;
+    c.pumpTimer = setTimeout(() => {
+      c.pumpTimer = null;
+      const now = Date.now();
+      while (c.inbox.length && c.inbox[0].at <= now) {
+        const { batch, own } = c.inbox.shift();
+        if (c.offline) c.queue.push({ batch, own });
+        else this._deliver(id, batch, own);
+      }
+      this._pump(id);
+    }, Math.max(0, c.inbox[0].at - Date.now()));
   }
 
   _deliver(id, batch, own) {
@@ -171,7 +189,7 @@ export class Hub {
   // left to submit — the point at which convergence can be meaningfully checked.
   isQuiescent() {
     for (const c of this.clients.values()) {
-      if (c.submitting || c.queue.length > 0 || c.editor.collabSendable()) return false;
+      if (c.submitting || c.queue.length > 0 || c.inbox.length > 0 || c.editor.collabSendable()) return false;
     }
     return true;
   }

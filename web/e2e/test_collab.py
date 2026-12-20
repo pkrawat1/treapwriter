@@ -302,6 +302,58 @@ def hostile_peer_names_and_colors_stay_inert(ed):
     assert not got['pwned']
 
 
+FUZZ = """async (seed) => {
+  let s = seed >>> 0;
+  const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const ids = [...wgc.clients.keys()];
+  const words = ['x', 'yz', ' hello ', '\\n', 'Q\\nR', ''];
+  for (let k = 0; k < 80; k++) {
+    const id = pick(ids);
+    const c = wgc.clients.get(id);
+    const r = rnd();
+    if (r < 0.08) wgc.setOffline(id, !c.offline);
+    else if (r < 0.16) wgc.setLatency(id, Math.floor(rnd() * 300));
+    else {
+      // Edits land inside leaves, as a user's would: never on a sentinel.
+      const leaves = c.view.leaves;
+      const l = pick(leaves);
+      const from = l.start + Math.floor(rnd() * (l.len + 1));
+      const to = Math.min(l.start + l.len, from + (rnd() < 0.3 ? Math.floor(rnd() * 5) : 0));
+      const text = pick(words);
+      if (from === to && !text) continue;
+      wgc.edit(id, from, to, text);
+      if (rnd() < 0.3) c.view.setSelection(from);
+    }
+    await new Promise((res) => setTimeout(res, rnd() * 40));
+  }
+  for (const id of ids) if (wgc.clients.get(id).offline) wgc.setOffline(id, false);
+}"""
+
+
+# The mock's rebase only shifts positions and does not converge under this
+# load (even without any view), so the fuzz runs on the core only.
+@test(backends=['wasm'])
+def fuzzed_concurrent_edits_converge_and_render_the_model(ed):
+    p = open_collab(ed.page, ed.backend, 'clients=3&latency=100')
+    for seed in (1, 2, 3):
+        p.evaluate(FUZZ, seed)
+        wait_converged(p, timeout=20000)
+        bad = p.evaluate("""(() => {
+          const out = [];
+          for (const [id, c] of wgc.clients) {
+            for (const r of c.view.leaves) {
+              const dom = r.el.textContent;
+              if (dom !== r.text) out.push([id, r.text, dom]);
+            }
+            const n = c.editor.blockCount();
+            if (c.view.leaves.length === 0 || n === 0) out.push([id, 'no blocks']);
+          }
+          return out;
+        })()""")
+        eq(bad, [], f'seed {seed}: every rendered leaf shows its model text')
+
+
 def start_server():
     if not os.path.exists(SERVER):
         env = dict(os.environ, SDKROOT=os.environ.get('SDKROOT', '/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk'))
