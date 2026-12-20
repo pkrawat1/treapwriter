@@ -261,10 +261,25 @@ export function marksAllOn(index, from, to, bit) {
   return any;
 }
 
+// The marks every character in [from, to) carries. One pass over the
+// range's leaves, since a select-all can span the whole document.
 export function activeMarksIn(index, from, to) {
-  let mask = 0;
-  for (const bit of ALL_MARK_BITS) if (marksAllOn(index, from, to, bit)) mask |= bit;
-  return mask;
+  if (from >= to) return 0;
+  let mask = ALL_MARK_BITS.reduce((m, b) => m | b, 0);
+  let any = false;
+  for (const r of index.leavesIn(from, to)) {
+    let off = r.start;
+    for (const [len, , marks] of r.spans) {
+      const a = Math.max(off, from);
+      const b = Math.min(off + len, to, endOf(r));
+      off += len;
+      if (b <= a) continue;
+      any = true;
+      mask &= marks;
+      if (!mask) return 0;
+    }
+  }
+  return any ? mask : 0;
 }
 
 export function toggleMarkRange(ctx, from, to, bit) {

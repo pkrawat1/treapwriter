@@ -9,6 +9,7 @@ import { MARK_CODE } from '../canvas/layout.js';
 import { TASK, MAX_INDENT, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
 
 export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
+const MAX_SCAN_BLOCKS = 2000;
 const ALL_BITS = 0x7f;
 
 const leavesIn = (ctx, from, to) => ctx.index.leavesIn(Math.min(from, to), Math.max(from, to));
@@ -161,7 +162,10 @@ export function formatState(index, editor, sel, stickyAttrs = null) {
     lang: leaf?.attrs.lang ?? null,
     link: null,
   };
-  const leaves = from === to ? (leaf ? [leaf] : []) : index.leavesIn(from, to);
+  // A select-all over a huge document is not worth a full scan per
+  // selection change; the pickers then show no current value.
+  const span = from === to ? 0 : index.editor.blockAt(to) - index.editor.blockAt(from);
+  const leaves = from === to ? (leaf ? [leaf] : []) : span > MAX_SCAN_BLOCKS ? [] : index.leavesIn(from, to);
   for (const key of STYLE_KEYS) {
     if (from === to && stickyAttrs) {
       state[key] = stickyAttrs[key] ?? null;

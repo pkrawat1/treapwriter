@@ -465,6 +465,32 @@ def urls_link_themselves_on_space_and_enter(ed):
 
 
 @test
+def tab_outside_lists_inserts_a_tab_and_keeps_focus(ed):
+    # Word and Docs insert a tab character in a paragraph; focus never
+    # leaves the document.
+    fresh(ed, [[0, 'ab']])
+    ed.caret('ab', 1)
+    ed.press('Tab')
+    eq(ed.texts()[0], 'a\tb')
+    eq(ed.js('document.activeElement.id'), 'editor')
+    ed.press('Shift+Tab')
+    eq(ed.texts()[0], 'a\tb', 'Shift-Tab outside a list changes nothing')
+    eq(ed.js('document.activeElement.id'), 'editor')
+
+
+@test(backends=['wasm'])
+def undo_right_after_autoformat_restores_the_typed_prefix(ed):
+    # The mock does not record kind changes in its undo history.
+    fresh(ed, [[0, '']])
+    ed.type('[] ')
+    eq(ed.leaves()[0][:2], [TASK, ''])
+    ed.press('Mod+z')
+    eq(ed.leaves()[0][:2], [0, '[] '])
+    ed.press('Mod+Shift+z')
+    eq(ed.leaves()[0][:2], [TASK, ''])
+
+
+@test
 def formatting_sample_renders(ed):
     ed.open('sample=formatting')
     got = ed.js("""(() => {
