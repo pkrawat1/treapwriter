@@ -304,7 +304,7 @@ fn undo_of_a_block_attr_after_a_remote_edit_converges() {
 
 // -- valued inline marks ------------------------------------------------------
 
-use crate::marks::attr::{COLOR, HIGHLIGHT, LINK};
+use crate::marks::attr::{COLOR, COMMENT, HIGHLIGHT, LINK};
 
 /// `(len, value)` runs of `key` over all of block 0's text.
 fn key_runs(e: &Editor, key: &str) -> Vec<(usize, Option<String>)> {
@@ -526,4 +526,28 @@ fn undo_of_a_colour_change_after_a_remote_edit_converges() {
     settle(&mut a, &mut b, &mut server);
     assert_eq!(a.blocks(0, 1)[0].text, "Qcdef");
     assert_eq!(key_runs(&a, COLOR), vec![(5, some("red"))]);
+}
+
+#[test]
+fn a_comment_stays_on_its_text_through_edits_and_removing_it_undoes() {
+    let mut e = Editor::new();
+    e.load("go here now", 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p + 3, p + 7, COMMENT, Some("c1"), 1, 1.0);
+    // Edge typing stays plain, typing inside joins the comment, and text
+    // inserted before it moves the anchor with the words.
+    e.apply_edit(p + 7, p + 7, "!", 1, 2.0, None);
+    e.apply_edit(p + 3, p + 3, "<", 1, 3.0, None);
+    e.apply_edit(p + 6, p + 6, "-", 1, 4.0, None);
+    e.apply_edit(p, p, ">>", 1, 5.0, None);
+    assert_eq!(e.blocks(0, 1)[0].text, ">>go <he-re! now");
+    assert_eq!(
+        key_runs(&e, COMMENT),
+        vec![(6, None), (5, some("c1")), (5, None)]
+    );
+    // Removing the id is a mark step, so it undoes like any other format.
+    e.set_mark_attr(p, p + 16, COMMENT, None, 1, 6.0);
+    assert!(key_runs(&e, COMMENT).iter().all(|(_, v)| v.is_none()));
+    e.undo().unwrap();
+    assert_eq!(key_runs(&e, COMMENT)[1], (5, some("c1")));
 }

@@ -60,17 +60,28 @@ pub mod attr {
     pub const FONT: &str = "font";
     /// Font size, a number with a `pt` or `px` unit.
     pub const SIZE: &str = "size";
+    /// Comment anchors. The value is a space-separated list of thread ids, so
+    /// overlapping comments share one run: a run is one valued mark per key,
+    /// and a second key per thread would have no bound. Two peers commenting
+    /// the same run at once resolve last-writer-wins and one id can be lost;
+    /// the thread itself lives outside the document and survives that.
+    pub const COMMENT: &str = "comment";
+
+    /// Longest id in a [`COMMENT`] list, and the most ids one run carries.
+    const MAX_COMMENT_ID: usize = 32;
+    const MAX_COMMENT_IDS: usize = 8;
 
     /// Every key the editor's own setters accept. A peer's step with any
     /// other key still applies.
-    pub const KEYS: [&str; 5] = [LINK, COLOR, HIGHLIGHT, FONT, SIZE];
+    pub const KEYS: [&str; 6] = [LINK, COLOR, HIGHLIGHT, FONT, SIZE, COMMENT];
 
     /// Whether text typed at the edge of a run carrying `key` takes it on.
     /// A link is not inclusive (ProseMirror's `inclusive: false`): typing
     /// just after or before a link stays plain, typing inside it stays
-    /// linked. Colours and fonts extend like bold does.
+    /// linked. A comment anchors exactly the text it was made on, so it
+    /// behaves the same way. Colours and fonts extend like bold does.
     pub fn inclusive(key: &str) -> bool {
-        key != LINK
+        key != LINK && key != COMMENT
     }
 
     /// Whether `value` is well formed for `key`. Values reach CSS and
@@ -115,6 +126,17 @@ pub mod attr {
                     && num.len() <= 6
                     && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
                     && num.parse::<f32>().is_ok_and(|n| n > 0.0 && n <= 400.0)
+            }
+            COMMENT => {
+                let mut ids = 0;
+                value.split(' ').all(|id| {
+                    ids += 1;
+                    ids <= MAX_COMMENT_IDS
+                        && (1..=MAX_COMMENT_ID).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
             }
             _ => false,
         }
@@ -289,6 +311,18 @@ mod tests {
         assert!(!valid(SIZE, "12") && !valid(SIZE, "0pt") && !valid(SIZE, "pt"));
         assert!(!valid("weight", "bold"));
         assert!(!inclusive(LINK) && inclusive(COLOR) && inclusive(HIGHLIGHT));
+    }
+
+    #[test]
+    fn comment_value_is_a_bounded_id_list() {
+        use attr::*;
+        assert!(valid(COMMENT, "c1") && valid(COMMENT, "c_1-A c2"));
+        assert!(valid(COMMENT, &"x".repeat(32)) && !valid(COMMENT, &"x".repeat(33)));
+        assert!(valid(COMMENT, "1 2 3 4 5 6 7 8") && !valid(COMMENT, "1 2 3 4 5 6 7 8 9"));
+        for bad in ["", " ", "a ", " a", "a  b", "a,b", "a\tb", "a\nb", "<x>", "é", "a;b"] {
+            assert!(!valid(COMMENT, bad), "{bad:?}");
+        }
+        assert!(!inclusive(COMMENT));
     }
 
     #[test]
