@@ -67,21 +67,23 @@ def scrolling_renders_the_viewport(ed):
     load_big(ed)
     total = ed.js("document.getElementById('scroller').scrollHeight")
     ed.js(f"document.getElementById('scroller').scrollTop = {total // 2}")
-    ed.page.wait_for_function("""(() => {
+    # The middle of the viewport can fall in the margin between two
+    # paragraphs, so the probe takes the nearest line within a few pixels.
+    box = ed.page.wait_for_function("""(() => {
       const box = document.getElementById('scroller').getBoundingClientRect();
       const x = document.getElementById('editor').getBoundingClientRect().left + 20;
-      const el = document.elementFromPoint(x, box.top + box.height / 2);
-      return el && el.closest('#editor') && el.id !== 'editor';
-    })()""", timeout=5000)
+      const mid = box.top + box.height / 2;
+      for (const dy of [0, -4, 4, -8, 8, -12, 12]) {
+        const el = document.elementFromPoint(x, mid + dy);
+        if (el && el.closest('#editor') && el.id !== 'editor') return { x, y: mid + dy };
+      }
+      return null;
+    })()""", timeout=5000).json_value()
     r = rendered(ed)
     mid = ed.js("wg.view.leaves.filter((l) => l.idx > 10000).length")
     assert mid > 20, (mid, r)
     assert r['leaves'] < 500, r
     # Typing where the user clicked in the middle of the document.
-    box = ed.js("""(() => {
-      const box = document.getElementById('scroller').getBoundingClientRect();
-      return { x: document.getElementById('editor').getBoundingClientRect().left + 20, y: box.top + box.height / 2 };
-    })()""")
     ed.page.mouse.click(box['x'], box['y'])
     before = ed.sel()['head']
     ed.type('mid')
