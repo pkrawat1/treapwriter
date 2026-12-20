@@ -611,6 +611,18 @@ mod tests {
         assert!(t.attrs_in_range(0, 100).is_empty());
     }
 
+    // Structure repair retags a block in place (a CELL left outside its row
+    // becomes a paragraph), so its attributes must outlive the retag.
+    #[test]
+    fn a_retag_keeps_the_blocks_attrs() {
+        let mut t = BlockTree::new();
+        t.reset_single(0);
+        t.insert(4, 13);
+        t.set_attr(4, "colspan", Some("2".into()));
+        assert_eq!(t.set_kind(4, 0), Some(13));
+        assert_eq!(t.attrs_at(4).unwrap()["colspan"], "2");
+    }
+
     /// The pre-treap `BTreeMap` implementation, kept as the oracle: the
     /// treap must be observably identical to it under any operation mix.
     #[derive(Default)]
