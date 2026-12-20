@@ -360,12 +360,17 @@ impl WgEditor {
 
     /// Apply a batch from the authority. `own` marks the client's own batch
     /// coming back (confirmation). `positions` (e.g. selection anchor/head)
-    /// are mapped through whatever got applied and returned.
+    /// are mapped through whatever got applied and returned. Throws, changing
+    /// nothing, when a remote batch is malformed (a range past the end, a
+    /// split character, a kind or attribute value the editor refuses).
     #[wasm_bindgen(js_name = collabReceive)]
     pub fn collab_receive(&mut self, batch: JsValue, own: bool, positions: Vec<u32>) -> Result<Vec<u32>, JsError> {
         let batch: Batch = from_js(batch)?;
         let pos: Vec<usize> = positions.iter().map(|&p| p as usize).collect();
-        let mapped = self.inner.collab_receive(batch, own, &pos);
+        let mapped = self
+            .inner
+            .try_collab_receive(batch, own, &pos)
+            .map_err(|e| JsError::new(&e.to_string()))?;
         Ok(mapped.into_iter().map(|p| p as u32).collect())
     }
 

@@ -24,6 +24,7 @@ pub mod schema;
 pub mod step;
 mod structure;
 pub mod text;
+pub mod validate;
 
 pub use authorship::{AuthorTree, Deletion, StyledRun};
 pub use block::{block_name, BlockKind};
@@ -35,3 +36,4 @@ pub use history::History;
 pub use marks::{MarkAttrs, Marks};
 pub use step::Step;
 pub use text::Doc;
+pub use validate::StepError;

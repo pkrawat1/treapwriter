@@ -1,0 +1,218 @@
+//! Malformed remote batches: `try_collab_receive` must never panic, must
+//! leave the editor untouched when it refuses a batch, and must leave a
+//! usable editor when it accepts one.
+
+use proptest::prelude::*;
+use wordgard_core::{Batch, ChangeSet, Editor, Section, Step};
+
+const OPEN: char = '\u{FDD0}';
+const CLOSE: char = '\u{FDD1}';
+
+fn ch() -> impl Strategy<Value = char> {
+    prop_oneof![
+        Just('a'),
+        Just('é'),
+        Just('😀'),
+        Just('\n'),
+        Just(OPEN),
+        Just(CLOSE),
+    ]
+}
+
+fn text(max: usize) -> impl Strategy<Value = String> {
+    prop::collection::vec(ch(), 0..max).prop_map(|v| v.into_iter().collect())
+}
+
+/// A raw section with free lengths: most such steps are nonsense.
+fn section() -> impl Strategy<Value = Section> {
+    prop_oneof![
+        (0usize..40).prop_map(Section::Retain),
+        (
+            text(4),
+            text(4),
+            0usize..8,
+            0usize..8,
+            prop::option::of(prop::collection::vec((0usize..5, 0u16..3), 0..3)),
+        )
+            .prop_map(|(insert, deleted, il, dl, spans)| Section::Replace {
+                ins_len_u16: if il < 6 { insert.encode_utf16().count() } else { il },
+                insert,
+                del_len_u16: if dl < 6 { deleted.encode_utf16().count() } else { dl },
+                deleted,
+                deleted_spans: vec![],
+                insert_spans: spans,
+            }),
+    ]
+}
+
+/// Either a free-form step or, via `Fit`, a replace that spans the doc
+/// exactly and deletes its real text, so it reaches the deeper checks.
+#[derive(Clone, Debug)]
+enum G {
+    Raw(Step),
+    Fit(f64, f64, String),
+}
+
+fn garbage() -> impl Strategy<Value = G> {
+    prop_oneof![
+        prop::collection::vec(section(), 0..4)
+            .prop_map(|sections| G::Raw(Step::Replace(ChangeSet { sections }))),
+        (0usize..40, 0usize..40, any::<u8>(), any::<bool>(), 0usize..40).prop_map(
+            |(from, to, mark, on, p)| G::Raw(Step::Mark {
+                from,
+                to,
+                mark,
+                on,
+                prev: vec![(p, false)],
+            })
+        ),
+        (0usize..40, 0u8..20, 0u8..20).prop_map(|(open_pos, kind, prev)| G::Raw(Step::Block {
+            open_pos,
+            kind,
+            prev
+        })),
+        (
+            0usize..40,
+            prop_oneof![Just("indent"), Just("colspan"), Just(""), Just("x y"), Just("new")],
+            prop_oneof![Just(None), Just(Some("3")), Just(Some("0")), Just(Some("zz"))],
+        )
+            .prop_map(|(open_pos, key, value)| G::Raw(Step::BlockAttr {
+                open_pos,
+                key: key.into(),
+                value: value.map(Into::into),
+                prev: None,
+            })),
+        (
+            0usize..40,
+            0usize..40,
+            prop_oneof![
+                Just(Some("https://ok.example")),
+                Just(Some("javascript:alert(1)")),
+                Just(None)
+            ],
+            0usize..40,
+        )
+            .prop_map(|(from, to, value, p)| G::Raw(Step::MarkAttr {
+                from,
+                to,
+                key: "link".into(),
+                value: value.map(Into::into),
+                prev: vec![(p, None)],
+            })),
+        (0.0..=1.0f64, 0.0..=1.0f64, text(5)).prop_map(|(a, b, t)| G::Fit(a, b, t)),
+    ]
+}
+
+/// A replace over the doc as `e` holds it now: `e` has no unconfirmed
+/// steps when this is used, so its doc is the base the batch must fit.
+fn fit(e: &Editor, a: f64, b: f64, insert: &str) -> Step {
+    let len = e.len();
+    let at = |f: f64| ((len as f64) * f) as usize;
+    let (from, to) = (at(a.min(b)), at(a.max(b)));
+    let mut cs = ChangeSet::replace(len, from, to, insert);
+    for s in &mut cs.sections {
+        if let Section::Replace { deleted, .. } = s {
+            *deleted = e.text(from, to);
+        }
+    }
+    Step::Replace(cs)
+}
+
+fn snapshot(e: &Editor) -> (u64, usize, u64, String) {
+    (
+        e.doc_hash(),
+        e.len(),
+        e.collab_version(),
+        format!("{:?}", e.collab_sendable()),
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn garbage_batches_never_panic_and_refusals_change_nothing(
+        init in "[a-z😀]{0,6}(\n[a-z]{0,4}){0,2}",
+        table in any::<bool>(),
+        local in prop::option::of((0usize..20, "[a-z]{1,3}")),
+        batches in prop::collection::vec(prop::collection::vec(garbage(), 1..4), 1..5),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 9);
+        if table {
+            e.insert_table(1, 2, 2, 9, 0.0);
+            e.collab_join(0);
+        }
+        // With local edits the batch is checked against the authority's
+        // doc, not the one on screen.
+        let fit_ok = local.is_none();
+        if let Some((at, t)) = &local {
+            e.apply_edit(*at, *at, t, 1, 0.0, None);
+        }
+        for batch in batches {
+            let changes: Vec<Step> = batch
+                .into_iter()
+                .map(|g| match g {
+                    G::Raw(s) => s,
+                    G::Fit(a, b, t) if fit_ok => fit(&e, a, b, &t),
+                    G::Fit(..) => Step::Mark { from: 0, to: 0, mark: 1, on: true, prev: vec![] },
+                })
+                .collect();
+            let before = snapshot(&e);
+            match e.try_collab_receive(Batch { author: 2, changes }, false, &[0, 3]) {
+                Err(_) => prop_assert_eq!(snapshot(&e), before),
+                Ok(mapped) => {
+                    prop_assert!(mapped.iter().all(|&p| p <= e.len()));
+                    // Whatever nesting got through, the editor stays usable.
+                    let _ = e.blocks(0, e.block_count());
+                    let n = e.len();
+                    e.apply_edit(n / 2, n / 2, "q", 1, 1.0, None);
+                    e.undo();
+                    let _ = e.text_content(0, e.len());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rejected_batch_is_reported_and_an_accepted_one_still_applies() {
+    let mut e = Editor::new();
+    e.load("ab😀", 1);
+    let bad = Batch {
+        author: 2,
+        changes: vec![Step::Mark { from: 3, to: 4, mark: 1, on: true, prev: vec![(1, false)] }],
+    };
+    let before = e.doc_hash();
+    let err = e.try_collab_receive(bad.clone(), false, &[]).unwrap_err();
+    assert!(err.to_string().contains("splits"), "{err}");
+    assert_eq!(e.doc_hash(), before);
+    assert_eq!(e.collab_version(), 0);
+    // The infallible form drops it the same way.
+    assert_eq!(e.collab_receive(bad, false, &[2]), vec![2]);
+    assert_eq!(e.collab_version(), 0);
+
+    let good = Batch {
+        author: 2,
+        changes: vec![Step::Mark { from: 1, to: 3, mark: 1, on: true, prev: vec![(2, false)] }],
+    };
+    e.try_collab_receive(good, false, &[]).unwrap();
+    assert_eq!(e.collab_version(), 1);
+    assert_eq!(e.marks_at(2), 1);
+}
+
+#[test]
+fn a_batch_is_checked_against_the_authority_doc_under_local_edits() {
+    let mut a = Editor::new();
+    a.load("xy", 1);
+    // A local insert the authority has not seen yet shifts the doc.
+    a.apply_edit(1, 1, "😀😀", 1, 0.0, None);
+    // Built over the authority's "xy": deletes "x" at 1..2.
+    let mut cs = ChangeSet::replace(4, 1, 2, "");
+    if let Section::Replace { deleted, .. } = &mut cs.sections[1] {
+        *deleted = "x".into();
+    }
+    let batch = Batch { author: 2, changes: vec![Step::Replace(cs)] };
+    a.try_collab_receive(batch, false, &[]).unwrap();
+    assert_eq!(a.text_content(0, a.len()), "😀😀y");
+}

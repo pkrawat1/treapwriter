@@ -2736,7 +2736,43 @@ impl Editor {
     /// - `own == false`: rebase our unconfirmed changes + history over the
     ///   remote batch, apply the fully-rebased batch (attributed to
     ///   `batch.author`), and return the `positions` remapped through it.
+    ///
+    /// A remote batch that fails [`crate::validate::validate_batch`] is
+    /// dropped whole, leaving the editor untouched and `positions` as they
+    /// were; [`Editor::try_collab_receive`] says why.
     pub fn collab_receive(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
+        self.try_collab_receive(batch, own, positions)
+            .unwrap_or_else(|_| positions.to_vec())
+    }
+
+    /// [`Editor::collab_receive`] that refuses a malformed remote batch with
+    /// the reason instead of dropping it silently. Nothing changes on `Err`.
+    pub fn try_collab_receive(
+        &mut self,
+        batch: Batch,
+        own: bool,
+        positions: &[usize],
+    ) -> Result<Vec<usize>, crate::validate::StepError> {
+        if !own && !batch.changes.is_empty() {
+            crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+        }
+        Ok(self.collab_receive_checked(batch, own, positions))
+    }
+
+    /// The authority's document this client last saw: the current text with
+    /// the unconfirmed steps taken back off. Rope clones share their nodes,
+    /// so this costs the unconfirmed edits, not the document.
+    fn collab_base(&self) -> Doc {
+        let mut doc = self.doc.clone();
+        for step in self.collab.unconfirmed.iter().rev() {
+            if let Step::Replace(cs) = step {
+                crate::validate::apply_text(&mut doc, &cs.invert());
+            }
+        }
+        doc
+    }
+
+    fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
             let drop = n.min(self.collab.unconfirmed.len());
