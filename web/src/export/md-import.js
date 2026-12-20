@@ -1,0 +1,229 @@
+// Markdown (CommonMark plus the GFM tables, task lists and strikethrough the
+// exporter writes) to an HTML string. The HTML then goes through the
+// clipboard parser, which is the single place that decides what may enter the
+// document, so this file can stay a plain converter: every tag it emits is
+// re-read by htmlToIR and anything outside its allowlist is dropped there.
+//
+// Out of scope: reference-style links, nested blocks inside list items
+// (their lines read as part of the item's text), HTML blocks.
+
+const esc = (s) => s.replace(/&(?!#?\w+;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const HR = /^ {0,3}([-*_])(?: *\1){2,} *$/;
+const QUOTE = /^ {0,3}>/;
+const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
+const TABLE_SEP = /^ *\|? *:?-+:?(?: *\| *:?-+:?)* *\|? *$/;
+
+const ALLOWED_TAGS = /<\/?(?:u|sub|sup|br|kbd|mark|ins)\s*\/?>/gi;
+
+// Inline markup. Code spans, escapes, links and raw tags are lifted out into
+// placeholders first so the emphasis rules cannot reach into them.
+export function inlineToHtml(src) {
+  const stash = [];
+  const hold = (html) => `\u0000${stash.push(html) - 1}\u0000`;
+  let s = src;
+  s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (m, _t, code) => hold(`<code>${esc(code.replace(/^ (.*) $/s, '$1'))}</code>`));
+  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&])/g, (m, c) => hold(esc(c)));
+  s = s.replace(/<img\b[^>]*>/gi, (m) => hold(m));
+  s = s.replace(ALLOWED_TAGS, (m) => hold(m.toLowerCase()));
+  s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi, (m, url) => hold(`<a href="${escAttr(url)}">${esc(url)}</a>`));
+  s = esc(s);
+  s = s.replace(/ {2,}\n|\\\n/g, () => hold('<br>'));
+  s = s.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (m, alt, url) => hold(`<img src="${escAttr(url)}" alt="${escAttr(alt)}">`));
+  s = s.replace(/\[([^\]]+)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)/g, (m, text, url) => `${hold(`<a href="${escAttr(decodeURIComponentSafe(url))}">`)}${text}${hold('</a>')}`);
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g, (m, pre, url) => `${pre}${hold(`<a href="${escAttr(url)}">${url}</a>`)}`);
+  s = s.replace(/\*\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*\*/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(?<![\w*])\*(?=[^\s*])([\s\S]+?)(?<=[^\s*])\*(?![\w*])/g, '<em>$1</em>');
+  s = s.replace(/(?<![\w_])___(?=\S)([\s\S]+?)(?<=\S)___(?![\w_])/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/(?<![\w_])__(?=\S)([\s\S]+?)(?<=\S)__(?![\w_])/g, '<strong>$1</strong>');
+  s = s.replace(/(?<![\w_])_(?=[^\s_])([\s\S]+?)(?<=[^\s_])_(?![\w_])/g, '<em>$1</em>');
+  s = s.replace(/~~(?=\S)([\s\S]+?)(?<=\S)~~/g, '<s>$1</s>');
+  s = s.replace(/\n/g, ' ');
+  // Placeholders can nest (a link around code), so unstash until none remain.
+  for (let guard = 0; guard < 8 && s.includes('\u0000'); guard++) s = s.replace(/\u0000(\d+)\u0000/g, (m, i) => stash[i]);
+  return s;
+}
+
+function decodeURIComponentSafe(u) {
+  try {
+    return decodeURI(u);
+  } catch {
+    return u;
+  }
+}
+
+function splitRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (s[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += s[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function tableHtml(rows) {
+  const cols = Math.max(...rows.map((r) => r.length));
+  let out = '<table><tbody>';
+  for (const row of rows) {
+    out += '<tr>';
+    for (let c = 0; c < cols; c++) out += `<td>${inlineToHtml((row[c] ?? '').replace(/<br\s*\/?>/gi, '  \n'))}</td>`;
+    out += '</tr>';
+  }
+  return `${out}</tbody></table>`;
+}
+
+function itemKind(marker, body) {
+  if (/^\d/.test(marker)) return { tag: 'ol', body };
+  const m = /^\[([ xX])\] +(.*)$/s.exec(body);
+  if (m) return { tag: 'task', checked: m[1] !== ' ', body: m[2] };
+  return { tag: 'ul', body };
+}
+
+function listHtml(lines, start) {
+  const items = [];
+  const stack = [];
+  let i = start;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (HR.test(line)) break;
+    const m = ITEM.exec(line);
+    if (m) {
+      const ind = m[1].replace(/\t/g, '    ').length;
+      while (stack.length && ind < stack[stack.length - 1]) stack.pop();
+      const level = Math.min(stack.length, 8);
+      stack.push(ind + m[2].length + 1);
+      items.push({ level, ...itemKind(m[2], line.slice(m[0].length)) });
+    } else if (line.trim() === '') {
+      // A blank line ends the list unless an indented line or another item follows.
+      const next = lines.slice(i + 1).find((l) => l.trim() !== '');
+      if (!next || !(ITEM.test(next) || /^ {2,}\S/.test(next))) break;
+    } else if (/^ {2,}\S/.test(line) || (items.length && !startsBlock(line))) {
+      items[items.length - 1].body += `\n${line.trim()}`;
+    } else {
+      break;
+    }
+  }
+  let out = '';
+  const open = [];
+  const close = () => {
+    const t = open.pop();
+    if (t.li) out += '</li>';
+    out += t.tag === 'ol' ? '</ol>' : '</ul>';
+  };
+  for (const it of items) {
+    while (open.length > it.level + 1) close();
+    if (open.length === it.level + 1 && open[it.level].tag !== it.tag) close();
+    while (open.length < it.level + 1) {
+      const parent = open[open.length - 1];
+      if (parent && !parent.li) {
+        out += '<li>';
+        parent.li = true;
+      }
+      out += it.tag === 'ol' ? '<ol>' : it.tag === 'task' ? '<ul data-type="taskList">' : '<ul>';
+      open.push({ tag: it.tag, li: false });
+    }
+    const top = open[open.length - 1];
+    if (top.li) out += '</li>';
+    out += it.tag === 'task' ? `<li data-type="taskItem" data-checked="${it.checked}">` : '<li>';
+    out += inlineToHtml(it.body);
+    top.li = true;
+  }
+  while (open.length) close();
+  return { html: out, next: i };
+}
+
+function startsBlock(line) {
+  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line);
+}
+
+export function markdownToHtml(md) {
+  const lines = String(md).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
+  return blockHtml(lines);
+}
+
+function blockHtml(lines) {
+  let out = '';
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      i++;
+      continue;
+    }
+    let m = FENCE.exec(line);
+    if (m) {
+      const [, fence, lang] = m;
+      const code = [];
+      for (i++; i < lines.length; i++) {
+        const t = lines[i].trim();
+        if (t.startsWith(fence[0].repeat(fence.length)) && /^(`+|~+)$/.test(t)) break;
+        code.push(lines[i]);
+      }
+      i++;
+      const cls = lang ? ` class="language-${escAttr(lang)}"` : '';
+      out += `<pre${lang ? ` data-lang="${escAttr(lang)}"` : ''}><code${cls}>${esc(code.join('\n'))}</code></pre>`;
+      continue;
+    }
+    if (HR.test(line)) {
+      out += '<hr>';
+      i++;
+      continue;
+    }
+    m = HEADING.exec(line);
+    if (m) {
+      out += `<h${m[1].length}>${inlineToHtml(m[2] ?? '')}</h${m[1].length}>`;
+      i++;
+      continue;
+    }
+    if (QUOTE.test(line)) {
+      const inner = [];
+      for (; i < lines.length && lines[i].trim() !== ''; i++) {
+        if (!QUOTE.test(lines[i]) && startsBlock(lines[i])) break;
+        inner.push(lines[i].replace(/^ {0,3}> ?/, ''));
+      }
+      out += `<blockquote>${blockHtml(inner)}</blockquote>`;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && TABLE_SEP.test(lines[i + 1])) {
+      const rows = [splitRow(line)];
+      for (i += 2; i < lines.length && lines[i].trim() !== '' && lines[i].includes('|'); i++) rows.push(splitRow(lines[i]));
+      out += tableHtml(rows);
+      continue;
+    }
+    if (ITEM.test(line)) {
+      const r = listHtml(lines, i);
+      out += r.html;
+      i = r.next;
+      continue;
+    }
+    // Paragraph, or a setext heading when an underline follows its first line.
+    const para = [line];
+    i++;
+    const setext = i < lines.length ? /^ {0,3}(=+|-+) *$/.exec(lines[i]) : null;
+    if (setext) {
+      const n = setext[1][0] === '=' ? 1 : 2;
+      out += `<h${n}>${inlineToHtml(line.trim())}</h${n}>`;
+      i++;
+      continue;
+    }
+    for (; i < lines.length && lines[i].trim() !== '' && !startsBlock(lines[i]); i++) para.push(lines[i]);
+    out += `<p>${inlineToHtml(para.map((l, k) => (k < para.length - 1 ? l.replace(/^ +/, '') : l.trim())).join('\n'))}</p>`;
+  }
+  return out;
+}

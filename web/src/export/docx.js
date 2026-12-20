@@ -1,0 +1,471 @@
+// IR to a .docx, written as a minimal OOXML package with no library. Only
+// the parts Word needs to open the file and show structure are emitted:
+// document, styles, numbering, settings, relationships and media. Element
+// order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
+// Word rejects a file whose children are out of sequence even when every
+// element is valid.
+import {
+  MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
+  QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
+} from '../clipboard-ir.js';
+import { zipStore } from './zip.js';
+import { documentTitle } from './html.js';
+
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+  + 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+  + 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+  + 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+  + 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+
+// A4 with 1 inch margins: 9026 twips of text width.
+const TEXT_TWIPS = 9026;
+const PX_TO_TWIPS = 15;
+const PX_TO_EMU = 9525;
+const INDENT_TWIPS = 720;
+
+export function xmlEscape(text) {
+  return String(text)
+    // Control characters are not allowed in XML 1.0 at all.
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// --- colours and sizes
+
+const NAMED = {
+  black: '000000', white: 'FFFFFF', red: 'FF0000', green: '008000', blue: '0000FF', yellow: 'FFFF00',
+  orange: 'FFA500', purple: '800080', gray: '808080', grey: '808080', cyan: '00FFFF', magenta: 'FF00FF',
+  pink: 'FFC0CB', brown: 'A52A2A', lime: '00FF00', navy: '000080', teal: '008080', silver: 'C0C0C0',
+};
+
+// OOXML wants bare RRGGBB; the model holds any CSS colour its validator lets in.
+export function cssColorToHex(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  let m = /^#([0-9a-f]{3})$/.exec(v);
+  if (m) return [...m[1]].map((c) => c + c).join('').toUpperCase();
+  m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/.exec(v);
+  if (m) return m[1].toUpperCase();
+  m = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/.exec(v);
+  if (m) return [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, '0')).join('').toUpperCase();
+  return NAMED[v] ?? null;
+}
+
+function halfPoints(size) {
+  const m = /^([\d.]+)(pt|px)$/.exec(size ?? '');
+  if (!m) return null;
+  const pt = m[2] === 'px' ? Number(m[1]) * 0.75 : Number(m[1]);
+  const hp = Math.round(pt * 2);
+  return hp >= 2 && hp <= 3200 ? hp : null;
+}
+
+// --- images
+
+// Reads the pixel size and container type from the file header. Types the
+// reader does not know get no size and the block's own width (or a default).
+export function imageInfo(bytes) {
+  const b = bytes;
+  const u32be = (o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    return { ext: 'png', type: 'image/png', w: u32be(16), h: u32be(20) };
+  }
+  if (b.length > 10 && b[0] === 0xff && b[1] === 0xd8) {
+    let p = 2;
+    while (p + 9 < b.length) {
+      if (b[p] !== 0xff) {
+        p++;
+        continue;
+      }
+      const marker = b[p + 1];
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { ext: 'jpeg', type: 'image/jpeg', h: (b[p + 5] << 8) | b[p + 6], w: (b[p + 7] << 8) | b[p + 8] };
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) p += 2;
+      else p += 2 + ((b[p + 2] << 8) | b[p + 3]);
+    }
+    return { ext: 'jpeg', type: 'image/jpeg', w: 0, h: 0 };
+  }
+  if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+    return { ext: 'gif', type: 'image/gif', w: b[6] | (b[7] << 8), h: b[8] | (b[9] << 8) };
+  }
+  if (b.length > 26 && b[0] === 0x42 && b[1] === 0x4d) {
+    const le = (o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) | 0;
+    return { ext: 'bmp', type: 'image/bmp', w: Math.abs(le(18)), h: Math.abs(le(22)) };
+  }
+  if (b.length > 16 && b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45) {
+    return { ext: 'webp', type: 'image/webp', w: 0, h: 0 };
+  }
+  return null;
+}
+
+// Decodes an inline data: URL; the default image source. Remote images have
+// to be fetched by the caller and passed through opts.resolveImage.
+export function dataUrlImage(src) {
+  const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/=]+)$/i.exec(src ?? '');
+  if (!m) return null;
+  const bin = atob(m[1]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+// --- writer state
+
+class Package {
+  constructor(opts) {
+    this.resolveImage = opts.resolveImage ?? ((src) => dataUrlImage(src));
+    this.rels = []; // { id, type, target, external }
+    this.media = []; // { name, bytes }
+    this.mediaBySrc = new Map();
+    this.orderedNums = 0;
+    this.drawingId = 0;
+  }
+
+  rel(type, target, external = false) {
+    const id = `rId${this.rels.length + 10}`;
+    this.rels.push({ id, type, target, external });
+    return id;
+  }
+
+  link(href) {
+    return this.rel('hyperlink', href, true);
+  }
+
+  image(src) {
+    if (this.mediaBySrc.has(src)) return this.mediaBySrc.get(src);
+    let result = null;
+    const bytes = this.resolveImage(src);
+    const info = bytes && imageInfo(bytes);
+    // avif and unknown containers are not something Word shows.
+    if (info) {
+      const name = `image${this.media.length + 1}.${info.ext}`;
+      this.media.push({ name, bytes });
+      result = { rid: this.rel('image', `media/${name}`), info };
+    }
+    this.mediaBySrc.set(src, result);
+    return result;
+  }
+}
+
+// --- runs
+
+function runProps(run) {
+  const m = run.marks | 0;
+  const a = run.attrs ?? {};
+  let x = '';
+  const font = (m & MARK_CODE) ? 'Courier New' : a.font;
+  if (font) x += `<w:rFonts w:ascii="${xmlEscape(font)}" w:hAnsi="${xmlEscape(font)}" w:cs="${xmlEscape(font)}"/>`;
+  if (m & MARK_BOLD) x += '<w:b/>';
+  if (m & MARK_ITALIC) x += '<w:i/>';
+  if (m & MARK_STRIKE) x += '<w:strike/>';
+  const color = cssColorToHex(a.color);
+  if (color) x += `<w:color w:val="${color}"/>`;
+  const sz = halfPoints(a.size);
+  if (sz) x += `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>`;
+  if (m & MARK_UNDERLINE) x += '<w:u w:val="single"/>';
+  // w:highlight only takes sixteen named colours, shading takes any.
+  const fill = cssColorToHex(a.highlight) ?? ((m & MARK_CODE) ? 'F2F2F2' : null);
+  if (fill) x += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
+  if (m & MARK_SUB) x += '<w:vertAlign w:val="subscript"/>';
+  else if (m & MARK_SUP) x += '<w:vertAlign w:val="superscript"/>';
+  return x;
+}
+
+function textRuns(text, rPr) {
+  const props = rPr ? `<w:rPr>${rPr}</w:rPr>` : '';
+  let out = '';
+  for (const piece of text.split(/(\t|\n|\u2028)/)) {
+    if (piece === '') continue;
+    if (piece === '\t') out += `<w:r>${props}<w:tab/></w:r>`;
+    else if (piece === '\n' || piece === SOFT_BREAK) out += `<w:r>${props}<w:br/></w:r>`;
+    else out += `<w:r>${props}<w:t xml:space="preserve">${xmlEscape(piece)}</w:t></w:r>`;
+  }
+  return out;
+}
+
+function inlinesXml(inlines, pkg) {
+  let out = '';
+  let i = 0;
+  while (i < inlines.length) {
+    const href = safeLink(inlines[i].attrs?.link);
+    if (!href) {
+      out += textRuns(inlines[i].text, runProps(inlines[i]));
+      i++;
+      continue;
+    }
+    let inner = '';
+    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) {
+      const run = inlines[i++];
+      inner += textRuns(run.text, `<w:rStyle w:val="Hyperlink"/>${runProps(run)}`);
+    }
+    out += `<w:hyperlink r:id="${pkg.link(href)}" w:history="1">${inner}</w:hyperlink>`;
+  }
+  return out;
+}
+
+// --- blocks
+
+const indentOf = (b) => {
+  const n = Number(b.attrs?.indent ?? 0);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INDENT) : 0;
+};
+
+const JC = { left: 'left', center: 'center', right: 'right', justify: 'both' };
+
+function paraXml({ style, num, indent, align }, content) {
+  let ppr = '';
+  if (style) ppr += `<w:pStyle w:val="${style}"/>`;
+  if (num) ppr += `<w:numPr><w:ilvl w:val="${num.level}"/><w:numId w:val="${num.id}"/></w:numPr>`;
+  if (indent) ppr += `<w:ind w:left="${indent * INDENT_TWIPS}"/>`;
+  if (align && JC[align] && align !== 'left') ppr += `<w:jc w:val="${JC[align]}"/>`;
+  return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${content}</w:p>`;
+}
+
+function drawingXml(pkg, image, maxPx) {
+  const src = safeImageUrl(image.src);
+  const found = src && pkg.image(src);
+  if (!found) return null;
+  const { info } = found;
+  let w = info.w || 0;
+  let h = info.h || 0;
+  const want = typeof image.width === 'number' && image.width >= 1 ? image.width : 0;
+  if (want) {
+    if (w && h) h = Math.round((h * want) / w);
+    else h = Math.round(want * 0.75);
+    w = want;
+  } else if (!w || !h) {
+    w = 320;
+    h = 240;
+  }
+  if (w > maxPx) {
+    h = Math.round((h * maxPx) / w);
+    w = maxPx;
+  }
+  const cx = Math.max(1, Math.round(w)) * PX_TO_EMU;
+  const cy = Math.max(1, Math.round(h)) * PX_TO_EMU;
+  const id = ++pkg.drawingId;
+  const alt = xmlEscape(safeAlt(image.alt));
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>`
+    + `<wp:docPr id="${id}" name="Picture ${id}" descr="${alt}"/>`
+    + '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
+    + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
+    + `<pic:nvPicPr><pic:cNvPr id="${id}" name="${xmlEscape(`image${id}`)}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr>`
+    + `<pic:blipFill><a:blip r:embed="${found.rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+    + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`
+    + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+}
+
+function tableXml(table, pkg, availTwips) {
+  const rows = table.rows;
+  const cols = Math.max(1, ...rows.map((r) => r.length));
+  let widths = typeof table.colwidths === 'string' ? table.colwidths.split(',').map((w) => Number(w) * PX_TO_TWIPS) : [];
+  if (widths.length !== cols || widths.some((w) => !(w > 0))) widths = Array(cols).fill(Math.floor(availTwips / cols));
+  const sum = widths.reduce((a, b) => a + b, 0);
+  // A table wider than the text area would run off the page.
+  if (sum > availTwips) widths = widths.map((w) => Math.max(200, Math.floor((w * availTwips) / sum)));
+  const total = widths.reduce((a, b) => a + b, 0);
+
+  // owner[r][c] = [originRow, originCol] of the cell covering the slot.
+  const owner = rows.map(() => Array(cols).fill(null));
+  rows.forEach((row, r) => row.forEach((cell, c) => {
+    if (cell.covered || owner[r][c]) return;
+    const cs = Math.max(1, Number(cell.attrs?.colspan ?? 1) | 0);
+    const rs = Math.max(1, Number(cell.attrs?.rowspan ?? 1) | 0);
+    for (let dr = 0; dr < rs && r + dr < rows.length; dr++) {
+      for (let dc = 0; dc < cs && c + dc < cols; dc++) owner[r + dr][c + dc] = [r, c];
+    }
+  }));
+
+  const spanOf = (r, c) => {
+    let n = 1;
+    while (c + n < cols && owner[r][c + n] && owner[r][c + n][0] === r && owner[r][c + n][1] === c) n++;
+    return n;
+  };
+  const widthOf = (c, n) => widths.slice(c, c + n).reduce((a, b) => a + b, 0);
+
+  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
+  out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
+  for (let r = 0; r < rows.length; r++) {
+    out += '<w:tr>';
+    for (let c = 0; c < cols; c++) {
+      const o = owner[r][c];
+      if (!o) {
+        out += `<w:tc><w:tcPr><w:tcW w:w="${widths[c]}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`;
+        continue;
+      }
+      const [or, oc] = o;
+      if (oc !== c) continue; // inside a gridSpan
+      const origin = rows[or][oc];
+      const span = spanOf(or, oc);
+      const rs = Math.max(1, Number(origin.attrs?.rowspan ?? 1) | 0);
+      let tcPr = `<w:tcW w:w="${widthOf(c, span)}" w:type="dxa"/>`;
+      if (span > 1) tcPr += `<w:gridSpan w:val="${span}"/>`;
+      if (or !== r) {
+        out += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`;
+        continue;
+      }
+      if (rs > 1) tcPr += '<w:vMerge w:val="restart"/>';
+      let body = blocksXml(origin.blocks, pkg, Math.max(300, widthOf(c, span) - 216));
+      // A cell has to end in a paragraph.
+      if (!body || body.endsWith('</w:tbl>')) body += '<w:p/>';
+      out += `<w:tc><w:tcPr>${tcPr}</w:tcPr>${body}</w:tc>`;
+    }
+    out += '</w:tr>';
+  }
+  return `${out}</w:tbl>`;
+}
+
+function blocksXml(blocks, pkg, availTwips) {
+  let out = '';
+  let orderedId = null;
+  let prev = null;
+  for (const b of blocks) {
+    const level = indentOf(b);
+    if (b.image) {
+      const drawing = drawingXml(pkg, b.image, Math.floor(availTwips / PX_TO_TWIPS));
+      const content = drawing ?? textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
+      out += paraXml({ align: b.attrs?.align, indent: level }, content);
+    } else if (b.kind === TABLE && b.table) {
+      if (b.table.rows.length && b.table.rows[0].length) {
+        out += tableXml(b.table, pkg, availTwips);
+        // Two tables in a row would merge into one without a paragraph between.
+        out += '<w:p/>';
+      }
+    } else if (isListKind(b.kind)) {
+      if (b.kind === ORDERED) {
+        // A bullet at the same or a shallower level ends the numbered run,
+        // so the next numbered item starts again at 1.
+        const interrupted = prev && isListKind(prev.kind) && !prev.image && prev.kind !== ORDERED && indentOf(prev) <= level;
+        if (orderedId === null || interrupted) orderedId = 2 + pkg.orderedNums++;
+      }
+      const id = b.kind === ORDERED ? orderedId : 1;
+      let content = inlinesXml(b.inlines, pkg);
+      if (b.kind === TASK) content = textRuns(b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ', '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>') + content;
+      out += paraXml({ style: 'ListParagraph', num: { id, level }, align: b.attrs?.align }, content);
+    } else {
+      const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
+      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, align: b.attrs?.align }, inlinesXml(b.inlines, pkg));
+    }
+    if (!isListKind(b.kind) || b.image) orderedId = null;
+    prev = b;
+  }
+  return out;
+}
+
+// --- parts
+
+function numberingXml(orderedCount) {
+  const BULLETS = ['\u2022', '\u25e6', '\u25aa'];
+  const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
+  const levels = (kind) => {
+    let x = '';
+    for (let i = 0; i < 9; i++) {
+      const left = (i + 1) * INDENT_TWIPS;
+      const body = kind === 'bullet'
+        ? `<w:numFmt w:val="bullet"/><w:lvlText w:val="${BULLETS[i % 3]}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:hint="default"/></w:rPr>`
+        : `<w:numFmt w:val="${FORMATS[i % 3]}"/><w:lvlText w:val="%${i + 1}."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr>`;
+      x += `<w:lvl w:ilvl="${i}"><w:start w:val="1"/>${body}</w:lvl>`;
+    }
+    return x;
+  };
+  let x = `${XML_DECL}<w:numbering ${NS}>`;
+  x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${levels('bullet')}</w:abstractNum>`;
+  x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${levels('number')}</w:abstractNum>`;
+  x += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+  // Each separate numbered list restarts at 1, which needs its own w:num.
+  for (let n = 0; n < orderedCount; n++) {
+    let over = '';
+    for (let i = 0; i < 9; i++) over += `<w:lvlOverride w:ilvl="${i}"><w:startOverride w:val="1"/></w:lvlOverride>`;
+    x += `<w:num w:numId="${2 + n}"><w:abstractNumId w:val="1"/>${over}</w:num>`;
+  }
+  return `${x}</w:numbering>`;
+}
+
+function stylesXml() {
+  const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
+  const SIZES = [40, 32, 28, 24, 22, 22];
+  let x = `${XML_DECL}<w:styles ${NS}>`;
+  x += '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>';
+  x += '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
+  x += '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>';
+  x += '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>';
+  x += '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>';
+  x += para('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="56"/><w:szCs w:val="56"/>');
+  for (let n = 1; n <= 6; n++) {
+    const sz = SIZES[n - 1];
+    x += para(`Heading${n}`, `heading ${n}`, `<w:keepNext/><w:keepLines/><w:spacing w:before="${n < 3 ? 240 : 160}" w:after="80"/><w:outlineLvl w:val="${n - 1}"/>`, `<w:b/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>`);
+  }
+  x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:color w:val="404040"/>');
+  x += para('Code', 'Code', '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/><w:szCs w:val="20"/>');
+  x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
+  x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
+  const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
+  x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
+  return `${x}</w:styles>`;
+}
+
+function documentXml(body) {
+  const sect = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
+  return `${XML_DECL}<w:document ${NS}><w:body>${body}${sect}</w:body></w:document>`;
+}
+
+const REL_TYPES = {
+  hyperlink: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+  image: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+  styles: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles',
+  numbering: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
+  settings: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
+};
+
+function documentRels(pkg) {
+  let x = `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`;
+  x += `<Relationship Id="rId1" Type="${REL_TYPES.styles}" Target="styles.xml"/>`;
+  x += `<Relationship Id="rId2" Type="${REL_TYPES.numbering}" Target="numbering.xml"/>`;
+  x += `<Relationship Id="rId3" Type="${REL_TYPES.settings}" Target="settings.xml"/>`;
+  for (const r of pkg.rels) {
+    x += `<Relationship Id="${r.id}" Type="${REL_TYPES[r.type]}" Target="${xmlEscape(r.target)}"${r.external ? ' TargetMode="External"' : ''}/>`;
+  }
+  return `${x}</Relationships>`;
+}
+
+function contentTypes(pkg) {
+  const exts = new Map();
+  for (const m of pkg.media) exts.set(m.name.split('.').pop(), `image/${m.name.endsWith('.jpeg') ? 'jpeg' : m.name.split('.').pop()}`);
+  let x = `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`;
+  x += '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>';
+  for (const [ext, type] of exts) x += `<Default Extension="${ext}" ContentType="${type}"/>`;
+  const W = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  x += `<Override PartName="/word/document.xml" ContentType="${W}.document.main+xml"/>`;
+  x += `<Override PartName="/word/styles.xml" ContentType="${W}.styles+xml"/>`;
+  x += `<Override PartName="/word/numbering.xml" ContentType="${W}.numbering+xml"/>`;
+  x += `<Override PartName="/word/settings.xml" ContentType="${W}.settings+xml"/>`;
+  x += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
+  return `${x}</Types>`;
+}
+
+// opts: title; resolveImage(src) => Uint8Array | null (data URLs by default);
+// now: Date for the core properties, so tests get stable bytes.
+export function irToDocx(blocks, opts = {}) {
+  const pkg = new Package(opts);
+  const title = opts.title ?? documentTitle(blocks);
+  const body = blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>';
+  const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
+  const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
+  const entries = [
+    { name: '[Content_Types].xml', data: contentTypes(pkg) },
+    { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
+    { name: 'word/document.xml', data: documentXml(body) },
+    { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
+    { name: 'word/styles.xml', data: stylesXml() },
+    { name: 'word/numbering.xml', data: numberingXml(pkg.orderedNums) },
+    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
+    { name: 'docProps/core.xml', data: core },
+  ];
+  for (const m of pkg.media) entries.push({ name: `word/media/${m.name}`, data: m.bytes });
+  return zipStore(entries);
+}

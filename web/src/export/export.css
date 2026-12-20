@@ -1,0 +1,174 @@
+/* File menu, notices, and everything print needs. */
+
+.wg-file-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 240px;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+
+.wg-file-menu[hidden],
+.wg-toast[hidden] {
+  display: none;
+}
+
+.wg-file-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font: 13px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wg-file-menu button:hover,
+.wg-file-menu button:focus-visible {
+  background: #dbe9ff;
+  outline: none;
+}
+
+.wg-file-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: #d0d7de;
+}
+
+.wg-toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  max-width: 80vw;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: #1f2328;
+  color: #fff;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+
+.wg-print-notice {
+  display: none;
+}
+
+@page {
+  size: A4;
+  margin: 20mm 18mm;
+}
+
+@media print {
+  html,
+  body {
+    height: auto;
+    display: block;
+    background: #fff;
+    overflow: visible;
+  }
+
+  /* Chrome, the controls and every overlay the editor draws over the text. */
+  .toolbar,
+  .wg-statusbar,
+  .wg-file-menu,
+  .wg-toast,
+  .wg-find,
+  .wg-find-layer,
+  .wg-table-toolbar,
+  .wg-table-menu,
+  .wg-col-handle,
+  .wg-link-pop,
+  .wg-remote-layer,
+  .wg-remote-caret,
+  .wg-remote-flag,
+  .wg-remote-sel,
+  .wg-peer,
+  .wg-spacer {
+    display: none !important;
+  }
+
+  .wg-scroller {
+    overflow: visible;
+    height: auto;
+  }
+
+  .wg-page {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    min-height: 0;
+    box-shadow: none;
+    background: #fff;
+  }
+
+  .wg-dom {
+    caret-color: transparent;
+    font-size: 11pt;
+    color: #000;
+  }
+
+  .wg-dom ::selection,
+  .wg-dom::selection {
+    background: transparent;
+  }
+
+  .wg-dom table.wg-table td.wg-cell-selected {
+    background: transparent !important;
+    outline: none !important;
+  }
+
+  ::highlight(wg-find),
+  ::highlight(wg-find-current) {
+    background-color: transparent;
+    color: inherit;
+  }
+
+  .wg-dom h1,
+  .wg-dom h2,
+  .wg-dom h3,
+  .wg-dom h4,
+  .wg-dom h5,
+  .wg-dom h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .wg-dom p,
+  .wg-dom li {
+    orphans: 3;
+    widows: 3;
+  }
+
+  .wg-dom table,
+  .wg-dom tr,
+  .wg-dom pre,
+  .wg-dom blockquote,
+  .wg-dom img {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* A table taller than a page still has to split, so only its rows are
+     protected and a repeated header keeps long tables readable. */
+  .wg-dom table {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .wg-dom thead {
+    display: table-header-group;
+  }
+
+  .wg-print-notice[data-active] {
+    display: block;
+    margin: 0 0 12pt;
+    padding: 8pt 10pt;
+    border: 1pt solid #000;
+    font: 10pt/1.4 system-ui, sans-serif;
+  }
+}
