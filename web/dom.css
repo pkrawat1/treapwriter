@@ -363,11 +363,17 @@ body {
   cursor: pointer;
 }
 
-.wg-table-menu button:hover:not(:disabled) {
+.wg-table-menu button:hover:not([aria-disabled='true']),
+.wg-table-menu button:focus-visible {
   background: #eef0f3;
 }
 
-.wg-table-menu button:disabled {
+.wg-table-menu button:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: -2px;
+}
+
+.wg-table-menu button[aria-disabled='true'] {
   color: #8c959f;
   cursor: default;
 }
@@ -761,4 +767,70 @@ body {
 
 .wg-app-row .wg-nav a {
   white-space: nowrap;
+}
+
+/* Below 600px the page row swaps its links for a select and its buttons for
+   an overflow menu (app-row.js), so it never needs horizontal scrolling. */
+.wg-nav-select,
+.wg-overflow {
+  display: none;
+}
+
+.wg-overflow {
+  position: relative;
+}
+
+.wg-overflow-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px 0;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+
+.wg-overflow-menu[hidden] {
+  display: none;
+}
+
+.toolbar .wg-overflow-menu button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 14px;
+}
+
+.toolbar .wg-overflow-menu button:hover,
+.toolbar .wg-overflow-menu button:focus-visible {
+  background: #eef0f3;
+}
+
+@media (max-width: 599px) {
+  .toolbar.wg-app-row {
+    gap: 4px;
+  }
+
+  .wg-app-row > .wg-nav,
+  .wg-app-row > .stats,
+  .wg-app-row > button {
+    display: none;
+  }
+
+  .wg-app-row > .wg-nav-select {
+    display: block;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .wg-app-row > .wg-overflow {
+    display: block;
+    flex: 0 0 auto;
+  }
 }
