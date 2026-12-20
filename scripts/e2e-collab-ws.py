@@ -12,6 +12,7 @@ Exits non-zero on the first failed check.
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -165,6 +166,7 @@ def main():
     finally:
         server.terminate()
         server.wait(timeout=5)
+        shutil.rmtree(data, ignore_errors=True)
 
 
 if __name__ == "__main__":

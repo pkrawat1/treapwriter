@@ -303,13 +303,23 @@ impl Client {
     }
 
     /// One random local edit: insert (sometimes a paragraph break), delete,
-    /// mark toggle or undo.
+    /// mark toggle, block kind change, table insert or undo.
     pub fn random_edit(&mut self, rng: &mut Rng) {
         self.clock += 1000.0;
         let len = self.editor.len();
         let a = rng.below(len + 1);
         let b = (a + rng.below(6)).min(len);
-        match rng.below(10) {
+        match rng.below(12) {
+            10 => {
+                let kind = 1 + rng.below(3) as u8;
+                self.editor
+                    .set_block_kind(a, b, kind, self.author, self.clock);
+            }
+            11 => {
+                if rng.below(4) == 0 {
+                    self.editor.insert_table(a, 2, 2, self.author, self.clock);
+                }
+            }
             0..=4 => {
                 let words = ["x", "hello ", "Ω", "\n", "ab", "🎉"];
                 let w = words[rng.below(words.len())];
@@ -329,9 +339,10 @@ impl Client {
                         .toggle_mark(a, b, mark, true, self.author, self.clock);
                 }
             }
-            _ => {
+            9 => {
                 self.editor.undo();
             }
+            _ => unreachable!(),
         }
     }
 }
