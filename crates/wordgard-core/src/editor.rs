@@ -42,6 +42,10 @@ pub use self::table_ops::{TableCell, TableGrid, TableRow};
 /// stage-2 (tables) inherits a tested bound.
 pub const MAX_DEPTH: usize = 16;
 
+/// Levels a fresh table adds below the block it lands in: TABLE, ROW, CELL
+/// and the cell's paragraph.
+const TABLE_DEPTH: usize = 4;
+
 /// A rendered block: its kind plus the block's text (sentinels stripped) and
 /// authorship+marks spans over that content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -844,6 +848,19 @@ impl Editor {
             end = start;
         }
         opens
+    }
+
+    /// How many blocks hold `pos`: 0 between top-level blocks, 1 inside a
+    /// top-level paragraph, and so on.
+    fn depth_at(&self, pos: usize) -> usize {
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        index
+            .owner_from(pos.saturating_sub(1), pos)
+            .and_then(|i| index.get(i))
+            // `owner_from` falls back to a top-level block that may miss `pos`.
+            .filter(|e| e.pos < pos && pos <= e.close)
+            .map_or(0, |e| e.depth + 1)
     }
 
     /// Undo-direction steps that put back what deleting `[from, to)` destroys
@@ -1981,7 +1998,8 @@ impl Editor {
     /// at least one block" invariant). The Replace + every Block step are
     /// wrapped in one undo-group transaction (`begin_undo_group`/
     /// `end_undo_group`) so a single `undo()` removes the whole table, not
-    /// one press per block.
+    /// one press per block. A table whose cell paragraphs would nest past
+    /// [`MAX_DEPTH`] is not inserted.
     pub fn insert_table(
         &mut self,
         pos: usize,
@@ -2007,6 +2025,13 @@ impl Editor {
         let rows = rows.max(1);
         let cols = cols.max(1);
         let pos = self.doc.snap(pos);
+        // A table in a deep enough cell would put its paragraphs past
+        // MAX_DEPTH, and no repair flattens nesting (it only rebalances
+        // sentinels and retags kinds), so the doc would stay invalid. Refuse
+        // it the way an empty change is refused: no step, no history entry.
+        if self.depth_at(pos) + TABLE_DEPTH > MAX_DEPTH {
+            return self.doc.len();
+        }
 
         let mut built = String::new();
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();

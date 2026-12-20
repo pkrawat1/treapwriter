@@ -968,3 +968,66 @@ fn collab_undo_redo_repairs_take_the_scoped_path() {
     let (scoped, repaired) = SCOPED_REPAIRS.with(|n| n.get());
     assert!(scoped > 0 && repaired > 0, "scoped {scoped}, repaired {repaired}");
 }
+
+/// The proptest seed: tables nested in each other's cells until the last
+/// one's paragraphs would open past MAX_DEPTH.
+#[test]
+fn a_table_nested_past_max_depth_is_refused_in_a_run() {
+    let edit = |at, del, text: &str| Op::Edit {
+        client: 0,
+        at,
+        del,
+        text: text.into(),
+    };
+    let table = |at, rows, cols| Op::Table {
+        client: 0,
+        at,
+        rows,
+        cols,
+    };
+    let ops = vec![
+        table(57, 2, 1),
+        table(21, 1, 1),
+        edit(310, 1, "bc\u{e9}"),
+        edit(246, 0, "\u{e9}"),
+        edit(154, 0, "\u{1F680}"),
+        table(224, 1, 2),
+        table(93, 2, 1),
+        edit(226, 3, "a\u{1F680}a"),
+        table(264, 1, 1),
+    ];
+    run("abababababxyzabab", 1, ops);
+}
+
+/// Each 1x1 table lands in the previous one's cell paragraph, four levels
+/// further down, until one would put its paragraph past MAX_DEPTH. That one
+/// changes nothing, while a cell one level shallower still takes a table.
+#[test]
+fn insert_table_refuses_to_nest_past_max_depth() {
+    let mut e = Editor::new();
+    e.load("x", 0);
+    let mut at = 1;
+    while e.depth_at(at) + TABLE_DEPTH <= MAX_DEPTH {
+        e.insert_table(at, 1, 1, 1, 1.0);
+        assert!(e.validate());
+        // TABLE, ROW, CELL and PARAGRAPH open at `at..at + 4`.
+        at += TABLE_DEPTH;
+    }
+    assert_eq!(e.depth_at(at), 13);
+    let before = e.doc.to_string();
+    let sent = e.collab.unconfirmed.len();
+    e.insert_table(at, 1, 1, 1, 2.0);
+    assert_eq!(e.doc.to_string(), before);
+    assert_eq!(e.collab.unconfirmed.len(), sent);
+    assert!(e.validate());
+
+    // Just past the deepest paragraph's close, inside its cell.
+    let in_cell = at + 1;
+    assert_eq!(e.depth_at(in_cell), 12);
+    e.insert_table(in_cell, 1, 1, 1, 3.0);
+    assert_ne!(e.doc.to_string(), before);
+    assert!(e.validate());
+    assert!(e.tables_valid());
+    assert!(e.undo().is_some());
+    assert_eq!(e.doc.to_string(), before);
+}
