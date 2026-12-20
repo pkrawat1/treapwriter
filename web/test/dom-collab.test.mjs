@@ -224,7 +224,10 @@ for (const { name, WgEditor } of backends) {
     hub.setLatency('b', 0);
     a.applyEdit(start + 1, start + 1, 'Y', 1, 0, -1);
     hub.submit('a');
-    await new Promise((r) => setTimeout(r, 200));
+    // Wait for both deliveries rather than a fixed time: the 120 ms one can
+    // run late when the whole suite loads the machine.
+    for (let t = 0; t < 300 && seen.length < 2; t++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(seen, [0, 1]);
     assert.equal(b.textContent(0, b.len()), a.textContent(0, a.len()));
   });
