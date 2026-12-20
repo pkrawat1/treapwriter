@@ -18,6 +18,15 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    # Plain http.server sends no cache headers, so browsers apply a heuristic
+    # freshness window and keep serving a stale wasm pkg or module after a
+    # rebuild. no-cache keeps conditional requests (304s) but never reuses a
+    # copy unvalidated. For manual demo runs use the same server:
+    #   python3 web/e2e/serve.py 8000 web
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-cache')
+        super().end_headers()
+
 
 def main():
     port = int(sys.argv[1])

@@ -12,6 +12,8 @@
 import { DomView } from './dom-view.js';
 import { routeRemote } from './collab.js';
 import { PresenceBook } from './presence.js';
+import { FormatToolbar } from './toolbar.js';
+import { LinkUi } from './link-ui.js';
 import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
@@ -76,6 +78,7 @@ function column(id, name, color, { latency }) {
       <button type="button" class="offline-btn">Go offline</button>
       <span class="client-status"></span>
     </header>
+    <div class="toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
     <div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div>`;
   const chip = section.querySelector('.author-chip');
   chip.textContent = name;
@@ -91,6 +94,7 @@ function column(id, name, color, { latency }) {
     scroller: section.querySelector('.wg-scroller'),
     latency: section.querySelector('input[type=range]'),
     latencyVal: section.querySelector('.latency-val'),
+    fmtHost: section.querySelector('.collab-fmt'),
     offlineBtn: section.querySelector('.offline-btn'),
     status: section.querySelector('.client-status'),
   };
@@ -115,14 +119,28 @@ function mountView(client, extra = {}) {
   const view = new DomView(client.ui.editorEl, client.editor, {
     authorId: () => client.author,
     scroller: client.ui.scroller,
-    onChange: () => client.onLocalChange(),
-    onSelectionChange: () => client.publish(),
+    onChange: () => {
+      client.onLocalChange();
+      client.fmt?.update();
+    },
+    onSelectionChange: () => {
+      client.publish();
+      client.fmt?.update();
+    },
     onRender: () => client.cursors?.schedule(),
     ...extra,
   });
   view.use(markdownInputRules);
   view.use(blockInputRules);
   client.view = view;
+  // One toolbar per column, so each editor formats without hunting for the
+  // focused one; it acts on its own view only.
+  if (!client.fmt) {
+    client.linkUi = new LinkUi(client.ui.page);
+    client.fmt = new FormatToolbar(client.ui.fmtHost, { linkUi: client.linkUi });
+  }
+  client.linkUi.attach(view);
+  client.fmt.attach(view);
   client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });
 }
 

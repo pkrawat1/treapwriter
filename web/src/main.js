@@ -1,4 +1,4 @@
-// Page wiring for index.html — the single-editor demo (spec §7).
+// Page wiring for canvas.html — the single-editor demo (spec §7).
 import { loadBackend } from './backend.js';
 import { EditorView, blockContentStart } from './view.js';
 import { generate } from './bigdoc.js';

@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="dom.css" />
 <link rel="stylesheet" href="dom-collab.css" />
+<link rel="stylesheet" href="nav.css" />
 <link rel="icon" href="data:," />
 
 <div class="toolbar" role="toolbar" aria-label="Collaboration">
@@ -13,7 +14,7 @@
   <span class="stats">server v<b id="server-version">0</b></span>
   <span class="convergence-badge pending" id="convergence-badge" role="status">checking</span>
   <div class="spacer"></div>
-  <a class="badge" href="dom.html">Single editor</a>
+  <nav class="wg-nav" aria-label="Demo pages"><a href="dom.html">DOM editor</a><a href="dom-collab.html" aria-current="page">DOM collab</a><a href="canvas.html">Canvas (perf)</a><a href="collab.html">Canvas collab</a></nav>
 </div>
 
 <main class="collab-columns" id="columns"></main>

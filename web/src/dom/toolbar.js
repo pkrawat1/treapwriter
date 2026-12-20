@@ -85,7 +85,11 @@ export class FormatToolbar {
     // A palette closes when the user presses anywhere else.
     this.doc.addEventListener('mousedown', (e) => {
       if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
+      if (!this.more.menu.hidden && !this.more.wrap.contains(e.target)) this._toggleMore(false);
     });
+    // Fonts load after the first layout and change the controls' widths.
+    this.doc.fonts?.ready?.then(() => this.layoutOverflow());
+    this.layoutOverflow();
   }
 
   attach(view) {
@@ -110,7 +114,12 @@ export class FormatToolbar {
     const t = e.target;
     if (e.key === 'Escape' && !this.openPalette) {
       e.preventDefault();
-      this.view?.focus();
+      if (!this.more.menu.hidden) {
+        this._toggleMore(false);
+        this.more.btn.focus();
+      } else {
+        this.view?.focus();
+      }
       return;
     }
     if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || t.nodeName === 'SELECT' || t.closest('.wg-tb-palette')) return;
@@ -138,22 +147,27 @@ export class FormatToolbar {
     return b;
   }
 
-  _sep() {
-    const s = this.doc.createElement('span');
-    s.className = 'wg-tb-sep';
-    s.setAttribute('aria-hidden', 'true');
-    return s;
+  // Controls live in groups so the overflow menu moves a whole group at
+  // once and a group never splits across the row and the menu.
+  _group(name) {
+    const g = this.doc.createElement('span');
+    g.className = 'wg-tb-group';
+    g.dataset.group = name;
+    this.groups.push(g);
+    return g;
   }
 
   _after() {
+    // A palette opened from inside the menu lives in it, so keep both.
+    if (!this.openPalette) this._toggleMore(false);
     if (this.linkUi?.mode === 'form') return;
     this.view.focus();
     this.update();
   }
 
   _build() {
-    const host = this.host;
     const doc = this.doc;
+    this.groups = [];
     const select = doc.createElement('select');
     select.dataset.cmd = 'style';
     select.setAttribute('aria-label', 'Paragraph style');
@@ -173,38 +187,125 @@ export class FormatToolbar {
     this.styleSelect = select;
     this.fontSelect = this._valueSelect('font', 'Font', FONTS.map((f) => [f, f]), 'Default font');
     this.sizeSelect = this._valueSelect('size', 'Font size', SIZES.map((v) => [v, v.replace('pt', '')]), 'Size');
-    host.append(select, this.fontSelect, this.sizeSelect, this._sep());
+    this._group('style').appendChild(select);
+    this._group('font').append(this.fontSelect, this.sizeSelect);
 
+    const marks = this._group('marks');
     for (const [cmd, bit, label, html, key] of MARK_BUTTONS) {
       const b = this._button(cmd, label, html, key, () => toggleMark(this.view, bit));
       b.dataset.bit = String(bit);
       b.setAttribute('aria-pressed', 'false');
-      host.appendChild(b);
+      marks.appendChild(b);
     }
-    host.appendChild(this._sep());
 
     const link = this._button('link', 'Insert link', ICONS.link, 'K', () => this.linkUi?.open());
     link.setAttribute('aria-pressed', 'false');
-    host.append(link, this._palette('color', 'Text colour', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'Automatic'));
-    host.append(this._palette('highlight', 'Highlight colour', ICONS.highlight, HIGHLIGHT_COLORS, 'None'), this._sep());
+    this._group('insert').append(
+      link,
+      this._palette('color', 'Text colour', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'Automatic'),
+      this._palette('highlight', 'Highlight colour', ICONS.highlight, HIGHLIGHT_COLORS, 'None'),
+    );
 
+    const aligns = this._group('align');
     for (const [align, label, key] of ALIGNS) {
       const b = this._button(`align-${align}`, label, ICONS[align], `Shift+${key}`, () => setAlign(this.view, align));
       b.setAttribute('aria-pressed', 'false');
-      host.appendChild(b);
+      aligns.appendChild(b);
     }
-    host.appendChild(this._sep());
+    const lists = this._group('lists');
     for (const [name, kind, label, key] of LISTS) {
       const b = this._button(`list-${name}`, label, ICONS[name], `Shift+${key}`, () => toggleListKind(this.view, kind));
       b.setAttribute('aria-pressed', 'false');
-      host.appendChild(b);
+      lists.appendChild(b);
     }
-    host.append(
+    lists.append(
       this._button('outdent', 'Decrease indent', ICONS.outdent, '[', () => indent(this.view, -1)),
       this._button('indent', 'Increase indent', ICONS.indent, ']', () => indent(this.view, 1)),
-      this._sep(),
-      this._button('clear', 'Clear formatting', ICONS.clear, '\\', () => clearFormatting(this.view)),
     );
+    this._group('clear').appendChild(this._button('clear', 'Clear formatting', ICONS.clear, '\\', () => clearFormatting(this.view)));
+
+    this._buildOverflow();
+  }
+
+  // The "more" button and its menu come last in the row. layoutOverflow()
+  // moves trailing groups into the menu until the rest fit, and back out
+  // when the row grows. The menu holds the real controls, not copies, so
+  // update() and the key handling need no second code path.
+  _buildOverflow() {
+    const doc = this.doc;
+    const wrap = doc.createElement('span');
+    wrap.className = 'wg-tb-more';
+    wrap.hidden = true;
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.dataset.cmd = 'more';
+    btn.className = 'wg-tb-more-btn';
+    btn.setAttribute('aria-label', 'More formatting options');
+    btn.title = 'More';
+    btn.setAttribute('aria-haspopup', 'true');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.innerHTML = icon('<circle cx="3" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="13" cy="8" r="1.1" fill="currentColor"/>');
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', () => this._toggleMore());
+    const menu = doc.createElement('div');
+    menu.className = 'wg-tb-more-menu';
+    menu.setAttribute('role', 'group');
+    menu.setAttribute('aria-label', 'More formatting options');
+    menu.hidden = true;
+    wrap.append(btn, menu);
+    this.more = { wrap, btn, menu };
+    this.host.append(...this.groups, wrap);
+    this.overflowCount = 0;
+    if (typeof ResizeObserver !== 'undefined') {
+      let width = -1;
+      this._resize = new ResizeObserver(() => {
+        if (this.host.clientWidth === width) return;
+        width = this.host.clientWidth;
+        this.layoutOverflow();
+      });
+      this._resize.observe(this.host);
+    }
+  }
+
+  _toggleMore(open = this.more.menu.hidden) {
+    this._closePalette();
+    this.more.menu.hidden = !open;
+    this.more.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  // Puts every group back in the row, measures, then moves the groups that
+  // do not fit (plus room for the button) into the menu. Whole groups only,
+  // so nothing wraps mid-group.
+  layoutOverflow() {
+    const { wrap, menu } = this.more;
+    const avail = this.host.clientWidth;
+    if (!avail) return;
+    const open = !menu.hidden;
+    this.host.insertBefore(wrap, null);
+    for (const g of this.groups) this.host.insertBefore(g, wrap);
+    wrap.hidden = true;
+    const gap = parseFloat(getComputedStyle(this.host).columnGap) || 0;
+    const widths = this.groups.map((g) => g.offsetWidth);
+    const total = widths.reduce((a, w) => a + w, 0) + gap * (widths.length - 1);
+    let keep = this.groups.length;
+    if (total > avail) {
+      wrap.hidden = false;
+      const room = avail - wrap.offsetWidth - gap;
+      let used = 0;
+      keep = 0;
+      while (keep < widths.length && used + widths[keep] + (keep ? gap : 0) <= room) {
+        used += widths[keep] + (keep ? gap : 0);
+        keep++;
+      }
+    }
+    for (let i = keep; i < this.groups.length; i++) menu.appendChild(this.groups[i]);
+    this.overflowCount = this.groups.length - keep;
+    if (!this.overflowCount) {
+      wrap.hidden = true;
+      this._toggleMore(false);
+    } else if (!open) {
+      this._toggleMore(false);
+    }
   }
 
   // Font and size: '' is the document default and removes the mark. A
@@ -263,6 +364,7 @@ export class FormatToolbar {
     menu.hidden = true;
     const choose = (value) => {
       this._closePalette();
+      this._toggleMore(false);
       if (!this.view) return;
       setStyle(this.view, key, value);
       this.view.focus();
