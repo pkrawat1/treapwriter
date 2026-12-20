@@ -8,8 +8,9 @@ import {
 import { bisectBlockOpen } from '../block-pos.js';
 import { MATH_RE } from '../plugins/math-widget.js';
 import { parseImagePattern } from '../plugins/image-widget.js';
+import { TASK, attrsKey } from './format.js';
 
-export { PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL };
+export { PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK };
 
 // The core strips '\n' from block text (it is the block separator), so a
 // soft break inside a block is U+2028. The DOM shows it as '\n' under
@@ -17,7 +18,7 @@ export { PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL };
 export const SOFT_BREAK = '\u2028';
 
 export const isHeading = (kind) => kind >= H1 && kind <= H6;
-export const isListKind = (kind) => kind === BULLET || kind === ORDERED;
+export const isListKind = (kind) => kind === BULLET || kind === ORDERED || kind === TASK;
 
 // The wasm core wraps every block in open/close sentinels; the mock backs
 // each block with one line ended by '\n'. Gaps between blocks and the
@@ -110,24 +111,27 @@ export function atomOf(entry) {
 
 // Mark runs over a leaf's text. Spans may run past the text (the mock counts
 // the line's '\n'), so they are clipped; author is dropped because it is
-// not drawn, which lets same-marks runs of different authors merge.
+// not drawn, which lets same-format runs of different authors merge. A run
+// with valued marks (link, colour, ...) carries them as `attrs`.
 export function runsFromSpans(text, spans) {
   const runs = [];
   let pos = 0;
-  for (const [len, , marks] of spans) {
+  for (const [len, , marks, attrs] of spans) {
     if (pos >= text.length) break;
     const end = Math.min(text.length, pos + len);
     if (end > pos) {
       const m = marks | 0;
+      const key = attrsKey(attrs);
       const last = runs[runs.length - 1];
-      if (last && last.marks === m) last.text += text.slice(pos, end);
+      if (last && last.marks === m && attrsKey(last.attrs) === key) last.text += text.slice(pos, end);
+      else if (key) runs.push({ text: text.slice(pos, end), marks: m, attrs });
       else runs.push({ text: text.slice(pos, end), marks: m });
     }
     pos += len;
   }
   if (pos < text.length) {
     const last = runs[runs.length - 1];
-    if (last && last.marks === 0) last.text += text.slice(pos);
+    if (last && last.marks === 0 && !last.attrs) last.text += text.slice(pos);
     else runs.push({ text: text.slice(pos), marks: 0 });
   }
   return runs;
@@ -137,9 +141,9 @@ export function runsFromSpans(text, spans) {
 // earlier in the document shifts every later start without changing how
 // those blocks look.
 export function signatureOf(entry, leaf) {
-  if (!leaf) return `${entry.kind}|${entry.depth}`;
-  let s = `${entry.kind}|${entry.depth}|${entry.text}|`;
-  for (const sp of entry.spans) s += `${sp[0]},${sp[2] | 0};`;
+  if (!leaf) return `${entry.kind}|${entry.depth}|${attrsKey(entry.attrs)}`;
+  let s = `${entry.kind}|${entry.depth}|${attrsKey(entry.attrs)}|${entry.text}|`;
+  for (const sp of entry.spans) s += sp[3] ? `${sp[0]},${sp[2] | 0},${attrsKey(sp[3])};` : `${sp[0]},${sp[2] | 0};`;
   return s;
 }
 
@@ -164,6 +168,7 @@ export function fetchRows(editor, from, to, model = blockModelOf(editor)) {
       depth: e.depth,
       text: e.text,
       spans: e.spans,
+      attrs: e.attrs ?? {},
       start: starts[i],
       len: e.text.length,
       leaf: leaf[i],

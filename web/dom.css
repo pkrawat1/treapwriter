@@ -290,3 +290,284 @@ body {
 .wg-table-toolbar button:hover {
   background: #eef0f3;
 }
+
+/* --- formatting: inline marks, links, block attributes ------------------ */
+
+.wg-dom a,
+.wg-dom .wg-link-inert {
+  color: #1155cc;
+  text-decoration: underline;
+}
+
+.wg-dom sub,
+.wg-dom sup {
+  line-height: 0;
+}
+
+/* Paragraph indent; list items show their level by nesting instead. */
+.wg-dom :not(li)[data-indent='1'] { margin-inline-start: 2em; }
+.wg-dom :not(li)[data-indent='2'] { margin-inline-start: 4em; }
+.wg-dom :not(li)[data-indent='3'] { margin-inline-start: 6em; }
+.wg-dom :not(li)[data-indent='4'] { margin-inline-start: 8em; }
+.wg-dom :not(li)[data-indent='5'] { margin-inline-start: 10em; }
+.wg-dom :not(li)[data-indent='6'] { margin-inline-start: 12em; }
+.wg-dom :not(li)[data-indent='7'] { margin-inline-start: 14em; }
+.wg-dom :not(li)[data-indent='8'] { margin-inline-start: 16em; }
+
+/* The item that holds a deeper list draws no marker and takes no number. */
+.wg-dom li.wg-nest {
+  display: block;
+  margin: 0;
+}
+
+.wg-dom ul ul,
+.wg-dom ul ol,
+.wg-dom ol ul,
+.wg-dom ol ol {
+  margin-bottom: 0;
+}
+
+/* Marker styles cycle per level, as in Docs. */
+.wg-dom ul[data-level='1'], .wg-dom ul[data-level='4'], .wg-dom ul[data-level='7'] { list-style-type: circle; }
+.wg-dom ul[data-level='2'], .wg-dom ul[data-level='5'], .wg-dom ul[data-level='8'] { list-style-type: square; }
+.wg-dom ol[data-level='1'], .wg-dom ol[data-level='4'], .wg-dom ol[data-level='7'] { list-style-type: lower-alpha; }
+.wg-dom ol[data-level='2'], .wg-dom ol[data-level='5'], .wg-dom ol[data-level='8'] { list-style-type: lower-roman; }
+
+/* A checklist item draws its box in its own left padding, so a press
+   there lands on the item and the text keeps a plain DOM. */
+.wg-dom ul.wg-tasks {
+  list-style: none;
+  padding-left: 0.3em;
+}
+
+.wg-dom ul.wg-tasks ul.wg-tasks {
+  padding-left: 1.6em;
+}
+
+.wg-dom li[data-kind='14'] {
+  position: relative;
+  padding-left: 1.7em;
+}
+
+.wg-dom li[data-kind='14']::before {
+  content: '';
+  position: absolute;
+  left: 0.15em;
+  top: 0.3em;
+  width: 0.95em;
+  height: 0.95em;
+  border: 1.5px solid #6e7781;
+  border-radius: 3px;
+  background: #fff center / 80% no-repeat;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.wg-dom li[data-kind='14'][data-checked='true']::before {
+  border-color: #1a56db;
+  background-color: #1a56db;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.wg-dom li[data-kind='14'][data-checked='true'] {
+  color: #6e7781;
+  text-decoration: line-through;
+}
+
+/* The language label sits on the first line of a code run. */
+.wg-dom pre[data-lang] {
+  position: relative;
+}
+
+.wg-dom :not(pre) + pre[data-lang]::after,
+.wg-dom pre[data-lang]:first-child::after {
+  content: attr(data-lang);
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  font: 11px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: #6e7781;
+  text-transform: lowercase;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* --- formatting toolbar --------------------------------------------------- */
+
+.wg-fmt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.wg-fmt-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.wg-fmt-toolbar button:hover:not(:disabled) {
+  background: #eef1f5;
+}
+
+.wg-fmt-toolbar button[aria-pressed='true'] {
+  background: #dbe9ff;
+  border-color: #b6cdf7;
+}
+
+.wg-fmt-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wg-fmt-toolbar select {
+  height: 28px;
+  min-width: 128px;
+}
+
+.wg-tb-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: #d0d7de;
+}
+
+.wg-tb-picker {
+  position: relative;
+  display: inline-flex;
+}
+
+.wg-tb-picker > button {
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wg-tb-glyph {
+  font-weight: 600;
+  line-height: 1;
+}
+
+.wg-tb-bar {
+  display: block;
+  width: 16px;
+  height: 3px;
+  border: 1px solid #d0d7de;
+  border-radius: 1px;
+}
+
+.wg-tb-palette {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: repeat(6, 22px);
+  gap: 4px;
+  padding: 8px;
+  margin-top: 2px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+.wg-tb-palette[hidden] {
+  display: none;
+}
+
+.wg-fmt-toolbar .wg-tb-palette .wg-swatch {
+  width: 22px;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 50%;
+}
+
+.wg-fmt-toolbar .wg-tb-palette .wg-swatch-none {
+  grid-column: 1 / -1;
+  height: 24px;
+  justify-content: flex-start;
+  font-size: 12px;
+}
+
+/* --- link popover --------------------------------------------------------- */
+
+.wg-link-pop {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  max-width: 420px;
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.wg-link-pop[hidden],
+.wg-link-pop [hidden] {
+  display: none;
+}
+
+.wg-link-form,
+.wg-link-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wg-link-form input {
+  font: inherit;
+  width: 220px;
+  padding: 4px 6px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+}
+
+.wg-link-form input[aria-invalid='true'] {
+  border-color: #cf222e;
+  outline-color: #cf222e;
+}
+
+.wg-link-text {
+  width: 140px !important;
+}
+
+.wg-link-pop button {
+  font: inherit;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #1a56db;
+  cursor: pointer;
+}
+
+.wg-link-pop button:hover {
+  background: #eef1f5;
+}
+
+.wg-link-open {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #1155cc;
+}
+
+.wg-fmt-toolbar select[data-cmd='font'] {
+  min-width: 112px;
+  max-width: 132px;
+}
+
+.wg-fmt-toolbar select[data-cmd='size'] {
+  min-width: 58px;
+}

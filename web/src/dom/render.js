@@ -3,9 +3,12 @@
 // list items share a ul or ol. Placement only moves elements that are out
 // of place, so an unchanged document costs pointer comparisons.
 import {
-  PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, SOFT_BREAK, isHeading, isListKind, runsFromSpans,
+  PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK, SOFT_BREAK, isHeading, isListKind, runsFromSpans,
 } from './model.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
+import {
+  MARK_STRIKE, MARK_SUB, MARK_SUP, safeHref, runStyles, indentOf, alignOf, safeLang,
+} from './format.js';
 import { parseMath } from '../plugins/math-render.js';
 import { safeImageSrc } from '../plugins/image-widget.js';
 
@@ -20,17 +23,75 @@ export function leafTag(row) {
   return 'P';
 }
 
-function wrapMarks(doc, node, marks) {
+const MARK_TAGS = [
+  [MARK_CODE, 'code'], [MARK_SUB, 'sub'], [MARK_SUP, 'sup'], [MARK_STRIKE, 's'],
+  [MARK_UNDERLINE, 'u'], [MARK_ITALIC, 'em'], [MARK_BOLD, 'strong'],
+];
+
+function wrapMarks(doc, node, marks, attrs) {
   // Innermost first, so <strong><em>..</em></strong> nests the same way
   // every time and the clipboard's HTML reader sees familiar markup.
-  for (const [bit, tag] of [[MARK_CODE, 'code'], [MARK_UNDERLINE, 'u'], [MARK_ITALIC, 'em'], [MARK_BOLD, 'strong']]) {
+  for (const [bit, tag] of MARK_TAGS) {
     if (marks & bit) {
       const el = doc.createElement(tag);
       el.appendChild(node);
       node = el;
     }
   }
+  const styles = runStyles(attrs);
+  if (styles.length) {
+    const span = doc.createElement('span');
+    for (const [prop, value] of styles) span.style[prop] = value;
+    span.appendChild(node);
+    node = span;
+  }
   return node;
+}
+
+// Consecutive runs with the same link share one <a>, so a link reads as
+// one element however many formats it crosses. A value that fails
+// safeHref still renders as a link-styled element with no href.
+function appendRuns(doc, host, runs) {
+  let a = null;
+  let aLink = null;
+  for (const run of runs) {
+    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs);
+    const link = run.attrs?.link ?? null;
+    if (!link) {
+      a = null;
+      host.appendChild(node);
+      continue;
+    }
+    if (!a || aLink !== link) {
+      a = doc.createElement('a');
+      aLink = link;
+      const href = safeHref(link);
+      if (href) {
+        a.href = href;
+        a.rel = 'noopener noreferrer nofollow';
+      } else {
+        a.className = 'wg-link-inert';
+      }
+      host.appendChild(a);
+    }
+    a.appendChild(node);
+  }
+}
+
+// Block attributes the element shows. Every one is set or cleared, since a
+// reused element keeps whatever the previous render left on it.
+function applyBlockAttrs(el, row) {
+  const attrs = row.attrs ?? {};
+  const align = alignOf(attrs);
+  if (el.style.textAlign !== (align ?? '')) el.style.textAlign = align ?? '';
+  const indent = indentOf(attrs);
+  if (indent) el.dataset.indent = String(indent);
+  else delete el.dataset.indent;
+  if (row.kind === TASK) el.dataset.checked = attrs.checked === 'true' ? 'true' : 'false';
+  else delete el.dataset.checked;
+  const lang = row.kind === CODE ? safeLang(attrs.lang) : null;
+  if (lang) el.dataset.lang = lang;
+  else delete el.dataset.lang;
 }
 
 function mathNode(doc, node) {
@@ -104,9 +165,7 @@ export function fillLeaf(el, row) {
   if (row.atom) {
     host.appendChild(atomEl(doc, row));
   } else {
-    for (const run of runsFromSpans(row.text, row.spans)) {
-      host.appendChild(wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks));
-    }
+    appendRuns(doc, host, runsFromSpans(row.text, row.spans));
     // An empty line, or one ending in a soft break, has no height of its
     // own without a placeholder <br>.
     if (row.len === 0 || row.text.endsWith(SOFT_BREAK)) {
@@ -115,6 +174,7 @@ export function fillLeaf(el, row) {
       host.appendChild(br);
     }
   }
+  applyBlockAttrs(el, row);
   el.wgText = row.text;
   return el;
 }
@@ -210,6 +270,61 @@ function placeTable(rows, i) {
   return j;
 }
 
+const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');
+
+// A run of consecutive list items becomes nested lists, one level per
+// indent step. A deeper list sits in a marker-less <li class="wg-nest">
+// after its parent item rather than inside it, so every leaf element holds
+// only its own text and the position mapping never has to skip a sublist.
+// Ordered items get an explicit value, so numbering per level does not
+// depend on the browser skipping the wrapper items.
+function placeListRun(doc, items, used) {
+  const n = items.length;
+  let k = 0;
+  const reuse = (candidate, ok, make) => {
+    const el = candidate && ok(candidate) && !used.has(candidate) ? candidate : make();
+    used.add(el);
+    return el;
+  };
+  const build = (level, kind) => {
+    const children = [];
+    let number = 0;
+    while (k < n) {
+      const it = items[k];
+      const lvl = indentOf(it.attrs);
+      if (lvl < level || (lvl === level && it.kind !== kind)) break;
+      if (lvl === level) {
+        if (kind === ORDERED) {
+          number++;
+          if (it.el.value !== number) it.el.value = number;
+        }
+        children.push(it.el);
+        k++;
+        continue;
+      }
+      const nested = [];
+      while (k < n && indentOf(items[k].attrs) > level) nested.push(build(level + 1, items[k].kind));
+      const wrap = reuse(nested[0].parentNode, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
+        const li = doc.createElement('li');
+        li.className = 'wg-nest';
+        return li;
+      });
+      syncChildren(wrap, nested);
+      children.push(wrap);
+    }
+    const tag = listTag(kind);
+    const list = reuse(children[0].parentNode, (c) => c.nodeName === tag, () => doc.createElement(tag));
+    if (list.dataset.level !== String(level)) list.dataset.level = String(level);
+    const tasks = kind === TASK;
+    if (list.classList.contains('wg-tasks') !== tasks) list.classList.toggle('wg-tasks', tasks);
+    syncChildren(list, children);
+    return list;
+  };
+  const lists = [];
+  while (k < n) lists.push(build(0, items[k].kind));
+  return lists;
+}
+
 // Arranges every row's element under `root`. Rows are in document order;
 // spacer rows (virtualization) are plain placeholders.
 export function placeRows(root, rows) {
@@ -225,14 +340,9 @@ export function placeRows(root, rows) {
       top.push(r.el);
       i = placeTable(rows, i);
     } else if (r.leaf && isListKind(r.kind) && !r.atom) {
-      const tag = r.kind === BULLET ? 'UL' : 'OL';
       const items = [];
-      while (i < rows.length && rows[i].leaf && !rows[i].spacer && rows[i].kind === r.kind && !rows[i].atom) items.push(rows[i++].el);
-      let list = items[0].parentNode;
-      if (!list || list.nodeName !== tag || usedLists.has(list)) list = root.ownerDocument.createElement(tag);
-      usedLists.add(list);
-      syncChildren(list, items);
-      top.push(list);
+      while (i < rows.length && rows[i].leaf && !rows[i].spacer && isListKind(rows[i].kind) && !rows[i].atom) items.push(rows[i++]);
+      for (const list of placeListRun(root.ownerDocument, items, usedLists)) top.push(list);
     } else if (r.leaf) {
       top.push(r.el);
       i++;
