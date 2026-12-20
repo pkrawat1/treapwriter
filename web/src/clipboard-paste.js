@@ -239,11 +239,12 @@ function pasteFlow(ctx, from, to, blocks) {
   // Atoms and images need a block of their own: an empty first or last
   // block splits the line instead of merging text into the pattern.
   const tailRow = to === from ? host : index.leafAt(to);
-  if (host.atom && from >= endOf(host)) blocks.unshift(EMPTY());
-  else if (host.atom && from <= host.start) blocks.push(EMPTY());
-  else if (blocks[0].image && from > host.start) blocks.unshift(EMPTY());
-  if (blocks[blocks.length - 1].image && tailRow && to < endOf(tailRow)) blocks.push(EMPTY());
-  if (tailRow?.atom && to < endOf(tailRow) && to >= tailRow.start && !host.atom) blocks.push(EMPTY());
+  const headSplit = (host.atom && from >= endOf(host)) || (!host.atom && blocks[0].image && from > host.start);
+  const tailSplit =
+    (host.atom && from <= host.start) ||
+    (!!tailRow && to < endOf(tailRow) && (blocks[blocks.length - 1].image || (tailRow.atom && !host.atom)));
+  if (headSplit) blocks.unshift(EMPTY());
+  if (tailSplit) blocks.push(EMPTY());
 
   const [hostEntry] = editor.blocks(host.idx, host.idx + 1);
   const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;

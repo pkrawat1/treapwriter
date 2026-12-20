@@ -334,6 +334,16 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(leaves(ed), [[P, 'ab', null], [P, '![shot](data:image/png;base64,iVBORw0KGgo=)', null], [P, 'cd', null]]);
     });
 
+    test('text pasted at either edge of an image goes beside it, not into its pattern', () => {
+      const img = '![x](https://i.example/p.png)';
+      for (const [off, want] of [[img.length, [img, 'T']], [0, ['T', img]]]) {
+        const ed = new WgEditor();
+        ed.load(`a\n${img}\nb`, 0);
+        pasteIR(ctxFor(ed), at(ed, 1, off), at(ed, 1, off), plainTextToIR('T'));
+        assert.deepEqual(leaves(ed).map((l) => l[1]), ['a', ...want, 'b']);
+      }
+    });
+
     test('a table pasted into an empty paragraph inserts a table, cells filled', () => {
       const ed = new WgEditor();
       ed.load('top\n\nbottom', 0);
