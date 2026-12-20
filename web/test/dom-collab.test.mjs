@@ -181,3 +181,16 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(book.local(b).map((p) => p.head), [start + 2]);
   });
 }
+
+// --- remote cursors: peer-supplied colors end up in style attributes
+
+import { safeColor } from '../src/dom/remote-cursors.js';
+
+test('safeColor keeps plain colors and refuses anything else', () => {
+  for (const ok of ['#1a73e8', '#abc', '#11223344', 'hsl(137.5, 65%, 60%)', 'rgb(1, 2, 3)', 'rgba(1 2 3 / 50%)', 'hsla(10deg, 5%, 5%, 0.5)']) {
+    assert.equal(safeColor(ok, 'F'), ok);
+  }
+  for (const bad of ['red;background:url(javascript:alert(1))', 'url(x)', 'expression(alert(1))', '#12', 'var(--x)', '', null, 42, 'rgb(1,2,3);x:y', 'hsl(1,2%,3%) url(x)']) {
+    assert.equal(safeColor(bad, 'F'), 'F', String(bad));
+  }
+});

@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from harness import test, eq, run, BASE
+from harness import test, eq, run, BASE, MOD
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -224,7 +224,7 @@ def ime_composition_survives_remote_edits(ed):
     wait_converged(p)
     eq(leaf(p, 'alice', PARA3)['text'], want)
     # One undo removes the committed text only.
-    p.keyboard.press('Meta+z' if os.uname().sysname == 'Darwin' else 'Control+z')
+    p.keyboard.press(f'{MOD}+z')
     eq(leaf(p, 'bob', PARA3)['text'], 'AA ' + before)
 
 
@@ -259,6 +259,47 @@ def three_clients_converge(ed):
     para = leaf(p, 'carol', PARA2)['text']
     for w in ('one', 'two', 'three'):
         assert w in para, para
+
+
+@test
+def undo_after_a_remote_edit_undoes_only_local_text(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    original = leaf(p, 'alice', PARA2)['text']
+    place(p, 'alice', PARA2, None)
+    p.keyboard.type(' Hello')
+    b = leaf(p, 'bob', PARA2)['start']
+    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, '>> ')", {'at': b})
+    p.wait_for_function("wgc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
+    p.keyboard.press(f'{MOD}+z')
+    r = leaf(p, 'alice', PARA2)
+    eq(r['text'], '>> ' + original, 'the peer text stays, the local typing goes')
+    end = r['start'] + r['len']
+    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end}, 'the caret goes back to where the typing was')
+    eq(dom_caret(p, 'alice'), end)
+    p.keyboard.press(f'{MOD}+Shift+z')
+    eq(leaf(p, 'alice', PARA2)['text'], '>> ' + original + ' Hello')
+    wait_converged(p)
+
+
+@test
+def hostile_peer_names_and_colors_stay_inert(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0')
+    p.evaluate("""(() => {
+      const bob = wgc.clients.get('bob');
+      bob.book.receive({ id: 'mallory', name: '<img src=x onerror="window.__pwned=1">', color: 'red;background:url(javascript:window.__pwned=1)',
+                         version: bob.editor.collabVersion(), anchor: 3, head: 3 });
+      bob.redraw();
+    })()""")
+    p.wait_for_function("wgc.clients.get('bob').cursors.els.has('mallory')")
+    got = p.evaluate("""(() => {
+      const els = wgc.clients.get('bob').cursors.els.get('mallory');
+      return { imgs: els.box.querySelectorAll('img').length, text: els.flag.textContent, color: els.box.style.getPropertyValue('--wg-peer'),
+               pwned: !!window.__pwned };
+    })()""")
+    eq(got['imgs'], 0)
+    eq(got['text'], '<img src=x onerror="window.__pwned=1">')
+    eq(got['color'], '#1a73e8', 'an unsafe color falls back to the default')
+    assert not got['pwned']
 
 
 def start_server():
@@ -315,6 +356,29 @@ def two_pages_over_the_server_converge(ed):
         proc.terminate()
         proc.wait(timeout=5)
 
+
+
+@test(backends=['wasm'])
+def canvas_collab_ws_page_still_syncs_with_the_dom_page(ed):
+    proc, host = start_server()
+    try:
+        doc = f'e2e-canvas-{int(time.time() * 1000)}'
+        canvas = ed.page
+        canvas.goto(f'http://{host}/collab-ws.html?doc={doc}&author=20')
+        canvas.wait_for_function('window.wgView && window.wgTransport && window.wgTransport.joined', timeout=15000)
+        dom = ed.page.context.new_page()
+        dom.on('pageerror', lambda e: ed.errors.append(str(e)))
+        dom.goto(f'http://{host}/dom-collab.html?clients=1&ws=ws://{host}/ws&doc={doc}&author=21')
+        dom.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+        dom.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); v.setSelection(v.leaves[0].start); })()""")
+        dom.keyboard.type('From the DOM view. ')
+        canvas.wait_for_function("wgEditor.textContent(0, wgEditor.len()).includes('From the DOM view. ')", timeout=10000)
+        canvas.wait_for_function("document.getElementById('sync-badge').textContent === 'in sync with server'", timeout=10000)
+        dom.wait_for_function('wgc.converged()', timeout=10000)
+        eq(canvas.evaluate('wgEditor.docHash()'), dom.evaluate('wgc.hashes()[0]'))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
 
 if __name__ == '__main__':
     run()
