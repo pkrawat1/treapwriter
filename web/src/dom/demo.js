@@ -4,6 +4,8 @@ import { DomView } from './dom-view.js';
 import { TableToolbar } from './table-ui.js';
 import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
+import { FindBar } from './find.js';
+import { WordCount } from './wordcount.js';
 import { autoformatRules } from './formatting.js';
 import { seedFormatting } from './format-seed.js';
 import { ModelIndex, fetchRows, PARAGRAPH } from './model.js';
@@ -73,6 +75,8 @@ async function main() {
   let tableBar;
   const linkUi = new LinkUi($('page'));
   const formatBar = new FormatToolbar($('format-toolbar'), { linkUi });
+  const find = new FindBar({ highlightApi: !new URLSearchParams(location.search).has('findOverlay') });
+  const wordCount = new WordCount($('wordcount'));
   // The ids the demo's earlier toolbar had, which tests still address.
   for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) {
     formatBar.buttons[cmd].id = id;
@@ -102,9 +106,11 @@ async function main() {
     view.use(autoformatRules);
     linkUi.attach(view);
     formatBar.attach(view);
+    find.attach(view);
+    wordCount.attach(view);
     if (!tableBar) tableBar = new TableToolbar(view, $('page'));
     tableBar.view = view;
-    window.wg = { view, editor: ed, backend: name, ready: true };
+    window.wg = { view, editor: ed, backend: name, ready: true, find, wordCount };
     syncToolbar();
   };
   mount(editor);
@@ -120,6 +126,8 @@ async function main() {
   keepFocus('undo-btn', () => view.undo());
   keepFocus('redo-btn', () => view.redo());
   keepFocus('table-btn', () => view.insertTable(3, 3));
+  $('find-btn').addEventListener('mousedown', (e) => e.preventDefault());
+  $('find-btn').addEventListener('click', () => find.open());
   $('big-btn').addEventListener('click', () => {
     const t0 = performance.now();
     editor = new WgEditor();
