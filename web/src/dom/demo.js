@@ -2,6 +2,10 @@
 // the JS mock, which the e2e suite uses to cover both backends.
 import { DomView } from './dom-view.js';
 import { TableToolbar } from './table-ui.js';
+import { FormatToolbar } from './toolbar.js';
+import { LinkUi } from './link-ui.js';
+import { autoformatRules } from './formatting.js';
+import { seedFormatting } from './format-seed.js';
 import { ModelIndex, fetchRows, PARAGRAPH } from './model.js';
 import { buildSeed } from '../seed.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
@@ -54,6 +58,8 @@ export function seed(editor) {
   editor.applyEdit(end, end, '\nType anywhere. Tab and Shift+Tab move between table cells.', 0, 0, 0);
   const last = index.lastLeaf();
   if (last.kind !== PARAGRAPH) editor.setBlockKind(last.start, last.start, PARAGRAPH, 0, 0);
+  // Opt-in, so tests that count the seed's headings and lists stay put.
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('sample') === 'formatting') seedFormatting(editor);
   return editor;
 }
 
@@ -65,14 +71,12 @@ async function main() {
   let editor = seed(new WgEditor());
   let view;
   let tableBar;
+  const linkUi = new LinkUi($('page'));
+  const formatBar = new FormatToolbar($('format-toolbar'), { linkUi });
 
   const syncToolbar = () => {
-    const marks = view.activeMarks();
-    $('mark-b').classList.toggle('active', !!(marks & MARK_BOLD));
-    $('mark-i').classList.toggle('active', !!(marks & MARK_ITALIC));
-    $('mark-u').classList.toggle('active', !!(marks & MARK_UNDERLINE));
-    $('mark-code').classList.toggle('active', !!(marks & MARK_CODE));
-    if (document.activeElement !== $('block-select')) $('block-select').value = String(view.activeBlockKind());
+    formatBar.update();
+    linkUi.update();
     const s = view.stats;
     $('stats').textContent = `key ${s.lastInputMs.toFixed(2)} ms | render ${s.lastRenderMs.toFixed(2)} ms | ${editor.blockCount().toLocaleString()} blocks`;
     tableBar?.update();
@@ -90,6 +94,9 @@ async function main() {
     });
     view.use(markdownInputRules);
     view.use(blockInputRules);
+    view.use(autoformatRules);
+    linkUi.attach(view);
+    formatBar.attach(view);
     if (!tableBar) tableBar = new TableToolbar(view, $('page'));
     tableBar.view = view;
     window.wg = { view, editor: ed, backend: name, ready: true };
@@ -107,15 +114,7 @@ async function main() {
   };
   keepFocus('undo-btn', () => view.undo());
   keepFocus('redo-btn', () => view.redo());
-  keepFocus('mark-b', () => view.toggleMark(MARK_BOLD));
-  keepFocus('mark-i', () => view.toggleMark(MARK_ITALIC));
-  keepFocus('mark-u', () => view.toggleMark(MARK_UNDERLINE));
-  keepFocus('mark-code', () => view.toggleMark(MARK_CODE));
   keepFocus('table-btn', () => view.insertTable(3, 3));
-  $('block-select').addEventListener('change', () => {
-    view.setBlockKind(Number($('block-select').value));
-    view.focus();
-  });
   $('big-btn').addEventListener('click', () => {
     const t0 = performance.now();
     editor = new WgEditor();

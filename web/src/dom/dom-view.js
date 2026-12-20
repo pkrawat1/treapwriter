@@ -12,12 +12,13 @@ import {
   activeMarksIn, insertTableAt, pasteBlocks, rangeToIR,
 } from './commands.js';
 import { SelectionHistory } from './history.js';
+import { formatKeymap, taskMouseDown, linkClick, rulesAllowed } from './formatting.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { htmlToIR, textToIR, irToHtml, irToText } from '../clipboard.js';
 import { computeIslandCharRange } from '../view.js';
 import { HeightMap } from '../canvas/heightmap.js';
-import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
+import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 
 const UNDO_COALESCE_MS = 500;
 const ESTIMATED_BLOCK_PX = 30;
@@ -44,7 +45,6 @@ const formattingKeymap = {
     'Mod-b': (view) => view.toggleMark(MARK_BOLD),
     'Mod-i': (view) => view.toggleMark(MARK_ITALIC),
     'Mod-u': (view) => view.toggleMark(MARK_UNDERLINE),
-    'Mod-e': (view) => view.toggleMark(MARK_CODE),
   },
 };
 
@@ -73,7 +73,7 @@ export class DomView {
     this.sel = { anchor: 0, head: 0 };
     this.stickyMarks = null;
     this.history = new SelectionHistory({ coalesceMs: UNDO_COALESCE_MS });
-    this._plugins = [formattingKeymap];
+    this._plugins = [formattingKeymap, formatKeymap];
     this.composing = null;
     this._lastDomSel = null;
     this._heights = null;
@@ -131,6 +131,28 @@ export class DomView {
 
   setCaret(pos) {
     this.setSelection(pos, pos);
+  }
+
+  // Runs `fn(ctx, from, to, sel)` over the current selection as one
+  // undoable step; it returns the selection to show, or null when it
+  // changed nothing. For formatting modules outside this file.
+  command(fn, kind = 'format') {
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    const sel = { ...this.sel };
+    return this._run((ctx) => fn(ctx, from, to, sel), kind);
+  }
+
+  // Valued marks (colour, highlight, ...) picked at a caret wait for the
+  // next typed text like stickyMarks, and every place that drops the
+  // pending marks drops these with them.
+  get stickyMarks() {
+    return this._stickyMarks;
+  }
+
+  set stickyMarks(v) {
+    this._stickyMarks = v;
+    if (v === null) this.stickyAttrs = null;
   }
 
   // Re-reads the rendered window from the core. Plugins call this after
@@ -266,6 +288,7 @@ export class DomView {
     on(this.root, 'cut', this._onCut);
     on(this.root, 'dragstart', (e) => e.preventDefault());
     on(this.root, 'mousedown', this._onMouseDown);
+    on(this.root, 'click', (e) => linkClick(this, e));
     on(this.doc, 'selectionchange', this._onSelectionChange);
     if (this.scroller) on(this.scroller, 'scroll', this._onScroll, { passive: true });
   }
@@ -282,6 +305,10 @@ export class DomView {
 
   _marksArg() {
     return this.stickyMarks ?? -1;
+  }
+
+  _attrsArg() {
+    return this.stickyAttrs ?? undefined;
   }
 
   // Runs a command, re-renders, restores the selection and records the
@@ -336,7 +363,7 @@ export class DomView {
     let typed = false;
     if (type === 'insertText') {
       const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
-      typed = this._run((ctx) => insertText(ctx, from, to, text, this._marksArg())) && text.length > 0;
+      typed = this._run((ctx) => insertText(ctx, from, to, text, this._marksArg(), this._attrsArg())) && text.length > 0;
     } else if (type === 'insertReplacementText') {
       // Spellcheck and autocorrect name the word they replace in the
       // target range; the selection is often just a caret beside it.
@@ -425,7 +452,7 @@ export class DomView {
       this._syncSelFromDom();
       if (!this._tabInTable(combo === 'Shift-Tab') && combo === 'Tab') {
         const { from, to } = this._range();
-        this._run((ctx) => insertText(ctx, from, to, '\t', this._marksArg()));
+        this._run((ctx) => insertText(ctx, from, to, '\t', this._marksArg(), this._attrsArg()));
       }
     } else if (combo === 'Mod-a') {
       e.preventDefault();
@@ -441,6 +468,7 @@ export class DomView {
   // typing over it would join the two. Select just the block's text, as
   // ProseMirror and CKEditor do.
   _onMouseDown(e) {
+    if (taskMouseDown(this, e)) return;
     if (e.detail !== 3 || e.button !== 0) return;
     const el = this._leafElFor(e.target);
     const row = el?.wgRow;
@@ -541,7 +569,7 @@ export class DomView {
   _runInputRules() {
     if (this.sel.anchor !== this.sel.head) return;
     const leaf = this._leafRowAt(this.sel.head);
-    if (!leaf) return;
+    if (!leaf || !rulesAllowed(leaf)) return;
     const textUpToCaret = leaf.text.slice(0, this.sel.head - leaf.start);
     for (const plugin of this._plugins) {
       for (const rule of plugin.inputRules ?? []) {
@@ -627,7 +655,7 @@ export class DomView {
     edits.sort((a, b) => b.row.start - a.row.start);
     for (const { row, delta } of edits) {
       const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
-      ctx.editor.applyEdit(row.start + delta.from, row.start + delta.to, insert, ctx.author, ctx.time, this._marksArg());
+      ctx.editor.applyEdit(row.start + delta.from, row.start + delta.to, insert, ctx.author, ctx.time, this._marksArg(), this._attrsArg());
     }
     if (caret) {
       let shift = 0;

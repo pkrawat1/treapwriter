@@ -1,0 +1,463 @@
+"""Rich formatting in the DOM view: rendering of every mark and block
+attribute, the toolbar, the shortcuts Word and Docs users expect, links,
+checklists, nested lists and autoformat."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from harness import test, run, eq, MOD, BASE  # noqa: E402
+
+BULLET, ORDERED, TASK, CODE = 9, 10, 14, 8
+TB = '#format-toolbar'
+
+
+def fresh(ed, lines):
+    """Replaces the document with `lines` ([kind, text, attrs]) and puts the
+    caret at the start of the first one."""
+    ed.open()
+    ed.js("""(lines) => {
+      const e = wg.editor;
+      e.load(lines.map((l) => l[1]).join('\\n'), 0);
+      const leaves = () => wg.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      const ls = leaves();
+      lines.forEach(([kind, , attrs], i) => {
+        const at = ls[i].start;
+        if (kind) e.setBlockKind(at, at, kind, 0, 0);
+        for (const [k, v] of Object.entries(attrs || {})) e.setBlockAttr(at, at, k, v, 0, 0);
+      });
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(leaves()[0].start);
+    }""", [[l[0], l[1], l[2] if len(l) > 2 else {}] for l in lines])
+    return ed
+
+
+def attrs(ed, n):
+    return ed.js('(n) => wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n].attrs', n)
+
+
+def kinds(ed):
+    return [k for k, _, _ in ed.leaves()]
+
+
+def spans(ed, n):
+    """[text, marks, valued marks] runs of leaf n."""
+    return ed.js("""(n) => {
+      const r = wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n];
+      const out = [];
+      let pos = 0;
+      for (const [len, , marks, a] of r.spans) {
+        if (pos >= r.text.length) break;
+        out.push([r.text.slice(pos, pos + len), marks, a || {}]);
+        pos += len;
+      }
+      return out;
+    }""", n)
+
+
+def pressed(ed, cmd):
+    return ed.js('(c) => document.querySelector(`#format-toolbar [data-cmd="${c}"]`).getAttribute("aria-pressed")', cmd)
+
+
+def click_tb(ed, cmd):
+    ed.page.click(f'{TB} [data-cmd="{cmd}"]')
+
+
+def set_mark_attr(ed, start, end, key, value):
+    ed.js('(a) => { wg.editor.setMarkAttr(a.s, a.e, a.k, a.v, 2, 0); wg.view.refresh(); }',
+          {'s': start, 'e': end, 'k': key, 'v': value})
+
+
+@test
+def renders_every_mark_and_sanitises_peer_values(ed):
+    fresh(ed, [[0, 'abcdefghijklmn']])
+    s = ed.leaf('abc')['start']
+    ed.js("""(s) => {
+      const e = wg.editor;
+      e.toggleMark(s, s + 2, 16, true, 2, 0);
+      e.toggleMark(s + 2, s + 3, 32, true, 2, 0);
+      e.toggleMark(s + 3, s + 4, 64, true, 2, 0);
+      wg.view.refresh();
+    }""", s)
+    set_mark_attr(ed, s + 4, s + 6, 'link', 'https://example.com/a')
+    set_mark_attr(ed, s + 6, s + 8, 'color', '#cc0000')
+    set_mark_attr(ed, s + 8, s + 10, 'highlight', 'yellow')
+    # Values a peer can deliver that pass the core's checks but must not
+    # reach the DOM as they are.
+    set_mark_attr(ed, s + 10, s + 12, 'color', 'expression(alert(1))')
+    set_mark_attr(ed, s + 12, s + 14, 'link', 'file:///etc/passwd')
+    got = ed.js("""(() => {
+      const root = document.getElementById('editor');
+      const q = (sel) => [...root.querySelectorAll(sel)].map((n) => n.textContent);
+      const styled = [...root.querySelectorAll('span[style]')].map((n) => [n.textContent, n.style.color, n.style.backgroundColor]);
+      const links = [...root.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href'), a.className]);
+      return { s: q('s'), sub: q('sub'), sup: q('sup'), styled, links };
+    })()""")
+    eq(got['s'], ['ab'])
+    eq(got['sub'], ['c'])
+    eq(got['sup'], ['d'])
+    eq(got['links'], [['ef', 'https://example.com/a', ''], ['mn', None, 'wg-link-inert']])
+    eq(got['styled'], [['gh', 'rgb(204, 0, 0)', ''], ['ij', '', 'yellow']], 'expression() renders unstyled')
+
+
+@test
+def toolbar_marks_reflect_and_toggle(ed):
+    fresh(ed, [[0, 'hello world']])
+    s = ed.leaf('hello')['start']
+    ed.select(s, s + 5)
+    click_tb(ed, 'bold')
+    click_tb(ed, 'strike')
+    eq(spans(ed, 0)[0][:2], ['hello', 1 | 16])
+    eq(pressed(ed, 'bold'), 'true')
+    eq(ed.js('document.activeElement.id'), 'editor', 'focus stays in the document')
+    ed.select(s + 7, s + 7)
+    ed.page.wait_for_timeout(50)
+    eq(pressed(ed, 'bold'), 'false')
+    ed.select(s + 2, s + 2)
+    ed.page.wait_for_timeout(50)
+    eq(pressed(ed, 'strike'), 'true')
+    # Shortcuts: strike, then superscript and subscript replace each other.
+    ed.select(s + 6, s + 11)
+    ed.press('Mod+Shift+x')
+    ed.press('Mod+.')
+    eq(spans(ed, 0)[-1][:2], ['world', 16 | 64])
+    ed.press('Mod+,')
+    eq(spans(ed, 0)[-1][:2], ['world', 16 | 32])
+    eq(pressed(ed, 'sub'), 'true')
+    eq(pressed(ed, 'sup'), 'false')
+    # At a caret the button arms the mark for the next typed text.
+    ed.caret('hello', 5)
+    click_tb(ed, 'italic')
+    eq(pressed(ed, 'italic'), 'true')
+    ed.type('Z')
+    eq(spans(ed, 0)[1][:2], ['Z', 1 | 16 | 2])
+
+
+@test
+def style_select_sets_and_shows_the_block_style(ed):
+    fresh(ed, [[0, 'Title'], [0, 'body text']])
+    ed.caret('Title', 2)
+    ed.page.select_option(f'{TB} [data-cmd="style"]', '2')
+    eq(kinds(ed), [2, 0])
+    eq(ed.js('document.activeElement.id'), 'editor')
+    ed.caret('body', 1)
+    ed.page.wait_for_timeout(50)
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="style"]\').value'), '0')
+    ed.caret('Title', 1)
+    ed.page.wait_for_timeout(50)
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="style"]\').value'), '2')
+    ed.page.select_option(f'{TB} [data-cmd="style"]', '8')
+    eq(kinds(ed), [CODE, 0])
+
+
+@test
+def alignment_by_shortcut_and_button(ed):
+    fresh(ed, [[0, 'one'], [0, 'two']])
+    ed.caret('one', 1)
+    ed.press('Mod+e')
+    eq(attrs(ed, 0), {'align': 'center'})
+    eq(ed.js("getComputedStyle(document.querySelector('#editor p')).textAlign"), 'center')
+    eq(pressed(ed, 'align-center'), 'true')
+    ed.press('Mod+Shift+r')
+    eq(attrs(ed, 0), {'align': 'right'})
+    ed.press('Mod+l')
+    eq(attrs(ed, 0), {}, 'left is the default, stored as nothing')
+    s = ed.leaf('one')['start']
+    ed.select(s, ed.leaf('two')['start'] + 1)
+    click_tb(ed, 'align-justify')
+    eq([attrs(ed, 0), attrs(ed, 1)], [{'align': 'justify'}, {'align': 'justify'}])
+    eq(pressed(ed, 'align-justify'), 'true')
+
+
+def list_shape(ed):
+    """The rendered list tree as nested [tag, level, [items]] where an item is
+    its text, or a nested list for a wrapper item; numbered items as
+    'value:text'."""
+    return ed.js("""(() => {
+      const walk = (list) => [list.nodeName, Number(list.dataset.level), [...list.children].map((li) => {
+        if (li.classList.contains('wg-nest')) return [...li.children].map(walk);
+        return list.nodeName === 'OL' ? `${li.value}:${li.textContent}` : li.textContent;
+      })];
+      return [...document.getElementById('editor').children].filter((n) => /^(UL|OL)$/.test(n.nodeName)).map(walk);
+    })()""")
+
+
+@test
+def tab_nests_list_items_with_numbering_per_level(ed):
+    fresh(ed, [[0, 'a'], [0, 'b'], [0, 'c'], [0, 'd']])
+    ed.select(ed.leaf('a')['start'], ed.leaf('d')['start'] + 1)
+    ed.press('Mod+Shift+7')
+    eq(kinds(ed), [ORDERED] * 4)
+    ed.caret('b', 1)
+    ed.press('Tab')
+    ed.caret('c', 0)
+    ed.press('Tab')
+    eq(ed.js('document.activeElement.id'), 'editor', 'Tab keeps focus in the editor')
+    eq([attrs(ed, i).get('indent') for i in range(4)], [None, '1', '1', None])
+    eq(list_shape(ed), [['OL', 0, ['1:a', [['OL', 1, ['1:b', '2:c']]], '2:d']]])
+    ed.press('Tab')
+    eq(list_shape(ed), [['OL', 0, ['1:a', [['OL', 1, ['1:b', [['OL', 2, ['1:c']]]]]], '2:d']]])
+    eq(ed.js("getComputedStyle(document.querySelector('#editor ol[data-level=\"1\"]')).listStyleType"), 'lower-alpha')
+    ed.press('Shift+Tab')
+    ed.press('Shift+Tab')
+    ed.press('Shift+Tab')
+    eq(attrs(ed, 2).get('indent'), None, 'Shift-Tab at the first level does nothing more')
+    eq(kinds(ed)[2], ORDERED)
+    # Mixed kinds nest too.
+    ed.caret('b', 0)
+    ed.press('Mod+Shift+8')
+    eq(list_shape(ed), [['OL', 0, ['1:a', [['UL', 1, ['b']]], '2:c', '3:d']]])
+
+
+@test
+def enter_and_backspace_walk_out_of_nested_lists(ed):
+    fresh(ed, [[BULLET, 'top'], [BULLET, 'deep', {'indent': '2'}]])
+    ed.caret('deep', None)
+    ed.press('Enter')
+    eq(ed.leaves()[2][:2], [BULLET, ''])
+    eq(attrs(ed, 2).get('indent'), '2', 'Enter keeps the level')
+    ed.press('Enter')
+    eq(attrs(ed, 2).get('indent'), '1', 'Enter on an empty nested item lifts it a level')
+    ed.press('Enter')
+    ed.press('Enter')
+    eq(ed.leaves()[2][0], 0, 'then leaves the list')
+    ed.caret('deep', 0)
+    ed.press('Backspace')
+    eq([kinds(ed)[1], attrs(ed, 1).get('indent')], [BULLET, '1'])
+    ed.press('Backspace')
+    ed.press('Backspace')
+    eq([kinds(ed)[1], attrs(ed, 1).get('indent')], [0, None])
+    eq(ed.texts()[:2], ['top', 'deep'])
+
+
+@test
+def checklist_box_toggles_without_moving_the_caret(ed):
+    fresh(ed, [[0, 'buy milk'], [0, 'after']])
+    ed.caret('buy', 3)
+    ed.press('Mod+Shift+9')
+    eq(kinds(ed)[0], TASK)
+    eq(pressed(ed, 'list-task'), 'true')
+    before = ed.sel()
+    box = ed.js("(() => { const r = document.querySelector('#editor li[data-kind=\"14\"]').getBoundingClientRect(); return [r.left, r.top]; })()")
+    ed.page.mouse.click(box[0] + 8, box[1] + 10)
+    eq(attrs(ed, 0).get('checked'), 'true')
+    eq(ed.js("document.querySelector('#editor li[data-kind=\"14\"]').dataset.checked"), 'true')
+    eq(ed.sel(), before, 'the caret stays put')
+    ed.page.mouse.click(box[0] + 8, box[1] + 10)
+    eq(attrs(ed, 0).get('checked'), None)
+    ed.press('Mod+Enter')
+    eq(attrs(ed, 0).get('checked'), 'true')
+    ed.press('Mod+z')
+    eq(attrs(ed, 0).get('checked'), None)
+    # A click on the text itself only places the caret.
+    text = ed.js("(() => { const r = document.querySelector('#editor li[data-kind=\"14\"]').getBoundingClientRect(); return [r.left + 60, r.top + 10]; })()")
+    ed.page.mouse.click(text[0], text[1])
+    eq(attrs(ed, 0).get('checked'), None)
+
+
+@test
+def toolbar_list_and_indent_buttons(ed):
+    fresh(ed, [[0, 'one'], [0, 'two']])
+    ed.caret('two', 1)
+    click_tb(ed, 'list-bullet')
+    eq(kinds(ed), [0, BULLET])
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="outdent"]\').disabled'), True)
+    click_tb(ed, 'indent')
+    eq(attrs(ed, 1).get('indent'), '1')
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="outdent"]\').disabled'), False)
+    click_tb(ed, 'outdent')
+    eq(attrs(ed, 1).get('indent'), None)
+    click_tb(ed, 'list-bullet')
+    eq(kinds(ed), [0, 0], 'pressing it again removes the list')
+    # Paragraphs indent with a margin, as Docs' indent buttons do.
+    ed.caret('one', 0)
+    ed.press('Mod+BracketRight')
+    eq(attrs(ed, 0).get('indent'), '1')
+    eq(ed.js("getComputedStyle(document.querySelector('#editor p')).marginLeft"), '32px')
+    ed.press('Mod+BracketLeft')
+    eq(attrs(ed, 0).get('indent'), None)
+
+
+@test
+def link_popover_adds_edits_and_removes(ed):
+    fresh(ed, [[0, 'go to docs now']])
+    s = ed.leaf('go')['start']
+    ed.select(s + 6, s + 10)
+    ed.press('Mod+k')
+    eq(ed.js("document.activeElement.className"), 'wg-link-url')
+    eq(ed.js("document.querySelector('.wg-link-text').hidden"), True, 'no text box over a selection')
+    ed.type('javascript:alert(1)')
+    ed.press('Enter')
+    eq(ed.js("document.activeElement.getAttribute('aria-invalid')"), 'true', 'unsafe address refused')
+    ed.press('Mod+a')
+    ed.type('example.com')
+    ed.press('Enter')
+    eq(spans(ed, 0)[1], ['docs', 0, {'link': 'https://example.com'}])
+    eq(ed.js("document.querySelector('#editor a').getAttribute('href')"), 'https://example.com')
+    eq(ed.js('document.activeElement.id'), 'editor')
+    eq(ed.sel(), {'anchor': s + 6, 'head': s + 10})
+    # The chip follows a caret inside the link.
+    ed.select(s + 8, s + 8)
+    ed.page.wait_for_timeout(50)
+    eq(ed.js("!document.querySelector('.wg-link-pop').hidden && !document.querySelector('.wg-link-chip').hidden"), True)
+    eq(ed.js("document.querySelector('.wg-link-open').getAttribute('href')"), 'https://example.com')
+    eq(pressed(ed, 'link'), 'true')
+    ed.page.click('.wg-link-edit')
+    ed.press('Mod+a')
+    ed.type('https://example.org/x')
+    ed.press('Enter')
+    eq(spans(ed, 0)[1], ['docs', 0, {'link': 'https://example.org/x'}])
+    ed.select(s + 8, s + 8)
+    ed.page.wait_for_timeout(50)
+    ed.page.click('.wg-link-remove')
+    eq(len(spans(ed, 0)), 1)
+    eq(ed.js("document.querySelector('.wg-link-pop').hidden"), True)
+    # At a caret with no link, the form inserts linked text.
+    ed.caret('go', None)
+    ed.press('Mod+k')
+    ed.page.fill('.wg-link-text', 'site')
+    ed.page.fill('.wg-link-url', 'https://a.org')
+    ed.page.press('.wg-link-url', 'Enter')
+    eq(ed.texts()[0], 'go to docs nowsite')
+    eq(spans(ed, 0)[-1], ['site', 0, {'link': 'https://a.org'}])
+    # Typing straight after a link stays plain.
+    ed.type('!')
+    eq(spans(ed, 0)[-1][:3], ['!', 0, {}])
+    # Escape closes the form and gives focus back.
+    ed.press('Mod+k')
+    ed.press('Escape')
+    eq(ed.js('document.activeElement.id'), 'editor')
+
+
+@test
+def mod_click_opens_a_link_in_a_new_tab(ed):
+    fresh(ed, [[0, 'open this link']])
+    s = ed.leaf('open')['start']
+    target = f'{BASE}/dom.html?opened=1'
+    set_mark_attr(ed, s + 10, s + 14, 'link', target)
+    with ed.page.context.expect_page() as info:
+        ed.page.click('#editor a', modifiers=[MOD])
+    info.value.wait_for_url(target, timeout=5000)
+    eq(info.value.url, target)
+    # A plain click only places the caret.
+    pages = len(ed.page.context.pages)
+    ed.page.click('#editor a')
+    ed.page.wait_for_timeout(100)
+    eq(len(ed.page.context.pages), pages)
+
+
+@test
+def colour_and_highlight_pickers(ed):
+    fresh(ed, [[0, 'plain words here']])
+    s = ed.leaf('plain')['start']
+    ed.select(s + 6, s + 11)
+    click_tb(ed, 'color')
+    eq(ed.js(f"document.querySelector('{TB} .wg-tb-palette').hidden"), False)
+    ed.page.click(f'{TB} .wg-swatch[data-value="#cc0000"]')
+    eq(spans(ed, 0)[1], ['words', 0, {'color': '#cc0000'}])
+    eq(ed.js(f"document.querySelectorAll('{TB} .wg-tb-palette:not([hidden])').length"), 0, 'palette closes')
+    eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="color"]\').dataset.current'), '#cc0000')
+    click_tb(ed, 'highlight')
+    ed.page.click(f'{TB} [data-cmd="highlight"] + .wg-tb-palette .wg-swatch[data-value="#ffff00"]')
+    eq(spans(ed, 0)[1][2], {'color': '#cc0000', 'highlight': '#ffff00'})
+    click_tb(ed, 'highlight')
+    ed.page.click(f'{TB} [data-cmd="highlight"] + .wg-tb-palette .wg-swatch-none')
+    eq(spans(ed, 0)[1][2], {'color': '#cc0000'})
+    # Picked at a caret, the colour applies to what is typed next.
+    ed.caret('plain', 5)
+    click_tb(ed, 'color')
+    ed.page.click(f'{TB} .wg-swatch[data-value="#1155cc"]')
+    ed.type('XY')
+    eq(spans(ed, 0)[1], ['XY', 0, {'color': '#1155cc'}])
+    eq(ed.js("[...document.querySelectorAll('#editor span[style]')].map((n) => n.textContent)"), ['XY', 'words'])
+    # Escape closes an open palette.
+    click_tb(ed, 'color')
+    ed.press('Escape')
+    ed.page.mouse.click(5, 300)
+    eq(ed.js(f"document.querySelectorAll('{TB} .wg-tb-palette:not([hidden])').length"), 0)
+
+
+@test
+def clear_formatting_keeps_links(ed):
+    fresh(ed, [[0, 'all of this text']])
+    s = ed.leaf('all')['start']
+    ed.js('(s) => { wg.editor.toggleMark(s, s + 6, 1, true, 2, 0); wg.editor.toggleMark(s + 2, s + 11, 16, true, 2, 0); }', s)
+    set_mark_attr(ed, s, s + 16, 'color', '#cc0000')
+    set_mark_attr(ed, s + 12, s + 16, 'link', 'https://x.org')
+    ed.select(s, s + 16)
+    ed.press('Mod+Backslash')
+    eq(spans(ed, 0), [['all of this ', 0, {}], ['text', 0, {'link': 'https://x.org'}]])
+    ed.press('Mod+z')
+    eq(spans(ed, 0)[0][1], 1, 'one undo brings it all back')
+    eq(spans(ed, 0)[0][2], {'color': '#cc0000'})
+    click_tb(ed, 'clear')
+    eq(spans(ed, 0)[0][:2], ['all of this ', 0])
+
+
+@test
+def markdown_autoformat_on_typing(ed):
+    cases = [
+        ('* ', BULLET, None), ('- ', BULLET, None), ('1. ', ORDERED, None), ('[] ', TASK, None),
+        ('[x] ', TASK, 'true'), ('# ', 1, None), ('### ', 3, None), ('> ', 7, None),
+    ]
+    fresh(ed, [[0, '']])
+    for prefix, kind, checked in cases:
+        ed.js('wg.view.setCaret(wg.view.index.lastLeaf().start)')
+        ed.type(prefix)
+        last = ed.leaves()[-1]
+        eq(last[:2], [kind, ''], f'{prefix!r}')
+        n = len(ed.leaves()) - 1
+        eq(attrs(ed, n).get('checked'), checked, f'{prefix!r} checked')
+        ed.type('x')
+        ed.js('''(() => {
+          const l = wg.view.index.lastLeaf();
+          wg.editor.applyEdit(l.start + l.len, l.start + l.len, '\\n', 1, 0);
+          const n = wg.view.index.lastLeaf();
+          wg.editor.setBlockKind(n.start, n.start, 0, 1, 0);
+          wg.view.refresh();
+        })()''')
+    # Inside code the prefix is content.
+    fresh(ed, [[CODE, '']])
+    ed.type('- x')
+    eq(ed.leaves()[0][:2], [CODE, '- x'])
+
+
+@test
+def urls_link_themselves_on_space_and_enter(ed):
+    fresh(ed, [[0, '']])
+    ed.type('see https://example.com/a. next')
+    eq(spans(ed, 0), [['see ', 0, {}], ['https://example.com/a', 0, {'link': 'https://example.com/a'}], ['. next', 0, {}]])
+    ed.type(' www.wordgard.dev')
+    ed.press('Enter')
+    eq(spans(ed, 0)[-1], ['www.wordgard.dev', 0, {'link': 'https://www.wordgard.dev'}])
+    eq(len(ed.leaves()), 2)
+    # Undo right after an autolink keeps the text and drops the link.
+    fresh(ed, [[0, '']])
+    ed.type('go https://a.org ')
+    eq(spans(ed, 0)[1][2], {'link': 'https://a.org'})
+    ed.press('Mod+z')
+    eq(ed.texts()[0], 'go https://a.org ')
+    eq(len(spans(ed, 0)), 1)
+
+
+@test
+def formatting_sample_renders(ed):
+    ed.open('sample=formatting')
+    got = ed.js("""(() => {
+      const root = document.getElementById('editor');
+      return {
+        checked: [...root.querySelectorAll('li[data-checked="true"]')].map((n) => n.textContent),
+        nested: [...root.querySelectorAll('ol[data-level="1"] > li')].map((n) => `${n.value}:${n.textContent}`),
+        centred: [...root.querySelectorAll('p')].filter((p) => p.style.textAlign === 'center').map((p) => p.textContent),
+        lang: [...root.querySelectorAll('pre[data-lang]')].map((p) => p.dataset.lang),
+        link: root.querySelector('a[href="https://example.com"]')?.textContent,
+      };
+    })()""")
+    eq(got, {
+        'checked': ['Checked task'], 'nested': ['1:Tab nests an item', '2:Shift+Tab lifts it back'],
+        'centred': ['A centred line'], 'lang': ['js'], 'link': 'a link',
+    })
+
+
+if __name__ == '__main__':
+    run()
