@@ -1,0 +1,169 @@
+"""Requirement 4: native selection movement, mapped to and from the model."""
+from harness import test, eq, run, MOD
+import sys
+
+MAC = sys.platform == 'darwin'
+WORD = 'Alt' if MAC else 'Control'
+
+
+@test
+def arrows_move_across_blocks(ed):
+    ed.open()
+    a = ed.leaf('Bullets')
+    b = ed.leaf('Enter continues')
+    ed.caret('Bullets', None)
+    ed.press('ArrowRight')
+    eq(ed.sel()['head'], b['start'], 'ArrowRight at a block end lands at the next block start')
+    ed.press('ArrowLeft')
+    eq(ed.sel()['head'], a['start'] + a['len'])
+    ed.press('Shift+ArrowRight')
+    ed.press('Shift+ArrowRight')
+    eq(ed.sel(), {'anchor': a['start'] + a['len'], 'head': b['start'] + 1})
+    ed.type('|')
+    eq(ed.leaf('Bullets')['text'], 'Bullets group into one list|nter continues the list, Enter on an empty item leaves it')
+
+
+@test
+def home_end_and_word_jumps(ed):
+    ed.open()
+    a = ed.leaf('Bullets')
+    ed.caret('Bullets', 3)
+    ed.press('Meta+ArrowRight' if MAC else 'End')
+    eq(ed.sel()['head'], a['start'] + a['len'])
+    ed.press('Meta+ArrowLeft' if MAC else 'Home')
+    eq(ed.sel()['head'], a['start'])
+    ed.press(f'{WORD}+ArrowRight')
+    eq(ed.sel()['head'], a['start'] + 7)
+    ed.press(f'{WORD}+Shift+ArrowRight')
+    eq(ed.sel(), {'anchor': a['start'] + 7, 'head': a['start'] + 13})
+
+
+@test
+def up_down_between_blocks(ed):
+    ed.open()
+    a = ed.leaf('Bullets')
+    b = ed.leaf('Enter continues')
+    ed.caret('Bullets', 3)
+    ed.press('ArrowDown')
+    head = ed.sel()['head']
+    assert b['start'] <= head <= b['start'] + 6, (head, b)
+    ed.press('ArrowUp')
+    assert a['start'] <= ed.sel()['head'] <= a['start'] + 6
+
+
+@test
+def double_and_triple_click(ed):
+    ed.open()
+    a = ed.leaf('Bullets')
+    box = ed.js("""(() => {
+      const t = document.querySelector('#editor ul > li').firstChild;
+      const r = document.createRange();
+      r.setStart(t, 9); r.setEnd(t, 10);
+      const b = r.getBoundingClientRect();
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    })()""")
+    ed.page.mouse.dblclick(box['x'], box['y'])
+    s = ed.sel()
+    eq((min(s['anchor'], s['head']) - a['start'], max(s['anchor'], s['head']) - a['start']), (8, 13), 'double click selects "group"')
+    ed.page.mouse.click(box['x'], box['y'], click_count=3)
+    s = ed.sel()
+    lo, hi = min(s['anchor'], s['head']), max(s['anchor'], s['head'])
+    eq(lo, a['start'])
+    assert hi >= a['start'] + a['len'], 'triple click covers the whole block'
+    ed.type('X')
+    assert 'X' in ed.texts(), ed.texts()
+
+
+@test
+def click_maps_to_model(ed):
+    ed.open()
+    a = ed.leaf('Bullets')
+    box = ed.js("""(() => {
+      const t = document.querySelector('#editor ul > li').firstChild;
+      const r = document.createRange();
+      r.setStart(t, 3); r.setEnd(t, 3);
+      const b = r.getBoundingClientRect();
+      return { x: b.x, y: b.y + b.height / 2 };
+    })()""")
+    ed.page.mouse.click(box['x'], box['y'])
+    eq(ed.sel()['head'], a['start'] + 3)
+
+
+@test
+def selection_restored_after_render(ed):
+    ed.open()
+    ed.caret('Numbered', 4)
+    before = ed.sel()
+    ed.js("""(() => {
+      const r = wg.view.leaves.find((x) => x.text.startsWith('Bullets'));
+      wg.editor.applyEdit(r.start, r.start, 'remote ', 2, Date.now(), -1);
+      wg.view.refresh();
+    })()""")
+    # The core moves the local caret with the remote insert before it.
+    sel = ed.sel()
+    eq(ed.dom_sel(), sel, 'the DOM selection shows the model selection after a render')
+
+
+@test
+def mapping_in_table_cells(ed):
+    ed.open()
+    role = ed.leaf('Role')
+    ed.caret('Name', None)
+    ed.press('ArrowRight')
+    eq(ed.sel()['head'], role['start'], 'ArrowRight from one cell end enters the next cell')
+    ed.press('Shift+End' if not MAC else 'Shift+Meta+ArrowRight')
+    eq(ed.sel(), {'anchor': role['start'], 'head': role['start'] + 4})
+    ed.type('Job')
+    eq(ed.leaf('Job')['text'], 'Job')
+    eq(ed.js("document.querySelectorAll('#editor table td')[1].textContent"), 'Job')
+    # A DOM point at a cell boundary maps into the cell's paragraph.
+    pos = ed.js("""(() => {
+      const td = document.querySelectorAll('#editor table td')[2];
+      return wg.view.domToPos(td, 0);
+    })()""")
+    eq(pos, ed.leaf('Notes')['start'])
+
+
+@test
+def mapping_next_to_atoms(ed):
+    ed.open()
+    info = ed.js("""(() => {
+      const atom = document.querySelector('#editor [data-wg-atom="math"]');
+      const p = atom.parentNode;
+      const row = p.wgRow;
+      return {
+        start: row.start, len: row.len,
+        before: wg.view.domToPos(p, 0),
+        after: wg.view.domToPos(p, 1),
+        inside: wg.view.domToPos(atom.firstChild, 0),
+      };
+    })()""")
+    eq(info['before'], info['start'])
+    eq(info['after'], info['start'] + info['len'])
+    eq(info['inside'], info['start'] + info['len'], 'a point inside an atom snaps after it')
+    # Arrowing past an atom never lands inside it.
+    ed.caret('$$', 0)
+    ed.press('ArrowRight')
+    h = ed.sel()['head']
+    assert h <= info['start'] or h >= info['start'] + info['len'], (h, info)
+    # Typing next to an atom starts a new paragraph instead of editing it.
+    ed.caret('$$', None)
+    ed.type('z')
+    eq(ed.leaf('$$')['len'], info['len'])
+    assert 'z' in ed.texts()
+
+
+@test
+def select_all_and_delete(ed):
+    ed.open()
+    ed.caret('Bullets', 0)
+    ed.press('Mod+a')
+    ed.press('Backspace')
+    texts = ed.texts()
+    assert len(texts) <= 2 and all(t == '' for t in texts), texts
+    ed.type('fresh')
+    eq(ed.texts()[0], 'fresh')
+
+
+if __name__ == '__main__':
+    run()
