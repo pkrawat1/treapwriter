@@ -1,0 +1,436 @@
+// Model side of the clipboard for the DOM view: reading a selection out as
+// IR (copy) and writing IR into the document (paste). Positions come from
+// the core's own blocks() after every structural edit rather than from
+// arithmetic on separator widths, because the core wraps blocks in two
+// sentinels where the mock has one newline.
+import { withUndoGroup } from './undo-group.js';
+import { findFreshTable } from './plugins/table-ops.js';
+import { isEmptyPara } from './clipboard-parse.js';
+import {
+  ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
+  cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl,
+} from './clipboard-ir.js';
+
+const endOf = (row) => row.start + row.len;
+const caretAt = (pos) => ({ anchor: pos, head: pos });
+const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
+
+// --- copy
+
+function runsOf(row, a, b) {
+  const inlines = [];
+  let off = 0;
+  for (const span of row.spans) {
+    const [len, , marks, attrs] = span;
+    const s = Math.max(off, a);
+    const e = Math.min(off + len, b, row.len);
+    off += len;
+    if (e <= s) continue;
+    pushInline(inlines, row.text.slice(s, e), marks | 0, cleanInlineAttrs(attrs));
+  }
+  return inlines;
+}
+
+function leafBlock(row, attrs, a = 0, b = row.len) {
+  if (row.atom?.type === 'image' && a === 0 && b === row.len) {
+    const img = parseImageText(row.text);
+    const src = img && safeImageUrl(img.src);
+    if (src) return { kind: PARAGRAPH, inlines: [], image: { ...img, src } };
+  }
+  const block = { kind: row.kind, inlines: runsOf(row, a, b) };
+  const clean = cleanBlockAttrs(attrs);
+  if (clean) block.attrs = clean;
+  return block;
+}
+
+// Entries of the table starting at flat index `tableIdx`, read in chunks so
+// a table costs its own size and never the rest of the document.
+function tableEntries(index, tableIdx) {
+  const editor = index.editor;
+  const count = editor.blockCount();
+  const depth = editor.blocks(tableIdx, tableIdx + 1)[0].depth;
+  let end = tableIdx + 1;
+  for (;;) {
+    const chunk = editor.blocks(end, Math.min(count, end + 256));
+    const stop = chunk.findIndex((e) => e.depth <= depth);
+    if (stop >= 0) {
+      end += stop;
+      break;
+    }
+    end += chunk.length;
+    if (!chunk.length || end >= count) break;
+  }
+  const rows = index.rowsBetween(tableIdx, end);
+  const raw = editor.blocks(tableIdx, end);
+  return { rows, attrs: raw.map((e) => e.attrs ?? {}), end, depth };
+}
+
+// The table at `tableIdx` as IR, limited to rows [r0, r1].
+function readTable(index, tableIdx) {
+  const { rows, attrs, depth, end } = tableEntries(index, tableIdx);
+  const rowOf = new Map();
+  const grid = [];
+  let row = null;
+  let cell = null;
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.leaf && r.kind === ROW && r.depth === depth + 1) {
+      row = [];
+      grid.push(row);
+      cell = null;
+    } else if (!r.leaf && r.kind === CELL && r.depth === depth + 2 && row) {
+      cell = { blocks: [], idx: r.idx };
+      const span = cleanBlockAttrs(attrs[i], ['colspan', 'rowspan']);
+      if (span) cell.attrs = span;
+      row.push(cell);
+    } else if (r.leaf && cell) {
+      cell.blocks.push(leafBlock(r, attrs[i]));
+      rowOf.set(r.idx, grid.length - 1);
+    }
+  }
+  const cols = Math.max(0, ...grid.map((g) => g.length));
+  for (const g of grid) while (g.length < cols) g.push({ blocks: [] });
+  // Cells under another cell's span are kept but marked, so the HTML
+  // writer can leave them out as HTML expects.
+  grid.forEach((g, ri) => g.forEach((c, ci) => {
+    if (c.covered) return;
+    const cs = Number(c.attrs?.colspan ?? 1);
+    const rs = Number(c.attrs?.rowspan ?? 1);
+    for (let dr = 0; dr < rs; dr++) {
+      for (let dc = 0; dc < cs; dc++) {
+        const t = grid[ri + dr]?.[ci + dc];
+        if ((dr || dc) && t) t.covered = true;
+      }
+    }
+  }));
+  for (const g of grid) {
+    for (const c of g) {
+      delete c.idx;
+      // A new cell holds one empty paragraph; IR writes that as no blocks.
+      if (c.blocks.length === 1 && isEmptyPara(c.blocks[0])) c.blocks = [];
+    }
+  }
+  const table = { rows: grid };
+  const cw = cleanBlockAttrs(attrs[0], ['colwidths']);
+  if (cw) table.colwidths = cw.colwidths;
+  return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
+}
+
+// Flat index of the top-level TABLE entry holding a leaf, or -1. Walks
+// back in chunks; the containers sit just before their first leaf.
+function tableIdxOf(index, row) {
+  const editor = index.editor;
+  let hi = row.idx;
+  while (hi > 0) {
+    const lo = Math.max(0, hi - 256);
+    const entries = editor.blocks(lo, hi);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].depth === 0) return entries[i].kind === TABLE ? lo + i : -1;
+    }
+    hi = lo;
+  }
+  return -1;
+}
+
+// Clipboard IR for [from, to). Text outside tables copies block by block,
+// clipped at the ends. A selection inside one cell copies as that text; one
+// that reaches across cells or out of a table copies the rows it touches,
+// whole, as a table.
+export function rangeToClipIR(index, from, to) {
+  if (from > to) [from, to] = [to, from];
+  if (from === to) return [];
+  const editor = index.editor;
+  let leaves = index.leavesIn(from, to);
+  // A selection ending exactly at a block's start does not include it.
+  if (leaves.length > 1 && leaves[leaves.length - 1].start === to && leaves[leaves.length - 1].len > 0) leaves = leaves.slice(0, -1);
+  if (!leaves.length) return [];
+  const attrsOf = new Map();
+  const raw = editor.blocks(leaves[0].idx, leaves[leaves.length - 1].idx + 1);
+  raw.forEach((e, k) => attrsOf.set(leaves[0].idx + k, e.attrs ?? {}));
+
+  const cellOf = (r) => (r.depth > 0 ? index.cellOf(r) : -1);
+  const firstCell = cellOf(leaves[0]);
+  const oneCell = firstCell !== -1 && leaves.every((r) => cellOf(r) === firstCell);
+
+  const out = [];
+  for (let k = 0; k < leaves.length; k++) {
+    const r = leaves[k];
+    if (r.depth > 0 && !oneCell) {
+      const tableIdx = tableIdxOf(index, r);
+      if (tableIdx >= 0) {
+        const { block, rowOf, end } = readTable(index, tableIdx);
+        const first = rowOf.get(r.idx) ?? 0;
+        let lastRow = first;
+        while (k + 1 < leaves.length && leaves[k + 1].idx < end) {
+          k++;
+          lastRow = rowOf.get(leaves[k].idx) ?? lastRow;
+        }
+        block.table.rows = block.table.rows.slice(first, lastRow + 1);
+        out.push(block);
+        continue;
+      }
+    }
+    const a = Math.max(from, r.start) - r.start;
+    const b = Math.min(to, endOf(r)) - r.start;
+    if (b < a) continue;
+    out.push(leafBlock(r, attrsOf.get(r.idx), a, b));
+  }
+  // Part of one block copies as plain inline text: no list marker, and
+  // pasting it never changes the target block's kind.
+  if (out.length === 1 && !out[0].table && !out[0].image) {
+    const r = leaves[0];
+    if (from > r.start || to < endOf(r)) {
+      out[0].kind = PARAGRAPH;
+      delete out[0].attrs;
+    }
+  }
+  return out;
+}
+
+// --- paste
+
+function setKindAndAttrs(ctx, pos, kind, attrs) {
+  const { editor } = ctx;
+  const idx = editor.blockAt(pos);
+  const [cur] = editor.blocks(idx, idx + 1);
+  if (!cur || isContainer(cur.kind)) return;
+  if (kind !== undefined && cur.kind !== kind) editor.setBlockKind(pos, pos, kind, ctx.author, ctx.now());
+  if (typeof editor.setBlockAttr !== 'function') return;
+  const have = cur.attrs ?? {};
+  for (const key of FLOW_BLOCK_ATTRS) {
+    const want = attrs?.[key] ?? null;
+    if ((have[key] ?? null) !== want) editor.setBlockAttr(pos, pos, key, want, ctx.author, ctx.now());
+  }
+}
+
+function applyRuns(ctx, pos, inlines) {
+  const { editor } = ctx;
+  const canAttr = typeof editor.setMarkAttr === 'function';
+  for (const run of inlines) {
+    const end = pos + run.text.length;
+    const m = run.marks | 0;
+    if (m && end > pos) {
+      for (const bit of ALL_MARK_BITS) if (m & bit) editor.toggleMark(pos, end, bit, true, ctx.author, ctx.now());
+    }
+    if (canAttr && run.attrs && end > pos) {
+      for (const key of INLINE_ATTRS) {
+        if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
+      }
+    }
+    pos = end;
+  }
+}
+
+const EMPTY = () => ({ kind: undefined, inlines: [] });
+
+// Pastes flow blocks (no tables) over [from, to) in one text edit, then
+// sets kinds, block attributes and marks on top. Returns the end position.
+//
+// The first block joins the block the caret is in and the host's tail joins
+// the last block, as in every editor. Kinds: a block with kind undefined
+// (plain text) takes the host's kind, so lines pasted into a list stay list
+// items (Word, Docs). The first block's own kind wins only at the start of
+// the host, when the host is empty or more blocks follow.
+function pasteFlow(ctx, from, to, blocks) {
+  const { editor, index } = ctx;
+  const host = index.leafAt(from);
+  if (!host || !blocks.length) return from;
+  blocks = blocks.slice();
+  // Atoms and images need a block of their own: an empty first or last
+  // block splits the line instead of merging text into the pattern.
+  const tailRow = to === from ? host : index.leafAt(to);
+  if (host.atom && from >= endOf(host)) blocks.unshift(EMPTY());
+  else if (host.atom && from <= host.start) blocks.push(EMPTY());
+  else if (blocks[0].image && from > host.start) blocks.unshift(EMPTY());
+  if (blocks[blocks.length - 1].image && tailRow && to < endOf(tailRow)) blocks.push(EMPTY());
+  if (tailRow?.atom && to < endOf(tailRow) && to >= tailRow.start && !host.atom) blocks.push(EMPTY());
+
+  const [hostEntry] = editor.blocks(host.idx, host.idx + 1);
+  const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;
+  const hostAttrs = { ...(hostEntry.attrs ?? {}) };
+  if (hostKind === TASK) hostAttrs.checked = 'false';
+  const hostEmpty = from === host.start && to >= endOf(host) && !host.atom;
+  const n = blocks.length;
+  const texts = blocks.map(blockText);
+  editor.applyEdit(from, to, texts.join('\n'), ctx.author, ctx.now(), 0, {});
+
+  const startIdx = editor.blockAt(from);
+  const rows = editor.blocks(startIdx, startIdx + n);
+  let end = from;
+  for (let i = 0; i < n; i++) {
+    const b = blocks[i];
+    const start = i === 0 ? from : rows[i]?.pos;
+    if (start === undefined) break;
+    if (b.image) {
+      setKindAndAttrs(ctx, start, PARAGRAPH, cleanBlockAttrs(b.attrs, ['align']));
+    } else if (i === 0) {
+      const replace = from === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && b.kind !== PARAGRAPH));
+      if (replace) setKindAndAttrs(ctx, start, b.kind, b.attrs);
+    } else if (b.kind === undefined) {
+      setKindAndAttrs(ctx, start, hostKind, hostAttrs);
+    } else {
+      setKindAndAttrs(ctx, start, b.kind, b.attrs);
+    }
+    if (!b.image) applyRuns(ctx, start, b.inlines);
+    end = start + texts[i].length;
+  }
+  return end;
+}
+
+// Inserts a table built from IR right before the top-level leaf `before`,
+// fills its cells and returns `before`'s new content start.
+function insertTableBefore(ctx, before, table) {
+  const { editor, index } = ctx;
+  const [entry] = editor.blocks(before.idx, before.idx + 1);
+  const keepKind = entry.kind;
+  const keepAttrs = entry.attrs ?? {};
+  const rows = table.rows.length;
+  const cols = table.rows[0].length;
+  let at;
+  if (index.model === 'newline') {
+    // The mock turns the line holding `at` into the first cell, so the
+    // table gets a fresh line of its own.
+    editor.applyEdit(before.start, before.start, '\n', ctx.author, ctx.now(), 0);
+    at = before.start;
+  } else {
+    at = before.start - 1;
+  }
+  editor.insertTable(at, rows, cols, ctx.author, ctx.now());
+  const { tableIdx, model } = findFreshTable(editor, at, rows, cols, 'paste');
+  const canAttrAt = typeof editor.setBlockAttrAt === 'function';
+  if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
+  const cells = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const slot = model.grid[r][c];
+      if (!slot) continue;
+      const src = table.rows[r][c];
+      const abs = tableIdx + slot.entryIdx;
+      if (canAttrAt && src.attrs) {
+        for (const key of ['colspan', 'rowspan']) {
+          if (src.attrs[key]) editor.setBlockAttrAt(abs, key, src.attrs[key], ctx.author, ctx.now());
+        }
+      }
+      if (!src.covered && src.blocks.length) cells.push({ abs, blocks: src.blocks });
+    }
+  }
+  // Last cell first, so filling one never moves the cells still to fill.
+  for (let k = cells.length - 1; k >= 0; k--) {
+    const { abs, blocks } = cells[k];
+    const [leaf] = editor.blocks(abs + 1, abs + 2);
+    const content = index.model === 'newline' ? [flattenToBlock(blocks)] : blocks.filter((b) => !b.table);
+    pasteFlow(ctx, leaf.pos, leaf.pos, content);
+  }
+  // `before` is the first top-level entry after the table.
+  const count = editor.blockCount();
+  let idx = tableIdx + 1;
+  while (idx < count) {
+    const chunk = editor.blocks(idx, Math.min(count, idx + 256));
+    const k = chunk.findIndex((e) => e.depth === 0);
+    if (k >= 0) {
+      idx += k;
+      break;
+    }
+    idx += chunk.length;
+  }
+  const after = index.rowAt(idx);
+  if (!after) return editor.len();
+  setKindAndAttrs(ctx, after.start, keepKind, keepAttrs);
+  return after.start;
+}
+
+// A table needs a top-level leaf to go in front of. In the middle of a
+// line, the line splits and the table goes between the halves (Docs); at
+// a line's end, an empty paragraph after the table gives somewhere to type.
+function pasteTable(ctx, pos, table) {
+  const { editor, index } = ctx;
+  const leaf = index.leafAt(pos);
+  if (!leaf) return pos;
+  const [entry] = editor.blocks(leaf.idx, leaf.idx + 1);
+  let before = leaf;
+  if (leaf.len === 0 && !leaf.atom) {
+    setKindAndAttrs(ctx, leaf.start, PARAGRAPH, null);
+  } else if (pos > leaf.start) {
+    const atEnd = pos >= endOf(leaf) || leaf.atom;
+    const at = atEnd ? endOf(leaf) : pos;
+    const len = editor.len();
+    editor.applyEdit(at, at, '\n', ctx.author, ctx.now(), 0);
+    const next = at + (editor.len() - len);
+    if (atEnd) setKindAndAttrs(ctx, next, PARAGRAPH, null);
+    else setKindAndAttrs(ctx, next, entry.kind, entry.attrs);
+    before = index.leafAt(next);
+  }
+  return insertTableBefore(ctx, before, table);
+}
+
+// Everything as one run of inline content: blocks joined by line breaks,
+// table cells by tabs. What a paste into a table cell gets.
+export function flattenToBlock(ir) {
+  const inlines = [];
+  const lineBreak = () => {
+    if (inlines.length) pushInline(inlines, SOFT_BREAK, 0, null);
+  };
+  for (const b of ir) {
+    if (b.image) continue;
+    if (b.table) {
+      for (const row of b.table.rows) {
+        lineBreak();
+        row.filter((c) => !c.covered).forEach((c, i) => {
+          if (i) pushInline(inlines, '\t', 0, null);
+          const inner = flattenToBlock(c.blocks).inlines;
+          for (const run of inner) pushInline(inlines, run.text, run.marks, run.attrs ?? null);
+        });
+      }
+      continue;
+    }
+    lineBreak();
+    for (const run of b.inlines) pushInline(inlines, run.text, run.marks | 0, run.attrs ?? null);
+  }
+  return { kind: undefined, inlines };
+}
+
+// Pastes IR over [from, to) as one undo step and returns the caret after
+// it, for DomView._run. `ctx` is the view's command context.
+export function pasteIR(ctx, from, to, ir) {
+  const { editor, index } = ctx;
+  if (from > to) [from, to] = [to, from];
+  if (!ir.length) return null;
+  return withUndoGroup(editor, () => {
+    [from, to] = expandAtoms(index, from, to);
+    const host = index.leafAt(from);
+    if (!host) return null;
+    // Inside a table cell only inline content goes in: block structure
+    // and tables there would reshape the table.
+    if (host.depth > 0 && index.cellOf(host) !== -1) {
+      const block = flattenToBlock(ir);
+      if (!block.inlines.length && from === to) return null;
+      return caretAt(pasteFlow(ctx, from, to, [block]));
+    }
+    if (!ir.some((b) => b.table)) return caretAt(pasteFlow(ctx, from, to, ir.filter((b) => b.inlines || b.image)));
+    let pos = from;
+    if (to > from) editor.applyEdit(from, to, '', ctx.author, ctx.now(), 0);
+    let flow = [];
+    const flushFlow = () => {
+      if (flow.length) pos = pasteFlow(ctx, pos, pos, flow);
+      flow = [];
+    };
+    for (const b of ir) {
+      if (b.table && b.table.rows.length && b.table.rows[0].length) {
+        flushFlow();
+        pos = pasteTable(ctx, pos, b.table);
+      } else if (!b.table) {
+        flow.push(b);
+      }
+    }
+    flushFlow();
+    return caretAt(pos);
+  });
+}
+
+function expandAtoms(index, from, to) {
+  const a = index.leafAt(from);
+  if (a?.atom && from > a.start && from < endOf(a)) from = a.start;
+  const b = to === from ? a : index.leafAt(to);
+  if (b?.atom && to > b.start && to < endOf(b)) to = endOf(b);
+  return [from, to];
+}

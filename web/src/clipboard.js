@@ -1,111 +1,19 @@
-// Rich clipboard (L5): copy/cut the selection as structured HTML (+ text
-// fallback), paste HTML/plain-text back as blocks + marks. Pure JS, no
-// core/wasm change — composes the existing applyEdit/setBlockKind/toggleMark
-// surface. Spec: docs/superpowers/specs/2026-07-17-clipboard.md.
+// Rich clipboard: copy the selection as structured HTML plus text, paste
+// HTML or plain text back as blocks and marks. This file keeps the API the
+// canvas view (view.js) uses; the DOM view uses clipboard-paste.js, which
+// also handles tables, block attributes and images. Serializing and parsing
+// are shared: clipboard-html.js and clipboard-parse.js.
 //
-// IR = Block[]; Block = { kind: number, inlines: Inline[] }; Inline = { text,
-// marks }. One Block per editor LINE — block kind is a per-line property in
-// this core model (not a multi-line container), so every function here keeps
-// that 1:1 mapping: selectionToIR/htmlToIR/textToIR each produce exactly one
-// Block per resulting line, and applyIR relies on the same invariant to
-// compute per-block line offsets by walking inline text lengths plus one '\n'
-// between consecutive blocks.
+// IR: see clipboard-ir.js. selectionToIR/textToIR here produce one Block per
+// editor block, and applyIR writes one Block per block it creates.
 
 import { blockContentStart } from './block-pos.js';
 
 // Marks(u8) bitflags — frozen contract, spec §10.5. Duplicated (not imported)
 // from mock-editor.js: like view.js, this file must stay backend-agnostic (it
 // runs against the real WASM editor too), so it can't depend on the mock.
-const MARK_BOLD = 1;
-const MARK_ITALIC = 2;
-const MARK_UNDERLINE = 4;
-const MARK_CODE = 8;
-const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE];
-
-// Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
-// Duplicated for the same backend-agnostic reason as the MARK_* constants.
+const ALL_MARK_BITS = [1, 2, 4, 8, 16, 32, 64];
 const BLOCK_PARAGRAPH = 0;
-const BLOCK_H1 = 1;
-const BLOCK_H2 = 2;
-const BLOCK_H3 = 3;
-const BLOCK_H4 = 4;
-const BLOCK_H5 = 5;
-const BLOCK_H6 = 6;
-const BLOCK_QUOTE = 7;
-const BLOCK_CODE = 8;
-const BLOCK_BULLET = 9;
-const BLOCK_ORDERED = 10;
-
-// kind -> tag for irToHtml. PARAGRAPH (0) and any unrecognized kind fall back
-// to <p> via the lookup's `?? 'p'` at the call site; BULLET/ORDERED aren't
-// here because they're handled specially (grouped into <ul>/<ol><li>).
-const BLOCK_KIND_TAG = {
-  [BLOCK_H1]: 'h1',
-  [BLOCK_H2]: 'h2',
-  [BLOCK_H3]: 'h3',
-  [BLOCK_H4]: 'h4',
-  [BLOCK_H5]: 'h5',
-  [BLOCK_H6]: 'h6',
-  [BLOCK_QUOTE]: 'blockquote',
-  [BLOCK_CODE]: 'pre',
-};
-
-// tag -> kind for htmlToIR's block-level dispatch (the mapping table's
-// reverse direction). 'p' is listed explicitly (rather than falling through
-// to the generic "unknown container" path) so sibling <p> tags each close
-// out their own Block instead of merging into one running paragraph.
-const TAG_BLOCK_KIND = {
-  p: BLOCK_PARAGRAPH,
-  h1: BLOCK_H1,
-  h2: BLOCK_H2,
-  h3: BLOCK_H3,
-  h4: BLOCK_H4,
-  h5: BLOCK_H5,
-  h6: BLOCK_H6,
-  blockquote: BLOCK_QUOTE,
-  pre: BLOCK_CODE,
-};
-
-// tag -> mark bit for both directions: htmlToIR's inline descent (input
-// tolerates the <b>/<i> aliases per the spec's parsing bullet) and irToHtml's
-// nesting order below (output only ever emits the canonical strong/em/u/code).
-const TAG_MARK_BIT = {
-  strong: MARK_BOLD,
-  b: MARK_BOLD,
-  em: MARK_ITALIC,
-  i: MARK_ITALIC,
-  u: MARK_UNDERLINE,
-  code: MARK_CODE,
-};
-
-// Elements whose entire subtree (including all descendant text) must never
-// reach the IR — sanitization per the spec: <script>/<style> text is source
-// code/CSS, not document content, and must not become paste-visible text;
-// <head> is dropped defensively even though the browser paste path already
-// hands htmlToIR `doc.body`, not the full document.
-const SANITIZE_IGNORE_TAGS = new Set(['script', 'style', 'head']);
-
-function escapeHtml(text) {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
-// Nests strong>em>u>code (outermost to innermost, code closest to the text) —
-// a fixed order regardless of which bits are actually set, so the same
-// marks value always serializes to the same HTML (spec: "so round-trips are
-// stable").
-function inlineToHtml({ text, marks }) {
-  let html = escapeHtml(text);
-  const m = marks | 0;
-  if (m & MARK_CODE) html = `<code>${html}</code>`;
-  if (m & MARK_UNDERLINE) html = `<u>${html}</u>`;
-  if (m & MARK_ITALIC) html = `<em>${html}</em>`;
-  if (m & MARK_BOLD) html = `<strong>${html}</strong>`;
-  return html;
-}
-
-function inlinesToHtml(inlines) {
-  return inlines.map(inlineToHtml).join('');
-}
 
 // --- 1. selectionToIR --------------------------------------------------------
 
@@ -166,157 +74,10 @@ export function selectionToIR(editor, from, to) {
   return blocks;
 }
 
-// --- 2. irToHtml --------------------------------------------------------------
+// --- 2-4. serialize and parse live in clipboard-html.js / clipboard-parse.js
 
-// Consecutive BULLET (or ORDERED) blocks coalesce into one <ul>/<ol> — a run
-// of same-kind list blocks is exactly what selectionToIR/htmlToIR produce for
-// an actual <ul>/<ol>, so grouping them back up is what makes that round-trip
-// stable rather than emitting a fresh single-item list per line.
-export function irToHtml(blocks) {
-  const parts = [];
-  let i = 0;
-  while (i < blocks.length) {
-    const kind = blocks[i].kind;
-    if (kind === BLOCK_BULLET || kind === BLOCK_ORDERED) {
-      const tag = kind === BLOCK_BULLET ? 'ul' : 'ol';
-      const items = [];
-      while (i < blocks.length && blocks[i].kind === kind) {
-        items.push(`<li>${inlinesToHtml(blocks[i].inlines)}</li>`);
-        i++;
-      }
-      parts.push(`<${tag}>${items.join('')}</${tag}>`);
-    } else {
-      const tag = BLOCK_KIND_TAG[kind] ?? 'p';
-      parts.push(`<${tag}>${inlinesToHtml(blocks[i].inlines)}</${tag}>`);
-      i++;
-    }
-  }
-  return parts.join('');
-}
-
-// --- 3. irToText --------------------------------------------------------------
-
-// Block texts joined by '\n'; list items get a plain-text '- '/'N. ' prefix.
-// Numbering restarts whenever a non-ORDERED block breaks the run, matching
-// how a fresh <ol> would number from 1 (kept simple, lossless-enough per spec
-// — plain text can't distinguish "explicitly start=3" from "starts at 1").
-export function irToText(blocks) {
-  const lines = [];
-  let orderedIdx = 0;
-  for (const block of blocks) {
-    const text = block.inlines.map((inline) => inline.text).join('');
-    if (block.kind === BLOCK_BULLET) {
-      lines.push(`- ${text}`);
-      orderedIdx = 0;
-    } else if (block.kind === BLOCK_ORDERED) {
-      orderedIdx += 1;
-      lines.push(`${orderedIdx}. ${text}`);
-    } else {
-      orderedIdx = 0;
-      lines.push(text);
-    }
-  }
-  return lines.join('\n');
-}
-
-// --- 4. htmlToIR --------------------------------------------------------------
-
-function tagNameOf(node) {
-  const name = node.tagName ?? node.nodeName ?? '';
-  return typeof name === 'string' ? name.toLowerCase() : '';
-}
-
-// Real DOM nodeType constants. Fixtures/fakes built for tests only need to set
-// these two (per the spec: "construct a minimal fake DOM (plain objects with
-// nodeType/tagName/childNodes/textContent)" — node has no global DOMParser).
-const ELEMENT_NODE = 1;
-const TEXT_NODE = 3;
-
-// Walks a DOM tree and rebuilds it as Block[], per the mapping table. `rootNode`
-// is a parsed root, not an HTML string (the browser paste path runs the native
-// DOMParser itself and passes its `.body` in) — see view.js's _onPaste.
-export function htmlToIR(rootNode) {
-  const blocks = [];
-  let current = null;
-
-  function flush() {
-    if (current) blocks.push(current);
-    current = null;
-  }
-  function open(kind) {
-    flush();
-    current = { kind, inlines: [] };
-  }
-  function pushText(text, marks) {
-    if (!text) return;
-    if (!current) current = { kind: BLOCK_PARAGRAPH, inlines: [] };
-    current.inlines.push({ text, marks: marks | 0 });
-  }
-
-  // Inline content (already inside some Block): text becomes an Inline run
-  // carrying the marks accumulated from ancestor strong/em/u/code (and their
-  // b/i aliases); any other element (e.g. a bare <span>) is a transparent
-  // wrapper — descend without adding a bit. Never reads an attribute off
-  // `node`, only tagName/nodeType/childNodes/textContent (sanitization is
-  // structural, not a filter step).
-  function walkInline(node, marks) {
-    if (node.nodeType === TEXT_NODE) {
-      pushText(node.textContent ?? node.nodeValue ?? '', marks);
-      return;
-    }
-    if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
-    const tag = tagNameOf(node);
-    if (SANITIZE_IGNORE_TAGS.has(tag)) return;
-    const bit = TAG_MARK_BIT[tag] ?? 0;
-    for (const child of node.childNodes ?? []) walkInline(child, marks | bit);
-  }
-
-  // Block-level content: a recognized block tag opens a fresh Block; <ul>/<ol>
-  // expand their <li> children into one Block per item; a bare mark element
-  // (<strong> with no wrapping <p>) or bare text starts/continues an implicit
-  // paragraph (the "unknown/block-level elements fall back to PARAGRAPH"
-  // rule); anything else (a wrapper like <div>/<body>, or the fixture root
-  // itself) is transparent — descend into its children at the same level.
-  function walkBlock(node) {
-    if (node.nodeType === TEXT_NODE) {
-      const text = node.textContent ?? node.nodeValue ?? '';
-      if (!/\S/.test(text)) return; // whitespace-only text between block tags carries no content
-      pushText(text, 0);
-      return;
-    }
-    if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
-    const tag = tagNameOf(node);
-    if (SANITIZE_IGNORE_TAGS.has(tag)) return;
-
-    if (tag === 'ul' || tag === 'ol') {
-      flush();
-      const kind = tag === 'ul' ? BLOCK_BULLET : BLOCK_ORDERED;
-      for (const child of node.childNodes ?? []) {
-        if (tagNameOf(child) !== 'li') continue;
-        open(kind);
-        for (const grand of child.childNodes ?? []) walkInline(grand, 0);
-      }
-      flush();
-      return;
-    }
-    if (tag in TAG_BLOCK_KIND) {
-      open(TAG_BLOCK_KIND[tag]);
-      for (const child of node.childNodes ?? []) walkInline(child, 0);
-      flush();
-      return;
-    }
-    const bit = TAG_MARK_BIT[tag];
-    if (bit) {
-      for (const child of node.childNodes ?? []) walkInline(child, bit);
-      return;
-    }
-    for (const child of node.childNodes ?? []) walkBlock(child);
-  }
-
-  walkBlock(rootNode);
-  flush();
-  return blocks;
-}
+export { irToHtml, irToText, irToClipboardHtml } from './clipboard-html.js';
+export { htmlToIR, parseClipboardHtml, detectSource } from './clipboard-parse.js';
 
 // --- 5. textToIR --------------------------------------------------------------
 
@@ -334,61 +95,68 @@ export function textToIR(text) {
 // --- 6. applyIR ----------------------------------------------------------------
 
 // The paste apply: replace [from, to) with the IR's joined text in one
-// applyEdit, then layer block kinds and marks on top of the freshly-inserted
-// range. Capability-detected independently per feature (mirrors how view.js's
-// own setBlockKind()/blockKind() already guard `typeof editor.X ===
-// 'function'` at their call sites) rather than an all-or-nothing switch:
-// an editor with marks but not blocks (or vice versa) still gets whichever it
-// supports, degrading all the way to plain text only when NEITHER exists.
-//
-// Undo: the applyEdit + every setBlockKind/toggleMark call below are wrapped
-// in one beginUndoGroup()/endUndoGroup() transaction (capability-detected
-// like every other feature here), so a rich multi-block/multi-mark paste is
-// a single undo() press on a backend that supports grouping. A backend
-// without it (e.g. an older mock) falls back to its old per-call undo
-// granularity — degrading gracefully, same as the setBlockKind/toggleMark
-// detection above.
+// applyEdit, then layer block kinds and marks on top. Each block's start
+// comes from blocks() after the edit, never from counting separators: the
+// core turns each '\n' into a close and an open sentinel, the mock keeps
+// one newline, and arithmetic on either breaks on the other. A backend
+// without blocks() falls back to the one-unit separator. Every feature is
+// capability-detected, and the whole paste is one undo group where the
+// backend has grouping.
 export function applyIR(editor, from, to, blocks, author, timeMs) {
   if (from > to) [from, to] = [to, from];
-  const joinedText = blocks.map((block) => block.inlines.map((inline) => inline.text).join('')).join('\n');
-
+  const texts = blocks.map((block) => block.inlines.map((inline) => inline.text).join(''));
   const canGroup = typeof editor.beginUndoGroup === 'function' && typeof editor.endUndoGroup === 'function';
   if (canGroup) editor.beginUndoGroup();
   try {
-    // Baseline marks=0 for the whole insertion (the explicit sentinel value, not
-    // the -1/omitted "inherit" one _commitEdit uses for typed input): per-run
-    // marks are layered on afterward via toggleMark(on=true) only (step c below
-    // never turns a bit off), so starting from a clean slate is what makes
-    // "only emit on=true calls" correct — inheriting whatever marks sat at the
-    // paste point would otherwise leak onto runs whose IR marks don't include it.
-    editor.applyEdit(from, to, joinedText, author, timeMs, 0);
+    // Exact marks 0 for the whole insertion: per-run marks are only ever
+    // turned on below, so inheriting the paste point's marks would leak
+    // them onto runs that do not have them.
+    editor.applyEdit(from, to, texts.join('\n'), author, timeMs, 0);
 
     const canSetBlockKind = typeof editor.setBlockKind === 'function';
     const canToggleMark = typeof editor.toggleMark === 'function';
+    const starts = blockStarts(editor, from, texts);
 
-    let pos = from;
+    let end = from;
     for (let i = 0; i < blocks.length; i++) {
       const block = blocks[i];
-      const lineStart = pos;
-      if (canSetBlockKind && block.kind !== BLOCK_PARAGRAPH) {
+      const lineStart = starts[i];
+      if (canSetBlockKind && block.kind !== BLOCK_PARAGRAPH && block.kind !== undefined) {
         editor.setBlockKind(lineStart, lineStart, block.kind, author, timeMs);
       }
+      let pos = lineStart;
       for (const inline of block.inlines) {
-        const runFrom = pos;
         const runTo = pos + inline.text.length;
-        pos = runTo;
         const marks = inline.marks | 0;
-        if (canToggleMark && marks && runTo > runFrom) {
+        if (canToggleMark && marks && runTo > pos) {
           for (const bit of ALL_MARK_BITS) {
-            if (marks & bit) editor.toggleMark(runFrom, runTo, bit, true, author, timeMs);
+            if (marks & bit) editor.toggleMark(pos, runTo, bit, true, author, timeMs);
           }
         }
+        pos = runTo;
       }
-      if (i < blocks.length - 1) pos += 1; // the '\n' joining this block to the next
+      end = pos;
     }
-
-    return pos; // end of inserted content
+    return end; // end of inserted content
   } finally {
     if (canGroup) editor.endUndoGroup();
   }
+}
+
+function blockStarts(editor, from, texts) {
+  const n = texts.length;
+  if (typeof editor.blocks === 'function' && typeof editor.blockAt === 'function') {
+    const idx = editor.blockAt(from);
+    const rows = editor.blocks(idx, idx + n);
+    if (rows.length === n && rows.every((r) => typeof r.pos === 'number')) {
+      return rows.map((r, i) => (i === 0 ? from : r.pos));
+    }
+  }
+  const starts = [];
+  let pos = from;
+  for (let i = 0; i < n; i++) {
+    starts.push(pos);
+    pos += texts[i].length + 1;
+  }
+  return starts;
 }
