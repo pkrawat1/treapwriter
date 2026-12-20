@@ -1,0 +1,238 @@
+//! Malformed input must never take the server down: every bad frame gets an
+//! `error` reply and the same socket keeps working afterwards.
+
+mod common;
+
+use common::{Client, TestServer};
+use proptest::prelude::*;
+use serde_json::{json, Value};
+use std::time::Duration;
+use wordgard_core::{Batch, Editor, Step};
+use wordgard_server::doc::{DocCore, SubmitOutcome};
+use wordgard_server::protocol::{parse_client_msg, Seed, ServerMsg};
+use wordgard_server::Config;
+
+const BAD_BEFORE_JOIN: &[&str] = &[
+    "",
+    "not json",
+    "{",
+    "null",
+    "[]",
+    "42",
+    r#"{"type":"nope"}"#,
+    r#"{"no":"type"}"#,
+    r#"{"type":"submit","version":0,"steps":[]}"#,
+    r#"{"type":"presence","version":0,"anchor":0,"head":0}"#,
+    r#"{"type":"join","doc":"../../etc/passwd","client":"x","author":1}"#,
+    r#"{"type":"join","doc":"","client":"x","author":1}"#,
+    r#"{"type":"join","doc":"ok","client":"","author":1}"#,
+    r#"{"type":"join","doc":"ok","client":"x","author":70000}"#,
+    r#"{"type":"join","doc":"ok","client":"x","author":-1}"#,
+    r#"{"type":"join","doc":"ok","client":"x"}"#,
+    r#"{"type":"join","doc":7,"client":"x","author":1}"#,
+];
+
+fn bad_after_join(len: usize) -> Vec<String> {
+    vec![
+        r#"{"type":"submit"}"#.into(),
+        r#"{"type":"submit","version":0}"#.into(),
+        r#"{"type":"submit","version":0,"steps":[]}"#.into(),
+        r#"{"type":"submit","version":0,"steps":"x"}"#.into(),
+        r#"{"type":"submit","version":0,"steps":[{"bogus":1}]}"#.into(),
+        r#"{"type":"submit","version":-3,"steps":[]}"#.into(),
+        r#"{"type":"submit","version":1.5,"steps":[]}"#.into(),
+        // Spans more or fewer units than the document has.
+        json!({"type":"submit","version":0,"steps":[{"replace":{"sections":[{"retain": len + 5}]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"replace":{"sections":[{"retain": 1}]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"replace":{"sections":[{"retain": u64::MAX},{"retain": u64::MAX}]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"mark":{"from":0,"to":len + 1,"mark":1,"on":true,"prev":[]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"mark":{"from":2,"to":1,"mark":1,"on":true,"prev":[]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"mark":{"from":0,"to":1,"mark":3,"on":true,"prev":[]}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"block":{"openPos":len,"kind":1,"prev":0}}]}).to_string(),
+        json!({"type":"submit","version":0,"steps":[{"block":{"openPos":0,"kind":300,"prev":0}}]}).to_string(),
+        r#"{"type":"presence","version":999,"anchor":0,"head":0}"#.into(),
+        r#"{"type":"presence","version":0,"anchor":"a","head":0}"#.into(),
+        r#"{"type":"join","doc":"other","client":"y","author":1}"#.into(),
+    ]
+}
+
+async fn expect_error(c: &mut Client, frame: &str) {
+    c.send_raw(frame).await;
+    loop {
+        match c.recv(Duration::from_secs(2)).await {
+            Some(ServerMsg::Error { .. }) => return,
+            Some(ServerMsg::Presence(_) | ServerMsg::Leave { .. }) => continue,
+            other => panic!("frame {frame:?}: expected an error, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_frames_get_errors_and_the_socket_keeps_working() {
+    let server = TestServer::start(Config::default());
+    let url = server.url();
+
+    let mut raw = Client::new("raw", 1, "robust");
+    // The pre-join table goes over a bare socket that never joins.
+    {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+            .await
+            .unwrap();
+        for frame in BAD_BEFORE_JOIN {
+            ws.send(Message::Text(frame.to_string())).await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("no reply to {frame:?}"))
+                .unwrap()
+                .unwrap();
+            let msg: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+            assert_eq!(msg["type"], "error", "frame {frame:?} got {msg}");
+        }
+        ws.send(Message::Binary(vec![1, 2, 3])).await.unwrap();
+        let reply = ws.next().await.unwrap().unwrap();
+        assert!(reply.to_text().unwrap().contains("binary"));
+    }
+
+    raw.connect(&url).await;
+    let len = raw.editor.len();
+    for frame in bad_after_join(len) {
+        expect_error(&mut raw, &frame).await;
+    }
+    // Still a working session: a real edit goes through.
+    raw.editor.apply_edit(1, 1, "still alive", 1, 1.0, None);
+    raw.submit().await;
+    raw.pump(Duration::from_millis(200)).await;
+    assert!(raw.idle());
+    let snap = server.snapshot("robust").await;
+    assert_eq!(snap["version"], 1);
+    assert!(snap["text"].as_str().unwrap().contains("still alive"));
+}
+
+fn seed() -> Seed {
+    Seed {
+        text: "alpha\nbeta gamma\ndelta".into(),
+        author: 0,
+    }
+}
+
+/// Replays only the accepted batches into a fresh editor; the server's own
+/// editor must match it after any sequence of good and bad submits.
+fn replayed_hash(accepted: &[Batch]) -> String {
+    let s = seed();
+    let mut e = Editor::new();
+    e.load(&s.text, s.author);
+    for b in accepted {
+        e.collab_receive(b.clone(), false, &[]);
+    }
+    format!("{:016x}", e.doc_hash())
+}
+
+fn arb_text() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop_oneof![
+            Just('a'),
+            Just('Z'),
+            Just('\n'),
+            Just('\u{FDD0}'),
+            Just('\u{FDD1}'),
+            Just('é'),
+            Just('😀'),
+        ],
+        0..6,
+    )
+    .prop_map(|v| v.into_iter().collect())
+}
+
+/// A raw step whose shape is plausible: section lengths are random, so some
+/// pass the length precheck and reach the core with arbitrary deleted text,
+/// sentinels and spans.
+fn arb_step() -> impl Strategy<Value = Value> {
+    let section = prop_oneof![
+        (0usize..40).prop_map(|n| json!({ "retain": n })),
+        (
+            arb_text(),
+            arb_text(),
+            prop::collection::vec((0usize..6, 0u16..4), 0..3)
+        )
+            .prop_map(|(i, d, spans)| {
+                json!({ "replace": { "insert": i, "deleted": d, "deletedSpans": spans } })
+            }),
+    ];
+    prop_oneof![
+        prop::collection::vec(section, 0..5).prop_map(|s| json!({ "replace": { "sections": s } })),
+        (0usize..40, 0usize..40, 0u8..20, any::<bool>()).prop_map(|(f, t, m, on)| {
+            json!({ "mark": { "from": f, "to": t, "mark": m, "on": on, "prev": [[t.saturating_sub(f), false]] } })
+        }),
+        (0usize..40, 0u8..20, 0u8..20).prop_map(|(p, k, pr)| json!({ "block": { "openPos": p, "kind": k, "prev": pr } })),
+    ]
+}
+
+/// A step that always spans the document exactly, with random replaced text:
+/// the length precheck passes, so this probes the core's tolerance.
+fn fitting_replace(len: usize, a: f64, b: f64, ins: &str, sentinels: bool) -> Value {
+    let a = ((len as f64) * a) as usize;
+    let b = ((len as f64) * b) as usize;
+    let (from, to) = (a.min(b).min(len), a.max(b).min(len));
+    let filler = if sentinels { '\u{FDD1}' } else { 'q' };
+    let deleted: String = std::iter::repeat(filler).take(to - from).collect();
+    let mut sections = vec![];
+    if from > 0 {
+        sections.push(json!({ "retain": from }));
+    }
+    sections.push(json!({ "replace": { "insert": ins, "deleted": deleted, "deletedSpans": [] } }));
+    if len > to {
+        sections.push(json!({ "retain": len - to }));
+    }
+    json!({ "replace": { "sections": sections } })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn parse_never_panics_on_arbitrary_text(s in ".{0,200}") {
+        let _ = parse_client_msg(&s);
+    }
+
+    #[test]
+    fn parse_never_panics_on_json_shaped_text(
+        t in prop_oneof![Just("join"), Just("submit"), Just("presence"), Just("ping"), Just("x")],
+        v in any::<i64>(),
+        steps in prop::collection::vec(arb_step(), 0..4),
+    ) {
+        let frame = json!({ "type": t, "version": v, "steps": steps, "doc": "d", "client": "c", "author": v, "anchor": v, "head": v });
+        let _ = parse_client_msg(&frame.to_string());
+    }
+
+    #[test]
+    fn submits_of_random_steps_never_panic_and_keep_the_doc_consistent(
+        batches in prop::collection::vec(prop::collection::vec(arb_step(), 1..4), 1..8),
+        fits in prop::collection::vec((0.0..=1.0f64, 0.0..=1.0f64, arb_text(), any::<bool>()), 0..6),
+    ) {
+        let mut doc = DocCore::new(seed());
+        let mut accepted: Vec<Batch> = Vec::new();
+        let total = batches.len() + fits.len();
+        let mut batches = batches.into_iter();
+        let mut fits = fits.into_iter();
+        for i in 0..total {
+            let raw = if i % 2 == 1 { fits.next() } else { None }
+                .map(|(a, b, ins, sent)| vec![fitting_replace(doc.len(), a, b, &ins, sent)])
+                .or_else(|| batches.next())
+                .or_else(|| fits.next().map(|(a, b, ins, sent)| vec![fitting_replace(doc.len(), a, b, &ins, sent)]))
+                .unwrap_or_default();
+            let frame = json!({ "type": "submit", "version": doc.version(), "steps": raw }).to_string();
+            let Ok(wordgard_server::protocol::ClientMsg::Submit { version, steps }) = parse_client_msg(&frame) else {
+                continue;
+            };
+            let steps: Vec<Step> = steps;
+            match doc.submit("fuzz", 1, version, steps) {
+                SubmitOutcome::Accepted(msg) => { eprintln!("STAT accepted"); accepted.push(msg.batch); }
+                SubmitOutcome::Rejected(w) => eprintln!("STAT rejected {}", if w.contains("apply") {"PANIC"} else {"pre"}),
+                _ => eprintln!("STAT stale"),
+            }
+        }
+        prop_assert_eq!(doc.doc_hash(), replayed_hash(&accepted));
+    }
+}
