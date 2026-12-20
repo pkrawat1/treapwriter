@@ -71,8 +71,9 @@ export class SelectionHistory {
     const next = () => mapped[i++];
     for (const list of [this.done, this.undone]) {
       for (const r of list) {
-        r.before = { anchor: next(), head: next() };
-        r.after = { anchor: next(), head: next() };
+        // `cells` marks a cell selection to bring back (cell-selection.js).
+        r.before = { anchor: next(), head: next(), ...(r.before.cells && { cells: true }) };
+        r.after = { anchor: next(), head: next(), ...(r.after.cells && { cells: true }) };
       }
     }
     const run = this.run;

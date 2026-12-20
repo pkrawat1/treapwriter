@@ -19,6 +19,7 @@ import { nativeTableOp } from '../table-native.js';
 import { CellSelection } from './cell-selection.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
+import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { computeIslandCharRange } from '../view.js';
 import { HeightMap } from '../canvas/heightmap.js';
@@ -362,7 +363,7 @@ export class DomView {
   // before/after selections for undo. `result.shape` marks a lone plain
   // edit the core may merge into the previous undo entry.
   _run(fn, kind = 'edit') {
-    const before = { ...this.sel };
+    const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
     const ctx = this._ctx();
     if (this._heights) this._spliceHint = this._blockSpan(before);
     const result = fn(ctx);
@@ -395,6 +396,7 @@ export class DomView {
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(true);
+    if (sel.cells) this.cells.restore(sel);
     this._scrollSelectionIntoView();
     this.onChange({ kind });
     this.onSelectionChange(this.getSelection());
@@ -586,7 +588,6 @@ export class DomView {
     e.preventDefault();
     this._pasteSeen = true;
     this._syncSelFromDom();
-    this.cells.beforePaste();
     const { from, to } = this._range();
     this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
   }
@@ -619,10 +620,13 @@ export class DomView {
     const asPlain = plain || pastesAsPlain(this.index, from);
     const { ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText });
     if (files.length) {
+      this.cells.beforePaste();
       this._insertImageFiles(files);
       return;
     }
     if (!ir.length) return;
+    if (pasteIntoCells(this, ir)) return;
+    if (this.cells.beforePaste()) ({ from, to } = this._range());
     this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
   }
 
