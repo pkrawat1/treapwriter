@@ -1,0 +1,292 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: #1f2328;
+  background: #eef0f3;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #fff;
+  border-bottom: 1px solid #d0d7de;
+}
+
+.toolbar button,
+.toolbar select {
+  font: inherit;
+  min-width: 30px;
+  padding: 3px 8px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  background: #f6f8fa;
+  color: inherit;
+  cursor: pointer;
+}
+
+.toolbar button.active {
+  background: #dbe9ff;
+  border-color: #5b8def;
+}
+
+.toolbar .sep {
+  width: 1px;
+  height: 20px;
+  background: #d0d7de;
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #eef0f3;
+  font-size: 12px;
+}
+
+.badge.wasm {
+  background: #d8f5df;
+}
+
+.badge.mock {
+  background: #fff1c2;
+}
+
+.stats {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #57606a;
+}
+
+.wg-scroller {
+  flex: 1;
+  overflow: auto;
+}
+
+/* The page is the positioning context for the table toolbar, so the
+   toolbar scrolls with the text instead of being re-placed on scroll. */
+.wg-page {
+  position: relative;
+  max-width: 816px;
+  margin: 24px auto 48px;
+  padding: 56px 72px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  min-height: calc(100% - 72px);
+}
+
+.wg-dom {
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  font: 16px/1.55 Georgia, 'Times New Roman', serif;
+  caret-color: #1a56db;
+  tab-size: 4;
+}
+
+.wg-dom > *:first-child {
+  margin-top: 0;
+}
+
+.wg-dom p,
+.wg-dom li,
+.wg-dom blockquote {
+  margin: 0 0 0.5em;
+}
+
+.wg-dom h1,
+.wg-dom h2,
+.wg-dom h3,
+.wg-dom h4,
+.wg-dom h5,
+.wg-dom h6 {
+  margin: 0.9em 0 0.35em;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  line-height: 1.25;
+}
+
+.wg-dom h1 {
+  font-size: 2em;
+}
+
+.wg-dom h2 {
+  font-size: 1.5em;
+}
+
+.wg-dom h3 {
+  font-size: 1.25em;
+}
+
+.wg-dom ul,
+.wg-dom ol {
+  margin: 0 0 0.5em;
+  padding-left: 1.6em;
+}
+
+.wg-dom ul > li,
+.wg-dom ol > li {
+  margin-bottom: 0.15em;
+}
+
+/* Each quote or code line is its own block; consecutive ones read as one. */
+.wg-dom blockquote {
+  margin: 0;
+  padding: 0.1em 0 0.1em 14px;
+  border-left: 3px solid #c8ced6;
+  color: #444c56;
+}
+
+.wg-dom blockquote:not(:has(+ blockquote)) {
+  margin-bottom: 0.5em;
+}
+
+.wg-dom pre {
+  margin: 0;
+  padding: 0 12px;
+  background: #f6f8fa;
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}
+
+.wg-dom pre:not(:has(+ pre)) {
+  margin-bottom: 0.5em;
+  padding-bottom: 6px;
+}
+
+.wg-dom :not(pre) + pre,
+.wg-dom pre:first-child {
+  padding-top: 6px;
+}
+
+.wg-dom code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.wg-dom :not(pre) > code {
+  padding: 0.1em 0.3em;
+  background: #eff1f3;
+  border-radius: 3px;
+}
+
+/* Tables sit in normal flow. The top margin is the room the table toolbar
+   uses, so the toolbar never covers text. */
+.wg-dom table.wg-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 34px 0 12px;
+}
+
+.wg-dom table.wg-table td {
+  border: 1px solid #c8ced6;
+  padding: 4px 8px;
+  vertical-align: top;
+  min-width: 2em;
+}
+
+.wg-dom td > p,
+.wg-dom td > li {
+  margin: 0;
+}
+
+.wg-dom .wg-atom-block {
+  margin: 0.4em 0 0.6em;
+}
+
+.wg-dom img.wg-image {
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.wg-dom .wg-image-missing {
+  display: inline-block;
+  padding: 16px 24px;
+  background: #eef0f3;
+  color: #57606a;
+  font: 13px system-ui, sans-serif;
+}
+
+.wg-dom .wg-math {
+  display: inline-block;
+  padding: 2px 8px;
+  font: italic 18px 'Times New Roman', serif;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.wg-math-seq {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.wg-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+.wg-math-frac-num,
+.wg-math-frac-den {
+  padding: 0 2px;
+}
+
+.wg-math-frac-den {
+  border-top: 1px solid currentColor;
+}
+
+.wg-math-sqrt-arg {
+  border-top: 1px solid currentColor;
+}
+
+.wg-dom [data-wg-atom]::selection {
+  background: transparent;
+}
+
+.wg-spacer {
+  pointer-events: none;
+}
+
+.wg-table-toolbar {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  font: 12px system-ui, sans-serif;
+  user-select: none;
+}
+
+.wg-table-toolbar[hidden] {
+  display: none;
+}
+
+.wg-table-toolbar button {
+  font: inherit;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.wg-table-toolbar button:hover {
+  background: #eef0f3;
+}

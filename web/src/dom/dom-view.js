@@ -1,0 +1,995 @@
+// contentEditable editing surface over the wordgard core (see
+// docs/superpowers/specs/2026-12-20-dom-view-design.md). The core is the only
+// source of truth: cancellable input is prevented and applied to it, then
+// the touched blocks re-render and the DOM selection is put back from the
+// model. Composition and any DOM change the view did not make are read back
+// from the DOM, diffed against the model and applied as an edit.
+import { ModelIndex, fetchRows, bisectLeaf, SOFT_BREAK, TABLE, ROW, CELL, PARAGRAPH } from './model.js';
+import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows } from './render.js';
+import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
+import {
+  insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
+  activeMarksIn, insertTableAt, pasteBlocks, rangeToIR,
+} from './commands.js';
+import { SelectionHistory } from './history.js';
+import { textDelta, tableModel } from '../plugins/table-model.js';
+import * as tableOps from '../plugins/table-ops.js';
+import { htmlToIR, textToIR, irToHtml, irToText } from '../clipboard.js';
+import { computeIslandCharRange } from '../view.js';
+import { HeightMap } from '../canvas/heightmap.js';
+import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
+
+const UNDO_COALESCE_MS = 500;
+const ESTIMATED_BLOCK_PX = 30;
+const OVERSCAN_PX = 900;
+const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
+
+export function isMac() {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
+}
+
+function keyCombo(e) {
+  const parts = [];
+  if (isMac() ? e.metaKey : e.ctrlKey) parts.push('Mod');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.altKey) parts.push('Alt');
+  parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key);
+  return parts.join('-');
+}
+
+// Mod-B/I/U through the same keymap surface plugins use, like view.js.
+const formattingKeymap = {
+  name: 'formatting-keymap',
+  keymap: {
+    'Mod-b': (view) => view.toggleMark(MARK_BOLD),
+    'Mod-i': (view) => view.toggleMark(MARK_ITALIC),
+    'Mod-u': (view) => view.toggleMark(MARK_UNDERLINE),
+    'Mod-e': (view) => view.toggleMark(MARK_CODE),
+  },
+};
+
+const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
+const FORWARD_DELETES = new Set(['deleteContentForward', 'deleteWordForward', 'deleteSoftLineForward', 'deleteHardLineForward']);
+const RANGE_DELETES = new Set(['deleteByCut', 'deleteContent', 'deleteEntireSoftLine']);
+const DATA_INSERTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromYank', 'insertFromPasteAsQuotation']);
+const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatUnderline: MARK_UNDERLINE };
+const NAV_KEY = /^(Shift-)?(Mod-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
+
+export class DomView {
+  constructor(root, editor, opts = {}) {
+    this.root = root;
+    this.doc = root.ownerDocument;
+    this.editor = editor;
+    this.index = new ModelIndex(editor);
+    this.model = this.index.model;
+    this._author = opts.authorId ?? (() => 1);
+    this.scroller = opts.scroller ?? root.parentElement;
+    this.virtualizeAbove = opts.virtualizeAbove ?? 2000;
+    this.onChange = opts.onChange ?? (() => {});
+    this.onSelectionChange = opts.onSelectionChange ?? (() => {});
+    this.onRender = opts.onRender ?? (() => {});
+    this.rows = [];
+    this.leaves = [];
+    this.sel = { anchor: 0, head: 0 };
+    this.stickyMarks = null;
+    this.history = new SelectionHistory({ coalesceMs: UNDO_COALESCE_MS });
+    this._plugins = [formattingKeymap];
+    this.composing = null;
+    this._lastDomSel = null;
+    this._heights = null;
+    this._ranges = [];
+    this._rendering = false;
+    this.stats = { lastInputMs: 0, inputMs: [], lastRenderMs: 0, renders: 0, rebuiltLeaves: 0 };
+    if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
+
+    root.setAttribute('contenteditable', 'true');
+    root.setAttribute('role', 'textbox');
+    root.setAttribute('aria-multiline', 'true');
+    root.spellcheck = true;
+    root.classList.add('wg-dom');
+
+    this._observer = new MutationObserver((records) => this._onMutations(records));
+    this._bind();
+    this._sync();
+    this._observer.observe(root, { childList: true, characterData: true, subtree: true });
+    const first = this.leaves[0];
+    if (first) this.sel = { anchor: first.start, head: first.start };
+  }
+
+  // --- public surface (also what the input-rule and table-ops plugins call)
+
+  authorId() {
+    return this._author();
+  }
+
+  use(plugin) {
+    this._plugins.push(plugin);
+    return this;
+  }
+
+  focus() {
+    this.root.focus({ preventScroll: true });
+    this._restoreSelection(true);
+  }
+
+  getSelection() {
+    return { ...this.sel };
+  }
+
+  setSelection(anchor, head = anchor) {
+    this.sel = { anchor, head };
+    this._ensureRendered();
+    this.sel = this._normalizeSel(this.sel);
+    this.stickyMarks = null;
+    this._restoreSelection(true);
+    this._scrollSelectionIntoView();
+    this.onSelectionChange(this.getSelection());
+  }
+
+  setCaret(pos) {
+    this.setSelection(pos, pos);
+  }
+
+  // Re-reads the rendered window from the core. Plugins call this after
+  // changing the editor directly.
+  refresh() {
+    this._sync();
+    this.sel = this._normalizeSel(this.sel);
+    this._restoreSelection(false);
+  }
+
+  notifyChange(kind = 'edit') {
+    if (this._ruleBefore) {
+      this.history.record({ before: this._ruleBefore, after: { ...this.sel } });
+      this._ruleBefore = null;
+    }
+    this.onChange({ kind });
+  }
+
+  islandCharRange(firstIdx, span) {
+    return computeIslandCharRange(this.editor, { firstIdx }, { length: span });
+  }
+
+  destroy() {
+    this._observer.disconnect();
+    for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
+  }
+
+  activeMarks() {
+    const { from, to } = this._range();
+    if (from === to) return this.stickyMarks ?? this.editor.marksAt(from);
+    return activeMarksIn(this.index, from, to);
+  }
+
+  activeBlockKind() {
+    const leaf = this._leafRowAt(this.sel.head) ?? this.index.leafAt(this.sel.head);
+    return leaf ? leaf.kind : PARAGRAPH;
+  }
+
+  // Empty selection arms or disarms the mark for the next typed text, as
+  // in every word processor; a range toggles it over the whole range.
+  toggleMark(bit) {
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    if (from === to) {
+      const base = this.stickyMarks ?? this.editor.marksAt(from);
+      this.stickyMarks = base & bit ? base & ~bit : base | bit;
+      this.onSelectionChange(this.getSelection());
+      return true;
+    }
+    this._run((ctx) => toggleMarkRange(ctx, from, to, bit), 'mark');
+    return true;
+  }
+
+  setBlockKind(kind) {
+    const { from, to } = this._range();
+    this._run((ctx) => setKind(ctx, from, to, kind), 'block');
+  }
+
+  insertTable(rows, cols) {
+    this._run((ctx) => insertTableAt(ctx, this.sel.head, rows, cols), 'block');
+  }
+
+  undo() {
+    this._flushComposition();
+    const pos = this.editor.undo();
+    if (pos === -1) return false;
+    const r = this.history.undo();
+    this._afterHistory(r ? r.before : { anchor: pos, head: pos }, 'undo');
+    return true;
+  }
+
+  redo() {
+    this._flushComposition();
+    const pos = this.editor.redo();
+    if (pos === -1) return false;
+    const r = this.history.redo();
+    this._afterHistory(r ? r.after : { anchor: pos, head: pos }, 'redo');
+    return true;
+  }
+
+  // Model position <-> DOM point, for tests and overlays.
+  posToDom(pos) {
+    const leaf = this._leafRowAt(pos);
+    if (!leaf || !leaf.el) return null;
+    return pointInLeaf(leaf.el, Math.max(0, Math.min(leaf.len, pos - leaf.start)));
+  }
+
+  domToPos(node, offset) {
+    return this._posFromDom(node, offset);
+  }
+
+  // The table holding the selection, as {table row, grid of cells (each
+  // {row, leaves}), here: {r, c}}, or null.
+  tableAtSelection() {
+    return this._tableAt(this._leafRowAt(this.sel.head));
+  }
+
+  // Row and column ops through table-ops.js. Each cell's paragraphs are
+  // joined by '\n' so the rebuild splits them back into paragraphs.
+  tableOp(op, at, cross) {
+    this._syncSelFromDom();
+    const t = this.tableAtSelection();
+    if (!t) return null;
+    const entries = this.rows.slice(t.rowIndex).filter((r) => !r.spacer);
+    const model = tableModel(entries, 0);
+    model.grid.forEach((row, r) => row.forEach((cell, c) => {
+      if (cell) cell.text = (t.grid[r]?.[c]?.leaves ?? []).map((l) => l.text).join('\n');
+    }));
+    const here = t.here ?? { r: 0, c: 0 };
+    const before = { ...this.sel };
+    const crossDefault = /Row$/.test(op) ? here.c : here.r;
+    const res = tableOps[op](this, model, t.table.idx, at ?? (/Row$/.test(op) ? here.r : here.c), cross ?? crossDefault);
+    this.history.record({ before, after: { anchor: res.caretPos, head: res.caretPos } });
+    this._afterHistory({ anchor: res.caretPos, head: res.caretPos }, 'block');
+    return res;
+  }
+
+  // --- events
+
+  _bind() {
+    this._listeners = [];
+    const on = (target, type, fn, opts) => {
+      const bound = fn.bind(this);
+      target.addEventListener(type, bound, opts);
+      this._listeners.push([target, type, bound, opts]);
+    };
+    on(this.root, 'beforeinput', this._onBeforeInput);
+    on(this.root, 'keydown', this._onKeyDown);
+    on(this.root, 'compositionstart', this._onCompositionStart);
+    on(this.root, 'compositionend', this._onCompositionEnd);
+    on(this.root, 'paste', this._onPaste);
+    on(this.root, 'copy', this._onCopy);
+    on(this.root, 'cut', this._onCut);
+    on(this.root, 'dragstart', (e) => e.preventDefault());
+    on(this.doc, 'selectionchange', this._onSelectionChange);
+    if (this.scroller) on(this.scroller, 'scroll', this._onScroll, { passive: true });
+  }
+
+  _ctx() {
+    const time = Date.now();
+    return { editor: this.editor, index: this.index, author: this.authorId(), time, now: () => time };
+  }
+
+  _range() {
+    const { anchor, head } = this.sel;
+    return { from: Math.min(anchor, head), to: Math.max(anchor, head) };
+  }
+
+  _marksArg() {
+    return this.stickyMarks ?? -1;
+  }
+
+  // Runs a command, re-renders, restores the selection and records the
+  // before/after selections for undo. `result.shape` marks a lone plain
+  // edit the core may merge into the previous undo entry.
+  _run(fn, kind = 'edit') {
+    const before = { ...this.sel };
+    const ctx = this._ctx();
+    if (this._heights) this._spliceHint = this._blockSpan(before);
+    const result = fn(ctx);
+    if (!result) return false;
+    this.sel = { anchor: result.anchor, head: result.head };
+    this._sync();
+    this.sel = this._normalizeSel(this.sel);
+    if (!result.selectOnly) {
+      this.history.record({ before, after: { ...this.sel }, shape: result.shape ?? null, author: ctx.author, time: ctx.time });
+      this.stickyMarks = null;
+    }
+    this._restoreSelection(true);
+    this._scrollSelectionIntoView();
+    if (!result.selectOnly) this.onChange({ kind });
+    this.onSelectionChange(this.getSelection());
+    return true;
+  }
+
+  _blockSpan(sel) {
+    const a = this.editor.blockAt(Math.min(sel.anchor, sel.head));
+    const b = this.editor.blockAt(Math.max(sel.anchor, sel.head));
+    return [Math.max(0, a - 1), b + 1];
+  }
+
+  _afterHistory(sel, kind) {
+    this.stickyMarks = null;
+    const len = this.editor.len();
+    this.sel = { anchor: Math.min(sel.anchor, len), head: Math.min(sel.head, len) };
+    this._sync();
+    this._ensureRendered();
+    this.sel = this._normalizeSel(this.sel);
+    this._restoreSelection(true);
+    this._scrollSelectionIntoView();
+    this.onChange({ kind });
+    this.onSelectionChange(this.getSelection());
+  }
+
+  _onBeforeInput(e) {
+    const type = e.inputType;
+    if (type === 'insertCompositionText' || e.isComposing || this.composing) return;
+    const t0 = performance.now();
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    let handled = true;
+    let typed = false;
+    if (type === 'insertText') {
+      const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
+      typed = this._run((ctx) => insertText(ctx, from, to, text, this._marksArg())) && text.length > 0;
+    } else if (type === 'insertReplacementText') {
+      // Spellcheck and autocorrect name the word they replace in the
+      // target range; the selection is often just a caret beside it.
+      const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+      const [a, b] = this._targetRange(e) ?? [from, to];
+      this._run((ctx) => insertText(ctx, a, b, text));
+    } else if (type === 'insertParagraph') {
+      this._run((ctx) => splitBlock(ctx, from, to), 'block');
+    } else if (type === 'insertLineBreak') {
+      this._run((ctx) => softBreak(ctx, from, to));
+    } else if (BACKWARD_DELETES.has(type) || FORWARD_DELETES.has(type) || RANGE_DELETES.has(type)) {
+      const hint = this._targetRange(e);
+      if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
+      else if (BACKWARD_DELETES.has(type)) this._run((ctx) => deleteBackward(ctx, from, hint));
+      else if (FORWARD_DELETES.has(type)) this._run((ctx) => deleteForward(ctx, from, hint));
+      else if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
+    } else if (type === 'deleteByDrag') {
+      const hint = this._targetRange(e);
+      if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
+    } else if (type === 'historyUndo') {
+      this.undo();
+    } else if (type === 'historyRedo') {
+      this.redo();
+    } else if (type in FORMAT_MARKS) {
+      this.toggleMark(FORMAT_MARKS[type]);
+    } else if (DATA_INSERTS.has(type)) {
+      const hint = type === 'insertFromDrop' ? this._targetRange(e) : null;
+      const [a, b] = hint ?? [from, to];
+      this._insertDataTransfer(e.dataTransfer, a, b, e.data);
+    } else if (!e.cancelable) {
+      // Nothing to prevent; the mutation observer reads the result back.
+      handled = false;
+    }
+    if (handled) e.preventDefault();
+    if (typed) this._runInputRules();
+    this._recordInputTime(t0);
+  }
+
+  _recordInputTime(t0) {
+    const ms = performance.now() - t0;
+    this.stats.lastInputMs = ms;
+    this.stats.inputMs.push(ms);
+    if (this.stats.inputMs.length > 1000) this.stats.inputMs.shift();
+  }
+
+  _targetRange(e) {
+    const ranges = typeof e.getTargetRanges === 'function' ? e.getTargetRanges() : [];
+    if (!ranges.length) return null;
+    const r = ranges[0];
+    const a = this._posFromDom(r.startContainer, r.startOffset);
+    const b = this._posFromDom(r.endContainer, r.endOffset);
+    if (a === null || b === null) return null;
+    return [Math.min(a, b), Math.max(a, b)];
+  }
+
+  _onKeyDown(e) {
+    if (e.isComposing) return;
+    // keyCode 229 precedes an IME composition. Starting one over a
+    // selection would let the browser delete across block elements, so the
+    // model deletes the selection first and the composition starts at a caret.
+    if (e.keyCode === 229) {
+      this._syncSelFromDom();
+      const { from, to } = this._range();
+      if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
+      return;
+    }
+    const combo = keyCombo(e);
+    for (const plugin of this._plugins) {
+      const handler = plugin.keymap?.[combo];
+      if (handler) {
+        this._syncSelFromDom();
+        if (handler(this, e)) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+    if (combo === 'Mod-z') {
+      e.preventDefault();
+      this.undo();
+    } else if (combo === 'Mod-Shift-z' || combo === 'Mod-y') {
+      e.preventDefault();
+      this.redo();
+    } else if (combo === 'Tab' || combo === 'Shift-Tab') {
+      e.preventDefault();
+      this._syncSelFromDom();
+      if (!this._tabInTable(combo === 'Shift-Tab') && combo === 'Tab') {
+        const { from, to } = this._range();
+        this._run((ctx) => insertText(ctx, from, to, '\t', this._marksArg()));
+      }
+    } else if (combo === 'Mod-a') {
+      e.preventDefault();
+      const first = this.index.firstLeaf();
+      const last = this.index.lastLeaf();
+      if (first && last) this.setSelection(first.start, last.start + last.len);
+    } else if (this._heights && NAV_KEY.test(combo)) {
+      if (this._prepareNavigation(combo)) e.preventDefault();
+    }
+  }
+
+  // --- tables
+
+  _tableAt(leaf) {
+    if (!leaf || leaf.depth === 0) return null;
+    const rows = this.rows;
+    let t = rows.indexOf(leaf);
+    while (t >= 0 && !(rows[t].kind === TABLE && !rows[t].leaf && rows[t].depth < leaf.depth)) t--;
+    if (t < 0) return null;
+    const table = rows[t];
+    const grid = [];
+    let cellRow = null;
+    let cell = null;
+    let here = null;
+    for (let j = t + 1; j < rows.length && !rows[j].spacer && rows[j].depth > table.depth; j++) {
+      const r = rows[j];
+      if (!r.leaf && r.kind === ROW && r.depth === table.depth + 1) grid.push((cellRow = []));
+      else if (!r.leaf && r.kind === CELL && r.depth === table.depth + 2 && cellRow) cellRow.push((cell = { row: r, leaves: [] }));
+      else if (r.leaf && cell) {
+        cell.leaves.push(r);
+        if (r === leaf) here = { r: grid.length - 1, c: cellRow.length - 1 };
+      }
+    }
+    return { table, rowIndex: t, grid, here };
+  }
+
+  // Tab and Shift+Tab move between cells and select the cell's text, as in
+  // Word, CKEditor and ProseMirror; Tab in the last cell adds a row.
+  _tabInTable(back) {
+    const t = this.tableAtSelection();
+    if (!t || !t.here) return false;
+    const cols = Math.max(...t.grid.map((r) => r.length));
+    const k = t.here.r * cols + t.here.c + (back ? -1 : 1);
+    if (k < 0) return true;
+    if (k >= t.grid.length * cols) {
+      if (!back) this.tableOp('insertRow', t.grid.length, 0);
+      return true;
+    }
+    const cell = t.grid[Math.floor(k / cols)]?.[k % cols];
+    if (!cell || !cell.leaves.length) return true;
+    const first = cell.leaves[0];
+    const last = cell.leaves[cell.leaves.length - 1];
+    this.setSelection(first.start, last.start + last.len);
+    return true;
+  }
+
+  // --- clipboard
+
+  _onPaste(e) {
+    e.preventDefault();
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    this._insertDataTransfer(e.clipboardData, from, to);
+  }
+
+  _insertDataTransfer(dt, from, to, fallbackText) {
+    const html = dt?.getData('text/html');
+    let blocks = null;
+    if (html) blocks = htmlToIR(new DOMParser().parseFromString(html, 'text/html').body);
+    if (!blocks || !blocks.length) {
+      const text = (dt?.getData('text/plain') || fallbackText || '').replace(/\r\n?/g, '\n');
+      if (!text) return;
+      blocks = textToIR(text);
+    }
+    this._run((ctx) => pasteBlocks(ctx, from, to, blocks), 'paste');
+  }
+
+  _writeClipboard(e) {
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    if (from === to) return false;
+    const ir = rangeToIR(this.index, from, to);
+    e.clipboardData.setData('text/html', irToHtml(ir));
+    e.clipboardData.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
+    e.preventDefault();
+    return true;
+  }
+
+  _onCopy(e) {
+    this._writeClipboard(e);
+  }
+
+  _onCut(e) {
+    if (!this._writeClipboard(e)) return;
+    const { from, to } = this._range();
+    this._run((ctx) => deleteRange(ctx, from, to), 'cut');
+  }
+
+  // --- input rules (markdown shortcuts from the plugin layer)
+
+  _runInputRules() {
+    if (this.sel.anchor !== this.sel.head) return;
+    const leaf = this._leafRowAt(this.sel.head);
+    if (!leaf) return;
+    const textUpToCaret = leaf.text.slice(0, this.sel.head - leaf.start);
+    for (const plugin of this._plugins) {
+      for (const rule of plugin.inputRules ?? []) {
+        const match = rule.regex.exec(textUpToCaret);
+        if (match && match.index + match[0].length === textUpToCaret.length) {
+          this._ruleBefore = { ...this.sel };
+          this.history.breakRun();
+          rule.apply(this, match, leaf.start + match.index, leaf.start + match.index + match[0].length);
+          return;
+        }
+      }
+    }
+  }
+
+  // --- composition and foreign DOM changes
+
+  _onCompositionStart() {
+    this._syncSelFromDom();
+    const leaf = this._leafRowAt(this.sel.head);
+    this.composing = { el: leaf?.el ?? null };
+  }
+
+  // Chrome fires compositionend after the composition's last input event,
+  // so the DOM already holds the committed text.
+  _onCompositionEnd() {
+    this._flushComposition();
+  }
+
+  _flushComposition() {
+    const c = this.composing;
+    if (!c) return;
+    this.composing = null;
+    this._readBack(c.el ? [c.el] : [], false);
+  }
+
+  _onMutations(records) {
+    if (this._rendering) return;
+    const els = new Set();
+    let structural = false;
+    for (const rec of records) {
+      const leafEl = this._leafElFor(rec.target);
+      if (this.composing && leafEl && leafEl === this.composing.el) continue;
+      if (leafEl) els.add(leafEl);
+      else if (!this._isSpacer(rec.target)) structural = true;
+    }
+    if (els.size || structural) this._readBack([...els], structural);
+  }
+
+  _isSpacer(node) {
+    return node.nodeType === 1 && node.classList.contains('wg-spacer');
+  }
+
+  _leafElFor(node) {
+    for (let n = node; n && n !== this.root; n = n.parentNode) {
+      if (n.wgRow) return n.wgRow.leaf ? n : null;
+    }
+    return null;
+  }
+
+  // Applies the text of leaves the browser edited back to the model, then
+  // re-renders from the model, which also drops any markup the browser
+  // invented along the way.
+  _readBack(els, structural) {
+    const edits = [];
+    let caret = null;
+    const ds = this.doc.getSelection();
+    for (const el of els) {
+      const row = el.wgRow;
+      if (!row || !row.leaf || !el.isConnected) continue;
+      const delta = textDelta(row.text, readLeafText(el, SOFT_BREAK));
+      if (ds && ds.rangeCount && el.contains(ds.focusNode)) caret = { row, off: offsetInLeaf(el, ds.focusNode, ds.focusOffset) };
+      if (delta) edits.push({ row, delta });
+    }
+    if (!edits.length && !structural && !els.length) return;
+    const before = { ...this.sel };
+    const ctx = this._ctx();
+    // Last first, so earlier rows' starts stay valid.
+    edits.sort((a, b) => b.row.start - a.row.start);
+    for (const { row, delta } of edits) {
+      const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
+      ctx.editor.applyEdit(row.start + delta.from, row.start + delta.to, insert, ctx.author, ctx.time, this._marksArg());
+    }
+    if (caret) {
+      let shift = 0;
+      for (const { row, delta } of edits) if (row.start < caret.row.start) shift += delta.insert.length - (delta.to - delta.from);
+      const pos = caret.row.start + shift + caret.off;
+      this.sel = { anchor: pos, head: pos };
+    }
+    // Rebuild these leaves even when their text matched: the browser may
+    // have left markup behind that the model does not have.
+    for (const el of els) if (el.wgRow) el.wgRow.sig = '';
+    if (structural) for (const r of this.rows) r.sig = '';
+    this._sync();
+    this.sel = this._normalizeSel(this.sel);
+    if (edits.length) {
+      const one = edits.length === 1 ? edits[0] : null;
+      const shape = one && {
+        from: one.row.start + one.delta.from,
+        to: one.row.start + one.delta.to,
+        insLen: one.delta.insert.length,
+        structural: false,
+      };
+      this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
+      this.stickyMarks = null;
+    }
+    this._restoreSelection(true);
+    if (edits.length) this.onChange({ kind: 'dom' });
+    this.onSelectionChange(this.getSelection());
+  }
+
+  // --- selection
+
+  _onSelectionChange() {
+    if (this.composing) return;
+    if (this._syncSelFromDom()) {
+      this.stickyMarks = null;
+      this.onSelectionChange(this.getSelection());
+      if (this._heights) this._scheduleWindow();
+    }
+  }
+
+  _domSelKey(ds) {
+    return [ds.anchorNode, ds.anchorOffset, ds.focusNode, ds.focusOffset];
+  }
+
+  // Reads the DOM selection into the model; true when it changed. Skipped
+  // while the DOM still shows what the view last put there, so a position
+  // the DOM cannot show exactly survives the round trip.
+  _syncSelFromDom() {
+    const ds = this.doc.getSelection();
+    if (!ds || !ds.rangeCount || !this.root.contains(ds.anchorNode)) return false;
+    const key = this._domSelKey(ds);
+    const last = this._lastDomSel;
+    if (last && key.every((v, i) => v === last[i])) return false;
+    this._lastDomSel = key;
+    const anchor = this._posFromDom(ds.anchorNode, ds.anchorOffset);
+    const head = this._posFromDom(ds.focusNode, ds.focusOffset);
+    if (anchor === null || head === null) return false;
+    if (anchor === this.sel.anchor && head === this.sel.head) return false;
+    this.sel = { anchor, head };
+    return true;
+  }
+
+  _restoreSelection(force) {
+    if (this.composing) return;
+    const ds = this.doc.getSelection();
+    if (!ds) return;
+    const active = this.doc.activeElement;
+    const focused = active === this.root || this.root.contains(active);
+    if (!focused && !force) return;
+    const a = this.posToDom(this.sel.anchor);
+    const h = this.posToDom(this.sel.head);
+    if (!a || !h) return;
+    if (!(ds.anchorNode === a.node && ds.anchorOffset === a.offset && ds.focusNode === h.node && ds.focusOffset === h.offset)) {
+      ds.setBaseAndExtent(a.node, a.offset, h.node, h.offset);
+    }
+    this._lastDomSel = this._domSelKey(ds);
+  }
+
+  _scrollSelectionIntoView() {
+    const sc = this.scroller;
+    const leaf = this._leafRowAt(this.sel.head);
+    if (!sc || !leaf?.el) return;
+    let rect = null;
+    const p = this.posToDom(this.sel.head);
+    if (p) {
+      const r = this.doc.createRange();
+      r.setStart(p.node, p.offset);
+      r.collapse(true);
+      rect = r.getClientRects()[0] ?? null;
+    }
+    if (!rect || !rect.height) rect = leaf.el.getBoundingClientRect();
+    const box = sc.getBoundingClientRect();
+    const margin = 24;
+    if (rect.bottom > box.bottom - margin) sc.scrollTop += rect.bottom - box.bottom + margin;
+    else if (rect.top < box.top + margin) sc.scrollTop -= box.top + margin - rect.top;
+  }
+
+  // Pins both ends to a leaf's content: block sentinels have no DOM spot.
+  _normalizeSel(sel) {
+    const len = this.editor.len();
+    const fix = (p) => {
+      p = Math.max(0, Math.min(len, p | 0));
+      const leaf = this._leafRowAt(p) ?? this.index.leafAt(p);
+      if (!leaf) return p;
+      return Math.max(leaf.start, Math.min(leaf.start + leaf.len, p));
+    };
+    return { anchor: fix(sel.anchor), head: fix(sel.head) };
+  }
+
+  // The rendered leaf holding model position `pos`. A position between
+  // leaves (sentinels) belongs to the next leaf; null when that part of
+  // the document is not rendered.
+  _leafRowAt(pos) {
+    const leaves = this.leaves;
+    if (!leaves.length) return null;
+    const i = bisectLeaf(leaves, pos);
+    if (i < 0) return this._ranges[0]?.[0] === 0 ? leaves[0] : null;
+    const leaf = leaves[i];
+    if (pos <= leaf.start + leaf.len) return leaf;
+    const next = leaves[i + 1];
+    if (next) return this._rangeOf(leaf.idx) === this._rangeOf(next.idx) ? next : null;
+    const last = this._ranges[this._ranges.length - 1];
+    return last && last[1] >= this.editor.blockCount() ? leaf : null;
+  }
+
+  _rangeOf(idx) {
+    const rs = this._ranges;
+    for (let i = 0; i < rs.length; i++) if (idx >= rs[i][0] && idx < rs[i][1]) return i;
+    return -1;
+  }
+
+  _posFromDom(node, offset) {
+    if (!node || !this.root.contains(node)) return null;
+    for (let n = node; n && n !== this.root; n = n.parentNode) {
+      const row = n.wgRow;
+      if (row && row.leaf) return row.start + Math.min(row.len, offsetInLeaf(n, node, offset));
+    }
+    // A boundary between blocks (root, list, table, row, cell or spacer):
+    // the leaf after it, else the end of the one before.
+    const after = this._leafAfterPoint(node, offset);
+    if (after) return after.start;
+    const before = this._leafBeforePoint(node, offset);
+    return before ? before.start + before.len : null;
+  }
+
+  _edgeLeafIn(n, last) {
+    if (n.wgRow?.leaf) return n.wgRow;
+    for (let c = last ? n.lastChild : n.firstChild; c; c = last ? c.previousSibling : c.nextSibling) {
+      if (c.nodeType !== 1) continue;
+      const r = this._edgeLeafIn(c, last);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  _leafAfterPoint(node, offset) {
+    let parent = node.nodeType === 1 ? node : node.parentNode;
+    let n = node.nodeType === 1 ? node.childNodes[offset] ?? null : node.nextSibling;
+    for (;;) {
+      for (; n; n = n.nextSibling) {
+        if (n.nodeType !== 1) continue;
+        const r = this._edgeLeafIn(n, false);
+        if (r) return r;
+      }
+      if (!parent || parent === this.root) return null;
+      n = parent.nextSibling;
+      parent = parent.parentNode;
+    }
+  }
+
+  _leafBeforePoint(node, offset) {
+    let parent = node.nodeType === 1 ? node : node.parentNode;
+    let n = node.nodeType === 1 ? (offset > 0 ? node.childNodes[offset - 1] : null) : node.previousSibling;
+    for (;;) {
+      for (; n; n = n.previousSibling) {
+        if (n.nodeType !== 1) continue;
+        const r = this._edgeLeafIn(n, true);
+        if (r) return r;
+      }
+      if (!parent || parent === this.root) return null;
+      n = parent.previousSibling;
+      parent = parent.parentNode;
+    }
+  }
+
+  // --- rendering
+
+  _sync() {
+    const t0 = performance.now();
+    const count = this.editor.blockCount();
+    this._ranges = count <= this.virtualizeAbove ? [[0, count]] : this._virtualRanges(count);
+    if (count <= this.virtualizeAbove) this._heights = null;
+    const hm = this._heights;
+    const rows = [];
+    for (let k = 0; k < this._ranges.length; k++) {
+      const [a, b] = this._ranges[k];
+      const gapFrom = k === 0 ? 0 : this._ranges[k - 1][1];
+      if (hm && a > gapFrom) rows.push(this._spacerRow(k, hm.yOfBlock(a) - hm.yOfBlock(gapFrom)));
+      for (const r of fetchRows(this.editor, a, b, this.model)) rows.push(r);
+    }
+    if (hm) {
+      const end = this._ranges[this._ranges.length - 1]?.[1] ?? 0;
+      if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
+    }
+    this._reconcile(rows);
+    this.stats.lastRenderMs = performance.now() - t0;
+    this.stats.renders++;
+    this.onRender();
+  }
+
+  _spacerRow(key, height) {
+    return { spacer: true, key, height: Math.max(0, height), sig: `spacer:${key}`, leaf: false, depth: -1, el: null };
+  }
+
+  // Keeps every element whose row looks the same (matching prefix and
+  // suffix of render signatures) and rebuilds only the stretch between.
+  _reconcile(next) {
+    const old = this.rows;
+    const n = next.length;
+    const m = old.length;
+    let p = 0;
+    while (p < n && p < m && old[p].sig && old[p].sig === next[p].sig) {
+      next[p].el = old[p].el;
+      p++;
+    }
+    let s = 0;
+    while (s < n - p && s < m - p && old[m - 1 - s].sig && old[m - 1 - s].sig === next[n - 1 - s].sig) {
+      next[n - 1 - s].el = old[m - 1 - s].el;
+      s++;
+    }
+    const composingEl = this.composing?.el;
+    let rebuilt = 0;
+    this._rendering = true;
+    try {
+      for (let k = p; k < n - s; k++) {
+        const r = next[k];
+        const o = old[p + (k - p)];
+        const slot = o && k - p < m - s - p ? o : null;
+        if (r.spacer) {
+          r.el = slot?.spacer && slot.key === r.key ? slot.el : createSpacer(this.doc);
+        } else if (r.leaf) {
+          if (slot?.leaf && slot.el && slot.el === composingEl) {
+            // Never replace a block mid-composition; it re-renders after.
+            r.el = slot.el;
+            r.sig = '';
+          } else if (slot?.leaf && slot.el && slot.kind === r.kind && !slot.atom && !r.atom && slot.el.nodeName === leafTag(r)) {
+            r.el = fillLeaf(slot.el, r);
+            rebuilt++;
+          } else {
+            r.el = createLeaf(this.doc, r);
+            rebuilt++;
+          }
+        } else {
+          r.el = slot && !slot.leaf && !slot.spacer && slot.kind === r.kind && slot.el ? slot.el : createContainer(this.doc, r);
+        }
+      }
+      for (const r of next) {
+        r.el.wgRow = r;
+        if (r.spacer) r.el.style.height = `${r.height}px`;
+      }
+      placeRows(this.root, next);
+    } finally {
+      this._observer.takeRecords();
+      this._rendering = false;
+    }
+    this.rows = next;
+    this.leaves = next.filter((r) => r.leaf);
+    this.stats.rebuiltLeaves = rebuilt;
+    if (this._heights) this._measure();
+  }
+
+  _ensureRendered() {
+    if (!this._heights) return;
+    if (!this._leafRowAt(this.sel.anchor) || !this._leafRowAt(this.sel.head)) this._sync();
+  }
+
+  // --- virtualization (only above `virtualizeAbove` blocks)
+
+  _virtualRanges(count) {
+    const hm0 = this._heights;
+    if (!hm0) this._heights = new HeightMap(count, ESTIMATED_BLOCK_PX);
+    else if (hm0.count !== count) {
+      // Keep measured heights everywhere but the edited stretch, so the
+      // spacers above the caret do not jump back to estimates.
+      const [first, last] = this._spliceHint ?? [0, hm0.count - 1];
+      if (!hm0.replaceRange(Math.min(first, hm0.count - 1), Math.min(last, hm0.count - 1), count)) hm0.reset(count);
+    }
+    this._spliceHint = null;
+    const hm = this._heights;
+    const sc = this.scroller;
+    const offset = sc ? this._rootOffsetIn(sc) : 0;
+    const top = sc ? sc.scrollTop - offset - OVERSCAN_PX : 0;
+    const bottom = sc ? sc.scrollTop - offset + sc.clientHeight + OVERSCAN_PX : 2000;
+    let a = hm.blockAtY(Math.max(0, top));
+    let b = Math.min(count, hm.blockAtY(Math.max(0, bottom)) + 1);
+    if (this._forceAround) {
+      a = Math.min(a, this._forceAround[0]);
+      b = Math.max(b, this._forceAround[1]);
+      this._forceAround = null;
+    }
+    const ranges = [this._topLevelRange(a, b, count)];
+    // The selection's blocks stay rendered wherever the viewport is, so
+    // the DOM selection can always show the model's.
+    for (const pos of [this.sel.anchor, this.sel.head]) {
+      const idx = this.editor.blockAt(Math.min(pos, this.editor.len()));
+      if (!ranges.some(([x, y]) => idx >= x && idx < y)) ranges.push(this._topLevelRange(idx, idx + 1, count));
+    }
+    ranges.sort((x, y) => x[0] - y[0]);
+    const merged = [];
+    for (const r of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push([...r]);
+    }
+    return merged;
+  }
+
+  // Widens [a, b) to whole top-level blocks so a table is never cut.
+  _topLevelRange(a, b, count) {
+    a = Math.max(0, Math.min(a, count - 1));
+    b = Math.max(a + 1, Math.min(b, count));
+    while (a > 0 && this.editor.blocks(a, a + 1)[0].depth > 0) a--;
+    while (b < count && this.editor.blocks(b, b + 1)[0].depth > 0) b++;
+    return [a, b];
+  }
+
+  _rootOffsetIn(sc) {
+    const r = this.root.getBoundingClientRect();
+    const s = sc.getBoundingClientRect();
+    return r.top - s.top + sc.scrollTop;
+  }
+
+  _measure() {
+    const hm = this._heights;
+    for (const r of this.rows) {
+      if (r.spacer || r.depth !== 0 || hm.isMeasured(r.idx)) continue;
+      const h = r.el.offsetHeight;
+      if (h) hm.setMeasured(r.idx, h);
+    }
+  }
+
+  _onScroll() {
+    if (this._heights) this._scheduleWindow();
+  }
+
+  _scheduleWindow() {
+    if (this._windowQueued) return;
+    this._windowQueued = true;
+    requestAnimationFrame(() => {
+      this._windowQueued = false;
+      if (!this._heights || this.composing) return;
+      const next = this._virtualRanges(this._heights.count);
+      if (JSON.stringify(next) === JSON.stringify(this._ranges)) return;
+      this._sync();
+      this._restoreSelection(false);
+    });
+  }
+
+  // Runs before the browser moves the caret natively, so the blocks it can
+  // move into exist in the DOM. Document start and end are handled here
+  // outright: the blocks there are usually not rendered. True when handled.
+  _prepareNavigation(combo) {
+    this._syncSelFromDom();
+    const extend = combo.startsWith('Shift-');
+    const docEdge = /Mod-(Home|End)$/.test(combo) || (isMac() && /Mod-Arrow(Up|Down)$/.test(combo));
+    if (docEdge) {
+      const toEnd = /End|Down/.test(combo);
+      const target = toEnd ? this.index.lastLeaf() : this.index.firstLeaf();
+      if (!target) return false;
+      const pos = toEnd ? target.start + target.len : target.start;
+      this._forceAround = [target.idx, target.idx + 1];
+      if (this.scroller) this.scroller.scrollTop = toEnd ? this.scroller.scrollHeight : 0;
+      this.setSelection(extend ? this.sel.anchor : pos, pos);
+      return true;
+    }
+    const idx = this.editor.blockAt(this.sel.head);
+    const reach = /Page/.test(combo) ? 80 : 4;
+    const range = this._ranges.find(([x, y]) => idx >= x && idx < y) ?? [idx, idx + 1];
+    if (idx - range[0] < reach || range[1] - idx <= reach) {
+      this._forceAround = [Math.max(0, idx - reach), idx + reach + 1];
+      this._sync();
+      this._restoreSelection(true);
+    }
+    return false;
+  }
+}

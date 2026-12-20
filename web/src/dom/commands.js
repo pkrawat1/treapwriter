@@ -44,6 +44,12 @@ function replace(ctx, from, to, text, marks = -1) {
   return from + (ctx.editor.len() - before) + (to - from);
 }
 
+// True when [from, to) holds block sentinels (or the mock's newlines): the
+// core never merges such an edit into a typing run.
+function crossesBlocks(ctx, from, to) {
+  return to > from && ctx.editor.textContent(from, to).length !== to - from;
+}
+
 // A selection edge inside an atom's text moves to the atom's edge, so an
 // image or formula is deleted whole or not at all.
 function expandAtoms(index, from, to) {
@@ -77,15 +83,20 @@ export function insertText(ctx, from, to, text, marks = -1) {
       return caretAt(leaf.start + text.length);
     }
   }
-  return caretAt(replace(ctx, from, to, text, marks));
+  // `shape` tells the view's undo history this was one plain core edit
+  // the core may fold into the previous typing entry.
+  const structural = text.includes('\n') || crossesBlocks(ctx, from, to);
+  const head = replace(ctx, from, to, text, marks);
+  return { anchor: head, head, shape: { from, to, insLen: head - from, structural } };
 }
 
 export function deleteRange(ctx, from, to) {
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(ctx.index, from, to);
   if (from === to) return null;
+  const structural = crossesBlocks(ctx, from, to);
   replace(ctx, from, to, '');
-  return caretAt(from);
+  return { anchor: from, head: from, shape: { from, to, insLen: 0, structural } };
 }
 
 // Backspace with a collapsed caret. `hint` is the browser's own target
