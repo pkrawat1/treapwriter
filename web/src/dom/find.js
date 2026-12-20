@@ -1,0 +1,585 @@
+// Find and replace bar for the DOM view. The browser's own find cannot see
+// blocks the view has not rendered, so the bar searches the core's text
+// (find-core.js) and only the highlights and the scrolling touch the DOM.
+// Highlights go through the CSS Custom Highlight API, or a layer of
+// rectangles beside the editor when it is missing: neither adds a node to
+// the editable DOM, which the view diffs against the model.
+import { isMac } from './dom-view.js';
+import { addHook } from './view-hooks.js';
+import { Pacer, runSliced, drain } from './sliced.js';
+import {
+  compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound,
+} from './find-core.js';
+
+const BIG_DOC_LEN = 2000000;
+const MAX_PAINTED = 5000;
+const MAX_PREFILL = 200;
+
+const STYLE = `
+.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;width:min(460px,calc(100vw - 40px));padding:6px;background:#fff;border:1px solid #d0d7de;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328}
+.wg-find[hidden]{display:none}
+.wg-find-row{display:flex;align-items:center;gap:4px}
+.wg-find-row[hidden]{display:none}
+.wg-find input{flex:1;min-width:0;font:inherit;padding:3px 6px;border:1px solid #d0d7de;border-radius:4px}
+.wg-find input.invalid{border-color:#cf222e;outline-color:#cf222e}
+.wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;color:inherit;cursor:pointer}
+.wg-find button:disabled{opacity:.45;cursor:default}
+.wg-find button[aria-pressed=true]{background:#dbe9ff;border-color:#5b8def}
+.wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
+.wg-find-count{min-width:70px;text-align:right;color:#57606a;font-size:12px;white-space:nowrap}
+.wg-find-count.invalid{color:#cf222e}
+::highlight(wg-find){background:#ffe58a;color:inherit}
+::highlight(wg-find-current){background:#ff9632;color:#000}
+.wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.wg-find-rect{position:absolute;background:rgba(255,200,0,.5);border-radius:2px;mix-blend-mode:multiply}
+.wg-find-rect.current{background:rgba(255,130,0,.65)}
+`;
+
+function ensureStyle(doc) {
+  if (doc.getElementById('wg-find-style')) return;
+  const s = doc.createElement('style');
+  s.id = 'wg-find-style';
+  s.textContent = STYLE;
+  doc.head.append(s);
+}
+
+const mod = (e) => (isMac() ? e.metaKey : e.ctrlKey);
+
+function button(doc, cls, text, title) {
+  const b = doc.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.textContent = text;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  return b;
+}
+
+export class FindBar {
+  // `scope` limits which Mod-F presses the bar takes: the whole page by
+  // default, or the one editor's root when a page hosts several. Set
+  // `highlightApi` false to force the rectangle layer.
+  constructor({ container = document.body, scope = document, highlightApi = true } = {}) {
+    this.doc = container.ownerDocument;
+    this.scope = scope;
+    this.useHighlightApi = highlightApi && typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
+    this.options = { matchCase: false, wholeWord: false, regex: false };
+    this.view = null;
+    this.isOpen = false;
+    this.res = null;
+    this.index = -1;
+    this.stats = { lastSearchMs: 0, lastReplaceMs: 0, lastReplaceCount: 0, searches: 0 };
+    this._compiled = null;
+    this._snap = null;
+    this._docVersion = 0;
+    this._snapVersion = -1;
+    this._stale = false;
+    this._origin = 0;
+    this._run = null;
+    this._timer = 0;
+    this._notice = '';
+    this._revealToken = 0;
+    this._hooks = [];
+    this._layer = null;
+    ensureStyle(this.doc);
+    this._build(container);
+    this._onKeyDown = this._onKeyDown.bind(this);
+    this.doc.addEventListener('keydown', this._onKeyDown, true);
+    this._onResize = () => this._paint();
+    window.addEventListener('resize', this._onResize);
+  }
+
+  _build(container) {
+    const d = this.doc;
+    const el = d.createElement('div');
+    el.className = 'wg-find';
+    el.setAttribute('role', 'search');
+    el.setAttribute('aria-label', 'Find and replace');
+    el.hidden = true;
+    const row1 = d.createElement('div');
+    row1.className = 'wg-find-row';
+    this.toggleBtn = button(d, 'wg-find-toggle', '\u25b8', 'Show replace');
+    this.toggleBtn.setAttribute('aria-expanded', 'false');
+    this.input = d.createElement('input');
+    this.input.className = 'wg-find-input';
+    this.input.type = 'text';
+    this.input.placeholder = 'Find';
+    this.input.setAttribute('aria-label', 'Find');
+    this.input.spellcheck = false;
+    this.input.autocomplete = 'off';
+    this.caseBtn = button(d, 'wg-find-opt', 'Aa', 'Match case (Alt+C)');
+    this.wordBtn = button(d, 'wg-find-opt', 'ab', 'Whole word (Alt+W)');
+    this.regexBtn = button(d, 'wg-find-opt', '.*', 'Regular expression (Alt+R)');
+    for (const b of [this.caseBtn, this.wordBtn, this.regexBtn]) b.setAttribute('aria-pressed', 'false');
+    this.countEl = d.createElement('span');
+    this.countEl.className = 'wg-find-count';
+    this.countEl.setAttribute('role', 'status');
+    this.prevBtn = button(d, 'wg-find-prev', '\u25b2', 'Previous match (Shift+Enter)');
+    this.nextBtn = button(d, 'wg-find-next', '\u25bc', 'Next match (Enter)');
+    this.closeBtn = button(d, 'wg-find-close', '\u00d7', 'Close (Escape)');
+    row1.append(this.toggleBtn, this.input, this.caseBtn, this.wordBtn, this.regexBtn, this.countEl, this.prevBtn, this.nextBtn, this.closeBtn);
+    const row2 = d.createElement('div');
+    row2.className = 'wg-find-row wg-find-replace-row';
+    row2.hidden = true;
+    this.replaceRow = row2;
+    this.replaceInput = d.createElement('input');
+    this.replaceInput.className = 'wg-find-replace';
+    this.replaceInput.type = 'text';
+    this.replaceInput.placeholder = 'Replace with';
+    this.replaceInput.setAttribute('aria-label', 'Replace with');
+    this.replaceInput.spellcheck = false;
+    this.replaceInput.autocomplete = 'off';
+    this.replaceBtn = button(d, 'wg-find-replace-one', 'Replace', 'Replace this match');
+    this.replaceAllBtn = button(d, 'wg-find-replace-all', 'Replace all', 'Replace all matches');
+    row2.append(this.replaceInput, this.replaceBtn, this.replaceAllBtn);
+    el.append(row1, row2);
+    container.append(el);
+    this.el = el;
+
+    this.input.addEventListener('input', () => {
+      this._notice = '';
+      this._origin = this.index >= 0 && this.res ? this.res.starts[this.index] : this._origin;
+      this._scheduleSearch({ reveal: true });
+    });
+    for (const [btn, key] of [[this.caseBtn, 'matchCase'], [this.wordBtn, 'wholeWord'], [this.regexBtn, 'regex']]) {
+      btn.addEventListener('click', () => this.setOption(key, !this.options[key]));
+    }
+    this.toggleBtn.addEventListener('click', () => this.setReplaceVisible(this.replaceRow.hidden));
+    this.prevBtn.addEventListener('click', () => this.step(-1));
+    this.nextBtn.addEventListener('click', () => this.step(1));
+    this.closeBtn.addEventListener('click', () => this.close());
+    this.replaceBtn.addEventListener('click', () => this.replaceCurrent());
+    this.replaceAllBtn.addEventListener('click', () => this.replaceAll());
+    // Buttons keep the focus where it was, so clicking Replace in a row does
+    // not drop the caret out of the input it came from.
+    el.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) e.preventDefault();
+    });
+  }
+
+  attach(view) {
+    this.detach();
+    this.view = view;
+    this._hooks = [
+      addHook(view, 'onChange', () => this._onDocChange()),
+      addHook(view, 'applyRemote', () => this._onDocChange()),
+      addHook(view, 'onRender', () => this._paint()),
+    ];
+    this._docVersion++;
+    if (this.isOpen) this._runSearch({ reveal: false });
+    return this;
+  }
+
+  detach() {
+    for (const remove of this._hooks) remove();
+    this._hooks = [];
+    this._cancel();
+    this._clearHighlights();
+    this.view = null;
+  }
+
+  destroy() {
+    this.detach();
+    this.doc.removeEventListener('keydown', this._onKeyDown, true);
+    window.removeEventListener('resize', this._onResize);
+    this.el.remove();
+  }
+
+  // --- open and close
+
+  open({ replace } = {}) {
+    if (!this.view) return;
+    const wasOpen = this.isOpen;
+    this.isOpen = true;
+    this.el.hidden = false;
+    if (wasOpen) {
+      // Pressing Mod-F again selects the query to type over it, as in
+      // every find bar; the matches and the current one stay.
+      if (replace !== undefined) this.setReplaceVisible(replace || !this.replaceRow.hidden);
+      (replace && this.input.value ? this.replaceInput : this.input).focus();
+      (replace && this.input.value ? this.replaceInput : this.input).select();
+      return;
+    }
+    const sc = this.view.scroller;
+    if (sc) this.el.style.top = `${Math.max(8, sc.getBoundingClientRect().top + 8)}px`;
+    if (replace !== undefined) this.setReplaceVisible(replace || !this.replaceRow.hidden);
+    const { anchor, head } = this.view.sel;
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    if (to > from && to - from <= MAX_PREFILL) {
+      const text = this.view.editor.textContent(from, to);
+      if (text.length === to - from && !/[\n\u2028]/.test(text)) this.input.value = text;
+    }
+    this._origin = from;
+    const first = replace && this.input.value ? this.replaceInput : this.input;
+    first.focus();
+    first.select();
+    this._runSearch({ reveal: true });
+  }
+
+  close({ restore = true } = {}) {
+    if (!this.isOpen) return;
+    const view = this.view;
+    const res = this.res;
+    const i = this.index;
+    const usable = res && i >= 0 && !this._stale;
+    const target = usable ? [res.starts[i], res.ends[i]] : null;
+    this.isOpen = false;
+    this.el.hidden = true;
+    this._cancel();
+    this._clearHighlights();
+    if (!restore || !view) return;
+    view.focus();
+    if (target) view.setSelection(target[0], target[1]);
+  }
+
+  setReplaceVisible(on) {
+    this.replaceRow.hidden = !on;
+    this.toggleBtn.textContent = on ? '\u25be' : '\u25b8';
+    this.toggleBtn.setAttribute('aria-expanded', String(on));
+    this.toggleBtn.title = on ? 'Hide replace' : 'Show replace';
+    this.toggleBtn.setAttribute('aria-label', this.toggleBtn.title);
+  }
+
+  setOption(key, on) {
+    this.options[key] = on;
+    const btn = { matchCase: this.caseBtn, wholeWord: this.wordBtn, regex: this.regexBtn }[key];
+    btn.setAttribute('aria-pressed', String(on));
+    this._notice = '';
+    this._scheduleSearch({ reveal: true });
+  }
+
+  setQuery(text) {
+    this.input.value = text;
+    this._notice = '';
+    this._scheduleSearch({ reveal: true });
+  }
+
+  // --- keys
+
+  _handles(e) {
+    const t = e.target;
+    if (this.scope === document) return true;
+    return this.el.contains(t) || this.scope.contains(t) || t === this.doc.body;
+  }
+
+  _onKeyDown(e) {
+    if (!this.view || !this._handles(e)) return;
+    const m = mod(e);
+    const key = e.key.toLowerCase();
+    if (m && !e.altKey && key === 'f' && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.open();
+    } else if (m && !e.altKey && key === 'h') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.open({ replace: true });
+    } else if (this.isOpen && ((m && key === 'g') || e.key === 'F3')) {
+      e.preventDefault();
+      this.step(e.shiftKey ? -1 : 1);
+    } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(e.target) || this.view.root.contains(e.target))) {
+      e.preventDefault();
+      this.close();
+    } else if (this.isOpen && this.el.contains(e.target)) {
+      this._onBarKey(e);
+    }
+  }
+
+  _onBarKey(e) {
+    const inFind = e.target === this.input;
+    if (e.altKey && !e.metaKey && !e.ctrlKey) {
+      const opt = { KeyC: 'matchCase', KeyW: 'wholeWord', KeyR: 'regex' }[e.code];
+      if (opt) {
+        e.preventDefault();
+        this.setOption(opt, !this.options[opt]);
+      }
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      if (inFind) this.step(e.shiftKey ? -1 : 1);
+      else if (e.target === this.replaceInput) this.replaceCurrent();
+    } else if (inFind && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      this.step(e.key === 'ArrowDown' ? 1 : -1);
+    }
+  }
+
+  // --- searching
+
+  _onDocChange() {
+    this._docVersion++;
+    if (!this.isOpen) return;
+    this._stale = true;
+    this._clearHighlights();
+    this._notice = '';
+    this._scheduleSearch({ reveal: false });
+  }
+
+  _cancel() {
+    clearTimeout(this._timer);
+    this._run?.cancel();
+    this._run = null;
+    this._revealToken++;
+  }
+
+  // Typing in a 10 MB document waits for a pause before it searches again.
+  _scheduleSearch(opts) {
+    clearTimeout(this._timer);
+    this._run?.cancel();
+    this._run = null;
+    const big = (this.view?.editor.len() ?? 0) > BIG_DOC_LEN;
+    if (!big) {
+      this._runSearch(opts);
+      return;
+    }
+    this._timer = setTimeout(() => {
+      this._timer = 0;
+      this._runSearch(opts);
+    }, 150);
+  }
+
+  _snapshot() {
+    const len = this.view.editor.len();
+    if (!this._snap || this._snapVersion !== this._docVersion || this._snap.len !== len) {
+      this._snap = new Snapshot(this.view.editor);
+      this._snapVersion = this._docVersion;
+    }
+    return this._snap;
+  }
+
+  _runSearch({ reveal = false } = {}) {
+    if (!this.view) return;
+    clearTimeout(this._timer);
+    this._run?.cancel();
+    this._run = null;
+    const compiled = compileQuery(this.input.value, this.options);
+    this._compiled = compiled;
+    this.input.classList.toggle('invalid', Boolean(compiled.error));
+    if (!compiled.re) {
+      this.res = null;
+      this.index = -1;
+      this._stale = false;
+      this._clearHighlights();
+      this._updateLabel(compiled.error);
+      return;
+    }
+    const t0 = performance.now();
+    const snap = this._snapshot();
+    const pacer = new Pacer(8);
+    const run = runSliced(searchGen(snap, compiled, { pacer }), pacer, (res) => {
+      this._run = null;
+      this.stats.lastSearchMs = performance.now() - t0;
+      this.stats.searches++;
+      res.query = this.input.value;
+      this.res = res;
+      this._stale = false;
+      this.index = res.starts.length ? lowerBound(res.starts, this._origin) : -1;
+      if (this.index < 0 && res.starts.length) this.index = 0;
+      this._updateLabel();
+      this._paint();
+      if (reveal && this.index >= 0) this._reveal(this.index);
+    });
+    if (!run.finished) {
+      this._run = run;
+      this.countEl.textContent = 'Searching\u2026';
+    }
+  }
+
+  _updateLabel(error = null) {
+    const c = this.countEl;
+    c.classList.toggle('invalid', Boolean(error));
+    c.title = error ?? '';
+    const n = this.res?.starts.length ?? 0;
+    let text;
+    if (error) text = 'Invalid pattern';
+    else if (this._notice) text = this._notice;
+    else if (!this.input.value) text = '';
+    else if (!n) text = 'No results';
+    else text = `${this.index + 1} of ${n.toLocaleString('en-US')}${this.res.truncated ? '+' : ''}`;
+    c.textContent = text;
+    c.dataset.count = String(n);
+    c.dataset.index = String(this.index);
+    const has = n > 0;
+    this.prevBtn.disabled = this.nextBtn.disabled = !has;
+    this.replaceBtn.disabled = this.replaceAllBtn.disabled = !has;
+  }
+
+  step(dir) {
+    const n = this.res?.starts.length ?? 0;
+    if (!n || this._stale) return;
+    this.index = (this.index + dir + n) % n;
+    this._origin = this.res.starts[this.index];
+    this._notice = '';
+    this._updateLabel();
+    this._paint();
+    this._reveal(this.index);
+  }
+
+  // --- replacing
+
+  replaceCurrent() {
+    const view = this.view;
+    const res = this.res;
+    if (!view || !res || this.index < 0 || this._stale) return false;
+    const s = res.starts[this.index];
+    const e = res.ends[this.index];
+    const snap = this._snap;
+    // The snapshot predates any edit the view made behind the bar's back,
+    // so confirm the match is still there before replacing it.
+    if (view.editor.text(s, e) !== snap.raw.slice(s, e)) {
+      this._docVersion++;
+      this._runSearch({ reveal: true });
+      return false;
+    }
+    const text = replacementAt(snap, this._compiled, s, this.replaceInput.value);
+    const focused = this.doc.activeElement;
+    view.command((ctx) => {
+      replaceRange(ctx.editor, s, e, text, ctx.author, ctx.now());
+      const p = s + text.length;
+      return { anchor: p, head: p };
+    }, 'replace');
+    this._origin = s + text.length;
+    this._docVersion++;
+    this._notice = '';
+    this._runSearch({ reveal: true });
+    if (focused && this.el.contains(focused)) focused.focus();
+    return true;
+  }
+
+  replaceAll() {
+    const view = this.view;
+    const compiled = this._compiled;
+    if (!view || !compiled?.re) return 0;
+    const template = this.replaceInput.value;
+    const t0 = performance.now();
+    const res = drain(searchGen(new Snapshot(view.editor), compiled, { limit: Infinity, template }));
+    const n = res.starts.length;
+    if (!n) return 0;
+    const focused = this.doc.activeElement;
+    view.command((ctx, from, to, sel) => replaceMatches(ctx, res, template, sel), 'replace');
+    this.stats.lastReplaceMs = performance.now() - t0;
+    this.stats.lastReplaceCount = n;
+    this._docVersion++;
+    this._origin = 0;
+    this._notice = `Replaced ${n.toLocaleString('en-US')}`;
+    this._runSearch({ reveal: false });
+    if (focused && this.el.contains(focused)) focused.focus();
+    return n;
+  }
+
+  // --- highlights
+
+  _clearHighlights() {
+    if (this.useHighlightApi) {
+      CSS.highlights.delete('wg-find');
+      CSS.highlights.delete('wg-find-current');
+    }
+    if (this._layer) this._layer.textContent = '';
+  }
+
+  _rangeFor(start, end) {
+    const a = this.view.posToDom(start);
+    const b = this.view.posToDom(end);
+    if (!a || !b) return null;
+    const r = this.doc.createRange();
+    r.setStart(a.node, a.offset);
+    r.setEnd(b.node, b.offset);
+    return r;
+  }
+
+  // Ranges for the matches inside the rendered leaves only; the rest of a
+  // virtualized document has no DOM to mark, and they are painted when
+  // scrolling renders them.
+  _paint() {
+    if (!this.isOpen || !this.view || !this.res || this._stale) {
+      this._clearHighlights();
+      return;
+    }
+    const { starts, ends } = this.res;
+    const regular = [];
+    let current = null;
+    let lo = 0;
+    for (const leaf of this.view.leaves) {
+      lo = lowerBound(starts, leaf.start);
+      if (lo < 0) break;
+      const leafEnd = leaf.start + leaf.len;
+      for (let k = lo; k < starts.length && starts[k] <= leafEnd; k++) {
+        const r = this._rangeFor(starts[k], ends[k]);
+        if (!r) continue;
+        if (k === this.index) current = r;
+        else if (regular.length < MAX_PAINTED) regular.push(r);
+      }
+      if (regular.length >= MAX_PAINTED && current) break;
+    }
+    if (this.useHighlightApi) {
+      CSS.highlights.set('wg-find', new Highlight(...regular));
+      if (current) CSS.highlights.set('wg-find-current', new Highlight(current));
+      else CSS.highlights.delete('wg-find-current');
+    } else {
+      this._paintLayer(regular, current);
+    }
+  }
+
+  _paintLayer(regular, current) {
+    const page = this.view.root.parentElement;
+    if (!this._layer || this._layer.parentElement !== page) {
+      this._layer?.remove();
+      this._layer = this.doc.createElement('div');
+      this._layer.className = 'wg-find-layer';
+      this._layer.setAttribute('aria-hidden', 'true');
+      page.append(this._layer);
+    }
+    const layer = this._layer;
+    layer.textContent = '';
+    const base = layer.getBoundingClientRect();
+    const frag = this.doc.createDocumentFragment();
+    const add = (range, isCurrent) => {
+      for (const r of range.getClientRects()) {
+        const d = this.doc.createElement('div');
+        d.className = isCurrent ? 'wg-find-rect current' : 'wg-find-rect';
+        d.style.cssText = `left:${r.left - base.left}px;top:${r.top - base.top}px;width:${r.width}px;height:${r.height}px`;
+        frag.append(d);
+      }
+    };
+    for (const r of regular) add(r, false);
+    if (current) add(current, true);
+    layer.append(frag);
+  }
+
+  // --- scrolling to a match
+
+  // Brings match `i` into view without touching the editor's selection:
+  // moving the selection would pull focus out of the find input while the
+  // user is still typing. A match in a block the view has not rendered is
+  // reached by scrolling to the height map's estimate for its block, which
+  // renders the window around it, then correcting against the real rect.
+  async _reveal(i) {
+    const token = ++this._revealToken;
+    const view = this.view;
+    const sc = view?.scroller;
+    if (!sc || !this.res) return;
+    const { starts, ends } = this.res;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (token !== this._revealToken || !this.isOpen || !this.res || this.res.starts !== starts) return;
+      const box = sc.getBoundingClientRect();
+      const range = this._rangeFor(starts[i], ends[i]);
+      const rect = range?.getClientRects()[0];
+      if (rect && rect.height) {
+        // The find bar floats over the top right of the page, so a match
+        // there counts as hidden.
+        const margin = 48;
+        if (rect.top >= box.top + margin && rect.bottom <= box.bottom - margin) return;
+        sc.scrollTop += rect.top + rect.height / 2 - (box.top + box.height / 2);
+      } else {
+        const hm = view._heights;
+        const idx = view.editor.blockAt(starts[i]);
+        const rootTop = view.root.getBoundingClientRect().top - box.top + sc.scrollTop;
+        const y = hm ? hm.yOfBlock(idx) : (starts[i] / Math.max(1, view.editor.len())) * view.root.offsetHeight;
+        sc.scrollTop = Math.max(0, rootTop + y - box.height / 2);
+      }
+      await frame();
+      await frame();
+    }
+  }
+}
