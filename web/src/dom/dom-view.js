@@ -14,6 +14,7 @@ import {
 import { SelectionHistory } from './history.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
+import { nativeTableOp } from '../table-native.js';
 import { htmlToIR, textToIR, irToHtml, irToText } from '../clipboard.js';
 import { computeIslandCharRange } from '../view.js';
 import { HeightMap } from '../canvas/heightmap.js';
@@ -228,8 +229,9 @@ export class DomView {
     return this._tableAt(this._leafRowAt(this.sel.head));
   }
 
-  // Row and column ops through table-ops.js. Each cell's paragraphs are
-  // joined by '\n' so the rebuild splits them back into paragraphs.
+  // Row and column ops through the editor's native table API when it has
+  // one, which keeps marks and attributes; otherwise through table-ops.js,
+  // whose rebuild splits each cell's '\n'-joined text back into paragraphs.
   tableOp(op, at, cross) {
     this._syncSelFromDom();
     const t = this.tableAtSelection();
@@ -242,7 +244,9 @@ export class DomView {
     const here = t.here ?? { r: 0, c: 0 };
     const before = { ...this.sel };
     const crossDefault = /Row$/.test(op) ? here.c : here.r;
-    const res = tableOps[op](this, model, t.table.idx, at ?? (/Row$/.test(op) ? here.r : here.c), cross ?? crossDefault);
+    const index = at ?? (/Row$/.test(op) ? here.r : here.c);
+    const native = nativeTableOp(this.editor, op, this.sel.head, index, cross ?? crossDefault, this.authorId(), Date.now());
+    const res = native === null ? tableOps[op](this, model, t.table.idx, index, cross ?? crossDefault) : { caretPos: native };
     this.history.record({ before, after: { anchor: res.caretPos, head: res.caretPos } });
     this._afterHistory({ anchor: res.caretPos, head: res.caretPos }, 'block');
     return res;

@@ -111,8 +111,9 @@
 //     per-author attribution exactly (plain `applyEdit`-undo, see
 //     `_applyUndoEntry`) but NOT the table's structural markup: the edit's
 //     undo entry restores the kinds of the lines it merged away, except
-//     CELL, and `this.tables` is never repopulated by undo/redo (only
-//     `insertTable()` itself pushes a registration). A restored table
+//     CELL, and `this.tables` is never repopulated by edit undo/redo (only
+//     `insertTable()` pushes a registration, and only the native table ops'
+//     own undo entries put one back). A restored table
 //     therefore reads back as plain paragraphs, one per old line, not as a
 //     re-nested TABLE/ROW/CELL tree. This is a mock-only gap now: the real
 //     core records the kinds and marks a range delete destroys
@@ -347,6 +348,12 @@ function attrOf(attrs, key) {
   return attrs && Object.hasOwn(attrs, key) ? attrs[key] : null;
 }
 
+// Splices a table registration's per-row or per-cell attribute slots, when
+// it has grown any, as its rows or cells are.
+function spliceSlots(t, key, at, remove, add) {
+  t[key]?.splice(at, remove, ...new Array(add).fill(undefined));
+}
+
 // `attrs` with `key` set to `value` (null removes it).
 function withAttr(attrs, key, value) {
   if (attrOf(attrs, key) === value) return attrs;
@@ -460,7 +467,7 @@ function composeSplice(acc, step) {
 // A block attribute entry stores its line's start, which must stay on that
 // line when text is typed right at it, so it maps with `remapStart`.
 function remapEntry(e, remap, remapStart) {
-  if (e.kind === 'blockAttr') {
+  if (e.kind === 'blockAttr' || e.kind === 'table') {
     if (e.pos !== undefined) e.pos = remapStart(e.pos);
     return;
   }
@@ -943,6 +950,7 @@ export class WgEditor {
   // Reverses one recorded entry (restoring its pre-edit state); returns the
   // caret position. Shared by undo()'s per-group loop.
   _applyUndoEntry(entry) {
+    if (entry.kind === 'table') return entry.on === 'undo' ? this._restoreTable(entry) : -1;
     if (entry.kind === 'blockAttr') {
       this._setBlockAttrRaw(entry, entry.prev);
       return this._blockAttrCaret(entry);
@@ -1004,6 +1012,7 @@ export class WgEditor {
   // Re-applies one recorded entry (its original forward effect); returns the
   // caret position. Shared by redo()'s per-group loop.
   _applyRedoEntry(entry) {
+    if (entry.kind === 'table') return entry.on === 'redo' ? this._restoreTable(entry) : -1;
     if (entry.kind === 'blockAttr') {
       this._setBlockAttrRaw(entry, entry.value);
       return this._blockAttrCaret(entry);
@@ -1591,6 +1600,287 @@ export class WgEditor {
       }
     }
     return out;
+  }
+
+  // --- native table ops ------------------------------------------------
+  //
+  // The wasm editor's table API on the flat model. A row or column is a run
+  // of cell lines added or removed with ordinary edits, so the cells left
+  // alone keep their text, marks and attributes. Edit undo restores neither
+  // CELL kinds nor registrations (see the file header), so each op is one
+  // undo group bracketed by two `table` entries: the first puts back the
+  // kinds, line attributes and registration around the table on undo, the
+  // last puts back the result on redo. Cells never span here, so merging
+  // and splitting do nothing.
+
+  _tableAtPos(pos) {
+    const line = lineIndexOf(this.lineStarts, clamp(pos | 0, 0, this.doc.length));
+    return this.tables.find((t) => line >= t.startLine && line < t.startLine + t.rows * t.cols);
+  }
+
+  _lineEnd(l) {
+    return l + 1 < this.lineStarts.length ? this.lineStarts[l + 1] - 1 : this.doc.length;
+  }
+
+  _cellOf(t, pos) {
+    const line = lineIndexOf(this.lineStarts, pos);
+    const k = line - t.startLine;
+    return { r: Math.floor(k / t.cols), c: k % t.cols, off: pos - this.lineStarts[line] };
+  }
+
+  _cellStart(t, r, c) {
+    return this.lineStarts[t.startLine + r * t.cols + c];
+  }
+
+  // tableAt(pos) -> grid | undefined, shaped like the wasm editor's. With
+  // no block tokens, a cell's open and content start are the same place.
+  tableAt(pos) {
+    const t = this._tableAtPos(pos);
+    if (!t) return undefined;
+    const rows = [];
+    const cells = [];
+    for (let r = 0; r < t.rows; r++) {
+      const first = t.startLine + r * t.cols;
+      const row = { open: this.lineStarts[first], close: this._lineEnd(first + t.cols - 1), cells: [] };
+      for (let c = 0; c < t.cols; c++) {
+        const line = first + c;
+        const start = this.lineStarts[line];
+        row.cells.push(cells.length);
+        cells.push({ row: r, col: c, rowspan: 1, colspan: 1, open: start, close: this._lineEnd(line), pos: start, index: this._entryIndexOfLine(line) });
+      }
+      rows.push(row);
+    }
+    return {
+      open: this.lineStarts[t.startLine],
+      close: this._lineEnd(t.startLine + t.rows * t.cols - 1),
+      index: this._entryIndexOfLine(t.startLine) - 2,
+      width: t.cols,
+      rows,
+      cells,
+      attrs: { ...t.attrs },
+    };
+  }
+
+  tablesValid() {
+    return this.tables.every((t) => t.rows > 0 && t.cols > 0 && t.startLine + t.rows * t.cols <= this.lineStarts.length);
+  }
+
+  tableInsertRow(pos, index, below, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    const at = this._cellOf(t, pos);
+    const b = Math.min(index | 0, t.rows - 1) + (below ? 1 : 0);
+    return this._tableOp(t, () => {
+      this._insertCellLines(t, t.startLine + b * t.cols, t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', b, 0, 1);
+      spliceSlots(t, 'cellAttrs', b * t.cols, 0, t.cols);
+      t.rows++;
+      return this._cellStart(t, at.r >= b ? at.r + 1 : at.r, at.c) + at.off;
+    });
+  }
+
+  // The last row takes the table with it, as in the core.
+  tableDeleteRow(pos, index, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    if (t.rows <= 1) return this.tableDelete(pos, author, timeMs);
+    const at = this._cellOf(t, pos);
+    const d = Math.min(index | 0, t.rows - 1);
+    return this._tableOp(t, () => {
+      this._deleteCellLines(t, t.startLine + d * t.cols, t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', d, 1, 0);
+      spliceSlots(t, 'cellAttrs', d * t.cols, t.cols, 0);
+      t.rows--;
+      if (at.r === d) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
+      return this._cellStart(t, at.r > d ? at.r - 1 : at.r, at.c) + at.off;
+    });
+  }
+
+  tableInsertColumn(pos, index, right, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    const at = this._cellOf(t, pos);
+    const i = Math.min(index | 0, t.cols - 1);
+    const k = i + (right ? 1 : 0);
+    return this._tableOp(t, () => {
+      // Bottom row first, so the lines of the rows above stay put.
+      for (let r = t.rows - 1; r >= 0; r--) {
+        this._insertCellLines(t, t.startLine + r * t.cols + k, 1, author, timeMs);
+        spliceSlots(t, 'cellAttrs', r * t.cols + k, 0, 1);
+      }
+      t.cols++;
+      const ws = attrOf(t.attrs, 'colwidths')?.split(',');
+      if (ws && ws.length === t.cols - 1) {
+        ws.splice(k, 0, ws[i]);
+        t.attrs = withAttr(t.attrs, 'colwidths', ws.join(','));
+      }
+      return this._cellStart(t, at.r, at.c >= k ? at.c + 1 : at.c) + at.off;
+    });
+  }
+
+  // The last column takes the table with it, as in the core.
+  tableDeleteColumn(pos, index, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    if (t.cols <= 1) return this.tableDelete(pos, author, timeMs);
+    const at = this._cellOf(t, pos);
+    const k = Math.min(index | 0, t.cols - 1);
+    return this._tableOp(t, () => {
+      for (let r = t.rows - 1; r >= 0; r--) {
+        this._deleteCellLines(t, t.startLine + r * t.cols + k, 1, author, timeMs);
+        spliceSlots(t, 'cellAttrs', r * t.cols + k, 1, 0);
+      }
+      t.cols--;
+      const ws = attrOf(t.attrs, 'colwidths')?.split(',');
+      if (ws && ws.length === t.cols + 1) {
+        ws.splice(k, 1);
+        t.attrs = withAttr(t.attrs, 'colwidths', ws.join(','));
+      }
+      if (at.c === k) return this._cellStart(t, at.r, Math.min(k, t.cols - 1));
+      return this._cellStart(t, at.r, at.c > k ? at.c - 1 : at.c) + at.off;
+    });
+  }
+
+  // Returns the start of what followed the table, else the end of what
+  // preceded it; a table alone in the doc leaves an empty paragraph.
+  tableDelete(pos, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    const first = t.startLine;
+    const last = first + t.rows * t.cols - 1;
+    const after = last + 1 < this.lineStarts.length;
+    return this._tableOp(t, () => {
+      let caret = 0;
+      if (first > 0) {
+        const from = this._lineEnd(first - 1);
+        this.applyEdit(from, this._lineEnd(last), '', author, timeMs);
+        caret = after ? from + 1 : from;
+      } else {
+        // Line 0 keeps the kind and attributes of whatever merges into it,
+        // so the line that moves up brings its own back.
+        const kind = after ? this.kinds[last + 1] : BLOCK_KINDS.PARAGRAPH;
+        const attrs = after ? this.lineAttrs[last + 1] : undefined;
+        this.applyEdit(0, after ? this.lineStarts[last + 1] : this.doc.length, '', author, timeMs);
+        this.kinds[0] = kind;
+        this.lineAttrs[0] = attrs;
+      }
+      this.tables = this.tables.filter((x) => x !== t);
+      return caret;
+    });
+  }
+
+  tableSetHeaderRow(pos, on, author, timeMs) {
+    return this._setTableAttr(pos, 'headerrow', on ? 'true' : null, author, timeMs);
+  }
+
+  // An empty list removes the widths; each is clamped as the core does.
+  tableSetColumnWidths(pos, widths, author, timeMs) {
+    const list = Array.from(widths ?? [], (w) => Math.min(Math.max(0, Math.trunc(Number(w)) || 0), 99999));
+    return this._setTableAttr(pos, 'colwidths', list.length ? list.join(',') : null, author, timeMs);
+  }
+
+  _setTableAttr(pos, key, value, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t || attrOf(t.attrs, key) === value || !blockAttrAllowed(key, value)) return false;
+    this.beginUndoGroup();
+    this._setBlockAttr({ table: t, slot: 'table' }, key, value, author, timeMs);
+    this.endUndoGroup();
+    return true;
+  }
+
+  tableMergeCells() {
+    return -1;
+  }
+
+  tableSplitCell() {
+    return -1;
+  }
+
+  // Adds `n` empty cell lines in front of table line `line` (which may be
+  // the line after the table). The newlines go after the line before when
+  // that line is in the table, which keeps its kind and attributes; at
+  // the table's head they go in front of the head line, whose attributes
+  // would then stay on the new empty line, so they move back down.
+  _insertCellLines(t, line, n, author, timeMs) {
+    const text = '\n'.repeat(n);
+    if (line > t.startLine) {
+      const at = this._lineEnd(line - 1);
+      this.applyEdit(at, at, text, author, timeMs, 0, {});
+    } else {
+      const attrs = this.lineAttrs[line];
+      this.applyEdit(this.lineStarts[line], this.lineStarts[line], text, author, timeMs, 0, {});
+      this.lineAttrs[line + n] = attrs;
+      this.kinds[line + n] = BLOCK_KINDS.CELL;
+    }
+    for (let l = line; l < line + n; l++) {
+      this.kinds[l] = BLOCK_KINDS.CELL;
+      this.lineAttrs[l] = undefined;
+    }
+  }
+
+  // Removes `n` cell lines from table line `line`, never every one. Mirrors
+  // _insertCellLines: at the table's head the newline after them goes, and
+  // the line that moves up into the head brings its attributes. A delete
+  // from the head that reaches an empty last cell looks to
+  // _spliceDocAndPieces like it consumed the table, so the registration
+  // goes back.
+  _deleteCellLines(t, line, n, author, timeMs) {
+    if (line > t.startLine) {
+      this.applyEdit(this._lineEnd(line - 1), this._lineEnd(line + n - 1), '', author, timeMs);
+    } else {
+      const attrs = this.lineAttrs[line + n];
+      this.applyEdit(this.lineStarts[line], this.lineStarts[line + n], '', author, timeMs);
+      this.kinds[line] = BLOCK_KINDS.CELL;
+      this.lineAttrs[line] = attrs;
+      if (!this.tables.includes(t)) this.tables.push(t);
+    }
+  }
+
+  _tableOp(t, apply) {
+    this._typing = null;
+    this.beginUndoGroup();
+    const before = this._tableSnap(t);
+    this._pushUndo({ kind: 'table', on: 'undo', table: t, pos: before.pos, snap: before });
+    const caret = apply();
+    const after = this._tableSnap(t, before);
+    this._pushUndo({ kind: 'table', on: 'redo', table: t, pos: after.pos, snap: after });
+    this.endUndoGroup();
+    this.redoStack.length = 0;
+    this._blockSplice = null;
+    return caret;
+  }
+
+  // Kinds and line attributes from the line before the table to the line
+  // after it, and the registration (null once the table is gone). `before`
+  // pins the same first line and widens by the lines the op added.
+  _tableSnap(t, before) {
+    const total = this.lineStarts.length;
+    const first = before ? lineIndexOf(this.lineStarts, before.pos) : Math.max(0, t.startLine - 1);
+    const end = before
+      ? Math.min(total, first + before.kinds.length + total - before.total)
+      : Math.min(total, t.startLine + t.rows * t.cols + 1);
+    const reg = this.tables.includes(t)
+      ? { offset: t.startLine - first, rows: t.rows, cols: t.cols, attrs: t.attrs, rowAttrs: t.rowAttrs?.slice(), cellAttrs: t.cellAttrs?.slice() }
+      : null;
+    return { pos: this.lineStarts[first], total, kinds: this.kinds.slice(first, end), lineAttrs: this.lineAttrs.slice(first, end), reg };
+  }
+
+  _restoreTable(entry) {
+    const { table: t, snap } = entry;
+    const first = lineIndexOf(this.lineStarts, entry.pos);
+    const n = Math.min(snap.kinds.length, this.lineStarts.length - first);
+    for (let i = 0; i < n; i++) {
+      this.kinds[first + i] = snap.kinds[i];
+      this.lineAttrs[first + i] = snap.lineAttrs[i];
+    }
+    this.tables = this.tables.filter((x) => x !== t);
+    if (snap.reg) {
+      const { offset, rowAttrs, cellAttrs, ...shape } = snap.reg;
+      Object.assign(t, shape, { startLine: first + offset, rowAttrs: rowAttrs?.slice(), cellAttrs: cellAttrs?.slice() });
+      this.tables.push(t);
+    }
+    this._blockSplice = null;
+    return snap.reg ? this.lineStarts[first + snap.reg.offset] : entry.pos;
   }
 }
 
