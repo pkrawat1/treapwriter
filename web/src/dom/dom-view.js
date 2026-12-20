@@ -16,6 +16,7 @@ import { formatKeymap, taskMouseDown, linkClick, rulesAllowed } from './formatti
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
+import { CellSelection } from './cell-selection.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
@@ -91,6 +92,7 @@ export class DomView {
     root.spellcheck = true;
     root.classList.add('wg-dom');
 
+    this.cells = new CellSelection(this);
     this._observer = new MutationObserver((records) => this._onMutations(records));
     this._bind();
     this._sync();
@@ -123,6 +125,7 @@ export class DomView {
   }
 
   setSelection(anchor, head = anchor) {
+    this.cells.drop();
     this.sel = { anchor, head };
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
@@ -188,12 +191,14 @@ export class DomView {
     else if (!c.base) this._captureCompositionBase(c);
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
-    const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes]));
+    const cellPos = this.cells.positions();
+    const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes, ...cellPos]));
     let i = 2;
     this.sel = { anchor: out[0], head: out[1] };
     const mapped = out.slice(i, (i += extra.length));
     this.history.remap(out.slice(i, (i += hist.length)));
-    if (c?.base) c.base.probes = out.slice(i);
+    if (c?.base) c.base.probes = out.slice(i, i + probes.length);
+    this.cells.remap(out.slice(i + probes.length));
     if (this._heights) {
       const sp = this.editor.lastBlockSplice?.();
       this._spliceHint = sp && sp[1] > 0 ? [Math.max(0, sp[0] - 1), sp[0] + sp[1]] : null;
@@ -230,6 +235,7 @@ export class DomView {
   // in every word processor; a range toggles it over the whole range.
   toggleMark(bit) {
     this._syncSelFromDom();
+    if (this.cells.active && this.cells.toggleMark(bit)) return true;
     const { from, to } = this._range();
     if (from === to) {
       const base = this.stickyMarks ?? this.editor.marksAt(from);
@@ -399,6 +405,10 @@ export class DomView {
     if (type === 'insertCompositionText' || e.isComposing || this.composing) return;
     const t0 = performance.now();
     this._syncSelFromDom();
+    if (this.cells.active && this.cells.beforeInput(e)) {
+      e.preventDefault();
+      return;
+    }
     const { from, to } = this._range();
     let handled = true;
     let typed = false;
@@ -462,6 +472,10 @@ export class DomView {
 
   _onKeyDown(e) {
     if (e.isComposing) return;
+    if (this.cells.keyDown(e)) {
+      e.preventDefault();
+      return;
+    }
     // keyCode 229 precedes an IME composition. Starting one over a
     // selection would let the browser delete across block elements, so the
     // model deletes the selection first and the composition starts at a caret.
@@ -509,6 +523,7 @@ export class DomView {
   // typing over it would join the two. Select just the block's text, as
   // ProseMirror and CKEditor do.
   _onMouseDown(e) {
+    if (this.cells.mouseDown(e)) return;
     if (taskMouseDown(this, e)) return;
     if (e.detail !== 3 || e.button !== 0) return;
     const el = this._leafElFor(e.target);
@@ -548,14 +563,16 @@ export class DomView {
   _tabInTable(back) {
     const t = this.tableAtSelection();
     if (!t || !t.here) return false;
-    const cols = Math.max(...t.grid.map((r) => r.length));
-    const k = t.here.r * cols + t.here.c + (back ? -1 : 1);
+    // Cells in document order, which is reading order however cells are
+    // merged (a merged cell is one <td> in the row where it starts).
+    const flat = t.grid.flat();
+    const k = t.grid.slice(0, t.here.r).reduce((n, row) => n + row.length, 0) + t.here.c + (back ? -1 : 1);
     if (k < 0) return true;
-    if (k >= t.grid.length * cols) {
+    if (k >= flat.length) {
       if (!back) this.tableOp('insertRow', t.grid.length, 0);
       return true;
     }
-    const cell = t.grid[Math.floor(k / cols)]?.[k % cols];
+    const cell = flat[k];
     if (!cell || !cell.leaves.length) return true;
     const first = cell.leaves[0];
     const last = cell.leaves[cell.leaves.length - 1];
@@ -569,6 +586,7 @@ export class DomView {
     e.preventDefault();
     this._pasteSeen = true;
     this._syncSelFromDom();
+    this.cells.beforePaste();
     const { from, to } = this._range();
     this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
   }
@@ -658,10 +676,12 @@ export class DomView {
   }
 
   _onCopy(e) {
+    if (this.cells.clipboard(e, false)) return;
     this._writeClipboard(e);
   }
 
   _onCut(e) {
+    if (this.cells.clipboard(e, true)) return;
     if (!this._writeClipboard(e)) return;
     const { from, to } = this._range();
     this._run((ctx) => deleteRange(ctx, from, to), 'cut');
@@ -848,6 +868,7 @@ export class DomView {
   _onSelectionChange() {
     if (this.composing) return;
     if (this._syncSelFromDom()) {
+      this.cells.selectionMoved();
       this.stickyMarks = null;
       this.onSelectionChange(this.getSelection());
       if (this._heights) this._scheduleWindow();
@@ -1019,6 +1040,7 @@ export class DomView {
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
     this._reconcile(rows);
+    this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
     this.onRender();
@@ -1083,7 +1105,7 @@ export class DomView {
         r.el.wgRow = r;
         if (r.spacer) r.el.style.height = `${r.height}px`;
       }
-      placeRows(this.root, next);
+      placeRows(this.root, next, { spans: this.editor.canMergeCells !== false });
     } finally {
       this._observer.takeRecords();
       this._rendering = false;

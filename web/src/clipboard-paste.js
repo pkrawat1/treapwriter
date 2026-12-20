@@ -153,6 +153,22 @@ function readTable(index, tableIdx) {
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
 }
 
+// A rectangle of the table at `tableIdx` as clipboard IR: one table of
+// rows top..bottom and columns left..right, in grid slots as the editor's
+// tableAt lays them out. The rectangle must hold every merged cell it
+// touches whole (cellRect in dom/table-grid.js widens it so).
+export function tableRectToClipIR(index, tableIdx, rect) {
+  const { block } = readTable(index, tableIdx);
+  const t = block.table;
+  t.rows = t.rows.slice(rect.top, rect.bottom + 1).map((row) => row.slice(rect.left, rect.right + 1));
+  if (t.colwidths) {
+    const ws = t.colwidths.split(',');
+    if (ws.length > rect.right) t.colwidths = ws.slice(rect.left, rect.right + 1).join(',');
+    else delete t.colwidths;
+  }
+  return [block];
+}
+
 // Flat index of the top-level TABLE entry holding a leaf, or -1. Walks
 // back in chunks; the containers sit just before their first leaf.
 function tableIdxOf(index, row) {

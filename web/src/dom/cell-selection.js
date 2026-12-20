@@ -1,0 +1,408 @@
+// Rectangular cell selection for the DOM view, after ProseMirror's
+// CellSelection: dragging across cells, Shift+arrow out of a cell or
+// Shift+click selects a block of whole cells. The selected cells get the
+// `wg-cell-selected` class and the root `wg-cellsel`, which hides the
+// browser's own selection (it can only be a run of text in document order).
+//
+// The selection is two positions, one inside the anchor cell and one inside
+// the head cell; the rectangle is derived from the editor's grid on every
+// read, so a peer's edit that adds a row inside it, or merges cells, shows
+// up at once. applyRemote maps the two positions with the view's own.
+//
+// view.sel mirrors the selection as the text from the anchor cell to the
+// head cell, so code that only knows text ranges still sees the cells. When
+// view.sel moves away from that mirror (a click, an edit, undo), the cell
+// selection is over.
+import { cellHolding, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
+import { insertText, marksAllOn } from './commands.js';
+import { clearCells, cellAfter } from './table-commands.js';
+import { withUndoGroup } from '../undo-group.js';
+import { tableRectToClipIR } from '../clipboard-paste.js';
+import { irToClipboardHtml, irToText } from '../clipboard-html.js';
+import { CELL, SOFT_BREAK } from './model.js';
+
+const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+const DELETES = /^delete/;
+const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
+
+export class CellSelection {
+  constructor(view) {
+    this.view = view;
+    this.anchor = null;
+    this.head = null;
+    this._mirrored = null;
+    this._painted = new Set();
+    this._drag = null;
+  }
+
+  get active() {
+    return this.anchor !== null;
+  }
+
+  // --- state
+
+  // Positions applyRemote carries through a peer's batch.
+  positions() {
+    return this.active ? [this.anchor, this.head] : [];
+  }
+
+  remap(mapped) {
+    if (!this.active || mapped.length !== 2) return;
+    [this.anchor, this.head] = mapped;
+    this._remapped = true;
+  }
+
+  // { grid, a, h, rect, cells } for the live selection, or null (and the
+  // selection dropped) when it no longer spans two cells of one table or
+  // view.sel has moved off it.
+  state() {
+    if (!this.active) return null;
+    const v = this.view;
+    const m = this._mirrored;
+    if (m && !this._drag && !this._remapped && (v.sel.anchor !== m.anchor || v.sel.head !== m.head)) return this._clear();
+    const grid = typeof v.editor.tableAt === 'function' ? v.editor.tableAt(this.anchor) : null;
+    const a = grid && cellHolding(grid, this.anchor);
+    const h = grid && cellHolding(grid, this.head);
+    if (!a || !h) return this._clear();
+    const rect = cellRect(grid, a, h);
+    return { grid, a, h, rect, cells: cellsInRect(grid, rect) };
+  }
+
+  // Ends the selection. The tint goes at once: a selection set by code
+  // (Mod+A, setSelection) may cause no render and no selectionchange.
+  _clear() {
+    this.anchor = this.head = null;
+    this._mirrored = null;
+    this._remapped = false;
+    if (this._painted.size) this.paint(null);
+    return null;
+  }
+
+  // Whether `el` (a <td>) is one of the selected cells.
+  covers(el) {
+    return this._painted.has(el);
+  }
+
+  // Selects the cells from the one holding `anchor` to the one holding
+  // `head` (positions inside them).
+  select(anchor, head) {
+    this.anchor = anchor;
+    this.head = head;
+    this._mirrored = null;
+    const st = this.state();
+    if (!st) return this.paint();
+    this._mirror(st, true);
+    this.paint(st);
+    this.view.onSelectionChange(this.view.getSelection());
+    return st;
+  }
+
+  drop() {
+    if (this.active) this._clear();
+  }
+
+  // Puts a text range in view.sel and the DOM, ending the cell selection.
+  collapse(anchor, head = anchor) {
+    const v = this.view;
+    this._clear();
+    v.sel = { anchor, head };
+    v._restoreSelection(true);
+    v.onSelectionChange(v.getSelection());
+  }
+
+  _mirror(st, force) {
+    const v = this.view;
+    const a = cellContent(v.index, st.a);
+    const h = cellContent(v.index, st.h);
+    v.sel = st.h.open >= st.a.open ? { anchor: a.from, head: h.to } : { anchor: a.to, head: h.from };
+    v._restoreSelection(force);
+    this._mirrored = { ...v.sel };
+    this._remapped = false;
+  }
+
+  // Marks the selected cells' elements. Runs after every render, since a
+  // render can replace them; after a peer's batch it also re-mirrors, as
+  // the cells' text has moved.
+  paint(st = this.active ? this.state() : null) {
+    const v = this.view;
+    if (st && this._remapped) this._mirror(st, false);
+    if (!st && !this._painted.size) return;
+    const want = new Set();
+    if (st) {
+      const wanted = new Set(st.cells.map((c) => c.index));
+      for (const r of v.rows) if (!r.leaf && !r.spacer && r.kind === CELL && r.el && wanted.has(r.idx)) want.add(r.el);
+    }
+    for (const el of this._painted) if (!want.has(el)) el.classList.remove('wg-cell-selected');
+    for (const el of want) el.classList.add('wg-cell-selected');
+    this._painted = want;
+    v.root.classList.toggle('wg-cellsel', Boolean(st));
+  }
+
+  // --- input
+
+  // Keydown, before the view's own keymap. True when handled.
+  keyDown(e) {
+    const v = this.view;
+    if (e.keyCode === 229) {
+      // An IME composition replaces the anchor cell's text, like typing.
+      const st = this.state();
+      if (st) {
+        const a = cellContent(v.index, st.a);
+        this.collapse(a.from, a.to);
+      }
+      return false;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    const dir = ARROWS[e.key];
+    const st = this.state();
+    if (!st) {
+      if (dir && e.shiftKey && !mod && !e.altKey) return this._extendOutOfCell(dir);
+      return false;
+    }
+    if (dir && !mod && !e.altKey) {
+      if (e.shiftKey) {
+        const next = stepCell(st.grid, st.h, dir);
+        if (next) this.select(this.anchor, next.pos);
+      } else {
+        const h = cellContent(v.index, st.h);
+        const pos = dir === 'left' || dir === 'up' ? h.from : h.to;
+        this.collapse(pos);
+      }
+      return true;
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      this.clear(st);
+      return true;
+    }
+    if (e.key === 'Escape') {
+      this.collapse(cellContent(v.index, st.h).from);
+      return true;
+    }
+    if (e.key === 'Tab' || e.key === 'Enter') {
+      // Tab moves on from the head cell; Enter starts editing the anchor.
+      const cell = e.key === 'Tab' ? st.h : st.a;
+      const c = cellContent(v.index, cell);
+      this.collapse(e.key === 'Tab' ? c.from : c.to);
+      return e.key === 'Enter';
+    }
+    return false;
+  }
+
+  // Shift+arrow at the edge of a cell's text selects that cell and the
+  // next one, as ProseMirror and Google Docs do.
+  _extendOutOfCell(dir) {
+    const v = this.view;
+    v._syncSelFromDom();
+    const { anchor, head } = v.sel;
+    const grid = typeof v.editor.tableAt === 'function' ? v.editor.tableAt(head) : null;
+    if (!grid) return false;
+    const a = cellHolding(grid, anchor);
+    const h = cellHolding(grid, head);
+    if (!a || !h || a !== h) return false;
+    const c = cellContent(v.index, h);
+    const atEdge = dir === 'right' ? head >= c.to
+      : dir === 'left' ? head <= c.from
+        : this._onEdgeLine(head, c, dir === 'up');
+    if (!atEdge) return false;
+    const next = stepCell(grid, h, dir);
+    if (!next) return false;
+    this.select(h.pos, next.pos);
+    return true;
+  }
+
+  // Whether `pos` sits on the first (or last) visual line of its cell, so
+  // Up (or Down) would leave it.
+  _onEdgeLine(pos, content, up) {
+    const v = this.view;
+    if (up ? pos === content.from : pos === content.to) return true;
+    const leaf = v._leafRowAt(pos);
+    if (!leaf?.el) return false;
+    if (up ? leaf.start > content.from : leaf.start + leaf.len < content.to) return false;
+    const p = v.posToDom(pos);
+    if (!p) return false;
+    const range = v.doc.createRange();
+    range.setStart(p.node, p.offset);
+    range.collapse(true);
+    const caret = range.getClientRects()[0];
+    if (!caret) return true;
+    const box = leaf.el.getBoundingClientRect();
+    return up ? caret.top - box.top < caret.height * 0.75 : box.bottom - caret.bottom < caret.height * 0.75;
+  }
+
+  // beforeinput, before the view's handling. True when handled; otherwise
+  // the input goes on with view.sel narrowed to the anchor cell's text.
+  beforeInput(e) {
+    const st = this.state();
+    if (!st) return false;
+    const v = this.view;
+    const type = e.inputType;
+    // Undo, redo and formatting keep the cells (toggleMark handles them).
+    if (/^(history|format)/.test(type)) return false;
+    const a = cellContent(v.index, st.a);
+    if (type === 'insertText' || type === 'insertReplacementText') {
+      // Typing replaces the anchor cell's text and leaves the rest, as in
+      // a spreadsheet's active cell.
+      const text = (e.data ?? e.dataTransfer?.getData('text/plain') ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
+      this.collapse(a.from, a.to);
+      v._run((ctx) => insertText(ctx, a.from, a.to, text, v._marksArg(), v._attrsArg()));
+      return true;
+    }
+    if (DELETES.test(type)) {
+      this.clear(st);
+      return true;
+    }
+    this.collapse(a.from, a.to);
+    return false;
+  }
+
+  // Paste goes into the anchor cell, replacing its text.
+  beforePaste() {
+    const st = this.state();
+    if (!st) return;
+    const a = cellContent(this.view.index, st.a);
+    this.collapse(a.from, a.to);
+  }
+
+  // Empties the selected cells as one undo step and keeps them selected.
+  clear(st = this.state()) {
+    if (!st) return false;
+    const v = this.view;
+    const first = st.grid.cells[0].pos;
+    const slots = [st.a.row, st.a.col, st.h.row, st.h.col];
+    v._run((ctx) => {
+      const at = clearCells(ctx, st.cells);
+      return at === null ? null : { anchor: at, head: at };
+    });
+    const a = cellAfter(v.editor, first, slots[0], slots[1]);
+    const h = cellAfter(v.editor, first, slots[2], slots[3]);
+    if (a && h) this.select(a.pos, h.pos);
+    return true;
+  }
+
+  // Bold, italic and the rest over every selected cell, on in all of them
+  // unless all of them already have it, as in Google Docs.
+  toggleMark(bit) {
+    const st = this.state();
+    if (!st) return false;
+    const v = this.view;
+    const ranges = st.cells.map((c) => cellContent(v.index, c)).filter((r) => r.to > r.from);
+    if (!ranges.length) return true;
+    const on = !ranges.every((r) => marksAllOn(v.index, r.from, r.to, bit));
+    const sel = { ...v.sel };
+    v._run((ctx) => {
+      withUndoGroup(ctx.editor, () => {
+        for (const r of ranges) ctx.editor.toggleMark(r.from, r.to, bit, on, ctx.author, ctx.now());
+      });
+      return sel;
+    }, 'mark');
+    return true;
+  }
+
+  // copy and cut. True when the cell selection wrote the clipboard.
+  clipboard(e, cut) {
+    const st = this.state();
+    if (!st || !e.clipboardData) return false;
+    const ir = tableRectToClipIR(this.view.index, st.grid.index, st.rect);
+    e.clipboardData.setData('text/html', irToClipboardHtml(ir));
+    e.clipboardData.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
+    e.preventDefault();
+    if (cut) this.clear(st);
+    return true;
+  }
+
+  // --- mouse
+
+  _cellEl(node) {
+    const root = this.view.root;
+    for (let n = node; n && n !== root; n = n.parentNode) {
+      if (n.wgRow && !n.wgRow.leaf && n.wgRow.kind === CELL) return n;
+    }
+    return null;
+  }
+
+  // The editor's cell for a <td>, with the grid it belongs to.
+  _cellOfEl(td) {
+    const v = this.view;
+    const leaf = v._edgeLeafIn(td, false);
+    if (!leaf || typeof v.editor.tableAt !== 'function') return null;
+    const grid = v.editor.tableAt(leaf.start);
+    const cell = grid?.cells.find((c) => c.index === td.wgRow.idx);
+    return cell ? { grid, cell } : null;
+  }
+
+  // Mousedown, before the view's own handling. True when handled.
+  mouseDown(e) {
+    const v = this.view;
+    const td = this._cellEl(e.target);
+    if (e.button === 2) {
+      // A right click inside the selection keeps it for the context menu.
+      const keep = Boolean(this.active && td && this.covers(td));
+      if (keep) e.preventDefault();
+      return keep;
+    }
+    if (e.button !== 0) return false;
+    if (e.shiftKey && td) {
+      v._syncSelFromDom();
+      const at = this._cellOfEl(td);
+      const from = this.active ? this.anchor : v.sel.anchor;
+      const start = at && cellHolding(at.grid, from);
+      if (start && start !== at.cell) {
+        e.preventDefault();
+        this.select(start.pos, at.cell.pos);
+        return true;
+      }
+    }
+    this.drop();
+    if (!td || e.detail > 1) return false;
+    this._startDrag(td);
+    return false;
+  }
+
+  _startDrag(td) {
+    const doc = this.view.doc;
+    const move = (e) => this._dragMove(e);
+    const up = () => this._endDrag();
+    this._drag = { td, move, up };
+    doc.addEventListener('mousemove', move);
+    doc.addEventListener('mouseup', up);
+  }
+
+  _dragMove(e) {
+    const d = this._drag;
+    if (!d) return;
+    if (!(e.buttons & 1)) {
+      this._endDrag();
+      return;
+    }
+    const td = this._cellEl(e.target);
+    if (!td || (td === d.td && !this.active)) return;
+    const start = this._cellOfEl(d.td);
+    const cur = start && start.grid.cells.find((c) => c.index === td.wgRow.idx);
+    if (!cur) return;
+    e.preventDefault();
+    const st = this.active ? this.state() : null;
+    if (st && st.h.index === cur.index) return;
+    this.select(start.cell.pos, cur.pos);
+  }
+
+  _endDrag() {
+    const d = this._drag;
+    if (!d) return;
+    this._drag = null;
+    const doc = this.view.doc;
+    doc.removeEventListener('mousemove', d.move);
+    doc.removeEventListener('mouseup', d.up);
+    // The browser kept extending its own selection under ours while the
+    // button was down; put ours back.
+    const st = this.active ? this.state() : null;
+    if (st) {
+      this._mirror(st, true);
+      this.paint(st);
+    }
+  }
+
+  // selectionchange moved view.sel: a click or a native caret move.
+  selectionMoved() {
+    if (this.active && !this._drag) this.paint();
+  }
+}
