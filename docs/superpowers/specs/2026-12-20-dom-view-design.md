@@ -79,3 +79,11 @@ selections are an overlay positioned from `Range.getClientRects()`.
 ## Out of scope for the first slice
 
 Comments, suggestion mode, docx export, mobile-specific toolbars.
+
+## Comments
+
+A thread's anchor is the `comment` valued mark: a space-separated list of up to eight thread ids (`[A-Za-z0-9_-]{1,32}` each), so overlapping comments share a run. The mark is not inclusive, so typing at either edge stays outside the comment. Two peers commenting the same run at once resolve last-writer-wins and one id can be lost; the thread survives in the store and shows again only if an anchor does.
+
+Thread content (author, text, replies, resolved, deleted) lives in a `CommentStore` outside the document and travels as its own idempotent op stream. The in-page collab demo relays the ops with the same latency and offline state as the edits; the WebSocket demo keeps comments local. Delete removes the anchor in one undo step and flags the thread; a local undo that brings the anchor back clears the flag. Copy and paste drop the mark because the clipboard's inline attribute allow-list (`INLINE_ATTRS`) does not name it.
+
+The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport.

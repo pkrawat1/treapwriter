@@ -1,0 +1,608 @@
+// Comments for the DOM view, in the style of Docs and CKEditor: select text,
+// press Mod-Alt-M (or the toolbar button) and write a comment; the text gets
+// a highlight and a card in a margin panel beside the page, aligned to the
+// anchor, with replies, resolve and delete. The anchor is the "comment" mark
+// (see comments-core.js), so it follows the text through edits, undo and
+// collaboration; the cards read from a CommentStore.
+//
+// The panel lives in the page next to the contentEditable root, never inside
+// it, so the view's mutation observer never sees it. Cards are placed from
+// anchor positions the core knows, not from the DOM alone: an anchor in a
+// block the view has not rendered (a virtualized window) still gets a card,
+// at the height the view estimates for that block.
+import { addHook } from './view-hooks.js';
+import { CommentStore, commentIds, scanAnchors, addAnchor, removeAnchor, newThreadId, layoutCards } from './comments-core.js';
+
+const GAP = 8;
+const CARD_ESTIMATE = 120;
+// Cards further than this from the viewport are not built, so a document with
+// thousands of comments keeps a small panel.
+const BAND = 900;
+const NEW_ID = '__new';
+
+const el = (doc, tag, cls, text) => {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+
+function fmtTime(ms) {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+// Comment ids under leaf offset `off`: the character after it, or before it
+// at the end of a leaf, as typing there would see.
+function idsAtLeaf(leaf, off) {
+  if (!leaf || leaf.atom || !leaf.len) return [];
+  const at = off < leaf.len ? off : leaf.len - 1;
+  let pos = 0;
+  for (const sp of leaf.spans) {
+    if (at < pos + sp[0]) return commentIds(sp[3]?.comment);
+    pos += sp[0];
+  }
+  return [];
+}
+
+export class Comments {
+  constructor({ store = new CommentStore(), user = { id: 'you', name: 'You' } } = {}) {
+    this.store = store;
+    this.user = user;
+    this.view = null;
+    this.active = null;
+    this.pending = null;
+    this.showResolved = false;
+    this.anchors = new Map();
+    this.cards = new Map();
+    this.heights = new Map();
+    this._unhooks = [];
+    this._raf = 0;
+    this._dirty = true;
+    this._button = null;
+    store.onChange(() => this._schedule());
+  }
+
+  // Binds to a (new) view; a remount drops the old panel and listeners.
+  attach(view) {
+    this.detach();
+    this.view = view;
+    this._dirty = true;
+    const doc = view.doc;
+    this.doc = doc;
+    this.page = view.root.parentElement;
+    this.scroller = view.scroller;
+    this.panel = el(doc, 'aside', 'wg-comments');
+    this.panel.setAttribute('contenteditable', 'false');
+    this.panel.setAttribute('aria-label', 'Comments');
+    this.panel.hidden = true;
+    this.page.appendChild(this.panel);
+    this.toggle = el(doc, 'button', 'wg-cc-toggle');
+    this.toggle.type = 'button';
+    this.toggle.addEventListener('click', () => {
+      this.showResolved = !this.showResolved;
+      this._schedule();
+    });
+    this.panel.appendChild(this.toggle);
+    this.composer = this._buildComposer();
+
+    const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
+    hook('onChange', (ev) => {
+      this._dirty = true;
+      if (this.pending && ev?.kind !== 'comment') this.cancel();
+      if (ev?.kind === 'undo') this._revive = true;
+      this._schedule();
+    });
+    hook('onSelectionChange', () => this._onSelection());
+    // The highlight classes are repainted here, before the browser paints,
+    // because a rebuilt block would otherwise flash unhighlighted for a frame.
+    hook('onRender', () => {
+      this._paintSpans();
+      this._schedule();
+    });
+
+    // Remote edits move the range a composer is open on, the way they move
+    // the view's own selection.
+    // The anchor scan walks the whole document, so it reruns only after the
+    // document may have changed, not on every scroll-driven render.
+    const origRefresh = view.refresh;
+    view.refresh = () => {
+      this._dirty = true;
+      return origRefresh.call(view);
+    };
+    const orig = view.applyRemote;
+    view.applyRemote = (batch, own, extra = []) => {
+      this._dirty = true;
+      if (!this.pending) return orig.call(view, batch, own, extra);
+      const out = orig.call(view, batch, own, [...extra, this.pending.from, this.pending.to]);
+      const n = extra.length;
+      this.pending = { from: out[n], to: out[n + 1] };
+      return out.slice(0, n);
+    };
+    this._unhooks.push(() => {
+      delete view.applyRemote;
+      delete view.refresh;
+    });
+
+    const keydown = (e) => {
+      const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? e.metaKey : e.ctrlKey;
+      // e.code, because Option-M types a different character on a Mac.
+      if (mod && e.altKey && !e.shiftKey && e.code === 'KeyM') {
+        e.preventDefault();
+        this.beginComment();
+      }
+    };
+    const click = (e) => {
+      const span = e.target.closest?.('.wg-comment-on');
+      if (span) this.setActive(this._pickId(span));
+    };
+    view.root.addEventListener('keydown', keydown);
+    view.root.addEventListener('click', click);
+    this._unhooks.push(() => view.root.removeEventListener('keydown', keydown), () => view.root.removeEventListener('click', click));
+
+    const win = doc.defaultView;
+    const resize = () => this._schedule();
+    win.addEventListener('resize', resize);
+    this.scroller?.addEventListener('scroll', resize, { passive: true });
+    this._unhooks.push(() => win.removeEventListener('resize', resize), () => this.scroller?.removeEventListener('scroll', resize));
+    if (win.ResizeObserver) {
+      const ro = new win.ResizeObserver(resize);
+      ro.observe(this.page);
+      this._unhooks.push(() => ro.disconnect());
+    }
+    this._paintSpans();
+    this._schedule();
+  }
+
+  detach() {
+    for (const off of this._unhooks.splice(0)) off();
+    this.panel?.remove();
+    this.cards.clear();
+    this._clearPendingHighlight();
+    this.scroller?.classList.remove('wg-has-comments');
+    if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this.view = null;
+    this.pending = null;
+  }
+
+  // A toolbar button for adding a comment on the selection. It keeps the
+  // editor's selection by not taking focus, and disables itself on a caret.
+  bindButton(button) {
+    this._button = button;
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => this.beginComment());
+    this._syncButton();
+    return button;
+  }
+
+  _syncButton() {
+    if (!this._button || !this.view) return;
+    const { anchor, head } = this.view.sel;
+    this._button.disabled = anchor === head && !this.pending;
+  }
+
+  // --- composing
+
+  beginComment() {
+    const view = this.view;
+    if (!view) return false;
+    const { anchor, head } = view.getSelection();
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    if (from === to) return false;
+    this.pending = { from, to };
+    this.active = null;
+    this._highlightPending();
+    this.refresh();
+    this.composerText.focus();
+    return true;
+  }
+
+  cancel() {
+    this.pending = null;
+    this.composerText.value = '';
+    this._clearPendingHighlight();
+    this._schedule();
+  }
+
+  submit() {
+    const text = this.composerText.value.trim();
+    const p = this.pending;
+    if (!text || !p || !this.view) return null;
+    const id = newThreadId();
+    const view = this.view;
+    this.pending = null;
+    this.composerText.value = '';
+    this._clearPendingHighlight();
+    // The mark first: a peer sees the thread arrive (or not) independently of
+    // the document step, and a mark without a thread draws nothing.
+    const done = view.command((ctx, f, t, sel) => (addAnchor(ctx, p.from, p.to, id) ? sel : null), 'comment');
+    if (!done) {
+      this._schedule();
+      return null;
+    }
+    const thread = this.store.addThread({ id, author: this.user, text });
+    this.active = id;
+    view.focus();
+    this.refresh();
+    return thread;
+  }
+
+  // Programmatic add on a range, for tests and other add-ons.
+  addComment(text, from, to) {
+    this.view.setSelection(from, to);
+    if (!this.beginComment()) return null;
+    this.composerText.value = text;
+    return this.submit();
+  }
+
+  reply(id, text) {
+    const t = text.trim();
+    if (!t) return null;
+    return this.store.reply(id, { author: this.user, text: t });
+  }
+
+  resolve(id, resolved = true) {
+    if (this.active === id && resolved) this.active = null;
+    return this.store.setResolved(id, resolved);
+  }
+
+  // One undo step removes the highlight everywhere the thread sits; undoing
+  // it brings the anchor back and, through _revive, the thread.
+  remove(id) {
+    const view = this.view;
+    if (!view) return false;
+    view.command((ctx, f, t, sel) => (removeAnchor(ctx, id) ? sel : null), 'comment');
+    this.store.setDeleted(id, true);
+    if (this.active === id) this.active = null;
+    this.refresh();
+    return true;
+  }
+
+  // --- selection and activation
+
+  setActive(id, { reveal = false } = {}) {
+    if (this.active === id) {
+      if (reveal) this._reveal(id);
+      return;
+    }
+    this.active = id;
+    this._paintSpans();
+    if (reveal) this._reveal(id);
+    this._schedule();
+  }
+
+  focusThread(id) {
+    this.setActive(id, { reveal: true });
+  }
+
+  _pickId(span) {
+    const ids = commentIds(span.dataset.comment).filter((id) => this._shown(id));
+    return ids.includes(this.active) ? this.active : ids[ids.length - 1] ?? null;
+  }
+
+  _shown(id) {
+    const t = this.store.get(id);
+    return Boolean(t) && !t.deleted && (this.showResolved || !t.resolved);
+  }
+
+  _onSelection() {
+    this._syncButton();
+    const { anchor, head } = this.view.sel;
+    if (anchor !== head) return;
+    const leaf = this.view.index.leafAt(head);
+    const ids = leaf ? idsAtLeaf(leaf, head - leaf.start).filter((id) => this._shown(id)) : [];
+    const key = ids.join(' ');
+    // Only a caret that moved into or out of a comment changes the focused
+    // thread, so a click on a card is not undone by the selection echo.
+    if (key === this._caretKey) return;
+    this._caretKey = key;
+    this.setActive(ids.includes(this.active) ? this.active : ids[ids.length - 1] ?? null);
+  }
+
+  _reveal(id) {
+    const span = this._spanFor(id);
+    const sc = this.scroller;
+    if (span && sc) {
+      const r = span.getBoundingClientRect();
+      const box = sc.getBoundingClientRect();
+      if (r.top < box.top + 24) sc.scrollTop -= box.top + 24 - r.top;
+      else if (r.bottom > box.bottom - 24) sc.scrollTop += r.bottom - box.bottom + 24;
+      return;
+    }
+    // Not rendered (virtualized): moving the caret there renders it, and the
+    // next refresh finishes the scroll once the span exists.
+    const a = this.anchors.get(id);
+    if (!a) return;
+    this._revealId = id;
+    this.view.setSelection(a.from, a.from);
+  }
+
+  _spanFor(id) {
+    for (const s of this.view.root.querySelectorAll('.wg-comment')) {
+      if (commentIds(s.dataset.comment).includes(id)) return s;
+    }
+    return null;
+  }
+
+  // --- painting
+
+  // Highlight classes from the store alone: shown threads light up, the
+  // active one more strongly; unknown, resolved and deleted ids draw nothing.
+  _paintSpans() {
+    if (!this.view) return;
+    for (const s of this.view.root.querySelectorAll('.wg-comment')) {
+      const ids = commentIds(s.dataset.comment);
+      const on = ids.some((id) => this._shown(id) && !this.store.get(id).resolved);
+      s.classList.toggle('wg-comment-on', on);
+      s.classList.toggle('wg-comment-active', on && ids.includes(this.active));
+    }
+  }
+
+  _highlightPending() {
+    const view = this.view;
+    const H = globalThis.Highlight;
+    const reg = globalThis.CSS?.highlights;
+    if (!H || !reg || !this.pending) return;
+    const a = view.posToDom(this.pending.from);
+    const b = view.posToDom(this.pending.to);
+    if (!a || !b) return;
+    const range = this.doc.createRange();
+    try {
+      range.setStart(a.node, a.offset);
+      range.setEnd(b.node, b.offset);
+    } catch {
+      return;
+    }
+    reg.set('wg-comment-pending', new H(range));
+  }
+
+  _clearPendingHighlight() {
+    globalThis.CSS?.highlights?.delete('wg-comment-pending');
+  }
+
+  _schedule() {
+    if (this._raf || !this.view) return;
+    const win = this.doc.defaultView;
+    this._raf = win.requestAnimationFrame(() => {
+      this._raf = 0;
+      this.refresh();
+    });
+  }
+
+  // --- the panel
+
+  refresh() {
+    const view = this.view;
+    if (!view) return;
+    this._raf && this.doc.defaultView.cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    if (!this.store.threads.size) this.anchors = new Map();
+    else if (this._dirty) {
+      this._dirty = false;
+      this.anchors = scanAnchors(view.editor);
+    }
+    if (this._revive) {
+      this._revive = false;
+      for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
+    }
+    this._paintSpans();
+    this._syncButton();
+    if (this.pending) this._highlightPending();
+
+    const shown = this.store.list({ resolved: this.showResolved }).filter((t) => this.anchors.has(t.id));
+    const resolvedCount = this.store.list({ resolved: true }).filter((t) => t.resolved && this.anchors.has(t.id)).length;
+    this.toggle.hidden = resolvedCount === 0;
+    this.toggle.textContent = this.showResolved ? 'Hide resolved' : `Show resolved (${resolvedCount})`;
+    this.panel.hidden = !shown.length && !this.pending && !resolvedCount;
+    this.scroller?.classList.toggle('wg-has-comments', !this.panel.hidden);
+    if (this.active && !shown.some((t) => t.id === this.active)) this.active = null;
+    if (this.panel.hidden) {
+      for (const c of this.cards.values()) c.el.remove();
+      this.cards.clear();
+      return;
+    }
+
+    const pageTop = this.page.getBoundingClientRect().top;
+    const firstSpanTop = new Map();
+    for (const s of view.root.querySelectorAll('.wg-comment')) {
+      for (const id of commentIds(s.dataset.comment)) {
+        if (!firstSpanTop.has(id)) firstSpanTop.set(id, s.getBoundingClientRect().top - pageTop);
+      }
+    }
+    const rootTop = view.root.getBoundingClientRect().top - pageTop;
+    const yOf = (id, a) => {
+      if (firstSpanTop.has(id)) return firstSpanTop.get(id);
+      const hm = view._heights;
+      return hm ? rootTop + hm.yOfBlock(Math.min(a.idx, hm.count - 1)) : null;
+    };
+    const items = [];
+    for (const t of shown) {
+      const y = yOf(t.id, this.anchors.get(t.id));
+      if (y != null) items.push({ id: t.id, y, thread: t });
+    }
+    if (this.pending) {
+      const a = view.posToDom(this.pending.from);
+      let y = null;
+      if (a) {
+        const r = this.doc.createRange();
+        r.setStart(a.node, a.offset);
+        r.collapse(true);
+        const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
+        y = rect.top - pageTop;
+      }
+      if (y != null) items.push({ id: NEW_ID, y });
+    }
+
+    // Build only the cards near the viewport. Heights of the rest are the
+    // last measured or an estimate, so the stack above a built card stays put.
+    const sc = this.scroller;
+    const viewTop = sc ? sc.getBoundingClientRect().top - pageTop : 0;
+    const lo = viewTop - BAND;
+    const hi = viewTop + (sc?.clientHeight ?? 800) + BAND;
+    const near = (top, h) => top + h >= lo && top <= hi;
+    let tops = null;
+    for (let pass = 0; pass < 3; pass++) {
+      tops = layoutCards(
+        items.map((it) => ({ id: it.id, y: it.y, h: this.heights.get(it.id) ?? CARD_ESTIMATE })),
+        { gap: GAP, pinned: this.pending ? NEW_ID : this.active },
+      );
+      let moved = false;
+      const keep = new Set();
+      for (const it of items) {
+        const top = tops.get(it.id);
+        const h = this.heights.get(it.id) ?? CARD_ESTIMATE;
+        const isActive = it.id === this.active || it.id === NEW_ID;
+        if (!near(top, h) && !isActive) continue;
+        keep.add(it.id);
+        const card = it.id === NEW_ID ? { el: this.composer } : this._card(it.thread);
+        if (card.el.parentNode !== this.panel) this.panel.appendChild(card.el);
+        card.el.style.top = `${Math.round(top)}px`;
+        if (it.id !== NEW_ID) card.el.classList.toggle('wg-active', it.id === this.active);
+        const measured = card.el.offsetHeight;
+        if (measured && measured !== this.heights.get(it.id)) {
+          this.heights.set(it.id, measured);
+          moved = true;
+        }
+      }
+      for (const [id, c] of this.cards) {
+        if (!keep.has(id)) {
+          c.el.remove();
+          this.cards.delete(id);
+        }
+      }
+      if (!keep.has(NEW_ID)) this.composer.remove();
+      if (!moved) break;
+    }
+    this.layout = tops;
+    if (this._revealId && this._spanFor(this._revealId)) {
+      const id = this._revealId;
+      this._revealId = null;
+      this._reveal(id);
+    }
+    // Virtualized heights settle after a render (estimates become measured),
+    // which moves anchors without any event; repeat until the layout is stable.
+    const sig = view._heights ? items.map((it) => Math.round(it.y)).join() : '';
+    if (sig !== this._sig) {
+      this._sig = sig;
+      if (sig) this._schedule();
+    }
+  }
+
+  _card(thread) {
+    const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.get(thread.id)?.quote}`;
+    let card = this.cards.get(thread.id);
+    if (card && card.sig === sig) return card;
+    const keepReply = card?.reply?.value ?? '';
+    const hadFocus = card && card.el.contains(this.doc.activeElement) && this.doc.activeElement === card.reply;
+    const doc = this.doc;
+    const root = el(doc, 'div', 'wg-comment-card');
+    root.dataset.thread = thread.id;
+    if (thread.resolved) root.classList.add('wg-resolved');
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', `Comment by ${thread.author.name}`);
+    const head = el(doc, 'div', 'wg-cc-head');
+    head.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
+    const actions = el(doc, 'span', 'wg-cc-actions');
+    const act = (cls, label, fn) => {
+      const b = el(doc, 'button', cls, label);
+      b.type = 'button';
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fn();
+      });
+      actions.appendChild(b);
+    };
+    act('wg-cc-resolve', thread.resolved ? 'Reopen' : 'Resolve', () => this.resolve(thread.id, !thread.resolved));
+    act('wg-cc-delete', 'Delete', () => this.remove(thread.id));
+    head.appendChild(actions);
+    const quote = this.anchors.get(thread.id)?.quote;
+    root.append(head);
+    if (quote) root.append(el(doc, 'blockquote', 'wg-cc-quote', quote));
+    root.append(el(doc, 'div', 'wg-cc-body', thread.text));
+    for (const r of thread.replies) {
+      const rep = el(doc, 'div', 'wg-cc-reply');
+      const rh = el(doc, 'div', 'wg-cc-head');
+      rh.append(el(doc, 'span', 'wg-cc-author', r.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(r.time)));
+      rep.append(rh, el(doc, 'div', 'wg-cc-body', r.text));
+      root.append(rep);
+    }
+    const form = el(doc, 'form', 'wg-cc-replyform');
+    const reply = el(doc, 'textarea', 'wg-cc-reply-input');
+    reply.rows = 1;
+    reply.placeholder = 'Reply';
+    reply.setAttribute('aria-label', 'Reply');
+    reply.value = keepReply;
+    const send = el(doc, 'button', 'wg-cc-reply-send', 'Reply');
+    send.type = 'submit';
+    form.append(reply, send);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (this.reply(thread.id, reply.value)) reply.value = '';
+    });
+    reply.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        form.requestSubmit();
+      } else if (e.key === 'Escape') {
+        reply.blur();
+        this.view?.focus();
+      }
+    });
+    root.append(form);
+    root.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('button, textarea')) e.preventDefault();
+    });
+    root.addEventListener('click', (e) => {
+      if (!e.target.closest('button')) this.focusThread(thread.id);
+    });
+    root.addEventListener('focusin', () => this.setActive(thread.id));
+    card?.el.replaceWith?.(root);
+    card = { el: root, sig, reply };
+    this.cards.set(thread.id, card);
+    if (hadFocus) reply.focus();
+    return card;
+  }
+
+  _buildComposer() {
+    const doc = this.doc;
+    const root = el(doc, 'form', 'wg-comment-card wg-comment-composer');
+    root.setAttribute('aria-label', 'New comment');
+    const text = el(doc, 'textarea', 'wg-cc-new');
+    text.rows = 2;
+    text.placeholder = 'Comment';
+    text.setAttribute('aria-label', 'Comment');
+    const row = el(doc, 'div', 'wg-cc-row');
+    const ok = el(doc, 'button', 'wg-cc-submit', 'Comment');
+    ok.type = 'submit';
+    const no = el(doc, 'button', 'wg-cc-cancel', 'Cancel');
+    no.type = 'button';
+    row.append(ok, no);
+    root.append(text, row);
+    root.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submit();
+    });
+    no.addEventListener('click', () => {
+      this.cancel();
+      this.view?.focus();
+    });
+    text.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        this.submit();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.cancel();
+        this.view?.focus();
+      }
+    });
+    this.composerText = text;
+    return root;
+  }
+}

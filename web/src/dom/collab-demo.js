@@ -12,6 +12,7 @@
 import { DomView } from './dom-view.js';
 import { routeRemote } from './collab.js';
 import { PresenceBook } from './presence.js';
+import { Comments } from './comments.js';
 import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
 import { RemoteCursors } from './remote-cursors.js';
@@ -141,6 +142,17 @@ function mountView(client, extra = {}) {
   }
   client.linkUi.attach(view);
   client.fmt.attach(view);
+  if (!client.comments) {
+    client.comments = new Comments({ user: { id: client.id, name: client.name } });
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wg-comment-btn';
+    btn.textContent = 'Comment';
+    btn.title = 'Comment on the selection (Ctrl/Cmd+Alt+M)';
+    client.ui.fmtHost.appendChild(btn);
+    client.comments.bindButton(btn);
+  }
+  client.comments.attach(view);
   client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });
 }
 
@@ -261,6 +273,33 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     }, from.latency);
   };
 
+  // Comment threads travel beside the document steps as their own ops,
+  // in order per sender and receiver (the store's ops assume that), over the
+  // same simulated latency and offline state. In ws mode they stay local.
+  const commentOutbox = new Map(); // sender id -> ops held while it is offline
+  const commentInbox = new Map(); // receiver id -> ops held while it is offline
+  const commentLastAt = new Map();
+  const relayComment = (fromId, op) => {
+    const from = hub.clients.get(fromId);
+    if (from.offline) {
+      if (!commentOutbox.has(fromId)) commentOutbox.set(fromId, []);
+      commentOutbox.get(fromId).push(op);
+      return;
+    }
+    for (const [toId, to] of hub.clients) {
+      if (toId === fromId) continue;
+      const key = `${fromId}>${toId}`;
+      const at = Math.max(Date.now() + from.latency + to.latency, (commentLastAt.get(key) ?? 0) + 1);
+      commentLastAt.set(key, at);
+      setTimeout(() => {
+        if (to.offline) {
+          if (!commentInbox.has(toId)) commentInbox.set(toId, []);
+          commentInbox.get(toId).push(op);
+        } else clients.get(toId).comments.store.apply(op);
+      }, at - Date.now());
+    }
+  };
+
   for (let i = 0; i < clientCount; i++) {
     const id = NAMES[i].toLowerCase();
     const author = i + 1;
@@ -294,6 +333,10 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     client.goOffline = (off) => {
       hub.setOffline(id, off);
       if (off) return;
+      for (const op of commentInbox.get(id) ?? []) client.comments.store.apply(op);
+      commentInbox.delete(id);
+      for (const op of commentOutbox.get(id) ?? []) relayComment(id, op);
+      commentOutbox.delete(id);
       const held = presenceOutbox.get(id);
       presenceOutbox.delete(id);
       if (held) sendPresence(id, held);
@@ -302,6 +345,7 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     };
     client.setLatency = (ms) => hub.setLatency(id, ms);
     mountView(client);
+    client.comments.store.subscribe((op) => relayComment(id, op));
     hub.registerClient(id, {
       editor: routeRemote(editor, () => client.view),
       latency: initialLatency,

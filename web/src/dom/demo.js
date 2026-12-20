@@ -6,6 +6,7 @@ import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
 import { FindBar } from './find.js';
 import { WordCount } from './wordcount.js';
+import { Comments } from './comments.js';
 import { autoformatRules } from './formatting.js';
 import { seedFormatting } from './format-seed.js';
 import { ModelIndex, fetchRows, PARAGRAPH } from './model.js';
@@ -77,6 +78,8 @@ async function main() {
   const formatBar = new FormatToolbar($('format-toolbar'), { linkUi });
   const find = new FindBar({ highlightApi: !new URLSearchParams(location.search).has('findOverlay') });
   const wordCount = new WordCount($('wordcount'));
+  const comments = new Comments({ user: { id: 'you', name: 'You' } });
+  comments.bindButton($('comment-btn'));
   // The ids the demo's earlier toolbar had, which tests still address.
   for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) {
     formatBar.buttons[cmd].id = id;
@@ -108,9 +111,10 @@ async function main() {
     formatBar.attach(view);
     find.attach(view);
     wordCount.attach(view);
+    comments.attach(view);
     if (!tableBar) tableBar = new TableToolbar(view, $('page'));
     tableBar.view = view;
-    window.wg = { view, editor: ed, backend: name, ready: true, find, wordCount };
+    window.wg = { view, editor: ed, backend: name, ready: true, find, wordCount, comments };
     syncToolbar();
   };
   mount(editor);

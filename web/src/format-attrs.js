@@ -2,7 +2,7 @@
 // the value rules, mirroring wordgard-core's marks::attr and block::attr so
 // the mock editor and any UI reject exactly what the core rejects.
 
-export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size'];
+export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'comment'];
 
 export const BLOCK_ATTR_KEYS = ['indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow'];
 
@@ -11,9 +11,10 @@ const byteLen = (s) => utf8.encode(s).length;
 const CONTROL = /\p{Cc}/u;
 
 // A link is ProseMirror's `inclusive: false`: text typed at either edge of
-// it stays plain. Every other valued mark extends like bold.
+// it stays plain, and a comment anchors exactly the text it was made on.
+// Every other valued mark extends like bold.
 export function markAttrInclusive(key) {
-  return key !== 'link';
+  return key !== 'link' && key !== 'comment';
 }
 
 // Values reach CSS and hrefs, so anything that could escape them is refused.
@@ -44,6 +45,11 @@ export function markAttrValid(key, value) {
       if (!m || m[1].length > 6) return false;
       const n = Number(m[1]);
       return n > 0 && n <= 400;
+    }
+    // A space-separated list of thread ids, so overlapping comments share a run.
+    case 'comment': {
+      const ids = value.split(' ');
+      return ids.length <= 8 && ids.every((id) => /^[A-Za-z0-9_-]{1,32}$/.test(id));
     }
     default:
       return false;

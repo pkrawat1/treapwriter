@@ -12,6 +12,7 @@ import {
 import { parseMath } from '../plugins/math-render.js';
 import { safeImageSrc } from '../plugins/image-widget.js';
 import { columnPercents, spanWidth } from './table-grid.js';
+import { commentIds } from './comments-core.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -43,6 +44,16 @@ function wrapMarks(doc, node, marks, attrs) {
   if (styles.length) {
     const span = doc.createElement('span');
     for (const [prop, value] of styles) span.style[prop] = value;
+    span.appendChild(node);
+    node = span;
+  }
+  // Comment anchors carry only ids; whether one shows as highlighted depends
+  // on the thread store, which the comments add-on applies after render.
+  const ids = commentIds(attrs?.comment);
+  if (ids.length) {
+    const span = doc.createElement('span');
+    span.className = 'wg-comment';
+    span.dataset.comment = ids.join(' ');
     span.appendChild(node);
     node = span;
   }

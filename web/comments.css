@@ -1,0 +1,129 @@
+/* Comment anchors and the margin panel. The panel sits in the page's right
+   margin; while comments exist the scroller reserves that margin, so the
+   page narrows instead of the panel forcing a horizontal scrollbar. */
+.wg-comment.wg-comment-on {
+  background: rgba(255, 212, 0, 0.28);
+  border-bottom: 2px solid rgba(214, 160, 0, 0.55);
+}
+
+.wg-comment.wg-comment-active {
+  background: rgba(255, 196, 0, 0.5);
+}
+
+::highlight(wg-comment-pending) {
+  background: rgba(26, 86, 219, 0.22);
+}
+
+.wg-scroller.wg-has-comments {
+  padding-right: 300px;
+}
+
+.wg-comments {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 16px);
+  width: 264px;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: #202124;
+}
+
+.wg-comment-card {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.2);
+}
+
+.wg-comment-card.wg-active,
+.wg-comment-composer {
+  border-color: #f0b400;
+  box-shadow: 0 2px 8px rgba(60, 64, 67, 0.35);
+}
+
+.wg-comment-card.wg-resolved {
+  opacity: 0.65;
+}
+
+.wg-cc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.wg-cc-author {
+  font-weight: 600;
+}
+
+.wg-cc-time {
+  color: #5f6368;
+  font-size: 11px;
+}
+
+.wg-cc-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.wg-comments button {
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  background: #f8f9fa;
+  cursor: pointer;
+}
+
+.wg-cc-quote {
+  margin: 6px 0 4px;
+  padding-left: 8px;
+  border-left: 3px solid #f0b400;
+  color: #5f6368;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.wg-cc-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wg-cc-reply {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #eceff1;
+}
+
+.wg-cc-replyform,
+.wg-cc-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.wg-comments textarea {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
+.wg-comment-composer textarea {
+  width: 100%;
+}
+
+.wg-cc-toggle {
+  position: absolute;
+  top: -28px;
+  left: 0;
+}
