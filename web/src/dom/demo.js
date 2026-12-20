@@ -16,6 +16,7 @@ import { SAMPLE_IMAGE_LINE } from '../plugins/image-widget.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { generate } from '../bigdoc.js';
+import { attachExport } from '../export/index.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 
 const $ = (id) => document.getElementById(id);
@@ -118,6 +119,7 @@ async function main() {
     syncToolbar();
   };
   mount(editor);
+  attachExport(() => view, $('file-btn'), $('file-input'));
 
   const keepFocus = (id, fn) => {
     $(id).addEventListener('mousedown', (e) => e.preventDefault());

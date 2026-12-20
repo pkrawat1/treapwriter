@@ -1,0 +1,267 @@
+"""File menu: export to Markdown, HTML and Word, open and insert files as one
+undo step, and the print stylesheet with a virtualized document."""
+import io
+import os
+import sys
+import zipfile
+from xml.etree import ElementTree
+
+sys.path.insert(0, os.path.dirname(__file__))
+from harness import test, run, eq  # noqa: E402
+
+W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+
+
+def open_menu(ed):
+    ed.page.click('#file-btn')
+    ed.page.wait_for_selector('.wg-file-menu:not([hidden])')
+
+
+def download(ed, label):
+    open_menu(ed)
+    with ed.page.expect_download() as info:
+        ed.page.click(f'.wg-file-menu >> text={label}')
+    dl = info.value
+    with open(dl.path(), 'rb') as f:
+        return dl.suggested_filename, f.read()
+
+
+def pick_file(ed, label, name, content, mime='text/plain'):
+    open_menu(ed)
+    with ed.page.expect_file_chooser() as info:
+        ed.page.click(f'.wg-file-menu >> text={label}')
+    info.value.set_files({'name': name, 'mimeType': mime, 'buffer': content.encode()})
+
+
+def wait_frames(ed, n=3):
+    ed.js(f"""new Promise((r) => {{ let k = {n}; const f = () => (--k ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); }})""")
+
+
+@test
+def file_menu_is_keyboard_operable(ed):
+    ed.open()
+    eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'false')
+    open_menu(ed)
+    eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'true')
+    items = ed.js("[...document.querySelectorAll('.wg-file-menu [role=menuitem]')].map((b) => b.textContent)")
+    eq(len(items), 6)
+    eq(ed.js("document.activeElement.textContent"), items[0])
+    ed.page.keyboard.press('ArrowDown')
+    eq(ed.js("document.activeElement.textContent"), items[1])
+    ed.page.keyboard.press('ArrowUp')
+    ed.page.keyboard.press('ArrowUp')
+    eq(ed.js("document.activeElement.textContent"), items[-1], 'wraps')
+    ed.page.keyboard.press('Escape')
+    assert ed.js("document.querySelector('.wg-file-menu').hidden")
+    eq(ed.js("document.activeElement.closest('#editor') !== null"), True, 'focus returns to the editor')
+
+
+@test
+def exports_markdown(ed):
+    ed.open()
+    name, data = download(ed, 'Export as Markdown')
+    eq(name, 'wordgard-dom-view.md')
+    md = data.decode()
+    assert md.startswith('# Wordgard DOM view\n'), md[:80]
+    assert '**bold**' in md and '*italic*' in md and '<u>underlined</u>' in md and '`code`' in md, md[:400]
+    assert '\n- Bullets group into one list\n' in md
+    assert '\n1. Numbered items count themselves\n' in md
+    assert '\n> A quote line.' in md
+    # The seed's table has a header row and a separator.
+    assert '| Name | Role | Notes |\n| --- | --- | --- |' in md, md
+    assert '[image: sample]' in md, 'an SVG cannot be embedded, so its alt text stays'
+
+
+@test
+def exports_html(ed):
+    ed.open()
+    name, data = download(ed, 'Export as HTML')
+    eq(name, 'wordgard-dom-view.html')
+    html = data.decode()
+    assert html.startswith('<!doctype html>')
+    assert '<title>Wordgard DOM view</title>' in html
+    assert '<h1>Wordgard DOM view</h1>' in html
+    assert '<table' in html and '<strong>bold</strong>' in html
+    # It opens in a browser: load it and count headings.
+    page2 = ed.page.context.new_page()
+    page2.set_content(html)
+    assert page2.evaluate("document.querySelectorAll('h1,h2').length") >= 2
+    page2.close()
+
+
+@test
+def exports_docx(ed):
+    ed.open()
+    # A raster image, so the media part is exercised.
+    png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+    ed.js("(src) => { const e = wg.editor; e.applyEdit(e.len(), e.len(), `\\n![dot](${src})`, 1, 0, 0); wg.view._sync(); }", png)
+    name, data = download(ed, 'Export as Word')
+    eq(name, 'wordgard-dom-view.docx')
+    z = zipfile.ZipFile(io.BytesIO(data))
+    eq(z.testzip(), None)
+    names = z.namelist()
+    for part in ['[Content_Types].xml', '_rels/.rels', 'word/document.xml', 'word/styles.xml', 'word/numbering.xml', 'word/_rels/document.xml.rels']:
+        assert part in names, (part, names)
+        ElementTree.fromstring(z.read(part))
+    root = ElementTree.fromstring(z.read('word/document.xml'))
+    styles = [p.attrib.get(W + 'val') for p in root.iter(W + 'pStyle')]
+    assert 'Heading1' in styles and 'Quote' in styles and 'ListParagraph' in styles, styles
+    assert root.find(f'.//{W}tbl') is not None
+    texts = ''.join(t.text or '' for t in root.iter(W + 't'))
+    assert 'Wordgard DOM view' in texts and 'Name' in texts, texts[:200]
+    assert any(n.startswith('word/media/image') for n in names), names
+    try:
+        import docx  # noqa: F401
+    except ImportError:
+        return {'python-docx': 'not installed, structural checks only'}
+    d = docx.Document(io.BytesIO(data))
+    assert len(d.tables) == 1 and d.paragraphs[0].text == 'Wordgard DOM view'
+    return {'python-docx': 'opened'}
+
+
+@test
+def open_markdown_file_replaces_the_document_in_one_undo_step(ed):
+    ed.open()
+    before = ed.leaves()
+    pick_file(ed, 'Open file', 'notes.md', '# Imported\n\nSome **bold** text.\n\n- a\n- b\n\n| x | y |\n| - | - |\n| 1 | 2 |\n', 'text/markdown')
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Imported')")
+    leaves = ed.leaves()
+    eq(leaves[0][:2], [1, 'Imported'])
+    texts = ed.texts()
+    assert 'Wordgard DOM view' not in texts, 'old content is gone'
+    assert ['Some bold text.'] == [t for t in texts if t.startswith('Some')], texts
+    kinds = [k for k, t, d in leaves if t in ('a', 'b')]
+    eq(kinds, [9, 9])
+    assert any(d > 0 and t == '2' for _, t, d in leaves), 'table cells imported'
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    # The mock does not undo block kind changes, so it is held to the text.
+    if ed.backend == 'wasm':
+        eq(ed.leaves(), before)
+    else:
+        eq(ed.texts(), [t for _, t, _ in before])
+    ed.press('Mod+Shift+z')
+    eq(ed.texts()[0], 'Imported')
+
+
+@test
+def insert_html_file_goes_in_at_the_caret(ed):
+    ed.open()
+    before = ed.texts()
+    ed.caret('Bullets group', None)
+    pick_file(ed, 'Insert file', 'page.html', '<h3>From HTML</h3><p>made <em>of</em> markup</p>', 'text/html')
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.includes('From HTML'))")
+    texts = ed.texts()
+    assert 'Wordgard DOM view' in texts, 'rest of the document stays'
+    # The first pasted block joins the bullet the caret was in; the rest follows.
+    assert 'Bullets group into one listFrom HTML' in texts, texts
+    assert 'made of markup' in texts, texts
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+
+
+@test
+def unsupported_file_is_refused_with_a_notice(ed):
+    ed.open()
+    before = ed.leaves()
+    pick_file(ed, 'Open file', 'letter.docx', 'PK', 'application/zip')
+    ed.page.wait_for_selector('.wg-toast:not([hidden])')
+    assert 'docx' in ed.page.inner_text('.wg-toast')
+    eq(ed.leaves(), before)
+
+
+@test
+def print_stylesheet_hides_chrome_and_sets_page_rules(ed):
+    ed.open()
+    ed.page.emulate_media(media='print')
+    cs = ed.js("""(() => {
+      const g = (sel, prop) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[prop] : null; };
+      return {
+        toolbar: g('.wg-app-row', 'display'), fmt: g('.wg-fmt-row', 'display'), status: g('.wg-statusbar', 'display'),
+        body: g('body', 'display'), bodyHeight: g('body', 'height'),
+        shadow: g('.wg-page', 'boxShadow'), margin: g('.wg-page', 'marginTop'), pad: g('.wg-page', 'paddingLeft'),
+        scroller: g('.wg-scroller', 'overflowY'),
+        caret: g('#editor', 'caretColor'),
+        h1: g('#editor h1', 'breakAfter'), tr: g('#editor tr', 'breakInside'), pre: g('#editor pre', 'breakInside'),
+        quote: g('#editor blockquote', 'breakInside'),
+      };
+    })()""")
+    eq(cs['toolbar'], 'none')
+    eq(cs['fmt'], 'none')
+    eq(cs['status'], 'none')
+    eq(cs['body'], 'block')
+    eq(cs['shadow'], 'none')
+    eq(cs['margin'], '0px')
+    eq(cs['pad'], '0px')
+    eq(cs['scroller'], 'visible')
+    assert cs['caret'] in ('rgba(0, 0, 0, 0)', 'transparent'), cs['caret']
+    eq(cs['h1'], 'avoid')
+    eq(cs['tr'], 'avoid')
+    eq(cs['pre'], 'avoid')
+    eq(cs['quote'], 'avoid')
+    # The document is not clipped to the viewport: the page is as tall as its text.
+    h = ed.js("document.getElementById('page').getBoundingClientRect().height")
+    sh = ed.js("document.getElementById('editor').scrollHeight")
+    assert h >= sh - 2, (h, sh)
+    pdf = ed.page.pdf(format='A4', print_background=False)
+    assert pdf.startswith(b'%PDF')
+    ed.page.emulate_media(media='screen')
+    eq(ed.js("getComputedStyle(document.querySelector('.wg-app-row')).display"), 'flex')
+
+
+FILLER = """(n) => {
+  const e = wg.editor;
+  e.applyEdit(e.len(), e.len(), '\\n' + Array.from({ length: n }, (_, i) => 'filler line ' + i).join('\\n'), 1, 0, 0);
+  wg.view.virtualizeAbove = 100;
+  wg.view._sync();
+}"""
+
+
+def rendered_leaves(ed):
+    return ed.js("wg.view.rows.filter((r) => r.leaf && !r.spacer).length")
+
+
+@test
+def print_renders_every_block_of_a_virtualized_document(ed):
+    ed.page.set_viewport_size({'width': 1200, 'height': 500})
+    ed.open()
+    ed.js(FILLER, 1500)
+    wait_frames(ed)
+    total = ed.js("wg.editor.blockCount()")
+    assert ed.js("!!wg.view._heights"), 'document is virtualized'
+    partial = rendered_leaves(ed)
+    assert partial < total * 0.5, (partial, total)
+    ed.js("window.dispatchEvent(new Event('beforeprint'))")
+    ed.page.emulate_media(media='print')
+    eq(rendered_leaves(ed), ed.js("wg.view.index.lastLeaf().idx + 1 - wg.editor.blocks(0, wg.editor.blockCount()).filter((b, i, a) => a[i + 1] && a[i + 1].depth > b.depth).length"))
+    assert ed.page.inner_text('#editor').count('filler line') == 1500
+    # Nothing is hidden by a spacer standing in for unrendered blocks.
+    eq(ed.js("document.querySelectorAll('.wg-spacer').length"), 0)
+    # The browser leaves print layout before afterprint fires.
+    ed.page.emulate_media(media='screen')
+    ed.js("window.dispatchEvent(new Event('afterprint'))")
+    wait_frames(ed)
+    assert ed.js("!!wg.view._heights"), 'virtualization is back'
+    assert rendered_leaves(ed) < total * 0.5
+    eq(ed.js("wg.view.virtualizeAbove"), 100)
+
+
+@test
+def print_of_a_huge_document_shows_a_notice_instead(ed):
+    ed.open()
+    ed.page.click('#big-btn')
+    ed.page.wait_for_function('window.wg.bigLoadMs', timeout=60000)
+    ed.js("window.dispatchEvent(new Event('beforeprint'))")
+    ed.page.emulate_media(media='print')
+    eq(ed.js("document.querySelectorAll('.wg-print-notice').length"), 1)
+    eq(ed.js("getComputedStyle(document.querySelector('.wg-print-notice')).display"), 'block')
+    assert 'too many to print' in ed.page.inner_text('.wg-print-notice')
+    assert ed.js("!!wg.view._heights"), 'the huge document stays virtualized'
+    ed.js("window.dispatchEvent(new Event('afterprint'))")
+    ed.page.emulate_media(media='screen')
+    eq(ed.js("document.querySelectorAll('.wg-print-notice').length"), 0)
+
+
+if __name__ == '__main__':
+    run()

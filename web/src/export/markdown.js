@@ -1,0 +1,213 @@
+// IR to GitHub-flavoured Markdown. Marks Markdown has no syntax for
+// (underline, sub, super) go out as the inline HTML GFM renders; colours,
+// fonts and sizes are dropped, because no Markdown reader keeps them.
+import {
+  MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
+  QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
+} from '../clipboard-ir.js';
+
+const SB = new RegExp(SOFT_BREAK, 'g');
+
+// Characters that start emphasis, links, code or HTML. A '>' only matters at
+// a line start and '|' only in a table cell; both are handled there.
+function escapeText(text) {
+  return text.replace(/[\\`*_[\]<~]/g, (c) => `\\${c}`).replace(/&(?=#?\w+;)/g, '&amp;');
+}
+
+// A block's first characters can read as a heading, list or quote marker.
+function escapeLineStart(s) {
+  return s
+    .replace(/^(\s*)([#>+-])/, '$1\\$2')
+    .replace(/^(\s*\d+)([.)])/, '$1\\$2')
+    .replace(/^(\s*)={2,}\s*$/, '$1\\=');
+}
+
+function codeSpan(text) {
+  const runs = text.match(/`+/g) ?? [];
+  const n = Math.max(0, ...runs.map((r) => r.length)) + 1;
+  const fence = '`'.repeat(n);
+  const pad = /^`|`$/.test(text) || (/^ .* $/.test(text) && text.trim()) ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+// Emphasis delimiters cannot hug whitespace, so spaces stay outside them.
+function wrapRun(run, inTable) {
+  const m = run.marks | 0;
+  const raw = run.text.replace(SB, '\n');
+  const [, lead, core, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
+  if (!core) return raw.replace(/\n/g, '  \n');
+  let s;
+  if (m & MARK_CODE) {
+    s = codeSpan(core.replace(/\n/g, ' '));
+    if (inTable) s = s.replace(/\|/g, '\\|');
+  } else {
+    s = escapeText(core);
+  }
+  s = s.replace(/\n/g, '  \n');
+  if (m & MARK_UNDERLINE) s = `<u>${s}</u>`;
+  if (m & MARK_SUB) s = `<sub>${s}</sub>`;
+  if (m & MARK_SUP) s = `<sup>${s}</sup>`;
+  if (m & MARK_STRIKE) s = `~~${s}~~`;
+  if ((m & MARK_BOLD) && (m & MARK_ITALIC)) s = `***${s}***`;
+  else if (m & MARK_BOLD) s = `**${s}**`;
+  else if (m & MARK_ITALIC) s = `*${s}*`;
+  return lead + s + trail;
+}
+
+function linkTarget(href) {
+  return href.replace(/[() <>]/g, (c) => encodeURIComponent(c));
+}
+
+export function inlinesToMarkdown(inlines, inTable = false) {
+  let out = '';
+  let i = 0;
+  while (i < inlines.length) {
+    const href = safeLink(inlines[i].attrs?.link);
+    if (!href) {
+      out += wrapRun(inlines[i++], inTable);
+      continue;
+    }
+    let inner = '';
+    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) inner += wrapRun(inlines[i++], inTable);
+    out += inner.trim() ? `[${inner}](${linkTarget(href)})` : inner;
+  }
+  return out;
+}
+
+function imageMarkdown(image, mode) {
+  const alt = safeAlt(image.alt);
+  const src = safeImageUrl(image.src);
+  if (mode === 'alt' || !src) return alt ? `[image: ${escapeText(alt)}]` : '';
+  const width = typeof image.width === 'number' && image.width >= 1 ? Math.round(image.width) : 0;
+  if (width) return `<img src="${src}" alt="${alt.replace(/"/g, '&quot;')}" width="${width}">`;
+  return `![${escapeText(alt)}](${linkTarget(src)})`;
+}
+
+const indentOf = (b) => {
+  const n = Number(b.attrs?.indent ?? 0);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INDENT) : 0;
+};
+
+function inlineLine(block, opts) {
+  if (block.image) return imageMarkdown(block.image, opts.images);
+  return inlinesToMarkdown(block.inlines);
+}
+
+function cellMarkdown(cell, opts) {
+  const parts = [];
+  for (const b of cell.blocks) {
+    if (b.image) parts.push(imageMarkdown(b.image, opts.images));
+    else if (b.table) {
+      for (const r of b.table.rows) parts.push(r.filter((c) => !c.covered).map((c) => cellMarkdown(c, opts)).join(' '));
+    } else {
+      const t = inlinesToMarkdown(b.inlines, true).replace(/ {2}\n/g, '<br>').replace(/\n/g, '<br>');
+      if (t.trim()) parts.push(t.trim());
+    }
+  }
+  return parts.join('<br>').replace(/\|/g, (m, off, s) => (s[off - 1] === '\\' ? m : '\\|'));
+}
+
+function tableMarkdown(table, opts) {
+  const rows = table.rows.map((row) => row.map((c) => (c.covered ? '' : cellMarkdown(c, opts))));
+  const cols = Math.max(1, ...rows.map((r) => r.length));
+  for (const r of rows) while (r.length < cols) r.push('');
+  const line = (cells) => `| ${cells.join(' | ')} |`;
+  const out = [line(rows[0]), line(Array(cols).fill('---'))];
+  for (const r of rows.slice(1)) out.push(line(r));
+  return out.join('\n');
+}
+
+function listMarkdown(blocks, start, opts) {
+  const lines = [];
+  const widths = []; // marker width per level, for the child indent
+  const counters = [];
+  const kinds = [];
+  let lastFamily = null;
+  let i = start;
+  for (; i < blocks.length && isListKind(blocks[i].kind) && !blocks[i].image; i++) {
+    const b = blocks[i];
+    const level = indentOf(b);
+    counters.length = level + 1;
+    kinds.length = level + 1;
+    if (kinds[level] !== undefined && kinds[level] !== b.kind && (kinds[level] === ORDERED) !== (b.kind === ORDERED)) counters[level] = 0;
+    // A new list family at the top level needs a blank line, or a reader
+    // could take it for a continuation of the list above.
+    const family = b.kind === ORDERED ? 'ol' : 'ul';
+    if (level === 0 && lines.length && family !== lastFamily) lines.push('');
+    if (level === 0) lastFamily = family;
+    kinds[level] = b.kind;
+    let marker;
+    if (b.kind === ORDERED) {
+      counters[level] = (counters[level] ?? 0) + 1;
+      marker = `${counters[level]}. `;
+    } else {
+      counters[level] = 0;
+      marker = b.kind === TASK ? `- [${b.attrs?.checked === 'true' ? 'x' : ' '}] ` : '- ';
+    }
+    widths[level] = b.kind === TASK ? 2 : marker.length;
+    let pad = '';
+    for (let l = 0; l < level; l++) pad += ' '.repeat(widths[l] ?? 2);
+    const text = inlinesToMarkdown(b.inlines).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
+    lines.push(`${pad}${marker}${text}`);
+  }
+  return { md: lines.join('\n'), next: i };
+}
+
+function codeMarkdown(blocks, start) {
+  const lang = blocks[start].attrs?.lang;
+  const lines = [];
+  let i = start;
+  for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image; i++) {
+    lines.push(blocks[i].inlines.map((r) => r.text).join('').replace(SB, '\n'));
+  }
+  const body = lines.join('\n');
+  const n = Math.max(2, ...(body.match(/`+/g) ?? []).map((r) => r.length)) + 1;
+  const fence = '`'.repeat(n);
+  return { md: `${fence}${lang ?? ''}\n${body}\n${fence}`, next: i };
+}
+
+function quoteMarkdown(blocks, start, opts) {
+  const paras = [];
+  let i = start;
+  for (; i < blocks.length && blocks[i].kind === QUOTE && !blocks[i].image; i++) {
+    paras.push(inlineLine(blocks[i], opts).replace(/\n/g, '\n> '));
+  }
+  return { md: paras.map((p) => `> ${p}`).join('\n>\n'), next: i };
+}
+
+// opts.images: 'embed' (default) writes the image as a link to its data URL
+// or address; 'alt' writes only its alt text.
+export function irToMarkdown(blocks, opts = {}) {
+  const o = { images: opts.images ?? 'embed' };
+  const parts = [];
+  let i = 0;
+  while (i < blocks.length) {
+    const b = blocks[i];
+    let r = null;
+    if (b.image) {
+      const s = imageMarkdown(b.image, o.images);
+      if (s) parts.push(s);
+      i++;
+    } else if (b.kind === TABLE && b.table) {
+      if (b.table.rows.length) parts.push(tableMarkdown(b.table, o));
+      i++;
+    } else if (isListKind(b.kind)) {
+      r = listMarkdown(blocks, i, o);
+    } else if (b.kind === CODE) {
+      r = codeMarkdown(blocks, i);
+    } else if (b.kind === QUOTE) {
+      r = quoteMarkdown(blocks, i, o);
+    } else {
+      const text = inlinesToMarkdown(b.inlines).replace(/\n/g, ' ').trim();
+      if (isHeadingKind(b.kind)) parts.push(`${'#'.repeat(b.kind)} ${text}`.trimEnd());
+      else if (text) parts.push(escapeLineStart(text));
+      i++;
+    }
+    if (r) {
+      parts.push(r.md);
+      i = r.next;
+    }
+  }
+  return parts.length ? `${parts.join('\n\n')}\n` : '';
+}
