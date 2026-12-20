@@ -257,5 +257,29 @@ def pasted_html_is_sanitised(ed):
     assert f'![ok](data:image/png;base64,{PIXEL})' in texts
 
 
+
+@test
+def large_paste_is_fast(ed):
+    """2000 blocks from a Docs-like page, headings every third line (the
+    case where kinds cannot share one range call). Returns the timings."""
+    ed.open()
+    end_paragraph(ed)
+    ms = ed.js("""() => {
+      let html = '';
+      for (let i = 0; i < 2000; i++) {
+        html += i % 3 ? `<p>Line ${i} with <b>bold</b> and <a href="https://x.example/${i}">a link</a></p>` : `<h2>Heading ${i}</h2>`;
+      }
+      const dt = new DataTransfer();
+      dt.setData('text/html', html);
+      const t0 = performance.now();
+      document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      return performance.now() - t0;
+    }""")
+    texts = ed.texts()
+    assert 'Line 1999 with bold and a link' in texts
+    assert ms < 2000, f'paste took {ms:.0f} ms'
+    return {'paste_2000_blocks_ms': round(ms)}
+
+
 if __name__ == '__main__':
     run()

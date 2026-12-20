@@ -256,25 +256,60 @@ function pasteFlow(ctx, from, to, blocks) {
 
   const startIdx = editor.blockAt(from);
   const rows = editor.blocks(startIdx, startIdx + n);
-  let end = from;
-  for (let i = 0; i < n; i++) {
+  const starts = [];
+  const wants = [];
+  for (let i = 0; i < n && rows[i]; i++) {
     const b = blocks[i];
-    const start = i === 0 ? from : rows[i]?.pos;
-    if (start === undefined) break;
-    if (b.image) {
-      setKindAndAttrs(ctx, start, PARAGRAPH, cleanBlockAttrs(b.attrs, ['align']));
-    } else if (i === 0) {
-      const replace = from === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && b.kind !== PARAGRAPH));
-      if (replace) setKindAndAttrs(ctx, start, b.kind, b.attrs);
-    } else if (b.kind === undefined) {
-      setKindAndAttrs(ctx, start, hostKind, hostAttrs);
-    } else {
-      setKindAndAttrs(ctx, start, b.kind, b.attrs);
-    }
-    if (!b.image) applyRuns(ctx, start, b.inlines);
-    end = start + texts[i].length;
+    starts.push(i === 0 ? from : rows[i].pos);
+    if (b.image) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ['align']) });
+    else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
+    else if (from === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && b.kind !== PARAGRAPH))) wants.push({ kind: b.kind, attrs: b.attrs });
+    else wants.push(null);
+  }
+  applyBlockShapes(ctx, rows, starts, texts, wants);
+  let end = from;
+  for (let i = 0; i < starts.length; i++) {
+    if (!blocks[i].image) applyRuns(ctx, starts[i], blocks[i].inlines);
+    end = starts[i] + texts[i].length;
   }
   return end;
+}
+
+// Sets kinds and block attributes on freshly pasted sibling blocks. Runs
+// of neighbours that need the same change share one range call: each call
+// costs the core a pass over its block tree, so a 2000-line paste would
+// otherwise spend seconds here.
+function applyBlockShapes(ctx, rows, starts, texts, wants) {
+  const { editor } = ctx;
+  const canAttr = typeof editor.setBlockAttr === 'function';
+  const batch = (needs, value, apply) => {
+    let i = 0;
+    while (i < wants.length) {
+      if (!needs(i)) {
+        i++;
+        continue;
+      }
+      const v = value(i);
+      let j = i;
+      while (j + 1 < wants.length && needs(j + 1) && value(j + 1) === v) j++;
+      apply(starts[i], starts[j] + texts[j].length, v);
+      i = j + 1;
+    }
+  };
+  batch(
+    (i) => wants[i] && wants[i].kind !== undefined && !isContainer(rows[i].kind) && rows[i].kind !== wants[i].kind,
+    (i) => wants[i].kind,
+    (a, b, kind) => editor.setBlockKind(a, b, kind, ctx.author, ctx.now()),
+  );
+  if (!canAttr) return;
+  for (const key of FLOW_BLOCK_ATTRS) {
+    const want = (i) => wants[i].attrs?.[key] ?? null;
+    batch(
+      (i) => wants[i] && !isContainer(rows[i].kind) && (rows[i].attrs?.[key] ?? null) !== want(i),
+      want,
+      (a, b, v) => editor.setBlockAttr(a, b, key, v, ctx.author, ctx.now()),
+    );
+  }
 }
 
 // Inserts a table built from IR right before the top-level leaf `before`,
