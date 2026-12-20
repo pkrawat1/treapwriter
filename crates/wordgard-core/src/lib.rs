@@ -31,7 +31,7 @@ pub use block::{block_name, BlockKind};
 pub use block_tree::{BlockMeta, BlockTree};
 pub use change::{Assoc, AuthorId, ChangeSet, Section};
 pub use collab::{Batch, CollabClient, CollabServer, Sendable};
-pub use editor::{BlockData, Editor, LogEntry, LogKind};
+pub use editor::{BlockData, Editor, LogEntry, LogKind, TableCell, TableGrid, TableRow};
 pub use history::History;
 pub use marks::{MarkAttrs, Marks};
 pub use step::Step;

@@ -33,6 +33,10 @@ use crate::step::Step;
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
+#[path = "table_ops.rs"]
+mod table_ops;
+pub use self::table_ops::{TableCell, TableGrid, TableRow};
+
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1
 /// never nests, but the validator enforces the ceiling from day one so
 /// stage-2 (tables) inherits a tested bound.
@@ -1067,6 +1071,9 @@ impl Editor {
                 prev,
             });
         }
+        // Balanced tokens can still leave a ragged table: two peers' row and
+        // column ops each kept their own table whole.
+        self.repair_tables_in(window, &mut steps);
         #[cfg(test)]
         if window.is_some() {
             SCOPED_REPAIRS.with(|n| {
@@ -1085,10 +1092,12 @@ impl Editor {
         if !self.history_rebased {
             return caret;
         }
-        match self.repair_structure(scope).first() {
-            Some(Step::Replace(cs)) => cs.map_pos(caret, Assoc::After),
-            _ => caret,
-        }
+        self.repair_structure(scope)
+            .iter()
+            .fold(caret, |p, step| match step {
+                Step::Replace(cs) => cs.map_pos(p, Assoc::After),
+                _ => p,
+            })
     }
 
     /// `scope` in the doc's current coordinates, once its steps applied.
@@ -1223,6 +1232,10 @@ impl Editor {
         let generation = self.history.generation();
         self.begin_undo_group();
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
+        if let Some(s) = shape.filter(|s| s.structural) {
+            // A range that took whole cells but not their row leaves it short.
+            self.repair_tables_around(s.from, author, time_ms);
+        }
         self.end_undo_group();
         if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);

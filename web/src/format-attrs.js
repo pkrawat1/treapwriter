@@ -4,7 +4,7 @@
 
 export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size'];
 
-export const BLOCK_ATTR_KEYS = ['indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan'];
+export const BLOCK_ATTR_KEYS = ['indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow'];
 
 const utf8 = new TextEncoder();
 const byteLen = (s) => utf8.encode(s).length;
@@ -71,6 +71,7 @@ export function blockAttrValid(key, value) {
     case 'align':
       return ['left', 'center', 'right', 'justify'].includes(value);
     case 'checked':
+    case 'headerrow':
       return value === 'true' || value === 'false';
     case 'lang':
       return value.length <= 64 && /^[A-Za-z0-9+\-#._]+$/.test(value);

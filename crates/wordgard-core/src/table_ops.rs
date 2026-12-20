@@ -1,0 +1,1177 @@
+//! Native table structure ops: rows, columns, merges, header row, widths.
+//!
+//! Every op is a short run of ordinary steps (a `Replace` per inserted or
+//! removed cell or row, `Block` steps for the new containers' kinds,
+//! `BlockAttr` steps for spans and table attributes), recorded as one undo
+//! group. Nothing new travels on the wire, so ops converge exactly as text
+//! does, and they only touch the cells they change: a peer typing in another
+//! cell keeps its text, and a cell's own marks, kinds and attributes never
+//! pass through a rebuild. Where an op must move content (a merge, or a
+//! deleted row holding the top of a vertically merged cell), it captures the
+//! text with its authors, marks, block kinds and attributes and puts them
+//! back exactly.
+//!
+//! Two peers' structural ops can still combine into a ragged table: a row
+//! one inserted lacks the column the other added. `Editor::repair_table`
+//! makes a table valid again by adding only: empty cells to short rows, a
+//! paragraph to a cell left with nothing, and span attributes clipped to
+//! what fits. It never deletes, so text typed into a row a peer deleted
+//! survives between the rows rather than vanishing as in Google Docs. It
+//! runs after every op and structural edit inside a table, and after every
+//! rebase that may have moved block tokens (see `Editor::repair_structure`).
+
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::block::attr;
+use crate::change::push_span;
+
+/// One cell of a [`TableGrid`]. Positions are flat doc positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableCell {
+    /// Grid row and column of the cell's top-left slot.
+    pub row: usize,
+    pub col: usize,
+    /// Slots the cell covers, after clipping spans that overlap another
+    /// cell or run past the last row.
+    pub rowspan: usize,
+    pub colspan: usize,
+    /// The CELL's open and close tokens.
+    pub open: usize,
+    pub close: usize,
+    /// Where a caret goes to start typing in the cell: past its open token
+    /// and the open tokens of its first blocks.
+    pub pos: usize,
+    /// Flat block index of the CELL, as [`Editor::blocks`] numbers it
+    /// (filled by [`Editor::table_at`]).
+    pub index: usize,
+    declared: (usize, usize),
+}
+
+/// A ROW and the cells anchored in it, as indexes into [`TableGrid::cells`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRow {
+    pub open: usize,
+    pub close: usize,
+    pub cells: Vec<usize>,
+}
+
+/// A table's grid, read the way HTML lays out `rowspan`/`colspan`: each
+/// cell takes the first free column of its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableGrid {
+    pub open: usize,
+    pub close: usize,
+    /// Flat block index of the TABLE (filled by [`Editor::table_at`]).
+    pub index: usize,
+    pub rows: Vec<TableRow>,
+    pub cells: Vec<TableCell>,
+    /// Columns: the widest row's slot count.
+    pub width: usize,
+    pub attrs: BTreeMap<String, String>,
+    /// `[row][col]` -> index into `cells`.
+    slots: Vec<Vec<Option<usize>>>,
+    /// Content sitting directly in the TABLE or a ROW instead of a cell.
+    strays: Vec<(usize, usize)>,
+    /// CELLs holding no block at all, which leave no place for a caret.
+    empty_cells: Vec<usize>,
+}
+
+impl TableGrid {
+    /// The cell covering slot `(row, col)`.
+    pub fn cell_at(&self, row: usize, col: usize) -> Option<&TableCell> {
+        let i = (*self.slots.get(row)?.get(col)?)?;
+        self.cells.get(i)
+    }
+
+    /// Every row has `width` covered slots, every span is as declared and
+    /// every cell holds something. Content outside every cell (a block
+    /// inserted between rows, text typed into a row a peer deleted) does
+    /// not count: the repair never deletes what someone wrote. A table with
+    /// no cells is valid while it holds such content, which is also how a
+    /// block a peer turned into a table with `set_block_kind` looks.
+    pub fn is_valid(&self) -> bool {
+        if self.width == 0 {
+            return !self.strays.is_empty();
+        }
+        self.empty_cells.is_empty()
+            && self
+                .cells
+                .iter()
+                .all(|c| (c.rowspan, c.colspan) == c.declared)
+            && self.slots.iter().all(|r| self.covered(r) == self.width)
+    }
+
+    fn covered(&self, row: &[Option<usize>]) -> usize {
+        row.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Cell index at `(row, col)`.
+    fn slot(&self, row: usize, col: usize) -> Option<usize> {
+        *self.slots.get(row)?.get(col)?
+    }
+
+    /// Where a new cell goes in `row` so it lands at grid column `col`:
+    /// before the first cell anchored in that row at or past `col`.
+    fn insert_pos(&self, row: usize, col: usize) -> usize {
+        let r = &self.rows[row];
+        r.cells
+            .iter()
+            .map(|&i| &self.cells[i])
+            .find(|c| c.col >= col)
+            .map_or(r.close, |c| c.open)
+    }
+
+    /// The cell holding content position `pos`, innermost table only.
+    fn cell_holding(&self, pos: usize) -> Option<&TableCell> {
+        self.cells.iter().find(|c| c.open < pos && pos <= c.close)
+    }
+}
+
+/// Where a table change's steps go. A local op records undo entries and
+/// queues its steps for the server; a repair after a rebase only collects
+/// them, for `repair_structure` to queue and rebase history over, since a
+/// repair is not something the user can undo.
+pub(super) enum Rec<'a> {
+    Local { author: AuthorId, time: f64 },
+    Repair(&'a mut Vec<Step>),
+}
+
+/// Content cut out to be put back elsewhere, with everything `apply_change`
+/// alone would lose: authors, mark bits, valued marks, block kinds and
+/// attributes, all relative to the fragment start.
+struct Fragment {
+    text: String,
+    len: usize,
+    spans: Vec<(usize, AuthorId)>,
+    bits: Vec<(u8, Vec<(usize, bool)>)>,
+    attrs: Vec<(String, AttrRuns)>,
+    blocks: Vec<(usize, BlockKind, BTreeMap<String, String>)>,
+}
+
+type AttrRuns = Vec<(usize, Option<String>)>;
+
+/// `n` empty cells, each `CELL > PARAGRAPH`. CELL opens sit every 4 units.
+fn cell_skeleton(n: usize) -> String {
+    [SENTINEL_OPEN, SENTINEL_OPEN, SENTINEL_CLOSE, SENTINEL_CLOSE]
+        .iter()
+        .collect::<String>()
+        .repeat(n)
+}
+
+fn span_value(n: usize) -> Option<String> {
+    (n > 1).then(|| n.to_string())
+}
+
+impl Editor {
+    // -- reading ------------------------------------------------------------
+
+    /// The innermost table holding `pos` (or opening at `pos`), with its
+    /// grid, or `None` outside every table.
+    pub fn table_at(&self, pos: usize) -> Option<TableGrid> {
+        let open = self.table_open_at(pos)?;
+        let mut g = self.table_grid(open)?;
+        let cache = self.structure_cache();
+        g.index = cache.index.index_of(g.open).unwrap_or(0);
+        for c in &mut g.cells {
+            c.index = cache.index.index_of(c.open).unwrap_or(0);
+        }
+        Some(g)
+    }
+
+    /// Whether every table in the doc is valid (see [`TableGrid::is_valid`]).
+    pub fn tables_valid(&self) -> bool {
+        self.blocks
+            .in_range(0, self.doc.len())
+            .into_iter()
+            .filter(|&(_, k)| k == TABLE)
+            .all(|(open, _)| self.table_grid(open).is_some_and(|g| g.is_valid()))
+    }
+
+    fn table_open_at(&self, pos: usize) -> Option<usize> {
+        if self.blocks.kind_at(pos) == Some(TABLE) {
+            return Some(pos);
+        }
+        self.tables_enclosing(pos).first().copied()
+    }
+
+    /// Open positions of the tables holding `pos`, innermost first.
+    fn tables_enclosing(&self, pos: usize) -> Vec<usize> {
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        let mut out = Vec::new();
+        let Some(mut i) = index.owner_from(pos.saturating_sub(1), pos) else {
+            return out;
+        };
+        while let Some(e) = index.get(i) {
+            // `owner_from` falls back to a top-level block that may miss `pos`.
+            if e.pos < pos && pos <= e.close && self.blocks.kind_at(e.pos) == Some(TABLE) {
+                out.push(e.pos);
+            }
+            if e.up == 0 {
+                break;
+            }
+            i -= e.up;
+        }
+        out
+    }
+
+    /// The close token matching the open token at `open`, by a forward scan:
+    /// the structure index may be stale in the middle of an op, and a table
+    /// is small next to the document.
+    fn close_of(&self, open: usize) -> Option<usize> {
+        const STEP: usize = 1024;
+        let len = self.doc.len();
+        let mut depth = 0usize;
+        let mut at = open;
+        while at < len {
+            let end = self.doc.snap((at + STEP).min(len)).max(at + 1).min(len);
+            let mut unit = at;
+            for ch in self.doc.raw(at, end).chars() {
+                match ch {
+                    SENTINEL_OPEN => depth += 1,
+                    SENTINEL_CLOSE => {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(unit);
+                        }
+                    }
+                    _ => {}
+                }
+                unit += ch.len_utf16();
+            }
+            at = end;
+        }
+        None
+    }
+
+    /// Parse the table whose TABLE token opens at `open`.
+    fn table_grid(&self, open: usize) -> Option<TableGrid> {
+        if self.blocks.kind_at(open) != Some(TABLE) {
+            return None;
+        }
+        let close = self.close_of(open)?;
+        let raw = self.doc.raw(open, close + 1);
+        let mut rows: Vec<TableRow> = Vec::new();
+        let mut cells: Vec<TableCell> = Vec::new();
+        let mut strays: Vec<(usize, usize)> = Vec::new();
+        let mut stray = |from: usize, to: usize| match strays.last_mut() {
+            Some(last) if last.1 == from => last.1 = to,
+            _ => strays.push((from, to)),
+        };
+        // (kind, open) of the blocks open inside the table; [0] is the TABLE.
+        let mut stack: Vec<(BlockKind, usize)> = Vec::new();
+        let in_row = |stack: &[(BlockKind, usize)]| stack.len() == 2 && stack[1].0 == ROW;
+        let mut unit = open;
+        let mut prev_open = false;
+        for ch in raw.chars() {
+            let w = ch.len_utf16();
+            match ch {
+                SENTINEL_OPEN => {
+                    let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
+                    if stack.len() == 1 && kind == ROW {
+                        rows.push(TableRow {
+                            open: unit,
+                            close: unit,
+                            cells: Vec::new(),
+                        });
+                    } else if in_row(&stack) && kind == CELL {
+                        let attrs = self.blocks.attrs_at(unit);
+                        let span = |key: &str| {
+                            attrs
+                                .and_then(|a| a.get(key))
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .max(1)
+                        };
+                        rows.last_mut()?.cells.push(cells.len());
+                        cells.push(TableCell {
+                            row: rows.len() - 1,
+                            col: 0,
+                            rowspan: 1,
+                            colspan: 1,
+                            open: unit,
+                            close: unit,
+                            pos: unit + 1,
+                            index: 0,
+                            declared: (span(attr::ROWSPAN), span(attr::COLSPAN)),
+                        });
+                    }
+                    // Past the cell's own token and its first blocks' ones.
+                    if prev_open {
+                        if let Some(c) = cells.last_mut().filter(|c| c.pos == unit) {
+                            c.pos = unit + 1;
+                        }
+                    }
+                    stack.push((kind, unit));
+                }
+                SENTINEL_CLOSE => {
+                    let (kind, o) = stack.pop()?;
+                    if stack.len() == 1 {
+                        match rows.last_mut() {
+                            Some(r) if kind == ROW && r.open == o => r.close = unit,
+                            _ => stray(o, unit + 1),
+                        }
+                    } else if in_row(&stack) {
+                        match cells.last_mut() {
+                            Some(c) if kind == CELL && c.open == o => c.close = unit,
+                            _ => stray(o, unit + 1),
+                        }
+                    }
+                }
+                _ => {
+                    if stack.len() == 1 || in_row(&stack) {
+                        stray(unit, unit + w);
+                    }
+                }
+            }
+            prev_open = ch == SENTINEL_OPEN;
+            unit += w;
+        }
+
+        // Lay the cells out, clipping spans that would cover a taken slot.
+        let n = rows.len();
+        let mut slots: Vec<Vec<Option<usize>>> = vec![Vec::new(); n];
+        let free = |slots: &Vec<Vec<Option<usize>>>, r: usize, c: usize| {
+            slots[r].get(c).map_or(true, |s| s.is_none())
+        };
+        for (r, row) in rows.iter().enumerate() {
+            for &i in &row.cells {
+                let mut c = 0;
+                while !free(&slots, r, c) {
+                    c += 1;
+                }
+                let (rs, cs) = cells[i].declared;
+                let mut ecs = 1;
+                while ecs < cs && free(&slots, r, c + ecs) {
+                    ecs += 1;
+                }
+                let mut ers = 1;
+                while ers < rs && r + ers < n && (c..c + ecs).all(|cc| free(&slots, r + ers, cc)) {
+                    ers += 1;
+                }
+                for row in slots.iter_mut().skip(r).take(ers) {
+                    if row.len() < c + ecs {
+                        row.resize(c + ecs, None);
+                    }
+                    for s in &mut row[c..c + ecs] {
+                        *s = Some(i);
+                    }
+                }
+                let cell = &mut cells[i];
+                cell.col = c;
+                cell.rowspan = ers;
+                cell.colspan = ecs;
+            }
+        }
+        let width = slots.iter().map(Vec::len).max().unwrap_or(0);
+        let empty_cells = cells
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.close == c.open + 1)
+            .map(|(i, _)| i)
+            .collect();
+        Some(TableGrid {
+            open,
+            close,
+            index: 0,
+            rows,
+            cells,
+            width,
+            attrs: self.blocks.attrs_at(open).cloned().unwrap_or_default(),
+            slots,
+            strays,
+            empty_cells,
+        })
+    }
+
+    // -- recording ----------------------------------------------------------
+
+    /// Replace `[from, to)` with `insert` (whose authors are `spans`, or the
+    /// acting author), recording per `rec`. A local delete also records what
+    /// undo needs to put back beyond the text, as `apply_edit` does.
+    fn t_replace(
+        &mut self,
+        rec: &mut Rec,
+        from: usize,
+        to: usize,
+        insert: &str,
+        spans: Option<Vec<(usize, AuthorId)>>,
+    ) -> Option<ChangeSet> {
+        let local = matches!(rec, Rec::Local { .. });
+        let restore = if local {
+            self.deletion_restore_steps(from, to)
+        } else {
+            Vec::new()
+        };
+        let mut cs = ChangeSet::replace(self.doc.len(), from, to, insert);
+        for s in &mut cs.sections {
+            if let Section::Replace { insert_spans, .. } = s {
+                *insert_spans = spans.clone();
+            }
+        }
+        let author = match rec {
+            Rec::Local { author, .. } => *author,
+            Rec::Repair(_) => self.local_author,
+        };
+        let applied = self.apply_change(&cs, author, true);
+        if applied.is_empty() {
+            return None;
+        }
+        match rec {
+            Rec::Local { author, time } => {
+                self.history.clear_redo();
+                for step in restore {
+                    self.history.push_undo(step);
+                }
+                let mut inv = applied.invert();
+                inv.fill_insert_author(*author);
+                self.history.push_undo(Step::Replace(inv));
+                self.collab.unconfirmed.push(Step::Replace(applied.clone()));
+                self.push_log_replace(&applied, *author, *time);
+            }
+            Rec::Repair(out) => {
+                self.push_log_replace(&applied, self.local_author, self.last_time);
+                out.push(Step::Replace(applied.clone()));
+            }
+        }
+        Some(applied)
+    }
+
+    fn t_kind(&mut self, rec: &mut Rec, open: usize, kind: BlockKind) {
+        let Some(prev) = self.blocks.kind_at(open) else {
+            return;
+        };
+        if prev == kind {
+            return;
+        }
+        self.blocks.set_kind(open, kind);
+        let fwd = Step::Block {
+            open_pos: open,
+            kind,
+            prev,
+        };
+        match rec {
+            Rec::Local { .. } => {
+                self.history.push_undo(fwd.invert());
+                self.collab.unconfirmed.push(fwd);
+            }
+            Rec::Repair(out) => {
+                self.push_log_block(open, kind, self.local_author, self.last_time);
+                out.push(fwd);
+            }
+        }
+    }
+
+    fn t_attr(&mut self, rec: &mut Rec, open: usize, key: &str, value: Option<String>) {
+        let Some(prev) = self.blocks.attrs_at(open).map(|a| a.get(key).cloned()) else {
+            return;
+        };
+        if prev == value {
+            return;
+        }
+        match rec {
+            Rec::Local { author, time } => {
+                self.set_block_attr_inner(open, key, value.as_deref(), *author, *time);
+            }
+            Rec::Repair(out) => {
+                self.blocks.set_attr(open, key, value.clone());
+                let (author, time) = (self.local_author, self.last_time);
+                self.push_log_block_attr(open, key, value.as_deref(), author, time);
+                out.push(Step::BlockAttr {
+                    open_pos: open,
+                    key: key.to_string(),
+                    value,
+                    prev,
+                });
+            }
+        }
+    }
+
+    /// Insert `n` empty cells at `at`, kinds included.
+    fn t_cells(&mut self, rec: &mut Rec, at: usize, n: usize) {
+        if n == 0 {
+            return;
+        }
+        self.t_replace(rec, at, at, &cell_skeleton(n), None);
+        for i in 0..n {
+            self.t_kind(rec, at + 4 * i, CELL);
+        }
+    }
+
+    fn capture(&self, from: usize, to: usize) -> Fragment {
+        let mut spans = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        for run in self.authors.project_styled(from, to) {
+            push_span(&mut spans, run.len, run.author);
+            for key in run.attrs.iter().flat_map(|m| m.keys()) {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+        }
+        let bits = Marks::BITS
+            .iter()
+            .map(|&bit| (bit, self.authors.bit_runs(from, to, bit)))
+            .filter(|(_, runs)| runs.iter().any(|&(_, on)| on))
+            .collect();
+        let attrs = keys
+            .into_iter()
+            .map(|k| {
+                let runs = self.authors.attr_runs(from, to, &k);
+                (k, runs)
+            })
+            .collect();
+        let blocks = self
+            .blocks
+            .in_range(from, to)
+            .into_iter()
+            .map(|(p, kind)| {
+                let a = self.blocks.attrs_at(p).cloned().unwrap_or_default();
+                (p - from, kind, a)
+            })
+            .collect();
+        Fragment {
+            text: self.doc.raw(from, to),
+            len: to - from,
+            spans,
+            bits,
+            attrs,
+            blocks,
+        }
+    }
+
+    /// Put `frag` back at `at` as the acting author would see it was: its
+    /// own authors, kinds, attributes and marks. Local ops only.
+    fn put_fragment(&mut self, at: usize, frag: &Fragment, author: AuthorId, time: f64) {
+        let mut rec = Rec::Local { author, time };
+        if self
+            .t_replace(&mut rec, at, at, &frag.text, Some(frag.spans.clone()))
+            .is_none()
+        {
+            return;
+        }
+        for (off, kind, attrs) in &frag.blocks {
+            self.t_kind(&mut rec, at + off, *kind);
+            for (k, v) in attrs {
+                self.t_attr(&mut rec, at + off, k, Some(v.clone()));
+            }
+        }
+        for (bit, runs) in &frag.bits {
+            let mut off = at;
+            for &(len, on) in runs {
+                if on {
+                    self.apply_mark_internal(off, off + len, *bit, true, author, time, false);
+                }
+                off += len;
+            }
+        }
+        for (key, runs) in &frag.attrs {
+            let mut off = at;
+            for (len, value) in runs {
+                if let Some(v) = value {
+                    self.apply_mark_attr_internal(
+                        off,
+                        off + len,
+                        key,
+                        Some(v),
+                        author,
+                        time,
+                        false,
+                    );
+                }
+                off += len;
+            }
+        }
+    }
+
+    /// Whether a cell holds just one empty, plain paragraph.
+    fn cell_is_blank(&self, c: &TableCell) -> bool {
+        c.close == c.open + 3
+            && self.doc.raw(c.open + 1, c.close) == format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}")
+            && self.blocks.kind_at(c.open + 1) == Some(PARAGRAPH)
+            && self
+                .blocks
+                .attrs_at(c.open + 1)
+                .map_or(true, |a| a.is_empty())
+    }
+
+    /// End of the last text in `[open, close)`: past every close token
+    /// that ends it.
+    fn content_end(&self, open: usize, close: usize) -> usize {
+        let mut p = close;
+        while p > open + 1 && self.char_at(p - 1) == Some(SENTINEL_CLOSE) {
+            p -= 1;
+        }
+        p
+    }
+
+    // -- repair -------------------------------------------------------------
+
+    /// Make the table opening at `open` valid (see the module docs).
+    pub(super) fn repair_table(&mut self, rec: &mut Rec, open: usize) {
+        let Some(g) = self.table_grid(open) else {
+            return;
+        };
+        if g.is_valid() {
+            return;
+        }
+        if g.width == 0 {
+            // Every cell is gone and nothing else is left: leave an empty
+            // paragraph for the caret.
+            let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
+            self.t_replace(rec, g.open, g.close + 1, &para, None);
+            return;
+        }
+        for c in &g.cells {
+            if c.colspan != c.declared.1 {
+                self.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan));
+            }
+            if c.rowspan != c.declared.0 {
+                self.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan));
+            }
+        }
+        // Back to front, so each insert leaves the positions before it alone.
+        let mut inserts: Vec<(usize, &str, usize)> = Vec::new();
+        for &i in &g.empty_cells {
+            inserts.push((g.cells[i].open + 1, "para", 0));
+        }
+        for (r, row) in g.slots.iter().enumerate() {
+            let missing = g.width - g.covered(row);
+            if missing > 0 {
+                inserts.push((g.rows[r].close, "cells", missing));
+            }
+        }
+        inserts.sort_by(|a, b| b.0.cmp(&a.0));
+        for (at, what, n) in inserts {
+            if what == "para" {
+                let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
+                self.t_replace(rec, at, at, &para, None);
+            } else {
+                self.t_cells(rec, at, n);
+            }
+        }
+    }
+
+    /// Repair every table holding `pos`, innermost first: a repair only
+    /// moves what follows it, and an enclosing table opens before it.
+    pub(super) fn repair_tables_around(&mut self, pos: usize, author: AuthorId, time: f64) {
+        let mut rec = Rec::Local { author, time };
+        for open in self.tables_enclosing(pos) {
+            self.repair_table(&mut rec, open);
+        }
+    }
+
+    /// Repair every table opening in `window` (all of the doc for `None`),
+    /// last first, collecting the steps.
+    pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
+        let (from, to) = window.unwrap_or((0, self.doc.len()));
+        let mut opens: Vec<usize> = self
+            .blocks
+            .in_range(from, to)
+            .into_iter()
+            .filter(|&(_, k)| k == TABLE)
+            .map(|(p, _)| p)
+            .collect();
+        // Tables enclosing the window hold whatever it changed too.
+        opens.extend(self.tables_enclosing(from));
+        opens.sort_unstable();
+        opens.dedup();
+        let mut rec = Rec::Repair(out);
+        for open in opens.into_iter().rev() {
+            self.repair_table(&mut rec, open);
+        }
+    }
+
+    // -- ops ----------------------------------------------------------------
+
+    /// Run `op` on the table at `table_pos` as one undo press, then repair
+    /// that table, so even an op that met a table a peer left ragged ends
+    /// on a valid one. `op` returns the caret, or `None` to record nothing.
+    fn table_op(
+        &mut self,
+        table_pos: usize,
+        author: AuthorId,
+        time: f64,
+        op: impl FnOnce(&mut Self, &TableGrid, &mut Rec) -> Option<usize>,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        let g = self.table_grid(open)?;
+        if g.rows.is_empty() || g.width == 0 {
+            return None;
+        }
+        self.typing = None;
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time;
+        self.begin_undo_group();
+        let mut rec = Rec::Local { author, time };
+        let caret = op(self, &g, &mut rec);
+        if self.blocks.kind_at(open) == Some(TABLE) {
+            self.repair_table(&mut rec, open);
+        }
+        self.end_undo_group();
+        caret.map(|p| self.doc.snap(p))
+    }
+
+    /// The caret's cell in `g`, as `(row, col)`.
+    fn caret_slot(g: &TableGrid, pos: usize) -> (usize, usize) {
+        g.cell_holding(pos).map_or((0, 0), |c| (c.row, c.col))
+    }
+
+    /// Content start of the cell covering `(row, col)` of the table at
+    /// `open`, clamped into the grid.
+    fn cell_pos(&self, open: usize, row: usize, col: usize) -> Option<usize> {
+        let g = self.table_grid(open)?;
+        let row = row.min(g.rows.len().checked_sub(1)?);
+        let col = col.min(g.width.checked_sub(1)?);
+        g.cell_at(row, col).map(|c| c.pos)
+    }
+
+    /// Insert an empty row above (`below == false`) or below row `index` of
+    /// the table holding `table_pos`. A cell spanning the new row's place
+    /// grows to span it too, as in Word and Google Docs. Returns where the
+    /// caret at `table_pos` is now (the new row's first cell when it was not
+    /// in a cell).
+    pub fn table_insert_row(
+        &mut self,
+        table_pos: usize,
+        index: usize,
+        below: bool,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let n = g.rows.len();
+            let b = index.min(n - 1) + below as usize;
+            let mut grow: Vec<usize> = Vec::new();
+            let mut cols = 0;
+            for c in 0..g.width {
+                let spanned = b > 0 && b < n && {
+                    let (up, down) = (g.slot(b - 1, c), g.slot(b, c));
+                    up.is_some() && up == down
+                };
+                if spanned {
+                    let x = g.slot(b, c).unwrap_or(0);
+                    if !grow.contains(&x) {
+                        grow.push(x);
+                    }
+                } else {
+                    cols += 1;
+                }
+            }
+            for x in grow {
+                let c = &g.cells[x];
+                e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan + 1));
+            }
+            let at = if b < n {
+                g.rows[b].open
+            } else {
+                g.rows[n - 1].close + 1
+            };
+            let text = format!("{SENTINEL_OPEN}{}{SENTINEL_CLOSE}", cell_skeleton(cols));
+            let cs = e.t_replace(rec, at, at, &text, None)?;
+            e.t_kind(rec, at, ROW);
+            for i in 0..cols {
+                e.t_kind(rec, at + 1 + 4 * i, CELL);
+            }
+            Some(if g.cell_holding(table_pos).is_some() {
+                cs.map_pos(table_pos, Assoc::After)
+            } else {
+                at + 3
+            })
+        })
+    }
+
+    /// Delete row `index` of the table holding `table_pos`; the last row
+    /// takes the table with it. A cell spanning into the row shrinks; one
+    /// whose top is in the row moves, content and all, to the next row.
+    /// Returns the content start of the cell now in the caret's column.
+    pub fn table_delete_row(
+        &mut self,
+        table_pos: usize,
+        index: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        if self.table_grid(open)?.rows.len() <= 1 {
+            return self.table_delete(table_pos, author, time_ms);
+        }
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let n = g.rows.len();
+            let r = index.min(n - 1);
+            let (_, col) = Self::caret_slot(g, table_pos);
+            for c in &g.cells {
+                if c.row < r && c.row + c.rowspan > r {
+                    e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan - 1));
+                }
+            }
+            // Tops of tall cells move into the next row, rightmost first so
+            // equal insert points keep column order.
+            let mut moves: Vec<&TableCell> = g.rows[r]
+                .cells
+                .iter()
+                .map(|&i| &g.cells[i])
+                .filter(|c| c.rowspan > 1)
+                .collect();
+            moves.sort_by(|a, b| b.col.cmp(&a.col));
+            for c in moves {
+                let mut frag = e.capture(c.open, c.close + 1);
+                if let Some((_, _, attrs)) = frag.blocks.first_mut() {
+                    match span_value(c.rowspan - 1) {
+                        Some(v) => attrs.insert(attr::ROWSPAN.to_string(), v),
+                        None => attrs.remove(attr::ROWSPAN),
+                    };
+                }
+                let at = g.insert_pos(r + 1, c.col + 1);
+                e.put_fragment(at, &frag, author, time_ms);
+            }
+            let row = &g.rows[r];
+            e.t_replace(rec, row.open, row.close + 1, "", None)?;
+            e.cell_pos(g.open, r.min(n - 2), col)
+        })
+    }
+
+    /// Insert an empty column left (`right == false`) or right of column
+    /// `index` of the table holding `table_pos`. A cell spanning the new
+    /// column's place grows to span it too. Column widths, when set, gain
+    /// a copy of column `index`'s. Returns where the caret at `table_pos`
+    /// is now.
+    pub fn table_insert_column(
+        &mut self,
+        table_pos: usize,
+        index: usize,
+        right: bool,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let w = g.width;
+            let index = index.min(w - 1);
+            let b = index + right as usize;
+            let mut grow: Vec<usize> = Vec::new();
+            let mut inserts: Vec<usize> = Vec::new();
+            for r in 0..g.rows.len() {
+                let spanning = (b > 0 && b < w)
+                    .then(|| (g.slot(r, b - 1), g.slot(r, b)))
+                    .and_then(|(l, rr)| (l.is_some() && l == rr).then_some(l))
+                    .flatten();
+                match spanning {
+                    Some(x) => {
+                        if !grow.contains(&x) {
+                            grow.push(x);
+                        }
+                    }
+                    None => inserts.push(g.insert_pos(r, b)),
+                }
+            }
+            for x in grow {
+                let c = &g.cells[x];
+                e.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan + 1));
+            }
+            let mut maps: Vec<ChangeSet> = Vec::new();
+            for &at in inserts.iter().rev() {
+                if let Some(cs) = e.t_replace(rec, at, at, &cell_skeleton(1), None) {
+                    maps.push(cs);
+                }
+                e.t_kind(rec, at, CELL);
+            }
+            if let Some(widths) = g.attrs.get(attr::COLWIDTHS) {
+                let mut ws: Vec<&str> = widths.split(',').collect();
+                if ws.len() == w && ws.len() < 64 {
+                    ws.insert(b, ws[index]);
+                    e.t_attr(rec, g.open, attr::COLWIDTHS, Some(ws.join(",")));
+                }
+            }
+            let first_new = inserts.first().map_or(g.open + 1, |&at| at + 2);
+            Some(if g.cell_holding(table_pos).is_some() {
+                maps.iter()
+                    .fold(table_pos, |p, cs| cs.map_pos(p, Assoc::After))
+            } else {
+                first_new
+            })
+        })
+    }
+
+    /// Delete column `index` of the table holding `table_pos`; the last
+    /// column takes the table with it. A cell spanning the column narrows.
+    /// Returns the content start of the cell now at the caret's row in
+    /// that column.
+    pub fn table_delete_column(
+        &mut self,
+        table_pos: usize,
+        index: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        if self.table_grid(open)?.width <= 1 {
+            return self.table_delete(table_pos, author, time_ms);
+        }
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let w = g.width;
+            let index = index.min(w - 1);
+            let (row, _) = Self::caret_slot(g, table_pos);
+            let mut dels: Vec<&TableCell> = Vec::new();
+            for c in &g.cells {
+                if c.col <= index && index < c.col + c.colspan {
+                    if c.colspan > 1 {
+                        e.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan - 1));
+                    } else {
+                        dels.push(c);
+                    }
+                }
+            }
+            for c in dels.iter().rev() {
+                e.t_replace(rec, c.open, c.close + 1, "", None);
+            }
+            if let Some(widths) = g.attrs.get(attr::COLWIDTHS) {
+                let mut ws: Vec<&str> = widths.split(',').collect();
+                if ws.len() == w {
+                    ws.remove(index);
+                    e.t_attr(rec, g.open, attr::COLWIDTHS, Some(ws.join(",")));
+                }
+            }
+            e.cell_pos(g.open, row, index.min(w - 2))
+        })
+    }
+
+    /// Delete the table holding `table_pos`. One left as the only block of
+    /// its cell or of the doc becomes an empty paragraph, so the caret has
+    /// somewhere to go. Returns the caret: the start of what followed the
+    /// table, else the end of what preceded it.
+    pub fn table_delete(
+        &mut self,
+        table_pos: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        let close = self.close_of(open)?;
+        self.typing = None;
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time_ms;
+        let alone = (open == 0 || self.char_at(open - 1) == Some(SENTINEL_OPEN))
+            && (close + 1 >= self.doc.len() || self.char_at(close + 1) == Some(SENTINEL_CLOSE));
+        let mut rec = Rec::Local {
+            author,
+            time: time_ms,
+        };
+        self.begin_undo_group();
+        if alone {
+            let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
+            self.t_replace(&mut rec, open, close + 1, &para, None);
+        } else {
+            self.t_replace(&mut rec, open, close + 1, "", None);
+        }
+        self.end_undo_group();
+        let mut p = open.min(self.doc.len());
+        if alone {
+            return Some(open + 1);
+        }
+        if self.char_at(p) == Some(SENTINEL_OPEN) {
+            while self.char_at(p) == Some(SENTINEL_OPEN) {
+                p += 1;
+            }
+            return Some(p);
+        }
+        while p > 0 && self.char_at(p - 1) == Some(SENTINEL_CLOSE) {
+            p -= 1;
+        }
+        Some(p)
+    }
+
+    /// Turn the header row of the table holding `table_pos` on or off.
+    /// Returns whether anything changed.
+    pub fn table_set_header_row(
+        &mut self,
+        table_pos: usize,
+        on: bool,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> bool {
+        let Some(open) = self.table_open_at(self.doc.snap(table_pos)) else {
+            return false;
+        };
+        let value = on.then(|| "true".to_string());
+        if self
+            .blocks
+            .attrs_at(open)
+            .and_then(|a| a.get(attr::HEADER_ROW))
+            == value.as_ref()
+        {
+            return false;
+        }
+        self.set_block_attr_inner(open, attr::HEADER_ROW, value.as_deref(), author, time_ms);
+        true
+    }
+
+    /// Set the column widths (CSS px) of the table holding `table_pos`; an
+    /// empty list removes them. Returns whether anything changed.
+    pub fn table_set_column_widths(
+        &mut self,
+        table_pos: usize,
+        widths: &[u32],
+        author: AuthorId,
+        time_ms: f64,
+    ) -> bool {
+        let Some(open) = self.table_open_at(self.doc.snap(table_pos)) else {
+            return false;
+        };
+        let value = (!widths.is_empty()).then(|| {
+            widths
+                .iter()
+                .map(|w| w.min(&99_999).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        if value
+            .as_deref()
+            .is_some_and(|v| !attr::valid(attr::COLWIDTHS, v))
+        {
+            return false;
+        }
+        let prev = self
+            .blocks
+            .attrs_at(open)
+            .and_then(|a| a.get(attr::COLWIDTHS))
+            .cloned();
+        if prev == value {
+            return false;
+        }
+        self.set_block_attr_inner(open, attr::COLWIDTHS, value.as_deref(), author, time_ms);
+        true
+    }
+
+    /// Merge the cells of the table holding `table_pos` whose slots fall in
+    /// rows `r0..=r1` and columns `c0..=c1`, widened until no cell sticks
+    /// out of it. The top-left cell takes the others' content after its
+    /// own, as in Google Docs, each blank cell adding nothing, and spans
+    /// the rectangle. Returns the end of the merged content, or `None` when
+    /// the rectangle holds one cell.
+    #[allow(clippy::too_many_arguments)]
+    pub fn table_merge_cells(
+        &mut self,
+        table_pos: usize,
+        r0: usize,
+        c0: usize,
+        r1: usize,
+        c1: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        let g = self.table_grid(open)?;
+        let n = g.rows.len().checked_sub(1)?;
+        let w = g.width.checked_sub(1)?;
+        let (mut top, mut bottom) = (r0.min(r1).min(n), r0.max(r1).min(n));
+        let (mut left, mut right) = (c0.min(c1).min(w), c0.max(c1).min(w));
+        loop {
+            let (mut t, mut b, mut l, mut r) = (top, bottom, left, right);
+            for row in top..=bottom {
+                for col in left..=right {
+                    let Some(cell) = g.cell_at(row, col) else {
+                        continue;
+                    };
+                    t = t.min(cell.row);
+                    l = l.min(cell.col);
+                    b = b.max(cell.row + cell.rowspan - 1);
+                    r = r.max(cell.col + cell.colspan - 1);
+                }
+            }
+            if (t, b, l, r) == (top, bottom, left, right) {
+                break;
+            }
+            (top, bottom, left, right) = (t, b, l, r);
+        }
+        let mut members: Vec<usize> = Vec::new();
+        for r in top..=bottom {
+            for c in left..=right {
+                if let Some(i) = g.slot(r, c) {
+                    if !members.contains(&i) {
+                        members.push(i);
+                    }
+                }
+            }
+        }
+        members.sort_by_key(|&i| (g.cells[i].row, g.cells[i].col));
+        let anchor = g.slot(top, left)?;
+        let others: Vec<usize> = members.into_iter().filter(|&i| i != anchor).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let (rows, cols) = (bottom - top + 1, right - left + 1);
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let a = &g.cells[anchor];
+            let frags: Vec<Fragment> = others
+                .iter()
+                .map(|&i| &g.cells[i])
+                .filter(|c| !e.cell_is_blank(c))
+                .map(|c| e.capture(c.open + 1, c.close))
+                .collect();
+            // Every other cell comes after the anchor, so deleting them
+            // back to front leaves the anchor where it was.
+            let mut gone: Vec<&TableCell> = others.iter().map(|&i| &g.cells[i]).collect();
+            gone.sort_by(|x, y| y.open.cmp(&x.open));
+            for c in gone {
+                e.t_replace(rec, c.open, c.close + 1, "", None);
+            }
+            let anchor_blank = e.cell_is_blank(a);
+            let mut at = a.close;
+            for frag in &frags {
+                e.put_fragment(at, frag, author, time_ms);
+                at += frag.len;
+            }
+            if anchor_blank && !frags.is_empty() {
+                e.t_replace(rec, a.open + 1, a.open + 3, "", None);
+                at -= 2;
+            }
+            e.t_attr(rec, a.open, attr::COLSPAN, span_value(cols));
+            e.t_attr(rec, a.open, attr::ROWSPAN, span_value(rows));
+            Some(e.content_end(a.open, at))
+        })
+    }
+
+    /// Split the merged cell covering `(row, col)` of the table holding
+    /// `table_pos` back into single cells. Its content stays in the
+    /// top-left one, as in Google Docs. Returns where the caret at
+    /// `table_pos` is now, or `None` when the cell spans one slot.
+    pub fn table_split_cell(
+        &mut self,
+        table_pos: usize,
+        row: usize,
+        col: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        let g = self.table_grid(open)?;
+        let x = g.slot(row, col)?;
+        if (g.cells[x].rowspan, g.cells[x].colspan) == (1, 1) {
+            return None;
+        }
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let c = &g.cells[x];
+            let mut inserts: Vec<(usize, usize)> = vec![(c.close + 1, c.colspan - 1)];
+            for r in c.row + 1..c.row + c.rowspan {
+                inserts.push((g.insert_pos(r, c.col + 1), c.colspan));
+            }
+            e.t_attr(rec, c.open, attr::COLSPAN, None);
+            e.t_attr(rec, c.open, attr::ROWSPAN, None);
+            let mut caret = table_pos;
+            for &(at, k) in inserts.iter().rev() {
+                if k > 0 && at <= caret {
+                    caret += 4 * k;
+                }
+                e.t_cells(rec, at, k);
+            }
+            Some(if g.cell_holding(table_pos).is_some() {
+                caret
+            } else {
+                c.pos
+            })
+        })
+    }
+}
