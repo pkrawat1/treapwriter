@@ -196,9 +196,37 @@ enum Op {
         at: usize,
         kind: BlockKind,
     },
+    /// A native table op on the table holding `at` (else the first one).
+    TableEdit {
+        client: usize,
+        at: usize,
+        pick: u8,
+        arg: u16,
+    },
     Undo(usize),
     Redo(usize),
     Sync(usize),
+}
+
+fn table_op(e: &mut Editor, at: usize, pick: u8, arg: u16, author: AuthorId, t: f64) {
+    let at = at % (e.len() + 1);
+    let first = e.blocks.in_range(0, e.len()).into_iter().find(|&(_, k)| k == TABLE);
+    let Some(g) = e.table_at(at).or_else(|| first.and_then(|(p, _)| e.table_at(p))) else {
+        return;
+    };
+    let p = g.open;
+    let r = arg as usize % (g.rows.len() + 1);
+    let c = (arg as usize >> 8) % (g.width + 1);
+    let flag = pick & 0x80 != 0;
+    match pick % 7 {
+        0 => drop(e.table_insert_row(p, r, flag, author, t)),
+        1 => drop(e.table_insert_column(p, c, flag, author, t)),
+        2 => drop(e.table_delete_row(p, r, author, t)),
+        3 => drop(e.table_delete_column(p, c, author, t)),
+        4 => drop(e.table_merge_cells(p, r, c, r + flag as usize, c + 1, author, t)),
+        5 => drop(e.table_split_cell(p, r, c, author, t)),
+        _ => drop(e.table_delete(p, author, t)),
+    }
 }
 
 fn text() -> impl Strategy<Value = String> {
@@ -221,6 +249,8 @@ fn op(clients: usize) -> impl Strategy<Value = Op> {
             .prop_map(|(client, at, rows, cols)| Op::Table { client, at, rows, cols }),
         1 => (c.clone(), 0..400usize, 0..=MAX_KIND)
             .prop_map(|(client, at, kind)| Op::Kind { client, at, kind }),
+        2 => (c.clone(), 0..400usize, any::<u8>(), any::<u16>())
+            .prop_map(|(client, at, pick, arg)| Op::TableEdit { client, at, pick, arg }),
         1 => c.clone().prop_map(Op::Undo),
         1 => c.clone().prop_map(Op::Redo),
         2 => c.prop_map(Op::Sync),
@@ -274,6 +304,7 @@ fn run(init: &str, clients: usize, ops: Vec<Op>) {
             e.doc.to_string(),
             kinds(e)
         );
+        assert!(e.tables_valid(), "ragged table after {desc}: {:?}", e.doc.to_string());
     }
     // A repair is a local step like any other, so it must not cost
     // convergence: once everyone has synced, every replica is the server's.
@@ -345,6 +376,15 @@ impl Sim {
                 let c = &mut clients[client];
                 let at = at % (c.len() + 1);
                 c.set_block_kind(at, at, kind, client as AuthorId + 1, t);
+                client
+            }
+            Op::TableEdit {
+                client,
+                at,
+                pick,
+                arg,
+            } => {
+                table_op(&mut clients[client], at, pick, arg, client as AuthorId + 1, t);
                 client
             }
             Op::Undo(client) => {

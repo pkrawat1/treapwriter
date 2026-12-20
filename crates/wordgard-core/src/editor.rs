@@ -33,6 +33,10 @@ use crate::step::Step;
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
+#[path = "table_ops.rs"]
+mod table_ops;
+pub use self::table_ops::{TableCell, TableGrid, TableRow};
+
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1
 /// never nests, but the validator enforces the ceiling from day one so
 /// stage-2 (tables) inherits a tested bound.
@@ -1067,6 +1071,9 @@ impl Editor {
                 prev,
             });
         }
+        // Balanced tokens can still leave a ragged table: two peers' row and
+        // column ops each kept their own table whole.
+        self.repair_tables_in(window, &mut steps);
         #[cfg(test)]
         if window.is_some() {
             SCOPED_REPAIRS.with(|n| {
@@ -1085,10 +1092,12 @@ impl Editor {
         if !self.history_rebased {
             return caret;
         }
-        match self.repair_structure(scope).first() {
-            Some(Step::Replace(cs)) => cs.map_pos(caret, Assoc::After),
-            _ => caret,
-        }
+        self.repair_structure(scope)
+            .iter()
+            .fold(caret, |p, step| match step {
+                Step::Replace(cs) => cs.map_pos(p, Assoc::After),
+                _ => p,
+            })
     }
 
     /// `scope` in the doc's current coordinates, once its steps applied.
@@ -1112,6 +1121,13 @@ impl Editor {
         let mut hull: Option<(usize, usize)> = None;
         let mut delta = 0isize;
         for step in steps {
+            // A kind or span change moves nothing, but can still leave a
+            // ROW or CELL under the wrong parent or a table ragged.
+            if let Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } = step {
+                let (lo, hi) = hull.unwrap_or((*open_pos, open_pos + 1));
+                hull = Some((lo.min(*open_pos), hi.max(open_pos + 1)));
+                continue;
+            }
             let Step::Replace(cs) = step else { continue };
             let (mut at, mut first, mut last_end, mut d) = (0usize, None, 0usize, 0isize);
             for s in &cs.sections {
@@ -1223,6 +1239,10 @@ impl Editor {
         let generation = self.history.generation();
         self.begin_undo_group();
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
+        if let Some(s) = shape.filter(|s| s.structural) {
+            // A range that took whole cells but not their row leaves it short.
+            self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
+        }
         self.end_undo_group();
         if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
@@ -1761,6 +1781,11 @@ impl Editor {
     ) {
         self.begin_undo_group();
         self.set_block_kind_inner(from, to, kind, author, time_ms);
+        if matches!(kind, ROW | CELL) {
+            // A block made a row or cell can leave its table ragged.
+            let (from, to) = (self.doc.snap(from), self.doc.snap(to).max(self.doc.snap(from)));
+            self.repair_tables_local(from, to, author, time_ms);
+        }
         self.end_undo_group();
     }
 
@@ -1885,7 +1910,13 @@ impl Editor {
         }
         let open_pos = self.structure_cache().index.get(index).map(|e| e.pos);
         if let Some(open_pos) = open_pos {
+            self.begin_undo_group();
             self.set_block_attr_inner(open_pos, key, value, author, time_ms);
+            if matches!(key, crate::block::attr::COLSPAN | crate::block::attr::ROWSPAN) {
+                // A span the other rows do not make room for leaves them short.
+                self.repair_tables_local(open_pos, open_pos, author, time_ms);
+            }
+            self.end_undo_group();
         }
     }
 
@@ -2736,7 +2767,43 @@ impl Editor {
     /// - `own == false`: rebase our unconfirmed changes + history over the
     ///   remote batch, apply the fully-rebased batch (attributed to
     ///   `batch.author`), and return the `positions` remapped through it.
+    ///
+    /// A remote batch that fails [`crate::validate::validate_batch`] is
+    /// dropped whole, leaving the editor untouched and `positions` as they
+    /// were; [`Editor::try_collab_receive`] says why.
     pub fn collab_receive(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
+        self.try_collab_receive(batch, own, positions)
+            .unwrap_or_else(|_| positions.to_vec())
+    }
+
+    /// [`Editor::collab_receive`] that refuses a malformed remote batch with
+    /// the reason instead of dropping it silently. Nothing changes on `Err`.
+    pub fn try_collab_receive(
+        &mut self,
+        batch: Batch,
+        own: bool,
+        positions: &[usize],
+    ) -> Result<Vec<usize>, crate::validate::StepError> {
+        if !own && !batch.changes.is_empty() {
+            crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+        }
+        Ok(self.collab_receive_checked(batch, own, positions))
+    }
+
+    /// The authority's document this client last saw: the current text with
+    /// the unconfirmed steps taken back off. Rope clones share their nodes,
+    /// so this costs the unconfirmed edits, not the document.
+    fn collab_base(&self) -> Doc {
+        let mut doc = self.doc.clone();
+        for step in self.collab.unconfirmed.iter().rev() {
+            if let Step::Replace(cs) = step {
+                crate::validate::apply_text(&mut doc, &cs.invert());
+            }
+        }
+        doc
+    }
+
+    fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
             let drop = n.min(self.collab.unconfirmed.len());

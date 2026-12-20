@@ -85,11 +85,17 @@ pub mod attr {
     pub const COLSPAN: &str = "colspan";
     /// Rows a CELL spans, "1" or more.
     pub const ROWSPAN: &str = "rowspan";
+    /// Whether a TABLE's first row is a header row, "true" or "false"
+    /// (absent reads as false). A table attribute rather than a row kind,
+    /// so inserting or deleting rows never has to move it.
+    pub const HEADER_ROW: &str = "headerrow";
 
     /// Every key the editor's own setters accept. A peer's step with any
     /// other key still applies, so a newer client's keys survive a round
     /// trip through an older one.
-    pub const KEYS: [&str; 7] = [INDENT, ALIGN, CHECKED, LANG, COLWIDTHS, COLSPAN, ROWSPAN];
+    pub const KEYS: [&str; 8] = [
+        INDENT, ALIGN, CHECKED, LANG, COLWIDTHS, COLSPAN, ROWSPAN, HEADER_ROW,
+    ];
 
     /// Whether a block split by Enter or a multi-paragraph paste copies
     /// `key` to the new block. Indent, alignment and code language carry, as
@@ -111,7 +117,7 @@ pub mod attr {
         match key {
             INDENT => int_in(0, 8),
             ALIGN => matches!(value, "left" | "center" | "right" | "justify"),
-            CHECKED => matches!(value, "true" | "false"),
+            CHECKED | HEADER_ROW => matches!(value, "true" | "false"),
             LANG => {
                 !value.is_empty()
                     && value.len() <= 64
@@ -146,6 +152,7 @@ mod tests {
         assert!(attr::valid(attr::COLWIDTHS, "120,80,200"));
         assert!(!attr::valid(attr::COLWIDTHS, "120,,80") && !attr::valid(attr::COLWIDTHS, "1px"));
         assert!(attr::valid(attr::COLSPAN, "2") && !attr::valid(attr::ROWSPAN, "0"));
+        assert!(attr::valid(attr::HEADER_ROW, "true") && !attr::valid(attr::HEADER_ROW, "1"));
         assert!(!attr::valid("font", "x"));
         assert_eq!(block_name(TASK), "task");
     }

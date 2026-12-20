@@ -79,13 +79,35 @@ def toolbar_row_and_column_ops(ed):
     eq(len(grid(ed)), 3)
     toolbar(ed, 'Col left')
     eq(len(grid(ed)[0]), 4)
-    # Every op is one undo step. The mock does not record block structure
-    # in its undo history, so undoing a rebuild there keeps only the text.
-    if ed.backend == 'wasm':
-        ed.press('Mod+z')
-        eq(len(grid(ed)[0]), 3)
+    # Every op is one undo step.
+    ed.press('Mod+z')
+    eq(len(grid(ed)[0]), 3)
     toolbar(ed, 'Delete table')
     eq(ed.js("document.querySelectorAll('#editor table').length"), 0)
+
+
+@test
+def toolbar_ops_keep_marks(ed):
+    # The toolbar edits the table in place, so formatting in the cells an op
+    # leaves alone survives it, and one undo puts the table back.
+    ed.open()
+    name = ed.leaf('Name')
+    ed.select(name['start'], name['start'] + 4)
+    ed.press('Mod+b')
+    bold = "[...document.querySelectorAll('#editor > table strong')].map((e) => e.textContent)"
+    eq(ed.js(bold), ['Name'])
+    ed.caret('Role', 1)
+    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    toolbar(ed, 'Row above')
+    toolbar(ed, 'Col left')
+    eq([len(r) for r in grid(ed)], [4, 4, 4, 4])
+    eq(grid(ed)[1][0], 'Name')
+    eq(ed.js(bold), ['Name'], 'bold survives the row and column ops')
+    ed.press('Mod+z')
+    eq([len(r) for r in grid(ed)], [3, 3, 3, 3])
+    ed.press('Mod+z')
+    eq(grid(ed)[0], ['Name', 'Role', 'Notes'])
+    eq(ed.js(bold), ['Name'])
 
 
 @test

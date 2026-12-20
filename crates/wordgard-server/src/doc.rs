@@ -212,8 +212,11 @@ impl DocCore {
             return SubmitOutcome::Rejected(why);
         }
         let applied = catch_unwind(AssertUnwindSafe(|| {
-            self.editor.collab_receive(batch.clone(), false, &[]);
+            self.editor.try_collab_receive(batch.clone(), false, &[])
         }));
+        if let Ok(Err(why)) = &applied {
+            return SubmitOutcome::Rejected(why.to_string());
+        }
         if applied.is_err() {
             // The editor may be half-updated; rebuild it from the log, which
             // still excludes this batch.

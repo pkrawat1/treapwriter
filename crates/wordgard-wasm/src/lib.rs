@@ -360,12 +360,17 @@ impl WgEditor {
 
     /// Apply a batch from the authority. `own` marks the client's own batch
     /// coming back (confirmation). `positions` (e.g. selection anchor/head)
-    /// are mapped through whatever got applied and returned.
+    /// are mapped through whatever got applied and returned. Throws, changing
+    /// nothing, when a remote batch is malformed (a range past the end, a
+    /// split character, a kind or attribute value the editor refuses).
     #[wasm_bindgen(js_name = collabReceive)]
     pub fn collab_receive(&mut self, batch: JsValue, own: bool, positions: Vec<u32>) -> Result<Vec<u32>, JsError> {
         let batch: Batch = from_js(batch)?;
         let pos: Vec<usize> = positions.iter().map(|&p| p as usize).collect();
-        let mapped = self.inner.collab_receive(batch, own, &pos);
+        let mapped = self
+            .inner
+            .try_collab_receive(batch, own, &pos)
+            .map_err(|e| JsError::new(&e.to_string()))?;
         Ok(mapped.into_iter().map(|p| p as u32).collect())
     }
 
@@ -460,5 +465,187 @@ impl WgServer {
 impl Default for WgServer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[derive(Serialize)]
+struct WireTableCell {
+    row: u32,
+    col: u32,
+    rowspan: u32,
+    colspan: u32,
+    open: u32,
+    close: u32,
+    pos: u32,
+    index: u32,
+}
+
+#[derive(Serialize)]
+struct WireTableRow {
+    open: u32,
+    close: u32,
+    cells: Vec<u32>,
+}
+
+#[derive(Serialize)]
+struct WireTable {
+    open: u32,
+    close: u32,
+    index: u32,
+    width: u32,
+    rows: Vec<WireTableRow>,
+    cells: Vec<WireTableCell>,
+    attrs: BTreeMap<String, String>,
+}
+
+fn caret(p: Option<usize>) -> f64 {
+    p.map_or(-1.0, |p| p as f64)
+}
+
+/// Native table ops. Each is one undo press, keeps the marks, kinds and
+/// attributes of every cell it does not delete, and converges with
+/// concurrent edits; `tablePos` is any position inside the table. The ops
+/// that move the caret return where it goes now, or -1 when nothing
+/// changed.
+#[wasm_bindgen]
+impl WgEditor {
+    /// The grid of the innermost table holding `pos`, or `undefined`:
+    /// `{ open, close, index, width, attrs, rows: [{ open, close, cells }],
+    /// cells: [{ row, col, rowspan, colspan, open, close, pos, index }] }`,
+    /// where a row's `cells` index `cells` and a cell's `pos` is where a
+    /// caret goes to type in it.
+    #[wasm_bindgen(js_name = tableAt)]
+    pub fn table_at(&self, pos: u32) -> Result<JsValue, JsError> {
+        let Some(g) = self.inner.table_at(pos as usize) else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let wire = WireTable {
+            open: g.open as u32,
+            close: g.close as u32,
+            index: g.index as u32,
+            width: g.width as u32,
+            rows: g
+                .rows
+                .iter()
+                .map(|r| WireTableRow {
+                    open: r.open as u32,
+                    close: r.close as u32,
+                    cells: r.cells.iter().map(|&i| i as u32).collect(),
+                })
+                .collect(),
+            cells: g
+                .cells
+                .iter()
+                .map(|c| WireTableCell {
+                    row: c.row as u32,
+                    col: c.col as u32,
+                    rowspan: c.rowspan as u32,
+                    colspan: c.colspan as u32,
+                    open: c.open as u32,
+                    close: c.close as u32,
+                    pos: c.pos as u32,
+                    index: c.index as u32,
+                })
+                .collect(),
+            attrs: g.attrs,
+        };
+        to_js_obj(&wire)
+    }
+
+    /// Whether every table's rows cover the same number of columns.
+    #[wasm_bindgen(js_name = tablesValid)]
+    pub fn tables_valid(&self) -> bool {
+        self.inner.tables_valid()
+    }
+
+    /// Insert an empty row above or `below` row `index`.
+    #[wasm_bindgen(js_name = tableInsertRow)]
+    pub fn table_insert_row(&mut self, table_pos: u32, index: u32, below: bool, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_insert_row(table_pos as usize, index as usize, below, author, time_ms),
+        )
+    }
+
+    /// Delete row `index`; the last row deletes the table.
+    #[wasm_bindgen(js_name = tableDeleteRow)]
+    pub fn table_delete_row(&mut self, table_pos: u32, index: u32, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_delete_row(table_pos as usize, index as usize, author, time_ms),
+        )
+    }
+
+    /// Insert an empty column left or `right` of column `index`.
+    #[wasm_bindgen(js_name = tableInsertColumn)]
+    pub fn table_insert_column(&mut self, table_pos: u32, index: u32, right: bool, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_insert_column(table_pos as usize, index as usize, right, author, time_ms),
+        )
+    }
+
+    /// Delete column `index`; the last column deletes the table.
+    #[wasm_bindgen(js_name = tableDeleteColumn)]
+    pub fn table_delete_column(&mut self, table_pos: u32, index: u32, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_delete_column(table_pos as usize, index as usize, author, time_ms),
+        )
+    }
+
+    /// Delete the whole table.
+    #[wasm_bindgen(js_name = tableDelete)]
+    pub fn table_delete(&mut self, table_pos: u32, author: AuthorId, time_ms: f64) -> f64 {
+        caret(self.inner.table_delete(table_pos as usize, author, time_ms))
+    }
+
+    /// Turn the header row on or off. Returns whether anything changed.
+    #[wasm_bindgen(js_name = tableSetHeaderRow)]
+    pub fn table_set_header_row(&mut self, table_pos: u32, on: bool, author: AuthorId, time_ms: f64) -> bool {
+        self.inner
+            .table_set_header_row(table_pos as usize, on, author, time_ms)
+    }
+
+    /// Set the column widths in CSS px; an empty list removes them.
+    /// Returns whether anything changed.
+    #[wasm_bindgen(js_name = tableSetColumnWidths)]
+    pub fn table_set_column_widths(&mut self, table_pos: u32, widths: Vec<u32>, author: AuthorId, time_ms: f64) -> bool {
+        self.inner
+            .table_set_column_widths(table_pos as usize, &widths, author, time_ms)
+    }
+
+    /// Merge the cells in rows `r0..=r1` and columns `c0..=c1` (widened to
+    /// whole cells) into the top-left one, which takes their content.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = tableMergeCells)]
+    pub fn table_merge_cells(
+        &mut self,
+        table_pos: u32,
+        r0: u32,
+        c0: u32,
+        r1: u32,
+        c1: u32,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> f64 {
+        caret(self.inner.table_merge_cells(
+            table_pos as usize,
+            r0 as usize,
+            c0 as usize,
+            r1 as usize,
+            c1 as usize,
+            author,
+            time_ms,
+        ))
+    }
+
+    /// Split the merged cell covering `(row, col)` back into single cells.
+    #[wasm_bindgen(js_name = tableSplitCell)]
+    pub fn table_split_cell(&mut self, table_pos: u32, row: u32, col: u32, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_split_cell(table_pos as usize, row as usize, col as usize, author, time_ms),
+        )
     }
 }
