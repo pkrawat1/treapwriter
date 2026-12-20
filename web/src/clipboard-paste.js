@@ -65,6 +65,37 @@ function tableEntries(index, tableIdx) {
   return { rows, attrs: raw.map((e) => e.attrs ?? {}), end, depth };
 }
 
+// Lays rows of cells out as HTML does, each cell in the next free slot of
+// its row, and returns the full grid with an empty `covered` placeholder in
+// every slot a span covers (the IR's shape). Null when the layout is not a
+// clean rectangle, which is how a full-grid table (covered cells present as
+// real cells) reads.
+function htmlLayout(rows) {
+  const out = rows.map(() => []);
+  for (let r = 0; r < rows.length; r++) {
+    let c = 0;
+    for (const cell of rows[r]) {
+      while (out[r][c]) c++;
+      const cs = Math.max(1, Number(cell.attrs?.colspan ?? 1) | 0);
+      const rs = Math.max(1, Number(cell.attrs?.rowspan ?? 1) | 0);
+      if (r + rs > rows.length) return null;
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (out[r + dr][c + dc]) return null;
+          out[r + dr][c + dc] = dr || dc ? { blocks: [], covered: true } : cell;
+        }
+      }
+      c += cs;
+    }
+  }
+  const width = out[0]?.length ?? 0;
+  for (const g of out) {
+    if (g.length !== width) return null;
+    for (let c = 0; c < width; c++) if (!g[c]) return null;
+  }
+  return out;
+}
+
 // The table at `tableIdx` as IR, limited to rows [r0, r1].
 function readTable(index, tableIdx) {
   const { rows, attrs, depth, end } = tableEntries(index, tableIdx);
@@ -88,21 +119,27 @@ function readTable(index, tableIdx) {
       rowOf.set(r.idx, grid.length - 1);
     }
   }
-  const cols = Math.max(0, ...grid.map((g) => g.length));
-  for (const g of grid) while (g.length < cols) g.push({ blocks: [] });
-  // Cells under another cell's span are kept but marked, so the HTML
-  // writer can leave them out as HTML expects.
-  grid.forEach((g, ri) => g.forEach((c, ci) => {
-    if (c.covered) return;
-    const cs = Number(c.attrs?.colspan ?? 1);
-    const rs = Number(c.attrs?.rowspan ?? 1);
-    for (let dr = 0; dr < rs; dr++) {
-      for (let dc = 0; dc < cs; dc++) {
-        const t = grid[ri + dr]?.[ci + dc];
-        if ((dr || dc) && t) t.covered = true;
+  const laid = htmlLayout(grid);
+  if (laid) {
+    grid.splice(0, grid.length, ...laid);
+  } else {
+    // An editor without native merges keeps a full grid, with the cells
+    // under another cell's span still present. They are marked, so the
+    // HTML writer can leave them out as HTML expects.
+    const cols = Math.max(0, ...grid.map((g) => g.length));
+    for (const g of grid) while (g.length < cols) g.push({ blocks: [] });
+    grid.forEach((g, ri) => g.forEach((c, ci) => {
+      if (c.covered) return;
+      const cs = Number(c.attrs?.colspan ?? 1);
+      const rs = Number(c.attrs?.rowspan ?? 1);
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          const t = grid[ri + dr]?.[ci + dc];
+          if ((dr || dc) && t) t.covered = true;
+        }
       }
-    }
-  }));
+    }));
+  }
   for (const g of grid) {
     for (const c of g) {
       delete c.idx;
@@ -336,17 +373,16 @@ function insertTableBefore(ctx, before, table) {
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
   if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
   const cells = [];
+  const spans = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const slot = model.grid[r][c];
       if (!slot) continue;
       const src = table.rows[r][c];
       const abs = tableIdx + slot.entryIdx;
-      if (canAttrAt && src.attrs) {
-        for (const key of ['colspan', 'rowspan']) {
-          if (src.attrs[key]) editor.setBlockAttrAt(abs, key, src.attrs[key], ctx.author, ctx.now());
-        }
-      }
+      const rs = Math.max(1, parseInt(src.attrs?.rowspan, 10) || 1);
+      const cs = Math.max(1, parseInt(src.attrs?.colspan, 10) || 1);
+      if (!src.covered && (rs > 1 || cs > 1)) spans.push({ abs, r, c, rs, cs });
       if (!src.covered && src.blocks.length) cells.push({ abs, blocks: src.blocks });
     }
   }
@@ -356,6 +392,20 @@ function insertTableBefore(ctx, before, table) {
     const [leaf] = editor.blocks(abs + 1, abs + 2);
     const content = index.model === 'newline' ? [flattenToBlock(blocks)] : blocks.filter((b) => !b.table);
     pasteFlow(ctx, leaf.pos, leaf.pos, content);
+  }
+  // A core with native merges lays spans out as HTML does, with no cell in a
+  // covered slot, so the covered placeholders are merged away. Spans are set
+  // as attributes only where the editor cannot merge (the mock keeps the
+  // full grid). Last span first, so a merge never shifts a span still to do.
+  for (let k = spans.length - 1; k >= 0; k--) {
+    const { abs, r, c, rs, cs } = spans[k];
+    const tablePos = editor.blocks(tableIdx, tableIdx + 1)[0].pos;
+    const merged = typeof editor.tableMergeCells === 'function'
+      && editor.tableMergeCells(tablePos, r, c, r + rs - 1, c + cs - 1, ctx.author, ctx.now()) >= 0;
+    if (!merged && canAttrAt) {
+      if (rs > 1) editor.setBlockAttrAt(abs, 'rowspan', String(rs), ctx.author, ctx.now());
+      if (cs > 1) editor.setBlockAttrAt(abs, 'colspan', String(cs), ctx.author, ctx.now());
+    }
   }
   // `before` is the first top-level entry after the table.
   const count = editor.blockCount();

@@ -352,8 +352,10 @@ for (const { name, WgEditor } of backends) {
       const all = ed.blocks(0, ed.blockCount());
       assert.equal(all.filter((b) => b.kind === TABLE).length, 1);
       const cells = all.filter((b) => b.kind === CELL);
-      assert.equal(cells.length, 4);
-      assert.deepEqual(cells.map((c) => c.text), ['Merged header', '', 'A1', 'B1']);
+      // The core lays spans out as HTML does, with no cell under the merge;
+      // the mock, which cannot merge, keeps the covered cell.
+      const want = isCore ? ['Merged header', 'A1', 'B1'] : ['Merged header', '', 'A1', 'B1'];
+      assert.deepEqual(cells.map((c) => c.text), want);
       assert.deepEqual(cells[0].attrs, { colspan: '2' });
       assert.deepEqual(all.find((b) => b.kind === TABLE).attrs, { colwidths: '301,301' });
       const l = leaves(ed);
