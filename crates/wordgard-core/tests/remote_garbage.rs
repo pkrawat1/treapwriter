@@ -159,7 +159,8 @@ proptest! {
                 })
                 .collect();
             let before = snapshot(&e);
-            match e.try_collab_receive(Batch { author: 2, changes }, false, &[0, 3]) {
+            let probe = [0, 3.min(e.len())];
+            match e.try_collab_receive(Batch { author: 2, changes }, false, &probe) {
                 Err(_) => prop_assert_eq!(snapshot(&e), before),
                 Ok(mapped) => {
                     prop_assert!(mapped.iter().all(|&p| p <= e.len()));

@@ -1121,6 +1121,13 @@ impl Editor {
         let mut hull: Option<(usize, usize)> = None;
         let mut delta = 0isize;
         for step in steps {
+            // A kind or span change moves nothing, but can still leave a
+            // ROW or CELL under the wrong parent or a table ragged.
+            if let Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } = step {
+                let (lo, hi) = hull.unwrap_or((*open_pos, open_pos + 1));
+                hull = Some((lo.min(*open_pos), hi.max(open_pos + 1)));
+                continue;
+            }
             let Step::Replace(cs) = step else { continue };
             let (mut at, mut first, mut last_end, mut d) = (0usize, None, 0usize, 0isize);
             for s in &cs.sections {
@@ -1234,7 +1241,7 @@ impl Editor {
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         if let Some(s) = shape.filter(|s| s.structural) {
             // A range that took whole cells but not their row leaves it short.
-            self.repair_tables_around(s.from, author, time_ms);
+            self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
         }
         self.end_undo_group();
         if !caller_grouping {
@@ -1774,6 +1781,11 @@ impl Editor {
     ) {
         self.begin_undo_group();
         self.set_block_kind_inner(from, to, kind, author, time_ms);
+        if matches!(kind, ROW | CELL) {
+            // A block made a row or cell can leave its table ragged.
+            let (from, to) = (self.doc.snap(from), self.doc.snap(to).max(self.doc.snap(from)));
+            self.repair_tables_local(from, to, author, time_ms);
+        }
         self.end_undo_group();
     }
 
@@ -1898,7 +1910,13 @@ impl Editor {
         }
         let open_pos = self.structure_cache().index.get(index).map(|e| e.pos);
         if let Some(open_pos) = open_pos {
+            self.begin_undo_group();
             self.set_block_attr_inner(open_pos, key, value, author, time_ms);
+            if matches!(key, crate::block::attr::COLSPAN | crate::block::attr::ROWSPAN) {
+                // A span the other rows do not make room for leaves them short.
+                self.repair_tables_local(open_pos, open_pos, author, time_ms);
+            }
+            self.end_undo_group();
         }
     }
 

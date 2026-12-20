@@ -84,22 +84,34 @@ impl TableGrid {
         self.cells.get(i)
     }
 
-    /// Every row has `width` covered slots, every span is as declared and
-    /// every cell holds something. Content outside every cell (a block
-    /// inserted between rows, text typed into a row a peer deleted) does
-    /// not count: the repair never deletes what someone wrote. A table with
-    /// no cells is valid while it holds such content, which is also how a
-    /// block a peer turned into a table with `set_block_kind` looks.
+    /// Every row has `width` covered slots and every span is as declared.
+    /// Content outside every cell (a block inserted between rows, text
+    /// typed into a row a peer deleted) does not count: the repair never
+    /// deletes what someone wrote. Nor does a cell left with nothing in it,
+    /// which a plain delete of a cell's bare text can leave; the repair
+    /// gives it a paragraph when it runs for another reason. A table with
+    /// no cells has nothing to lay out: one with no rows is a block a peer
+    /// turned into a table with `set_block_kind`, and one whose rows lost
+    /// every cell becomes a paragraph once a repair runs over it, unless it
+    /// holds other content.
     pub fn is_valid(&self) -> bool {
         if self.width == 0 {
-            return !self.strays.is_empty();
+            return true;
         }
-        self.empty_cells.is_empty()
-            && self
-                .cells
-                .iter()
-                .all(|c| (c.rowspan, c.colspan) == c.declared)
+        self.cells
+            .iter()
+            .all(|c| (c.rowspan, c.colspan) == c.declared)
             && self.slots.iter().all(|r| self.covered(r) == self.width)
+    }
+
+    /// [`Self::is_valid`], with no cell left with nothing in it and no
+    /// table left with only empty rows.
+    fn is_tidy(&self) -> bool {
+        self.is_valid() && self.empty_cells.is_empty() && !self.only_empty_rows()
+    }
+
+    fn only_empty_rows(&self) -> bool {
+        self.width == 0 && !self.rows.is_empty() && self.strays.is_empty()
     }
 
     fn covered(&self, row: &[Option<usize>]) -> usize {
@@ -613,10 +625,10 @@ impl Editor {
         let Some(g) = self.table_grid(open) else {
             return;
         };
-        if g.is_valid() {
+        if g.is_tidy() {
             return;
         }
-        if g.width == 0 {
+        if g.only_empty_rows() {
             // Every cell is gone and nothing else is left: leave an empty
             // paragraph for the caret.
             let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
@@ -653,34 +665,55 @@ impl Editor {
         }
     }
 
-    /// Repair every table holding `pos`, innermost first: a repair only
-    /// moves what follows it, and an enclosing table opens before it.
-    pub(super) fn repair_tables_around(&mut self, pos: usize, author: AuthorId, time: f64) {
-        let mut rec = Rec::Local { author, time };
-        for open in self.tables_enclosing(pos) {
-            self.repair_table(&mut rec, open);
-        }
-    }
-
-    /// Repair every table opening in `window` (all of the doc for `None`),
-    /// last first, collecting the steps.
-    pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
-        let (from, to) = window.unwrap_or((0, self.doc.len()));
+    /// Repair, last first, every table opening in `[from, to]` or holding
+    /// either end: whatever a change over that range touched. A repair only
+    /// moves what follows the table it fixes, and an enclosing table opens
+    /// before what it holds.
+    fn repair_tables_over(&mut self, rec: &mut Rec, from: usize, to: usize) {
         let mut opens: Vec<usize> = self
             .blocks
-            .in_range(from, to)
+            .in_range(from, to + 1)
             .into_iter()
             .filter(|&(_, k)| k == TABLE)
             .map(|(p, _)| p)
             .collect();
-        // Tables enclosing the window hold whatever it changed too.
         opens.extend(self.tables_enclosing(from));
+        opens.extend(self.tables_enclosing(to));
         opens.sort_unstable();
         opens.dedup();
-        let mut rec = Rec::Repair(out);
         for open in opens.into_iter().rev() {
-            self.repair_table(&mut rec, open);
+            self.repair_table(rec, open);
         }
+    }
+
+    /// [`Self::repair_tables_over`] for a local edit, as part of its undo
+    /// entry. A cross-block edit in a table that holds content outside its
+    /// cells can also leave a ROW or CELL under the wrong parent, which
+    /// only rebases repaired before, so the edit's top-level blocks get the
+    /// same retags first.
+    pub(super) fn repair_tables_local(
+        &mut self,
+        from: usize,
+        to: usize,
+        author: AuthorId,
+        time: f64,
+    ) {
+        let mut rec = Rec::Local { author, time };
+        let window = self.structure_cache().index.top_level_span(from, to);
+        if window.is_some() {
+            for (open, kind, _) in self.kind_repair_in(window) {
+                self.t_kind(&mut rec, open, kind);
+            }
+        }
+        self.repair_tables_over(&mut rec, from, to);
+    }
+
+    /// [`Self::repair_tables_over`] over `window` (all of the doc for
+    /// `None`) after a rebase, collecting the steps.
+    pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
+        let (from, to) = window.unwrap_or((0, self.doc.len()));
+        let to = to.min(self.doc.len());
+        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to);
     }
 
     // -- ops ----------------------------------------------------------------

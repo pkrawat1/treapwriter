@@ -16,11 +16,8 @@ use proptest::prelude::*;
 // instead of ever leaving (or rejecting into) a schema-invalid doc. Picking
 // up to `MAX_KIND` here is exactly what exercises that path — see
 // `assert_all_valid`, which runs `check_invariants` (schema included) after
-// every op. Random multi-client *structural* table edits (insert_table
-// racing concurrent splits/joins) remain a known gap, same as this file's
-// pre-existing note that structural-edit convergence is covered by directed
-// tests, not full fuzz — a table-aware op would need to build/track real
-// nesting, which this harness does not attempt yet.
+// every op. Native table ops (`table_op`) race the text edits too, and
+// every client's tables must stay valid after every op.
 use wordgard_core::block::MAX_KIND;
 use wordgard_core::marks::Marks;
 use wordgard_core::{AuthorId, Batch, ChangeSet, CollabServer, Editor, Step};
@@ -80,6 +77,7 @@ fn drain_and_check(clients: &mut [Editor], server: &mut CollabServer, initial: &
             && c.collab_version() == sv
             && c.collab_sendable().is_none()
             && c.check_invariants()
+            && c.tables_valid()
     })
 }
 
@@ -114,6 +112,43 @@ fn token() -> impl Strategy<Value = &'static str> {
 fn assert_all_valid(clients: &[Editor]) {
     for c in clients {
         assert!(c.check_invariants(), "structural validator failed");
+        assert!(c.tables_valid(), "ragged table: {:?}", c.text(0, c.len()));
+    }
+}
+
+/// A native table op picked by `action` on the table holding `rf` (else
+/// the first table), or a new table when the doc has none, so concurrent
+/// row, column, merge and split ops race each other and the text edits.
+fn table_op(e: &mut Editor, action: u8, rf: u16, rt: u16, author: AuthorId, t: f64) {
+    let at = rf as usize % (e.len() + 1);
+    let first = e
+        .blocks(0, e.block_count())
+        .into_iter()
+        .find(|b| b.kind == wordgard_core::block::TABLE)
+        .map(|b| b.pos);
+    let Some(g) = e.table_at(at).or_else(|| first.and_then(|p| e.table_at(p))) else {
+        e.insert_table(at, 2, 2, author, t);
+        return;
+    };
+    let p = g.open;
+    let r = rt as usize % (g.rows.len() + 1);
+    let c = (rt as usize >> 8) % (g.width + 1);
+    let flag = action & 0x80 != 0;
+    match (action / 20) % 9 {
+        0 => drop(e.table_insert_row(p, r, flag, author, t)),
+        1 => drop(e.table_insert_column(p, c, flag, author, t)),
+        2 => drop(e.table_delete_row(p, r, author, t)),
+        3 => drop(e.table_delete_column(p, c, author, t)),
+        4 => drop(e.table_merge_cells(p, r, c, r + flag as usize, c + 1, author, t)),
+        5 => drop(e.table_split_cell(p, r, c, author, t)),
+        6 => drop(e.table_set_header_row(p, flag, author, t)),
+        7 => drop(e.table_set_column_widths(p, &vec![40 + rt as u32 % 100; g.width], author, t)),
+        _ => {
+            let cell = g.cell_at(r.min(g.rows.len().max(1) - 1), c.min(g.width.max(1) - 1));
+            if let Some(cell) = cell {
+                e.apply_edit(cell.pos, cell.pos, "t", author, t, None);
+            }
+        }
     }
 }
 
@@ -213,6 +248,8 @@ proptest! {
                 let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                 let on = action & 0x40 != 0;
                 clients[ci].toggle_mark(from, to, bit, on, client_author(ci), time);
+            } else if bucket >= 17 {
+                table_op(&mut clients[ci], action, rf, rt, client_author(ci), time);
             } else {
                 clients[ci].apply_edit(from, to, &text, client_author(ci), time, None);
             }
@@ -287,6 +324,7 @@ proptest! {
                     let (key, value) = block_attr_op(action);
                     c.set_block_attr(from, to, key, value, client_author(ci), time);
                 }
+                17..=19 => table_op(c, action, rf, rt, client_author(ci), time),
                 10 => {
                     if open[ci] {
                         c.end_undo_group();
