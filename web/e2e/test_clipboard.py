@@ -120,6 +120,22 @@ def mod_shift_v_pastes_plain_text(ed):
 
 
 @test
+def mod_shift_v_without_a_paste_event_reads_the_clipboard(ed):
+    """Chrome on macOS fires no paste for Cmd-Shift-V; the view falls back
+    to the async clipboard API (stubbed here, it needs a permission)."""
+    ed.open()
+    ed.caret('Numbered items', None)
+    ed.js("""() => {
+      Object.defineProperty(navigator.clipboard, 'readText', { configurable: true, value: async () => 'one\\ntwo' });
+      document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'V', code: 'KeyV', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    }""")
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'two')", timeout=3000)
+    eq(ed.leaf('Numbered items')['text'], 'Numbered items count themselvesone')
+    eq(ed.leaf('two')['kind'], 10)
+
+
+@test
 def paste_in_code_block_is_plain(ed):
     ed.open()
     ed.caret('const greet', None)

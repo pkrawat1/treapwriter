@@ -16,7 +16,7 @@ import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
-import { irFromDataTransfer, readImageFiles, imageFilesOf, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
+import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { computeIslandCharRange } from '../view.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
@@ -503,6 +503,7 @@ export class DomView {
 
   _onPaste(e) {
     e.preventDefault();
+    this._pasteSeen = true;
     this._syncSelFromDom();
     const { from, to } = this._range();
     this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
@@ -512,7 +513,24 @@ export class DomView {
   // started it, so the keydown just before it arms the flag (ProseMirror
   // does the same with its shift-key tracking).
   _onClipboardKey(e) {
-    this._plainPasteUntil = keyCombo(e) === 'Mod-Shift-v' ? Date.now() + 1000 : 0;
+    const combo = keyCombo(e);
+    const plain = combo === 'Mod-Shift-v' || combo === 'Mod-Shift-Alt-v';
+    this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
+    if (!plain) return;
+    this._pasteSeen = false;
+    // Chrome on macOS binds paste-and-match-style to Cmd-Opt-Shift-V only,
+    // so Cmd-Shift-V (Google Docs' shortcut) fires no paste event. The
+    // async clipboard API reads the text instead; the browser asks the
+    // user once.
+    setTimeout(() => {
+      if (this._pasteSeen || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+      navigator.clipboard.readText().then((text) => {
+        const ir = plainTextToIR(text);
+        if (!ir.length || this._pasteSeen) return;
+        const { from, to } = this._range();
+        this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+      }, () => {});
+    }, 100);
   }
 
   _insertDataTransfer(dt, from, to, fallbackText, plain = false) {
