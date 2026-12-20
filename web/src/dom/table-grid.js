@@ -1,0 +1,156 @@
+// Table geometry for the DOM view's table UI, read from the editor's own
+// grid (editor.tableAt) so the cell selection, the toolbar, the context
+// menu and column resizing agree with the core on which slot a merged cell
+// covers. The core lays spans out as HTML does; the mock keeps a full grid
+// with every span 1, so the same code serves both.
+
+// The cell of `grid` whose tokens hold `pos`, or null.
+export function cellHolding(grid, pos) {
+  for (const c of grid.cells) if (pos >= c.open && pos <= c.close) return c;
+  return null;
+}
+
+// The cell covering slot (r, c), or null outside the grid.
+export function cellAtSlot(grid, r, c) {
+  for (const cell of grid.cells) {
+    if (r >= cell.row && r < cell.row + cell.rowspan && c >= cell.col && c < cell.col + cell.colspan) return cell;
+  }
+  return null;
+}
+
+// The rectangle spanned by cells `a` and `b`, widened until no merged cell
+// sticks out of it, the way the core widens a merge and ProseMirror's
+// CellSelection widens its rectangle.
+export function cellRect(grid, a, b) {
+  let top = Math.min(a.row, b.row);
+  let left = Math.min(a.col, b.col);
+  let bottom = Math.max(a.row + a.rowspan, b.row + b.rowspan) - 1;
+  let right = Math.max(a.col + a.colspan, b.col + b.colspan) - 1;
+  for (;;) {
+    let [t, l, bo, r] = [top, left, bottom, right];
+    for (const c of grid.cells) {
+      const inside = c.row <= bottom && c.row + c.rowspan - 1 >= top && c.col <= right && c.col + c.colspan - 1 >= left;
+      if (!inside) continue;
+      t = Math.min(t, c.row);
+      l = Math.min(l, c.col);
+      bo = Math.max(bo, c.row + c.rowspan - 1);
+      r = Math.max(r, c.col + c.colspan - 1);
+    }
+    if (t === top && l === left && bo === bottom && r === right) return { top, left, bottom, right };
+    [top, left, bottom, right] = [t, l, bo, r];
+  }
+}
+
+// Cells whose top-left slot lies in `rect`, in document order.
+export function cellsInRect(grid, rect) {
+  return grid.cells
+    .filter((c) => c.row >= rect.top && c.row <= rect.bottom && c.col >= rect.left && c.col <= rect.right)
+    .sort((x, y) => x.open - y.open);
+}
+
+// The cell one step from `cell` in `dir`, or null at the table's edge.
+export function stepCell(grid, cell, dir) {
+  switch (dir) {
+    case 'left': return cellAtSlot(grid, cell.row, cell.col - 1);
+    case 'right': return cellAtSlot(grid, cell.row, cell.col + cell.colspan);
+    case 'up': return cellAtSlot(grid, cell.row - 1, cell.col);
+    case 'down': return cellAtSlot(grid, cell.row + cell.rowspan, cell.col);
+    default: return null;
+  }
+}
+
+// The text range of a cell's content, first leaf start to last leaf end,
+// read through the view's ModelIndex so both block models agree: the core
+// closes a cell with sentinels and the mock does not.
+export function cellContent(index, cell) {
+  const editor = index.editor;
+  const count = editor.blockCount();
+  const [head] = editor.blocks(cell.index, cell.index + 1);
+  const depth = head ? head.depth : 0;
+  let first = null;
+  let last = null;
+  for (let at = cell.index + 1; at < count;) {
+    const rows = index.rowsBetween(at, Math.min(count, at + 32));
+    let done = false;
+    for (const r of rows) {
+      if (r.depth <= depth) {
+        done = true;
+        break;
+      }
+      if (r.leaf) {
+        first ??= r;
+        last = r;
+      }
+    }
+    if (done || !rows.length) break;
+    at += rows.length;
+  }
+  if (!first) return { from: cell.pos, to: cell.pos };
+  return { from: first.start, to: last.start + last.len };
+}
+
+// Slot coordinates of the cell holding `pos` in the table there, with the
+// grid, or null outside every table.
+export function tableHere(editor, pos) {
+  if (typeof editor.tableAt !== 'function') return null;
+  const grid = editor.tableAt(pos);
+  if (!grid) return null;
+  const cell = cellHolding(grid, pos);
+  return cell ? { grid, cell } : null;
+}
+
+// Column widths after dragging the border right of column `i` by `dx`
+// pixels. Only the two columns beside the border change and their sum
+// stays put, as in Google Docs and Word, so the table keeps its width.
+export function resizeColumns(widths, i, dx, min = 24) {
+  const out = widths.slice();
+  if (i < 0 || i + 1 >= out.length) return out;
+  const pair = out[i] + out[i + 1];
+  const left = Math.max(min, Math.min(pair - min, out[i] + dx));
+  out[i] = Math.round(left);
+  out[i + 1] = Math.round(pair - left);
+  return out;
+}
+
+// CSS widths for a table's <col>s: its colwidths attribute as shares of
+// the table when it names one width per column, else equal shares. Shares
+// rather than pixels, so a table resized on a wide screen keeps its
+// proportions on a narrow one.
+export function columnPercents(colwidths, width) {
+  const ws = typeof colwidths === 'string' && colwidths ? colwidths.split(',').map(Number) : null;
+  const sum = ws ? ws.reduce((a, b) => a + b, 0) : 0;
+  if (!ws || ws.length !== width || !(sum > 0) || ws.some((w) => !(w >= 0))) {
+    return Array.from({ length: width }, () => 100 / width);
+  }
+  return ws.map((w) => (w / sum) * 100);
+}
+
+// Lays rows of cells out as HTML does from their colspan and rowspan
+// attributes. Returns the column count, or null when they do not tile a
+// rectangle, which is how the mock's full grid with span attributes reads:
+// its cells must render one slot each.
+export function spanWidth(rows) {
+  const filled = rows.map(() => []);
+  for (let r = 0; r < rows.length; r++) {
+    let c = 0;
+    for (const attrs of rows[r]) {
+      while (filled[r][c]) c++;
+      const cs = Math.max(1, Number(attrs?.colspan ?? 1) | 0);
+      const rs = Math.max(1, Number(attrs?.rowspan ?? 1) | 0);
+      if (r + rs > rows.length) return null;
+      for (let dr = 0; dr < rs; dr++) {
+        for (let dc = 0; dc < cs; dc++) {
+          if (filled[r + dr][c + dc]) return null;
+          filled[r + dr][c + dc] = true;
+        }
+      }
+      c += cs;
+    }
+  }
+  const width = filled[0]?.length ?? 0;
+  for (const row of filled) {
+    if (row.length !== width) return null;
+    for (let c = 0; c < width; c++) if (!row[c]) return null;
+  }
+  return width;
+}

@@ -11,6 +11,7 @@ import {
 } from './format.js';
 import { parseMath } from '../plugins/math-render.js';
 import { safeImageSrc } from '../plugins/image-widget.js';
+import { columnPercents, spanWidth } from './table-grid.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -237,7 +238,7 @@ export function syncChildren(parent, desired) {
   }
 }
 
-function placeTable(rows, i) {
+function placeTable(rows, i, opts) {
   const t = rows[i];
   const d = t.depth;
   const trs = [];
@@ -252,29 +253,44 @@ function placeTable(rows, i) {
       trs.push({ el: r.el, tds });
     } else if (!r.leaf && r.kind === CELL && r.depth === d + 2 && tds) {
       leaves = [];
-      tds.push({ el: r.el, leaves });
+      tds.push({ el: r.el, leaves, attrs: r.attrs });
       cols = Math.max(cols, tds.length);
     } else if (r.leaf && leaves) {
       leaves.push(r.el);
     }
   }
   const table = t.el;
-  if (table.wgCols !== cols) {
-    // Equal shares of the text column; table-layout: fixed keeps typing in
-    // one cell from resizing the others.
-    const colEls = [];
-    for (let c = 0; c < cols; c++) {
+  // Spans render only when they tile the grid as HTML lays them out: an
+  // editor without native merges keeps the covered cells, which then show
+  // one slot each rather than pushing the row out of the table.
+  const spanned = opts.spans === false ? null : spanWidth(trs.map((tr) => tr.tds.map((td) => td.attrs)));
+  if (spanned) cols = spanned;
+  const attrs = t.attrs ?? {};
+  const colKey = `${cols}|${attrs.colwidths ?? ''}`;
+  if (table.wgColKey !== colKey) {
+    // Shares of the text column, from the colwidths attribute when it has
+    // one per column; table-layout: fixed keeps typing in one cell from
+    // resizing the others.
+    const colEls = columnPercents(attrs.colwidths, cols).map((pct) => {
       const col = table.ownerDocument.createElement('col');
-      col.style.width = `${100 / cols}%`;
-      colEls.push(col);
-    }
+      col.style.width = `${pct}%`;
+      return col;
+    });
     syncChildren(table.wgColgroup, colEls);
-    table.wgCols = cols;
+    table.wgColKey = colKey;
   }
+  if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
+  else delete table.dataset.headerRow;
   syncChildren(table.wgTbody, trs.map((tr) => tr.el));
   for (const tr of trs) {
     syncChildren(tr.el, tr.tds.map((td) => td.el));
-    for (const td of tr.tds) syncChildren(td.el, td.leaves);
+    for (const td of tr.tds) {
+      const cs = spanned ? Math.max(1, Number(td.attrs?.colspan ?? 1) | 0) : 1;
+      const rs = spanned ? Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0) : 1;
+      if (td.el.colSpan !== cs) td.el.colSpan = cs;
+      if (td.el.rowSpan !== rs) td.el.rowSpan = rs;
+      syncChildren(td.el, td.leaves);
+    }
   }
   return j;
 }
@@ -345,8 +361,9 @@ function placeListRun(doc, items, used) {
 }
 
 // Arranges every row's element under `root`. Rows are in document order;
-// spacer rows (virtualization) are plain placeholders.
-export function placeRows(root, rows) {
+// spacer rows (virtualization) are plain placeholders. `opts.spans: false`
+// renders every table cell one slot wide (see placeTable).
+export function placeRows(root, rows, opts = {}) {
   const top = [];
   const usedLists = new Set();
   let i = 0;
@@ -357,7 +374,7 @@ export function placeRows(root, rows) {
       i++;
     } else if (!r.leaf && r.kind === TABLE) {
       top.push(r.el);
-      i = placeTable(rows, i);
+      i = placeTable(rows, i, opts);
     } else if (r.leaf && isListKind(r.kind) && !r.atom) {
       const items = [];
       while (i < rows.length && rows[i].leaf && !rows[i].spacer && isListKind(rows[i].kind) && !rows[i].atom) items.push(rows[i++]);

@@ -1788,6 +1788,12 @@ export class WgEditor {
     return true;
   }
 
+  // Merging would take cells out of the rows x cols line grid every table
+  // op here relies on, so the UI asks this and hides merge and split.
+  get canMergeCells() {
+    return false;
+  }
+
   tableMergeCells() {
     return -1;
   }
