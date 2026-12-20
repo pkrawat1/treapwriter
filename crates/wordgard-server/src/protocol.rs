@@ -22,6 +22,7 @@
 //!   ones since the client's version (it may already have them in flight, so
 //!   clients skip any batch whose `version` they already reached).
 //! - `presence {client, author, name, color, version, anchor, head}`.
+//! - `rejected {message}`: the submit can never apply; the client reloads.
 //! - `leave {client}`, `pong`, `error {message}`.
 
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,11 @@ pub enum ServerMsg {
         client: String,
     },
     Pong,
+    /// The submit cannot apply to the document. The client's unconfirmed
+    /// steps will never be accepted, so it must reload from the server.
+    Rejected {
+        message: String,
+    },
     Error {
         message: String,
     },

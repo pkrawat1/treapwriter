@@ -60,7 +60,7 @@ async fn expect_error(c: &mut Client, frame: &str) {
     c.send_raw(frame).await;
     loop {
         match c.recv(Duration::from_secs(2)).await {
-            Some(ServerMsg::Error { .. }) => return,
+            Some(ServerMsg::Error { .. } | ServerMsg::Rejected { .. }) => return,
             Some(ServerMsg::Presence(_) | ServerMsg::Leave { .. }) => continue,
             other => panic!("frame {frame:?}: expected an error, got {other:?}"),
         }

@@ -257,7 +257,9 @@ impl Client {
                 self.in_flight = false;
             }
             ServerMsg::Presence(p) => self.presences.push(p),
-            ServerMsg::Error { message } => self.errors.push(message),
+            ServerMsg::Error { message } | ServerMsg::Rejected { message } => {
+                self.errors.push(message)
+            }
             ServerMsg::Leave { .. } | ServerMsg::Pong => {}
         }
     }

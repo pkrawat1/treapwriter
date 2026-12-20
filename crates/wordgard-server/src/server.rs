@@ -262,7 +262,7 @@ async fn run_doc(mut core: DocCore, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
                         }
                     }
                     SubmitOutcome::Rejected(message) => {
-                        if !send(&peer.out, ServerMsg::Error { message }.to_json()) {
+                        if !send(&peer.out, ServerMsg::Rejected { message }.to_json()) {
                             dead.push(conn);
                         }
                     }
@@ -285,21 +285,34 @@ async fn run_doc(mut core: DocCore, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
                         dead.push(conn);
                     }
                 } else {
-                    let limit = core.len() as u64;
-                    let pr = PeerPresence {
+                    let mut pr = PeerPresence {
                         client: peer.info.client.clone(),
                         author: peer.info.author,
                         name: peer.info.name.clone(),
                         color: peer.info.color.clone(),
                         version,
-                        anchor: anchor.min(limit),
-                        head: head.min(limit),
+                        anchor,
+                        head,
                     };
+                    // The sender may not have seen the latest batches yet.
+                    // Moving its selection to the current version here means a
+                    // late joiner gets a usable stored caret, and every peer
+                    // can place the relay without old history: each one has
+                    // already been sent every batch up to `current`.
+                    if version < current {
+                        for b in core.batches_since(version, "") {
+                            map_presence(&mut pr, &b);
+                        }
+                    }
+                    if pr.version != current {
+                        // `version` was not a batch boundary; nothing to place.
+                        continue;
+                    }
+                    let limit = core.len() as u64;
+                    pr.anchor = pr.anchor.min(limit);
+                    pr.head = pr.head.min(limit);
                     let frame = ServerMsg::Presence(pr.clone()).to_json();
-                    // Stored presence is kept at the current version for late
-                    // joiners; an old one is only relayed, not stored, since the
-                    // batches needed to move it forward may predate the joiner.
-                    peer.presence = if version == current { Some(pr) } else { None };
+                    peer.presence = Some(pr);
                     for (c, p) in peers.iter() {
                         if *c != conn && !send(&p.out, frame.clone()) {
                             dead.push(*c);

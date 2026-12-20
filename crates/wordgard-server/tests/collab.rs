@@ -238,4 +238,15 @@ async fn presence_is_relayed_and_mapped_for_late_joiners() {
         .find(|p| p.client == "a")
         .expect("a's stored presence");
     assert_eq!((pa.version, pa.anchor, pa.head), (1, 5, 7));
+
+    // A presence sent from behind (version 0, before b's insert) is moved to
+    // the current version before it is relayed and stored.
+    let (mut a, mut b) = (clients.remove(0), clients.remove(0));
+    b.presences.clear();
+    a.send(serde_json::json!({"type": "presence", "version": 0, "anchor": 2, "head": 2}))
+        .await;
+    b.pump(Duration::from_millis(100)).await;
+    let p = b.presences.last().expect("relayed").clone();
+    assert_eq!((p.version, p.anchor, p.head), (1, 4, 4));
+    let _ = a.recv(Duration::from_millis(10)).await;
 }
