@@ -58,7 +58,11 @@ createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return json(res, 204, {});
 
   if (req.method === 'GET' && url.pathname === '/doc') {
-    return json(res, 200, { text: shadow.text(0, shadow.len()), version: server.version() });
+    // One line per block, which `load` turns back into the same blocks; the
+    // raw text holds block tokens that `load` drops, so a client seeded
+    // from it would hold a shorter doc than this one.
+    const text = shadow.blocks(0, shadow.blockCount()).map((b) => b.text).join('\n');
+    return json(res, 200, { text, version: server.version() });
   }
 
   if (req.method === 'GET' && url.pathname === '/changes') {
@@ -90,10 +94,16 @@ createServer(async (req, res) => {
     } catch {
       return json(res, 400, { error: 'bad json' });
     }
+    if (msg.version !== server.version()) return json(res, 200, { ok: false, version: server.version() });
+    // The shadow holds the authority's doc and has no local edits, so
+    // own=false pure-applies; it throws, changing nothing, on a batch that
+    // does not fit that doc, which then never reaches the log.
+    try {
+      shadow.collabReceive(msg.batch, false, []);
+    } catch (e) {
+      return json(res, 400, { error: String(e?.message ?? e) });
+    }
     const v = server.tryReceive(msg.version, msg.batch);
-    if (v < 0) return json(res, 200, { ok: false, version: server.version() });
-    // Keep the shadow in sync: it has no local edits, so own=false pure-applies.
-    shadow.collabReceive(msg.batch, false, []);
     releaseWaiters();
     return json(res, 200, { ok: true, version: v });
   }
