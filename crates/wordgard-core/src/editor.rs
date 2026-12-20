@@ -1792,15 +1792,22 @@ impl Editor {
         time_ms: f64,
     ) {
         self.begin_undo_group();
-        self.set_block_kind_inner(from, to, kind, author, time_ms);
+        let first_open = self.set_block_kind_inner(from, to, kind, author, time_ms);
         if matches!(kind, ROW | CELL) {
-            // A block made a row or cell can leave its table ragged.
+            // A block made a row or cell can leave its table ragged. The
+            // repair starts at the first block relabeled, which can sit
+            // before `from` in a table that does not hold `from`: a caret
+            // in a block's text after a nested table resolves to the last
+            // block that table holds.
             let (from, to) = (self.doc.snap(from), self.doc.snap(to).max(self.doc.snap(from)));
+            let from = first_open.map_or(from, |o| o.min(from));
             self.repair_tables_local(from, to, author, time_ms);
         }
         self.end_undo_group();
     }
 
+    /// Returns the open of the first block the range resolved to, whether
+    /// or not its kind changed.
     fn set_block_kind_inner(
         &mut self,
         from: usize,
@@ -1808,12 +1815,10 @@ impl Editor {
         kind: BlockKind,
         author: AuthorId,
         time_ms: f64,
-    ) {
+    ) -> Option<usize> {
         let sf = self.doc.snap(from);
         let st = self.doc.snap(to).max(sf);
-        let Some(first_open) = self.blocks.open_at_or_before(sf) else {
-            return;
-        };
+        let first_open = self.blocks.open_at_or_before(sf)?;
         let last_pos = if st > sf { st - 1 } else { sf };
         let last_open = self
             .blocks
@@ -1862,6 +1867,7 @@ impl Editor {
             self.last_time = time_ms;
             self.push_log_block(sf, kind, author, time_ms);
         }
+        Some(first_open)
     }
 
     /// Set (`Some`) or remove (`None`) block attribute `key` (see

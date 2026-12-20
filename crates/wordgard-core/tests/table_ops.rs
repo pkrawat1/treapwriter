@@ -410,3 +410,30 @@ fn concurrent_merge_and_column_delete_converge_on_a_valid_table() {
     assert_eq!(a.doc_hash(), b.doc_hash());
     assert!(a.tables_valid() && a.check_invariants());
 }
+
+/// Found by `clients_converge_with_undo_redo_and_open_groups` at 3000 cases.
+/// A table inserted mid-paragraph leaves that paragraph's text after it, and
+/// a caret there resolves to the last block the table holds. Here that is a
+/// paragraph sitting directly in the TABLE, which the schema lets become a
+/// ROW, so the table must be repaired even though the caret is outside it.
+#[test]
+fn row_kind_set_from_text_after_a_nested_table_leaves_it_valid() {
+    let mut e = Editor::new();
+    e.load("ab", 7);
+    let b_at = |e: &Editor| e.text(0, e.len()).encode_utf16().position(|u| u == 'b' as u16);
+    let at = b_at(&e).unwrap();
+    e.insert_table(at, 2, 2, A, 0.0);
+    let g = grid(&e, at);
+    // Typing over the whole second row leaves its text straight in the TABLE.
+    let row = &g.rows[1];
+    e.apply_edit(row.open, row.close + 1, "z", A, 1.0, None);
+    let g = grid(&e, at);
+    assert_eq!(g.rows.len(), 1);
+    assert!(e.tables_valid() && e.check_invariants());
+
+    let after = g.close + 1;
+    assert_eq!(b_at(&e), Some(after));
+    e.set_block_kind(after, after, wordgard_core::block::ROW, A, 2.0);
+    assert!(e.check_invariants());
+    assert!(e.tables_valid(), "ragged table: {:?}", e.text(0, e.len()));
+}
