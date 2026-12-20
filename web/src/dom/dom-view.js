@@ -547,9 +547,14 @@ export class DomView {
       for (const rule of plugin.inputRules ?? []) {
         const match = rule.regex.exec(textUpToCaret);
         if (match && match.index + match[0].length === textUpToCaret.length) {
+          const from = leaf.start + match.index;
+          // Text typed after a converted **bold** run is plain again, as in
+          // ProseMirror's and CKEditor's autoformat.
+          const carry = this.editor.marksAt(from);
           this._ruleBefore = { ...this.sel };
           this.history.breakRun();
-          rule.apply(this, match, leaf.start + match.index, leaf.start + match.index + match[0].length);
+          rule.apply(this, match, from, from + match[0].length);
+          if (this.sel.anchor === this.sel.head) this.stickyMarks = carry;
           return;
         }
       }

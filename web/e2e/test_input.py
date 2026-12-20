@@ -238,5 +238,24 @@ def mark_shortcuts(ed):
     eq(ed.js("[...document.querySelectorAll('#editor ol strong')].map((e) => e.textContent)"), ['!!'])
 
 
+@test
+def markdown_input_rules(ed):
+    """The plugin input rules (block and mark shortcuts) run on typed text."""
+    ed.open()
+    ed.caret('Numbered', None)
+    ed.press('Enter')
+    ed.press('Enter')
+    ed.type('## Sub')
+    eq(ed.leaf('Sub')['kind'], 2)
+    eq(ed.js("[...document.querySelectorAll('#editor h2')].map((e) => e.textContent)"), ['Lists', 'Sub'])
+    ed.press('Enter')
+    ed.type('a **b** c')
+    eq(ed.leaf('a b')['text'], 'a b c')
+    eq(ed.js("[...document.querySelectorAll('#editor strong')].map((e) => e.textContent)"), ['bold', 'b'])
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    assert ed.leaf('a ')['text'] in ('a **b**', 'a **b** c'), ed.leaf('a ')['text']
+
+
 if __name__ == '__main__':
     run()

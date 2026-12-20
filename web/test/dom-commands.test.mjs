@@ -167,6 +167,22 @@ for (const { name, WgEditor } of backends) {
     assert.equal(activeMarksIn(s.index, item.start + 4, item.start + 7), 0);
   });
 
+  test(`${name}: a one-block paste is inline unless the host is empty`, () => {
+    const s = setup(WgEditor, 'Title\n\nbody');
+    s.editor.setBlockKind(s.at(0), s.at(0), 1, 0, 0);
+    pasteBlocks(s.ctx, s.at(0), s.at(0), [{ kind: 0, inlines: [{ text: 'My ', marks: 0 }] }]);
+    pasteBlocks(s.ctx, s.at(2), s.at(2), [{ kind: 3, inlines: [{ text: 'big ', marks: 0 }] }]);
+    pasteBlocks(s.ctx, s.at(1), s.at(1), [{ kind: 3, inlines: [{ text: 'Sub', marks: 0 }] }]);
+    assert.deepEqual(s.shape().map((x) => [x[0], x[1]]), [[1, 'My Title'], [3, 'Sub'], [0, 'big body']]);
+  });
+
+  test(`${name}: copying part of one block yields an inline paragraph`, () => {
+    const s = setup(WgEditor, 'item\nnext');
+    s.editor.setBlockKind(s.at(0), s.at(0), 9, 0, 0);
+    assert.deepEqual(rangeToIR(s.index, s.at(0, 1), s.at(0, 3)), [{ kind: 0, inlines: [{ text: 'te', marks: 0 }] }]);
+    assert.equal(rangeToIR(s.index, s.at(0), s.at(0, 4))[0].kind, 9, 'a whole block keeps its kind');
+  });
+
   test(`${name}: copy IR skips containers and clips the ends`, () => {
     const s = setup(WgEditor, 'hello\nworld');
     s.editor.toggleMark(s.at(1), s.at(1, 3), 1, true, 0, 0);
