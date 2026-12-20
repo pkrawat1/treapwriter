@@ -1,0 +1,25 @@
+<html><head><style>.x{color:red}</style><script>alert('head')</script></head><body>
+<article class="post" onclick="steal()" style="font-family: -apple-system, sans-serif">
+  <h3 class="title" id="t">A web article</h3>
+  <p class="lead">Intro with <a href="javascript:alert(1)">a bad link</a>, <a href="https://good.example/x?a=1&amp;b=2" onmouseover="x()">a good link</a> and <a href="/relative">a relative one</a>.</p>
+  <script>document.cookie</script>
+  <img src="https://cdn.example/pic.png" alt="A [bracketed] picture" onerror="steal()">
+  <img src="javascript:alert(2)" alt="bad">
+  <img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="svg">
+  <blockquote><p>Quoted <mark>marked</mark> line</p><p>Second quoted line</p></blockquote>
+  <pre><code class="language-js">const a = 1;
+if (a &lt; 2) {
+  run();
+}
+</code></pre>
+  <ul class="contains-task-list">
+    <li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" checked disabled> Done thing</li>
+    <li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" disabled> Open thing</li>
+  </ul>
+  <iframe src="https://evil.example"></iframe>
+  <div>Loose   text   in a div<br>with a line break</div>
+  <style>p { display: none }</style>
+  <p style="display:none">Hidden text</p>
+  <table><tr><td rowspan="2">Tall</td><td>R1</td></tr><tr><td>R2</td></tr></table>
+</article>
+</body></html>

@@ -1,0 +1,153 @@
+// Shared vocabulary of the clipboard modules: the IR shape, the kind and
+// mark numbers, and the allowlist checks every value from outside (another
+// app's clipboard, a peer) passes before it reaches the model or the DOM.
+//
+// IR = Block[]
+//   Block  = { kind, inlines: Inline[], attrs?, image?, table? }
+//            kind undefined means "whatever the block it lands in is",
+//            which is how plain text pastes into a list or code block.
+//   Inline = { text, marks, attrs? }   attrs: link, color, highlight, font, size
+//   image  = { src, alt, width? }      an image paragraph, inlines empty
+//   table  = { rows: Cell[][], colwidths? } on a kind TABLE block
+//   Cell   = { blocks: Block[], attrs?, covered? }
+// A table is always a full grid: a cell under another cell's colspan or
+// rowspan is present, empty and `covered`, the way Google Docs keeps its
+// merged cells, so the core's balanced insertTable can build it.
+import { markAttrValid, blockAttrValid } from './format-attrs.js';
+
+// Duplicated from mock-editor.js and canvas/layout.js on purpose: this file
+// must run against both backends and in node without either.
+export const MARK_BOLD = 1;
+export const MARK_ITALIC = 2;
+export const MARK_UNDERLINE = 4;
+export const MARK_CODE = 8;
+export const MARK_STRIKE = 16;
+export const MARK_SUB = 32;
+export const MARK_SUP = 64;
+export const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
+
+export const PARAGRAPH = 0;
+export const H1 = 1;
+export const H6 = 6;
+export const QUOTE = 7;
+export const CODE = 8;
+export const BULLET = 9;
+export const ORDERED = 10;
+export const TABLE = 11;
+export const ROW = 12;
+export const CELL = 13;
+export const TASK = 14;
+
+export const SOFT_BREAK = '\u2028';
+export const MAX_INDENT = 8;
+
+export const isListKind = (k) => k === BULLET || k === ORDERED || k === TASK;
+export const isHeadingKind = (k) => k >= H1 && k <= H6;
+
+// Block attributes a pasted block carries. Table geometry is set on the
+// table's own entries, never through this list.
+export const FLOW_BLOCK_ATTRS = ['indent', 'align', 'checked', 'lang'];
+export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
+
+// Links keep only schemes a reader can follow safely. markAttrValid already
+// refuses javascript:, vbscript: and data:; an allowlist also drops the
+// relative and fragment hrefs Word fills its clipboard with (#_Toc12),
+// which point nowhere once pasted.
+const LINK_SCHEMES = /^(https?:|mailto:|tel:|ftp:)/i;
+
+export function safeLink(href) {
+  if (typeof href !== 'string') return null;
+  const v = href.trim();
+  if (!LINK_SCHEMES.test(v)) return null;
+  return markAttrValid('link', v) ? v : null;
+}
+
+// Images load from the network or from an inline data URL; anything else
+// (file:, blob: that dies with the page, javascript:) is dropped.
+export function safeImageUrl(src) {
+  if (typeof src !== 'string') return null;
+  const v = src.trim();
+  if (/^https?:\/\/[^\s)]+$/i.test(v)) return v;
+  if (/^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,[A-Za-z0-9+/=]+$/i.test(v)) return v;
+  return null;
+}
+
+// Alt text sits inside the `![alt](src)` pattern, which ends at the first
+// ']' and is one line.
+export function safeAlt(alt) {
+  return String(alt ?? '').replace(/[\]\n\r\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+export function cleanInlineAttrs(attrs) {
+  if (!attrs) return null;
+  const out = {};
+  let any = false;
+  for (const key of INLINE_ATTRS) {
+    const v = attrs[key];
+    if (v == null) continue;
+    const ok = key === 'link' ? safeLink(v) : markAttrValid(key, v) ? v : null;
+    if (ok) {
+      out[key] = ok;
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
+export function cleanBlockAttrs(attrs, keys = FLOW_BLOCK_ATTRS) {
+  if (!attrs) return null;
+  const out = {};
+  let any = false;
+  for (const key of keys) {
+    const v = attrs[key];
+    if (v == null) continue;
+    if (blockAttrValid(key, String(v))) {
+      out[key] = String(v);
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
+export function sameAttrs(a, b) {
+  const ka = a ? Object.keys(a) : [];
+  const kb = b ? Object.keys(b) : [];
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+export function blockText(block) {
+  if (block.image) return imagePattern(block.image);
+  return block.inlines.map((i) => i.text).join('');
+}
+
+// Same pattern image-widget.js parses (IMAGE_RE); kept here so the
+// clipboard does not pull the canvas view in through that module.
+export function imagePattern({ src, alt, width }) {
+  const w = typeof width === 'number' && Number.isFinite(width) && width >= 1 ? ` =${Math.round(width)}` : '';
+  return `![${safeAlt(alt)}](${src}${w})`;
+}
+
+const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+=(\d+))?\)$/;
+
+export function parseImageText(text) {
+  const m = IMAGE_RE.exec(text);
+  if (!m) return null;
+  const out = { src: m[2], alt: m[1] };
+  if (m[3] !== undefined) out.width = Number(m[3]);
+  return out;
+}
+
+// Appends a run, merging it into the previous one when marks and attrs agree.
+export function pushInline(inlines, text, marks, attrs) {
+  if (!text) return;
+  const last = inlines[inlines.length - 1];
+  if (last && last.marks === marks && sameAttrs(last.attrs, attrs)) {
+    last.text += text;
+    return;
+  }
+  const run = { text, marks };
+  if (attrs) run.attrs = attrs;
+  inlines.push(run);
+}

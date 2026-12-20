@@ -15,7 +15,9 @@ import { SelectionHistory } from './history.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
-import { htmlToIR, textToIR, irToHtml, irToText } from '../clipboard.js';
+import { irToClipboardHtml, irToText } from '../clipboard-html.js';
+import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
+import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { computeIslandCharRange } from '../view.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
@@ -268,6 +270,9 @@ export class DomView {
     on(this.root, 'paste', this._onPaste);
     on(this.root, 'copy', this._onCopy);
     on(this.root, 'cut', this._onCut);
+    on(this.root, 'keydown', this._onClipboardKey);
+    on(this.root, 'dragover', this._onDragOver);
+    on(this.root, 'drop', this._onDrop);
     on(this.root, 'dragstart', (e) => e.preventDefault());
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.doc, 'selectionchange', this._onSelectionChange);
@@ -502,29 +507,91 @@ export class DomView {
 
   _onPaste(e) {
     e.preventDefault();
+    this._pasteSeen = true;
     this._syncSelFromDom();
     const { from, to } = this._range();
-    this._insertDataTransfer(e.clipboardData, from, to);
+    this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
   }
 
-  _insertDataTransfer(dt, from, to, fallbackText) {
-    const html = dt?.getData('text/html');
-    let blocks = null;
-    if (html) blocks = htmlToIR(new DOMParser().parseFromString(html, 'text/html').body);
-    if (!blocks || !blocks.length) {
-      const text = (dt?.getData('text/plain') || fallbackText || '').replace(/\r\n?/g, '\n');
-      if (!text) return;
-      blocks = textToIR(text);
+  // Mod-Shift-V pastes plain text. The paste event cannot tell which keys
+  // started it, so the keydown just before it arms the flag (ProseMirror
+  // does the same with its shift-key tracking).
+  _onClipboardKey(e) {
+    const combo = keyCombo(e);
+    const plain = combo === 'Mod-Shift-v' || combo === 'Mod-Shift-Alt-v';
+    this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
+    if (!plain) return;
+    this._pasteSeen = false;
+    // Chrome on macOS binds paste-and-match-style to Cmd-Opt-Shift-V only,
+    // so Cmd-Shift-V (Google Docs' shortcut) fires no paste event. The
+    // async clipboard API reads the text instead; the browser asks the
+    // user once.
+    setTimeout(() => {
+      if (this._pasteSeen || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+      navigator.clipboard.readText().then((text) => {
+        const ir = plainTextToIR(text);
+        if (!ir.length || this._pasteSeen) return;
+        const { from, to } = this._range();
+        this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+      }, () => {});
+    }, 100);
+  }
+
+  _insertDataTransfer(dt, from, to, fallbackText, plain = false) {
+    const asPlain = plain || pastesAsPlain(this.index, from);
+    const { ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText });
+    if (files.length) {
+      this._insertImageFiles(files);
+      return;
     }
-    this._run((ctx) => pasteBlocks(ctx, from, to, blocks), 'paste');
+    if (!ir.length) return;
+    this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+  }
+
+  // Images are read asynchronously, so they go in at the selection as it
+  // is once they are ready. Files over the cap are reported through a
+  // `wg-paste-rejected` event for the host page to show.
+  async _insertImageFiles(files) {
+    const { ir, rejected } = await readImageFiles(files);
+    if (rejected.length) {
+      this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
+    }
+    if (!ir.length) return;
+    const { from, to } = this._range();
+    this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+  }
+
+  _onDragOver(e) {
+    if ([...(e.dataTransfer?.types ?? [])].includes('Files')) e.preventDefault();
+  }
+
+  // Dropped image files become image blocks where they are dropped. Text
+  // and HTML drops go through beforeinput's insertFromDrop instead.
+  _onDrop(e) {
+    const files = imageFilesOf(e.dataTransfer);
+    if (!files.length) return;
+    e.preventDefault();
+    const doc = this.doc;
+    let node = null;
+    let offset = 0;
+    if (doc.caretPositionFromPoint) {
+      const p = doc.caretPositionFromPoint(e.clientX, e.clientY);
+      if (p) [node, offset] = [p.offsetNode, p.offset];
+    } else if (doc.caretRangeFromPoint) {
+      const r = doc.caretRangeFromPoint(e.clientX, e.clientY);
+      if (r) [node, offset] = [r.startContainer, r.startOffset];
+    }
+    const pos = this._posFromDom(node, offset);
+    if (pos !== null) this.setSelection(pos);
+    this._insertImageFiles(files);
   }
 
   _writeClipboard(e) {
     this._syncSelFromDom();
     const { from, to } = this._range();
     if (from === to) return false;
-    const ir = rangeToIR(this.index, from, to);
-    e.clipboardData.setData('text/html', irToHtml(ir));
+    const ir = rangeToClipIR(this.index, from, to);
+    e.clipboardData.setData('text/html', irToClipboardHtml(ir));
     e.clipboardData.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
     e.preventDefault();
     return true;

@@ -1,0 +1,669 @@
+// Paste side of the clipboard: a parsed HTML tree to IR, with the clean-up
+// Word, Google Docs, LibreOffice and ordinary web pages need. Nothing from
+// the source is copied through: the walker reads structure and a few named
+// style properties, and every value it keeps passes an allowlist check in
+// clipboard-ir.js. Takes a node, not a string, so node tests can feed it a
+// small parser's output and the browser its native DOMParser's.
+import {
+  MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
+  PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
+} from './clipboard-ir.js';
+
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+
+// Subtrees that are never document content.
+const SKIP_TAGS = new Set([
+  'script', 'style', 'head', 'title', 'meta', 'link', 'noscript', 'template', 'iframe', 'object', 'embed',
+  'svg', 'math', 'canvas', 'video', 'audio', 'button', 'select', 'textarea', 'map', 'area', 'xml', 'o:p',
+  'datalist', 'dialog', 'frame', 'frameset', 'applet', 'base', 'param', 'source', 'track',
+]);
+
+const HEADING_TAGS = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
+
+// Elements that start and end a block of their own when met in the flow.
+const BLOCK_TAGS = new Set([
+  'p', 'div', 'section', 'article', 'header', 'footer', 'aside', 'nav', 'main', 'figure', 'figcaption',
+  'address', 'dl', 'dt', 'dd', 'center', 'form', 'fieldset', 'legend', 'details', 'summary', 'caption',
+  'hgroup', 'body', 'html',
+]);
+
+const TAG_MARKS = {
+  strong: MARK_BOLD, b: MARK_BOLD,
+  em: MARK_ITALIC, i: MARK_ITALIC,
+  u: MARK_UNDERLINE, ins: MARK_UNDERLINE,
+  s: MARK_STRIKE, strike: MARK_STRIKE, del: MARK_STRIKE,
+  sub: MARK_SUB, sup: MARK_SUP,
+  code: MARK_CODE, kbd: MARK_CODE, samp: MARK_CODE, tt: MARK_CODE,
+};
+
+const ORDERED_STYLES = /^(decimal|decimal-leading-zero|lower-alpha|upper-alpha|lower-latin|upper-latin|lower-roman|upper-roman|lower-greek|armenian|georgian|cjk-ideographic|hiragana|katakana)/;
+
+// Default text and background colours that Docs and Word stamp on every
+// run. Keeping them would pin pasted text to black, which breaks a dark
+// theme and makes the text ignore the editor's own colour.
+const DEFAULT_COLORS = new Set([
+  'black', '#000', '#000000', 'rgb(0,0,0)', 'windowtext', 'inherit', 'initial', 'currentcolor', 'auto', 'unset',
+  'rgba(0,0,0,1)',
+]);
+const DEFAULT_BACKGROUNDS = new Set([
+  'transparent', 'white', '#fff', '#ffffff', 'rgb(255,255,255)', 'none', 'inherit', 'initial', 'auto', 'unset',
+  'window', 'rgba(255,255,255,1)',
+]);
+
+export function tagOf(node) {
+  const name = node.tagName ?? node.nodeName ?? '';
+  return typeof name === 'string' ? name.toLowerCase() : '';
+}
+
+function attr(node, name) {
+  return typeof node.getAttribute === 'function' ? node.getAttribute(name) : null;
+}
+
+function childrenOf(node) {
+  return node.childNodes ?? [];
+}
+
+// Inline style as a { property: value } map. Later declarations win, as in
+// CSS; !important is dropped.
+export function parseStyle(text) {
+  const out = {};
+  if (!text) return out;
+  for (const decl of String(text).split(';')) {
+    const i = decl.indexOf(':');
+    if (i < 0) continue;
+    const prop = decl.slice(0, i).trim().toLowerCase();
+    const value = decl.slice(i + 1).replace(/!important/i, '').trim();
+    if (prop) out[prop] = value;
+  }
+  return out;
+}
+
+function styleOf(node) {
+  if (!node.wgStyle) node.wgStyle = parseStyle(attr(node, 'style'));
+  return node.wgStyle;
+}
+
+function cleanColor(v, defaults) {
+  if (!v) return null;
+  let c = v.trim().toLowerCase().replace(/\s+/g, ' ');
+  // Word writes "yellow" in mso-highlight and background shorthands can
+  // carry an image or position after the colour.
+  c = c.split(' url(')[0].trim();
+  if (/^(rgb|rgba|hsl|hsla)\(/.test(c)) c = c.replace(/\s/g, '');
+  else c = c.split(' ')[0];
+  if (defaults.has(c)) return null;
+  if (/^rgba\(.*,0(\.0+)?\)$/.test(c)) return null;
+  return c;
+}
+
+// Length in points, for indents. Docs and Word indent in steps of 36pt
+// (half an inch); web editors use 40px, close enough to round the same way.
+function toPt(v) {
+  const m = /^(-?\d*\.?\d+)(pt|px|cm|mm|in|em|rem)?$/.exec(String(v ?? '').trim());
+  if (!m) return 0;
+  const n = Number(m[1]);
+  switch (m[2]) {
+    case 'px': return n * 0.75;
+    case 'cm': return n * 28.35;
+    case 'mm': return n * 2.835;
+    case 'in': return n * 72;
+    case 'em':
+    case 'rem': return n * 12;
+    default: return n;
+  }
+}
+
+function indentFromMargin(style) {
+  const pt = toPt(style['margin-left'] ?? style['padding-left'] ?? style['margin-inline-start'] ?? '');
+  if (pt < 18) return 0;
+  return Math.min(MAX_INDENT, Math.round(pt / 36) || 1);
+}
+
+function alignOf(node) {
+  const style = styleOf(node);
+  let a = (style['text-align'] ?? attr(node, 'align') ?? '').toLowerCase().trim();
+  if (a === 'end') a = 'right';
+  if (a === 'center' || a === 'right' || a === 'justify') return a;
+  return null;
+}
+
+// "html.docx", "gdocs" etc. from the raw clipboard string. The walker uses
+// it to decide which source quirks to expect.
+export function detectSource(html) {
+  const s = String(html ?? '');
+  if (/<meta[^>]+content="wordgard"/i.test(s)) return 'wordgard';
+  if (/id="docs-internal-guid-/i.test(s)) return 'gdocs';
+  if (/urn:schemas-microsoft-com:office|class="?Mso|mso-list|<o:p>/i.test(s)) return 'word';
+  if (/content="LibreOffice|content="OpenOffice/i.test(s)) return 'libreoffice';
+  return 'web';
+}
+
+// The text of Word's list marker: the element styled mso-list:Ignore holds
+// "1." or a bullet glyph that the real list numbering replaces.
+function msoMarker(node) {
+  for (const child of childrenOf(node)) {
+    if (child.nodeType !== ELEMENT_NODE) continue;
+    if (/mso-list\s*:\s*ignore/i.test(attr(child, 'style') ?? '')) return textOf(child).trim();
+    const inner = msoMarker(child);
+    if (inner !== null) return inner;
+  }
+  return null;
+}
+
+function textOf(node) {
+  if (node.nodeType === TEXT_NODE) return node.textContent ?? node.nodeValue ?? '';
+  let s = '';
+  for (const c of childrenOf(node)) s += textOf(c);
+  return s;
+}
+
+function isOrderedMarker(marker) {
+  return /^\(?([0-9]{1,3}|[a-zA-Z]|[ivxlcdmIVXLCDM]{1,6})[.)]/.test(marker);
+}
+
+function intAttr(v, lo, hi) {
+  const n = Number.parseInt(v, 10);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(lo, Math.min(hi, n));
+}
+
+const MAX_TABLE_ROWS = 500;
+const MAX_TABLE_COLS = 64;
+
+class Walker {
+  constructor(source) {
+    this.source = source;
+    this.foreign = source !== 'wordgard';
+    this.out = [];
+    this.cur = null;
+    this.codeBreak = false;
+  }
+
+  // --- block bookkeeping
+
+  open(kind, attrs) {
+    this.flush();
+    this.cur = { kind, inlines: [] };
+    const clean = cleanBlockAttrs(attrs);
+    if (clean) this.cur.attrs = clean;
+    return this.cur;
+  }
+
+  ensure(ctx) {
+    if (!this.cur) this.open(ctx.kind, ctx.blockAttrs);
+    return this.cur;
+  }
+
+  flush() {
+    const b = this.cur;
+    if (!b) return;
+    this.cur = null;
+    // A trailing <br> only gives an empty line its height.
+    const last = b.inlines[b.inlines.length - 1];
+    if (last) {
+      last.text = last.text.replace(/[ \t]+$/, '');
+      if (last.text.endsWith(SOFT_BREAK)) last.text = last.text.slice(0, -1);
+      if (!last.text) b.inlines.pop();
+    }
+    // Word writes an empty paragraph as a lone &nbsp;.
+    if (b.inlines.length === 1 && b.inlines[0].text === '\u00a0') b.inlines = [];
+    this.out.push(b);
+  }
+
+  pushImage(src, alt, width) {
+    if (this.cur && !this.cur.inlines.length) this.cur = null;
+    this.flush();
+    const image = { src, alt: safeAlt(alt) };
+    if (width) image.width = width;
+    this.out.push({ kind: PARAGRAPH, inlines: [], image });
+  }
+
+  // --- text
+
+  text(raw, ctx) {
+    let text = raw;
+    if (ctx.code) {
+      // Inside <pre> every newline ends a code line; the next block opens
+      // only when more text follows, so a trailing newline adds nothing.
+      const parts = text.replace(/\r\n?/g, '\n').split('\n');
+      parts.forEach((part, i) => {
+        if (i > 0) {
+          if (this.codeBreak) this.open(CODE, ctx.blockAttrs);
+          this.codeBreak = true;
+        }
+        if (part) {
+          if (this.codeBreak) {
+            this.open(CODE, ctx.blockAttrs);
+            this.codeBreak = false;
+          }
+          pushInline(this.ensure(ctx).inlines, part, ctx.marks, ctx.attrs);
+        }
+      });
+      return;
+    }
+    if (ctx.pre) {
+      text = text.replace(/\r\n?|\n/g, SOFT_BREAK);
+    } else {
+      text = text.replace(/[ \t\n\r\f]+/g, ' ');
+      const b = this.cur;
+      const lastText = b?.inlines[b.inlines.length - 1]?.text ?? '';
+      if (!b || !lastText || lastText.endsWith(' ') || lastText.endsWith(SOFT_BREAK)) text = text.replace(/^ /, '');
+    }
+    if (!text) return;
+    pushInline(this.ensure(ctx).inlines, text, ctx.marks, ctx.attrs);
+  }
+
+  lineBreak(ctx) {
+    if (ctx.code) {
+      this.text('\n', ctx);
+      return;
+    }
+    // A <br> between blocks is how Docs writes an empty paragraph.
+    if (!this.cur) {
+      this.open(ctx.kind, ctx.blockAttrs);
+      this.flush();
+      return;
+    }
+    pushInline(this.cur.inlines, SOFT_BREAK, ctx.marks, ctx.attrs);
+  }
+
+  // --- context
+
+  // Marks and valued marks an element adds or removes for its subtree.
+  inlineCtx(node, tag, ctx) {
+    let marks = ctx.marks;
+    let attrs = ctx.attrs;
+    let link = ctx.link;
+    const bit = TAG_MARKS[tag];
+    if (bit && !(bit === MARK_CODE && ctx.code)) marks |= bit;
+    if (bit === MARK_SUB) marks &= ~MARK_SUP;
+    if (bit === MARK_SUP) marks &= ~MARK_SUB;
+    const set = (key, value) => {
+      attrs = { ...(attrs ?? {}), [key]: value };
+    };
+    if (tag === 'a') {
+      const href = safeLink(attr(node, 'href'));
+      if (href) {
+        set('link', href);
+        link = true;
+      }
+    }
+    if (tag === 'mark') set('highlight', 'yellow');
+    if (tag === 'font') {
+      const c = cleanColor(attr(node, 'color'), DEFAULT_COLORS);
+      if (c) set('color', c);
+    }
+    const st = styleOf(node);
+    const weight = st['font-weight'];
+    if (weight) {
+      const n = Number(weight);
+      if (weight === 'bold' || weight === 'bolder' || n >= 600) marks |= MARK_BOLD;
+      else if (weight === 'normal' || weight === 'lighter' || (n > 0 && n < 600)) marks &= ~MARK_BOLD;
+    }
+    const fstyle = st['font-style'];
+    if (fstyle === 'italic' || fstyle === 'oblique') marks |= MARK_ITALIC;
+    else if (fstyle === 'normal') marks &= ~MARK_ITALIC;
+    const deco = st['text-decoration-line'] ?? st['text-decoration'];
+    if (deco) {
+      // Docs and Word underline the text of every link through a style;
+      // the link itself already looks like one.
+      if (/underline/.test(deco) && !(ctx.link && this.foreign)) marks |= MARK_UNDERLINE;
+      if (/line-through/.test(deco)) marks |= MARK_STRIKE;
+      if (/^none/.test(deco)) marks &= ~(MARK_UNDERLINE | MARK_STRIKE);
+    }
+    const va = st['vertical-align'];
+    if (va === 'super') marks = (marks | MARK_SUP) & ~MARK_SUB;
+    else if (va === 'sub') marks = (marks | MARK_SUB) & ~MARK_SUP;
+    else if (va === 'baseline') marks &= ~(MARK_SUB | MARK_SUP);
+    if (st.color && !(ctx.link && this.foreign)) {
+      const c = cleanColor(st.color, DEFAULT_COLORS);
+      if (c) set('color', c);
+    }
+    const bg = st['mso-highlight'] ?? st['background-color'] ?? st.background;
+    if (bg) {
+      const c = cleanColor(bg, DEFAULT_BACKGROUNDS);
+      if (c) set('highlight', c);
+    }
+    // Fonts and sizes only survive a copy from this editor: a web page or
+    // a Docs export puts its own on every run.
+    if (!this.foreign) {
+      if (st['font-family']) set('font', st['font-family']);
+      if (st['font-size']) set('size', st['font-size']);
+    }
+    const ws = st['white-space'];
+    const pre = ctx.pre || (ws ? /^pre|break-spaces/.test(ws) : false);
+    if (attrs !== ctx.attrs) attrs = cleanInlineAttrs(attrs);
+    return { ...ctx, marks, attrs, link, pre };
+  }
+
+  hidden(node, tag) {
+    const st = styleOf(node);
+    if (st.display === 'none' || st.visibility === 'hidden' || /^all/.test(st['mso-hide'] ?? '')) return true;
+    if (/mso-list\s*:\s*ignore/i.test(attr(node, 'style') ?? '')) return true;
+    if (tag === 'input') return true;
+    return attr(node, 'hidden') !== null && attr(node, 'hidden') !== undefined && tag !== 'html';
+  }
+
+  // --- walking
+
+  walk(node, ctx) {
+    if (node.nodeType === TEXT_NODE) {
+      this.text(node.textContent ?? node.nodeValue ?? '', ctx);
+      return;
+    }
+    if (node.nodeType === 9 || node.nodeType === 11) {
+      for (const c of childrenOf(node)) this.walk(c, ctx);
+      return;
+    }
+    if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
+    const tag = tagOf(node);
+    if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
+
+    if (tag === 'br') {
+      // Chrome and Safari end a copied range with this marker; it is not
+      // part of the selection.
+      if (/Apple-interchange-newline/.test(attr(node, 'class') ?? '')) return;
+      return this.lineBreak(ctx);
+    }
+    if (tag === 'img') return this.image(node, ctx);
+    if (tag === 'ul' || tag === 'ol') return this.list(node, tag, ctx);
+    if (tag === 'li') return this.listItem(node, ctx.listKind ?? BULLET, ctx);
+    if (tag === 'table') return this.table(node, ctx);
+    if (tag === 'pre') return this.pre(node, ctx);
+    if (tag === 'blockquote') {
+      this.flush();
+      const inner = { ...this.inlineCtx(node, tag, ctx), kind: ctx.item ? ctx.kind : QUOTE, blockAttrs: null };
+      for (const c of childrenOf(node)) this.walk(c, inner);
+      this.flush();
+      return;
+    }
+    if (tag === 'hr') {
+      this.flush();
+      return;
+    }
+    if (tag in HEADING_TAGS || tag === 'p' || BLOCK_TAGS.has(tag)) return this.block(node, tag, ctx);
+
+    const inner = this.inlineCtx(node, tag, ctx);
+    for (const c of childrenOf(node)) this.walk(c, inner);
+  }
+
+  blockAttrsOf(node, ctx, withIndent) {
+    const attrs = { ...(ctx.blockAttrs ?? {}) };
+    const align = alignOf(node);
+    if (align) attrs.align = align;
+    if (withIndent) {
+      const own = attr(node, 'data-indent');
+      const indent = own !== null && own !== undefined ? intAttr(own, 0, MAX_INDENT) : indentFromMargin(styleOf(node));
+      if (indent) attrs.indent = String(indent);
+    }
+    return attrs;
+  }
+
+  block(node, tag, ctx) {
+    const cls = attr(node, 'class') ?? '';
+    // Word lists are flat paragraphs whose style names the list and level.
+    const msoList = /mso-list\s*:\s*l\d+\s+level(\d+)/i.exec(attr(node, 'style') ?? '');
+    if (msoList && !ctx.item) {
+      const marker = msoMarker(node) ?? '';
+      const kind = isOrderedMarker(marker) ? ORDERED : BULLET;
+      const level = Math.min(MAX_INDENT, Math.max(0, Number(msoList[1]) - 1));
+      this.open(kind, { ...this.blockAttrsOf(node, ctx, false), indent: level ? String(level) : undefined });
+      const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs: null });
+      for (const c of childrenOf(node)) this.walk(c, inner);
+      this.flush();
+      return;
+    }
+    const isPara = tag === 'p' || tag in HEADING_TAGS;
+    if (ctx.item) {
+      // Paragraphs inside one list item stay one item, joined by line
+      // breaks, so the item count matches what the user copied.
+      if (isPara || tag === 'div') {
+        if (this.cur && this.cur === ctx.item && this.cur.inlines.length) pushInline(this.cur.inlines, SOFT_BREAK, 0, null);
+        else if (!this.cur) this.open(ctx.kind, ctx.blockAttrs);
+        const inner = this.inlineCtx(node, tag, ctx);
+        for (const c of childrenOf(node)) this.walk(c, inner);
+        return;
+      }
+    }
+    let kind = ctx.kind;
+    if (tag in HEADING_TAGS) kind = HEADING_TAGS[tag];
+    else if (this.source === 'word' && /\bMsoTitle\b/.test(cls)) kind = 1;
+    else if (this.source === 'word' && /\bMsoSubtitle\b/.test(cls)) kind = 2;
+    else if (this.source === 'word' && /\bMso(Intense)?Quote\b/.test(cls)) kind = QUOTE;
+    const blockAttrs = this.blockAttrsOf(node, ctx, true);
+    if (isPara) {
+      this.open(kind, blockAttrs);
+      const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs });
+      for (const c of childrenOf(node)) this.walk(c, inner);
+      this.flush();
+      return;
+    }
+    // A generic container: its loose inline content forms paragraphs, its
+    // block children form their own.
+    this.flush();
+    const inner = this.inlineCtx(node, tag, { ...ctx, blockAttrs: Object.keys(blockAttrs).length ? blockAttrs : null });
+    for (const c of childrenOf(node)) this.walk(c, inner);
+    this.flush();
+  }
+
+  image(node, ctx) {
+    const src = safeImageUrl(attr(node, 'src'));
+    if (!src || ctx.noImages) return;
+    const st = styleOf(node);
+    const w = intAttr(attr(node, 'width') ?? (/px$/.test(st.width ?? '') ? st.width : ''), 1, 4000);
+    // Text after the image opens a new block of the paragraph's kind
+    // through ctx, so the image always ends up a paragraph of its own.
+    this.pushImage(src, attr(node, 'alt') ?? '', w);
+  }
+
+  list(node, tag, ctx) {
+    this.flush();
+    const depth = ctx.listDepth === undefined ? 0 : ctx.listDepth + 1;
+    let kind = tag === 'ol' ? ORDERED : BULLET;
+    const lst = (styleOf(node)['list-style-type'] ?? '').toLowerCase();
+    if (ORDERED_STYLES.test(lst)) kind = ORDERED;
+    else if (/^(disc|circle|square)/.test(lst)) kind = BULLET;
+    const type = attr(node, 'data-type');
+    if (type === 'taskList' || /contains-task-list/.test(attr(node, 'class') ?? '')) kind = TASK;
+    const inner = { ...ctx, listDepth: depth, listKind: kind, item: null };
+    for (const c of childrenOf(node)) {
+      if (c.nodeType === TEXT_NODE && !/\S/.test(c.textContent ?? '')) continue;
+      this.walk(c, inner);
+    }
+    this.flush();
+  }
+
+  listItem(node, listKind, ctx) {
+    this.flush();
+    let kind = listKind;
+    const st = styleOf(node);
+    const lst = (st['list-style-type'] ?? '').toLowerCase();
+    if (ORDERED_STYLES.test(lst)) kind = ORDERED;
+    else if (/^(disc|circle|square)/.test(lst) && kind !== TASK) kind = BULLET;
+    let checked = null;
+    const dataChecked = attr(node, 'data-checked');
+    const ariaChecked = attr(node, 'role') === 'checkbox' ? attr(node, 'aria-checked') : null;
+    if (attr(node, 'data-type') === 'taskItem' || dataChecked !== null || ariaChecked !== null) {
+      kind = TASK;
+      checked = (dataChecked ?? ariaChecked) === 'true';
+    } else {
+      const box = findCheckbox(node);
+      if (box) {
+        kind = TASK;
+        checked = attr(box, 'checked') !== null;
+      }
+    }
+    let level = ctx.listDepth ?? 0;
+    const aria = intAttr(attr(node, 'aria-level'), 1, MAX_INDENT + 1);
+    if (aria) level = aria - 1;
+    const own = attr(node, 'data-indent');
+    if (own !== null && own !== undefined) level = intAttr(own, 0, MAX_INDENT) ?? level;
+    level = Math.min(MAX_INDENT, level);
+    const attrs = { ...this.blockAttrsOf(node, { blockAttrs: null }, false) };
+    if (level) attrs.indent = String(level);
+    if (kind === TASK) attrs.checked = String(checked === true);
+    const item = this.open(kind, attrs);
+    const inner = this.inlineCtx(node, 'li', { ...ctx, kind, blockAttrs: attrs, item });
+    for (const c of childrenOf(node)) this.walk(c, inner);
+    this.flush();
+  }
+
+  pre(node, ctx) {
+    this.flush();
+    const code = childrenOf(node).find((c) => tagOf(c) === 'code');
+    const cls = `${attr(node, 'class') ?? ''} ${code ? attr(code, 'class') ?? '' : ''}`;
+    const m = /(?:^|\s)(?:language|lang)-([A-Za-z0-9+\-#._]+)/.exec(cls);
+    const lang = attr(node, 'data-lang') ?? attr(node, 'data-language') ?? (m ? m[1] : null);
+    const blockAttrs = lang ? { lang } : null;
+    this.open(CODE, blockAttrs);
+    this.codeBreak = false;
+    const inner = { ...this.inlineCtx(node, 'pre', ctx), kind: CODE, blockAttrs, code: true, pre: true };
+    for (const c of childrenOf(node)) this.walk(c, inner);
+    this.codeBreak = false;
+    this.flush();
+  }
+
+  table(node, ctx) {
+    this.flush();
+    const trs = [];
+    collectRows(node, trs);
+    if (!trs.length) return;
+    if (ctx.inCell) {
+      // A table inside a table cell flattens to its cells' paragraphs.
+      for (const tr of trs.slice(0, MAX_TABLE_ROWS)) {
+        for (const td of childrenOf(tr)) {
+          const t = tagOf(td);
+          if (t !== 'td' && t !== 'th') continue;
+          this.flush();
+          for (const c of childrenOf(td)) this.walk(c, { ...ctx, kind: PARAGRAPH, blockAttrs: null });
+          this.flush();
+        }
+      }
+      return;
+    }
+    const grid = [];
+    const rowCount = Math.min(trs.length, MAX_TABLE_ROWS);
+    for (let r = 0; r < rowCount; r++) {
+      grid[r] = grid[r] ?? [];
+      let c = 0;
+      for (const td of childrenOf(trs[r])) {
+        const t = tagOf(td);
+        if (t !== 'td' && t !== 'th') continue;
+        while (grid[r][c]) c++;
+        if (c >= MAX_TABLE_COLS) break;
+        const cs = Math.min(intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1, MAX_TABLE_COLS - c);
+        const rs = Math.min(intAttr(attr(td, 'rowspan'), 1, MAX_TABLE_ROWS) ?? 1, rowCount - r);
+        const cell = { blocks: cellBlocks(td, this.source) };
+        const attrs = {};
+        if (cs > 1) attrs.colspan = String(cs);
+        if (rs > 1) attrs.rowspan = String(rs);
+        if (cs > 1 || rs > 1) cell.attrs = attrs;
+        for (let dr = 0; dr < rs; dr++) {
+          grid[r + dr] = grid[r + dr] ?? [];
+          for (let dc = 0; dc < cs; dc++) grid[r + dr][c + dc] = dr || dc ? { blocks: [], covered: true } : cell;
+        }
+        c += cs;
+      }
+    }
+    const cols = Math.max(0, ...grid.map((row) => row.length));
+    if (!cols) return;
+    const rows = grid.map((row) => {
+      const full = [];
+      for (let c = 0; c < cols; c++) full.push(row[c] ?? { blocks: [] });
+      return full;
+    });
+    const table = { rows };
+    const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
+    if (widths) table.colwidths = widths;
+    this.out.push({ kind: TABLE, inlines: [], table });
+  }
+}
+
+function findCheckbox(li) {
+  for (const c of childrenOf(li)) {
+    if (c.nodeType !== ELEMENT_NODE) continue;
+    const t = tagOf(c);
+    if (t === 'ul' || t === 'ol') return null;
+    if (t === 'input' && (attr(c, 'type') ?? '').toLowerCase() === 'checkbox') return c;
+    const inner = findCheckbox(c);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+function collectRows(node, out) {
+  for (const c of childrenOf(node)) {
+    const t = tagOf(c);
+    if (t === 'tr') out.push(c);
+    else if (t === 'thead' || t === 'tbody' || t === 'tfoot') collectRows(c, out);
+  }
+}
+
+function cellBlocks(td, source) {
+  const w = new Walker(source);
+  const ctx = { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true };
+  for (const c of childrenOf(td)) w.walk(c, ctx);
+  w.flush();
+  const out = w.out.filter((b) => b.kind !== TABLE);
+  // A lone empty paragraph is how an empty cell is written.
+  return out.length === 1 && isEmptyPara(out[0]) ? [] : out;
+}
+
+export function isEmptyPara(b) {
+  return b.kind === PARAGRAPH && !b.inlines.length && !b.image && !b.attrs;
+}
+
+function colWidths(table, cols) {
+  const widths = [];
+  for (const c of childrenOf(table)) {
+    if (tagOf(c) !== 'colgroup') continue;
+    for (const col of childrenOf(c)) {
+      if (tagOf(col) !== 'col') continue;
+      const span = intAttr(attr(col, 'span'), 1, MAX_TABLE_COLS) ?? 1;
+      const st = styleOf(col);
+      let px = null;
+      const w = attr(col, 'width') ?? st.width ?? '';
+      if (/^\d+(\.\d+)?(px)?$/.test(w)) px = Math.round(Number.parseFloat(w));
+      else if (/pt$/.test(w)) px = Math.round(Number.parseFloat(w) / 0.75);
+      for (let k = 0; k < span; k++) widths.push(px);
+    }
+  }
+  if (widths.length !== cols || widths.some((w) => !w || w < 1 || w > 99999)) return null;
+  return widths.join(',');
+}
+
+// Word gives widths on the cells instead of a colgroup.
+function firstRowWidths(tr, cols) {
+  const widths = [];
+  for (const td of childrenOf(tr)) {
+    const t = tagOf(td);
+    if (t !== 'td' && t !== 'th') continue;
+    if ((intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1) !== 1) return null;
+    const w = intAttr(attr(td, 'width'), 1, 99999);
+    if (!w) return null;
+    widths.push(w);
+  }
+  return widths.length === cols ? widths.join(',') : null;
+}
+
+// rootNode: a parsed body (or any node). opts.source: what detectSource
+// returned for the raw string; defaults to a generic web page.
+export function htmlToIR(rootNode, opts = {}) {
+  const w = new Walker(opts.source ?? 'web');
+  w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
+  w.flush();
+  return w.out;
+}
+
+// Browser entry: raw clipboard HTML to IR with the native parser. `parse`
+// is injectable so node tests can pass their own.
+export function parseClipboardHtml(html, parse) {
+  const source = detectSource(html);
+  const doParse = parse ?? ((s) => new DOMParser().parseFromString(s, 'text/html').body);
+  const root = doParse(String(html));
+  if (!root) return [];
+  return htmlToIR(root, { source });
+}
+

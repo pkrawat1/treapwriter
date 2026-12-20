@@ -84,11 +84,11 @@ describe('irToHtml: per block kind', () => {
       assert.equal(irToHtml([{ kind: k, inlines: inl }]), `<h${k}>x</h${k}>`);
     }
   });
-  test('quote -> <blockquote>', () => {
-    assert.equal(irToHtml([{ kind: QUOTE, inlines: inl }]), '<blockquote>x</blockquote>');
+  test('quote -> <blockquote> holding one <p> per line', () => {
+    assert.equal(irToHtml([{ kind: QUOTE, inlines: inl }]), '<blockquote><p>x</p></blockquote>');
   });
-  test('code block -> <pre>', () => {
-    assert.equal(irToHtml([{ kind: CODE, inlines: inl }]), '<pre>x</pre>');
+  test('code block -> <pre><code>', () => {
+    assert.equal(irToHtml([{ kind: CODE, inlines: inl }]), '<pre><code>x</code></pre>');
   });
   test('a single bullet / ordered block still wraps in <ul>/<ol>', () => {
     assert.equal(irToHtml([{ kind: BULLET, inlines: inl }]), '<ul><li>x</li></ul>');
@@ -97,8 +97,9 @@ describe('irToHtml: per block kind', () => {
   test('unknown kind falls back to <p>', () => {
     assert.equal(irToHtml([{ kind: 99, inlines: inl }]), '<p>x</p>');
   });
-  test('empty inlines -> empty element body', () => {
-    assert.equal(irToHtml([{ kind: PARAGRAPH, inlines: [] }]), '<p></p>');
+  // Docs and Word drop an empty <p> on paste; the <br> keeps the line.
+  test('empty inlines -> a <br> body', () => {
+    assert.equal(irToHtml([{ kind: PARAGRAPH, inlines: [] }]), '<p><br></p>');
   });
 });
 
@@ -259,7 +260,9 @@ describe('htmlToIR: sanitization', () => {
     );
     const ir = htmlToIR(root);
     assert.deepEqual(ir, [
-      { kind: PARAGRAPH, inlines: [{ text: 'safe ', marks: 0 }] },
+      // Trailing whitespace collapses away at the end of a block, as it
+      // does when a browser lays the paragraph out.
+      { kind: PARAGRAPH, inlines: [{ text: 'safe', marks: 0 }] },
       { kind: PARAGRAPH, inlines: [{ text: 'after', marks: 0 }] },
     ]);
     // Defensively assert no script text leaked into any inline anywhere.
@@ -545,7 +548,8 @@ describe('round-trip: IR -> irToHtml -> parse -> applyIR', () => {
       [1, 0],
       [4, ITALIC],
     ]);
-    // code line: whole run carries the code mark
-    assert.deepEqual(markRuns(ed, 7), [[9, CODE]]);
+    // A code block is already code: the inline code mark inside <pre> is
+    // not kept, so pasted code never carries a redundant mark.
+    assert.deepEqual(markRuns(ed, 7), [[9, 0]]);
   });
 });
