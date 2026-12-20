@@ -73,6 +73,11 @@ async function main() {
   let tableBar;
   const linkUi = new LinkUi($('page'));
   const formatBar = new FormatToolbar($('format-toolbar'), { linkUi });
+  // The ids the demo's earlier toolbar had, which tests still address.
+  for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) {
+    formatBar.buttons[cmd].id = id;
+  }
+  formatBar.styleSelect.id = 'block-select';
 
   const syncToolbar = () => {
     formatBar.update();

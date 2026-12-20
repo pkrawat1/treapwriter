@@ -131,6 +131,12 @@ def toolbar_marks_reflect_and_toggle(ed):
     eq(pressed(ed, 'italic'), 'true')
     ed.type('Z')
     eq(spans(ed, 0)[1][:2], ['Z', 1 | 16 | 2])
+    # The demo keeps its earlier ids on the new controls.
+    ed.select(s, s + 5)
+    ed.page.click('#mark-u')
+    eq(spans(ed, 0)[0][:2], ['hello', 1 | 16 | 4])
+    ed.page.select_option('#block-select', '9')
+    eq(kinds(ed), [BULLET])
 
 
 @test
