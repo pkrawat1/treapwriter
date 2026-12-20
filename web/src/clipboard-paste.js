@@ -434,3 +434,10 @@ function expandAtoms(index, from, to) {
   if (b?.atom && to > b.start && to < endOf(b)) to = endOf(b);
   return [from, to];
 }
+
+// Paste into a code block reads only the plain text, as in every editor
+// with code blocks: formatting has no meaning there.
+export function pastesAsPlain(index, pos) {
+  const leaf = index.leafAt(pos);
+  return !!leaf && leaf.kind === CODE && !leaf.atom;
+}
