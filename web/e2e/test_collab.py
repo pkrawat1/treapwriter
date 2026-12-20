@@ -228,6 +228,82 @@ def ime_composition_survives_remote_edits(ed):
     eq(leaf(p, 'bob', PARA3)['text'], 'AA ' + before)
 
 
+def compose_through(p, s, remote):
+    """Bob composes にほ at offset 9 of PARA3, `remote()` runs mid-
+    composition, then Bob commits 日本. Returns the text before."""
+    place(p, 'bob', PARA3, 9)
+    before = leaf(p, 'bob', PARA3)['text']
+    p.evaluate(f"window.__el = wgc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    s.send('Input.imeSetComposition', {'text': 'にほ', 'selectionStart': 2, 'selectionEnd': 2})
+    v = p.evaluate("wgc.clients.get('bob').editor.collabVersion()")
+    remote()
+    p.wait_for_function(f"wgc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
+    p.wait_for_timeout(50)
+    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    assert p.evaluate("window.__el.isConnected"), 'the composing element stayed in the document'
+    s.send('Input.insertText', {'text': '日本'})
+    return before
+
+
+@test
+def ime_composition_survives_a_remote_split_of_its_block(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    s = cdp(p)
+    a = leaf(p, 'alice', PARA3)['start']
+    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.at, a.at, '\\n')", {'at': a + 4}))
+    eq(leaf(p, 'bob', 'the 日本')['text'], before[4:9] + '日本' + before[9:])
+    eq(leaf(p, 'bob', 'Move')['text'], 'Move')
+    wait_converged(p)
+    eq(texts(p, 'alice'), texts(p, 'bob'))
+
+
+@test
+def ime_composition_survives_a_peer_deleting_the_block_above(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    s = cdp(p)
+    b = leaf(p, 'alice', PARA2)
+    c = leaf(p, 'alice', PARA3)
+    # Alice deletes the whole paragraph above Bob's, block boundary included.
+    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.from, a.to, '')", {'from': b['start'], 'to': c['start']}))
+    eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
+    eq(len(texts(p, 'bob')), 2)
+    wait_converged(p)
+
+
+@test(backends=['wasm'])
+def ime_composition_in_a_list_survives_a_peer_joining_the_paragraph_above(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    p.evaluate("""(() => { const c = wgc.clients.get('alice'); const l = c.view.leaves[2];
+      c.editor.setBlockKind(l.start, l.start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
+    p.wait_for_function("document.querySelectorAll('#bob-editor ul > li').length === 1", timeout=5000)
+    s = cdp(p)
+
+    def join():
+        p.evaluate("""(() => { const c = wgc.clients.get('alice'); const l = c.view.leaves[1];
+          c.editor.setBlockKind(l.start, l.start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
+    before = compose_through(p, s, join)
+    eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
+    eq(p.evaluate("document.querySelectorAll('#bob-editor ul > li').length"), 2)
+    wait_converged(p)
+
+
+@test(backends=['wasm'])
+def ime_composition_in_a_list_survives_a_peer_adding_items_above(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    # Alice turns the two paragraphs into a bullet list.
+    p.evaluate("""(() => { const c = wgc.clients.get('alice'); const ls = c.view.leaves;
+      c.editor.setBlockKind(ls[1].start, ls[2].start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
+    p.wait_for_function("document.querySelectorAll('#bob-editor ul > li').length === 2", timeout=5000)
+    s = cdp(p)
+    a = leaf(p, 'alice', PARA2)['start']
+    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'First item\\nSecond item\\n')", {'at': a}))
+    eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
+    eq(p.evaluate("[...document.querySelectorAll('#bob-editor ul > li')].map((li) => li.textContent.slice(0, 11))"),
+       ['First item', 'Second item', 'Each column', 'Move the 日本'])
+    wait_converged(p)
+
+
 @test
 def offline_then_online_converges(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
