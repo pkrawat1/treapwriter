@@ -1,0 +1,81 @@
+# DOM view: contentEditable editing surface over the wordgard core
+
+Status: draft for sign-off, 2026-12-20.
+
+## Why
+
+The canvas view (web/src/view.js) repaints text itself, so every service the
+browser gives an editable DOM has to be rebuilt by hand: spellcheck and
+autocorrect, IME preedit, screen readers, touch selection handles, find in
+page, translation, Grammarly-style extensions, printing, grapheme-aware caret
+motion and bidi. Some of these cannot be rebuilt at all on mobile. The tables
+also glitch because they are DOM islands floating over canvas text that
+scrolls and repaints on a different schedule.
+
+ProseMirror, Lexical and CKEditor 5 all edit real DOM text and keep their own
+model as the source of truth. This view does the same, with the Rust core
+(rope, ChangeSet OT, history, BlockTree, authorship) unchanged as the model.
+The canvas view stays as an optional mode for very large documents.
+
+## Shape
+
+- One `contenteditable` root. Each block renders as a real element: `p`,
+  `h1`..`h6`, `blockquote`, `pre > code`, list items grouped into `ul`/`ol`,
+  and `table > tbody > tr > td` with the cell's blocks inside the `td`.
+  Images and math are `contenteditable=false` atoms that reuse the existing
+  renderers.
+- Inline content renders as runs from `editor.blocks()` spans: `strong`,
+  `em`, `u`, `code`, later `s`, `sub`, `sup`, `a`, coloured spans. Author
+  highlighting is a toggleable decoration class, not part of the text.
+- The model is the only source of truth. The DOM is a projection, and any DOM
+  change the view did not make is read back, diffed against the model, turned
+  into an edit, and re-rendered (ProseMirror's DOMObserver idea).
+
+## Input
+
+1. `beforeinput` is the main path. Cancellable input types (insertText,
+   insertReplacementText, insertParagraph, insertLineBreak, the delete
+   family, insertFromPaste, insertFromDrop, historyUndo/Redo, format*) are
+   prevented and applied to the model, then the touched blocks re-render and
+   the selection is restored from the model.
+2. Composition (IME, Android keyboards, dictation) is not prevented. The
+   browser mutates the DOM while composing, and the view leaves composing
+   blocks alone. On `compositionend`, and on any MutationObserver record
+   outside a view render, the view reads the affected block's DOM text, diffs
+   it against the model text, applies the minimal edit and re-renders.
+3. Keyboard shortcuts go through the existing keymap plugin layer.
+
+## Positions
+
+The view keeps a render table: for each rendered block, its element, its
+content start position in the model, and its text length. `domToPos(node,
+offset)` finds the block element and counts UTF-16 units across the block's
+text nodes. `posToDom(pos)` is the inverse. `selectionchange` maps the DOM
+selection to a model selection, and model updates map back through
+`posToDom`. Atoms count as their model length and map to the positions on
+either side.
+
+## Rendering
+
+Blocks re-render only when their render signature (kind, depth, attributes,
+text, spans) changes. A block that is composing is never replaced mid-
+composition. Large documents (more than about 2000 blocks) render a window of
+blocks around the viewport, with spacers sized from the existing HeightMap.
+The block holding the selection is always rendered.
+
+## Collaboration
+
+Remote steps apply to the model, the view re-renders the touched blocks and
+restores the local selection mapped through the change. Remote carets and
+selections are an overlay positioned from `Range.getClientRects()`.
+
+## Testing
+
+- Pure mapping and diff logic: `node --test web/test/*.test.mjs` with the mock
+  backend.
+- Real browser behaviour: Python Playwright driving the installed Chrome
+  (`channel="chrome"`, headless) against the demo server, under `web/e2e/`.
+
+## Out of scope for the first slice
+
+Comments, suggestion mode, docx export, mobile-specific toolbars.
