@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>wordgard-rust: networked collab</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="style.css" />
+<style>
+  .ws-status.online { background: #2e7d32; color: #fff; }
+  .ws-status.connecting { background: #f9a825; color: #111; }
+  .ws-status.offline, .ws-status.closed { background: #9e9e9e; color: #111; }
+  .wg-remote-carets { position: absolute; inset: 0 0 auto 0; pointer-events: none; }
+  .wg-remote-caret { position: absolute; left: 0; top: 0; width: 2px; }
+  .wg-remote-caret-label {
+    position: absolute; bottom: 100%; left: 0; padding: 0 4px; border-radius: 3px 3px 3px 0;
+    font: 11px/16px system-ui, sans-serif; color: #111; white-space: nowrap;
+  }
+  .wg-remote-caret.label-below .wg-remote-caret-label { bottom: auto; top: 100%; border-radius: 0 3px 3px 3px; }
+  .ws-page .collab-side { flex: 1; }
+  #event-log { white-space: pre-line; }
+</style>
+
+<div class="toolbar">
+  <span class="badge" id="backend-badge">backend: loading…</span>
+  <span class="badge ws-status connecting" id="ws-status">connecting</span>
+  <span class="author-chip" id="me-chip">you</span>
+  <span>doc <b id="doc-id"></b></span>
+  <button id="offline-btn" type="button">Go offline</button>
+  <div class="spacer"></div>
+  <a class="badge" href="collab.html" style="text-decoration: none">In-page collab demo</a>
+</div>
+
+<div class="collab-row ws-page">
+  <div class="collab-side">
+    <div id="editor" role="textbox" aria-multiline="true" aria-label="Shared document editor"></div>
+  </div>
+</div>
+
+<div class="collab-center">
+  <span>v<b id="version">0</b> (<b id="unconfirmed">0</b> unconf.)</span>
+  <span><b id="peer-count">0</b> other editors</span>
+  <span class="convergence-badge pending" id="sync-badge">checking…</span>
+  <div class="event-log" id="event-log" aria-live="polite"></div>
+</div>
+
+<script type="module" src="src/collab-ws-main.js"></script>

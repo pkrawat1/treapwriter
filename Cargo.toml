@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wordgard-core", "crates/wordgard-wasm", "crates/wordgard-pm-bridge"]
+members = ["crates/wordgard-core", "crates/wordgard-wasm", "crates/wordgard-pm-bridge", "crates/wordgard-server"]
 
 [workspace.package]
 version = "0.1.0"

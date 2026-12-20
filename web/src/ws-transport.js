@@ -1,0 +1,504 @@
+// Network transport to wordgard-server (crates/wordgard-server), standing in
+// for the in-page Hub: the page calls `submit()` after local edits and gets
+// `onRemote(mapped, own, batch)` for every batch, exactly as with Hub. The
+// protocol is documented in crates/wordgard-server/src/protocol.rs.
+//
+// Ordering: the server pushes every accepted batch to every peer over the one
+// socket, in log order. So the client never needs Hub's `deliveredThrough`
+// bookkeeping; it only has to skip a batch whose `version` it already reached
+// (a `stale` reply repeats batches that were already broadcast).
+//
+// Reconnect: the page keeps one `clientId` for its lifetime. On reconnect the
+// join carries the epoch and confirmed version, the server replays the
+// batches since then and flags the ones this client sent as `own`, which
+// covers a submit that was accepted but whose ack was lost with the socket.
+// Whatever is still unconfirmed after the catch-up is resent.
+//
+// Presence mapping. A peer's selection travels in the coordinates of the
+// confirmed document at a stated version, never in the sender's local
+// coordinates (which include its unconfirmed steps, unknown to everyone else):
+//   - sending: the local selection is mapped back through this client's
+//     unconfirmed steps (newest first) to the confirmed document;
+//   - receiving: a peer's selection is moved forward through each confirmed
+//     batch as it is applied (Assoc::After, as the core maps carets), and
+//     through a short window of recent batches if it arrives at an older
+//     version; for drawing, it is mapped forward through this client's own
+//     unconfirmed steps into local coordinates.
+// Both directions only need the `replace` steps' section lengths; mark and
+// block steps never move positions.
+
+const HISTORY = 256;
+const PING_MS = 15000;
+const DEAD_MS = 40000;
+const PRESENCE_THROTTLE_MS = 40;
+
+// --- position mapping over wordgard-core's ChangeSet wire format ------------
+// {"sections":[{"retain":n} | {"replace":{"insert":s,"deleted":s,...}}]}
+// JS string length is UTF-16 code units, the core's position unit.
+
+// Port of `ChangeSet::map_pos` (crates/wordgard-core/src/change.rs).
+export function mapPos(changeSet, pos, assoc = 'after') {
+  const before = assoc === 'before';
+  let old = 0;
+  let cur = 0;
+  for (const s of changeSet.sections) {
+    if (s.retain !== undefined) {
+      const n = s.retain;
+      if (pos < old + n) return cur + (pos - old);
+      if (pos === old + n && before) return cur + n;
+      old += n;
+      cur += n;
+    } else {
+      const ins = s.replace.insert.length;
+      const end = old + s.replace.deleted.length;
+      if (pos === old || pos < end) return before ? cur : cur + ins;
+      if (pos === end && before) return cur + ins;
+      old = end;
+      cur += ins;
+    }
+  }
+  return cur;
+}
+
+// Inverse direction: a position after the change to the one before it. A
+// position inside inserted text has no preimage and collapses to the seam.
+export function unmapPos(changeSet, pos) {
+  let old = 0;
+  let cur = 0;
+  for (const s of changeSet.sections) {
+    if (s.retain !== undefined) {
+      const n = s.retain;
+      if (pos <= cur + n) return old + (pos - cur);
+      old += n;
+      cur += n;
+    } else {
+      const ins = s.replace.insert.length;
+      if (pos < cur + ins) return old;
+      old += s.replace.deleted.length;
+      cur += ins;
+    }
+  }
+  return old;
+}
+
+function replaceSets(steps) {
+  const out = [];
+  for (const st of steps || []) if (st?.replace?.sections) out.push(st.replace);
+  return out;
+}
+
+export function mapThroughSteps(steps, pos) {
+  for (const cs of replaceSets(steps)) pos = mapPos(cs, pos, 'after');
+  return pos;
+}
+
+export function unmapThroughSteps(steps, pos) {
+  const sets = replaceSets(steps);
+  for (let i = sets.length - 1; i >= 0; i--) pos = unmapPos(sets[i], pos);
+  return pos;
+}
+
+function randomId() {
+  const c = globalThis.crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+}
+
+export class WsTransport {
+  // `getPositions()` returns the local [anchor, head] so remote batches map
+  // the local caret, as with Hub. `onReset()` fires after the editor was
+  // reloaded from a seed (first join, or the server lost this document's
+  // epoch); views must rebuild from the editor then.
+  constructor({
+    url,
+    doc,
+    editor,
+    author,
+    name = '',
+    color = '',
+    clientId = randomId(),
+    WebSocketImpl = globalThis.WebSocket,
+    getPositions = () => [],
+    onRemote = null,
+    onReset = null,
+    onPresence = null,
+    minBackoffMs = 250,
+    maxBackoffMs = 5000,
+  }) {
+    Object.assign(this, { url, doc, editor, author, name, color, clientId, WebSocketImpl });
+    this.getPositions = getPositions;
+    this.onRemote = onRemote;
+    this.onReset = onReset;
+    this.onPresence = onPresence;
+    this.onEvent = () => {};
+    this.minBackoffMs = minBackoffMs;
+    this.maxBackoffMs = maxBackoffMs;
+
+    this.epoch = null;
+    this.ws = null;
+    this.status = 'idle'; // idle | connecting | online | offline | closed
+    this.joined = false;
+    this.inFlight = false;
+    this.offline = false;
+    this.closed = false;
+    this.backoff = minBackoffMs;
+    this.reconnectTimer = null;
+    this.pingTimer = null;
+    this.lastHeard = 0;
+    // Recent confirmed batches, for moving a peer selection that arrives at
+    // an older version.
+    this.history = [];
+    this.peers = new Map(); // clientId -> {client, author, name, color, version, anchor, head}
+    this.localSel = null; // last local [anchor, head] handed to setPresence
+    this.lastSent = null; // {version, anchor, head} in confirmed coordinates
+    this.presenceTimer = null;
+    this.readyPromise = new Promise((resolve) => (this._resolveReady = resolve));
+  }
+
+  // Resolves after the first welcome has been applied to the editor.
+  ready() {
+    return this.readyPromise;
+  }
+
+  connect() {
+    if (this.closed || this.offline || this.ws) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this._setStatus('connecting');
+    let ws;
+    try {
+      ws = new this.WebSocketImpl(this.url);
+    } catch (err) {
+      this._emit('error', { message: String(err?.message ?? err) });
+      this._scheduleReconnect();
+      return;
+    }
+    this.ws = ws;
+    this.joined = false;
+    this.inFlight = false;
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      this.lastHeard = Date.now();
+      const join = {
+        type: 'join',
+        doc: this.doc,
+        client: this.clientId,
+        author: this.author,
+        name: this.name,
+        color: this.color,
+      };
+      if (this.epoch) {
+        join.epoch = this.epoch;
+        join.version = this.editor.collabVersion();
+      }
+      this._send(join);
+      this._startPing();
+    };
+    ws.onmessage = (ev) => {
+      if (ws !== this.ws) return;
+      this.lastHeard = Date.now();
+      let msg;
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
+      } catch {
+        return;
+      }
+      this._handle(msg);
+    };
+    ws.onclose = () => {
+      if (ws !== this.ws) return;
+      this._dropSocket();
+      if (!this.offline && !this.closed) this._scheduleReconnect();
+    };
+    ws.onerror = () => {}; // a close event always follows
+  }
+
+  // Simulated network cut, as Hub.setOffline: edits keep accumulating locally
+  // and are resent after the catch-up when back online.
+  setOffline(offline) {
+    if (this.offline === offline) return;
+    this.offline = offline;
+    if (offline) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      const ws = this.ws;
+      this._dropSocket();
+      try {
+        ws?.close();
+      } catch {}
+      this._setStatus('offline');
+      this._emit('offline', {});
+    } else {
+      this.backoff = this.minBackoffMs;
+      this._emit('online', {});
+      this.connect();
+    }
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.presenceTimer);
+    const ws = this.ws;
+    this._dropSocket();
+    try {
+      ws?.close();
+    } catch {}
+    this._setStatus('closed');
+  }
+
+  // Opportunistic, as Hub.submit: a no-op with nothing to send, while a
+  // submit is unanswered, or while disconnected.
+  submit() {
+    if (!this.joined || this.inFlight) return;
+    const sendable = this.editor.collabSendable();
+    if (!sendable) return;
+    this.inFlight = true;
+    const steps = sendable.batch.changes;
+    this._emit('submit', { version: sendable.version, changes: steps.length });
+    this._send({ type: 'submit', version: sendable.version, steps });
+  }
+
+  isQuiescent() {
+    return this.joined && !this.inFlight && !this.editor.collabSendable();
+  }
+
+  // Record the local selection (local coordinates) and send it, throttled.
+  setPresence(anchor, head) {
+    this.localSel = [anchor, head];
+    if (this.presenceTimer) return;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      this._sendPresence();
+    }, PRESENCE_THROTTLE_MS);
+  }
+
+  // Peer selections in this client's local coordinates, ready to draw.
+  remotePresence() {
+    const version = this.editor.collabVersion();
+    const pending = this.editor.collabSendable()?.batch.changes ?? [];
+    const len = this.editor.len();
+    const out = [];
+    for (const p of this.peers.values()) {
+      if (p.version !== version) continue;
+      const anchor = Math.min(mapThroughSteps(pending, p.anchor), len);
+      const head = Math.min(mapThroughSteps(pending, p.head), len);
+      out.push({ ...p, anchor, head });
+    }
+    return out;
+  }
+
+  // --- internals -------------------------------------------------------------
+
+  _emit(type, detail) {
+    this.onEvent({ type, time: Date.now(), ...detail });
+  }
+
+  _setStatus(status) {
+    if (this.status === status) return;
+    this.status = status;
+    this._emit('status', { status });
+  }
+
+  _send(msg) {
+    if (!this.ws || this.ws.readyState !== 1) return false;
+    try {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  _dropSocket() {
+    const ws = this.ws;
+    if (ws) ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+    this.ws = null;
+    this.joined = false;
+    this.inFlight = false;
+    clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    if (this.peers.size) {
+      // Peer carets are unknown until the next welcome.
+      this.peers.clear();
+      this.onPresence?.();
+    }
+  }
+
+  _scheduleReconnect() {
+    if (this.reconnectTimer || this.closed || this.offline) return;
+    this._setStatus('connecting');
+    const delay = this.backoff * (0.75 + Math.random() * 0.5);
+    this.backoff = Math.min(this.backoff * 2, this.maxBackoffMs);
+    this._emit('reconnect', { inMs: Math.round(delay) });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+  }
+
+  // Force a fresh socket, e.g. after a gap in the batch stream.
+  _restart() {
+    const ws = this.ws;
+    this._dropSocket();
+    try {
+      ws?.close();
+    } catch {}
+    this._scheduleReconnect();
+  }
+
+  _startPing() {
+    clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => {
+      if (Date.now() - this.lastHeard > DEAD_MS) {
+        this._emit('timeout', {});
+        this._restart();
+        return;
+      }
+      this._send({ type: 'ping' });
+    }, PING_MS);
+  }
+
+  _handle(msg) {
+    switch (msg.type) {
+      case 'welcome':
+        return this._onWelcome(msg);
+      case 'batch':
+        if (msg.own) this.inFlight = false;
+        this._applyBatch(msg);
+        this.submit();
+        return;
+      case 'stale':
+        this._emit('stale', { serverVersion: msg.version, clientVersion: this.editor.collabVersion() });
+        for (const b of msg.batches || []) this._applyBatch(b);
+        this.inFlight = false;
+        if (msg.version < this.editor.collabVersion()) {
+          // The server is behind this client: it lost history it already
+          // confirmed. Reload rather than guess.
+          this._hardReset('server is behind this client');
+          return;
+        }
+        this.submit();
+        return;
+      case 'rejected':
+        this._emit('rejected', { message: msg.message });
+        this._hardReset(msg.message);
+        return;
+      case 'presence':
+        return this._onPresence(msg);
+      case 'leave':
+        if (this.peers.delete(msg.client)) this.onPresence?.();
+        return;
+      case 'error':
+        this._emit('error', { message: msg.message });
+        return;
+      default:
+        return;
+    }
+  }
+
+  _onWelcome(msg) {
+    if (msg.seed) {
+      // Fresh load: either the first join or a server that does not know our
+      // epoch (restarted without a log). Local unconfirmed edits cannot be
+      // rebased onto a different history, so they are dropped.
+      const lost = this.editor.collabSendable()?.batch.changes.length ?? 0;
+      this.editor.load(msg.seed.text, msg.seed.author);
+      this.history = [];
+      this.lastSent = null;
+      this._emit('reset', { lostChanges: lost });
+    }
+    this.epoch = msg.epoch;
+    this.joined = true;
+    this.inFlight = false;
+    this.backoff = this.minBackoffMs;
+    // After a reload the view is rebuilt once from the caught-up editor
+    // instead of replaying every catch-up batch into a view of another doc.
+    const quiet = Boolean(msg.seed);
+    for (const b of msg.batches || []) this._applyBatch(b, quiet);
+    if (quiet) this.onReset?.();
+    this.peers.clear();
+    for (const p of msg.peers || []) if (p.client !== this.clientId) this._storePeer(p);
+    this._setStatus('online');
+    this._emit('welcome', { version: msg.version, caughtUp: (msg.batches || []).length });
+    this.onPresence?.();
+    this._resolveReady();
+    this.submit();
+    this.lastSent = null;
+    if (this.localSel) this._sendPresence();
+  }
+
+  _hardReset(reason) {
+    this._emit('reset-request', { reason });
+    this.epoch = null; // the next welcome carries a seed and reloads
+    this._restart();
+  }
+
+  _applyBatch(b, quiet = false) {
+    const cv = this.editor.collabVersion();
+    if (b.version <= cv) return; // already applied via the broadcast stream
+    if (b.from !== cv) {
+      this._emit('gap', { from: b.from, version: cv });
+      this._restart();
+      return;
+    }
+    const mapped = this.editor.collabReceive(b.batch, b.own, quiet ? [] : this.getPositions());
+    const steps = b.batch.changes;
+    for (const p of this.peers.values()) {
+      if (p.version !== b.from) continue;
+      p.anchor = mapThroughSteps(steps, p.anchor);
+      p.head = mapThroughSteps(steps, p.head);
+      p.version = b.version;
+    }
+    if (this.lastSent && this.lastSent.version === b.from) {
+      this.lastSent = {
+        version: b.version,
+        anchor: mapThroughSteps(steps, this.lastSent.anchor),
+        head: mapThroughSteps(steps, this.lastSent.head),
+      };
+    }
+    this.history.push({ from: b.from, version: b.version, steps });
+    if (this.history.length > HISTORY) this.history.shift();
+    this._emit(b.own ? 'confirm' : 'rebase', { changes: steps.length, version: b.version });
+    if (quiet) return;
+    // wasm returns a Uint32Array; EditorView.applyRemote only takes arrays.
+    this.onRemote?.(Array.from(mapped ?? []), b.own, b.batch);
+    if (this.peers.size) this.onPresence?.();
+  }
+
+  _storePeer(p) {
+    const cv = this.editor.collabVersion();
+    let { version, anchor, head } = p;
+    if (version < cv) {
+      // Move it forward through the batches this client has already applied.
+      let i = this.history.findIndex((h) => h.from === version);
+      if (i < 0) return false; // too old to place; the next update will
+      for (; i < this.history.length; i++) {
+        anchor = mapThroughSteps(this.history[i].steps, anchor);
+        head = mapThroughSteps(this.history[i].steps, head);
+      }
+      version = cv;
+    }
+    this.peers.set(p.client, { ...p, version, anchor, head });
+    return true;
+  }
+
+  _onPresence(p) {
+    if (p.client === this.clientId) return;
+    if (this._storePeer(p)) this.onPresence?.();
+  }
+
+  _sendPresence() {
+    if (!this.joined || !this.localSel) return;
+    const pending = this.editor.collabSendable()?.batch.changes ?? [];
+    const version = this.editor.collabVersion();
+    const anchor = unmapThroughSteps(pending, this.localSel[0]);
+    const head = unmapThroughSteps(pending, this.localSel[1]);
+    const last = this.lastSent;
+    // Peers already moved our last selection through the same batches.
+    if (last && last.version === version && last.anchor === anchor && last.head === head) return;
+    if (this._send({ type: 'presence', version, anchor, head })) {
+      this.lastSent = { version, anchor, head };
+    }
+  }
+}
