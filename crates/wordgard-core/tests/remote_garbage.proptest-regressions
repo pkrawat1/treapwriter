@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9f56e65e207cd65e9b610096d14cbfef5238c679bec2dd542b8090bda351a40b # shrinks to init = "a\na", table = false, local = None, batches = [[Fit(0.6370226284831491, 0.16809590000968405, "\u{fdd1}a")]]

@@ -1,0 +1,23 @@
+/* Links between the demo pages. */
+.wg-nav {
+  display: inline-flex;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.wg-nav a {
+  padding: 2px 8px;
+  border-radius: 10px;
+  color: inherit;
+  text-decoration: none;
+  background: #eef0f3;
+}
+
+.wg-nav a:hover {
+  background: #dbe9ff;
+}
+
+.wg-nav a[aria-current='page'] {
+  background: #1f2328;
+  color: #fff;
+}

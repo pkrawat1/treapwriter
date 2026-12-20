@@ -88,8 +88,18 @@ function applyBlockAttrs(el, row) {
   const indent = indentOf(attrs);
   if (indent) el.dataset.indent = String(indent);
   else delete el.dataset.indent;
-  if (row.kind === TASK) el.dataset.checked = attrs.checked === 'true' ? 'true' : 'false';
-  else delete el.dataset.checked;
+  if (row.kind === TASK) {
+    el.dataset.checked = attrs.checked === 'true' ? 'true' : 'false';
+    // The box is drawn in CSS, so screen readers need the state spelled out.
+    el.setAttribute('role', 'checkbox');
+    el.setAttribute('aria-checked', el.dataset.checked);
+  } else {
+    delete el.dataset.checked;
+    if (el.getAttribute('role') === 'checkbox') {
+      el.removeAttribute('role');
+      el.removeAttribute('aria-checked');
+    }
+  }
   const lang = row.kind === CODE ? safeLang(attrs.lang) : null;
   if (lang) el.dataset.lang = lang;
   else delete el.dataset.lang;
@@ -351,7 +361,12 @@ function placeListRun(doc, items, used) {
     const list = reuse(children, (c) => c.nodeName === tag, () => doc.createElement(tag));
     if (list.dataset.level !== String(level)) list.dataset.level = String(level);
     const tasks = kind === TASK;
-    if (list.classList.contains('wg-tasks') !== tasks) list.classList.toggle('wg-tasks', tasks);
+    if (list.classList.contains('wg-tasks') !== tasks) {
+      list.classList.toggle('wg-tasks', tasks);
+      // Checkbox items are not listitems, so the list becomes a plain group.
+      if (tasks) list.setAttribute('role', 'group');
+      else list.removeAttribute('role');
+    }
     syncChildren(list, children);
     return list;
   };
