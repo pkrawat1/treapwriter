@@ -1,0 +1,406 @@
+// Page wiring for dom-collab.html: two or three DomViews side by side, each
+// with its own core, synced through the in-page Hub (simulated latency and
+// offline per client) or, with ?ws=<url>, through wordgard-server.
+// Query options:
+//   ?clients=1..3   editors on this page (default 2)
+//   ?ws=<url>       use the server instead of the Hub (wasm backend only)
+//   ?doc=<id>       server document id (default "dom-demo")
+//   ?author=<n>     first author id in ws mode (default: random per tab)
+//   ?latency=<ms>   initial Hub latency (default 200)
+//   ?flagMs, ?idleMs  when a peer's name flag and caret hide
+//   ?backend=mock   the JS mock instead of the wasm core (Hub mode)
+import { DomView } from './dom-view.js';
+import { routeRemote } from './collab.js';
+import { PresenceBook } from './presence.js';
+import { RemoteCursors } from './remote-cursors.js';
+import { Hub } from '../hub.js';
+import { WsTransport } from '../ws-transport.js';
+import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from '../colors.js';
+import { markdownInputRules } from '../plugins/markdown-input-rules.js';
+import { blockInputRules } from '../plugins/block-input-rules.js';
+import { MARK_BOLD } from '../canvas/layout.js';
+
+const params = new URLSearchParams(location.search);
+const wsUrl = params.get('ws');
+const docId = params.get('doc') || 'dom-demo';
+const clientCount = Math.max(1, Math.min(3, Number(params.get('clients')) || 2));
+const initialLatency = Math.max(0, Number(params.get('latency') ?? 200) || 0);
+const flagMs = Number(params.get('flagMs')) || 3000;
+const idleMs = Number(params.get('idleMs')) || 60000;
+const PRESENCE_THROTTLE_MS = 40;
+const NAMES = ['Alice', 'Bob', 'Carol'];
+const SEED = [
+  'Collaborating in the DOM view',
+  'Each column is its own editor with its own copy of the document. Edits travel through an in-page hub that holds them back by each client\'s latency, so typing in two columns at once makes real concurrent edits that the core rebases until every copy matches.',
+  'Move the caret in one column to see it in the others. Drag a latency slider, or go offline to queue edits locally, then come back online.',
+].join('\n');
+
+const $ = (id) => document.getElementById(id);
+const logLines = [];
+function log(text) {
+  logLines.unshift(`${new Date().toLocaleTimeString(undefined, { hour12: false })}  ${text}`);
+  logLines.length = Math.min(logLines.length, 80);
+  $('event-log').textContent = logLines.join('\n');
+}
+
+async function loadEditorClasses() {
+  if (params.get('backend') === 'mock') {
+    const mock = await import('../mock-editor.js');
+    return { WgEditor: mock.WgEditor, WgServer: mock.WgServer, name: 'mock' };
+  }
+  const { loadBackend } = await import('../backend.js');
+  return loadBackend();
+}
+
+function wsAuthor(i) {
+  const fromQuery = Number(params.get('author'));
+  if (Number.isInteger(fromQuery) && fromQuery > 0 && fromQuery < 65000) return fromQuery + i;
+  let base = Number(sessionStorage.getItem('wg-dom-collab-author'));
+  if (!Number.isInteger(base) || base < 4) {
+    base = 4 + Math.floor(Math.random() * 60000);
+    sessionStorage.setItem('wg-dom-collab-author', String(base));
+  }
+  return base + i;
+}
+
+function column(id, name, color, { latency }) {
+  const section = document.createElement('section');
+  section.className = 'collab-client';
+  section.dataset.client = id;
+  section.innerHTML = `
+    <header class="collab-client-header">
+      <span class="author-chip"></span>
+      <label class="latency" ${latency ? '' : 'hidden'}>Latency
+        <input type="range" min="0" max="2000" step="50" aria-label="Latency" />
+        <span class="latency-val"></span></label>
+      <button type="button" class="offline-btn">Go offline</button>
+      <span class="client-status"></span>
+    </header>
+    <div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div>`;
+  const chip = section.querySelector('.author-chip');
+  chip.textContent = name;
+  chip.style.background = colorWithAlpha(color, 0.85) || '#eee';
+  const editorEl = section.querySelector('.editor');
+  editorEl.setAttribute('aria-label', `${name}'s document`);
+  editorEl.id = `${id}-editor`;
+  $('columns').appendChild(section);
+  return {
+    section,
+    editorEl,
+    page: section.querySelector('.wg-page'),
+    scroller: section.querySelector('.wg-scroller'),
+    latency: section.querySelector('input[type=range]'),
+    latencyVal: section.querySelector('.latency-val'),
+    offlineBtn: section.querySelector('.offline-btn'),
+    status: section.querySelector('.client-status'),
+  };
+}
+
+// Calls `fn` at most once per `ms`, always with the latest state.
+function throttle(fn, ms) {
+  let timer = 0;
+  return () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      fn();
+    }, ms);
+  };
+}
+
+function mountView(client, extra = {}) {
+  client.cursors?.destroy();
+  client.view?.destroy();
+  client.ui.editorEl.textContent = '';
+  const view = new DomView(client.ui.editorEl, client.editor, {
+    authorId: () => client.author,
+    scroller: client.ui.scroller,
+    onChange: () => client.onLocalChange(),
+    onSelectionChange: () => client.publish(),
+    onRender: () => client.cursors?.schedule(),
+    ...extra,
+  });
+  view.use(markdownInputRules);
+  view.use(blockInputRules);
+  client.view = view;
+  client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });
+}
+
+async function main() {
+  const { WgEditor, WgServer, name: backend } = await loadEditorClasses();
+  $('backend-badge').textContent = `backend: ${backend}`;
+  $('backend-badge').classList.add(backend);
+  const useWs = Boolean(wsUrl);
+  $('mode-badge').textContent = useWs ? `server ${wsUrl} doc ${docId}` : 'in-page hub';
+  if (useWs && backend !== 'wasm') {
+    // The server speaks the core's step format; the mock's steps differ.
+    $('convergence-badge').textContent = 'the server needs the wasm build';
+    return;
+  }
+  const clients = new Map();
+  const api = { backend, mode: useWs ? 'ws' : 'hub', clients, ready: false };
+  window.wgc = api;
+
+  if (useWs) setupWs({ WgEditor, clients, api });
+  else setupHub({ WgEditor, WgServer, clients, api });
+
+  for (const c of clients.values()) {
+    c.ui.offlineBtn.addEventListener('click', () => api.setOffline(c.id, !c.offline));
+    c.ui.latency.addEventListener('input', () => api.setLatency(c.id, Number(c.ui.latency.value)));
+  }
+  api.setOffline = (id, off) => {
+    const c = clients.get(id);
+    c.offline = off;
+    c.goOffline(off);
+    c.ui.offlineBtn.textContent = off ? 'Go online' : 'Go offline';
+    c.ui.offlineBtn.classList.toggle('active', off);
+    log(`${c.name} ${off ? 'went offline; edits queue locally' : 'is back online'}`);
+    status();
+  };
+  api.setLatency = (id, ms) => {
+    const c = clients.get(id);
+    c.setLatency?.(ms);
+    c.ui.latency.value = String(ms);
+    c.ui.latencyVal.textContent = `${ms} ms`;
+  };
+  // A peer edit as the view would make it, for tests and the console.
+  api.edit = (id, from, to, text) => {
+    const c = clients.get(id);
+    c.editor.applyEdit(from, to, text, c.author, Date.now(), -1);
+    c.view.refresh();
+    c.onLocalChange();
+  };
+  api.hashes = () => [...clients.values()].map((c) => c.editor.docHash());
+  api.converged = () => api.quiescent() && new Set(api.hashes()).size === 1 && api.groundTruth();
+
+  function status() {
+    for (const c of clients.values()) {
+      const pending = c.editor.collabSendable()?.batch.changes.length ?? 0;
+      c.ui.status.textContent = `v${c.editor.collabVersion()} | ${pending} unconfirmed${c.offline ? ' | offline' : ''}`;
+    }
+    $('server-version').textContent = api.serverVersion();
+    const badge = $('convergence-badge');
+    if (!api.quiescent()) {
+      badge.className = 'convergence-badge pending';
+      badge.textContent = 'syncing';
+    } else if (api.converged()) {
+      badge.className = 'convergence-badge ok';
+      badge.textContent = 'converged';
+    } else {
+      badge.className = 'convergence-badge bad';
+      badge.textContent = 'DIVERGED';
+    }
+  }
+  api.status = status;
+  setInterval(status, 250);
+  await api.start();
+  status();
+  api.ready = true;
+}
+
+// --- in-page hub ------------------------------------------------------------
+
+function setupHub({ WgEditor, WgServer, clients, api }) {
+  const shadow = new WgEditor();
+  shadow.load(SEED, 0);
+  const hub = new Hub(WgServer, { shadow });
+  api.hub = hub;
+  hub.onEvent = (ev) => {
+    if (ev.type === 'stale') log(`${ev.client} raced another edit (v${ev.clientVersion}, server v${ev.serverVersion}); rebasing`);
+    else if (ev.type === 'accepted') log(`server accepts ${ev.client} -> v${ev.version}`);
+    api.status?.();
+  };
+  api.serverVersion = () => hub.server.version();
+  api.quiescent = () => hub.isQuiescent() && [...clients.values()].every((c) => !c.offline);
+  api.groundTruth = () => hub.converged() !== false;
+
+  // Presence rides the same simulated network as the edits: the sender's
+  // latency to the hub, then each receiver's. An offline end keeps only the
+  // latest message, as a real presence channel would.
+  const presenceInbox = new Map(); // receiver id -> Map(sender id -> msg)
+  const presenceOutbox = new Map(); // sender id -> msg held while offline
+  const deliverPresence = (toId, msg) => {
+    const to = clients.get(toId);
+    to.book.receive(msg);
+    to.redraw();
+  };
+  const sendPresence = (fromId, msg) => {
+    const from = hub.clients.get(fromId);
+    setTimeout(() => {
+      if (from.offline) {
+        presenceOutbox.set(fromId, msg);
+        return;
+      }
+      for (const [toId, to] of hub.clients) {
+        if (toId === fromId) continue;
+        setTimeout(() => {
+          if (to.offline) {
+            if (!presenceInbox.has(toId)) presenceInbox.set(toId, new Map());
+            presenceInbox.get(toId).set(fromId, msg);
+          } else deliverPresence(toId, msg);
+        }, to.latency);
+      }
+    }, from.latency);
+  };
+
+  for (let i = 0; i < clientCount; i++) {
+    const id = NAMES[i].toLowerCase();
+    const author = i + 1;
+    getAuthor(author);
+    setAuthorName(author, NAMES[i]);
+    const color = authorColor(author);
+    const editor = new WgEditor();
+    editor.load(SEED, 0);
+    const client = {
+      id,
+      name: NAMES[i],
+      author,
+      color,
+      editor,
+      offline: false,
+      book: new PresenceBook(),
+      ui: column(id, NAMES[i], color, { latency: true }),
+    };
+    client.redraw = () => client.cursors?.set(client.book.local(editor).map((p) => ({ ...p })));
+    client.publish = throttle(() => {
+      const sel = client.view.getSelection();
+      const msg = client.book.outgoing(editor, sel.anchor, sel.head);
+      if (msg) sendPresence(id, { id, name: client.name, color: client.color, author, ...msg });
+    }, PRESENCE_THROTTLE_MS);
+    client.onLocalChange = () => {
+      hub.submit(id);
+      client.redraw();
+      client.publish();
+      api.status?.();
+    };
+    client.goOffline = (off) => {
+      hub.setOffline(id, off);
+      if (off) return;
+      const held = presenceOutbox.get(id);
+      presenceOutbox.delete(id);
+      if (held) sendPresence(id, held);
+      for (const msg of presenceInbox.get(id)?.values() ?? []) deliverPresence(id, msg);
+      presenceInbox.delete(id);
+    };
+    client.setLatency = (ms) => hub.setLatency(id, ms);
+    mountView(client);
+    hub.registerClient(id, {
+      editor: routeRemote(editor, () => client.view),
+      latency: initialLatency,
+      onRemote: (_mapped, _own, batch) => {
+        client.book.advance(editor.collabVersion() - batch.changes.length, batch.changes);
+        client.redraw();
+        client.publish();
+        api.status?.();
+      },
+    });
+    clients.set(id, client);
+  }
+
+  api.start = async () => {
+    for (const c of clients.values()) {
+      api.setLatency(c.id, initialLatency);
+      hub.startAutoSubmit(c.id, 150);
+    }
+    // A little formatting, made by Alice as ordinary edits so it travels to
+    // everyone. Block kinds only sync on the core; the mock leaves them out
+    // of collab.
+    const alice = clients.values().next().value;
+    const rows = alice.view.leaves;
+    const ed = alice.editor;
+    if (api.backend === 'wasm') ed.setBlockKind(rows[0].start, rows[0].start, 1, alice.author, Date.now());
+    const p = rows[1];
+    const at = p.text.indexOf('concurrent edits');
+    if (at >= 0) ed.toggleMark(p.start + at, p.start + at + 16, MARK_BOLD, true, alice.author, Date.now());
+    alice.view.refresh();
+    hub.submit(alice.id);
+  };
+}
+
+// --- wordgard-server over WebSocket ------------------------------------------
+
+function setupWs({ WgEditor, clients, api }) {
+  api.serverVersion = () => Math.max(0, ...[...clients.values()].map((c) => c.editor.collabVersion()));
+  api.quiescent = () => [...clients.values()].every((c) => c.transport.isQuiescent());
+  let serverHash = null;
+  api.groundTruth = () => serverHash === null || serverHash === clients.values().next().value.editor.docHash();
+  // The server's hash is the ground truth when the page can reach its API
+  // (same origin, or the server's own static pages).
+  const apiBase = wsUrl.replace(/^ws/, 'http').replace(/\/ws$/, '');
+  setInterval(async () => {
+    if (!api.quiescent()) return;
+    try {
+      const snap = await (await fetch(`${apiBase}/api/docs/${encodeURIComponent(docId)}`)).json();
+      const first = clients.values().next().value;
+      if (api.quiescent() && snap.version === first.editor.collabVersion()) serverHash = snap.hash;
+    } catch {
+      serverHash = null; // no API reachable: compare the editors on this page only
+    }
+  }, 1000);
+
+  for (let i = 0; i < clientCount; i++) {
+    const author = wsAuthor(i);
+    const name = params.get('name') ? `${params.get('name')}${clientCount > 1 ? ` ${i + 1}` : ''}` : `${NAMES[i]} ${author}`;
+    setAuthorName(author, name);
+    const color = authorColor(author);
+    const id = `c${i}`;
+    const editor = new WgEditor();
+    const client = { id, name, author, color, editor, offline: false, ui: column(id, name, color, { latency: false }) };
+    const seen = new Map(); // peer client id -> {obj, active}
+    client.redraw = () => {
+      const t = client.transport;
+      const now = Date.now();
+      // WsTransport replaces a peer's object on every presence message and
+      // mutates it in place when a batch moves it, so a new object is a move.
+      for (const p of t.peers.values()) {
+        const s = seen.get(p.client);
+        if (!s || s.obj !== p) seen.set(p.client, { obj: p, active: now });
+      }
+      for (const k of seen.keys()) if (!t.peers.has(k)) seen.delete(k);
+      client.cursors?.set(
+        t.remotePresence().map((p) => ({ id: p.client, name: p.name, color: p.color, anchor: p.anchor, head: p.head, active: seen.get(p.client)?.active })),
+      );
+    };
+    client.publish = () => {
+      const sel = client.view.getSelection();
+      client.transport.setPresence(sel.anchor, sel.head);
+    };
+    client.onLocalChange = () => {
+      client.transport.submit();
+      client.redraw();
+      api.status?.();
+    };
+    client.goOffline = (off) => client.transport.setOffline(off);
+    client.transport = new WsTransport({
+      url: wsUrl,
+      doc: docId,
+      editor: routeRemote(editor, () => client.view),
+      author,
+      name,
+      color,
+      onRemote: () => {
+        client.redraw();
+        api.status?.();
+      },
+      onReset: () => {
+        mountView(client);
+        client.redraw();
+      },
+      onPresence: () => client.redraw(),
+    });
+    client.transport.onEvent = (ev) => {
+      if (ev.type === 'status') log(`${name}: ${ev.status}`);
+      else if (ev.type === 'stale') log(`${name} raced another edit; rebasing`);
+      api.status?.();
+    };
+    clients.set(id, client);
+  }
+
+  api.start = async () => {
+    for (const c of clients.values()) c.transport.connect();
+    await Promise.all([...clients.values()].map((c) => c.transport.ready()));
+    for (const c of clients.values()) if (!c.view) mountView(c);
+  };
+}
+
+main();

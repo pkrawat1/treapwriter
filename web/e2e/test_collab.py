@@ -1,0 +1,320 @@
+"""Real-time collaboration in the DOM view (dom-collab.html): concurrent
+typing converges, local carets and IME compositions survive remote edits,
+peers' carets follow them, and offline edits merge on reconnect."""
+import os
+import re
+import subprocess
+import time
+
+from harness import test, eq, run, BASE
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+SERVER = os.path.join(REPO, 'target', 'debug', 'wordgard-server')
+
+PARA2 = 'Each '
+PARA3 = 'Move the'
+
+
+def open_collab(page, backend, query=''):
+    q = '&'.join(x for x in ['backend=mock' if backend == 'mock' else '', query] if x)
+    page.goto(f'{BASE}/dom-collab.html?{q}')
+    page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    # Alice's seed formatting has reached everyone.
+    page.wait_for_function('wgc.converged()', timeout=10000)
+    return page
+
+
+def leaf(page, client, prefix):
+    row = page.evaluate("""(a) => {
+      const r = wgc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.prefix));
+      return r ? { start: r.start, len: r.len, text: r.text } : null;
+    }""", {'client': client, 'prefix': prefix})
+    assert row, f'{client}: no leaf with {prefix!r}'
+    return row
+
+
+def place(page, client, prefix, off, head=None):
+    """Focuses `client`'s editor with the caret `off` units into the leaf
+    containing `prefix` (None: its end), or a selection to `head`."""
+    r = leaf(page, client, prefix)
+    pos = r['start'] + (r['len'] if off is None else off)
+    end = pos if head is None else r['start'] + head
+    page.evaluate("""(a) => { const v = wgc.clients.get(a.client).view; v.focus(); v.setSelection(a.pos, a.end); }""",
+                  {'client': client, 'pos': pos, 'end': end})
+    return pos
+
+
+def texts(page, client):
+    return page.evaluate("(id) => wgc.clients.get(id).view.leaves.map((r) => r.text)", client)
+
+
+def wait_converged(page, timeout=15000):
+    page.wait_for_function('wgc.converged()', timeout=timeout)
+    hashes = page.evaluate('wgc.hashes()')
+    eq(len(set(hashes)), 1, 'every editor has the same document')
+    eq(page.evaluate("document.getElementById('convergence-badge').textContent"), 'converged')
+
+
+def dom_caret(page, client):
+    """The DOM selection's head mapped back through `client`'s view."""
+    return page.evaluate("""(id) => {
+      const s = document.getSelection();
+      return wgc.clients.get(id).view.domToPos(s.focusNode, s.focusOffset);
+    }""", client)
+
+
+@test
+def concurrent_typing_converges(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=400')
+    place(p, 'alice', PARA2, None)
+    p.keyboard.type(' Alice was here.', delay=5)
+    place(p, 'bob', PARA2, 0)
+    p.keyboard.type('Bob first. ', delay=5)
+    # Neither has seen the other's text yet: the edits really are concurrent.
+    assert 'Alice was here' not in ' '.join(texts(p, 'bob'))
+    assert 'Bob first' not in ' '.join(texts(p, 'alice'))
+    wait_converged(p)
+    para = leaf(p, 'alice', PARA2)['text']
+    assert para.startswith('Bob first. Each column'), para
+    assert para.endswith('Alice was here.'), para
+    eq(texts(p, 'alice'), texts(p, 'bob'))
+    # The DOM shows the model in both columns.
+    for c in ('alice', 'bob'):
+        dom = p.evaluate("(id) => document.getElementById(id + '-editor').innerText", c)
+        assert 'Bob first. Each column' in dom and 'Alice was here.' in dom, dom
+
+
+@test
+def remote_edit_above_keeps_caret_on_its_character(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    pos = place(p, 'bob', PARA3, 9)
+    before = leaf(p, 'bob', PARA3)['text']
+    at = 9
+    # Alice adds a word to the heading and a whole paragraph above Bob.
+    a1 = leaf(p, 'alice', 'Collaborating')['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Live ')", {'at': a1})
+    a2 = leaf(p, 'alice', PARA2)['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'A brand new paragraph.\\n')", {'at': a2})
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text === 'A brand new paragraph.')", timeout=5000)
+    r = leaf(p, 'bob', PARA3)
+    eq(r['text'], before)
+    sel = p.evaluate("wgc.clients.get('bob').view.getSelection()")
+    eq(sel, {'anchor': r['start'] + at, 'head': r['start'] + at}, 'the model caret moved with the text')
+    eq(dom_caret(p, 'bob'), r['start'] + at, 'the DOM caret moved with the text')
+    assert sel['head'] > pos
+    eq(p.evaluate("document.activeElement.id"), 'bob-editor', 'focus stays with Bob')
+    # Typing lands on the same character as before.
+    p.keyboard.type('Z')
+    eq(leaf(p, 'bob', PARA3)['text'], before[:at] + 'Z' + before[at:])
+    wait_converged(p)
+
+
+@test
+def remote_edit_in_the_same_block_keeps_caret_and_selection(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    place(p, 'bob', PARA3, 9, 14)
+    before = leaf(p, 'bob', PARA3)['text']
+    a = leaf(p, 'alice', PARA3)['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, '>> ')", {'at': a})
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('>> Move'))", timeout=5000)
+    r = leaf(p, 'bob', PARA3)
+    sel = p.evaluate("wgc.clients.get('bob').view.getSelection()")
+    eq(sel, {'anchor': r['start'] + 12, 'head': r['start'] + 17})
+    eq(p.evaluate("document.getSelection().toString()"), before[9:14], 'the same text stays selected')
+    # The rerender touched only the edited block.
+    eq(p.evaluate("wgc.clients.get('bob').view.stats.rebuiltLeaves"), 1)
+
+
+@test
+def remote_caret_follows_the_peer(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    caret_gap = """(a) => {
+      const bob = wgc.clients.get('bob');
+      const els = bob.cursors.els.get('alice');
+      if (!els || els.box.hidden) return null;
+      const r = els.caret.getBoundingClientRect();
+      const row = bob.view.leaves.find((r) => r.text.includes(a.prefix));
+      const pt = bob.view.posToDom(row.start + a.off);
+      const range = document.createRange();
+      range.setStart(pt.node, pt.offset);
+      const want = range.getClientRects()[0];
+      return Math.abs(r.left + 1 - want.left) + Math.abs(r.top - want.top);
+    }"""
+    place(p, 'alice', PARA2, 5)
+    p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 5}}) !== null && ({caret_gap})({{prefix: "{PARA2}", off: 5}}) < 2', timeout=5000)
+    info = p.evaluate("""(() => {
+      const els = wgc.clients.get('bob').cursors.els.get('alice');
+      return { name: els.flag.textContent, flagged: els.box.classList.contains('flagged'),
+               color: getComputedStyle(els.caret).backgroundColor, layerEditable: els.box.closest('[contenteditable=true]') === null };
+    })()""")
+    eq(info['name'], 'Alice')
+    assert info['flagged'], 'an active peer shows the name flag'
+    assert info['color'] not in ('', 'rgba(0, 0, 0, 0)'), info
+    assert info['layerEditable'], 'the overlay is outside the editable root'
+    # Alice types: her caret in Bob's column moves along with her text.
+    p.keyboard.type('xyz')
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('Each xyzcolumn'))", timeout=5000)
+    p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 8}}) < 2', timeout=5000)
+    # A selection shows as highlight rectangles, and Bob's own selection is untouched.
+    place(p, 'bob', PARA3, 0)
+    place(p, 'alice', PARA2, 0, 40)
+    p.wait_for_function("wgc.clients.get('bob').cursors.els.get('alice').sels.length > 0", timeout=5000)
+    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['anchor'], leaf(p, 'bob', PARA3)['start'])
+    # Bob's own edits above move Alice's caret too (through his unconfirmed text).
+    place(p, 'alice', PARA2, 8)
+    p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 8}}) < 2', timeout=5000)
+    p.evaluate("wgc.setOffline('bob', true)")
+    b = leaf(p, 'bob', PARA2)['start']
+    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, 'QQ')", {'at': b})
+    p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 10}}) < 2', timeout=5000)
+    p.evaluate("wgc.setOffline('bob', false)")
+    wait_converged(p)
+
+
+@test
+def idle_peers_lose_flag_then_caret(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0&flagMs=300&idleMs=900')
+    place(p, 'alice', PARA2, 3)
+    box = "wgc.clients.get('bob').cursors.els.get('alice')"
+    p.wait_for_function(f"{box} && !{box}.box.hidden && {box}.box.classList.contains('flagged')", timeout=3000)
+    p.wait_for_function(f"!{box}.box.classList.contains('flagged') && !{box}.box.hidden", timeout=3000)
+    p.wait_for_function(f"{box}.box.hidden", timeout=3000)
+    place(p, 'alice', PARA2, 6)
+    p.wait_for_function(f"!{box}.box.hidden && {box}.box.classList.contains('flagged')", timeout=3000)
+
+
+def cdp(page):
+    return page.context.new_cdp_session(page)
+
+
+@test
+def ime_composition_survives_remote_edits(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    place(p, 'bob', PARA3, 9)
+    before = leaf(p, 'bob', PARA3)['text']
+    p.evaluate(f"window.__el = wgc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
+    s = cdp(p)
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    s.send('Input.imeSetComposition', {'text': 'にほ', 'selectionStart': 2, 'selectionEnd': 2})
+    assert p.evaluate("!!wgc.clients.get('bob').view.composing")
+    # Alice edits the same block before the composition, and the heading.
+    a = leaf(p, 'alice', PARA3)['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'AA ')", {'at': a})
+    h = leaf(p, 'alice', 'Collaborating')['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
+    p.wait_for_function("wgc.clients.get('bob').editor.textContent(0, wgc.clients.get('bob').editor.len()).includes('Top Collab')", timeout=5000)
+    mid = p.evaluate("""(() => {
+      const bob = wgc.clients.get('bob');
+      return { composing: !!bob.view.composing, same: window.__el.isConnected && window.__el === bob.view.leaves.find((r) => r.text.includes('Move the')).el,
+               dom: window.__el.textContent, heading: document.querySelector('#bob-editor h1')?.textContent ?? '' };
+    })()""")
+    assert mid['composing'], 'the composition is still running'
+    assert mid['same'], 'the composing block element was neither replaced nor moved'
+    eq(mid['dom'], before[:9] + 'にほ' + before[9:], 'the composing block waits for compositionend')
+    assert mid['heading'].startswith('Top ') or ed.backend == 'mock', mid
+    s.send('Input.imeSetComposition', {'text': 'にほん', 'selectionStart': 3, 'selectionEnd': 3})
+    s.send('Input.insertText', {'text': '日本'})
+    want = 'AA ' + before[:9] + '日本' + before[9:]
+    r = leaf(p, 'bob', PARA3)
+    eq(r['text'], want, 'the commit lands after the remote text, nothing reverted')
+    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['head'], r['start'] + 3 + 9 + 2)
+    eq(p.evaluate("window.__el.isConnected ? window.__el.textContent : document.querySelector('#bob-editor').innerText"), want)
+    eq(dom_caret(p, 'bob'), r['start'] + 3 + 9 + 2)
+    wait_converged(p)
+    eq(leaf(p, 'alice', PARA3)['text'], want)
+    # One undo removes the committed text only.
+    p.keyboard.press('Meta+z' if os.uname().sysname == 'Darwin' else 'Control+z')
+    eq(leaf(p, 'bob', PARA3)['text'], 'AA ' + before)
+
+
+@test
+def offline_then_online_converges(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    p.evaluate("wgc.setOffline('bob', true)")
+    place(p, 'alice', PARA2, None)
+    p.keyboard.type(' Alice online.')
+    place(p, 'bob', PARA3, None)
+    p.keyboard.type(' Bob offline.')
+    p.keyboard.press('Enter')
+    p.keyboard.type('Bob new line.')
+    time.sleep(0.5)
+    assert 'Alice online.' not in leaf(p, 'bob', PARA2)['text']
+    assert not p.evaluate('wgc.converged()')
+    eq(p.evaluate("document.getElementById('convergence-badge').textContent"), 'syncing')
+    p.evaluate("wgc.setOffline('bob', false)")
+    wait_converged(p)
+    eq(texts(p, 'alice'), texts(p, 'bob'))
+    assert leaf(p, 'bob', PARA2)['text'].endswith('Alice online.')
+    assert 'Bob new line.' in texts(p, 'alice')
+
+
+@test
+def three_clients_converge(ed):
+    p = open_collab(ed.page, ed.backend, 'clients=3&latency=150')
+    for who, word in (('alice', ' one'), ('bob', ' two'), ('carol', ' three')):
+        place(p, who, PARA2, None)
+        p.keyboard.type(word)
+    wait_converged(p)
+    para = leaf(p, 'carol', PARA2)['text']
+    for w in ('one', 'two', 'three'):
+        assert w in para, para
+
+
+def start_server():
+    if not os.path.exists(SERVER):
+        env = dict(os.environ, SDKROOT=os.environ.get('SDKROOT', '/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk'))
+        subprocess.run(['cargo', 'build', '-q', '-p', 'wordgard-server'], cwd=REPO, env=env, check=True)
+    proc = subprocess.Popen([SERVER, '--port', '0', '--web', os.path.join(REPO, 'web')], stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline()
+    m = re.search(r'http://([\d.]+:\d+)', line)
+    assert m, f'server said {line!r}'
+    return proc, m.group(1)
+
+
+@test(backends=['wasm'])
+def two_pages_over_the_server_converge(ed):
+    proc, host = start_server()
+    try:
+        doc = f'e2e-{int(time.time() * 1000)}'
+        q = f'clients=1&ws=ws://{host}/ws&doc={doc}'
+        pages = []
+        for i, name in enumerate(('Ann', 'Ben')):
+            pg = ed.page if i == 0 else ed.page.context.new_page()
+            pg.on('pageerror', lambda e: ed.errors.append(str(e)))
+            pg.goto(f'http://{host}/dom-collab.html?{q}&author={10 + i}&name={name}')
+            pg.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+            pages.append(pg)
+        a, b = pages
+        a.wait_for_function('wgc.clients.get("c0").view.leaves.length > 0')
+        # Both type at the end of the seed text at the same time.
+        a.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); const l = v.leaves[v.leaves.length - 1]; v.setSelection(l.start + l.len); })()""")
+        b.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); const l = v.leaves[0]; v.setSelection(l.start); })()""")
+        for k in range(6):
+            a.keyboard.type(f'a{k}')
+            b.keyboard.type(f'b{k}')
+        for pg in pages:
+            pg.wait_for_function('wgc.converged()', timeout=10000)
+        ha, hb = a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]')
+        eq(ha, hb, 'both pages hold the same document')
+        ta = a.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.text).join('\\n')")
+        assert 'a0a1a2a3a4a5' in ta and 'b0b1b2b3b4b5' in ta, ta
+        # The peer's caret is drawn in each page.
+        for pg in pages:
+            pg.wait_for_function("wgc.clients.get('c0').cursors.els.size === 1 && ![...wgc.clients.get('c0').cursors.els.values()][0].box.hidden", timeout=5000)
+        # Ben goes offline, both edit, Ben comes back.
+        b.evaluate("wgc.setOffline('c0', true)")
+        a.keyboard.type(' online')
+        b.keyboard.type(' offline')
+        time.sleep(0.3)
+        b.evaluate("wgc.setOffline('c0', false)")
+        for pg in pages:
+            pg.wait_for_function('wgc.converged()', timeout=10000)
+        eq(a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]'))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    run()

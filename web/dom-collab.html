@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>wordgard-rust: DOM view collaboration</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="dom.css" />
+<link rel="stylesheet" href="dom-collab.css" />
+<link rel="icon" href="data:," />
+
+<div class="toolbar" role="toolbar" aria-label="Collaboration">
+  <span class="badge" id="backend-badge">backend: loading</span>
+  <span class="badge" id="mode-badge"></span>
+  <div class="sep"></div>
+  <span class="stats">server v<b id="server-version">0</b></span>
+  <span class="convergence-badge pending" id="convergence-badge" role="status">checking</span>
+  <div class="spacer"></div>
+  <a class="badge" href="dom.html">Single editor</a>
+</div>
+
+<main class="collab-columns" id="columns"></main>
+
+<details class="collab-log">
+  <summary>Event log</summary>
+  <pre id="event-log" aria-live="off"></pre>
+</details>
+
+<script type="module" src="src/dom/collab-demo.js"></script>
