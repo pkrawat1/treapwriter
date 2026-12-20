@@ -56,6 +56,22 @@ pub enum Step {
         value: Option<String>,
         prev: Option<String>,
     },
+    /// Set (`Some`) or remove (`None`) one valued inline mark (see
+    /// [`crate::marks::attr`]) over a live range. Maps exactly like `Mark`:
+    /// it shrinks over deletions, splits around foreign insertions, and one
+    /// key resolves last-writer-wins by server order. `prev` is the key's
+    /// runs over `[from, to)` before the step, so undo restores exactly.
+    ///
+    /// Unlike `Mark`'s `on`, a value cannot be flipped, so a `MarkAttr` is
+    /// its own inverse record: an undo entry restores `prev` and a redo
+    /// entry re-applies `value`, which one depending on the stack it sits on.
+    MarkAttr {
+        from: usize,
+        to: usize,
+        key: String,
+        value: Option<String>,
+        prev: Vec<(usize, Option<String>)>,
+    },
 }
 
 impl Step {
@@ -63,7 +79,7 @@ impl Step {
     pub fn is_empty(&self) -> bool {
         match self {
             Step::Replace(cs) => cs.is_empty(),
-            Step::Mark { from, to, .. } => from >= to,
+            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => from >= to,
             // A Block always targets exactly one line.
             Step::Block { .. } | Step::BlockAttr { .. } => false,
         }
@@ -111,6 +127,7 @@ impl Step {
                 value: prev.clone(),
                 prev: value.clone(),
             },
+            Step::MarkAttr { .. } => self.clone(),
         }
     }
 
@@ -136,6 +153,8 @@ impl Step {
     ///   of the same node; neither moves text nor conflicts with the other).
     /// - `BlockAttr` maps like `Block`, its same-slot rule keyed by open
     ///   token and attribute key; every other pairing with it is a clone.
+    /// - `MarkAttr` maps like `Mark`, its overlap rule keyed by attribute
+    ///   key; every other pairing with it is a clone.
     pub fn map(&self, over: &Step, before: bool) -> Vec<Step> {
         match (self, over) {
             (Step::Replace(a), Step::Replace(b)) => vec![Step::Replace(a.map(b, before))],
@@ -148,7 +167,16 @@ impl Step {
                     prev,
                 },
                 Step::Replace(b),
-            ) => map_mark_over_replace(*from, *to, *mark, *on, prev, b),
+            ) => map_range_over_replace(*from, *to, prev, false, b)
+                .into_iter()
+                .map(|(from, to, prev)| Step::Mark {
+                    from,
+                    to,
+                    mark: *mark,
+                    on: *on,
+                    prev,
+                })
+                .collect(),
             (
                 Step::Mark {
                     from,
@@ -202,6 +230,50 @@ impl Step {
                     None => vec![],
                 }
             }
+            (
+                Step::MarkAttr {
+                    from,
+                    to,
+                    key,
+                    value,
+                    prev,
+                },
+                Step::Replace(b),
+            ) => map_range_over_replace(*from, *to, prev, None, b)
+                .into_iter()
+                .map(|(from, to, prev)| Step::MarkAttr {
+                    from,
+                    to,
+                    key: key.clone(),
+                    value: value.clone(),
+                    prev,
+                })
+                .collect(),
+            // Same last-writer-wins rule as `map_mark_over_mark`, per key.
+            (
+                Step::MarkAttr {
+                    from,
+                    to,
+                    key,
+                    value,
+                    prev,
+                },
+                Step::MarkAttr {
+                    from: ofrom,
+                    to: oto,
+                    key: okey,
+                    ..
+                },
+            ) if before && key == okey => subtract_range(*from, *to, *ofrom, *oto)
+                .into_iter()
+                .map(|(s, e)| Step::MarkAttr {
+                    from: s,
+                    to: e,
+                    key: key.clone(),
+                    value: value.clone(),
+                    prev: slice_runs(prev, s - from, e - from, None),
+                })
+                .collect(),
             // Same last-writer-wins rule as `map_block_over_block`, per key.
             (
                 Step::BlockAttr { open_pos, key, .. },
@@ -212,9 +284,10 @@ impl Step {
                 },
             ) if before && open_pos == oopen_pos && key == okey => vec![],
             // `over` moves no text → self's positions are unchanged.
-            (_, Step::Mark { .. }) | (_, Step::Block { .. }) | (_, Step::BlockAttr { .. }) => {
-                vec![self.clone()]
-            }
+            (_, Step::Mark { .. })
+            | (_, Step::Block { .. })
+            | (_, Step::BlockAttr { .. })
+            | (_, Step::MarkAttr { .. }) => vec![self.clone()],
         }
     }
 }
@@ -308,9 +381,7 @@ fn map_mark_over_mark(
     omark: u8,
     before: bool,
 ) -> Vec<Step> {
-    let overlap_s = from.max(ofrom);
-    let overlap_e = to.min(oto);
-    if !before || mark != omark || overlap_s >= overlap_e {
+    if !before || mark != omark {
         return vec![Step::Mark {
             from,
             to,
@@ -319,22 +390,29 @@ fn map_mark_over_mark(
             prev: prev.to_vec(),
         }];
     }
-    // Subtract [ofrom, oto) from [from, to): 0..2 surviving segments.
-    let mut out = Vec::new();
-    let mut emit = |s: usize, e: usize| {
-        if s < e {
-            out.push(Step::Mark {
-                from: s,
-                to: e,
-                mark,
-                on,
-                prev: slice_bits(prev, s - from, e - from),
-            });
-        }
-    };
-    emit(from, overlap_s);
-    emit(overlap_e, to);
-    out
+    subtract_range(from, to, ofrom, oto)
+        .into_iter()
+        .map(|(s, e)| Step::Mark {
+            from: s,
+            to: e,
+            mark,
+            on,
+            prev: slice_runs(prev, s - from, e - from, false),
+        })
+        .collect()
+}
+
+/// `[from, to)` minus `[ofrom, oto)`: the 0 to 2 non-empty pieces left.
+fn subtract_range(from: usize, to: usize, ofrom: usize, oto: usize) -> Vec<(usize, usize)> {
+    let overlap_s = from.max(ofrom);
+    let overlap_e = to.min(oto);
+    if overlap_s >= overlap_e {
+        return if from < to { vec![(from, to)] } else { vec![] };
+    }
+    [(from, overlap_s), (overlap_e, to)]
+        .into_iter()
+        .filter(|(s, e)| s < e)
+        .collect()
 }
 
 /// Map `step` to apply after the successive list `overs` (each is authority in
@@ -389,34 +467,31 @@ pub fn rebase_lists(a: &[Step], b: &[Step], a_before: bool) -> (Vec<Step>, Vec<S
     (a_cur, b_out)
 }
 
-/// Remap a `Mark` step's range through a `Replace` change, emitting one `Mark`
-/// step per surviving contiguous segment (see [`Step::map`]).
-fn map_mark_over_replace(
+/// `(from, to, prev)`: one surviving piece of a mapped range step.
+type Segment<T> = (usize, usize, Vec<(usize, T)>);
+
+/// Remap a range step's `[from, to)` through a `Replace` change, returning
+/// each surviving contiguous segment with its slice of `prev` (see
+/// [`Step::map`]). `pad` fills `prev` where it was recorded short.
+fn map_range_over_replace<T: Clone + PartialEq>(
     from: usize,
     to: usize,
-    mark: u8,
-    on: bool,
-    prev: &[(usize, bool)],
+    prev: &[(usize, T)],
+    pad: T,
     over: &ChangeSet,
-) -> Vec<Step> {
-    let mut out: Vec<Step> = Vec::new();
+) -> Vec<Segment<T>> {
+    let mut out = Vec::new();
     let mut old_pos = 0usize; // position in over's base doc
     let mut new_pos = 0usize; // position in over's result doc
     let mut seg_start: Option<usize> = None; // new-doc start of the open segment
     let mut seg_end = 0usize; // new-doc end (exclusive) of the open segment
-    let mut seg_prev: Vec<(usize, bool)> = Vec::new();
+    let mut seg_prev: Vec<(usize, T)> = Vec::new();
 
     macro_rules! close_segment {
         () => {
             if let Some(s) = seg_start.take() {
                 if seg_end > s && !seg_prev.is_empty() {
-                    out.push(Step::Mark {
-                        from: s,
-                        to: seg_end,
-                        mark,
-                        on,
-                        prev: std::mem::take(&mut seg_prev),
-                    });
+                    out.push((s, seg_end, std::mem::take(&mut seg_prev)));
                 } else {
                     seg_prev.clear();
                 }
@@ -443,9 +518,8 @@ fn map_mark_over_replace(
                         }
                     }
                     // prev slice for old offsets [s-from, e-from).
-                    let slice = slice_bits(prev, s - from, e - from);
-                    for (len, bit) in slice {
-                        push_bit(&mut seg_prev, len, bit);
+                    for (len, v) in slice_runs(prev, s - from, e - from, pad.clone()) {
+                        push_run(&mut seg_prev, len, v);
                     }
                     seg_end = ne;
                 }
@@ -469,42 +543,47 @@ fn map_mark_over_replace(
     out
 }
 
-/// Slice a bit-run list to `[start, end)`, coalesced; pads missing tail with
-/// `false` (a range never styled falls outside recorded runs).
-fn slice_bits(runs: &[(usize, bool)], start: usize, end: usize) -> Vec<(usize, bool)> {
-    let mut out: Vec<(usize, bool)> = Vec::new();
+/// Slice a run list to `[start, end)`, coalesced; pads a missing tail with
+/// `pad` (a range never styled falls outside recorded runs).
+fn slice_runs<T: Clone + PartialEq>(
+    runs: &[(usize, T)],
+    start: usize,
+    end: usize,
+    pad: T,
+) -> Vec<(usize, T)> {
+    let mut out: Vec<(usize, T)> = Vec::new();
     if end <= start {
         return out;
     }
     let mut pos = 0usize;
-    for &(len, bit) in runs {
+    for (len, v) in runs {
         if pos >= end {
             break;
         }
         let s = pos.max(start);
         let e = (pos + len).min(end);
         if e > s {
-            push_bit(&mut out, e - s, bit);
+            push_run(&mut out, e - s, v.clone());
         }
         pos += len;
     }
     if pos < end {
-        push_bit(&mut out, end - pos.max(start), false);
+        push_run(&mut out, end - pos.max(start), pad);
     }
     out
 }
 
-fn push_bit(out: &mut Vec<(usize, bool)>, len: usize, on: bool) {
+fn push_run<T: PartialEq>(out: &mut Vec<(usize, T)>, len: usize, v: T) {
     if len == 0 {
         return;
     }
     if let Some(last) = out.last_mut() {
-        if last.1 == on {
+        if last.1 == v {
             last.0 += len;
             return;
         }
     }
-    out.push((len, on));
+    out.push((len, v));
 }
 
 // ---------------------------------------------------------------------------
@@ -541,11 +620,22 @@ struct BlockAttrWire {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct MarkAttrWire {
+    from: usize,
+    to: usize,
+    key: String,
+    value: Option<String>,
+    prev: Vec<(usize, Option<String>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum StepWire {
     Replace(ChangeSet),
     Mark(MarkWire),
     Block(BlockWire),
     BlockAttr(BlockAttrWire),
+    MarkAttr(MarkAttrWire),
 }
 
 impl Serialize for Step {
@@ -585,6 +675,19 @@ impl Serialize for Step {
                 value: value.clone(),
                 prev: prev.clone(),
             }),
+            Step::MarkAttr {
+                from,
+                to,
+                key,
+                value,
+                prev,
+            } => StepWire::MarkAttr(MarkAttrWire {
+                from: *from,
+                to: *to,
+                key: key.clone(),
+                value: value.clone(),
+                prev: prev.clone(),
+            }),
         };
         w.serialize(s)
     }
@@ -611,6 +714,13 @@ impl<'de> Deserialize<'de> for Step {
                 key: b.key,
                 value: b.value,
                 prev: b.prev,
+            },
+            StepWire::MarkAttr(m) => Step::MarkAttr {
+                from: m.from,
+                to: m.to,
+                key: m.key,
+                value: m.value,
+                prev: m.prev,
             },
         })
     }
@@ -905,6 +1015,82 @@ mod tests {
         assert_eq!(
             json,
             r#"{"blockAttr":{"openPos":7,"key":"checked","value":"true","prev":null}}"#
+        );
+        let back: Step = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, step);
+    }
+
+    fn mark_attr(
+        from: usize,
+        to: usize,
+        value: Option<&str>,
+        prev: &[(usize, Option<&str>)],
+    ) -> Step {
+        Step::MarkAttr {
+            from,
+            to,
+            key: "link".into(),
+            value: value.map(Into::into),
+            prev: prev.iter().map(|&(l, v)| (l, v.map(Into::into))).collect(),
+        }
+    }
+
+    #[test]
+    fn mark_attr_is_its_own_inverse_record() {
+        let s = mark_attr(1, 4, Some("x"), &[(3, None)]);
+        assert_eq!(s.invert(), s);
+        assert!(mark_attr(2, 2, None, &[]).is_empty());
+    }
+
+    #[test]
+    fn mark_attr_over_replace_splits_around_an_insert_and_slices_prev() {
+        // "abcdef": link [1, 5) over prev [None, None, Some(y), Some(y)].
+        let s = mark_attr(1, 5, Some("x"), &[(2, None), (2, Some("y"))]);
+        let over = Step::Replace(ChangeSet::replace(6, 3, 3, "QQ"));
+        assert_eq!(
+            s.map(&over, false),
+            vec![
+                mark_attr(1, 3, Some("x"), &[(2, None)]),
+                mark_attr(5, 7, Some("x"), &[(2, Some("y"))]),
+            ]
+        );
+    }
+
+    #[test]
+    fn mark_attr_same_key_overlap_drops_only_when_before() {
+        let a = mark_attr(0, 6, Some("x"), &[(6, None)]);
+        let b = mark_attr(2, 4, Some("y"), &[(2, None)]);
+        assert_eq!(
+            a.map(&b, true),
+            vec![
+                mark_attr(0, 2, Some("x"), &[(2, None)]),
+                mark_attr(4, 6, Some("x"), &[(2, None)]),
+            ]
+        );
+        assert_eq!(a.map(&b, false), vec![a.clone()]);
+        let mut other_key = b.clone();
+        if let Step::MarkAttr { key, .. } = &mut other_key {
+            *key = "color".into();
+        }
+        assert_eq!(a.map(&other_key, true), vec![a.clone()]);
+        let bold = Step::Mark {
+            from: 0,
+            to: 6,
+            mark: 1,
+            on: true,
+            prev: vec![(6, false)],
+        };
+        assert_eq!(a.map(&bold, true), vec![a.clone()]);
+        assert_eq!(bold.map(&a, true), vec![bold.clone()]);
+    }
+
+    #[test]
+    fn serde_mark_attr_round_trip() {
+        let step = mark_attr(2, 5, Some("https://x"), &[(1, None), (2, Some("y"))]);
+        let json = serde_json::to_string(&step).unwrap();
+        assert_eq!(
+            json,
+            r#"{"markAttr":{"from":2,"to":5,"key":"link","value":"https://x","prev":[[1,null],[2,"y"]]}}"#
         );
         let back: Step = serde_json::from_str(&json).unwrap();
         assert_eq!(back, step);

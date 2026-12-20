@@ -21,13 +21,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::authorship::{AuthorTree, Deletion};
+use crate::authorship::{AuthorTree, Deletion, StyledRun};
 use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::history::History;
-use crate::marks::{mark_name, Marks};
+use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::Step;
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
@@ -44,7 +44,11 @@ pub const MAX_DEPTH: usize = 16;
 pub struct BlockData {
     pub kind: BlockKind,
     pub text: String,
+    /// `(len, author, marks)` runs, split wherever any of those or the
+    /// valued marks change.
     pub spans: Vec<(u32, AuthorId, u8)>,
+    /// Each span's valued marks, parallel to `spans`.
+    pub span_attrs: Vec<MarkAttrs>,
     /// Nesting depth (0 = top level) — sentinel-open depth at this block's
     /// open token, per the wire spec so a renderer can reconstruct
     /// TABLE > ROW > CELL > … containment without re-scanning the rope.
@@ -99,6 +103,12 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
 fn block_attr_allowed(key: &str, value: Option<&str>) -> bool {
     crate::block::attr::KEYS.contains(&key)
         && value.map_or(true, |v| crate::block::attr::valid(key, v))
+}
+
+/// Whether the editor's own setters accept `value` for valued mark `key`.
+fn mark_attr_allowed(key: &str, value: Option<&str>) -> bool {
+    crate::marks::attr::KEYS.contains(&key)
+        && value.map_or(true, |v| crate::marks::attr::valid(key, v))
 }
 
 /// The block-structure index, valid while `revision == doc_revision`.
@@ -716,7 +726,7 @@ impl Editor {
     fn clear_cell_text(&mut self, lo: usize, hi: usize, author: AuthorId, time_ms: f64) -> bool {
         let runs = self.cell_text_runs(lo, hi);
         for &(a, b) in runs.iter().rev() {
-            self.apply_edit_inner(a, b, "", author, time_ms, None);
+            self.apply_edit_inner(a, b, "", author, time_ms, None, None);
         }
         !runs.is_empty()
     }
@@ -825,7 +835,7 @@ impl Editor {
 
     /// Undo-direction steps that put back what deleting `[from, to)` destroys
     /// beyond its text: the kind and attributes of every block whose open
-    /// token is in the range, and every mark bit set on it. The `Replace`
+    /// token is in the range, and every mark bit and valued mark set on it. The `Replace`
     /// inverse alone cannot, because `apply_change` gives every re-inserted
     /// open token the PARAGRAPH default and re-inserted text no marks (kinds
     /// and marks only travel as their own steps, so peers converge).
@@ -859,6 +869,24 @@ impl Editor {
                     prev: PARAGRAPH,
                 });
             }
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for run in self.authors.project_styled(from, to) {
+            for key in run.attrs.iter().flat_map(|m| m.keys()) {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
+        }
+        for key in keys {
+            let prev = self.authors.attr_runs(from, to, &key);
+            steps.push(Step::MarkAttr {
+                from,
+                to,
+                key,
+                value: None,
+                prev,
+            });
         }
         for (open_pos, attrs) in self.blocks.attrs_in_range(from, to) {
             for (key, value) in attrs {
@@ -1171,11 +1199,30 @@ impl Editor {
         time_ms: f64,
         marks: Option<u8>,
     ) -> usize {
+        self.apply_edit_styled(from, to, text, author, time_ms, marks, None)
+    }
+
+    /// [`Editor::apply_edit`] that also says the inserted text's valued
+    /// marks: `Some(attrs)` is exact (keys the editor does not accept, or
+    /// malformed values, are dropped), `None` inherits them from the text
+    /// around the insertion as [`Editor::mark_attrs_at`] reports, so typing
+    /// inside a link stays linked and typing at its edge does not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_edit_styled(
+        &mut self,
+        from: usize,
+        to: usize,
+        text: &str,
+        author: AuthorId,
+        time_ms: f64,
+        marks: Option<u8>,
+        attrs: Option<&BTreeMap<String, String>>,
+    ) -> usize {
         // A caller's own open group already decides what one press undoes.
         let caller_grouping = self.history.is_grouping();
         let generation = self.history.generation();
         self.begin_undo_group();
-        let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks);
+        let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         self.end_undo_group();
         if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
@@ -1258,6 +1305,7 @@ impl Editor {
         self.history.set_limit(limit);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_edit_inner(
         &mut self,
         from: usize,
@@ -1266,6 +1314,7 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
         marks: Option<u8>,
+        attrs: Option<&BTreeMap<String, String>>,
     ) -> Option<EditShape> {
         let from = self.doc.snap(from);
         let to = self.doc.snap(to).max(from);
@@ -1379,6 +1428,14 @@ impl Editor {
         let resolved = match marks {
             Some(m) => m & Marks::ALL,
             None => self.inherit_marks(from, to),
+        };
+        let resolved_attrs: Vec<(String, String)> = match attrs {
+            Some(a) => a
+                .iter()
+                .filter(|(k, v)| mark_attr_allowed(k, Some(v)))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            None => self.inherit_attrs(from, to).into_iter().collect(),
         };
 
         // Decide the kind any block(s) this edit creates should get, read
@@ -1508,6 +1565,12 @@ impl Editor {
                 }
             }
         }
+        if ins_len > 0 {
+            for (key, value) in &resolved_attrs {
+                let to = from + ins_len;
+                self.apply_mark_attr_internal(from, to, key, Some(value), author, time_ms, false);
+            }
+        }
         Some(shape)
     }
 
@@ -1581,6 +1644,68 @@ impl Editor {
         self.last_time = time_ms;
         if log {
             self.push_log_mark(from, to, mark, on, author, time_ms);
+        }
+    }
+
+    /// Set (`Some`) or remove (`None`) valued inline mark `key` (see
+    /// [`crate::marks::attr`]) over `[from, to)`, attributed to `author`, as
+    /// one undo press. Unknown keys, malformed values and changes that
+    /// change nothing are ignored. Positions are snapped like
+    /// [`Editor::apply_edit`].
+    pub fn set_mark_attr(
+        &mut self,
+        from: usize,
+        to: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        let from = self.doc.snap(from);
+        let to = self.doc.snap(to).max(from);
+        if mark_attr_allowed(key, value) {
+            self.apply_mark_attr_internal(from, to, key, value, author, time_ms, true);
+        }
+        self.doc.len()
+    }
+
+    /// Set one valued mark over a live range, capturing `prev` for
+    /// inversion, and record it in history + unconfirmed (log only when
+    /// `log`). Records nothing when the range already holds `value`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_mark_attr_internal(
+        &mut self,
+        from: usize,
+        to: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+        log: bool,
+    ) {
+        if from >= to {
+            return;
+        }
+        let prev = self.authors.attr_runs(from, to, key);
+        if prev.iter().all(|(_, v)| v.as_deref() == value) {
+            return;
+        }
+        self.history.clear_redo();
+        self.authors.set_attr(from, to, key, value);
+        let fwd = Step::MarkAttr {
+            from,
+            to,
+            key: key.to_string(),
+            value: value.map(str::to_string),
+            prev,
+        };
+        self.history.push_undo(fwd.clone());
+        self.collab.unconfirmed.push(fwd);
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time_ms;
+        if log {
+            self.push_log_mark_attr(from, key, value, author, time_ms);
         }
     }
 
@@ -2027,6 +2152,10 @@ impl Editor {
                 self.apply_block_attr(&step);
                 (open_pos.min(self.doc.len()), step.invert())
             }
+            Step::MarkAttr { to, .. } => {
+                self.restore_mark_attr(&step);
+                (to.min(self.doc.len()), step)
+            }
         }
     }
 
@@ -2098,7 +2227,47 @@ impl Editor {
                 self.apply_block_attr(&step);
                 (open_pos.min(self.doc.len()), step.invert())
             }
+            Step::MarkAttr {
+                from,
+                to,
+                ref key,
+                ref value,
+                ..
+            } => {
+                self.authors.set_attr(from, to, key, value.as_deref());
+                self.collab.unconfirmed.push(step.clone());
+                let (author, time) = (self.local_author, self.last_time);
+                self.push_log_mark_attr(from, key, value.as_deref(), author, time);
+                (to.min(self.doc.len()), step)
+            }
         }
+    }
+
+    /// Undo a `MarkAttr`: put back its captured `prev` runs. Peers apply a
+    /// `MarkAttr` as one uniform value, so each run goes out as its own
+    /// step, as `Mark`'s undo does.
+    fn restore_mark_attr(&mut self, step: &Step) {
+        let Step::MarkAttr {
+            from, key, prev, ..
+        } = step
+        else {
+            return;
+        };
+        let mut off = *from;
+        for (len, value) in prev {
+            let cur = self.authors.attr_runs(off, off + len, key);
+            self.authors.set_attr(off, off + len, key, value.as_deref());
+            self.collab.unconfirmed.push(Step::MarkAttr {
+                from: off,
+                to: off + len,
+                key: key.clone(),
+                value: value.clone(),
+                prev: cur,
+            });
+            off += len;
+        }
+        let (author, time) = (self.local_author, self.last_time);
+        self.push_log_mark_attr(*from, key, None, author, time);
     }
 
     /// Apply a local undo or redo `BlockAttr`: set it, send it, log it.
@@ -2160,6 +2329,50 @@ impl Editor {
     /// Coalesced `(len, author, marks)` runs over `[from, to)` (rendering + tests).
     pub fn mark_spans(&self, from: usize, to: usize) -> Vec<(usize, AuthorId, u8)> {
         self.authors.project(from, to)
+    }
+
+    /// Runs over `[from, to)` that differ in author, marks or valued marks.
+    pub fn styled_spans(&self, from: usize, to: usize) -> Vec<StyledRun> {
+        self.authors.project_styled(from, to)
+    }
+
+    /// The valued marks text typed at `pos` takes on, as an insertion with
+    /// no explicit attrs inherits them: an inclusive key from the character
+    /// left of `pos` (or right of it at a block start), a link only when
+    /// the characters on both sides carry the same one.
+    pub fn mark_attrs_at(&self, pos: usize) -> BTreeMap<String, String> {
+        let pos = self.doc.snap(pos).min(self.doc.len());
+        self.inherit_attrs(pos, pos)
+    }
+
+    /// The valued marks an insert at `[from, to)` inherits: ProseMirror's
+    /// `marks()` rule, with the characters left of `from` and right of
+    /// `to` as its two sides.
+    fn inherit_attrs(&self, from: usize, to: usize) -> BTreeMap<String, String> {
+        let len = self.doc.len();
+        let left =
+            (from > 0 && !self.is_sentinel_at(from - 1)).then(|| self.attrs_at_unit(from - 1));
+        let right = (to < len && !self.is_sentinel_at(to)).then(|| self.attrs_at_unit(to));
+        let (main, other) = match (left, right) {
+            (Some(l), r) => (l, r.flatten()),
+            (None, Some(r)) => (r, None),
+            (None, None) => return BTreeMap::new(),
+        };
+        main.iter()
+            .flat_map(|m| m.iter())
+            .filter(|(k, v)| {
+                crate::marks::attr::inclusive(k)
+                    || other.as_ref().and_then(|o| o.get(*k)) == Some(*v)
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    fn attrs_at_unit(&self, unit: usize) -> MarkAttrs {
+        self.authors
+            .project_styled(unit, unit + 1)
+            .pop()
+            .and_then(|r| r.attrs)
     }
 
     /// Sticky-caret marks at `pos`: the char left of `pos` (pos 0 -> right;
@@ -2269,16 +2482,17 @@ impl Editor {
         let mut out = Vec::with_capacity(entries.len());
         for ((e, &(inner_from, inner_to)), text) in entries.iter().zip(&inner).zip(texts) {
             let kind = self.blocks.kind_at(e.pos).unwrap_or(PARAGRAPH);
-            let spans = self
-                .authors
-                .project(inner_from, inner_to)
+            let runs = self.authors.project_styled(inner_from, inner_to);
+            let span_attrs = runs.iter().map(|r| r.attrs.clone()).collect();
+            let spans = runs
                 .into_iter()
-                .map(|(l, a, m)| (l as u32, a, m))
+                .map(|r| (r.len as u32, r.author, r.marks))
                 .collect();
             out.push(BlockData {
                 kind,
                 text,
                 spans,
+                span_attrs,
                 depth: e.depth,
                 pos: inner_from,
                 attrs: self.blocks.attrs_at(e.pos).cloned().unwrap_or_default(),
@@ -2370,17 +2584,31 @@ impl Editor {
         }
         h ^= 0xff;
         h = h.wrapping_mul(PRIME);
-        for (len, author, marks) in self.authors.project(0, self.doc.len()) {
-            for b in (len as u64).to_le_bytes() {
+        for run in self.authors.project_styled(0, self.doc.len()) {
+            for b in (run.len as u64).to_le_bytes() {
                 h ^= b as u64;
                 h = h.wrapping_mul(PRIME);
             }
-            for b in author.to_le_bytes() {
+            for b in run.author.to_le_bytes() {
                 h ^= b as u64;
                 h = h.wrapping_mul(PRIME);
             }
-            h ^= marks as u64;
+            h ^= run.marks as u64;
             h = h.wrapping_mul(PRIME);
+            // Nothing is added for a run without valued marks, so their
+            // docs hash as they did before valued marks existed.
+            for (k, v) in run.attrs.iter().flat_map(|m| m.iter()) {
+                for part in [k, v] {
+                    for b in (part.len() as u64)
+                        .to_le_bytes()
+                        .iter()
+                        .chain(part.as_bytes())
+                    {
+                        h ^= *b as u64;
+                        h = h.wrapping_mul(PRIME);
+                    }
+                }
+            }
         }
         // Block kinds — so convergence checks catch block-structure divergence.
         h ^= 0xa5;
@@ -2691,7 +2919,7 @@ impl Editor {
                 };
                 return (filled, Some(splice));
             }
-            Step::Mark { from, to, .. } => {
+            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
                 let last = self.block_index_at((*to).max(*from + 1) - 1);
                 match self.splice_first(*from, *to) {
                     Some(first) if last >= first => (first, last - first + 1, last - first + 1),
@@ -2750,6 +2978,16 @@ impl Editor {
                 ..
             } => {
                 self.blocks.set_attr(open_pos, key, value.clone());
+                step
+            }
+            Step::MarkAttr {
+                from,
+                to,
+                ref key,
+                ref value,
+                ..
+            } => {
+                self.authors.set_attr(from, to, key, value.as_deref());
                 step
             }
         }
@@ -2812,6 +3050,32 @@ impl Editor {
     ) {
         let name = mark_name(mark).unwrap_or("mark");
         let preview = format!("{}{}", if on { '+' } else { '-' }, name);
+        self.log.push_front(LogEntry {
+            author,
+            time_ms,
+            kind: LogKind::Mark,
+            from,
+            ins_len: 0,
+            del_len: 0,
+            preview,
+        });
+        if self.log.len() > LOG_CAP {
+            self.log.truncate(LOG_CAP);
+        }
+    }
+
+    fn push_log_mark_attr(
+        &mut self,
+        from: usize,
+        key: &str,
+        value: Option<&str>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let preview = match value {
+            Some(v) => truncate_chars(&format!("+{key}={v}"), 32),
+            None => format!("-{key}"),
+        };
         self.log.push_front(LogEntry {
             author,
             time_ms,

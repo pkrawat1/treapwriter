@@ -1,7 +1,7 @@
 //! Property tests against a naive reference model.
 //!
-//! Reference model: a `Vec<u16>` of UTF-16 code units plus a parallel
-//! `Vec<AuthorId>` of per-unit authorship. Every property compares the real
+//! Reference model: a `Vec<u16>` of UTF-16 code units plus parallel
+//! per-unit authorship, mark bits and valued marks. Every property compares the real
 //! implementation (`Editor` / `ChangeSet`) against this model.
 
 use proptest::prelude::*;
@@ -22,6 +22,52 @@ struct Ref {
     u: Vec<u16>,
     a: Vec<AuthorId>,
     m: Vec<u8>,
+    v: Vec<BTreeMap<String, String>>,
+}
+
+/// The valued mark keys the reference model scripts use, with the values
+/// each may take (`None` removes).
+const ATTR_KEYS: [&str; 2] = ["link", "color"];
+
+fn attr_value_for(key: &str, pick: u8) -> Option<&'static str> {
+    match (key, pick % 3) {
+        (_, 0) => None,
+        ("link", 1) => Some("https://a.example"),
+        ("link", _) => Some("https://b.example"),
+        (_, 1) => Some("red"),
+        _ => Some("blue"),
+    }
+}
+
+/// Coalesced `(len, value)` runs of `key` in a per-unit attr list.
+fn value_runs(v: &[BTreeMap<String, String>], key: &str) -> Vec<(usize, Option<String>)> {
+    let mut out: Vec<(usize, Option<String>)> = Vec::new();
+    for m in v {
+        let val = m.get(key).cloned();
+        match out.last_mut() {
+            Some((n, last)) if *last == val => *n += 1,
+            _ => out.push((1, val)),
+        }
+    }
+    out
+}
+
+/// `key`'s runs over editor `[from, to)` from its styled spans.
+fn editor_value_runs(
+    e: &Editor,
+    from: usize,
+    to: usize,
+    key: &str,
+) -> Vec<(usize, Option<String>)> {
+    let mut out: Vec<(usize, Option<String>)> = Vec::new();
+    for r in e.styled_spans(from, to) {
+        let val = r.attrs.as_ref().and_then(|m| m.get(key)).cloned();
+        match out.last_mut() {
+            Some((n, last)) if *last == val => *n += r.len,
+            _ => out.push((r.len, val)),
+        }
+    }
+    out
 }
 
 fn is_high(x: u16) -> bool {
@@ -59,7 +105,8 @@ impl Ref {
         let u: Vec<u16> = text.encode_utf16().collect();
         let a = vec![author; u.len()];
         let m = vec![0u8; u.len()];
-        Ref { u, a, m }
+        let v = vec![BTreeMap::new(); u.len()];
+        Ref { u, a, m, v }
     }
 
     fn len(&self) -> usize {
@@ -76,6 +123,43 @@ impl Ref {
 
     fn mark_runs(&self) -> Vec<(usize, AuthorId, u8)> {
         coalesce3(&self.a, &self.m)
+    }
+
+    fn attr_runs(&self, key: &str) -> Vec<(usize, Option<String>)> {
+        value_runs(&self.v, key)
+    }
+
+    /// Valued marks an insert at `[from, to)` inherits: every key of the
+    /// left side (the right side at the start), a link only if both sides
+    /// carry the same one.
+    fn inherit_attrs(&self, from: usize, to: usize) -> BTreeMap<String, String> {
+        let left = (from > 0).then(|| &self.v[from - 1]);
+        let right = (to < self.u.len()).then(|| &self.v[to]);
+        let (main, other) = match (left, right) {
+            (Some(l), r) => (l, r),
+            (None, Some(r)) => (r, None),
+            (None, None) => return BTreeMap::new(),
+        };
+        main.iter()
+            .filter(|(k, v)| *k != "link" || other.and_then(|o| o.get(*k)) == Some(*v))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// Set one valued mark over `[from, to)` (applying a mapped step).
+    fn set_attr(&mut self, from: usize, to: usize, key: &str, value: Option<&str>) {
+        let from = from.min(self.u.len());
+        let to = to.min(self.u.len()).max(from);
+        for slot in self.v[from..to].iter_mut() {
+            match value {
+                Some(val) => {
+                    slot.insert(key.to_string(), val.to_string());
+                }
+                None => {
+                    slot.remove(key);
+                }
+            }
+        }
     }
 
     /// Insert marks inherited by an insert at `[from, to)` (positions snapped):
@@ -148,6 +232,7 @@ impl Ref {
             Some(m) => m & Marks::ALL,
             None => self.inherit(from, to),
         };
+        let attrs = self.inherit_attrs(from, to);
         let ins: Vec<u16> = insert.encode_utf16().collect();
         let mut nu = Vec::new();
         nu.extend_from_slice(&self.u[..from]);
@@ -161,9 +246,14 @@ impl Ref {
         nm.extend_from_slice(&self.m[..from]);
         nm.extend(std::iter::repeat(resolved).take(ins.len()));
         nm.extend_from_slice(&self.m[to..]);
+        let mut nv = Vec::new();
+        nv.extend_from_slice(&self.v[..from]);
+        nv.extend(std::iter::repeat(attrs).take(ins.len()));
+        nv.extend_from_slice(&self.v[to..]);
         self.u = nu;
         self.a = na;
         self.m = nm;
+        self.v = nv;
     }
 
     /// Fill an unfilled change (from `ChangeSet::replace`) with deleted text and
@@ -207,6 +297,7 @@ impl Ref {
         let mut nu = Vec::new();
         let mut na = Vec::new();
         let mut nm = Vec::new();
+        let mut nv = Vec::new();
         let mut pos = 0usize;
         for s in &cs.sections {
             match s {
@@ -214,6 +305,7 @@ impl Ref {
                     nu.extend_from_slice(&self.u[pos..pos + n]);
                     na.extend_from_slice(&self.a[pos..pos + n]);
                     nm.extend_from_slice(&self.m[pos..pos + n]);
+                    nv.extend_from_slice(&self.v[pos..pos + n]);
                     pos += n;
                 }
                 Section::Replace {
@@ -236,12 +328,14 @@ impl Ref {
                     }
                     // Inserted text carries no marks (they travel as Mark steps).
                     nm.extend(std::iter::repeat(0u8).take(*ins_len_u16));
+                    nv.extend(std::iter::repeat(BTreeMap::new()).take(*ins_len_u16));
                 }
             }
         }
         self.u = nu;
         self.a = na;
         self.m = nm;
+        self.v = nv;
     }
 }
 
@@ -307,6 +401,13 @@ enum Op {
         on: bool,
         author: AuthorId,
     },
+    Attr {
+        from: usize,
+        to: usize,
+        key: &'static str,
+        value: Option<&'static str>,
+        author: AuthorId,
+    },
 }
 
 fn single_bit() -> impl Strategy<Value = u8> {
@@ -356,6 +457,16 @@ fn m_op() -> impl Strategy<Value = Op> {
                 on,
                 author: a,
             }),
+        // Valued mark set or removal.
+        (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>(), 0u16..4).prop_map(
+            |(f, t, k, pick, a)| Op::Attr {
+                from: f as usize,
+                to: t as usize,
+                key: ATTR_KEYS[k],
+                value: attr_value_for(ATTR_KEYS[k], pick),
+                author: a,
+            }
+        ),
     ]
 }
 
@@ -394,6 +505,12 @@ proptest! {
                     e.toggle_mark(from + 1, to + 1, mark, on, author, 0.0);
                     r.toggle_mark(from, to, mark, on);
                 }
+                Op::Attr { from, to, key, value, author } => {
+                    let (from, to) = clamp_range(from, to, r.len());
+                    e.set_mark_attr(from + 1, to + 1, key, value, author, 0.0);
+                    let (from, to) = (r.snap(from), r.snap(to));
+                    r.set_attr(from, to.max(from), key, value);
+                }
             }
 
             prop_assert_eq!(e.text_content(0, e.len()), r.text());
@@ -404,6 +521,9 @@ proptest! {
             prop_assert!(e.check_invariants());
             let span_sum: usize = e.mark_spans(1, content_to).iter().map(|(l, _, _)| l).sum();
             prop_assert_eq!(span_sum, r.len());
+            for key in ATTR_KEYS {
+                prop_assert_eq!(editor_value_runs(&e, 1, content_to, key), r.attr_runs(key));
+            }
         }
     }
 }
@@ -645,7 +765,14 @@ fn apply_step_ref(r: &mut Ref, step: &Step, author: AuthorId) {
         Step::Mark {
             from, to, mark, on, ..
         } => r.set_bit(*from, *to, *mark, *on),
-        // This reference model tracks text/authorship/marks only; the tests using
+        Step::MarkAttr {
+            from,
+            to,
+            key,
+            value,
+            ..
+        } => r.set_attr(*from, *to, key, value.as_deref()),
+        // This reference model tracks no block structure; the tests using
         // it never generate Block steps (block collab is covered separately).
         Step::Block { .. } | Step::BlockAttr { .. } => {}
     }
@@ -692,6 +819,129 @@ proptest! {
         prop_assert_eq!(p1.text(), p2.text());
         prop_assert_eq!(p1.runs(), p2.runs());
         prop_assert_eq!(p1.mark_runs(), p2.mark_runs());
+    }
+}
+
+/// A `MarkAttr` step over `r` with its `prev` captured from `r`.
+fn mark_attr_step(r: &Ref, from: usize, to: usize, key: &str, value: Option<&str>) -> Step {
+    let prev = if to > from {
+        value_runs(&r.v[from..to], key)
+    } else {
+        vec![]
+    };
+    Step::MarkAttr {
+        from,
+        to,
+        key: key.to_string(),
+        value: value.map(str::to_string),
+        prev,
+    }
+}
+
+// #8b — the same convergence for a valued mark over a Replace, and for two
+// concurrent valued marks: per key, the authority's value wins the overlap
+// under both application orders.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn mark_attr_over_replace_converges(
+        init in text_of(12),
+        a0 in 0u16..4,
+        (mf, mt, k, pick, ma) in (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>(), 0u16..4),
+        (rf, rt, ins, ra) in op(),
+        (sf, st, sk, spick) in (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>()),
+    ) {
+        let mut base = Ref::new(&init, a0);
+        // Some pre-existing values, so `prev` is not uniform.
+        let (sf, st) = clamp_snap(&base, sf as usize, st as usize);
+        base.set_attr(sf, st, ATTR_KEYS[sk], attr_value_for(ATTR_KEYS[sk], spick));
+
+        let (mf, mt) = clamp_snap(&base, mf as usize, mt as usize);
+        let key = ATTR_KEYS[k];
+        let a_step = mark_attr_step(&base, mf, mt, key, attr_value_for(key, pick));
+        let (rf, rt) = clamp_snap(&base, rf, rt);
+        let b_cs = base
+            .fill(&ChangeSet::replace(base.len(), rf, rt, &ins))
+            .with_insert_author(ra);
+        let b_step = Step::Replace(b_cs);
+
+        let mut p1 = base.clone();
+        apply_step_ref(&mut p1, &a_step, ma);
+        for s in b_step.map(&a_step, false) {
+            apply_step_ref(&mut p1, &s, ra);
+        }
+        let mut p2 = base.clone();
+        apply_step_ref(&mut p2, &b_step, ra);
+        for s in a_step.map(&b_step, true) {
+            apply_step_ref(&mut p2, &s, ma);
+        }
+
+        prop_assert_eq!(p1.text(), p2.text());
+        prop_assert_eq!(p1.runs(), p2.runs());
+        for key in ATTR_KEYS {
+            prop_assert_eq!(p1.attr_runs(key), p2.attr_runs(key));
+        }
+    }
+
+    #[test]
+    fn concurrent_mark_attrs_converge(
+        init in text_of(12),
+        (af, at, ak, apick) in (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>()),
+        (bf, bt, bk, bpick) in (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>()),
+    ) {
+        let base = Ref::new(&init, 1);
+        let (af, at) = clamp_snap(&base, af as usize, at as usize);
+        let (bf, bt) = clamp_snap(&base, bf as usize, bt as usize);
+        let a = mark_attr_step(&base, af, at, ATTR_KEYS[ak], attr_value_for(ATTR_KEYS[ak], apick));
+        let b = mark_attr_step(&base, bf, bt, ATTR_KEYS[bk], attr_value_for(ATTR_KEYS[bk], bpick));
+
+        // a is the authority: b maps over it with before = false, a over b
+        // with before = true.
+        let mut p1 = base.clone();
+        apply_step_ref(&mut p1, &a, 1);
+        for s in b.map(&a, false) {
+            apply_step_ref(&mut p1, &s, 2);
+        }
+        let mut p2 = base.clone();
+        apply_step_ref(&mut p2, &b, 2);
+        for s in a.map(&b, true) {
+            apply_step_ref(&mut p2, &s, 1);
+        }
+        for key in ATTR_KEYS {
+            prop_assert_eq!(p1.attr_runs(key), p2.attr_runs(key));
+        }
+    }
+
+    // A valued mark change's undo restores the exact prior runs, mixed
+    // values included, and redo lands on the changed state again.
+    #[test]
+    fn mark_attr_undo_restores(
+        init in prop::collection::vec(prop::sample::select(vec!["a", "b", "c", "\n"]), 1..12)
+            .prop_map(|v| v.concat()),
+        setup in prop::collection::vec(
+            (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>()), 0..8),
+        (tf, tt, tk, tpick) in (any::<u16>(), any::<u16>(), 0usize..2, any::<u8>()),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 1);
+        for (f, t, k, pick) in setup {
+            let (from, to) = clamp_range(f as usize, t as usize, e.len());
+            e.set_mark_attr(from, to, ATTR_KEYS[k], attr_value_for(ATTR_KEYS[k], pick), 1, 0.0);
+        }
+        let before = e.doc_hash();
+        let before_runs = e.styled_spans(0, e.len());
+        let (from, to) = clamp_range(tf as usize, tt as usize, e.len());
+        e.set_mark_attr(from, to, ATTR_KEYS[tk], attr_value_for(ATTR_KEYS[tk], tpick), 2, 0.0);
+        let after = e.doc_hash();
+        if after != before {
+            e.undo();
+            prop_assert_eq!(e.styled_spans(0, e.len()), before_runs);
+            prop_assert_eq!(e.doc_hash(), before);
+            e.redo();
+            prop_assert_eq!(e.doc_hash(), after);
+        }
+        prop_assert!(e.check_invariants());
     }
 }
 

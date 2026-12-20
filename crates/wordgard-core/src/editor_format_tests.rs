@@ -301,3 +301,229 @@ fn undo_of_a_block_attr_after_a_remote_edit_converges() {
     settle(&mut a, &mut b, &mut server);
     assert!((0..a.block_count()).all(|i| a.block_attrs(i).is_empty()));
 }
+
+// -- valued inline marks ------------------------------------------------------
+
+use crate::marks::attr::{COLOR, HIGHLIGHT, LINK};
+
+/// `(len, value)` runs of `key` over all of block 0's text.
+fn key_runs(e: &Editor, key: &str) -> Vec<(usize, Option<String>)> {
+    let p = at(e, 0);
+    let len = e.blocks(0, 1)[0].text.encode_utf16().count();
+    e.authors.attr_runs(p, p + len, key)
+}
+
+fn some(v: &str) -> Option<String> {
+    Some(v.to_string())
+}
+
+fn linked(text: &str, from: usize, to: usize) -> Editor {
+    let mut e = Editor::new();
+    e.load(text, 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p + from, p + to, LINK, Some("https://a.example"), 1, 1.0);
+    e
+}
+
+#[test]
+fn typing_at_either_edge_of_a_link_stays_plain_and_inside_stays_linked() {
+    let mut e = linked("go here now", 3, 7);
+    let p = at(&e, 0);
+    assert!(e.mark_attrs_at(p + 3).is_empty(), "link start");
+    assert!(e.mark_attrs_at(p + 7).is_empty(), "link end");
+    assert_eq!(e.mark_attrs_at(p + 5)[LINK], "https://a.example");
+
+    e.apply_edit(p + 7, p + 7, "!", 1, 2.0, None);
+    e.apply_edit(p + 3, p + 3, "<", 1, 3.0, None);
+    e.apply_edit(p + 6, p + 6, "-", 1, 4.0, None);
+    assert_eq!(e.blocks(0, 1)[0].text, "go <he-re! now");
+    assert_eq!(
+        key_runs(&e, LINK),
+        vec![(4, None), (5, some("https://a.example")), (5, None)]
+    );
+}
+
+#[test]
+fn a_link_filling_a_whole_block_is_not_extended_at_either_end() {
+    let mut e = linked("abc", 0, 3);
+    let p = at(&e, 0);
+    e.apply_edit(p + 3, p + 3, "d", 1, 2.0, None);
+    e.apply_edit(p, p, "z", 1, 3.0, None);
+    assert_eq!(
+        key_runs(&e, LINK),
+        vec![(1, None), (3, some("https://a.example")), (1, None)]
+    );
+}
+
+#[test]
+fn colour_and_highlight_extend_like_bold() {
+    let mut e = Editor::new();
+    e.load("abc", 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p, p + 3, COLOR, Some("#c00"), 1, 1.0);
+    e.set_mark_attr(p + 1, p + 3, HIGHLIGHT, Some("yellow"), 1, 1.0);
+    e.apply_edit(p + 3, p + 3, "d", 1, 2.0, None);
+    // At a block start the text to the right is the only side.
+    e.apply_edit(p, p, "z", 1, 3.0, None);
+    assert_eq!(key_runs(&e, COLOR), vec![(5, some("#c00"))]);
+    assert_eq!(
+        key_runs(&e, HIGHLIGHT),
+        vec![(2, None), (3, some("yellow"))]
+    );
+}
+
+#[test]
+fn explicit_attrs_on_an_insert_replace_the_inherited_ones() {
+    let mut e = Editor::new();
+    e.load("ab", 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p, p + 2, COLOR, Some("red"), 1, 1.0);
+    let mut attrs = BTreeMap::new();
+    attrs.insert(LINK.to_string(), "https://b.example".to_string());
+    attrs.insert("weight".to_string(), "bold".to_string());
+    e.apply_edit_styled(p + 2, p + 2, "cd", 1, 2.0, None, Some(&attrs));
+    assert_eq!(key_runs(&e, COLOR), vec![(2, some("red")), (2, None)]);
+    assert_eq!(
+        key_runs(&e, LINK),
+        vec![(2, None), (2, some("https://b.example"))]
+    );
+    assert_eq!(
+        key_runs(&e, "weight"),
+        vec![(4, None)],
+        "unknown keys dropped"
+    );
+    e.undo().unwrap();
+    assert_eq!(e.blocks(0, 1)[0].text, "ab");
+}
+
+#[test]
+fn deleting_text_drops_its_values_and_undo_brings_them_back() {
+    let mut e = linked("go here now", 3, 7);
+    let p = at(&e, 0);
+    e.set_mark_attr(p, p + 5, COLOR, Some("blue"), 1, 1.0);
+    let before = e.doc_hash();
+    e.apply_edit(p + 2, p + 8, "", 1, 2.0, None);
+    assert_eq!(e.blocks(0, 1)[0].text, "gonow");
+    assert_eq!(key_runs(&e, LINK), vec![(5, None)]);
+    e.apply_edit(p + 2, p + 2, "X", 1, 3.0, None);
+    assert_eq!(key_runs(&e, LINK), vec![(6, None)]);
+    e.undo().unwrap();
+    e.undo().unwrap();
+    assert_eq!(e.doc_hash(), before);
+    assert_eq!(
+        key_runs(&e, LINK),
+        vec![(3, None), (4, some("https://a.example")), (4, None)]
+    );
+    assert_eq!(key_runs(&e, COLOR), vec![(5, some("blue")), (6, None)]);
+}
+
+#[test]
+fn undo_restores_the_previous_values_exactly() {
+    let mut e = Editor::new();
+    e.load("abcdefgh", 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p + 1, p + 4, COLOR, Some("red"), 1, 1.0);
+    e.set_mark_attr(p + 5, p + 6, COLOR, Some("green"), 1, 1.0);
+    let before = e.doc_hash();
+    let runs = key_runs(&e, COLOR);
+    e.set_mark_attr(p + 2, p + 7, COLOR, Some("blue"), 1, 2.0);
+    assert_eq!(
+        key_runs(&e, COLOR),
+        vec![(1, None), (1, some("red")), (5, some("blue")), (1, None)]
+    );
+    let after = e.doc_hash();
+    e.undo().unwrap();
+    assert_eq!(key_runs(&e, COLOR), runs);
+    assert_eq!(e.doc_hash(), before);
+    e.redo().unwrap();
+    assert_eq!(e.doc_hash(), after);
+    e.undo().unwrap();
+    assert_eq!(e.doc_hash(), before);
+}
+
+#[test]
+fn rejected_and_no_op_attr_changes_record_nothing() {
+    let mut e = linked("abcd", 1, 3);
+    e.collab_join(0);
+    let p = at(&e, 0);
+    let hash = e.doc_hash();
+    e.set_mark_attr(p, p + 4, LINK, Some("javascript:alert(1)"), 1, 2.0);
+    e.set_mark_attr(p, p + 4, "weight", Some("bold"), 1, 2.0);
+    e.set_mark_attr(p + 1, p + 3, LINK, Some("https://a.example"), 1, 2.0);
+    e.set_mark_attr(p, p, COLOR, Some("red"), 1, 2.0);
+    assert_eq!(e.doc_hash(), hash);
+    assert!(e.collab_sendable().is_none());
+}
+
+#[test]
+fn blocks_report_span_attrs_parallel_to_spans() {
+    let e = linked("go here now", 3, 7);
+    let b = &e.blocks(0, 1)[0];
+    assert_eq!(b.spans.len(), 3);
+    assert_eq!(b.span_attrs.len(), 3);
+    assert_eq!(
+        b.spans.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![3, 4, 4]
+    );
+    assert!(b.span_attrs[0].is_none() && b.span_attrs[2].is_none());
+    assert_eq!(
+        crate::marks::attr_value(&b.span_attrs[1], LINK).unwrap(),
+        "https://a.example"
+    );
+}
+
+#[test]
+fn concurrent_values_for_one_key_resolve_by_server_order() {
+    let (mut a, mut b, mut server) = pair("abcdef");
+    let p = at(&a, 0);
+    a.set_mark_attr(p, p + 4, COLOR, Some("red"), 1, 1.0);
+    a.set_mark_attr(p, p + 6, HIGHLIGHT, Some("yellow"), 1, 1.0);
+    b.set_mark_attr(p + 2, p + 6, COLOR, Some("blue"), 2, 1.0);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(
+        key_runs(&a, COLOR),
+        vec![(2, some("red")), (4, some("blue"))]
+    );
+    assert_eq!(key_runs(&a, HIGHLIGHT), vec![(6, some("yellow"))]);
+}
+
+#[test]
+fn text_typed_concurrently_inside_a_new_link_is_not_linked() {
+    let (mut a, mut b, mut server) = pair("abcdef");
+    let p = at(&a, 0);
+    a.set_mark_attr(p + 1, p + 5, LINK, Some("https://a.example"), 1, 1.0);
+    b.apply_edit(p + 3, p + 3, "XY", 2, 1.0, None);
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, 1);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(a.blocks(0, 1)[0].text, "abcXYdef");
+    assert_eq!(
+        key_runs(&a, LINK),
+        vec![
+            (1, None),
+            (2, some("https://a.example")),
+            (2, None),
+            (2, some("https://a.example")),
+            (1, None)
+        ]
+    );
+}
+
+#[test]
+fn undo_of_a_colour_change_after_a_remote_edit_converges() {
+    let (mut a, mut b, mut server) = pair("abcdef");
+    let p = at(&a, 0);
+    a.set_mark_attr(p, p + 6, COLOR, Some("red"), 1, 1.0);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    a.set_mark_attr(p + 1, p + 4, COLOR, Some("blue"), 1, 2.0);
+    b.apply_edit(p, p + 2, "Q", 2, 2.0, None);
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, 1);
+    a.undo().unwrap();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(a.blocks(0, 1)[0].text, "Qcdef");
+    assert_eq!(key_runs(&a, COLOR), vec![(5, some("red"))]);
+}

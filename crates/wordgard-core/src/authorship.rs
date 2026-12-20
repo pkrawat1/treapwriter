@@ -20,9 +20,60 @@
 //! Block structure (kind/attrs) no longer rides here — that moved to
 //! [`crate::block_tree::BlockTree`], keyed by explicit open-token position, as
 //! part of the sentinel-token migration (see the tree-design spec). This tree
-//! only ever tracks `(author, marks)`.
+//! tracks `(author, marks, attrs)`: who wrote each piece, its mark bits, and
+//! its valued marks (see [`crate::marks::MarkAttrs`]).
 
 use crate::change::{push_span, AuthorId};
+use crate::marks::{attr_value, attrs_eq, with_attr, MarkAttrs};
+
+/// One live run as [`AuthorTree::project_styled`] reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledRun {
+    pub len: usize,
+    pub author: AuthorId,
+    pub marks: u8,
+    pub attrs: MarkAttrs,
+}
+
+/// Append a run to a styled run list, coalescing with the previous run when
+/// author, marks and attrs all match.
+fn push_styled(
+    out: &mut Vec<StyledRun>,
+    len: usize,
+    author: AuthorId,
+    marks: u8,
+    attrs: &MarkAttrs,
+) {
+    if len == 0 {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.author == author && last.marks == marks && attrs_eq(&last.attrs, attrs) {
+            last.len += len;
+            return;
+        }
+    }
+    out.push(StyledRun {
+        len,
+        author,
+        marks,
+        attrs: attrs.clone(),
+    });
+}
+
+/// Append a `(len, value)` run, coalescing equal neighbours.
+fn push_value(out: &mut Vec<(usize, Option<String>)>, len: usize, value: Option<&String>) {
+    if len == 0 {
+        return;
+    }
+    if let Some(last) = out.last_mut() {
+        if last.1.as_ref() == value {
+            last.0 += len;
+            return;
+        }
+    }
+    out.push((len, value.cloned()));
+}
 
 /// Append a run to a `(len, author, marks)` list, coalescing with the previous
 /// run when both `author` and `marks` match.
@@ -81,6 +132,8 @@ struct Node {
     /// tombstone pieces both carry marks; tombstones retain the marks the text
     /// had when deleted so a restore reproduces them.
     marks: u8,
+    /// Valued marks, kept on tombstones like `marks`.
+    attrs: MarkAttrs,
     /// `Some` ⟺ tombstone (carrying the deleted text).
     deleted_text: Option<String>,
     /// Augmentation: total live length in this subtree.
@@ -88,7 +141,7 @@ struct Node {
 }
 
 impl Node {
-    fn live(len: usize, author: AuthorId, marks: u8, prio: u64) -> Box<Node> {
+    fn live(len: usize, author: AuthorId, marks: u8, attrs: MarkAttrs, prio: u64) -> Box<Node> {
         Box::new(Node {
             left: None,
             right: None,
@@ -96,12 +149,13 @@ impl Node {
             len,
             author,
             marks,
+            attrs,
             deleted_text: None,
             sub_live: len,
         })
     }
 
-    fn tomb(text: String, author: AuthorId, marks: u8, prio: u64) -> Box<Node> {
+    fn tomb(text: String, author: AuthorId, marks: u8, attrs: MarkAttrs, prio: u64) -> Box<Node> {
         Box::new(Node {
             left: None,
             right: None,
@@ -109,6 +163,7 @@ impl Node {
             len: 0,
             author,
             marks,
+            attrs,
             deleted_text: Some(text),
             sub_live: 0,
         })
@@ -165,7 +220,7 @@ impl AuthorTree {
     pub fn seed_initial(&mut self, len: usize, author: AuthorId) {
         let prio = self.next_prio();
         self.root = if len > 0 {
-            Some(Node::live(len, author, 0, prio))
+            Some(Node::live(len, author, 0, None, prio))
         } else {
             None
         };
@@ -221,26 +276,27 @@ impl AuthorTree {
 
         // Drain the removed region: live runs (returned + re-tombstoned, carrying
         // marks) and any pre-existing tombstones (preserved with theirs).
-        let mut removed: Vec<(usize, AuthorId, u8)> = Vec::new();
-        let mut existing_tombs: Vec<(String, AuthorId, u8)> = Vec::new();
+        let mut removed: Vec<StyledRun> = Vec::new();
+        let mut existing_tombs: Vec<(String, AuthorId, u8, MarkAttrs)> = Vec::new();
         drain(m, &mut removed, &mut existing_tombs);
 
         // Build the tombstone chain: preserved first, then new (per removed run).
         let mut tombs: Link = None;
-        for (text, author, marks) in existing_tombs {
+        for (text, author, marks, attrs) in existing_tombs {
             let p = self.next_prio();
-            tombs = merge(tombs, Some(Node::tomb(text, author, marks, p)));
+            tombs = merge(tombs, Some(Node::tomb(text, author, marks, attrs, p)));
         }
         if capture_deleted && !removed.is_empty() {
             let dt: Vec<u16> = deleted_text.encode_utf16().collect();
             let mut off = 0usize;
-            for &(rl, author, marks) in &removed {
-                let end = (off + rl).min(dt.len());
+            for run in &removed {
+                let end = (off + run.len).min(dt.len());
                 let slice = if off < end { &dt[off..end] } else { &[][..] };
                 let s = String::from_utf16(slice).unwrap_or_default();
                 let p = self.next_prio();
-                tombs = merge(tombs, Some(Node::tomb(s, author, marks, p)));
-                off += rl;
+                let tomb = Node::tomb(s, run.author, run.marks, run.attrs.clone(), p);
+                tombs = merge(tombs, Some(tomb));
+                off += run.len;
             }
         }
 
@@ -251,7 +307,7 @@ impl AuthorTree {
                 continue;
             }
             let p = self.next_prio();
-            ins = merge_coalesce(ins, Some(Node::live(len, author, marks, p)));
+            ins = merge_coalesce(ins, Some(Node::live(len, author, marks, None, p)));
         }
 
         // Reassemble: L ++ inserted-live ++ tombstones ++ R. Coalesce the live
@@ -263,8 +319,8 @@ impl AuthorTree {
         // `deleted_spans` in a `ChangeSet` is author-only; drop marks (retained
         // on the tombstones) and re-coalesce by author.
         let mut out: Vec<(usize, AuthorId)> = Vec::new();
-        for (len, author, _marks) in removed {
-            push_span(&mut out, len, author);
+        for run in removed {
+            push_span(&mut out, run.len, run.author);
         }
         out
     }
@@ -272,12 +328,72 @@ impl AuthorTree {
     /// Coalesced same-`(author, marks)` live runs within `[from, to)` (viewport
     /// window). Adjacent runs differ in author or in marks.
     pub fn project(&self, from: usize, to: usize) -> Vec<(usize, AuthorId, u8)> {
+        let mut out = Vec::new();
+        self.walk_live(from, to, |len, n| {
+            push_span3(&mut out, len, n.author, n.marks)
+        });
+        out
+    }
+
+    /// [`AuthorTree::project`] with valued marks: runs differ in author,
+    /// marks or attrs.
+    pub fn project_styled(&self, from: usize, to: usize) -> Vec<StyledRun> {
+        let mut out = Vec::new();
+        self.walk_live(from, to, |len, n| {
+            push_styled(&mut out, len, n.author, n.marks, &n.attrs)
+        });
+        out
+    }
+
+    /// Runs of one valued mark `key` over live `[from, to)`, coalesced: what
+    /// a `Step::MarkAttr` captures as `prev` to invert exactly.
+    pub fn attr_runs(&self, from: usize, to: usize, key: &str) -> Vec<(usize, Option<String>)> {
+        let mut out = Vec::new();
+        self.walk_live(from, to, |len, n| {
+            push_value(&mut out, len, attr_value(&n.attrs, key))
+        });
+        out
+    }
+
+    /// Set (`Some`) or remove (`None`) valued mark `key` over live
+    /// `[from, to)`, leaving authors, bits and other keys alone.
+    pub fn set_attr(&mut self, from: usize, to: usize, key: &str, value: Option<&str>) {
         let live = self.live_len();
         let from = from.min(live);
         let to = to.min(live).max(from);
-        let mut out = Vec::new();
         if from == to {
-            return out;
+            return;
+        }
+        let root = self.root.take();
+        let (l, rest) = self.split(root, from);
+        let (mut m, r) = self.split(rest, to - from);
+        // Neighbouring pieces usually share a map, so remember the last
+        // rewrite and reuse its result rather than allocate one per piece.
+        let mut last: Option<(MarkAttrs, MarkAttrs)> = None;
+        set_attr_all(&mut m, key, value, &mut last);
+        let mut tree = merge_coalesce(l, m);
+        tree = merge_coalesce(tree, r);
+        self.root = tree;
+    }
+
+    /// Apply `runs` of valued mark `key` from live position `from`: the
+    /// inverse of a captured [`AuthorTree::attr_runs`].
+    pub fn apply_attr_runs(&mut self, from: usize, runs: &[(usize, Option<String>)], key: &str) {
+        let mut off = from;
+        for (len, value) in runs {
+            self.set_attr(off, off + len, key, value.as_deref());
+            off += len;
+        }
+    }
+
+    /// Call `f(len, node)` for each live piece's overlap with `[from, to)`,
+    /// in order.
+    fn walk_live(&self, from: usize, to: usize, mut f: impl FnMut(usize, &Node)) {
+        let live = self.live_len();
+        let from = from.min(live);
+        let to = to.min(live).max(from);
+        if from == to {
+            return;
         }
 
         // Position an in-order iterator at the live piece containing `from`.
@@ -305,7 +421,7 @@ impl AuthorTree {
                 let s = start.max(from);
                 let e = (start + n.len).min(to);
                 if e > s {
-                    push_span3(&mut out, e - s, n.author, n.marks);
+                    f(e - s, n);
                 }
                 if start + n.len >= to {
                     break;
@@ -319,7 +435,6 @@ impl AuthorTree {
                 c = m.left.as_deref();
             }
         }
-        out
     }
 
     /// Runs of a single `mark` bit over live `[from, to)` as `(len, on)` pairs,
@@ -421,11 +536,10 @@ impl AuthorTree {
                     let right_sub = n.right.take();
                     let lp = self.next_prio();
                     let rp = self.next_prio();
-                    let left_res = merge(left_sub, Some(Node::live(split_at, author, marks, lp)));
-                    let right_res = merge(
-                        Some(Node::live(sl - split_at, author, marks, rp)),
-                        right_sub,
-                    );
+                    let left_piece = Node::live(split_at, author, marks, n.attrs.clone(), lp);
+                    let left_res = merge(left_sub, Some(left_piece));
+                    let right_piece = Node::live(sl - split_at, author, marks, n.attrs.take(), rp);
+                    let right_res = merge(Some(right_piece), right_sub);
                     (left_res, right_res)
                 }
             }
@@ -463,8 +577,8 @@ fn merge_coalesce(mut a: Link, b: Link) -> Link {
         return a;
     }
     if let (Some(ra), Some(la)) = (rightmost_live_key(&a), leftmost_live_key(&b)) {
-        if ra == la {
-            let (popped, b2) = pop_leftmost_live(b, ra.0, ra.1);
+        if ra.0 == la.0 && ra.1 == la.1 && attrs_eq(&ra.2, &la.2) {
+            let (popped, b2) = pop_leftmost_live(b, ra.0, ra.1, &ra.2);
             if let Some(extra) = popped {
                 add_to_rightmost_live(&mut a, extra);
                 return merge(a, b2);
@@ -475,14 +589,14 @@ fn merge_coalesce(mut a: Link, b: Link) -> Link {
     merge(a, b)
 }
 
-fn leftmost_live_key(link: &Link) -> Option<(AuthorId, u8)> {
+fn leftmost_live_key(link: &Link) -> Option<(AuthorId, u8, MarkAttrs)> {
     let mut cur = link;
     while let Some(n) = cur {
         if n.left.is_some() {
             cur = &n.left;
         } else {
             return if n.is_live() {
-                Some((n.author, n.marks))
+                Some((n.author, n.marks, n.attrs.clone()))
             } else {
                 None
             };
@@ -491,14 +605,14 @@ fn leftmost_live_key(link: &Link) -> Option<(AuthorId, u8)> {
     None
 }
 
-fn rightmost_live_key(link: &Link) -> Option<(AuthorId, u8)> {
+fn rightmost_live_key(link: &Link) -> Option<(AuthorId, u8, MarkAttrs)> {
     let mut cur = link;
     while let Some(n) = cur {
         if n.right.is_some() {
             cur = &n.right;
         } else {
             return if n.is_live() {
-                Some((n.author, n.marks))
+                Some((n.author, n.marks, n.attrs.clone()))
             } else {
                 None
             };
@@ -507,18 +621,27 @@ fn rightmost_live_key(link: &Link) -> Option<(AuthorId, u8)> {
     None
 }
 
-/// Pop the leftmost node iff it is live with `(author, marks)`, returning its
-/// len.
-fn pop_leftmost_live(link: Link, author: AuthorId, marks: u8) -> (Option<usize>, Link) {
+/// Pop the leftmost node iff it is live with `(author, marks, attrs)`,
+/// returning its len.
+fn pop_leftmost_live(
+    link: Link,
+    author: AuthorId,
+    marks: u8,
+    attrs: &MarkAttrs,
+) -> (Option<usize>, Link) {
     match link {
         None => (None, None),
         Some(mut n) => {
             if n.left.is_some() {
-                let (popped, new_left) = pop_leftmost_live(n.left.take(), author, marks);
+                let (popped, new_left) = pop_leftmost_live(n.left.take(), author, marks, attrs);
                 n.left = new_left;
                 n.update();
                 (popped, Some(n))
-            } else if n.is_live() && n.author == author && n.marks == marks {
+            } else if n.is_live()
+                && n.author == author
+                && n.marks == marks
+                && attrs_eq(&n.attrs, attrs)
+            {
                 (Some(n.len), n.right.take())
             } else {
                 (None, Some(n))
@@ -543,18 +666,43 @@ fn add_to_rightmost_live(link: &mut Link, extra: usize) {
 /// marks)`) and tombstones (with their marks).
 fn drain(
     link: Link,
-    live_out: &mut Vec<(usize, AuthorId, u8)>,
-    tombs: &mut Vec<(String, AuthorId, u8)>,
+    live_out: &mut Vec<StyledRun>,
+    tombs: &mut Vec<(String, AuthorId, u8, MarkAttrs)>,
 ) {
     if let Some(mut n) = link {
         drain(n.left.take(), live_out, tombs);
         let marks = n.marks;
         if let Some(text) = n.deleted_text.take() {
-            tombs.push((text, n.author, marks));
+            tombs.push((text, n.author, marks, n.attrs.take()));
         } else {
-            push_span3(live_out, n.len, n.author, marks);
+            push_styled(live_out, n.len, n.author, marks, &n.attrs);
         }
         drain(n.right.take(), live_out, tombs);
+    }
+}
+
+/// Set or remove valued mark `key` on every live piece in a subtree (in
+/// place). `last` memoizes the previous piece's `(old, new)` maps.
+fn set_attr_all(
+    link: &mut Link,
+    key: &str,
+    value: Option<&str>,
+    last: &mut Option<(MarkAttrs, MarkAttrs)>,
+) {
+    if let Some(n) = link {
+        set_attr_all(&mut n.left, key, value, last);
+        if n.is_live() {
+            let new = match last {
+                Some((old, new)) if attrs_eq(old, &n.attrs) => new.clone(),
+                _ => {
+                    let new = with_attr(&n.attrs, key, value);
+                    *last = Some((n.attrs.clone(), new.clone()));
+                    new
+                }
+            };
+            n.attrs = new;
+        }
+        set_attr_all(&mut n.right, key, value, last);
     }
 }
 
@@ -641,6 +789,69 @@ mod tests {
                 proptest::prop_assert_eq!(t.deletions(from, to), expect);
             }
         }
+    }
+
+    fn link_runs(t: &AuthorTree) -> Vec<(usize, Option<String>)> {
+        t.attr_runs(0, t.live_len(), "link")
+    }
+
+    #[test]
+    fn attrs_split_pieces_and_restore_from_captured_runs() {
+        let mut t = AuthorTree::new(1);
+        t.seed_initial(10, 1);
+        t.set_attr(2, 5, "link", Some("a"));
+        t.set_attr(4, 8, "color", Some("red"));
+        assert_eq!(
+            link_runs(&t),
+            vec![(2, None), (3, Some("a".into())), (5, None)]
+        );
+        let styled = t.project_styled(0, 10);
+        let lens: Vec<usize> = styled.iter().map(|r| r.len).collect();
+        assert_eq!(lens, vec![2, 2, 1, 3, 2]);
+        assert_eq!(attr_value(&styled[2].attrs, "link").unwrap(), "a");
+        assert_eq!(attr_value(&styled[2].attrs, "color").unwrap(), "red");
+        // Attr boundaries never split plain `project` runs.
+        assert_eq!(t.project(0, 10), vec![(10, 1, 0)]);
+
+        let prev = t.attr_runs(3, 9, "link");
+        t.set_attr(3, 9, "link", Some("b"));
+        assert_eq!(
+            link_runs(&t),
+            vec![
+                (2, None),
+                (1, Some("a".into())),
+                (6, Some("b".into())),
+                (1, None)
+            ]
+        );
+        t.apply_attr_runs(3, &prev, "link");
+        assert_eq!(
+            link_runs(&t),
+            vec![(2, None), (3, Some("a".into())), (5, None)]
+        );
+    }
+
+    #[test]
+    fn clearing_attrs_coalesces_pieces_again() {
+        let mut t = AuthorTree::new(1);
+        t.seed_initial(10, 1);
+        t.set_attr(3, 6, "highlight", Some("yellow"));
+        assert!(t.piece_count() >= 3);
+        t.set_attr(0, 10, "highlight", None);
+        assert_eq!(t.project_styled(0, 10).len(), 1);
+        assert!(t.project_styled(0, 10)[0].attrs.is_none());
+    }
+
+    #[test]
+    fn deleting_linked_text_drops_the_link_from_live_text() {
+        let mut t = AuthorTree::new(1);
+        t.seed_initial(6, 1);
+        t.set_attr(2, 4, "link", Some("x"));
+        t.splice(2, 4, &[], "cd", true);
+        assert_eq!(link_runs(&t), vec![(4, None)]);
+        // Inserted text never carries attrs of its own.
+        t.splice(2, 2, &ins(&[(2, 1)]), "", true);
+        assert_eq!(link_runs(&t), vec![(6, None)]);
     }
 
     #[test]

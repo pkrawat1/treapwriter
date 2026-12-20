@@ -151,14 +151,14 @@ fn check(e: &Editor) {
         .map(|ent| {
             let inner_from = (ent.pos + 1).min(len);
             let inner_to = ent.close.max(inner_from).min(len);
+            let runs = e.authors.project_styled(inner_from, inner_to);
             BlockData {
                 kind: e.blocks.kind_at(ent.pos).unwrap_or(PARAGRAPH),
                 text: e.doc.text_content(inner_from, inner_to),
-                spans: e
-                    .authors
-                    .project(inner_from, inner_to)
+                span_attrs: runs.iter().map(|r| r.attrs.clone()).collect(),
+                spans: runs
                     .into_iter()
-                    .map(|(l, a, m)| (l as u32, a, m))
+                    .map(|r| (r.len as u32, r.author, r.marks))
                     .collect(),
                 depth: ent.depth,
                 pos: inner_from,

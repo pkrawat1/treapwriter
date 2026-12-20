@@ -6,6 +6,121 @@
 //! one bit, so concurrent different-bit toggles commute and same-bit overlaps
 //! resolve by (deterministic) server order.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Valued inline marks on one run of text: attribute key to value (see
+/// [`attr`]). Many pieces carry the same map, so it is shared, and an empty
+/// map is always `None` so equal styling compares equal.
+pub type MarkAttrs = Option<Arc<BTreeMap<String, String>>>;
+
+/// Whether two runs carry the same valued marks.
+pub fn attrs_eq(a: &MarkAttrs, b: &MarkAttrs) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x == y,
+        _ => false,
+    }
+}
+
+/// One key's value in `attrs`.
+pub fn attr_value<'a>(attrs: &'a MarkAttrs, key: &str) -> Option<&'a String> {
+    attrs.as_ref().and_then(|m| m.get(key))
+}
+
+/// `attrs` with `key` set to `value` (removed for `None`), sharing `attrs`
+/// itself when nothing changes.
+pub fn with_attr(attrs: &MarkAttrs, key: &str, value: Option<&str>) -> MarkAttrs {
+    if attr_value(attrs, key).map(String::as_str) == value {
+        return attrs.clone();
+    }
+    let mut map = attrs.as_deref().cloned().unwrap_or_default();
+    match value {
+        Some(v) => {
+            map.insert(key.to_string(), v.to_string());
+        }
+        None => {
+            map.remove(key);
+        }
+    }
+    (!map.is_empty()).then(|| Arc::new(map))
+}
+
+/// Valued inline mark keys. Each travels as its own
+/// [`crate::step::Step::MarkAttr`], so concurrent changes to different keys
+/// of one run both survive and one key resolves last-writer-wins.
+pub mod attr {
+    /// Hyperlink target URL.
+    pub const LINK: &str = "link";
+    /// Text colour, a CSS colour.
+    pub const COLOR: &str = "color";
+    /// Background highlight, a CSS colour.
+    pub const HIGHLIGHT: &str = "highlight";
+    /// Font family, a CSS font-family list.
+    pub const FONT: &str = "font";
+    /// Font size, a number with a `pt` or `px` unit.
+    pub const SIZE: &str = "size";
+
+    /// Every key the editor's own setters accept. A peer's step with any
+    /// other key still applies.
+    pub const KEYS: [&str; 5] = [LINK, COLOR, HIGHLIGHT, FONT, SIZE];
+
+    /// Whether text typed at the edge of a run carrying `key` takes it on.
+    /// A link is not inclusive (ProseMirror's `inclusive: false`): typing
+    /// just after or before a link stays plain, typing inside it stays
+    /// linked. Colours and fonts extend like bold does.
+    pub fn inclusive(key: &str) -> bool {
+        key != LINK
+    }
+
+    /// Whether `value` is well formed for `key`. Values reach CSS and
+    /// `href`s, so the editor refuses anything that could escape them; a
+    /// renderer must still treat peers' values as untrusted.
+    pub fn valid(key: &str, value: &str) -> bool {
+        match key {
+            LINK => {
+                let lower: String = value
+                    .chars()
+                    .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+                    .take(16)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                !value.is_empty()
+                    && value.len() <= 2048
+                    && !value.chars().any(|c| c.is_control())
+                    && !["javascript:", "vbscript:", "data:"]
+                        .iter()
+                        .any(|s| lower.starts_with(s))
+            }
+            COLOR | HIGHLIGHT => {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"#(),.% -".contains(&b))
+            }
+            FONT => {
+                !value.is_empty()
+                    && value.len() <= 128
+                    && value
+                        .chars()
+                        .all(|c| !c.is_control() && !"\\;{}<>".contains(c))
+            }
+            SIZE => {
+                let num = value
+                    .strip_suffix("pt")
+                    .or_else(|| value.strip_suffix("px"))
+                    .unwrap_or("");
+                !num.is_empty()
+                    && num.len() <= 6
+                    && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                    && num.parse::<f32>().is_ok_and(|n| n > 0.0 && n <= 400.0)
+            }
+            _ => false,
+        }
+    }
+}
+
 /// A set of inline marks packed into a `u8` (bitflags).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Marks(pub u8);
@@ -155,6 +270,40 @@ mod tests {
         assert_eq!(acc, Marks::ALL);
         assert!(mark_name(Marks::ALL).is_none());
         assert!(Marks::BITS.iter().all(|&b| mark_name(b).is_some()));
+    }
+
+    #[test]
+    fn attr_values_are_validated_per_key() {
+        use attr::*;
+        assert!(valid(LINK, "https://example.com/a?b=c"));
+        assert!(valid(LINK, "mailto:x@y.z") && valid(LINK, "#anchor"));
+        assert!(!valid(LINK, "javascript:alert(1)"));
+        assert!(!valid(LINK, " JavaScript:alert(1)") && !valid(LINK, "java\tscript:x"));
+        assert!(!valid(LINK, "data:text/html,x") && !valid(LINK, ""));
+        assert!(valid(COLOR, "#ff0000") && valid(COLOR, "rgb(1, 2, 3)"));
+        assert!(valid(HIGHLIGHT, "yellow"));
+        assert!(!valid(COLOR, "red;background:url(x)") && !valid(COLOR, ""));
+        assert!(valid(FONT, "\"Times New Roman\", serif"));
+        assert!(valid(FONT, "Georgia, serif") && !valid(FONT, "a;b"));
+        assert!(valid(SIZE, "12pt") && valid(SIZE, "10.5px"));
+        assert!(!valid(SIZE, "12") && !valid(SIZE, "0pt") && !valid(SIZE, "pt"));
+        assert!(!valid("weight", "bold"));
+        assert!(!inclusive(LINK) && inclusive(COLOR) && inclusive(HIGHLIGHT));
+    }
+
+    #[test]
+    fn with_attr_keeps_maps_canonical() {
+        let none: MarkAttrs = None;
+        let red = with_attr(&none, "color", Some("red"));
+        assert_eq!(attr_value(&red, "color").map(String::as_str), Some("red"));
+        let same = with_attr(&red, "color", Some("red"));
+        assert!(Arc::ptr_eq(red.as_ref().unwrap(), same.as_ref().unwrap()));
+        assert_eq!(with_attr(&red, "color", None), None);
+        assert!(attrs_eq(
+            &with_attr(&none, "link", Some("x")),
+            &with_attr(&none, "link", Some("x"))
+        ));
+        assert!(!attrs_eq(&red, &none));
     }
 
     #[test]

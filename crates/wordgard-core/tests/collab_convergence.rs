@@ -133,6 +133,20 @@ fn block_attr_op(action: u8) -> (&'static str, Option<&'static str>) {
     (key, value)
 }
 
+/// A valued inline mark change picked by `action`: a link (non-inclusive)
+/// or a colour (inclusive), each with two values or a removal.
+fn mark_attr_op(action: u8) -> (&'static str, Option<&'static str>) {
+    let key = ["link", "color"][(action / 20) as usize % 2];
+    let value = match (key, action / 60) {
+        (_, 0) => None,
+        ("link", 1) => Some("https://a.example"),
+        ("link", _) => Some("https://b.example"),
+        (_, 1) => Some("red"),
+        _ => Some("blue"),
+    };
+    (key, value)
+}
+
 fn text_of(max: usize) -> impl Strategy<Value = String> {
     prop::collection::vec(token(), 0..max).prop_map(|v| v.concat())
 }
@@ -192,6 +206,9 @@ proptest! {
             } else if bucket < 3 {
                 let (key, value) = block_attr_op(action);
                 clients[ci].set_block_attr(from, to, key, value, client_author(ci), time);
+            } else if bucket < 4 {
+                let (key, value) = mark_attr_op(action);
+                clients[ci].set_mark_attr(from, to, key, value, client_author(ci), time);
             } else if bucket < 7 {
                 let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                 let on = action & 0x40 != 0;
@@ -252,9 +269,13 @@ proptest! {
                     let kind = (action / 20) % (MAX_KIND + 1);
                     c.set_block_kind(from, to, kind, client_author(ci), time);
                 }
-                2..=4 => {
+                2..=3 => {
                     let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                     c.toggle_mark(from, to, bit, action & 0x40 != 0, client_author(ci), time);
+                }
+                4 | 12 => {
+                    let (key, value) = mark_attr_op(action);
+                    c.set_mark_attr(from, to, key, value, client_author(ci), time);
                 }
                 5..=7 => {
                     c.undo();
