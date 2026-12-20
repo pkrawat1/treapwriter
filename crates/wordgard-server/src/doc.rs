@@ -295,9 +295,16 @@ fn precheck(mut len: usize, steps: &[Step]) -> Result<(), String> {
                     return Err(format!("step {i}: mark {mark} is not a single bit"));
                 }
             }
-            Step::Block { open_pos, .. } => {
+            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
                 if *open_pos >= len {
                     return Err(format!("step {i}: block at {open_pos} outside 0..{len}"));
+                }
+            }
+            Step::MarkAttr { from, to, .. } => {
+                if from > to || *to > len {
+                    return Err(format!(
+                        "step {i}: mark range {from}..{to} outside 0..{len}"
+                    ));
                 }
             }
         }
