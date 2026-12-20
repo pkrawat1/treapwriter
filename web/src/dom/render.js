@@ -153,8 +153,17 @@ export function createSpacer(doc) {
 // Makes `parent`'s children exactly `desired`, in order, touching only
 // nodes that are out of place.
 export function syncChildren(parent, desired) {
+  const keep = new Set(desired);
   let cur = parent.firstChild;
   for (const el of desired) {
+    // Drop leaving children first so an element already in place is never
+    // moved: moving the block under an IME composition ends the composition,
+    // and a remote edit can delete blocks above it at any time.
+    while (cur && cur !== el && !keep.has(cur)) {
+      const next = cur.nextSibling;
+      parent.removeChild(cur);
+      cur = next;
+    }
     if (cur === el) {
       cur = cur.nextSibling;
       continue;
@@ -228,8 +237,17 @@ export function placeRows(root, rows) {
       const tag = r.kind === BULLET ? 'UL' : 'OL';
       const items = [];
       while (i < rows.length && rows[i].leaf && !rows[i].spacer && rows[i].kind === r.kind && !rows[i].atom) items.push(rows[i++].el);
-      let list = items[0].parentNode;
-      if (!list || list.nodeName !== tag || usedLists.has(list)) list = root.ownerDocument.createElement(tag);
+      // Any item's current list will do, not only the first's: a peer can add
+      // an item above the one under an IME composition, which must not move.
+      let list = null;
+      for (const it of items) {
+        const pn = it.parentNode;
+        if (pn && pn.nodeName === tag && !usedLists.has(pn)) {
+          list = pn;
+          break;
+        }
+      }
+      if (!list) list = root.ownerDocument.createElement(tag);
       usedLists.add(list);
       syncChildren(list, items);
       top.push(list);
