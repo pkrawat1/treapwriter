@@ -89,3 +89,95 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(h.done[0], { before: sel(start + 8, start + 13), after: sel(start + 8) });
   });
 }
+
+// --- presence: peer selections in confirmed coordinates (presence.js)
+
+import { mapThroughChanges, unmapThroughChanges, PresenceBook } from '../src/dom/presence.js';
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+}
+
+for (const { name, WgEditor } of backends) {
+  test(`${name}: mapThroughChanges moves positions exactly like collabReceive`, () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const r = rng(seed);
+      const text = 'The quick brown fox\njumps over\nthe lazy dog';
+      const mine = new WgEditor();
+      const peer = new WgEditor();
+      mine.load(text, 0);
+      peer.load(text, 0);
+      for (let k = 0; k < 1 + Math.floor(r() * 4); k++) {
+        const len = peer.len();
+        const from = Math.floor(r() * len);
+        const to = Math.min(len, from + Math.floor(r() * 4));
+        const ins = ['', 'ab', 'X', 'hello '][Math.floor(r() * 4)];
+        if (from === to && !ins) continue;
+        peer.applyEdit(from, to, ins, 2, 0, -1);
+      }
+      const s = peer.collabSendable();
+      if (!s) continue;
+      const all = Array.from({ length: mine.len() + 1 }, (_, i) => i);
+      const mapped = Array.from(mine.collabReceive(s.batch, false, all));
+      assert.deepEqual(all.map((p) => mapThroughChanges(s.batch.changes, p)), mapped, `seed ${seed}`);
+      // Unmapping a position inside untouched text gives back its preimage.
+      // The mock's mapping is not monotonic across several edits (inside a
+      // deletion collapses to its start), so only the core's is checked.
+      if (name !== 'wasm') continue;
+      for (let p = 1; p < all.length - 1; p++) {
+        if (mapped[p] - mapped[p - 1] !== 1 || mapped[p + 1] - mapped[p] !== 1) continue;
+        assert.equal(unmapThroughChanges(s.batch.changes, mapped[p]), p, `seed ${seed} pos ${p}`);
+      }
+    }
+  });
+
+  test(`${name}: a peer caret waits at the seam while the peer's typing is in flight`, () => {
+    const a = new WgEditor();
+    const b = new WgEditor();
+    a.load('hello world', 0);
+    b.load('hello world', 0);
+    const start = a.blockModel === 'newline' ? 0 : 1;
+    const bookB = new PresenceBook();
+    const bookA = new PresenceBook();
+    // A types "big " at offset 6 and its caret follows.
+    a.applyEdit(start + 6, start + 6, 'big ', 1, 0, -1);
+    const caretA = start + 10;
+    bookB.receive({ id: 'a', ...bookA.outgoing(a, caretA, caretA) });
+    // B has not seen the text yet: the caret sits where the text will go.
+    assert.deepEqual(bookB.local(b).map((p) => p.head), [start + 6]);
+    // B types before it; the caret moves with B's own unconfirmed text.
+    b.applyEdit(start, start, '>> ', 2, 0, -1);
+    assert.deepEqual(bookB.local(b).map((p) => p.head), [start + 9]);
+    // A's batch is confirmed and reaches B: version 0 -> 1.
+    const batchA = a.collabSendable().batch;
+    a.collabReceive(batchA, true, []);
+    b.collabReceive(batchA, false, []);
+    bookB.advance(0, batchA.changes);
+    bookA.advance(0, batchA.changes);
+    // The seam moved with the text, so the caret is after it now, and A has
+    // nothing new to send: B already moved its last selection.
+    assert.equal(b.textContent(start + 9, start + 13), 'big ');
+    assert.deepEqual(bookB.local(b).map((p) => p.head), [start + 13]);
+    assert.equal(bookA.outgoing(a, caretA, caretA), null);
+  });
+
+  test(`${name}: a presence from a version not reached yet waits for the batch`, () => {
+    const a = new WgEditor();
+    const b = new WgEditor();
+    a.load('abc', 0);
+    b.load('abc', 0);
+    const start = a.blockModel === 'newline' ? 0 : 1;
+    a.applyEdit(start, start, 'XY', 1, 0, -1);
+    const batch = a.collabSendable().batch;
+    a.collabReceive(batch, true, []);
+    const bookA = new PresenceBook();
+    bookA.advance(0, batch.changes);
+    const book = new PresenceBook();
+    book.receive({ id: 'a', ...bookA.outgoing(a, start + 2, start + 2) });
+    assert.deepEqual(book.local(b), []);
+    b.collabReceive(batch, false, []);
+    book.advance(0, batch.changes);
+    assert.deepEqual(book.local(b).map((p) => p.head), [start + 2]);
+  });
+}
