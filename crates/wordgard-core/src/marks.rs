@@ -1,6 +1,6 @@
 //! `Marks` — inline formatting as a `u8` bitflag set (v0.2).
 //!
-//! Four independent single-bit marks. The `AuthorTree` stores the raw `u8` on
+//! Seven independent single-bit marks. The `AuthorTree` stores the raw `u8` on
 //! each piece; this newtype is the ergonomic wrapper the editor/view use to
 //! build and inspect mark sets. Each collaborative `Step::Mark` toggles exactly
 //! one bit, so concurrent different-bit toggles commute and same-bit overlaps
@@ -16,8 +16,39 @@ impl Marks {
     pub const ITALIC: u8 = 2;
     pub const UNDERLINE: u8 = 4;
     pub const CODE: u8 = 8;
+    pub const STRIKE: u8 = 16;
+    pub const SUB: u8 = 32;
+    pub const SUPERSCRIPT: u8 = 64;
+    /// Every defined bit, one per entry. Anything that captures, restores or
+    /// emits marks bit by bit walks this, so a new bit only needs adding here.
+    pub const BITS: [u8; 7] = [
+        Marks::BOLD,
+        Marks::ITALIC,
+        Marks::UNDERLINE,
+        Marks::CODE,
+        Marks::STRIKE,
+        Marks::SUB,
+        Marks::SUPERSCRIPT,
+    ];
     /// Every defined bit — a mask for validating/clearing unknown bits.
-    pub const ALL: u8 = Marks::BOLD | Marks::ITALIC | Marks::UNDERLINE | Marks::CODE;
+    pub const ALL: u8 = Marks::BOLD
+        | Marks::ITALIC
+        | Marks::UNDERLINE
+        | Marks::CODE
+        | Marks::STRIKE
+        | Marks::SUB
+        | Marks::SUPERSCRIPT;
+
+    /// The bit that setting `mark` clears, if any. Subscript and superscript
+    /// exclude each other as they do in Word and Google Docs; peers can still
+    /// set both concurrently, so renderers must cope with the pair.
+    pub fn excluded_by(mark: u8) -> Option<u8> {
+        match mark {
+            Marks::SUB => Some(Marks::SUPERSCRIPT),
+            Marks::SUPERSCRIPT => Some(Marks::SUB),
+            _ => None,
+        }
+    }
 
     /// Wrap a raw bitset (unknown bits are kept as-is; callers pass single bits).
     pub fn from_bits(bits: u8) -> Marks {
@@ -73,6 +104,9 @@ pub fn mark_name(mark: u8) -> Option<&'static str> {
         Marks::ITALIC => Some("italic"),
         Marks::UNDERLINE => Some("underline"),
         Marks::CODE => Some("code"),
+        Marks::STRIKE => Some("strike"),
+        Marks::SUB => Some("sub"),
+        Marks::SUPERSCRIPT => Some("superscript"),
         _ => None,
     }
 }
@@ -106,5 +140,27 @@ mod tests {
         assert_eq!(mark_name(Marks::UNDERLINE), Some("underline"));
         assert_eq!(mark_name(0), None);
         assert_eq!(mark_name(Marks::BOLD | Marks::ITALIC), None);
+        assert_eq!(mark_name(Marks::STRIKE), Some("strike"));
+        assert_eq!(mark_name(Marks::SUPERSCRIPT), Some("superscript"));
+    }
+
+    #[test]
+    fn bits_cover_all_once() {
+        let mut acc = 0u8;
+        for bit in Marks::BITS {
+            assert_eq!(bit.count_ones(), 1);
+            assert_eq!(acc & bit, 0, "bit {bit} listed twice");
+            acc |= bit;
+        }
+        assert_eq!(acc, Marks::ALL);
+        assert!(mark_name(Marks::ALL).is_none());
+        assert!(Marks::BITS.iter().all(|&b| mark_name(b).is_some()));
+    }
+
+    #[test]
+    fn sub_and_superscript_exclude_each_other() {
+        assert_eq!(Marks::excluded_by(Marks::SUB), Some(Marks::SUPERSCRIPT));
+        assert_eq!(Marks::excluded_by(Marks::SUPERSCRIPT), Some(Marks::SUB));
+        assert_eq!(Marks::excluded_by(Marks::BOLD), None);
     }
 }

@@ -95,9 +95,14 @@ impl Ref {
         let from = self.snap(from);
         let to = self.snap(to).max(from);
         let mark = mark & Marks::ALL;
+        let excluded = if on {
+            Marks::excluded_by(mark).unwrap_or(0)
+        } else {
+            0
+        };
         for slot in self.m[from..to].iter_mut() {
             if on {
-                *slot |= mark;
+                *slot = (*slot & !excluded) | mark;
             } else {
                 *slot &= !mark;
             }
@@ -310,6 +315,9 @@ fn single_bit() -> impl Strategy<Value = u8> {
         Marks::ITALIC,
         Marks::UNDERLINE,
         Marks::CODE,
+        Marks::STRIKE,
+        Marks::SUB,
+        Marks::SUPERSCRIPT,
     ])
 }
 
@@ -323,8 +331,8 @@ fn m_op() -> impl Strategy<Value = Op> {
             author: a,
             marks: None,
         }),
-        // Edit with explicit marks (any subset of the four bits).
-        (any::<u16>(), any::<u16>(), text_of(4), 0u16..4, 0u8..16).prop_map(|(f, t, ins, a, m)| {
+        // Edit with explicit marks (any subset of the defined bits).
+        (any::<u16>(), any::<u16>(), text_of(4), 0u16..4, 0u8..=Marks::ALL).prop_map(|(f, t, ins, a, m)| {
             Op::Edit {
                 from: f as usize,
                 to: t as usize,

@@ -26,7 +26,7 @@ pub enum Step {
     Mark {
         from: usize,
         to: usize,
-        /// Exactly one bit (BOLD=1, ITALIC=2, UNDERLINE=4, CODE=8).
+        /// Exactly one bit of [`crate::marks::Marks::BITS`].
         mark: u8,
         /// Set the bit (`true`) or clear it (`false`).
         on: bool,

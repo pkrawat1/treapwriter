@@ -22,6 +22,7 @@ use proptest::prelude::*;
 // tests, not full fuzz — a table-aware op would need to build/track real
 // nesting, which this harness does not attempt yet.
 use wordgard_core::block::MAX_KIND;
+use wordgard_core::marks::Marks;
 use wordgard_core::{AuthorId, Batch, ChangeSet, CollabServer, Editor, Step};
 
 /// The document authorship shared by the initial load across all participants.
@@ -173,7 +174,7 @@ proptest! {
                 let kind = (action / 20) % (MAX_KIND + 1);
                 clients[ci].set_block_kind(from, to, kind, client_author(ci), time);
             } else if bucket < 7 {
-                let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
+                let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                 let on = action & 0x40 != 0;
                 clients[ci].toggle_mark(from, to, bit, on, client_author(ci), time);
             } else {
@@ -233,7 +234,7 @@ proptest! {
                     c.set_block_kind(from, to, kind, client_author(ci), time);
                 }
                 2..=4 => {
-                    let bit = [1u8, 2, 4, 8][(action >> 1) as usize % 4];
+                    let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
                     c.toggle_mark(from, to, bit, action & 0x40 != 0, client_author(ci), time);
                 }
                 5..=7 => {

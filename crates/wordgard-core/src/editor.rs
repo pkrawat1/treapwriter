@@ -818,7 +818,7 @@ impl Editor {
         if from >= to {
             return steps;
         }
-        for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+        for bit in Marks::BITS {
             let prev = self.authors.bit_runs(from, to, bit);
             if prev.iter().any(|&(_, on)| on) {
                 steps.push(Step::Mark {
@@ -1441,7 +1441,7 @@ impl Editor {
         // apply over the whole inserted range including any sentinel chars it
         // carries (harmless: sentinels never surface through `blocks()`/`text_content`).
         if ins_len > 0 && resolved != 0 {
-            for bit in [Marks::BOLD, Marks::ITALIC, Marks::UNDERLINE, Marks::CODE] {
+            for bit in Marks::BITS {
                 if resolved & bit != 0 {
                     self.apply_mark_internal(
                         from,
@@ -1460,7 +1460,9 @@ impl Editor {
 
     /// Toggle a single `mark` bit over `[from, to)` (set if `on`), attributed to
     /// `author`. Positions are clamped+snapped like [`Editor::apply_edit`].
-    /// Records history + unconfirmed + a `Mark`-kind log entry.
+    /// Records history + unconfirmed + a `Mark`-kind log entry. Setting a bit
+    /// with an exclusive partner ([`Marks::excluded_by`]) clears the partner
+    /// over the range in the same undo press.
     pub fn toggle_mark(
         &mut self,
         from: usize,
@@ -1475,7 +1477,21 @@ impl Editor {
         let mark = mark & Marks::ALL;
         if from < to && mark != 0 {
             self.history.clear_redo();
+            self.begin_undo_group();
+            // Separate steps rather than one two-bit step, so each bit keeps
+            // its own last-writer-wins order against peers.
+            let excluded = Marks::excluded_by(mark).filter(|&other| {
+                on && self
+                    .authors
+                    .bit_runs(from, to, other)
+                    .iter()
+                    .any(|&(_, set)| set)
+            });
+            if let Some(other) = excluded {
+                self.apply_mark_internal(from, to, other, false, author, time_ms, true);
+            }
             self.apply_mark_internal(from, to, mark, on, author, time_ms, true);
+            self.end_undo_group();
             self.collab.author = author;
         }
         self.doc.len()
@@ -3927,3 +3943,7 @@ mod structure_tests;
 #[cfg(test)]
 #[path = "editor_remote_tests.rs"]
 mod remote_tests;
+
+#[cfg(test)]
+#[path = "editor_format_tests.rs"]
+mod format_tests;
