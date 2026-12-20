@@ -1,0 +1,131 @@
+// Column resizing by dragging the border between two columns, as in Google
+// Docs. A handle follows the pointer onto a border; dragging it previews
+// the widths on the <col>s and the drop stores them in the table's
+// colwidths attribute: one core call, so one undo step, and a block
+// attribute, so it reaches peers like any other edit. The outer borders do
+// not drag: the table always fills the text column.
+import { resizeColumns, columnPercents } from './table-grid.js';
+import { setColumnWidths, runTableEdit } from './table-commands.js';
+
+const EDGE_PX = 5;
+
+export class ColumnResizer {
+  constructor(host) {
+    this.host = host;
+    const page = host.page;
+    const doc = page.ownerDocument;
+    this.doc = doc;
+    this.handle = doc.createElement('div');
+    this.handle.className = 'wg-col-handle';
+    this.handle.setAttribute('contenteditable', 'false');
+    this.handle.setAttribute('aria-hidden', 'true');
+    this.handle.hidden = true;
+    page.appendChild(this.handle);
+    this.hit = null;
+    this.drag = null;
+    page.addEventListener('mousemove', (e) => this._hover(e));
+    page.addEventListener('mouseleave', () => {
+      if (!this.drag) this._hide();
+    });
+    this.handle.addEventListener('mousedown', (e) => this._start(e));
+  }
+
+  // The border under the pointer: { table, i } for the border right of
+  // column i, or null.
+  _borderAt(e) {
+    const view = this.host.view;
+    const table = e.target.closest?.('table.wg-table');
+    if (!table || !view.root.contains(table)) return this.hit && e.target === this.handle ? this.hit : null;
+    const cols = [...table.wgColgroup.children].map((c) => c.getBoundingClientRect());
+    for (let i = 0; i + 1 < cols.length; i++) {
+      if (Math.abs(e.clientX - cols[i].right) <= EDGE_PX) return { table, i };
+    }
+    return null;
+  }
+
+  _hover(e) {
+    if (this.drag) return;
+    if (e.buttons) {
+      this._hide();
+      return;
+    }
+    const hit = this._borderAt(e);
+    if (!hit) {
+      this._hide();
+      return;
+    }
+    this.hit = hit;
+    this._place(hit.table, hit.table.wgColgroup.children[hit.i].getBoundingClientRect().right);
+  }
+
+  _place(table, x) {
+    const pageBox = this.host.page.getBoundingClientRect();
+    const box = table.getBoundingClientRect();
+    this.handle.hidden = false;
+    this.handle.style.left = `${Math.round(x - pageBox.left - this.handle.offsetWidth / 2)}px`;
+    this.handle.style.top = `${Math.round(box.top - pageBox.top)}px`;
+    this.handle.style.height = `${Math.round(box.height)}px`;
+  }
+
+  _hide() {
+    this.hit = null;
+    this.handle.hidden = true;
+  }
+
+  // The editor's grid for a rendered table: the innermost table at its
+  // first leaf, walked out to the one this element draws.
+  _gridOf(table) {
+    const view = this.host.view;
+    const leaf = view._edgeLeafIn(table, false);
+    let grid = leaf ? view.editor.tableAt(leaf.start) : null;
+    for (let k = 0; grid && grid.index !== table.wgRow.idx && k < 8; k++) grid = grid.open > 0 ? view.editor.tableAt(grid.open - 1) : null;
+    return grid && grid.index === table.wgRow.idx ? grid : null;
+  }
+
+  _start(e) {
+    if (e.button !== 0 || !this.hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const { table, i } = this.hit;
+    const grid = this._gridOf(table);
+    if (!grid) return;
+    const cols = [...table.wgColgroup.children];
+    const widths = cols.map((c) => c.getBoundingClientRect().width);
+    const move = (ev) => this._move(ev);
+    const up = (ev) => this._end(ev);
+    this.drag = { table, i, grid, cols, widths, x: e.clientX, next: widths, move, up };
+    this.doc.addEventListener('mousemove', move, true);
+    this.doc.addEventListener('mouseup', up, true);
+    this.handle.classList.add('wg-dragging');
+  }
+
+  _move(e) {
+    const d = this.drag;
+    e.preventDefault();
+    d.next = resizeColumns(d.widths, d.i, e.clientX - d.x);
+    const pct = columnPercents(d.next.join(','), d.next.length);
+    d.cols.forEach((c, k) => {
+      c.style.width = `${pct[k]}%`;
+    });
+    this._place(d.table, d.cols[d.i].getBoundingClientRect().right);
+  }
+
+  _end(e) {
+    const d = this.drag;
+    this.drag = null;
+    this.doc.removeEventListener('mousemove', d.move, true);
+    this.doc.removeEventListener('mouseup', d.up, true);
+    this.handle.classList.remove('wg-dragging');
+    e.preventDefault();
+    const view = this.host.view;
+    const widths = d.next.map((w) => Math.max(1, Math.round(w)));
+    const same = widths.every((w, k) => Math.abs(w - d.widths[k]) < 1);
+    // The render keyed the <col>s on the stored attribute, so a drop that
+    // stores nothing has to undo the preview itself.
+    if (same || !runTableEdit(view, (ctx) => setColumnWidths(ctx, d.grid, widths), true)) d.table.wgColKey = null;
+    view._sync();
+    view.focus();
+    this._hide();
+    this.host.update();
+  }
+}

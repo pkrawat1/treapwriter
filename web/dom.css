@@ -291,6 +291,111 @@ body {
   background: #eef0f3;
 }
 
+/* --- table UX: cell selection, header row, context menu, resizing ------- */
+
+/* One line, however many buttons show, so the bar fits the margin above
+   the table. */
+.wg-table-toolbar {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.wg-table-toolbar button[hidden] {
+  display: none;
+}
+
+.wg-table-toolbar button[aria-pressed='true'] {
+  background: #dde7f7;
+}
+
+/* An inset shadow tints the cell over any background it already has (a
+   header row's, say) without changing its size. */
+.wg-dom table.wg-table td.wg-cell-selected {
+  box-shadow: inset 0 0 0 100vmax rgba(26, 115, 232, 0.18);
+}
+
+/* The browser's own selection under a cell selection is a run of text in
+   document order, not the rectangle, so it is hidden. */
+.wg-dom.wg-cellsel ::selection {
+  background: transparent;
+}
+
+.wg-dom.wg-cellsel {
+  caret-color: transparent;
+}
+
+.wg-dom table.wg-table[data-header-row] > tbody > tr:first-child > td {
+  background: #f3f4f6;
+  font-weight: 600;
+}
+
+.wg-table-menu {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px 0;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  font: 13px system-ui, sans-serif;
+  user-select: none;
+}
+
+.wg-table-menu[hidden] {
+  display: none;
+}
+
+.wg-table-menu button {
+  font: inherit;
+  text-align: left;
+  padding: 5px 14px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.wg-table-menu button:hover:not(:disabled) {
+  background: #eef0f3;
+}
+
+.wg-table-menu button:disabled {
+  color: #8c959f;
+  cursor: default;
+}
+
+.wg-table-menu button[aria-checked='true']::after {
+  content: ' \2713';
+}
+
+.wg-col-handle {
+  position: absolute;
+  z-index: 6;
+  width: 9px;
+  cursor: col-resize;
+}
+
+.wg-col-handle[hidden] {
+  display: none;
+}
+
+.wg-col-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: #1a73e8;
+  opacity: 0.6;
+}
+
+.wg-col-handle.wg-dragging::after {
+  opacity: 1;
+}
+
 /* --- formatting: inline marks, links, block attributes ------------------ */
 
 .wg-dom a,
