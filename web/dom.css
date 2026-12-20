@@ -67,6 +67,12 @@ body {
 .stats {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
   color: #57606a;
+  /* The diagnostics give way first, so the buttons beside them never wrap. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wg-scroller {
@@ -735,4 +741,24 @@ body {
 
 .wg-fmt-toolbar select[data-cmd='size'] {
   min-width: 58px;
+}
+
+/* The page row stays one line: the stats shrink first, then the page links
+   scroll, and the buttons keep their size. */
+.toolbar.wg-app-row {
+  flex-wrap: nowrap;
+}
+
+.wg-app-row > button,
+.wg-app-row > .badge {
+  flex-shrink: 0;
+}
+
+.wg-app-row .wg-nav {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.wg-app-row .wg-nav a {
+  white-space: nowrap;
 }
