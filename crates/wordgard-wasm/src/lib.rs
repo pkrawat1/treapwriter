@@ -6,9 +6,12 @@
 //! `ChangeSet`/`Batch` payloads are opaque to JS — serialized with core's own
 //! serde format and only ever handed back unmodified.
 
-use serde::Serialize;
+use std::collections::BTreeMap;
+
+use serde::ser::SerializeTuple;
+use serde::{Serialize, Serializer};
 use wasm_bindgen::prelude::*;
-use wordgard_core::{AuthorId, Batch, Editor};
+use wordgard_core::{AuthorId, Batch, Editor, MarkAttrs};
 
 // Wire structs pin the JS-facing field names (camelCase) independently of
 // core's internal serde naming.
@@ -16,8 +19,28 @@ use wordgard_core::{AuthorId, Batch, Editor};
 struct WireBlock {
     kind: u8,
     text: String,
-    spans: Vec<(u32, AuthorId, u8)>,
+    spans: Vec<WireSpan>,
     depth: u32,
+    pos: u32,
+    attrs: BTreeMap<String, String>,
+}
+
+/// `[len, author, marks]`, plus a fourth element, the valued marks object,
+/// only when the span has any: spans of plain text keep the three-element
+/// shape callers already compare against.
+struct WireSpan(u32, AuthorId, u8, MarkAttrs);
+
+impl Serialize for WireSpan {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut t = s.serialize_tuple(if self.3.is_some() { 4 } else { 3 })?;
+        t.serialize_element(&self.0)?;
+        t.serialize_element(&self.1)?;
+        t.serialize_element(&self.2)?;
+        if let Some(attrs) = &self.3 {
+            t.serialize_element(&**attrs)?;
+        }
+        t.end()
+    }
 }
 
 #[derive(Serialize)]
@@ -49,6 +72,15 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     serde_wasm_bindgen::to_value(value).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// [`to_js`] for payloads holding maps, which `serde_wasm_bindgen` would
+/// otherwise hand to JS as `Map`s rather than plain objects.
+fn to_js_obj<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
+    let ser = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
+    value
+        .serialize(&ser)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
 fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, JsError> {
     serde_wasm_bindgen::from_value(value).map_err(|e| JsError::new(&e.to_string()))
 }
@@ -74,7 +106,11 @@ impl WgEditor {
 
     /// `marks`: omitted/negative = inherit from the character left of the
     /// insertion point; >= 0 = exact mark bits for the inserted text.
+    /// `attrs`: omitted/null = inherit valued marks as `markAttrsAt` reports;
+    /// an object of string values = exactly those (unknown keys and invalid
+    /// values dropped). Throws when `attrs` is neither.
     #[wasm_bindgen(js_name = applyEdit)]
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_edit(
         &mut self,
         from: u32,
@@ -83,9 +119,50 @@ impl WgEditor {
         author: AuthorId,
         time_ms: f64,
         marks: Option<i32>,
-    ) -> u32 {
+        attrs: JsValue,
+    ) -> Result<u32, JsError> {
         let m = marks.and_then(|m| if m < 0 { None } else { Some(m as u8) });
-        self.inner.apply_edit(from as usize, to as usize, text, author, time_ms, m) as u32
+        let attrs: Option<BTreeMap<String, String>> = if attrs.is_undefined() || attrs.is_null() {
+            None
+        } else {
+            Some(from_js(attrs)?)
+        };
+        let len = self.inner.apply_edit_styled(
+            from as usize,
+            to as usize,
+            text,
+            author,
+            time_ms,
+            m,
+            attrs.as_ref(),
+        );
+        Ok(len as u32)
+    }
+
+    /// Set (`value` a string) or remove (`value` null) valued inline mark
+    /// `key` (link, color, highlight, font, size) over `[from, to)` as one
+    /// undo press. Unknown keys and invalid values are ignored; a link
+    /// with a javascript:, vbscript: or data: scheme counts as invalid.
+    #[wasm_bindgen(js_name = setMarkAttr)]
+    pub fn set_mark_attr(
+        &mut self,
+        from: u32,
+        to: u32,
+        key: &str,
+        value: Option<String>,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> u32 {
+        let value = value.as_deref();
+        self.inner
+            .set_mark_attr(from as usize, to as usize, key, value, author, time_ms) as u32
+    }
+
+    /// Valued marks text typed at `pos` would take on, as `{ key: value }`.
+    /// Like `marksAt`, except a link is reported only strictly inside it.
+    #[wasm_bindgen(js_name = markAttrsAt)]
+    pub fn mark_attrs_at(&self, pos: u32) -> Result<JsValue, JsError> {
+        to_js_obj(&self.inner.mark_attrs_at(pos as usize))
     }
 
     /// Set/clear one mark bit over `[from, to)`.
@@ -158,8 +235,11 @@ impl WgEditor {
         self.inner.block_at(pos as usize) as u32
     }
 
-    /// Blocks in `[from_idx, to_idx)` as `[{ kind, text, spans: [[len, author, marks], …] }, …]`.
-    /// Sentinels are stripped — `text` is safe to render as-is.
+    /// Blocks in `[from_idx, to_idx)` as `[{ kind, text, spans: [[len, author, marks], …],
+    /// depth, pos, attrs }, …]`. A span with valued marks carries them as a
+    /// fourth element; `pos` is where the block's text starts; `attrs` is
+    /// the block's attribute object. Sentinels are stripped — `text` is
+    /// safe to render as-is.
     #[wasm_bindgen(js_name = blocks)]
     pub fn blocks(&self, from_idx: u32, to_idx: u32) -> Result<JsValue, JsError> {
         let blocks: Vec<WireBlock> = self
@@ -169,11 +249,18 @@ impl WgEditor {
             .map(|b| WireBlock {
                 kind: b.kind,
                 text: b.text,
-                spans: b.spans,
+                spans: b
+                    .spans
+                    .into_iter()
+                    .zip(b.span_attrs)
+                    .map(|((len, author, marks), attrs)| WireSpan(len, author, marks, attrs))
+                    .collect(),
                 depth: b.depth as u32,
+                pos: b.pos as u32,
+                attrs: b.attrs,
             })
             .collect();
-        to_js(&blocks)
+        to_js_obj(&blocks)
     }
 
     /// Insert a balanced `rows` x `cols` table at `pos`. Returns the new doc length.
@@ -188,6 +275,48 @@ impl WgEditor {
     #[wasm_bindgen(js_name = setBlockKind)]
     pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: AuthorId, time_ms: f64) {
         self.inner.set_block_kind(from as usize, to as usize, kind, author, time_ms);
+    }
+
+    /// Set (`value` a string) or remove (`value` null) block attribute `key`
+    /// on every block touched by `[from, to)`, as one undo press. Table,
+    /// row and cell containers are skipped; see `setBlockAttrAt`. Keys and
+    /// value formats: indent "0".."8", align left|center|right|justify,
+    /// checked "true"|"false", lang, colwidths "120,80", colspan, rowspan.
+    #[wasm_bindgen(js_name = setBlockAttr)]
+    pub fn set_block_attr(
+        &mut self,
+        from: u32,
+        to: u32,
+        key: &str,
+        value: Option<String>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let value = value.as_deref();
+        self.inner
+            .set_block_attr(from as usize, to as usize, key, value, author, time_ms);
+    }
+
+    /// `setBlockAttr` on the single block at flat `index`, containers
+    /// included: table geometry (colwidths, colspan, rowspan) lives there.
+    #[wasm_bindgen(js_name = setBlockAttrAt)]
+    pub fn set_block_attr_at(
+        &mut self,
+        index: u32,
+        key: &str,
+        value: Option<String>,
+        author: AuthorId,
+        time_ms: f64,
+    ) {
+        let value = value.as_deref();
+        self.inner
+            .set_block_attr_at(index as usize, key, value, author, time_ms);
+    }
+
+    /// Attributes of the block at flat `index`, as `{ key: value }`.
+    #[wasm_bindgen(js_name = blockAttrs)]
+    pub fn block_attrs(&self, index: u32) -> Result<JsValue, JsError> {
+        to_js_obj(&self.inner.block_attrs(index as usize))
     }
 
     /// Raw text over `[from, to)`, sentinel characters included — internal use
