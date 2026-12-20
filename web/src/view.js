@@ -1529,7 +1529,7 @@ export class EditorView {
   // returned mapped positions, so the local caret/selection tracks the doc
   // through remote edits instead of landing in stale text.
   applyRemote(mappedPositions) {
-    if (Array.isArray(mappedPositions) && mappedPositions.length >= 2) {
+    if (mappedPositions != null && mappedPositions.length >= 2) {
       this.sel = { anchor: mappedPositions[0], head: mappedPositions[1] };
     }
     this._editSeq++;
