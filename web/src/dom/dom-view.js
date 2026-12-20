@@ -174,6 +174,38 @@ export class DomView {
     this.onChange({ kind });
   }
 
+  // Applies a batch from the collab authority. The core rebases it over the
+  // unconfirmed local steps; the view re-renders the blocks whose signature
+  // changed and moves the local selection, the undo selections and `extra`
+  // with the text. `extra` comes back mapped, which is what Hub and
+  // WsTransport expect from collabReceive (see routeRemote in collab.js).
+  // A block under an IME composition keeps its DOM until compositionend,
+  // which rebases the composed text onto whatever peers did to it meanwhile.
+  applyRemote(batch, own = false, extra = []) {
+    if (own) return Array.from(this.editor.collabReceive(batch, true, extra));
+    const c = this.composing;
+    if (!c) this._syncSelFromDom();
+    else if (!c.base) this._captureCompositionBase(c);
+    const hist = this.history.positions();
+    const probes = c?.base?.probes ?? [];
+    const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes]));
+    let i = 2;
+    this.sel = { anchor: out[0], head: out[1] };
+    const mapped = out.slice(i, (i += extra.length));
+    this.history.remap(out.slice(i, (i += hist.length)));
+    if (c?.base) c.base.probes = out.slice(i);
+    if (this._heights) {
+      const sp = this.editor.lastBlockSplice?.();
+      this._spliceHint = sp && sp[1] > 0 ? [Math.max(0, sp[0] - 1), sp[0] + sp[1]] : null;
+    }
+    this._sync();
+    this._ensureRendered();
+    this.sel = this._normalizeSel(this.sel);
+    this._restoreSelection(false);
+    this.onSelectionChange(this.getSelection());
+    return mapped;
+  }
+
   islandCharRange(firstIdx, span) {
     return computeIslandCharRange(this.editor, { firstIdx }, { length: span });
   }
@@ -678,7 +710,62 @@ export class DomView {
     const c = this.composing;
     if (!c) return;
     this.composing = null;
-    this._readBack(c.el ? [c.el] : [], false);
+    if (c.base) this._commitRebasedComposition(c);
+    else this._readBack(c.el ? [c.el] : [], false);
+  }
+
+  // Before the first remote batch lands mid-composition: the block's model
+  // text, which the DOM still shows around the composition, and one probe
+  // per offset so applyRemote can carry every offset through the batches.
+  _captureCompositionBase(c) {
+    const row = c.el?.wgRow;
+    if (!row?.leaf || !c.el.isConnected) return;
+    const probes = new Array(row.len + 1);
+    for (let k = 0; k <= row.len; k++) probes[k] = row.start + k;
+    const delta = textDelta(row.text, readLeafText(c.el, SOFT_BREAK));
+    c.base = { text: row.text, probes, at: delta ? delta.from : 0 };
+  }
+
+  // The composing block's DOM missed the remote edits, so diffing it with
+  // the model would revert them. Diff it with the text it started from and
+  // apply the difference where that text moved to instead.
+  _commitRebasedComposition(c) {
+    const { text, probes } = c.base;
+    const el = c.el;
+    const delta = el?.isConnected ? textDelta(text, readLeafText(el, SOFT_BREAK)) : null;
+    if (el?.wgRow) el.wgRow.sig = '';
+    if (!delta) {
+      this._sync();
+      this.sel = this._normalizeSel(this.sel);
+      this._restoreSelection(true);
+      return;
+    }
+    const from = probes[delta.from];
+    // The end of a replaced range sticks to the text before it, so a peer's
+    // insert right after the range is not swallowed.
+    const to = delta.to > delta.from ? Math.max(from, Math.min(probes[delta.to - 1] + 1, probes[delta.to])) : from;
+    const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
+    const before = { anchor: from, head: to };
+    const ctx = this._ctx();
+    ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg());
+    this.sel = { anchor: from + insert.length, head: from + insert.length };
+    this._sync();
+    this.sel = this._normalizeSel(this.sel);
+    const shape = { from, to, insLen: insert.length, structural: false };
+    this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
+    this.stickyMarks = null;
+    this._restoreSelection(true);
+    this.onChange({ kind: 'dom' });
+    this.onSelectionChange(this.getSelection());
+  }
+
+  // The row that keeps the composing element once remote batches moved
+  // things: the leaf now holding the composition's start. Null when peers
+  // deleted it, and the composition goes with it.
+  _composingRow(next) {
+    const at = this.composing.base.probes[this.composing.base.at];
+    for (const r of next) if (r.leaf && r.start <= at && at <= r.start + r.len) return r;
+    return null;
   }
 
   _onMutations(records) {
@@ -947,6 +1034,15 @@ export class DomView {
     const old = this.rows;
     const n = next.length;
     const m = old.length;
+    const composingEl = this.composing?.el;
+    // After a remote batch the composing block is found by position, not by
+    // slot, and only that row may keep the composing element.
+    const rebased = Boolean(composingEl && this.composing.base);
+    const pinned = rebased ? this._composingRow(next) : null;
+    if (rebased) {
+      if (pinned) pinned.sig = '';
+      for (const o of old) if (o.el === composingEl) o.sig = '';
+    }
     let p = 0;
     while (p < n && p < m && old[p].sig && old[p].sig === next[p].sig) {
       next[p].el = old[p].el;
@@ -957,20 +1053,20 @@ export class DomView {
       next[n - 1 - s].el = old[m - 1 - s].el;
       s++;
     }
-    const composingEl = this.composing?.el;
     let rebuilt = 0;
     this._rendering = true;
     try {
       for (let k = p; k < n - s; k++) {
         const r = next[k];
         const o = old[p + (k - p)];
-        const slot = o && k - p < m - s - p ? o : null;
+        let slot = o && k - p < m - s - p ? o : null;
         if (r.spacer) {
           r.el = slot?.spacer && slot.key === r.key ? slot.el : createSpacer(this.doc);
         } else if (r.leaf) {
-          if (slot?.leaf && slot.el && slot.el === composingEl) {
+          if (rebased && slot?.el === composingEl && r !== pinned) slot = null;
+          if (rebased ? r === pinned : slot?.leaf && slot.el && slot.el === composingEl) {
             // Never replace a block mid-composition; it re-renders after.
-            r.el = slot.el;
+            r.el = composingEl;
             r.sig = '';
           } else if (slot?.leaf && slot.el && slot.kind === r.kind && !slot.atom && !r.atom && slot.el.nodeName === leafTag(r)) {
             r.el = fillLeaf(slot.el, r);

@@ -213,8 +213,17 @@ export function createSpacer(doc) {
 // Makes `parent`'s children exactly `desired`, in order, touching only
 // nodes that are out of place.
 export function syncChildren(parent, desired) {
+  const keep = new Set(desired);
   let cur = parent.firstChild;
   for (const el of desired) {
+    // Drop leaving children first so an element already in place is never
+    // moved: moving the block under an IME composition ends the composition,
+    // and a remote edit can delete blocks above it at any time.
+    while (cur && cur !== el && !keep.has(cur)) {
+      const next = cur.nextSibling;
+      parent.removeChild(cur);
+      cur = next;
+    }
     if (cur === el) {
       cur = cur.nextSibling;
       continue;
@@ -281,8 +290,18 @@ const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');
 function placeListRun(doc, items, used) {
   const n = items.length;
   let k = 0;
-  const reuse = (candidate, ok, make) => {
-    const el = candidate && ok(candidate) && !used.has(candidate) ? candidate : make();
+  // Any child's current parent will do, not only the first's: a peer can add
+  // an item above the one under an IME composition, which must not move.
+  const reuse = (kids, ok, make) => {
+    let el = null;
+    for (const kid of kids) {
+      const c = kid.parentNode;
+      if (c && ok(c) && !used.has(c)) {
+        el = c;
+        break;
+      }
+    }
+    if (!el) el = make();
     used.add(el);
     return el;
   };
@@ -304,7 +323,7 @@ function placeListRun(doc, items, used) {
       }
       const nested = [];
       while (k < n && indentOf(items[k].attrs) > level) nested.push(build(level + 1, items[k].kind));
-      const wrap = reuse(nested[0].parentNode, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
+      const wrap = reuse(nested, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
         const li = doc.createElement('li');
         li.className = 'wg-nest';
         return li;
@@ -313,7 +332,7 @@ function placeListRun(doc, items, used) {
       children.push(wrap);
     }
     const tag = listTag(kind);
-    const list = reuse(children[0].parentNode, (c) => c.nodeName === tag, () => doc.createElement(tag));
+    const list = reuse(children, (c) => c.nodeName === tag, () => doc.createElement(tag));
     if (list.dataset.level !== String(level)) list.dataset.level = String(level);
     const tasks = kind === TASK;
     if (list.classList.contains('wg-tasks') !== tasks) list.classList.toggle('wg-tasks', tasks);

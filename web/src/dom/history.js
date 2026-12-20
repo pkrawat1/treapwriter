@@ -40,7 +40,54 @@ export class SelectionHistory {
       this.done.push({ before, after });
       if (this.limit > 0 && this.done.length > this.limit) this.done.shift();
     }
-    this.run = kind ? { author, kind, time, edge: kind === 'insert' ? shape.from + shape.insLen : shape.from } : null;
+    if (!kind) {
+      this.run = null;
+      return;
+    }
+    const edge = kind === 'insert' ? shape.from + shape.insLen : shape.from;
+    const start = continues && kind === 'insert' ? run.start : shape.from;
+    this.run = { author, kind, time, edge, start };
+  }
+
+  // Every position the records hold, flat, in the order remap() reads them
+  // back. A remote change moves them all through one collabReceive call.
+  positions() {
+    const out = [];
+    for (const list of [this.done, this.undone]) {
+      for (const r of list) out.push(r.before.anchor, r.before.head, r.after.anchor, r.after.head);
+    }
+    const run = this.run;
+    if (run) out.push(run.start, Math.max(0, run.edge - 1), run.edge);
+    return out;
+  }
+
+  // Takes positions() mapped through a remote change. The typing run has to
+  // survive or end exactly where Editor::rebase_typing_run decides, or the
+  // next keystroke merges in one history and not the other. The core checks
+  // the steps themselves; three mapped probes see the same thing except a
+  // peer's type-over inside the run, which keeps the run's length.
+  remap(mapped) {
+    let i = 0;
+    const next = () => mapped[i++];
+    for (const list of [this.done, this.undone]) {
+      for (const r of list) {
+        r.before = { anchor: next(), head: next() };
+        r.after = { anchor: next(), head: next() };
+      }
+    }
+    const run = this.run;
+    if (!run) return;
+    const [start, beforeEdge, edge] = [next(), next(), next()];
+    if (run.kind === 'insert') {
+      const len = run.edge - run.start;
+      const intact = beforeEdge - start === len - 1 && edge > beforeEdge;
+      this.run = intact ? { ...run, start, edge: beforeEdge + 1 } : null;
+    } else {
+      // A delete run is a point: a peer's insert there or a delete across
+      // it ends the run in the core.
+      const intact = run.edge === 0 || edge - beforeEdge === 1;
+      this.run = intact ? { ...run, start: edge, edge } : null;
+    }
   }
 
   breakRun() {
