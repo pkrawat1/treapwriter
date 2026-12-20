@@ -49,6 +49,12 @@ impl std::error::Error for StepError {}
 /// past the end or carrying a kind, mark or attribute the core would refuse
 /// to make itself.
 pub fn validate_batch(base: &Doc, steps: &[Step]) -> Result<(), StepError> {
+    validate_batch_doc(base, steps).map(|_| ())
+}
+
+/// [`validate_batch`] that also returns the text the batch leaves, for a
+/// caller that must check more than each step alone can show.
+pub(crate) fn validate_batch_doc(base: &Doc, steps: &[Step]) -> Result<Doc, StepError> {
     let mut doc = base.clone();
     for (i, step) in steps.iter().enumerate() {
         let fail = |reason: String| StepError { step: i, reason };
@@ -114,7 +120,32 @@ pub fn validate_batch(base: &Doc, steps: &[Step]) -> Result<(), StepError> {
             }
         }
     }
-    Ok(())
+    Ok(doc)
+}
+
+/// True when `[from, to)` of `doc` (all of it for `None`) is a run of whole,
+/// balanced blocks with no text outside them, and the doc is not empty: what
+/// `Editor::structure_repair_in` would leave alone. `from` must sit at depth 0.
+pub(crate) fn balanced_in(doc: &Doc, window: Option<(usize, usize)>) -> bool {
+    if doc.is_empty() {
+        return false;
+    }
+    let (from, to) = window.unwrap_or((0, doc.len()));
+    if from > to || to > doc.len() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for ch in doc.raw(from, to).chars() {
+        if ch == crate::text::SENTINEL_OPEN {
+            depth += 1;
+        } else if ch == crate::text::SENTINEL_CLOSE {
+            let Some(d) = depth.checked_sub(1) else { return false };
+            depth = d;
+        } else if depth == 0 {
+            return false;
+        }
+    }
+    depth == 0
 }
 
 fn aligned(doc: &Doc, pos: usize) -> bool {

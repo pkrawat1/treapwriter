@@ -152,6 +152,13 @@ pub struct Editor {
     /// Until it has, undo and redo replay exact inverses of balanced edits,
     /// so they skip `repair_structure`.
     history_rebased: bool,
+    /// A remote batch left the doc unbalanced with nothing local to repair
+    /// it, as a peer's edit into a block another peer deleted does until
+    /// that peer's own repair arrives. A local repair must leave that
+    /// imbalance to its author (repairing it here too would repair it
+    /// twice), so the scoped repair is right to miss it, and the debug check
+    /// that it matches the full scan does not hold meanwhile.
+    remote_unbalanced: bool,
     /// The last `collab_receive`'s splice, stamped with the `doc_revision`
     /// and history generation it left, so a later local change retires it.
     block_splice: Option<(u64, u64, BlockSplice)>,
@@ -342,6 +349,7 @@ impl Editor {
             coalesce_ms: 0.0,
             typing: None,
             history_rebased: false,
+            remote_unbalanced: false,
             block_splice: None,
         }
     }
@@ -375,6 +383,7 @@ impl Editor {
         self.history.clear();
         self.typing = None;
         self.history_rebased = false;
+        self.remote_unbalanced = false;
         self.collab.reset(author);
         self.log.clear();
         self.local_author = author;
@@ -1038,7 +1047,10 @@ impl Editor {
     fn repair_structure(&mut self, scope: Option<RepairScope>) -> Vec<Step> {
         let mut window = self.repair_window(scope);
         let cs = self.structure_repair_in(window);
-        debug_assert_eq!(cs, self.structure_repair(), "scoped repair in {window:?}");
+        debug_assert!(
+            self.remote_unbalanced || cs == self.structure_repair(),
+            "scoped repair in {window:?}"
+        );
         let mut steps = Vec::new();
         if let Some(cs) = cs {
             let applied = self.apply_change(&cs, self.local_author, true);
@@ -2787,7 +2799,22 @@ impl Editor {
         if !own && !batch.changes.is_empty() {
             crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
         }
-        Ok(self.collab_receive_checked(batch, own, positions))
+        // With nothing unconfirmed the batch lands with no repair, so its
+        // own scope says whether it left the doc unbalanced. The doc is the
+        // batch's base then, so the index finds the blocks it touched.
+        let window = (!own
+            && !batch.changes.is_empty()
+            && self.collab.unconfirmed.is_empty()
+            && !self.remote_unbalanced)
+            .then(|| self.repair_scope(&batch.changes))
+            .map(|s| s.map(|s| (s.from, (s.to as isize + s.delta) as usize)));
+        let mapped = self.collab_receive_checked(batch, own, positions);
+        if let Some(window) = window {
+            self.remote_unbalanced = !crate::validate::balanced_in(&self.doc, window);
+        } else if self.remote_unbalanced {
+            self.remote_unbalanced = !crate::validate::balanced_in(&self.doc, None);
+        }
+        Ok(mapped)
     }
 
     /// The authority's document this client last saw: the current text with
