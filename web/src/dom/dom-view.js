@@ -113,6 +113,9 @@ export class DomView {
   }
 
   getSelection() {
+    // selectionchange arrives as a later task, so a caller right after a
+    // native caret move would otherwise read the previous selection.
+    if (!this.composing && !this._rendering) this._syncSelFromDom();
     return { ...this.sel };
   }
 
@@ -262,6 +265,7 @@ export class DomView {
     on(this.root, 'copy', this._onCopy);
     on(this.root, 'cut', this._onCut);
     on(this.root, 'dragstart', (e) => e.preventDefault());
+    on(this.root, 'mousedown', this._onMouseDown);
     on(this.doc, 'selectionchange', this._onSelectionChange);
     if (this.scroller) on(this.scroller, 'scroll', this._onScroll, { passive: true });
   }
@@ -431,6 +435,18 @@ export class DomView {
     } else if (this._heights && NAV_KEY.test(combo)) {
       if (this._prepareNavigation(combo)) e.preventDefault();
     }
+  }
+
+  // Chrome's triple click selects up to the start of the next block, so
+  // typing over it would join the two. Select just the block's text, as
+  // ProseMirror and CKEditor do.
+  _onMouseDown(e) {
+    if (e.detail !== 3 || e.button !== 0) return;
+    const el = this._leafElFor(e.target);
+    const row = el?.wgRow;
+    if (!row || row.atom) return;
+    e.preventDefault();
+    this.setSelection(row.start, row.start + row.len);
   }
 
   // --- tables
