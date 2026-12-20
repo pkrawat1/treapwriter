@@ -308,7 +308,11 @@ export function pasteBlocks(ctx, from, to, blocks) {
     }
     const texts = blocks.map((b) => b.inlines.map((i) => i.text).join(''));
     const joined = texts.join('\n');
-    const atHostStart = host && from === host.start;
+    // The first block lands in the host block. Its kind replaces the host's
+    // only when it starts the host and is more than plain text, and either
+    // the host is empty or more blocks follow; a pasted fragment is inline.
+    const hostEmpty = host && from === host.start && to >= host.start + host.len;
+    const atHostStart = host && from === host.start && (hostEmpty || blocks.length > 1);
     const before = editor.len();
     editor.applyEdit(from, to, joined, ctx.author, ctx.now(), 0);
     const inserted = editor.len() - before + (to - from);
@@ -317,7 +321,7 @@ export function pasteBlocks(ctx, from, to, blocks) {
     let pos = from;
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
-      if ((i > 0 || atHostStart) && b.kind !== undefined) {
+      if ((i > 0 || (atHostStart && b.kind !== PARAGRAPH)) && b.kind !== undefined) {
         const cur = editor.blockKind(editor.blockAt(pos));
         if (cur !== b.kind && cur <= 10) editor.setBlockKind(pos, pos, b.kind, ctx.author, ctx.now());
       }
@@ -360,6 +364,12 @@ export function rangeToIR(index, from, to) {
       else inlines.push({ text, marks: marks | 0 });
     }
     out.push({ kind: r.kind, inlines });
+  }
+  // Part of one block copies as plain inline text: no list marker in the
+  // plain text, and pasting it never changes the target block's kind.
+  if (out.length === 1) {
+    const r = index.leafAt(from);
+    if (r && (from > r.start || to < endOf(r))) out[0].kind = PARAGRAPH;
   }
   return out;
 }
