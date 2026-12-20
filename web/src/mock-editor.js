@@ -52,12 +52,23 @@
 //     rides each line's OPENING newline char; line 0 rides a
 //     position-independent scalar instead — see block.rs/authorship.rs) for the
 //     SINGLE-USER case only: splitting a line keeps the kind on the head half
-//     and starts the split-off half as a paragraph; merging keeps the earlier
-//     line's kind. Since block-kind changes never go through collab in this
+//     and gives the split-off half the core's kind_after_break of it (a list
+//     or task continues, a heading's tail is a paragraph); merging keeps the
+//     earlier line's kind. Since block-kind changes never go through collab in this
 //     mock (previous bullet), there is no analogue here of the real
 //     `Step::Block` rebasing through concurrent remote edits (covered instead
 //     by the wasm-boundary integration test) — this mock only needs to keep
 //     local splits/merges faithful.
+//   - Valued marks (`setMarkAttr`) fold through collab like mark bits, plus
+//     one rule the bits lack: a remote value skips whatever an unconfirmed
+//     local change of the same key covers, which reproduces the core's
+//     last-writer-wins for non-overlapping edits. An edit's inserted text
+//     carries its valued marks on the wire (`attrs`) instead of the
+//     receiver inheriting them.
+//   - Block attributes live per line (`lineAttrs`, parallel to `kinds`) and
+//     per table container on its `this.tables` registration. Line ones
+//     sync to peers by their line's start position; container ones stay
+//     local, like the table registrations they sit on.
 //   - Tables (`insertTable`) are grafted onto the flat one-line-one-block model
 //     rather than a real nested tree: each cell is just `rows*cols` ordinary
 //     consecutive lines (kind CELL) spliced in via the same line machinery
@@ -159,16 +170,28 @@
 //     a known asymmetry between the two backends' fundamentally different
 //     position models, not something this mock papers over.
 
+import { markAttrAllowed, markAttrInclusive, blockAttrAllowed, carriesOnSplit } from './format-attrs.js';
+
 // Marks(u8) bitflags — frozen contract, spec §10.5.
-export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8 };
-const MARK_NAMES = { 1: 'bold', 2: 'italic', 4: 'underline', 8: 'code' };
+export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8, STRIKE: 16, SUB: 32, SUPERSCRIPT: 64 };
+const MARK_NAMES = {
+  1: 'bold',
+  2: 'italic',
+  4: 'underline',
+  8: 'code',
+  16: 'strike',
+  32: 'sub',
+  64: 'superscript',
+};
+// Setting one of these clears the other first (core: Marks::excluded_by).
+const EXCLUDED_BY = { 32: 64, 64: 32 };
 
 // wordgard-core's history::DEFAULT_UNDO_LIMIT.
 const DEFAULT_UNDO_LIMIT = 500;
 
 // Block kinds (u8) — one per line, frozen contract mirroring
 // crates/wordgard-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
-// 9=bullet, 10=ordered.
+// 9=bullet, 10=ordered, 14=task (its state is the `checked` block attribute).
 export const BLOCK_KINDS = {
   PARAGRAPH: 0,
   H1: 1,
@@ -184,6 +207,7 @@ export const BLOCK_KINDS = {
   TABLE: 11,
   ROW: 12,
   CELL: 13,
+  TASK: 14,
 };
 
 function clamp(n, lo, hi) {
@@ -212,6 +236,12 @@ function makePreview(primary, fallback) {
 
 function markPreview(mark, on) {
   return `${on ? '+' : '−'}${MARK_NAMES[mark] ?? `mark${mark}`}`;
+}
+
+// The core's change-log preview for a valued mark (`+key=value`, prefix
+// '+') or block attribute (`key=value`, no prefix); `-key` for a removal.
+function attrPreview(key, value, prefix) {
+  return value === null ? `-${key}` : [...`${prefix}${key}=${value}`].slice(0, 32).join('');
 }
 
 function lineIndexOf(lineStarts, pos) {
@@ -246,6 +276,14 @@ function spliceLineStarts(lineStarts, newDoc, from, to, insertedLen) {
   lineStarts.splice(startLine, endLine + 1 - startLine, ...rebuilt);
 }
 
+// The kind Enter gives the block it splits off (core: kind_after_break): a
+// heading or table part becomes a paragraph, anything else continues.
+function kindAfterBreak(kind) {
+  const heading = kind >= BLOCK_KINDS.H1 && kind <= BLOCK_KINDS.H6;
+  const tablePart = kind === BLOCK_KINDS.TABLE || kind === BLOCK_KINDS.ROW || kind === BLOCK_KINDS.CELL;
+  return heading || tablePart ? BLOCK_KINDS.PARAGRAPH : kind;
+}
+
 // Updates `kinds` (per-line block kind, parallel to `lineStarts`) for an edit
 // that replaces [from, to) with `insertedText`. Must run against the PRE-edit
 // `lineStarts` (i.e. before spliceLineStarts mutates it) since it uses the same
@@ -258,22 +296,74 @@ function spliceLineStarts(lineStarts, newDoc, from, to, insertedLen) {
 // line always keeps `headKind`. Every OTHER old opening newline in
 // `startLine+1..=endLine` DOES fall inside the deleted range and is destroyed
 // along with its kind annotation, and every newline in `insertedText` is a
-// brand-new char with no prior annotation — so every resulting line after the
-// first defaults to paragraph. Net effect: "a split keeps the head's kind and
-// starts the split-off tail as a paragraph; a merge keeps the head's kind"
-// (ProseMirror opening-token semantics). Lines outside [from, to) are
-// untouched (just shifted), same as spliceLineStarts.
+// brand-new char — so every resulting line after the first takes
+// kindAfterBreak of the head's kind, as the core's explicit follow-up Block
+// steps set it. Net effect: "a split keeps the head's kind and continues a
+// list or task in the tail (a heading's tail is a paragraph); a merge keeps
+// the head's kind" (ProseMirror opening-token semantics). Lines outside
+// [from, to) are untouched (just shifted), same as spliceLineStarts.
 function spliceKinds(kinds, lineStarts, from, to, insertedText) {
   const startLine = lineIndexOf(lineStarts, from);
   const endLine = lineIndexOf(lineStarts, to);
   const headKind = kinds[startLine];
-  let insertedLines = 1;
+  const replacement = [headKind];
   for (let i = 0; i < insertedText.length; i++) {
-    if (insertedText.charCodeAt(i) === 10) insertedLines++;
+    if (insertedText.charCodeAt(i) === 10) replacement.push(kindAfterBreak(headKind));
   }
-  const replacement = new Array(insertedLines).fill(BLOCK_KINDS.PARAGRAPH);
-  replacement[0] = headKind;
   kinds.splice(startLine, endLine - startLine + 1, ...replacement);
+}
+
+// The same splice for `lineAttrs` (per-line block attributes, parallel to
+// `kinds`): the head keeps its attributes, merged-away lines lose theirs,
+// and each new line copies the head's indent, alignment and language.
+function spliceLineAttrs(lineAttrs, lineStarts, from, to, insertedText) {
+  const startLine = lineIndexOf(lineStarts, from);
+  const endLine = lineIndexOf(lineStarts, to);
+  const head = lineAttrs[startLine];
+  const carried = head ? canonAttrs(Object.entries(head).filter(([k]) => carriesOnSplit(k))) : undefined;
+  const replacement = [head];
+  for (let i = 0; i < insertedText.length; i++) {
+    if (insertedText.charCodeAt(i) === 10) replacement.push(carried);
+  }
+  lineAttrs.splice(startLine, endLine - startLine + 1, ...replacement);
+}
+
+// --- valued marks and block attributes --------------------------------------
+
+// Attribute maps are frozen plain objects, and `undefined` when empty, so
+// "no attributes" has one spelling and pieces compare cheaply.
+function canonAttrs(entries) {
+  return entries.length ? Object.freeze(Object.fromEntries(entries)) : undefined;
+}
+
+function attrsEq(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
+}
+
+function attrOf(attrs, key) {
+  return attrs && Object.hasOwn(attrs, key) ? attrs[key] : null;
+}
+
+// `attrs` with `key` set to `value` (null removes it).
+function withAttr(attrs, key, value) {
+  if (attrOf(attrs, key) === value) return attrs;
+  const rest = Object.entries(attrs || {}).filter(([k]) => k !== key);
+  return canonAttrs(value === null ? rest : [...rest, [key, value]]);
+}
+
+// Stable text for hashing: key order is insertion order, which differs
+// between peers that set the same keys in another order.
+function attrsKey(attrs) {
+  return JSON.stringify(Object.entries(attrs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+// A live piece; `attrs` is only present when set, so attribute-free pieces
+// keep their old shape.
+function piece(author, len, marks, attrs) {
+  return attrs ? { author, len, marks, attrs } : { author, len, marks };
 }
 
 // --- authorship+marks piece list --------------------------------------------
@@ -290,12 +380,7 @@ function ensureBoundary(pieces, pos) {
     if (live === pos) return i;
     if (live + p.len > pos) {
       const offset = pos - live;
-      pieces.splice(
-        i,
-        1,
-        { author: p.author, marks: p.marks, len: offset },
-        { author: p.author, marks: p.marks, len: p.len - offset },
-      );
+      pieces.splice(i, 1, piece(p.author, offset, p.marks, p.attrs), piece(p.author, p.len - offset, p.marks, p.attrs));
       return i + 1;
     }
     live += p.len;
@@ -303,12 +388,12 @@ function ensureBoundary(pieces, pos) {
   return pieces.length;
 }
 
-// Coalescing requires equal (author, marks) — spec §10.5.
+// Coalescing requires equal (author, marks, attrs) — spec §10.5.
 function coalesceAround(pieces, idx) {
   if (idx < 0 || idx + 1 >= pieces.length) return;
   const a = pieces[idx];
   const b = pieces[idx + 1];
-  if (!a.dead && !b.dead && a.author === b.author && a.marks === b.marks) {
+  if (!a.dead && !b.dead && a.author === b.author && a.marks === b.marks && attrsEq(a.attrs, b.attrs)) {
     a.len += b.len;
     pieces.splice(idx + 1, 1);
   }
@@ -333,11 +418,13 @@ function spliceRuns(pieces, from, to, deletedText, insertRuns) {
       tombstones.push(p);
       continue;
     }
-    deletedSpans.push({ author: p.author, len: p.len, marks: p.marks });
-    tombstones.push({ author: p.author, len: 0, dead: true, text: deletedText.slice(consumed, consumed + p.len), marks: p.marks });
+    deletedSpans.push(piece(p.author, p.len, p.marks, p.attrs));
+    const tomb = { author: p.author, len: 0, dead: true, text: deletedText.slice(consumed, consumed + p.len), marks: p.marks };
+    if (p.attrs) tomb.attrs = p.attrs;
+    tombstones.push(tomb);
     consumed += p.len;
   }
-  const insertPieces = insertRuns.filter((r) => r.len > 0).map((r) => ({ author: r.author, len: r.len, marks: r.marks | 0 }));
+  const insertPieces = insertRuns.filter((r) => r.len > 0).map((r) => piece(r.author, r.len, r.marks | 0, r.attrs));
   pieces.splice(idxFrom, 0, ...tombstones, ...insertPieces);
   coalesceAround(pieces, idxFrom - 1);
   coalesceAround(pieces, idxFrom + tombstones.length + insertPieces.length - 1);
@@ -370,9 +457,15 @@ function composeSplice(acc, step) {
 
 // Remaps the position(s) an undo/redo/unconfirmed entry carries. Edit entries
 // only ever store `from`; mark entries also store `to` (the toggle's range end).
-function remapEntry(e, remap) {
+// A block attribute entry stores its line's start, which must stay on that
+// line when text is typed right at it, so it maps with `remapStart`.
+function remapEntry(e, remap, remapStart) {
+  if (e.kind === 'blockAttr') {
+    if (e.pos !== undefined) e.pos = remapStart(e.pos);
+    return;
+  }
   e.from = remap(e.from);
-  if (e.kind === 'mark') e.to = remap(e.to);
+  if (e.kind === 'mark' || e.kind === 'markAttr') e.to = remap(e.to);
 }
 
 export class WgEditor {
@@ -468,6 +561,7 @@ export class WgEditor {
       if (text.charCodeAt(i) === 10) this.lineStarts.push(i + 1);
     }
     this.kinds = new Array(this.lineStarts.length).fill(BLOCK_KINDS.PARAGRAPH);
+    this.lineAttrs = new Array(this.lineStarts.length).fill(undefined);
     // Each entry is a GROUP (array) of edit/mark records, in forward-application
     // order — one undo()/redo() press acts on a whole group at once. A plain
     // applyEdit/toggleMark call outside beginUndoGroup()/endUndoGroup() pushes a
@@ -561,6 +655,7 @@ export class WgEditor {
       };
     });
     spliceKinds(this.kinds, this.lineStarts, from, to, text);
+    spliceLineAttrs(this.lineAttrs, this.lineStarts, from, to, text);
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
@@ -597,9 +692,13 @@ export class WgEditor {
     return { deletedSpans, deletedText };
   }
 
-  _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview) {
+  _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview, insAttrs) {
     this._blockSplice = null;
-    this._unconfirmed.push({ kind: 'edit', from, delLen, ins: insText, author, timeMs });
+    const change = { kind: 'edit', from, delLen, ins: insText, author, timeMs };
+    // Peers set the inserted text's valued marks from this, as the core's
+    // follow-up MarkAttr steps do, rather than inheriting their own.
+    if (insAttrs && insText.length) change.attrs = insAttrs;
+    this._unconfirmed.push(change);
     this.logEntries.push({
       kind: 'edit',
       author,
@@ -660,42 +759,138 @@ export class WgEditor {
     }
   }
 
-  applyEdit(from, to, text, authorId, timeMs, marks) {
+  // Sets (or with null removes) valued mark `key` uniformly over [from, to);
+  // authors, bits and other keys untouched. No bookkeeping, like
+  // _applyMarkBit. Re-coalesces the whole range so pieces end up split the
+  // same way whatever order peers applied their changes in (docHash reads
+  // pieces raw).
+  _applyAttr(from, to, key, value) {
+    if (to <= from) return;
+    const idxFrom = ensureBoundary(this.pieces, from);
+    const idxTo = ensureBoundary(this.pieces, to);
+    for (let i = idxFrom; i < idxTo; i++) {
+      const p = this.pieces[i];
+      if (p.dead) continue;
+      const next = withAttr(p.attrs, key, value);
+      if (next) p.attrs = next;
+      else delete p.attrs;
+    }
+    for (let i = idxTo - 1; i >= idxFrom - 1; i--) coalesceAround(this.pieces, i);
+  }
+
+  // `[len, value]` runs of valued mark `key` over live [from, to): the
+  // undo data for a setMarkAttr.
+  _captureAttrRuns(from, to, key) {
+    const runs = [];
+    let live = 0;
+    for (const p of this.pieces) {
+      if (p.dead) continue;
+      const s = Math.max(live, from);
+      const e = Math.min(live + p.len, to);
+      live += p.len;
+      if (e > s) {
+        const v = attrOf(p.attrs, key);
+        const last = runs[runs.length - 1];
+        if (last && last[1] === v) last[0] += e - s;
+        else runs.push([e - s, v]);
+      }
+      if (live >= to) break;
+    }
+    return runs;
+  }
+
+  _attrsAtUnit(unit) {
+    let live = 0;
+    for (const p of this.pieces) {
+      if (p.dead) continue;
+      if (live + p.len > unit) return p.attrs;
+      live += p.len;
+    }
+    return undefined;
+  }
+
+  // Valued marks an insert at [from, to) inherits (core: inherit_attrs):
+  // the character left of `from` decides, or right of `to` at a line start;
+  // a link only carries when the characters on both sides share it. A
+  // newline is a block boundary, not a character, on either side.
+  _inheritAttrs(from, to) {
+    const left = from > 0 && this.doc.charCodeAt(from - 1) !== 10;
+    const right = to < this.doc.length && this.doc.charCodeAt(to) !== 10;
+    if (!left && !right) return undefined;
+    const main = left ? this._attrsAtUnit(from - 1) : this._attrsAtUnit(to);
+    const other = left && right ? this._attrsAtUnit(to) : undefined;
+    const kept = Object.entries(main || {}).filter(([k, v]) => markAttrInclusive(k) || attrOf(other, k) === v);
+    return canonAttrs(kept);
+  }
+
+  _afterMarkAttrCommit(from, to, key, value, author, timeMs) {
+    this._blockSplice = null;
+    this._unconfirmed.push({ kind: 'markAttr', from, to, key, value, author, timeMs });
+    this.logEntries.push({ kind: 'mark', author, timeMs, from, to, preview: attrPreview(key, value, '+') });
+  }
+
+  // `attrs`: undefined/null inherits valued marks as markAttrsAt reports;
+  // an object gives them exactly, minus keys and values setMarkAttr would
+  // refuse.
+  applyEdit(from, to, text, authorId, timeMs, marks, attrs) {
     [from, to] = this._clampRange(from, to);
     // None/-1 inherits from the char left of the insertion point (pos 0: right) —
     // spec §10.5. marksAt() already implements exactly that lookup.
     const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
-    const insertRuns = text.length ? [{ author: authorId, len: text.length, marks: effMarks }] : [];
+    if (attrs !== undefined && attrs !== null && typeof attrs !== 'object') {
+      throw new TypeError('applyEdit: attrs must be an object of strings');
+    }
+    const effAttrs =
+      attrs === undefined || attrs === null
+        ? this._inheritAttrs(from, to)
+        : canonAttrs(Object.entries(attrs).filter(([k, v]) => typeof v === 'string' && markAttrAllowed(k, v)));
+    const insertRuns = text.length ? [piece(authorId, text.length, effMarks, effAttrs)] : [];
     // Lines whose opening newline sits in [from, to): spliceKinds drops their
     // kinds, so undo needs them back (the core's deletion_restore_steps).
     const firstLine = lineIndexOf(this.lineStarts, from);
-    const deletedKinds = this.kinds.slice(firstLine + 1, lineIndexOf(this.lineStarts, to) + 1);
+    const lastLine = lineIndexOf(this.lineStarts, to);
+    const deletedKinds = this.kinds.slice(firstLine + 1, lastLine + 1);
+    const deletedLineAttrs = this.lineAttrs.slice(firstLine + 1, lastLine + 1);
     const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
       from,
       insertedText: text,
       insertedMarks: effMarks,
+      insertedAttrs: effAttrs,
       deletedText,
       deletedSpans,
       deletedKinds,
+      deletedLineAttrs,
       author: authorId,
       timeMs,
     });
     this.redoStack.length = 0;
     if (this._groupDepth > 0) this._typing = null;
     else this._coalesceTyping(from, to, text, deletedText, authorId, timeMs);
-    this._afterCommit(from, to - from, text, authorId, timeMs, deletedText);
+    this._afterCommit(from, to - from, text, authorId, timeMs, deletedText, effAttrs);
     return this.doc.length;
   }
 
   // toggle_mark(from, to, mark, on, author, timeMs) — spec §10.5. Sets/clears ONE
   // bit over a non-empty range; captures the bit's prior runs for undo/invert.
+  // Setting subscript clears superscript first (and the reverse), in the
+  // same undo press, as the core does.
   toggleMark(from, to, mark, on, author, timeMs) {
     [from, to] = this._clampRange(from, to);
     mark = mark | 0;
     on = !!on;
     if (from >= to) return;
+    const other = EXCLUDED_BY[mark];
+    this.beginUndoGroup();
+    if (on && other && this._captureMarkRuns(from, to, other).some(([, bit]) => bit)) {
+      this._toggleMarkBit(from, to, other, false, author, timeMs);
+    }
+    this._toggleMarkBit(from, to, mark, on, author, timeMs);
+    this.endUndoGroup();
+  }
+
+  _toggleMarkBit(from, to, mark, on, author, timeMs) {
     const prevRuns = this._captureMarkRuns(from, to, mark);
     this._applyMarkBit(from, to, mark, on);
     this._pushUndo({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
@@ -720,9 +915,53 @@ export class WgEditor {
     return 0;
   }
 
+  // setMarkAttr(from, to, key, value|null, author, timeMs) — mirrors
+  // Editor::set_mark_attr: one valued mark (link, color, highlight, font,
+  // size) over [from, to) as one undo press. Unknown keys, invalid values
+  // and changes that change nothing are ignored.
+  setMarkAttr(from, to, key, value, author, timeMs) {
+    [from, to] = this._clampRange(from, to);
+    value = value ?? null;
+    if (from >= to || !markAttrAllowed(key, value)) return this.doc.length;
+    const prevRuns = this._captureAttrRuns(from, to, key);
+    if (prevRuns.every(([, v]) => v === value)) return this.doc.length;
+    this._applyAttr(from, to, key, value);
+    this._pushUndo({ kind: 'markAttr', from, to, key, value, prevRuns, author, timeMs });
+    this.redoStack.length = 0;
+    this._typing = null;
+    this._afterMarkAttrCommit(from, to, key, value, author, timeMs);
+    return this.doc.length;
+  }
+
+  // markAttrsAt(pos) -> { key: value } — the valued marks text typed at
+  // `pos` takes on; a link only strictly inside it.
+  markAttrsAt(pos) {
+    pos = clamp(pos | 0, 0, this.doc.length);
+    return { ...this._inheritAttrs(pos, pos) };
+  }
+
   // Reverses one recorded entry (restoring its pre-edit state); returns the
   // caret position. Shared by undo()'s per-group loop.
   _applyUndoEntry(entry) {
+    if (entry.kind === 'blockAttr') {
+      this._setBlockAttrRaw(entry, entry.prev);
+      return this._blockAttrCaret(entry);
+    }
+    if (entry.kind === 'markAttr') {
+      // Like a mark's undo: each prior run goes to peers as its own uniform
+      // step.
+      let pos = entry.from;
+      const timeMs = Date.now();
+      for (const [len, value] of entry.prevRuns) {
+        this._applyAttr(pos, pos + len, entry.key, value);
+        this._unconfirmed.push({ kind: 'markAttr', from: pos, to: pos + len, key: entry.key, value, author: entry.author, timeMs });
+        pos += len;
+      }
+      this._blockSplice = null;
+      const preview = attrPreview(entry.key, null, '+');
+      this.logEntries.push({ kind: 'mark', author: entry.author, timeMs, from: entry.from, to: entry.to, preview });
+      return entry.to;
+    }
     if (entry.kind === 'mark') {
       this._restoreMarkRuns(entry.from, entry.mark, entry.prevRuns);
       // Mixed prior runs are not one wire {mark, on} step, so peers get one
@@ -755,6 +994,9 @@ export class WgEditor {
     (entry.deletedKinds || []).forEach((k, i) => {
       if (k !== BLOCK_KINDS.CELL) this.kinds[head + 1 + i] = k;
     });
+    (entry.deletedLineAttrs || []).forEach((a, i) => {
+      this.lineAttrs[head + 1 + i] = a;
+    });
     this._afterCommit(entry.from, entry.insertedText.length, entry.deletedText, entry.author, Date.now(), entry.insertedText);
     return entry.from + entry.deletedText.length;
   }
@@ -762,15 +1004,27 @@ export class WgEditor {
   // Re-applies one recorded entry (its original forward effect); returns the
   // caret position. Shared by redo()'s per-group loop.
   _applyRedoEntry(entry) {
+    if (entry.kind === 'blockAttr') {
+      this._setBlockAttrRaw(entry, entry.value);
+      return this._blockAttrCaret(entry);
+    }
+    if (entry.kind === 'markAttr') {
+      this._applyAttr(entry.from, entry.to, entry.key, entry.value);
+      this._afterMarkAttrCommit(entry.from, entry.to, entry.key, entry.value, entry.author, Date.now());
+      return entry.to;
+    }
     if (entry.kind === 'mark') {
       this._applyMarkBit(entry.from, entry.to, entry.mark, entry.on);
       this._afterMarkCommit(entry.from, entry.to, entry.mark, entry.on, entry.author, Date.now());
       return entry.to;
     }
     const to = entry.from + entry.deletedText.length;
-    const insertRuns = entry.insertedText.length ? [{ author: entry.author, len: entry.insertedText.length, marks: entry.insertedMarks | 0 }] : [];
+    const insertRuns = entry.insertedText.length
+      ? [piece(entry.author, entry.insertedText.length, entry.insertedMarks | 0, entry.insertedAttrs)]
+      : [];
     this._spliceDocAndPieces(entry.from, to, entry.insertedText, insertRuns);
-    this._afterCommit(entry.from, entry.deletedText.length, entry.insertedText, entry.author, Date.now(), entry.deletedText);
+    const now = Date.now();
+    this._afterCommit(entry.from, entry.deletedText.length, entry.insertedText, entry.author, now, entry.deletedText, entry.insertedAttrs);
     return entry.from + entry.insertedText.length;
   }
 
@@ -831,6 +1085,9 @@ export class WgEditor {
     this._typing = null;
     const startLine = lineIndexOf(this.lineStarts, pos);
     for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
+    // The core builds a table's blocks without the Enter rule, so its new
+    // cells carry nothing over from the paragraph it was inserted into.
+    for (let l = startLine + 1; l < startLine + n; l++) this.lineAttrs[l] = undefined;
     this.tables.push({ startLine, rows, cols });
     return this.doc.length;
   }
@@ -844,24 +1101,37 @@ export class WgEditor {
   // paragraph). Non-table lines stay a single depth-0 entry each, exactly as
   // before tables existed. Rescans every line on each call — see file header.
   _flatEntries() {
-    const entries = [];
+    return this._walkEntries().map(({ entry }) => entry);
+  }
+
+  // `_flatEntries` with, beside each entry, where its block attributes live
+  // (`target`): a line, or a table registration's own, row or cell slot.
+  _walkEntries() {
+    const out = [];
     const total = this.lineStarts.length;
+    const add = (kind, text, spans, depth, pos, target) => {
+      const attrs = { ...this._targetAttrs(target) };
+      out.push({ entry: { kind, text, spans, depth, pos, attrs }, target });
+    };
     let l = 0;
     while (l < total) {
       const table = this.tables.find((t) => t.startLine === l);
       if (table) {
         const n = table.rows * table.cols;
         const cellRows = this._rows(l, Math.min(l + n, total));
-        entries.push({ kind: BLOCK_KINDS.TABLE, text: '', spans: [], depth: 0 });
+        add(BLOCK_KINDS.TABLE, '', [], 0, this.lineStarts[l], { table, slot: 'table' });
         let ci = 0;
         for (let r = 0; r < table.rows; r++) {
-          entries.push({ kind: BLOCK_KINDS.ROW, text: '', spans: [], depth: 1 });
+          const rowLine = Math.min(l + r * table.cols, total - 1);
+          add(BLOCK_KINDS.ROW, '', [], 1, this.lineStarts[rowLine], { table, slot: 'row', idx: r });
           for (let c = 0; c < table.cols; c++) {
-            const cr = cellRows[ci++];
+            const line = Math.min(l + ci, total - 1);
+            const cr = cellRows[ci];
             const text = cr ? cr.text : '';
             const spans = cr ? cr.spans : [];
-            entries.push({ kind: BLOCK_KINDS.CELL, text, spans, depth: 2 });
-            entries.push({ kind: BLOCK_KINDS.PARAGRAPH, text, spans, depth: 3 });
+            add(BLOCK_KINDS.CELL, text, spans, 2, this.lineStarts[line], { table, slot: 'cell', idx: ci });
+            add(BLOCK_KINDS.PARAGRAPH, text, spans, 3, this.lineStarts[line], { line });
+            ci++;
           }
         }
         l += n;
@@ -869,10 +1139,30 @@ export class WgEditor {
       }
       const [row] = this._rows(l, l + 1);
       const kind = l >= 0 && l < this.kinds.length ? this.kinds[l] : BLOCK_KINDS.PARAGRAPH;
-      entries.push({ kind, text: row.text, spans: row.spans, depth: 0 });
+      add(kind, row.text, row.spans, 0, this.lineStarts[l], { line: l });
       l += 1;
     }
-    return entries;
+    return out;
+  }
+
+  // A table registration only grows `attrs`/`rowAttrs`/`cellAttrs` once
+  // one of its containers gets an attribute.
+  _targetAttrs(target) {
+    if (target.line !== undefined) return this.lineAttrs[target.line];
+    const t = target.table;
+    if (target.slot === 'table') return t.attrs;
+    return (target.slot === 'row' ? t.rowAttrs : t.cellAttrs)?.[target.idx];
+  }
+
+  _setTargetAttrs(target, attrs) {
+    if (target.line !== undefined) {
+      this.lineAttrs[target.line] = attrs;
+      return;
+    }
+    const t = target.table;
+    if (target.slot === 'table') t.attrs = attrs;
+    else if (target.slot === 'row') (t.rowAttrs ??= [])[target.idx] = attrs;
+    else (t.cellAttrs ??= [])[target.idx] = attrs;
   }
 
   // Maps a real internal line index to its entry index in `_flatEntries()`'s
@@ -961,7 +1251,7 @@ export class WgEditor {
       for (const line of result) {
         const ovStart = Math.max(pStart, line.start);
         const ovEnd = Math.min(pEnd, line.end);
-        if (ovEnd > ovStart) line.spans.push([ovEnd - ovStart, p.author, p.marks | 0]);
+        if (ovEnd > ovStart) line.spans.push([ovEnd - ovStart, p.author, p.marks | 0, p.attrs]);
         if (pEnd <= line.end) break;
       }
     }
@@ -972,13 +1262,15 @@ export class WgEditor {
       // sequence while separated in the underlying piece array by a tombstone
       // (which is invisible here). Coalesce those back into one run, matching the
       // real treap's `project()` contract ("coalesced same-author runs").
+      // A span's fourth element, its valued marks, is only there when it has
+      // any, as the wasm build reports them.
       const spans = [];
-      for (const [len, author, marks] of line.spans) {
+      for (const [len, author, marks, attrs] of line.spans) {
         const last = spans[spans.length - 1];
-        if (last && last[1] === author && last[2] === marks) last[0] += len;
-        else spans.push([len, author, marks]);
+        if (last && last[1] === author && last[2] === marks && attrsEq(last[3], attrs)) last[0] += len;
+        else spans.push(attrs ? [len, author, marks, attrs] : [len, author, marks]);
       }
-      return { text, spans };
+      return { text, spans: spans.map((sp) => (sp[3] ? [sp[0], sp[1], sp[2], { ...sp[3] }] : sp)) };
     });
   }
 
@@ -995,7 +1287,8 @@ export class WgEditor {
     return entry ? entry.kind : BLOCK_KINDS.PARAGRAPH;
   }
 
-  // blocks(fromIdx, toIdx) -> [{kind, text, spans, depth}, ...] —
+  // blocks(fromIdx, toIdx) -> [{kind, text, spans, depth, pos, attrs}, ...] —
+  // `pos` is where the block's text starts, `attrs` its block attributes —
   // viewport-scoped query (§5), end-exclusive, entry-indexed (see
   // `_flatEntries`/blockAt's doc comment for why this must NOT be line-indexed
   // once tables exist).
@@ -1022,17 +1315,91 @@ export class WgEditor {
     for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
   }
 
+  // setBlockAttr(from, to, key, value|null, author, timeMs) — mirrors
+  // Editor::set_block_attr: every line touched by [from, to), one undo
+  // press. Unknown keys and invalid values are ignored. Table containers
+  // are reached with setBlockAttrAt.
+  setBlockAttr(from, to, key, value, author, timeMs) {
+    [from, to] = this._clampRange(from, to);
+    value = value ?? null;
+    if (!blockAttrAllowed(key, value)) return;
+    const l0 = lineIndexOf(this.lineStarts, from);
+    const l1 = lineIndexOf(this.lineStarts, to);
+    this.beginUndoGroup();
+    for (let l = l0; l <= l1; l++) this._setBlockAttr({ line: l }, key, value, author, timeMs);
+    this.endUndoGroup();
+  }
+
+  // setBlockAttrAt(index, key, value|null, author, timeMs) — one block by
+  // flat index, TABLE/ROW/CELL containers included.
+  setBlockAttrAt(index, key, value, author, timeMs) {
+    value = value ?? null;
+    const found = this._walkEntries()[index | 0];
+    if (!found || !blockAttrAllowed(key, value)) return;
+    this.beginUndoGroup();
+    this._setBlockAttr(found.target, key, value, author, timeMs);
+    this.endUndoGroup();
+  }
+
+  // blockAttrs(index) -> { key: value } for the block at flat `index`.
+  blockAttrs(index) {
+    const found = this._walkEntries()[index | 0];
+    return found ? { ...this._targetAttrs(found.target) } : {};
+  }
+
+  // A line target is recorded by its start position so it follows edits
+  // like every other entry; a table slot by reference, as tables never
+  // leave this editor (see the file header).
+  _setBlockAttr(target, key, value, author, timeMs) {
+    const prev = attrOf(this._targetAttrs(target), key);
+    if (prev === value) return;
+    const entry =
+      target.line !== undefined
+        ? { kind: 'blockAttr', pos: this.lineStarts[target.line], key, value, prev, author, timeMs }
+        : { kind: 'blockAttr', table: target.table, slot: target.slot, idx: target.idx, key, value, prev, author, timeMs };
+    this._setBlockAttrRaw(entry, value);
+    this._pushUndo(entry);
+    this.redoStack.length = 0;
+    this._typing = null;
+  }
+
+  // Applies a blockAttr entry's `key` = `value` and records it for peers
+  // (line targets only) and the change log.
+  _setBlockAttrRaw(entry, value) {
+    const target = entry.pos !== undefined ? { line: lineIndexOf(this.lineStarts, entry.pos) } : entry;
+    this._setTargetAttrs(target, withAttr(this._targetAttrs(target), entry.key, value));
+    this._blockSplice = null;
+    const timeMs = Date.now();
+    if (entry.pos !== undefined) {
+      this._unconfirmed.push({ kind: 'blockAttr', pos: entry.pos, key: entry.key, value, author: entry.author, timeMs });
+    }
+    const preview = attrPreview(entry.key, value, '');
+    this.logEntries.push({ kind: 'block', author: entry.author, timeMs, from: this._blockAttrCaret(entry), preview });
+  }
+
+  _blockAttrCaret(entry) {
+    return entry.pos !== undefined ? entry.pos : this.lineStarts[entry.table.startLine] ?? 0;
+  }
+
   text(from, to) {
     [from, to] = this._clampRange(from, to);
     return this.doc.slice(from, to);
   }
 
+  // Valued marks and block attributes only add to the hashed text when
+  // present, so documents without them hash as they always did.
   docHash() {
     const liveSpans = [];
+    let extra = '';
     for (const p of this.pieces) {
-      if (!p.dead) liveSpans.push(p.author, p.marks | 0, p.len);
+      if (p.dead) continue;
+      if (p.attrs) extra += ` ${liveSpans.length / 3}:${attrsKey(p.attrs)}`;
+      liveSpans.push(p.author, p.marks | 0, p.len);
     }
-    return hashString(`${this.doc} ${liveSpans.join(',')}`);
+    this.lineAttrs.forEach((a, l) => {
+      if (a) extra += ` L${l}:${attrsKey(a)}`;
+    });
+    return hashString(`${this.doc} ${liveSpans.join(',')}${extra}`);
   }
 
   collabVersion() {
@@ -1046,11 +1413,16 @@ export class WgEditor {
       version: this._collabVersion,
       batch: {
         author,
-        changes: this._unconfirmed.map((u) =>
-          u.kind === 'mark'
-            ? { kind: 'mark', from: u.from, to: u.to, mark: u.mark, on: u.on, timeMs: u.timeMs }
-            : { kind: 'edit', from: u.from, delLen: u.delLen, ins: u.ins, timeMs: u.timeMs },
-        ),
+        changes: this._unconfirmed.map((u) => {
+          if (u.kind === 'mark') return { kind: 'mark', from: u.from, to: u.to, mark: u.mark, on: u.on, timeMs: u.timeMs };
+          if (u.kind === 'markAttr') {
+            return { kind: 'markAttr', from: u.from, to: u.to, key: u.key, value: u.value, timeMs: u.timeMs };
+          }
+          if (u.kind === 'blockAttr') return { kind: 'blockAttr', pos: u.pos, key: u.key, value: u.value, timeMs: u.timeMs };
+          const edit = { kind: 'edit', from: u.from, delLen: u.delLen, ins: u.ins, timeMs: u.timeMs };
+          if (u.attrs) edit.attrs = { ...u.attrs };
+          return edit;
+        }),
       },
     };
   }
@@ -1071,6 +1443,43 @@ export class WgEditor {
     let mapped = positions.slice();
     let splice = null;
     for (const change of batch.changes) {
+      if (change.kind === 'markAttr') {
+        // Folded like a mark, then trimmed to what no unconfirmed local
+        // change of the same key covers: those are sequenced after this one,
+        // so they win the overlap (the core's last-writer-wins rule).
+        const fold = (pos, from) => this._foldThroughUnconfirmed(pos, from, 'left');
+        let pieces = [[fold(change.from, 0), fold(change.to, 0)]];
+        this._unconfirmed.forEach((u, i) => {
+          if (u.kind !== 'markAttr' || u.key !== change.key) return;
+          const [lf, lt] = [fold(u.from, i + 1), fold(u.to, i + 1)];
+          pieces = pieces.flatMap(([f, t]) => [[f, Math.min(t, lf)], [Math.max(f, lt), t]].filter(([a, b]) => b > a));
+        });
+        for (const [f, t] of pieces) {
+          this._applyAttr(f, t, change.key, change.value);
+          const first = this.blockAt(f);
+          const n = this.blockAt(Math.max(t, f + 1) - 1) - first + 1;
+          splice = composeSplice(splice, [first, n, n]);
+        }
+        const preview = attrPreview(change.key, change.value, '+');
+        this.logEntries.push({ kind: 'mark', author: batch.author, timeMs: change.timeMs, from: change.from, to: change.to, preview });
+        continue;
+      }
+      if (change.kind === 'blockAttr') {
+        const pos = this._foldThroughUnconfirmed(change.pos, 0, 'left');
+        const line = lineIndexOf(this.lineStarts, pos);
+        const shadowed = this._unconfirmed.some(
+          (u, i) =>
+            u.kind === 'blockAttr' &&
+            u.key === change.key &&
+            lineIndexOf(this.lineStarts, this._foldThroughUnconfirmed(u.pos, i + 1, 'left')) === line,
+        );
+        if (!shadowed) this.lineAttrs[line] = withAttr(this.lineAttrs[line], change.key, change.value);
+        const idx = this._entryIndexOfLine(line);
+        splice = composeSplice(splice, [idx, 1, 1]);
+        const preview = attrPreview(change.key, change.value, '');
+        this.logEntries.push({ kind: 'block', author: batch.author, timeMs: change.timeMs, from: pos, preview });
+        continue;
+      }
       if (change.kind === 'mark') {
         // Position-shift only (documented mock limitation, see file header): fold
         // through local unconfirmed *edits* — mark ops never change length, so
@@ -1113,7 +1522,8 @@ export class WgEditor {
       // 2. Apply it there, attributed to the batch author; inserted text inherits
       //    marks the same way a local insert would (marksAt at the mapped point).
       const effMarks = change.ins.length ? this.marksAt(mFrom) : 0;
-      const insertRuns = change.ins.length ? [{ author: batch.author, len: change.ins.length, marks: effMarks }] : [];
+      const insAttrs = change.attrs ? canonAttrs(Object.entries(change.attrs)) : undefined;
+      const insertRuns = change.ins.length ? [piece(batch.author, change.ins.length, effMarks, insAttrs)] : [];
       // A line's '\n' belongs to it, so the line holding `mFrom` keeps its
       // start and anchors both sides of the splice.
       const countBefore = this.blockCount();
@@ -1141,18 +1551,29 @@ export class WgEditor {
       //    Bias to the right: the remote (authority, during a rebase) text wins
       //    position ties, matching the Rust `ChangeSet::map` tie-break in §4.
       const remap = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'right');
-      for (const u of this._unconfirmed) remapEntry(u, remap);
-      for (const group of this.undoStack) for (const e of group) remapEntry(e, remap);
-      for (const group of this.redoStack) for (const e of group) remapEntry(e, remap);
+      const remapStart = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'left');
+      for (const u of this._unconfirmed) remapEntry(u, remap, remapStart);
+      for (const group of this.undoStack) for (const e of group) remapEntry(e, remap, remapStart);
+      for (const group of this.redoStack) for (const e of group) remapEntry(e, remap, remapStart);
       // The remote change stays out of an open group, but the group's own
       // entries must still shift over it.
-      for (const e of this._pendingGroup || []) remapEntry(e, remap);
+      for (const e of this._pendingGroup || []) remapEntry(e, remap, remapStart);
       this._rebaseTypingRun(mFrom, mDelLen, change.ins.length);
       mapped = mapped.map(remap);
     }
     this._collabVersion += batch.changes.length;
     this._blockSplice = splice || [0, 0, 0];
     return mapped;
+  }
+
+  // Maps `pos`, taken in the doc as of unconfirmed entry `from`, through
+  // that entry and every later unconfirmed edit.
+  _foldThroughUnconfirmed(pos, from, bias) {
+    for (let i = from; i < this._unconfirmed.length; i++) {
+      const u = this._unconfirmed[i];
+      if (u.kind === 'edit') pos = mapPos(pos, u.from, u.delLen, u.ins.length, bias);
+    }
+    return pos;
   }
 
   changeLog(max) {

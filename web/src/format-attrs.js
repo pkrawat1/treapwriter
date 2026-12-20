@@ -1,0 +1,91 @@
+// Valued inline marks and block attributes: the keys the editor accepts and
+// the value rules, mirroring wordgard-core's marks::attr and block::attr so
+// the mock editor and any UI reject exactly what the core rejects.
+
+export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size'];
+
+export const BLOCK_ATTR_KEYS = ['indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan'];
+
+const utf8 = new TextEncoder();
+const byteLen = (s) => utf8.encode(s).length;
+const CONTROL = /\p{Cc}/u;
+
+// A link is ProseMirror's `inclusive: false`: text typed at either edge of
+// it stays plain. Every other valued mark extends like bold.
+export function markAttrInclusive(key) {
+  return key !== 'link';
+}
+
+// Values reach CSS and hrefs, so anything that could escape them is refused.
+// A renderer must still treat a peer's values as untrusted.
+export function markAttrValid(key, value) {
+  if (typeof value !== 'string' || value === '') return false;
+  switch (key) {
+    case 'link': {
+      // Browsers ignore whitespace and control characters inside a scheme.
+      const scheme = [...value]
+        .filter((c) => !/[\t\n\f\r \x00-\x1f\x7f]/.test(c))
+        .slice(0, 16)
+        .join('')
+        .replace(/[A-Z]/g, (c) => c.toLowerCase());
+      return (
+        byteLen(value) <= 2048 &&
+        !CONTROL.test(value) &&
+        !['javascript:', 'vbscript:', 'data:'].some((s) => scheme.startsWith(s))
+      );
+    }
+    case 'color':
+    case 'highlight':
+      return value.length <= 64 && /^[A-Za-z0-9#(),.% -]+$/.test(value);
+    case 'font':
+      return byteLen(value) <= 128 && !CONTROL.test(value) && !/[\\;{}<>]/.test(value);
+    case 'size': {
+      const m = /^(\d+\.?\d*|\.\d+)(pt|px)$/.exec(value);
+      if (!m || m[1].length > 6) return false;
+      const n = Number(m[1]);
+      return n > 0 && n <= 400;
+    }
+    default:
+      return false;
+  }
+}
+
+// What the editor's own setters accept: a known key, and a removal (null)
+// or a well-formed value.
+export function markAttrAllowed(key, value) {
+  return MARK_ATTR_KEYS.includes(key) && (value === null || markAttrValid(key, value));
+}
+
+// Indent, alignment and code language carry to the block Enter splits off;
+// a new task item starts unchecked; table geometry stays on its container.
+export function carriesOnSplit(key) {
+  return key === 'indent' || key === 'align' || key === 'lang';
+}
+
+export function blockAttrValid(key, value) {
+  if (typeof value !== 'string') return false;
+  const intIn = (lo, hi) => /^\d{1,4}$/.test(value) && Number(value) >= lo && Number(value) <= hi;
+  switch (key) {
+    case 'indent':
+      return intIn(0, 8);
+    case 'align':
+      return ['left', 'center', 'right', 'justify'].includes(value);
+    case 'checked':
+      return value === 'true' || value === 'false';
+    case 'lang':
+      return value.length <= 64 && /^[A-Za-z0-9+\-#._]+$/.test(value);
+    case 'colwidths': {
+      const parts = value.split(',');
+      return parts.length <= 64 && parts.every((w) => /^\d{1,5}$/.test(w));
+    }
+    case 'colspan':
+    case 'rowspan':
+      return intIn(1, 1000);
+    default:
+      return false;
+  }
+}
+
+export function blockAttrAllowed(key, value) {
+  return BLOCK_ATTR_KEYS.includes(key) && (value === null || blockAttrValid(key, value));
+}

@@ -15,7 +15,7 @@ describe('load / basic queries', () => {
     const ed = new WgEditor();
     assert.equal(ed.len(), 0);
     assert.equal(ed.blockCount(), 1);
-    assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [], depth: 0 }]);
+    assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [], depth: 0, pos: 0, attrs: {} }]);
   });
 
   test('load seeds doc, spans, and resets history/collab', () => {
@@ -701,7 +701,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
     // `kind`) — the trailing '\n' is part of the single author-1 piece, so
     // the span length (6) is 1 more than the newline-stripped text (5); this
     // is lines()'s existing, pre-v0.2 behavior, not something blocks() alters.
-    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]], depth: 0 });
+    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]], depth: 0, pos: 0, attrs: {} });
     assert.equal(blocks[1].kind, 0);
     assert.equal(blocks[1].text, 'body');
   });
