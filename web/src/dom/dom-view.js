@@ -1195,6 +1195,8 @@ export class DomView {
     const typed = this.editor.undoStep();
     this._ruleBefore = { ...this.sel };
     hit.rule.apply(this, hit.match, hit.from, hit.to);
+    // A rule that went through command() has its record already.
+    this._ruleBefore = null;
     if (this._canEdit() && this.sel.anchor === this.sel.head) {
       this.stickyMarks = carry;
       // Not the user's pick: a delete back into the run types in it.

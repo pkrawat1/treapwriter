@@ -209,6 +209,22 @@ def plugins_and_phrases_are_taken_and_destroyed(ed):
 
 
 @test
+def a_plugin_adds_an_input_rule(ed):
+    open_page(ed)
+    mount(ed, """doc: '', plugins: [{ inputRules: [{ regex: /->$/, apply: (view, m, from, to) =>
+      view.command((ctx) => wordgard.insertText(ctx, from, to, '→')) }] }]""")
+    ed.js('wg.focus()')
+    ed.type('a 😀->')
+    eq(text(ed), 'a 😀→')
+    # A later event is not part of the rule's undo step.
+    ed.js("void (wg.view.setCaret(wg.view.leaves[0].start), wg.view.notifyChange('edit'))")
+    ed.press('Mod+z')
+    eq([text(ed), ed.js('wg.view.getSelection().head - wg.view.leaves[0].start')], ['a 😀->', 6])
+    ed.press('Mod+Shift+z')
+    eq([text(ed), ed.js('wg.view.getSelection().head - wg.view.leaves[0].start')], ['a 😀→', 5])
+
+
+@test
 def a_plugin_that_throws_at_start_leaves_the_page_clean(ed):
     open_page(ed)
     err = ed.js("""wordgard.createEditor({ parent: document.getElementById('host'), ...common,

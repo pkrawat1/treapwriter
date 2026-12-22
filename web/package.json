@@ -1,0 +1,34 @@
+{
+  "name": "wordgard-rust",
+  "version": "0.1.0",
+  "description": "A collaborative rich text editor with a Rust core compiled to WebAssembly.",
+  "license": "MIT",
+  "type": "module",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./wordgard.css": "./wordgard.css",
+    "./wasm": {
+      "types": "./pkg/wordgard_wasm.d.ts",
+      "default": "./pkg/wordgard_wasm.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "files": [
+    "index.d.ts",
+    "wordgard.css",
+    "dom.css",
+    "comments.css",
+    "src",
+    "pkg/wordgard_wasm.js",
+    "pkg/wordgard_wasm.d.ts",
+    "pkg/wordgard_wasm_bg.wasm",
+    "pkg/wordgard_wasm_bg.wasm.d.ts"
+  ]
+}
