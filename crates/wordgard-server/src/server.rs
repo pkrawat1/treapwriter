@@ -17,20 +17,33 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use wordgard_core::{AuthorId, Step};
 
 /// Frames queued for one connection before it counts as too slow and is
 /// dropped (it reconnects and catches up from its version).
 const OUTBOX: usize = 4096;
-/// Largest accepted frame; a pasted document travels as one `Replace`.
-/// `PART_CHARS` in web/src/ws-transport.js keeps a submit's parts under it.
-pub const MAX_FRAME: usize = 16 << 20;
+/// Largest accepted frame. A submit is split between steps, never inside
+/// one, and a single step can hold a whole restored document with its images
+/// inline. web/src/ws-transport.js knows this number too.
+pub const MAX_FRAME: usize = 64 << 20;
+
+/// How often a client may lose the race before it gets the next turn, and how
+/// many steps give it one at once: a client rebasing thousands of them takes
+/// longer over it than its peers take to type the next key.
+const STALE_LIMIT: u32 = 3;
+const LARGE_SUBMIT: usize = 200;
+/// Bounds on a turn. It ends with the submit it was given for, so its length
+/// matters only when that never comes; peers keep typing meanwhile, unsynced.
+const TURN: Duration = Duration::from_secs(5);
+const MAX_TURN: Duration = Duration::from_secs(60);
 
 pub const DEFAULT_SEED: &str = "Shared document\n\nEveryone with this page open edits the same text through the wordgard server. Open a second tab to see a remote caret.\n";
 
@@ -52,6 +65,7 @@ impl Default for Config {
             seed: Seed {
                 text: DEFAULT_SEED.to_string(),
                 author: 0,
+                checkpoint: None,
             },
         }
     }
@@ -78,12 +92,18 @@ enum DocCmd {
         info: PeerInfo,
         epoch: Option<String>,
         version: Option<u64>,
+        comments: u64,
         out: Outbox,
     },
-    Submit {
+    Submit(Submit),
+    /// Part of a submit arrived, with more to come.
+    Uploading {
         conn: u64,
-        version: u64,
-        steps: Vec<Step>,
+    },
+    Comment {
+        conn: u64,
+        n: u64,
+        op: serde_json::Value,
     },
     Presence {
         conn: u64,
@@ -97,6 +117,12 @@ enum DocCmd {
     Snapshot {
         reply: oneshot::Sender<serde_json::Value>,
     },
+}
+
+struct Submit {
+    conn: u64,
+    version: u64,
+    steps: Vec<Step>,
 }
 
 pub fn router(cfg: Config) -> Router {
@@ -138,7 +164,7 @@ fn doc_handle(state: &AppState, id: &str) -> Result<mpsc::UnboundedSender<DocCmd
         None => DocCore::new(state.cfg.seed.clone()),
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run_doc(core, rx));
+    tokio::spawn(Room::new(core).run(rx));
     docs.insert(id.to_string(), tx.clone());
     Ok(tx)
 }
@@ -175,98 +201,79 @@ struct Peer {
     info: PeerInfo,
     out: Outbox,
     presence: Option<PeerPresence>,
+    /// Submits in a row that lost the race.
+    stale: u32,
+}
+
+/// The one client whose submit is taken next. Without it a client whose
+/// rebase takes longer than its peers' next keystroke is stale every time,
+/// and its work never lands.
+struct Turn {
+    conn: u64,
+    until: Instant,
+}
+
+/// One document and everyone in it.
+struct Room {
+    core: DocCore,
+    peers: HashMap<u64, Peer>,
+    turn: Option<Turn>,
+    /// Submits that wait for the turn to end, in the order they came. A
+    /// client has one in flight at most, which bounds them.
+    held: VecDeque<Submit>,
 }
 
 fn send(out: &Outbox, frame: String) -> bool {
     out.try_send(frame).is_ok()
 }
 
-async fn run_doc(mut core: DocCore, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
-    let mut peers: HashMap<u64, Peer> = HashMap::new();
-    while let Some(cmd) = rx.recv().await {
-        let mut dead: Vec<u64> = Vec::new();
+impl Room {
+    fn new(core: DocCore) -> Room {
+        Room {
+            core,
+            peers: HashMap::new(),
+            turn: None,
+            held: VecDeque::new(),
+        }
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
+        loop {
+            let until = self.turn.as_ref().map(|t| t.until);
+            let cmd = tokio::select! {
+                cmd = rx.recv() => cmd,
+                _ = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => {
+                    self.turn = None;
+                    self.take_held();
+                    continue;
+                }
+            };
+            let Some(cmd) = cmd else { break };
+            self.handle(cmd);
+        }
+    }
+
+    fn handle(&mut self, cmd: DocCmd) {
         match cmd {
             DocCmd::Join {
                 conn,
                 info,
                 epoch,
                 version,
+                comments,
                 out,
-            } => {
-                // A page that reconnects before its old socket timed out
-                // would otherwise leave a ghost caret behind.
-                let stale_conns: Vec<u64> = peers
-                    .iter()
-                    .filter(|(_, p)| p.info.client == info.client)
-                    .map(|(c, _)| *c)
-                    .collect();
-                for c in stale_conns {
-                    peers.remove(&c);
-                }
-                let resume = match (epoch.as_deref(), version) {
-                    (Some(e), Some(v)) => {
-                        e == core.epoch() && v <= core.version() && core.is_boundary(v)
-                    }
-                    _ => false,
-                };
-                let (seed, batches) = if resume {
-                    (None, core.batches_since(version.unwrap_or(0), &info.client))
+            } => self.join(conn, info, epoch.as_deref().zip(version), comments, out),
+            DocCmd::Submit(submit) => {
+                if self.turn.as_ref().is_some_and(|t| t.conn != submit.conn) {
+                    self.held.push_back(submit);
                 } else {
-                    (
-                        Some(core.seed().clone()),
-                        core.batches_since(0, &info.client),
-                    )
-                };
-                let welcome = ServerMsg::Welcome {
-                    epoch: core.epoch().to_string(),
-                    version: core.version(),
-                    seed,
-                    batches,
-                    peers: peers.values().filter_map(|p| p.presence.clone()).collect(),
-                };
-                if send(&out, welcome.to_json()) {
-                    peers.insert(
-                        conn,
-                        Peer {
-                            info,
-                            out,
-                            presence: None,
-                        },
-                    );
+                    self.submit(submit);
+                    self.take_held();
                 }
             }
-            DocCmd::Submit {
-                conn,
-                version,
-                steps,
-            } => {
-                let Some(peer) = peers.get(&conn) else {
-                    continue;
-                };
-                let client = peer.info.client.clone();
-                match core.submit(&client, peer.info.author, version, steps) {
-                    SubmitOutcome::Accepted(msg) => {
-                        for p in peers.values_mut() {
-                            if let Some(pr) = &mut p.presence {
-                                map_presence(pr, &msg);
-                            }
-                        }
-                        broadcast_batch(&peers, &msg, &client, &mut dead);
-                    }
-                    SubmitOutcome::Stale { version: current } => {
-                        let msg = ServerMsg::Stale {
-                            version: current,
-                            batches: core.batches_since(version.min(current), &client),
-                        };
-                        if !send(&peer.out, msg.to_json()) {
-                            dead.push(conn);
-                        }
-                    }
-                    SubmitOutcome::Rejected(message) => {
-                        if !send(&peer.out, ServerMsg::Rejected { message }.to_json()) {
-                            dead.push(conn);
-                        }
-                    }
+            DocCmd::Uploading { conn } => {
+                if let Some(turn) = self.turn.as_mut().filter(|t| t.conn == conn) {
+                    turn.until = turn.until.max(Instant::now() + MAX_TURN);
                 }
             }
             DocCmd::Presence {
@@ -274,108 +281,239 @@ async fn run_doc(mut core: DocCore, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
                 version,
                 anchor,
                 head,
-            } => {
-                let current = core.version();
-                let Some(peer) = peers.get_mut(&conn) else {
-                    continue;
+            } => self.presence(conn, version, anchor, head),
+            DocCmd::Comment { conn, n, op } => {
+                let Some(peer) = self.peers.get(&conn) else {
+                    return;
                 };
-                if version > current {
-                    let message =
-                        format!("presence version {version} is ahead of the document ({current})");
-                    if !send(&peer.out, ServerMsg::Error { message }.to_json()) {
-                        dead.push(conn);
-                    }
-                } else {
-                    let mut pr = PeerPresence {
-                        client: peer.info.client.clone(),
-                        author: peer.info.author,
-                        name: peer.info.name.clone(),
-                        color: peer.info.color.clone(),
-                        version,
-                        anchor,
-                        head,
-                    };
-                    // The sender may not have seen the latest batches yet.
-                    // Moving its selection to the current version here means a
-                    // late joiner gets a usable stored caret, and every peer
-                    // can place the relay without old history: each one has
-                    // already been sent every batch up to `current`.
-                    if version < current {
-                        for b in core.batches_since(version, "") {
-                            map_presence(&mut pr, &b);
-                        }
-                    }
-                    if pr.version != current {
-                        // `version` was not a batch boundary; nothing to place.
-                        continue;
-                    }
-                    let limit = core.len() as u64;
-                    pr.anchor = pr.anchor.min(limit);
-                    pr.head = pr.head.min(limit);
-                    let frame = ServerMsg::Presence(pr.clone()).to_json();
-                    peer.presence = Some(pr);
-                    for (c, p) in peers.iter() {
-                        if *c != conn && !send(&p.out, frame.clone()) {
-                            dead.push(*c);
-                        }
-                    }
+                match self.core.comment(&peer.info.client, n, op) {
+                    Ok(msg) => self.broadcast(ServerMsg::Comment(msg).to_json(), None),
+                    Err(message) => self.reply(conn, ServerMsg::Error { message }),
                 }
             }
-            DocCmd::Leave { conn } => {
-                if let Some(p) = peers.remove(&conn) {
-                    let frame = ServerMsg::Leave {
-                        client: p.info.client,
-                    }
-                    .to_json();
-                    for (c, p) in peers.iter() {
-                        if !send(&p.out, frame.clone()) {
-                            dead.push(*c);
-                        }
-                    }
-                }
-            }
+            DocCmd::Leave { conn } => self.drop_peers(vec![conn]),
             DocCmd::Snapshot { reply } => {
                 let _ = reply.send(serde_json::json!({
-                    "epoch": core.epoch(),
-                    "version": core.version(),
-                    "hash": core.doc_hash(),
-                    "text": core.text(),
-                    "peers": peers.len(),
+                    "epoch": self.core.epoch(),
+                    "version": self.core.version(),
+                    "hash": self.core.doc_hash(),
+                    "text": self.core.text(),
+                    "snapshot": self.core.snapshot(),
+                    "peers": self.peers.len(),
                 }));
             }
         }
-        // Dropping a slow peer's outbox ends its writer, which closes the
-        // socket; the page reconnects and catches up from its version.
-        for c in dead {
-            if let Some(p) = peers.remove(&c) {
+    }
+
+    fn join(
+        &mut self,
+        conn: u64,
+        info: PeerInfo,
+        holds: Option<(&str, u64)>,
+        comments: u64,
+        out: Outbox,
+    ) {
+        // A page that reconnects before its old socket timed out would
+        // otherwise leave a ghost caret behind.
+        self.peers.retain(|_, p| p.info.client != info.client);
+        let core = &self.core;
+        let resume = holds
+            .filter(|(e, v)| *e == core.epoch() && *v <= core.version() && core.is_boundary(*v));
+        let (seed, batches, seen) = match resume {
+            Some((_, version)) => (None, core.batches_since(version, &info.client), comments),
+            None => {
+                let seed = core.seed().clone();
+                let version = seed.checkpoint.as_ref().map_or(0, |cp| cp.version);
+                // None is the client's own here, whoever sent it: `own` says
+                // the text is in the editor already, and a load has none of it.
+                (Some(seed), core.batches_since(version, ""), 0)
+            }
+        };
+        let welcome = ServerMsg::Welcome {
+            epoch: core.epoch().to_string(),
+            version: core.version(),
+            seed,
+            batches,
+            comments: core.comments_since(seen),
+            peers: self
+                .peers
+                .values()
+                .filter_map(|p| p.presence.clone())
+                .collect(),
+        };
+        if send(&out, welcome.to_json()) {
+            self.peers.insert(
+                conn,
+                Peer {
+                    info,
+                    out,
+                    presence: None,
+                    stale: 0,
+                },
+            );
+        }
+        // The turn may have been the old socket's.
+        self.take_held();
+    }
+
+    fn submit(&mut self, submit: Submit) {
+        let Submit {
+            conn,
+            version,
+            steps,
+        } = submit;
+        let Some(peer) = self.peers.get_mut(&conn) else {
+            return;
+        };
+        let size = steps.len();
+        let client = peer.info.client.clone();
+        let author = peer.info.author;
+        let had_turn = self.turn.take().is_some();
+        match self.core.submit(&client, author, version, steps) {
+            SubmitOutcome::Accepted(msg) => {
+                peer.stale = 0;
+                for p in self.peers.values_mut() {
+                    if let Some(pr) = &mut p.presence {
+                        map_presence(pr, &msg);
+                    }
+                }
+                self.broadcast_batch(msg, &client);
+            }
+            SubmitOutcome::Stale { version: current } => {
+                peer.stale += 1;
+                // Nothing can overtake a client during its turn, so one that
+                // is stale even then would only hold the others up again.
+                if !had_turn && (size >= LARGE_SUBMIT || peer.stale >= STALE_LIMIT) {
+                    // Rebasing takes the product of the two sides; a step
+                    // pair costs a slow machine about 0.1 ms.
+                    let pairs = size as u64 * current.saturating_sub(version);
+                    let time = (TURN + Duration::from_micros(pairs * 100)) * peer.stale;
+                    self.turn = Some(Turn {
+                        conn,
+                        until: Instant::now() + time.min(MAX_TURN),
+                    });
+                }
+                let msg = ServerMsg::Stale {
+                    version: current,
+                    batches: self.core.batches_since(version.min(current), &client),
+                };
+                self.reply(conn, msg);
+            }
+            SubmitOutcome::Rejected(message) => self.reply(conn, ServerMsg::Rejected { message }),
+        }
+    }
+
+    /// Take the submits that waited, up to the first that needs a turn of its
+    /// own. Does nothing while the turn's client is still here.
+    fn take_held(&mut self) {
+        loop {
+            if self
+                .turn
+                .as_ref()
+                .is_some_and(|t| self.peers.contains_key(&t.conn))
+            {
+                return;
+            }
+            self.turn = None;
+            match self.held.pop_front() {
+                Some(submit) => self.submit(submit),
+                None => return,
+            }
+        }
+    }
+
+    fn presence(&mut self, conn: u64, version: u64, anchor: u64, head: u64) {
+        let current = self.core.version();
+        let Some(peer) = self.peers.get_mut(&conn) else {
+            return;
+        };
+        if version > current {
+            let message =
+                format!("presence version {version} is ahead of the document ({current})");
+            return self.reply(conn, ServerMsg::Error { message });
+        }
+        let mut pr = PeerPresence {
+            client: peer.info.client.clone(),
+            author: peer.info.author,
+            name: peer.info.name.clone(),
+            color: peer.info.color.clone(),
+            version,
+            anchor,
+            head,
+        };
+        // The sender may not have seen the latest batches yet. Moving its
+        // selection to the current version here means a late joiner gets a
+        // usable stored caret, and every peer can place the relay without old
+        // history: each one has already been sent every batch up to `current`.
+        if version < current {
+            for b in self.core.batches_since(version, "") {
+                map_presence(&mut pr, &b);
+            }
+        }
+        if pr.version != current {
+            // `version` was not a batch boundary; nothing to place.
+            return;
+        }
+        let limit = self.core.len() as u64;
+        pr.anchor = pr.anchor.min(limit);
+        pr.head = pr.head.min(limit);
+        let frame = ServerMsg::Presence(pr.clone()).to_json();
+        peer.presence = Some(pr);
+        self.broadcast(frame, Some(conn));
+    }
+
+    fn reply(&mut self, conn: u64, msg: ServerMsg) {
+        if let Some(peer) = self.peers.get(&conn) {
+            if !send(&peer.out, msg.to_json()) {
+                self.drop_peers(vec![conn]);
+            }
+        }
+    }
+
+    fn broadcast(&mut self, frame: String, except: Option<u64>) {
+        let dead = self
+            .peers
+            .iter()
+            .filter(|(c, p)| Some(**c) != except && !send(&p.out, frame.clone()))
+            .map(|(c, _)| *c)
+            .collect();
+        self.drop_peers(dead);
+    }
+
+    fn broadcast_batch(&mut self, mut msg: BatchMsg, sender: &str) {
+        msg.own = true;
+        let own = ServerMsg::Batch(msg.clone()).to_json();
+        msg.own = false;
+        let other = ServerMsg::Batch(msg).to_json();
+        let dead = self
+            .peers
+            .iter()
+            .filter(|(_, p)| {
+                let frame = if p.info.client == sender {
+                    &own
+                } else {
+                    &other
+                };
+                !send(&p.out, frame.clone())
+            })
+            .map(|(c, _)| *c)
+            .collect();
+        self.drop_peers(dead);
+    }
+
+    /// Dropping a slow peer's outbox ends its writer, which closes the
+    /// socket; the page reconnects and catches up from its version.
+    fn drop_peers(&mut self, gone: Vec<u64>) {
+        for conn in gone {
+            if let Some(p) = self.peers.remove(&conn) {
                 let frame = ServerMsg::Leave {
                     client: p.info.client,
                 }
                 .to_json();
-                for p in peers.values() {
-                    let _ = send(&p.out, frame.clone());
-                }
+                self.broadcast(frame, None);
             }
         }
-    }
-}
-
-fn broadcast_batch(peers: &HashMap<u64, Peer>, msg: &BatchMsg, sender: &str, dead: &mut Vec<u64>) {
-    let mut own = msg.clone();
-    own.own = true;
-    let mut other = msg.clone();
-    other.own = false;
-    let own_frame = ServerMsg::Batch(own).to_json();
-    let other_frame = ServerMsg::Batch(other).to_json();
-    for (c, p) in peers {
-        let frame = if p.info.client == sender {
-            own_frame.clone()
-        } else {
-            other_frame.clone()
-        };
-        if !send(&p.out, frame) {
-            dead.push(*c);
-        }
+        self.take_held();
     }
 }
 
@@ -430,8 +568,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         };
         let msg = match parse_client_msg(&text) {
             Ok(m) => m,
-            Err(message) => {
-                reply(ServerMsg::Error { message });
+            Err(answer) => {
+                reply(*answer);
                 if !parts.is_empty() {
                     // The submit it was a part of cannot be put together.
                     break;
@@ -450,6 +588,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     color,
                     epoch,
                     version,
+                    comments,
                 },
                 None,
             ) => {
@@ -479,6 +618,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         info,
                         epoch,
                         version,
+                        comments,
                         out,
                     })
                     .is_err()
@@ -501,13 +641,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 parts.extend(steps);
                 let too_many = parts.len() > MAX_STEPS;
                 if more && !too_many {
+                    let _ = doc.send(DocCmd::Uploading { conn });
                     continue;
                 }
-                let _ = doc.send(DocCmd::Submit {
+                let _ = doc.send(DocCmd::Submit(Submit {
                     conn,
                     version,
                     steps: std::mem::take(&mut parts),
-                });
+                }));
                 if more {
                     // Refused already. The parts still in the pipe would
                     // read as a submit of their own, so read no further.
@@ -529,11 +670,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     head,
                 });
             }
-            (ClientMsg::Submit { .. } | ClientMsg::Presence { .. }, None) => {
-                reply(ServerMsg::Error {
-                    message: "join first".into(),
-                })
+            (ClientMsg::Comment { n, op }, Some(doc)) => {
+                let _ = doc.send(DocCmd::Comment { conn, n, op });
             }
+            (
+                ClientMsg::Submit { .. } | ClientMsg::Presence { .. } | ClientMsg::Comment { .. },
+                None,
+            ) => reply(ServerMsg::Error {
+                message: "join first".into(),
+            }),
         }
     }
     if let Some(doc) = joined {

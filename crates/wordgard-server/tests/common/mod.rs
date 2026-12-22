@@ -11,10 +11,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use wordgard_core::{Batch, Editor};
-use wordgard_server::protocol::{BatchMsg, PeerPresence, ServerMsg};
+use wordgard_server::protocol::{BatchMsg, CommentMsg, PeerPresence, ServerMsg};
 use wordgard_server::Config;
 
 pub struct TestServer {
@@ -128,6 +129,7 @@ pub struct Client {
     pub epoch: Option<String>,
     pub errors: Vec<String>,
     pub presences: Vec<PeerPresence>,
+    pub comments: Vec<CommentMsg>,
     /// Submits that lost the race (proves the test exercised rebasing).
     pub stale: usize,
     /// Batches that arrived as `own` during a welcome catch-up, i.e. acks
@@ -148,6 +150,7 @@ impl Client {
             epoch: None,
             errors: Vec::new(),
             presences: Vec::new(),
+            comments: Vec::new(),
             stale: 0,
             own_in_catchup: 0,
             ws: None,
@@ -162,7 +165,13 @@ impl Client {
 
     /// Connect (or reconnect) and process the welcome.
     pub async fn connect(&mut self, url: &str) {
-        let (ws, _) = tokio_tungstenite::connect_async(url)
+        // A browser takes a message of any size.
+        let unlimited = WebSocketConfig {
+            max_message_size: None,
+            max_frame_size: None,
+            ..WebSocketConfig::default()
+        };
+        let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(unlimited), false)
             .await
             .expect("connect");
         self.ws = Some(ws);
@@ -174,6 +183,7 @@ impl Client {
         if let Some(e) = &self.epoch {
             join["epoch"] = json!(e);
             join["version"] = json!(self.editor.collab_version());
+            join["comments"] = json!(self.comments.last().map_or(0, |c| c.seq));
         }
         self.send(join).await;
         loop {
@@ -231,12 +241,22 @@ impl Client {
                 epoch,
                 seed,
                 batches,
+                comments,
                 ..
             } => {
                 if let Some(seed) = seed {
                     self.editor = Editor::new();
-                    self.editor.load(&seed.text, seed.author);
+                    self.comments.clear();
+                    match seed.checkpoint {
+                        Some(cp) => {
+                            self.editor.load_snapshot(&cp.snapshot).unwrap();
+                            self.editor.collab_join(cp.version);
+                            assert_eq!(self.hash(), cp.hash);
+                        }
+                        None => self.editor.load(&seed.text, seed.author),
+                    }
                 }
+                self.comments.extend(comments);
                 self.epoch = Some(epoch);
                 self.own_in_catchup += batches.iter().filter(|b| b.own).count();
                 for b in batches {
@@ -257,6 +277,7 @@ impl Client {
                 self.in_flight = false;
             }
             ServerMsg::Presence(p) => self.presences.push(p),
+            ServerMsg::Comment(c) => self.comments.push(c),
             ServerMsg::Error { message } | ServerMsg::Rejected { message } => {
                 self.errors.push(message)
             }

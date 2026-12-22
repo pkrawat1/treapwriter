@@ -94,6 +94,25 @@ function fakeEditor() {
     pending: [],
     received: [],
     loads: 0,
+    content: '',
+    blockCount() {
+      return this.content.split('\n').length;
+    },
+    textContent() {
+      return this.content;
+    },
+    toJSON() {
+      if (this.broken) throw new Error('waiting for a repair');
+      return { v: 1, blocks: this.content.split('\n') };
+    },
+    fromJSON(snap) {
+      this.loads++;
+      this.content = snap.blocks.join('\n');
+    },
+    collabJoin(version) {
+      this.v = version;
+      this.pending = [];
+    },
     collabVersion() {
       return this.v;
     },
@@ -106,8 +125,9 @@ function fakeEditor() {
       this.v += batch.changes.length;
       return new Uint32Array([0, 0]);
     },
-    load() {
+    load(text) {
       this.loads++;
+      this.content = text;
       this.v = 0;
       this.pending = [];
     },
@@ -188,20 +208,173 @@ test('a submit goes out in parts that each fit a frame', async () => {
   t.close();
 });
 
-test('a rejected submit reloads from a fresh seed', async () => {
+const seeded = (text, extra = {}) => ({ type: 'welcome', epoch: 'e1', version: 0, seed: { text, author: 0 }, batches: [], peers: [], ...extra });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A transport that joined, with every `reset` event it raised after that.
+async function watched(opts) {
   const editor = fakeEditor();
-  const events = [];
-  const { t, ws } = await joined(editor);
-  t.onEvent = (e) => events.push(e.type);
-  editor.pending = [step];
+  const { t, ws } = await joined(editor, opts);
+  const resets = [];
+  t.onEvent = (e) => e.type === 'reset' && resets.push(e);
+  return { editor, t, ws, resets };
+}
+
+test('a rejected submit reloads from a fresh seed and hands back what it replaced', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'mine\nand more';
+  editor.pending = [step, step];
   t.submit();
   ws.deliver({ type: 'rejected', message: 'does not apply' });
-  await new Promise((r) => setTimeout(r, 20));
+  // Typed while the reload was on its way: that belongs to the copy too.
+  editor.content += ' 🎉';
+  await wait(20);
   const ws2 = FakeSocket.last;
   assert.equal(ws2.sent[0].epoch, undefined, 'rejoins without an epoch');
-  ws2.deliver({ type: 'welcome', epoch: 'e1', version: 0, seed: { text: '', author: 0 }, batches: [], peers: [] });
+  ws2.deliver(seeded('theirs'));
   assert.equal(editor.loads, 2);
-  assert.ok(events.includes('rejected') && events.includes('reset'));
+  assert.equal(resets.length, 1);
+  assert.deepEqual(resets[0].snapshot, { v: 1, blocks: ['mine', 'and more 🎉'] });
+  assert.deepEqual([resets[0].lostChanges, resets[0].reason], [2, 'does not apply']);
+
+  // From here on it resumes like any other.
+  ws2.close();
+  await wait(20);
+  assert.equal(FakeSocket.last.sent[0].epoch, 'e1');
+  t.close();
+});
+
+test('an edit no frame can hold reloads instead of closing the socket for ever', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'mine';
+  // In characters it would fit; in the bytes they take it does not.
+  editor.pending = [step, { replace: ins(0, '\u6f22'.repeat(23 << 20), 10) }];
+  t.submit();
+  assert.equal(ws.sent.filter((m) => m.type === 'submit').length, 0);
+  await wait(20);
+  FakeSocket.last.deliver(seeded('theirs'));
+  assert.deepEqual(resets.map((r) => r.snapshot), [{ v: 1, blocks: ['mine'] }]);
+  assert.match(resets[0].reason, /23 million characters/);
+  t.close();
+});
+
+test('a server without the history raises reset, unless it has the same document', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'mine';
+  ws.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('seed', { epoch: 'e2' }));
+  assert.deepEqual(resets.at(-1).snapshot, { v: 1, blocks: ['mine'] });
+  assert.match(resets.at(-1).reason, /history/);
+  FakeSocket.last.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('seed', { epoch: 'e3' }));
+  assert.equal(resets.length, 2);
+  assert.equal(resets[1].snapshot, null, 'nothing was lost this time');
+  t.close();
+});
+
+test('a document that cannot be saved as it is keeps its text', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'one\n\ntwo 🎉';
+  editor.broken = true;
+  ws.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('seed', { epoch: 'e2' }));
+  const texts = resets[0].snapshot.blocks.map((b) => b.runs.map((r) => r.text).join(''));
+  assert.deepEqual(texts, ['one', '', 'two 🎉']);
+  t.close();
+});
+
+test('a batch this build refuses keeps the copy through a load that breaks off', async () => {
+  const { editor, t, ws, resets } = await watched();
+  const receive = editor.collabReceive;
+  editor.content = 'mine';
+  editor.collabReceive = () => {
+    throw new Error('unknown step');
+  };
+  ws.deliver({ type: 'batch', ...batch(0, 1) });
+  for (let i = 0; i < 2; i++) {
+    await wait(20);
+    assert.equal(FakeSocket.last.sent[0].epoch, undefined);
+    FakeSocket.last.deliver(seeded('theirs', { version: 1, batches: [batch(0, 1)] }));
+    assert.equal(resets.length, 0);
+  }
+  editor.collabReceive = receive;
+  await wait(20);
+  FakeSocket.last.deliver(seeded('theirs', { version: 1, batches: [batch(0, 1)] }));
+  assert.deepEqual(resets.map((r) => r.snapshot), [{ v: 1, blocks: ['mine'] }]);
+  t.close();
+});
+
+test('a reload applies the batches this client sent like anyone else\u2019s', async () => {
+  const { editor, t, ws } = await watched();
+  editor.pending = [step];
+  t.submit();
+  ws.deliver({ type: 'batch', ...batch(0, 1, true) });
+  ws.close();
+  await wait(20);
+  editor.received = [];
+  FakeSocket.last.deliver(seeded('', { version: 1, batches: [batch(0, 1, true)] }));
+  assert.deepEqual(editor.received, [{ n: 1, own: false }]);
+  t.close();
+});
+
+test('a seed with a checkpoint loads it and goes on from its version', async () => {
+  const editor = fakeEditor();
+  const { t, ws } = await joined(editor);
+  ws.close();
+  await wait(20);
+  const checkpoint = { version: 40, hash: 'h', snapshot: { v: 1, blocks: ['at', 'forty'] } };
+  FakeSocket.last.deliver({ ...seeded('old'), epoch: 'e2', version: 42, seed: { text: 'old', author: 0, checkpoint }, batches: [batch(40, 2)] });
+  assert.deepEqual([editor.content, editor.v], ['at\nforty', 42]);
+  t.close();
+});
+
+test('comment ops are resent until the server repeats them, and arrive in its order', async () => {
+  const applied = [];
+  const { t, ws } = await watched({ onComments: (ops, reset) => applied.push([ops, reset]) });
+  assert.deepEqual(applied.shift(), [[], true]);
+  t.sendComment('a1');
+  t.sendComment('a2');
+  assert.ok(t.hasUnsent() && !t.isQuiescent());
+  const [first, second] = ws.sent.filter((m) => m.type === 'comment');
+  assert.deepEqual([first.op, second.op], ['a1', 'a2']);
+  ws.deliver({ type: 'comment', seq: 1, client: 'peer', n: 7, op: 'p1' });
+  ws.deliver({ type: 'comment', seq: 2, client: t.clientId, n: first.n, op: 'a1' });
+  assert.deepEqual(applied, [[['p1'], false], [['a1'], false]]);
+  ws.close();
+  t.sendComment('a3');
+  await wait(20);
+  const ws2 = FakeSocket.last;
+  assert.equal(ws2.sent[0].comments, 2);
+  // The second had arrived and only its answer was lost.
+  ws2.deliver({ type: 'welcome', epoch: 'e1', version: 0, batches: [], comments: [{ seq: 3, client: t.clientId, n: second.n, op: 'a2' }], peers: [] });
+  const resent = ws2.sent.filter((m) => m.type === 'comment');
+  assert.deepEqual(resent.map((m) => m.op), ['a3']);
+  ws2.deliver({ type: 'comment', seq: 4, client: t.clientId, n: resent[0].n, op: 'a3' });
+  assert.ok(!t.hasUnsent() && t.isQuiescent());
+  t.close();
+});
+
+test('a reload starts comments over with the server\u2019s and the own ones on their way', async () => {
+  const applied = [];
+  const { editor, t, ws } = await watched({ onComments: (ops, reset) => applied.push([ops, reset]) });
+  const old = { seq: 1, client: 'peer', n: 1, op: 'p1' };
+  ws.deliver({ type: 'comment', ...old });
+  t.sendComment('mine');
+  editor.pending = [step];
+  ws.deliver({ type: 'rejected', message: 'no' });
+  await wait(20);
+  FakeSocket.last.deliver(seeded('', { comments: [old] }));
+  assert.deepEqual(applied.at(-1), [['p1', 'mine'], true]);
+  assert.equal(FakeSocket.last.sent.at(-1).op, 'mine');
+  // Another history has neither the text nor the comments on it.
+  FakeSocket.last.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('', { epoch: 'e2' }));
+  assert.deepEqual(applied.at(-1), [[], true]);
+  assert.ok(!t.hasUnsent());
   t.close();
 });
 

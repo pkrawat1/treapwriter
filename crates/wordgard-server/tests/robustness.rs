@@ -114,6 +114,7 @@ fn seed() -> Seed {
     Seed {
         text: "alpha\nbeta gamma\ndelta".into(),
         author: 0,
+        checkpoint: None,
     }
 }
 

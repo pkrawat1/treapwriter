@@ -6,17 +6,28 @@
 //! panic every client too) is rejected instead of broadcast. It also gives the
 //! server a document hash and text to compare clients against.
 
-use crate::protocol::{BatchMsg, PeerPresence, Seed};
-use crate::store::{LogFile, Record};
+use crate::protocol::{BatchMsg, Checkpoint, CommentMsg, PeerPresence, Seed};
+use crate::store::{CommentRecord, Loaded, LogFile, Record};
+use serde_json::Value;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use wordgard_core::{Assoc, AuthorId, Batch, CollabServer, Editor, Step};
+use wordgard_core::{Assoc, AuthorId, Batch, CollabServer, Editor, Snapshot, Step};
 
 /// Upper bound on steps per submit, which only bounds abuse. Refusing an
 /// honest submit loses its author's work, and those get large: every key
 /// typed offline is a step, and so is every row and cell of a new table.
 pub const MAX_STEPS: usize = 1_000_000;
+
+/// Bytes of batches after a checkpoint before the next one is due, or as many
+/// as the checkpoint itself takes if that is more. So a join sends at most
+/// about twice the document, and the checkpoints written over a document's
+/// life add up to no more than its log.
+const CHECKPOINT_BYTES: usize = 32 << 10;
+
+/// Largest comment op, in bytes of JSON. The client's `CommentStore` clips a
+/// comment to 4,000 characters, far below it.
+pub const MAX_COMMENT: usize = 64 << 10;
 
 pub enum SubmitOutcome {
     Accepted(BatchMsg),
@@ -31,12 +42,17 @@ struct Entry {
 
 pub struct DocCore {
     epoch: String,
+    /// Holds the latest checkpoint, if there is one yet.
     seed: Seed,
     server: CollabServer,
     editor: Editor,
     /// Parallel to the authority's log: where each batch starts and who sent
     /// it, so catch-up can tell a reconnecting client which batches are its own.
     entries: Vec<Entry>,
+    comments: Vec<CommentMsg>,
+    /// Bytes of batches since the checkpoint, and how many make the next due.
+    tail: usize,
+    tail_limit: usize,
     store: Option<LogFile>,
 }
 
@@ -71,37 +87,78 @@ impl DocCore {
         editor.load(&seed.text, seed.author);
         DocCore {
             epoch,
+            tail_limit: CHECKPOINT_BYTES.max(seed.text.len()),
             seed,
             server: CollabServer::new(),
             editor,
             entries: Vec::new(),
+            comments: Vec::new(),
+            tail: 0,
             store: None,
         }
     }
 
-    /// Open `<dir>/<id>.jsonl` if it exists (replaying it), else create it
-    /// with `seed`.
+    /// Open `<dir>/<id>.jsonl` if it exists, else create it with `seed`.
     pub fn open_or_create(dir: &Path, id: &str, seed: Seed, sync: bool) -> io::Result<DocCore> {
         let path = LogFile::path_for(dir, id);
-        if path.exists() {
-            let (file, loaded) = LogFile::open(&path, sync)?;
-            let mut doc = DocCore::with_epoch(loaded.epoch, loaded.seed);
-            for (i, r) in loaded.records.into_iter().enumerate() {
-                let version = doc.server.version();
-                if let SubmitOutcome::Rejected(why) = doc.accept(&r.client, version, r.batch) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("{}: record {} does not apply: {why}", path.display(), i + 1),
-                    ));
-                }
-            }
-            doc.store = Some(file);
-            Ok(doc)
-        } else {
+        if !path.exists() {
             let mut doc = DocCore::new(seed);
             doc.store = Some(LogFile::create(&path, &doc.epoch, &doc.seed, sync)?);
-            Ok(doc)
+            return Ok(doc);
         }
+        let (file, mut loaded) = LogFile::open(&path, sync)?;
+        let bad = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+        let mut doc = match loaded.checkpoint.take() {
+            Some(cp) => DocCore::replay(&loaded, Some(cp)).or_else(|why| {
+                eprintln!(
+                    "wordgard-server: checkpoint of {} left aside: {why}",
+                    path.display()
+                );
+                DocCore::replay(&loaded, None)
+            }),
+            None => DocCore::replay(&loaded, None),
+        }
+        .map_err(|why| bad(format!("{}: {why}", path.display())))?;
+        for c in loaded.comments {
+            doc.push_comment(c);
+        }
+        doc.store = Some(file);
+        // A log from before there were checkpoints gets its first one here.
+        doc.checkpoint_if_due();
+        Ok(doc)
+    }
+
+    /// The document `loaded` describes, applying only the batches after
+    /// `checkpoint`.
+    fn replay(loaded: &Loaded, checkpoint: Option<Checkpoint>) -> Result<DocCore, String> {
+        let mut doc = DocCore::with_epoch(loaded.epoch.clone(), loaded.seed.clone());
+        let mut skip = 0;
+        if let Some(cp) = checkpoint {
+            let mut version = 0;
+            while version < cp.version {
+                let Some((r, _)) = loaded.records.get(skip) else {
+                    break;
+                };
+                version += r.batch.len() as u64;
+                doc.log(&r.client, r.batch.clone());
+                skip += 1;
+            }
+            if version != cp.version {
+                return Err(format!("the log has no version {}", cp.version));
+            }
+            let size = serde_json::to_vec(&cp).map_or(0, |json| json.len());
+            doc.tail_limit = CHECKPOINT_BYTES.max(size);
+            doc.editor = checkpoint_editor(&cp)?;
+            doc.seed.checkpoint = Some(cp);
+        }
+        for (i, (r, bytes)) in loaded.records.iter().enumerate().skip(skip) {
+            let version = doc.version();
+            if let SubmitOutcome::Rejected(why) = doc.accept(&r.client, version, r.batch.clone()) {
+                return Err(format!("record {} does not apply: {why}", i + 1));
+            }
+            doc.tail += bytes;
+        }
+        Ok(doc)
     }
 
     pub fn epoch(&self) -> &str {
@@ -118,6 +175,12 @@ impl DocCore {
 
     pub fn doc_hash(&self) -> String {
         format!("{:016x}", self.editor.doc_hash())
+    }
+
+    /// The current document, or nothing while a peer's batch has left it
+    /// waiting for that peer's repair.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        self.editor.snapshot().ok()
     }
 
     pub fn text(&self) -> String {
@@ -190,22 +253,99 @@ impl DocCore {
             },
         );
         if let SubmitOutcome::Accepted(msg) = &outcome {
-            if let Some(store) = &mut self.store {
-                let record = Record {
-                    client: client.to_string(),
-                    batch: msg.batch.clone(),
-                };
-                if let Err(e) = store.append(&record) {
-                    // The batch is live in memory and will be broadcast; losing
-                    // it on restart is the lesser failure than stalling editing.
-                    eprintln!(
-                        "wordgard-server: append to {} failed: {e}",
-                        store.path().display()
-                    );
-                }
-            }
+            let line = serde_json::to_vec(&Record {
+                client: client.to_string(),
+                batch: msg.batch.clone(),
+            });
+            // Steps are plain data, so they always encode.
+            let line = line.unwrap_or_default();
+            self.tail += line.len();
+            // On failure the batch is live in memory and will be broadcast:
+            // stalling the editing would be worse. The store keeps the line
+            // and tries again with the next one.
+            self.persist("append to", |store| store.append(&line));
+            self.checkpoint_if_due();
         }
         outcome
+    }
+
+    fn persist(&mut self, what: &str, write: impl FnOnce(&mut LogFile) -> io::Result<()>) {
+        if let Some(store) = &mut self.store {
+            if let Err(e) = write(store) {
+                eprintln!(
+                    "wordgard-server: {what} {} failed: {e}",
+                    store.path().display()
+                );
+            }
+        }
+    }
+
+    fn checkpoint_if_due(&mut self) {
+        if self.tail < self.tail_limit {
+            return;
+        }
+        let Some(snapshot) = self.snapshot() else {
+            // The repair is a batch or two away. A document that stays this
+            // way must not cost a snapshot per keystroke.
+            self.tail_limit = self.tail + CHECKPOINT_BYTES;
+            return;
+        };
+        let cp = Checkpoint {
+            version: self.version(),
+            hash: self.doc_hash(),
+            snapshot,
+        };
+        let size = serde_json::to_vec(&cp).map_or(0, |json| json.len());
+        self.tail = 0;
+        self.tail_limit = CHECKPOINT_BYTES.max(size);
+        let epoch = self.epoch.clone();
+        self.persist("checkpoint of", |store| store.write_checkpoint(&epoch, &cp));
+        self.seed.checkpoint = Some(cp);
+    }
+
+    /// Keep one comment op and give it its place in the order.
+    pub fn comment(&mut self, client: &str, n: u64, op: Value) -> Result<CommentMsg, String> {
+        if !op.is_object() {
+            return Err("a comment op is an object".into());
+        }
+        let size = op.to_string().len();
+        if size > MAX_COMMENT {
+            return Err(format!("comment op of {size} bytes, over {MAX_COMMENT}"));
+        }
+        let record = CommentRecord {
+            client: client.to_string(),
+            n,
+            comment: op,
+        };
+        self.persist("append to", |store| store.append_comment(&record));
+        Ok(self.push_comment(record))
+    }
+
+    fn push_comment(&mut self, c: CommentRecord) -> CommentMsg {
+        let msg = CommentMsg {
+            seq: self.comments.len() as u64 + 1,
+            client: c.client,
+            n: c.n,
+            op: c.comment,
+        };
+        self.comments.push(msg.clone());
+        msg
+    }
+
+    /// Comment ops after the one numbered `seq`.
+    pub fn comments_since(&self, seq: u64) -> Vec<CommentMsg> {
+        let seen = clamp_usize(seq).min(self.comments.len());
+        self.comments[seen..].to_vec()
+    }
+
+    fn log(&mut self, client: &str, batch: Batch) -> u64 {
+        self.entries.push(Entry {
+            from: self.server.version,
+            client: client.to_string(),
+        });
+        // Every caller has checked the version, so this cannot be refused.
+        let _ = self.server.try_receive(self.server.version, batch);
+        self.server.version
     }
 
     fn accept(&mut self, client: &str, version: u64, batch: Batch) -> SubmitOutcome {
@@ -224,37 +364,42 @@ impl DocCore {
             self.rebuild_editor();
             return SubmitOutcome::Rejected("batch does not apply to the document".into());
         }
-        let from = version;
-        match self.server.try_receive(version, batch.clone()) {
-            Ok(new_version) => {
-                self.entries.push(Entry {
-                    from,
-                    client: client.to_string(),
-                });
-                SubmitOutcome::Accepted(BatchMsg {
-                    from,
-                    version: new_version,
-                    own: true,
-                    batch,
-                })
-            }
-            Err(current) => {
-                // Unreachable while callers check the version first; keep the
-                // editor consistent with the authority if it ever happens.
-                self.rebuild_editor();
-                SubmitOutcome::Stale { version: current }
-            }
-        }
+        SubmitOutcome::Accepted(BatchMsg {
+            from: version,
+            version: self.log(client, batch.clone()),
+            own: true,
+            batch,
+        })
     }
 
     fn rebuild_editor(&mut self) {
-        let mut editor = Editor::new();
-        editor.load(&self.seed.text, self.seed.author);
-        for batch in self.server.changes_since(0) {
+        let from_checkpoint = self
+            .seed
+            .checkpoint
+            .as_ref()
+            .and_then(|cp| Some((checkpoint_editor(cp).ok()?, cp.version)));
+        let (mut editor, version) = from_checkpoint.unwrap_or_else(|| {
+            let mut editor = Editor::new();
+            editor.load(&self.seed.text, self.seed.author);
+            (editor, 0)
+        });
+        for batch in self.server.changes_since(version) {
             editor.collab_receive(batch, false, &[]);
         }
         self.editor = editor;
     }
+}
+
+fn checkpoint_editor(cp: &Checkpoint) -> Result<Editor, String> {
+    let mut editor = Editor::new();
+    editor
+        .load_snapshot(&cp.snapshot)
+        .map_err(|e| e.to_string())?;
+    let hash = format!("{:016x}", editor.doc_hash());
+    if hash != cp.hash {
+        return Err(format!("it loads as {hash}, not {}", cp.hash));
+    }
+    Ok(editor)
 }
 
 /// Cheap structural checks that catch most malformed steps before the core

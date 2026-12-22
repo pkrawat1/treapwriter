@@ -7,6 +7,7 @@
 import { loadBackend } from './backend.js';
 import { EditorView } from './view.js';
 import { WsTransport } from './ws-transport.js';
+import { KeptCopies, guardUnload } from './dom/ws-recovery.js';
 import { attachRemoteCarets } from './remote-carets.js';
 import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from './colors.js';
 import { markdownInputRules } from './plugins/markdown-input-rules.js';
@@ -103,6 +104,16 @@ async function main() {
     window.wgView = view;
   }
 
+  const copies = new KeptCopies({
+    host: $('kept-copies'),
+    fileName: `${docId}-copy.json`,
+    restore: ({ snapshot }) => {
+      editor.restoreJSON(snapshot, author, Date.now());
+      buildView();
+      transport.submit();
+    },
+  });
+
   transport.onEvent = (ev) => {
     switch (ev.type) {
       case 'status':
@@ -113,7 +124,9 @@ async function main() {
         log(`joined at v${ev.version} (${ev.caughtUp} batch${ev.caughtUp === 1 ? '' : 'es'} caught up)`);
         break;
       case 'reset':
-        if (ev.lostChanges) log(`server did not know this session; dropped ${ev.lostChanges} unsent change(s)`);
+        if (!ev.snapshot) break;
+        log(`reloaded from the server: ${ev.reason}`);
+        copies.add(ev);
         break;
       case 'stale':
         log(`submit raced another editor (server v${ev.serverVersion}); rebasing`);
@@ -122,7 +135,7 @@ async function main() {
         log(`connection lost; retrying in ${ev.inMs} ms`);
         break;
       case 'rejected':
-        log(`server rejected an edit (${ev.message}); reloading`);
+        log(`server rejected an edit (${ev.message})`);
         break;
       case 'error':
         log(`server: ${ev.message}`);
@@ -132,6 +145,8 @@ async function main() {
     }
     updateStatus();
   };
+
+  guardUnload(() => transport.hasUnsent() || copies.hasUnsaved());
 
   // Exposed for the e2e test and for poking at from the console.
   window.wgTransport = transport;

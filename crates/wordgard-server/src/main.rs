@@ -9,7 +9,7 @@ const USAGE: &str =
   --host ADDR  listen address (default 127.0.0.1)
   --web DIR    static directory to serve (default: ./web, else the repo's web/)
   --no-web     serve only the WebSocket and API endpoints
-  --data DIR   keep an append-only log per document in DIR and replay it on start
+  --data DIR   keep each document in DIR; without it a restart loses them all
   --fsync      fsync the log after every accepted batch";
 
 fn main() {
@@ -76,6 +76,11 @@ fn run() -> Result<(), String> {
         }
         if let Some(dir) = &cfg.data_dir {
             println!("  logging documents to {}", dir.display());
+        } else {
+            eprintln!(
+                "wordgard-server: warning: no --data directory, so documents live in memory only \
+                 and are gone when the server stops"
+            );
         }
         tokio::select! {
             r = serve(listener, cfg) => r.map_err(|e| e.to_string()),

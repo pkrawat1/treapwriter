@@ -407,6 +407,30 @@ impl Editor {
         Ok(())
     }
 
+    /// Put `snap`'s document in place of this one as an edit by `author`:
+    /// one undo press, sent to peers like typing. For a copy kept from an
+    /// authority that no longer has its text, which [`Editor::load_snapshot`]
+    /// would show here and nowhere else. Every run keeps the author it has in
+    /// the snapshot.
+    pub fn restore_snapshot(
+        &mut self,
+        snap: &Snapshot,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Result<(), SnapshotError> {
+        let mut copy = Editor::new();
+        copy.load_snapshot(snap)?;
+        let content = copy.capture(0, copy.len());
+        self.typing = None;
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time_ms;
+        self.begin_undo_group();
+        self.put_fragment_over(0, self.doc.len(), &content, author, time_ms);
+        self.end_undo_group();
+        Ok(())
+    }
+
     /// [`Editor::tables_valid`], naming the first table that is not.
     fn check_tables(&self) -> Result<(), SnapshotError> {
         let blocks = self.blocks.in_range(0, self.doc.len());

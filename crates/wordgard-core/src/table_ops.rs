@@ -167,7 +167,7 @@ pub(super) enum Rec<'a> {
 /// Content cut out to be put back elsewhere, with everything `apply_change`
 /// alone would lose: authors, mark bits, valued marks, block kinds and
 /// attributes, all relative to the fragment start.
-struct Fragment {
+pub(super) struct Fragment {
     text: String,
     len: usize,
     spans: Vec<(usize, AuthorId)>,
@@ -552,7 +552,7 @@ impl Editor {
         }
     }
 
-    fn capture(&self, from: usize, to: usize) -> Fragment {
+    pub(super) fn capture(&self, from: usize, to: usize) -> Fragment {
         let mut spans = Vec::new();
         let mut keys: Vec<String> = Vec::new();
         for run in self.authors.project_styled(from, to) {
@@ -597,9 +597,21 @@ impl Editor {
     /// Put `frag` back at `at` as the acting author would see it was: its
     /// own authors, kinds, attributes and marks. Local ops only.
     fn put_fragment(&mut self, at: usize, frag: &Fragment, author: AuthorId, time: f64) {
+        self.put_fragment_over(at, at, frag, author, time);
+    }
+
+    /// [`Editor::put_fragment`] in place of `[at, to)`.
+    pub(super) fn put_fragment_over(
+        &mut self,
+        at: usize,
+        to: usize,
+        frag: &Fragment,
+        author: AuthorId,
+        time: f64,
+    ) {
         let mut rec = Rec::Local { author, time };
         if self
-            .t_replace(&mut rec, at, at, &frag.text, Some(frag.spans.clone()))
+            .t_replace(&mut rec, at, to, &frag.text, Some(frag.spans.clone()))
             .is_none()
         {
             return;
