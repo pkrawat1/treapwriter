@@ -455,6 +455,100 @@ function remapEntry(e, remap, remapStart) {
   if (e.kind === 'mark' || e.kind === 'markAttr') e.to = remap(e.to);
 }
 
+// Every mark bit the core knows (Marks::ALL).
+const ALL_MARKS = 127;
+
+// Mirrors wordgard-core's ChangeFeed (src/feed.rs): the last applications
+// that changed the text, numbered, so a host can move positions of its own
+// through them. One application is one undo group, undo, redo or remote
+// batch, and is closed for good once the host has looked at it.
+const KEEP_APPLICATIONS = 1024;
+const KEEP_CHANGES = 1 << 16;
+
+class ChangeFeed {
+  constructor() {
+    this.seq = 0;
+    this.kept = [];
+    this.keptChanges = 0;
+    this.scopes = 0;
+    this.remote = false;
+    this.closed = true;
+  }
+
+  last() {
+    this.closed = true;
+    const a = this.kept[this.kept.length - 1];
+    if (!a || a.seq !== this.seq) return { seq: this.seq, remote: false, changes: [] };
+    return { seq: a.seq, remote: a.remote, changes: a.changes.map((c) => ({ ...c })) };
+  }
+
+  map(positions, since, before) {
+    this.closed = true;
+    if (!Number.isInteger(since) || since < 0 || since > this.seq) return null;
+    const missing = this.seq - since;
+    if (missing > this.kept.length) return null;
+    const later = this.kept.slice(this.kept.length - missing);
+    if (later.length && later[0].seq !== since + 1) return null;
+    const out = Array.from(positions);
+    for (const a of later) {
+      for (const { from, delLen, insLen } of a.changes) {
+        const end = from + delLen;
+        for (let i = 0; i < out.length; i++) {
+          const pos = out[i];
+          if (pos < from) continue;
+          if (pos > end) out[i] = pos - delLen + insLen;
+          else if (pos === end && (delLen > 0 || !before)) out[i] = from + insLen;
+          else out[i] = before ? from : from + insLen;
+        }
+      }
+    }
+    return out;
+  }
+
+  begin() {
+    if (this.scopes === 0) this.closed = true;
+    this.scopes++;
+  }
+
+  end() {
+    this.scopes = Math.max(0, this.scopes - 1);
+    if (this.scopes === 0) this.closed = true;
+  }
+
+  beginRemote() {
+    this.closed = true;
+    this.remote = true;
+    this.scopes++;
+  }
+
+  endRemote() {
+    this.closed = true;
+    this.remote = false;
+    this.scopes = Math.max(0, this.scopes - 1);
+  }
+
+  record(from, delLen, insLen) {
+    if (!delLen && !insLen) return;
+    if (this.scopes === 0 || this.closed) {
+      this.kept.push({ seq: ++this.seq, remote: this.remote, changes: [] });
+      this.closed = this.scopes === 0;
+    }
+    this.kept[this.kept.length - 1].changes.push({ from, delLen, insLen });
+    this.keptChanges++;
+    while (this.kept.length > 1 && (this.kept.length > KEEP_APPLICATIONS || this.keptChanges > KEEP_CHANGES)) {
+      this.keptChanges -= this.kept.shift().changes.length;
+    }
+  }
+
+  // The document was replaced: every seq given out so far is too old.
+  reset() {
+    this.seq++;
+    this.kept = [];
+    this.keptChanges = 0;
+    this.closed = true;
+  }
+}
+
 export class WgEditor {
   constructor() {
     // Capability marker (Task 6 review fix wave — see file header): this
@@ -470,6 +564,8 @@ export class WgEditor {
     this._coalesceMs = 0;
     this._nextStep = 1;
     this._undoLimit = DEFAULT_UNDO_LIMIT;
+    this._untracked = 0;
+    this._feed = new ChangeFeed();
     this.load('', 0);
   }
 
@@ -564,6 +660,7 @@ export class WgEditor {
     this._collabVersion = 0;
     this._unconfirmed = [];
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
+    this._feed.reset();
   }
 
   // toJSON() -> {v: 1, blocks: [...]} and fromJSON(object or JSON text)
@@ -592,6 +689,7 @@ export class WgEditor {
 
   // Mirrors Editor::clear_history: undo and redo go, unconfirmed steps stay.
   clearHistory() {
+    if (this._groupDepth > 0) this._feed.end();
     this.undoStack = [];
     this.redoStack = [];
     this._pendingGroup = null;
@@ -619,6 +717,8 @@ export class WgEditor {
   // Start a transaction: records pushed by applyEdit/toggleMark until the
   // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
   beginUndoGroup() {
+    // The outermost group is also one application of the change feed.
+    if (this._groupDepth === 0) this._feed.begin();
     this._groupDepth++;
     this._typing = null;
     if (!this._pendingGroup) this._pendingGroup = [];
@@ -626,20 +726,72 @@ export class WgEditor {
 
   // Close the transaction opened by beginUndoGroup().
   endUndoGroup() {
-    if (this._groupDepth > 0) this._groupDepth--;
+    const open = this._groupDepth > 0;
+    if (open) this._groupDepth--;
     if (this._groupDepth === 0) {
       if (this._pendingGroup && this._pendingGroup.length) {
         this._pushGroup(this._pendingGroup);
       }
       this._pendingGroup = null;
+      if (open) this._feed.end();
     }
+  }
+
+  // Mirrors Editor::begin_untracked: until the matching endUntracked(),
+  // edits make no undo entry and clear no redo, and still reach peers, so
+  // undo skips a change the user did not make. Nestable.
+  beginUntracked() {
+    this._untracked++;
+  }
+
+  endUntracked() {
+    this._untracked = Math.max(0, this._untracked - 1);
+  }
+
+  // Mirrors Editor::last_changes: `{ seq, remote, changes: [{ from, delLen,
+  // insLen }] }` for the last application that changed the text.
+  lastChanges() {
+    return this._feed.last();
+  }
+
+  changeSeq() {
+    this._feed.closed = true;
+    return this._feed.seq;
+  }
+
+  // Mirrors Editor::map_positions: `positions` as of `sinceSeq`, moved
+  // through everything applied since; null when that is out of the window.
+  // A negative `assoc` keeps a position before text inserted on it.
+  mapPositions(positions, sinceSeq, assoc) {
+    return this._feed.map(positions, sinceSeq, assoc < 0);
+  }
+
+  _clearRedo() {
+    if (this._untracked === 0) this.redoStack.length = 0;
   }
 
   // Record one edit/mark entry onto the current group (or a fresh singleton
   // group, ungrouped).
   _pushUndo(entry) {
+    if (this._untracked > 0) {
+      // Not the user's: the stacks only move over it, as over a peer's.
+      if (entry.kind === 'edit') this._shiftHistory(entry.from, entry.deletedText.length, entry.insertedText.length);
+      return;
+    }
     if (this._pendingGroup) this._pendingGroup.push(entry);
     else this._pushGroup([entry]);
+  }
+
+  // Moves every position the undo and redo entries hold over a change that
+  // is not theirs. Bias to the right: the other text wins position ties,
+  // matching the Rust `ChangeSet::map` tie-break.
+  _shiftHistory(from, delLen, insLen) {
+    const remap = (pos) => mapPos(pos, from, delLen, insLen, 'right');
+    const remapStart = (pos) => mapPos(pos, from, delLen, insLen, 'left');
+    for (const group of this.undoStack) for (const e of group) remapEntry(e, remap, remapStart);
+    for (const group of this.redoStack) for (const e of group) remapEntry(e, remap, remapStart);
+    // An open group's own entries shift too.
+    for (const e of this._pendingGroup || []) remapEntry(e, remap, remapStart);
   }
 
   // Ids mirror wordgard-core's History: one per recorded group, kept through
@@ -705,6 +857,7 @@ export class WgEditor {
     const newDoc = this.doc.slice(0, from) + text + this.doc.slice(to);
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
+    this._feed.record(from, to - from, text.length);
     // Table registrations: shift ones that live entirely after the edited
     // region by the same line-count delta the edit produced (mirrors
     // spliceLineStarts's own shift-in-place trick), and DROP ones whose
@@ -907,6 +1060,7 @@ export class WgEditor {
     const lastLine = lineIndexOf(this.lineStarts, to);
     const deletedKinds = this.kinds.slice(firstLine + 1, lastLine + 1);
     const deletedLineAttrs = this.lineAttrs.slice(firstLine + 1, lastLine + 1);
+    if (this._untracked > 0 && to > from) this._dropDeletedFromHistory(from, to);
     const { deletedSpans, deletedText, liftedTable } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
@@ -922,8 +1076,11 @@ export class WgEditor {
       author: authorId,
       timeMs,
     });
-    this.redoStack.length = 0;
-    if (this._groupDepth > 0) this._typing = null;
+    this._clearRedo();
+    // An untracked edit recorded nothing, so there is no entry to merge; the
+    // user's typing run goes on around it as around a peer's edit.
+    if (this._untracked > 0) this._rebaseTypingRun(from, to - from, text.length);
+    else if (this._groupDepth > 0) this._typing = null;
     else this._coalesceTyping(from, to, text, deletedText, authorId, timeMs);
     this._afterCommit(from, to - from, text, authorId, timeMs, deletedText, effAttrs);
     return this.doc.length;
@@ -933,11 +1090,14 @@ export class WgEditor {
   // bit over a non-empty range; captures the bit's prior runs for undo/invert.
   // Setting subscript clears superscript first (and the reverse), in the
   // same undo press, as the core does.
+  // Returns false, changing nothing, when `mark` is 0 or has a bit that is
+  // no mark; true otherwise, also when the range is empty once clamped.
   toggleMark(from, to, mark, on, author, timeMs) {
     [from, to] = this._clampRange(from, to);
     mark = mark | 0;
     on = !!on;
-    if (from >= to) return;
+    if (!mark || mark & ~ALL_MARKS) return false;
+    if (from >= to) return true;
     const other = EXCLUDED_BY[mark];
     this.beginUndoGroup();
     if (on && other && this._captureMarkRuns(from, to, other).some(([, bit]) => bit)) {
@@ -945,13 +1105,14 @@ export class WgEditor {
     }
     this._toggleMarkBit(from, to, mark, on, author, timeMs);
     this.endUndoGroup();
+    return true;
   }
 
   _toggleMarkBit(from, to, mark, on, author, timeMs) {
     const prevRuns = this._captureMarkRuns(from, to, mark);
     this._applyMarkBit(from, to, mark, on);
     this._pushUndo({ kind: 'mark', from, to, mark, on, prevRuns, author, timeMs });
-    this.redoStack.length = 0;
+    this._clearRedo();
     this._typing = null;
     this._afterMarkCommit(from, to, mark, on, author, timeMs);
   }
@@ -974,20 +1135,22 @@ export class WgEditor {
 
   // setMarkAttr(from, to, key, value|null, author, timeMs) — mirrors
   // Editor::set_mark_attr: one valued mark (link, color, highlight, font,
-  // size) over [from, to) as one undo press. Unknown keys, invalid values
-  // and changes that change nothing are ignored.
+  // size) over [from, to) as one undo press. Returns false, changing
+  // nothing, for an unknown key or an invalid value; true otherwise, also
+  // when the range already had the value or is empty once clamped.
   setMarkAttr(from, to, key, value, author, timeMs) {
     [from, to] = this._clampRange(from, to);
     value = value ?? null;
-    if (from >= to || !markAttrAllowed(key, value)) return this.doc.length;
+    if (!markAttrAllowed(key, value)) return false;
+    if (from >= to) return true;
     const prevRuns = this._captureAttrRuns(from, to, key);
-    if (prevRuns.every(([, v]) => v === value)) return this.doc.length;
+    if (prevRuns.every(([, v]) => v === value)) return true;
     this._applyAttr(from, to, key, value);
     this._pushUndo({ kind: 'markAttr', from, to, key, value, prevRuns, author, timeMs });
-    this.redoStack.length = 0;
+    this._clearRedo();
     this._typing = null;
     this._afterMarkAttrCommit(from, to, key, value, author, timeMs);
-    return this.doc.length;
+    return true;
   }
 
   // markAttrsAt(pos) -> { key: value } — the valued marks text typed at
@@ -1098,9 +1261,11 @@ export class WgEditor {
     const group = this.undoStack.pop();
     if (!group) return -1;
     let caret = -1;
+    this._feed.begin();
     for (let i = group.length - 1; i >= 0; i--) {
       caret = this._applyUndoEntry(group[i]);
     }
+    this._feed.end();
     this.redoStack.push(group);
     return caret;
   }
@@ -1115,9 +1280,11 @@ export class WgEditor {
     const group = this.redoStack.pop();
     if (!group) return -1;
     let caret = -1;
+    this._feed.begin();
     for (let i = 0; i < group.length; i++) {
       caret = this._applyRedoEntry(group[i]);
     }
+    this._feed.end();
     this.undoStack.push(group);
     this._trimUndo();
     return caret;
@@ -1397,14 +1564,16 @@ export class WgEditor {
   }
 
   // setBlockAttrAt(index, key, value|null, author, timeMs) — one block by
-  // flat index, TABLE/ROW/CELL containers included.
+  // flat index, TABLE/ROW/CELL containers included. Returns false, changing
+  // nothing, for an unknown key, an invalid value or no such block.
   setBlockAttrAt(index, key, value, author, timeMs) {
     value = value ?? null;
     const found = this._walkEntries()[index | 0];
-    if (!found || !blockAttrAllowed(key, value)) return;
+    if (!found || !blockAttrAllowed(key, value)) return false;
     this.beginUndoGroup();
     this._setBlockAttr(found.target, key, value, author, timeMs);
     this.endUndoGroup();
+    return true;
   }
 
   // blockAttrs(index) -> { key: value } for the block at flat `index`.
@@ -1425,7 +1594,7 @@ export class WgEditor {
         : { kind: 'blockAttr', table: target.table, slot: target.slot, idx: target.idx, key, value, prev, author, timeMs };
     this._setBlockAttrRaw(entry, value);
     this._pushUndo(entry);
-    this.redoStack.length = 0;
+    this._clearRedo();
     this._typing = null;
   }
 
@@ -1516,6 +1685,7 @@ export class WgEditor {
     }
     let mapped = positions.slice();
     let splice = null;
+    this._feed.beginRemote();
     for (const change of batch.changes) {
       if (change.kind === 'markAttr') {
         // Folded like a mark, then trimmed to what no unconfirmed local
@@ -1628,14 +1798,13 @@ export class WgEditor {
       const remap = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'right');
       const remapStart = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'left');
       for (const u of this._unconfirmed) remapEntry(u, remap, remapStart);
-      for (const group of this.undoStack) for (const e of group) remapEntry(e, remap, remapStart);
-      for (const group of this.redoStack) for (const e of group) remapEntry(e, remap, remapStart);
       // The remote change stays out of an open group, but the group's own
-      // entries must still shift over it.
-      for (const e of this._pendingGroup || []) remapEntry(e, remap, remapStart);
+      // entries shift over it with the rest.
+      this._shiftHistory(mFrom, mDelLen, change.ins.length);
       this._rebaseTypingRun(mFrom, mDelLen, change.ins.length);
       mapped = mapped.map(remap);
     }
+    this._feed.endRemote();
     this._collabVersion += batch.changes.length;
     this._blockSplice = splice || [0, 0, 0];
     return mapped;
@@ -1942,7 +2111,7 @@ export class WgEditor {
     const after = this._tableSnap(t, before);
     this._pushUndo({ kind: 'table', on: 'redo', table: t, pos: after.pos, snap: after });
     this.endUndoGroup();
-    this.redoStack.length = 0;
+    this._clearRedo();
     this._blockSplice = null;
     return caret;
   }

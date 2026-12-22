@@ -225,5 +225,30 @@ def undo_after_a_peer_deleted_later_typing_puts_the_caret_where_the_text_was(ed)
     p.wait_for_function('wgc.converged()', timeout=5000)
 
 
+@test
+def undo_skips_a_hosts_untracked_edit_and_keeps_the_caret_on_its_text(ed):
+    ed.open()
+    r = ed.leaf('Type')
+    end = ed.caret('Type', None)
+    ed.type(' xyz')
+    # The host stamps the paragraph while the user is still in it.
+    ed.js("(a) => wg.view.applyUntracked((e) => { e.applyEdit(a.at, a.at, a.text, 0, Date.now()); })",
+          {'at': r['start'], 'text': '\U0001F600[auto] '})
+    eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'] + ' xyz')
+    eq(ed.sel(), {'anchor': end + 13, 'head': end + 13}, 'the caret stayed after the typed text')
+    eq(ed.dom_sel(), ed.sel())
+    ed.type('!')
+    eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'] + ' xyz!')
+
+    # One press: the stamp landed outside the typing run, so it goes on.
+    ed.press('Mod+z')
+    eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'], 'the typing went, the stamp stayed')
+    eq(ed.sel(), {'anchor': end + 9, 'head': end + 9}, 'the caret is where the typing began')
+    eq(ed.js('wg.view.canUndo()'), False)
+    ed.press('Mod+Shift+z')
+    eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'] + ' xyz!')
+    eq(ed.sel(), {'anchor': end + 14, 'head': end + 14})
+
+
 if __name__ == '__main__':
     run()
