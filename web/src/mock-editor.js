@@ -1593,6 +1593,7 @@ export class WgEditor {
         mFrom = newFrom;
         mDelLen = newEnd - newFrom;
       }
+      if (mDelLen) this._dropDeletedFromHistory(mFrom, mFrom + mDelLen);
       // 2. Apply it there, attributed to the batch author; inserted text inherits
       //    marks the same way a local insert would (marksAt at the mapped point).
       const effMarks = change.ins.length ? this.marksAt(mFrom) : 0;
@@ -1638,6 +1639,31 @@ export class WgEditor {
     this._collabVersion += batch.changes.length;
     this._blockSplice = splice || [0, 0, 0];
     return mapped;
+  }
+
+  // An undo entry gives up the part of its typed text a peer is deleting
+  // over [from, to), as the core's does: undoing it would otherwise delete
+  // whatever now sits where the text was. An entry left with nothing goes,
+  // and so does a group left with no entries. Only text still where the
+  // entry put it counts; an entry buried under later local edits keeps its
+  // length (the mock shifts positions and does not replay states).
+  _dropDeletedFromHistory(from, to) {
+    const trim = (group) => {
+      for (let i = group.length - 1; i >= 0; i--) {
+        const e = group[i];
+        if (e.kind !== 'edit' || !e.insertedText.length) continue;
+        const end = e.from + e.insertedText.length;
+        const [lo, hi] = [Math.max(from, e.from), Math.min(to, end)];
+        if (lo >= hi || this.doc.slice(e.from, end) !== e.insertedText) continue;
+        e.insertedText = e.insertedText.slice(0, lo - e.from) + e.insertedText.slice(hi - e.from);
+        if (!e.insertedText.length && !e.deletedText.length) group.splice(i, 1);
+      }
+    };
+    for (let g = this.undoStack.length - 1; g >= 0; g--) {
+      trim(this.undoStack[g]);
+      if (!this.undoStack[g].length) this.undoStack.splice(g, 1);
+    }
+    if (this._pendingGroup) trim(this._pendingGroup);
   }
 
   // Maps `pos`, taken in the doc as of unconfirmed entry `from`, through

@@ -1,5 +1,5 @@
 """Requirement 8: undo and redo put the selection back where it makes sense."""
-from harness import test, eq, run, BASE
+from harness import test, eq, run, BASE, MOD
 
 
 @test
@@ -183,6 +183,46 @@ def nobody_can_undo_the_collab_pages_seed(ed):
     ed.page.wait_for_timeout(400)
     eq(ed.js(read), before)
     eq(ed.js("wgc.converged()"), True)
+
+
+@test
+def undo_after_a_peer_deleted_later_typing_puts_the_caret_where_the_text_was(ed):
+    """Alice types FIRST in one paragraph and SECOND in the next, and Bob
+    deletes the second paragraph's text. The core drops the entry for SECOND,
+    so Alice's next undo is FIRST's and must restore FIRST's selection."""
+    q = '&'.join(x for x in ['backend=mock' if ed.backend == 'mock' else '', 'latency=30'] if x)
+    p = ed.page
+    p.goto(f'{BASE}/dom-collab.html?{q}')
+    p.wait_for_function('window.wgc && window.wgc.ready && wgc.converged()', timeout=15000)
+    leaf = """(a) => {
+      const r = wgc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.text));
+      return r ? { start: r.start, len: r.len, text: r.text } : null;
+    }"""
+    end_of = lambda client, text: (lambda r: r['start'] + r['len'])(p.evaluate(leaf, {'client': client, 'text': text}))
+    place = "(a) => { const v = wgc.clients.get('alice').view; v.focus(); v.setSelection(a.pos, a.pos); }"
+    sel = "wgc.clients.get('alice').view.getSelection()"
+
+    first_at = end_of('alice', 'Each ')
+    p.evaluate(place, {'pos': first_at})
+    p.keyboard.type('FIRST')
+    p.evaluate(place, {'pos': end_of('alice', 'Move the')})
+    p.keyboard.type('SECOND')
+    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text.endsWith('SECOND'))", timeout=5000)
+    third = p.evaluate(leaf, {'client': 'bob', 'text': 'SECOND'})
+    p.evaluate("(a) => wgc.edit('bob', a.from, a.to, '')", {'from': third['start'], 'to': third['start'] + third['len']})
+    p.wait_for_function("wgc.converged() && !wgc.clients.get('alice').view.leaves.some((r) => r.text.includes('SECOND'))", timeout=5000)
+
+    p.keyboard.press(f'{MOD}+z')
+    assert not p.evaluate(leaf, {'client': 'alice', 'text': 'FIRST'}), 'the undo took FIRST'
+    eq(end_of('alice', 'Each '), first_at)
+    eq(p.evaluate(sel), {'anchor': first_at, 'head': first_at}, 'the caret is where FIRST was')
+    p.keyboard.press(f'{MOD}+Shift+z')
+    assert p.evaluate(leaf, {'client': 'alice', 'text': 'FIRST'}), 'the redo brought FIRST back'
+    eq(p.evaluate(sel), {'anchor': first_at + 5, 'head': first_at + 5}, 'the caret is after FIRST')
+    p.keyboard.press(f'{MOD}+z')
+    p.keyboard.press(f'{MOD}+z')
+    eq(p.evaluate(sel), {'anchor': first_at, 'head': first_at}, 'nothing older moved the caret')
+    p.wait_for_function('wgc.converged()', timeout=5000)
 
 
 if __name__ == '__main__':

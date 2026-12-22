@@ -113,3 +113,45 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual([h.redo().after, e.redo() !== -1], [sel(start + 1), true]);
   });
 }
+
+for (const { name, WgEditor } of backends) {
+  test(`${name}: an entry whose text a peer deleted is skipped, and the entry before it keeps its selection`, () => {
+    const [a, b] = [1, 2].map(() => {
+      const e = new WgEditor();
+      e.load('one\ntwo', 0);
+      return e;
+    });
+    const h = new SelectionHistory(a);
+    const at = (e, text, off = 0) => e.text(0, e.len()).indexOf(text) + off;
+    const exchange = (from, to) => {
+      const s = from.collabSendable();
+      const hist = h.positions();
+      const out = Array.from(to.collabReceive(s.batch, false, to === a ? hist : []));
+      if (to === a) h.remap(out);
+      from.collabReceive(s.batch, true, []);
+    };
+    const first = at(a, 'one', 3);
+    a.applyEdit(first, first, 'FIRST', 1, 0, -1);
+    h.record({ before: sel(first), after: sel(first + 5) });
+    const second = at(a, 'two', 3);
+    a.applyEdit(second, second, 'SECOND\u{1F600}', 1, 5000, -1);
+    h.record({ before: sel(second), after: sel(second + 8) });
+    exchange(a, b);
+    // The peer deletes the second paragraph's text, typed part included.
+    b.applyEdit(at(b, 'two'), at(b, 'two', 11), '', 2, 6000, -1);
+    exchange(b, a);
+    assert.equal(a.textContent(0, a.len()).includes('SECOND'), false);
+
+    const r = h.undo();
+    assert.notEqual(a.undo(), -1);
+    assert.deepEqual(r?.before, sel(first));
+    assert.equal(a.textContent(0, a.len()).includes('FIRST'), false);
+    assert.equal(a.canUndo(), false);
+    const again = h.redo();
+    assert.notEqual(a.redo(), -1);
+    assert.deepEqual(again?.after, sel(first + 5));
+    assert.equal(a.textContent(0, a.len()).includes('FIRST'), true);
+    exchange(a, b);
+    assert.equal(a.docHash(), b.docHash());
+  });
+}
