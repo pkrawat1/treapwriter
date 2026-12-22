@@ -8,7 +8,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/lay
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeColor } from './format.js';
 import { formatState } from './format-commands.js';
 import {
-  toggleMark, setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
+  setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
 } from './formatting.js';
 import { isMac } from './keymap.js';
 import { t } from './phrases.js';
@@ -307,7 +307,7 @@ export class FormatToolbar {
       this.addItem({ id, group, label, title: shortcut ? withShortcut(label, shortcut) : label, icon: face, ...rest });
     };
     for (const [id, bit, key, face, shortcut] of MARK_BUTTONS) {
-      add(id, 'marks', key, face, shortcut, { run: (view) => toggleMark(view, bit), isActive: (view, st) => Boolean(st.marks & bit) });
+      add(id, 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
       this.buttons[id].dataset.bit = String(bit);
     }
     add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link) });

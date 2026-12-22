@@ -525,5 +525,42 @@ def committed_composition_runs_the_input_rules(ed):
     eq(ed.js("[...document.querySelectorAll('#editor strong')].map((e) => e.textContent)"), ['bold'])
 
 
+@test
+def an_untracked_edit_mid_composition_leaves_it_running(ed):
+    for where in ('elsewhere', 'same block', 'attribute'):
+        ed.open()
+        ed.caret('Type', None)
+        s = cdp(ed)
+        comp(s, 'n')
+        comp(s, 'ni')
+        at = ed.leaf('Bullets' if where == 'elsewhere' else 'Type')['start']
+        if where == 'attribute':
+            ed.js("(at) => wg.view.applyUntracked((e) => e.setBlockAttr(at, at, 'align', 'center', 0, Date.now()))", at)
+        else:
+            ed.js("(at) => wg.view.applyUntracked((e) => e.applyEdit(at, at, 'HOST', 0, Date.now()))", at)
+        eq(composing(ed), True, where)
+        comp(s, 'nih')
+        commit(s, '你好')
+        eq(composing(ed), False)
+        want = ('HOST' if where == 'same block' else '') + LAST + '你好'
+        eq(ed.texts()[-1], want, where)
+        eq(ed.js("wg.view.leaves.at(-1).el.textContent"), want, where)
+        if where == 'elsewhere':
+            ed.leaf('HOSTBullets')
+        ed.type('!')
+        eq(ed.texts()[-1], want + '!', where)
+
+
+@test
+def a_document_loaded_mid_composition_takes_the_word_with_it(ed):
+    ed.open()
+    ed.caret('Type', None)
+    s = cdp(ed)
+    comp(s, 'ni')
+    ed.js("wg.view.applyUntracked((e) => e.load('new page', 0))")
+    eq(composing(ed), False)
+    eq(ed.js('wg.view.root.textContent'), 'new page')
+
+
 if __name__ == '__main__':
     run()

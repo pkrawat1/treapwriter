@@ -236,7 +236,8 @@ body {
 }
 
 .wg-dom td > p,
-.wg-dom td > li {
+.wg-dom td > ul,
+.wg-dom td > ol {
   margin: 0;
 }
 

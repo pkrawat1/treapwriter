@@ -21,19 +21,8 @@ export function runFormat(view, fn, kind = 'format') {
   return done;
 }
 
-const EXCLUSIVE = { [MARK_SUB]: MARK_SUP, [MARK_SUP]: MARK_SUB };
+export const EXCLUSIVE = { [MARK_SUB]: MARK_SUP, [MARK_SUP]: MARK_SUB };
 
-// Bold, italic, strike, sub and sup. At a caret the mark is armed for the
-// next typed text, and sub and sup disarm each other as the core's ranges do.
-export function toggleMark(view, bit) {
-  const done = view.toggleMark(bit);
-  const other = EXCLUSIVE[bit];
-  const { anchor, head } = view.getSelection();
-  if (other && anchor === head && view.stickyMarks !== null && view.stickyMarks & bit) {
-    view.stickyMarks &= ~other;
-  }
-  return done;
-}
 
 // Left is the default, so it is stored as no attribute at all.
 export function setAlign(view, align) {
@@ -148,9 +137,9 @@ for (const kind of [0, 1, 2, 3]) styleKeys[`Mod-Alt-${kind}`] = (view) => setBlo
 export const formatKeymap = {
   name: 'format-keymap',
   keymap: {
-    'Mod-Shift-x': (view) => toggleMark(view, MARK_STRIKE),
-    'Mod-.': (view) => toggleMark(view, MARK_SUP),
-    'Mod-,': (view) => toggleMark(view, MARK_SUB),
+    'Mod-Shift-x': (view) => view.toggleMark(MARK_STRIKE),
+    'Mod-.': (view) => view.toggleMark(MARK_SUP),
+    'Mod-,': (view) => view.toggleMark(MARK_SUB),
     'Mod-\\': (view) => clearFormatting(view),
     ...alignKeys,
     ...listKeys,

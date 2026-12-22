@@ -269,14 +269,14 @@ export function syncChildren(parent, desired) {
   }
 }
 
-function placeTable(rows, i, opts) {
+function placeTable(rows, i, opts, usedLists) {
   const t = rows[i];
   const { trs: tableRows, end } = tableCells(rows, i);
   const used = new Set();
   const trs = tableRows.map((tr) => {
     const tds = tr.cells.map((c) => {
-      const leaves = c.leaves.map((l) => l.el);
-      return { el: c.row && !c.row.leaf ? c.row.el : looseEl('td', leaves[0], used), leaves, attrs: c.row?.attrs };
+      const blocks = placeBlocks(t.el.ownerDocument, c.leaves, usedLists);
+      return { el: c.row && !c.row.leaf ? c.row.el : looseEl('td', blocks[0], used), blocks, attrs: c.row?.attrs };
     });
     return { el: tr.row ? tr.row.el : looseEl('tr', tds[0].el, used), tds };
   });
@@ -311,7 +311,7 @@ function placeTable(rows, i, opts) {
       const rs = spanned ? Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0) : 1;
       if (td.el.colSpan !== cs) td.el.colSpan = cs;
       if (td.el.rowSpan !== rs) td.el.rowSpan = rs;
-      syncChildren(td.el, td.leaves);
+      syncChildren(td.el, td.blocks);
     }
   }
   return end;
@@ -400,6 +400,24 @@ function placeListRun(doc, items, used) {
   return lists;
 }
 
+const inList = (r) => r?.leaf && !r.spacer && !r.atom && isListKind(r.kind);
+
+// The elements for a run of leaves, with list items put into lists.
+function placeBlocks(doc, leaves, usedLists) {
+  const out = [];
+  let i = 0;
+  while (i < leaves.length) {
+    if (!inList(leaves[i])) {
+      out.push(leaves[i++].el);
+      continue;
+    }
+    const items = [];
+    while (inList(leaves[i])) items.push(leaves[i++]);
+    out.push(...placeListRun(doc, items, usedLists));
+  }
+  return out;
+}
+
 // Arranges every row's element under `root`. Rows are in document order;
 // spacer rows (virtualization) are plain placeholders. `opts.spans: false`
 // renders every table cell one slot wide (see placeTable).
@@ -414,14 +432,11 @@ export function placeRows(root, rows, opts = {}) {
       i++;
     } else if (!r.leaf && r.kind === TABLE) {
       top.push(r.el);
-      i = placeTable(rows, i, opts);
-    } else if (r.leaf && isListKind(r.kind) && !r.atom) {
-      const items = [];
-      while (i < rows.length && rows[i].leaf && !rows[i].spacer && isListKind(rows[i].kind) && !rows[i].atom) items.push(rows[i++]);
-      for (const list of placeListRun(root.ownerDocument, items, usedLists)) top.push(list);
+      i = placeTable(rows, i, opts, usedLists);
     } else if (r.leaf) {
-      top.push(r.el);
-      i++;
+      const from = i;
+      while (i < rows.length && rows[i].leaf && !rows[i].spacer) i++;
+      top.push(...placeBlocks(root.ownerDocument, rows.slice(from, i), usedLists));
     } else {
       i++;
     }

@@ -896,5 +896,94 @@ def leaving_a_checklist_drops_the_tick_and_backspace_the_indent(ed):
     eq(ed.texts(), ['topdeep', 'last'])
 
 
+@test
+def the_toolbar_shows_what_the_next_letter_gets(ed):
+    for typed, cmd in (('**bold**', 'bold'), ('*it*', 'italic'), ('`co`', 'code')):
+        fresh(ed, [[0, 'x ']])
+        ed.caret('x', None)
+        ed.type(typed)
+        eq(pressed(ed, cmd), 'false', f'{typed}: the next letter is plain')
+    fresh(ed, [[0, 'x']])
+    ed.caret('x', None)
+    ed.press('Mod+,')
+    eq([pressed(ed, 'sub'), pressed(ed, 'sup')], ['true', 'false'])
+    ed.press('Mod+.')
+    eq([pressed(ed, 'sub'), pressed(ed, 'sup')], ['false', 'true'], 'sup took the place of sub')
+    ed.type('2')
+    eq(spans(ed, 0), [['x', 0, {}], ['2', 64, {}]])
+
+
+@test
+def a_colour_picked_right_after_a_caret_move_waits_for_the_next_letter(ed):
+    fresh(ed, [[0, 'abcd']])
+    ed.caret('abcd', 1)
+    ed.press('Mod+b')
+    # The move and the pick happen before the browser reports the move.
+    ed.js("""async () => {
+      const { setStyle } = await import('./src/dom/formatting.js');
+      document.getSelection().modify('move', 'forward', 'character');
+      setStyle(wg.view, 'color', '#cc0000');
+    }""")
+    ed.page.wait_for_timeout(50)
+    ed.type('X')
+    eq(spans(ed, 0), [['ab', 0, {}], ['X', 0, {'color': '#cc0000'}], ['cd', 0, {}]], 'and the bold armed before the move is gone')
+
+
+@test
+def bold_armed_in_a_cell_stays_out_of_the_others(ed):
+    for leave, where in (('Escape', 'b1'), ('Tab', 'a2'), (None, 'a1')):
+        table(ed)
+        ed.js("(() => { for (const r of wg.view.leaves) if (r.len) wg.editor.toggleMark(r.start, r.start + r.len, 1, false, 0, 0); wg.view.refresh(); })()")
+        ed.caret('a1', None)
+        ed.press('Mod+b')
+        eq(pressed(ed, 'bold'), 'true')
+        ed.press('Shift+ArrowRight')
+        eq(ed.js('wg.view.cells.active'), True)
+        if leave:
+            ed.press(leave)
+        eq(pressed(ed, 'bold'), 'false', leave)
+        ed.type('X')
+        eq(ed.js('wg.editor.marksAt(wg.view.getSelection().head)'), 0, f'{leave}: typed in {where}')
+
+
+@test
+def a_rule_does_not_run_once_the_host_locked_the_view(ed):
+    fresh(ed, [[0, 'x '], [0, '']])
+    ed.js("(() => { const v = wg.view, was = v.onChange; v.onChange = (c) => { was(c); if (window.lock) v.setReadOnly(true); }; })()")
+    ed.caret('x', None)
+    ed.type('**b*')
+    ed.js('window.lock = true')
+    ed.type('*')
+    eq(ed.js('wg.view.readOnly'), True)
+    eq(ed.texts()[0], 'x **b**')
+
+
+@test(backends=['wasm'])
+def lists_in_a_cell_are_drawn_as_lists(ed):
+    table(ed, 1, 2)
+    ed.caret('a1', None)
+    ed.press('Enter')
+    ed.type('two')
+    ed.press('Enter')
+    ed.type('plain')
+    a, b = ed.leaf('a1'), ed.leaf('two')
+    ed.select(a['start'], b['start'] + 1)
+    ed.press('Mod+Shift+7')
+    shape = """[...document.querySelectorAll('#editor td')].map((td) => [...td.children].map((el) =>
+      el.nodeName === 'OL' ? [...el.children].map((li) => [li.value, getComputedStyle(li).listStyleType]) : el.nodeName))"""
+    eq(ed.js(shape), [[[[1, 'decimal'], [2, 'decimal']], 'P'], ['P']])
+    left = ed.js("""(() => {
+      const td = document.querySelector('#editor td').getBoundingClientRect();
+      return document.querySelector('#editor td li').getBoundingClientRect().left - td.left;
+    })()""")
+    assert left > 15, f'no room for the numbers inside the cell: {left}'
+    ed.caret('two', None)
+    ed.press('Enter')
+    ed.type('three')
+    eq(ed.js(shape)[0][0], [[1, 'decimal'], [2, 'decimal'], [3, 'decimal']])
+    ed.press('Tab')
+    eq(ed.js("document.querySelectorAll('#editor td ol ol > li').length"), 1, 'a nested item gets a nested list')
+
+
 if __name__ == '__main__':
     run()

@@ -451,5 +451,72 @@ def the_built_in_keymaps_can_be_left_out(ed):
         ed.js('v2.destroy()')
 
 
+COPY = """(() => {
+  const d = new DataTransfer();
+  wg.view.root.dispatchEvent(new ClipboardEvent('copy', { clipboardData: d, bubbles: true, cancelable: true }));
+  return d.getData('text/plain');
+})()"""
+
+
+@test
+def a_click_in_a_read_only_selection_ends_it_where_it_was_made(ed):
+    ed.open()
+    r = ed.leaf('This page')
+    ed.select(r['start'], r['start'] + 30)
+    ed.js('wg.view.setReadOnly(true)')
+    x, y = ed.js("""(at) => {
+      const { node, offset } = wg.view.posToDom(at), range = document.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      const b = range.getBoundingClientRect();
+      return [b.left + 1, b.top + b.height / 2];
+    }""", r['start'] + 9)
+    ed.page.mouse.click(x, y)
+    ed.page.wait_for_function('wg.view.getSelection().anchor === wg.view.getSelection().head')
+    eq(ed.sel(), {'anchor': r['start'] + 9, 'head': r['start'] + 9})
+    eq(ed.js(COPY), '')
+    ed.js('wg.view.setReadOnly(false)')
+    ed.type('X')
+    eq(ed.texts()[1][:14], 'This page' + 'X' + r['text'][9:13])
+
+
+@test
+def typing_goes_on_after_unlocking_a_view_whose_page_dropped_the_selection(ed):
+    ed.open()
+    ed.caret('Type', 4)
+    ed.js('wg.view.setReadOnly(true); document.getSelection().removeAllRanges()')
+    ed.page.wait_for_timeout(50)
+    ed.js('wg.view.setReadOnly(false)')
+    ed.type('X')
+    eq(ed.texts()[-1][:9], 'TypeX any')
+
+
+@test
+def a_read_only_selection_past_the_edge_takes_all_the_text_there(ed):
+    ed.open()
+    ed.js('wg.view.setReadOnly(true)')
+    r = ed.leaf('Bullets')
+    first, last = ed.js('[wg.view.index.firstLeaf().start, (() => { const l = wg.view.index.lastLeaf(); return l.start + l.len; })()]')
+    ed.js("""(at) => {
+      wg.view.focus();
+      wg.view.setCaret(at);
+      const [a, b] = ['above', 'below'].map((t) => Object.assign(document.createElement('p'), { textContent: t }));
+      wg.view.root.before(a);
+      wg.view.root.after(b);
+      window.outside = [a.firstChild, b.firstChild];
+    }""", r['start'] + 3)
+    for n, end in ((0, first), (1, last)):
+        ed.js("""([n, at]) => {
+          const { node, offset } = wg.view.posToDom(at);
+          document.getSelection().setBaseAndExtent(node, offset, window.outside[n], 2);
+        }""", [n, r['start'] + 3])
+        eq(ed.sel(), {'anchor': r['start'] + 3, 'head': end})
+        ed.js("""([n, at]) => {
+          const { node, offset } = wg.view.posToDom(at);
+          document.getSelection().setBaseAndExtent(window.outside[n], 2, node, offset);
+        }""", [n, r['start'] + 3])
+        eq(ed.sel(), {'anchor': end, 'head': r['start'] + 3})
+
+
 if __name__ == '__main__':
     run()

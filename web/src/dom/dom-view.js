@@ -12,7 +12,7 @@ import {
   marksInRanges, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
 } from './commands.js';
 import { SelectionHistory } from './history.js';
-import { formatKeymap, runFormat, taskMouseDown, linkClick } from './formatting.js';
+import { formatKeymap, runFormat, taskMouseDown, linkClick, EXCLUSIVE } from './formatting.js';
 import { findInputRule } from './input-rules.js';
 import { spansBlocks, tabIndent } from './tab-indent.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
@@ -35,7 +35,8 @@ const UNDO_COALESCE_MS = 500;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
-// A focus this soon after a press on the text came from that press.
+// A focus this soon after a press on the text came from that press, and a
+// selection that goes this soon after a click went because of the click.
 const PRESS_FOCUS_MS = 500;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -157,9 +158,12 @@ export class DomView {
     on = Boolean(on);
     if (this._destroyed || on === this._readOnly) return;
     this._flushComposition();
+    this._syncSelFromDom();
     this._readOnly = on;
     this.stickyMarks = null;
     this._applyReadOnly();
+    // The page can have lost its selection while no caret was needed.
+    if (!on && this.hasFocus() && !this.doc.getSelection()?.rangeCount) this._restoreSelection(true);
     for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
     this.onSelectionChange(this.getSelection());
   }
@@ -248,8 +252,6 @@ export class DomView {
   set stickyMarks(v) {
     this._stickyMarks = v;
     this._handedOn = null;
-    // Whoever sets these has acted on the caret where it is now.
-    this._movedEarly = false;
     if (v === null) this.stickyAttrs = null;
   }
 
@@ -306,11 +308,13 @@ export class DomView {
   // autocorrect, a link it resolved): undo skips it and takes the user's own
   // last edit, and the selection and the undo selections move with the text
   // it changed, read back from the core's change feed. `edit` may make any
-  // number of core calls.
+  // number of core calls; what it did before it threw is kept and shown.
+  // Like a peer's batch, it leaves an IME composition alone.
   applyUntracked(edit) {
     if (this._destroyed) return;
-    this._flushComposition();
-    this._syncSelFromDom();
+    const c = this.composing;
+    if (!c) this._syncSelFromDom();
+    else if (!c.base) this._captureCompositionBase(c);
     const editor = this.editor;
     const seq = editor.changeSeq();
     editor.beginUntracked();
@@ -318,15 +322,27 @@ export class DomView {
       edit(editor);
     } finally {
       editor.endUntracked();
+      this._followUntracked(seq);
     }
+  }
+
+  _followUntracked(seq) {
+    const c = this.composing;
     const hist = this.history.positions();
+    const probes = c?.base?.probes ?? [];
     const cellPos = this.cells.positions();
-    const out = editor.mapPositions([this.sel.anchor, this.sel.head, ...hist, ...cellPos], seq);
+    const out = this.editor.mapPositions([this.sel.anchor, this.sel.head, ...hist, ...probes, ...cellPos], seq);
     if (out) {
       const mapped = Array.from(out);
+      let i = 2;
       this.sel = { anchor: mapped[0], head: mapped[1] };
-      this.history.remap(mapped.slice(2, 2 + hist.length));
-      this.cells.remap(mapped.slice(2 + hist.length));
+      this.history.remap(mapped.slice(i, (i += hist.length)));
+      if (c?.base) c.base.probes = mapped.slice(i, i + probes.length);
+      this.cells.remap(mapped.slice(i + probes.length));
+    } else {
+      // Another document was loaded: the composed word has no place in it.
+      if (c?.el?.wgRow) c.el.wgRow.sig = '';
+      this.composing = null;
     }
     this._sync();
     this._ensureRendered();
@@ -388,7 +404,8 @@ export class DomView {
   }
 
   // Empty selection arms or disarms the mark for the next typed text, as
-  // in every word processor; a range toggles it over the whole range.
+  // in every word processor; a range toggles it over the whole range. Sub
+  // and sup disarm each other, as the core does over a range.
   toggleMark(bit) {
     if (!this._canEdit()) return false;
     this._syncSelFromDom();
@@ -396,7 +413,7 @@ export class DomView {
     const { from, to } = this._range();
     if (from === to) {
       const base = this.stickyMarks ?? this.editor.marksAt(from);
-      this.stickyMarks = base & bit ? base & ~bit : base | bit;
+      this.stickyMarks = base & bit ? base & ~bit : (base & ~(EXCLUSIVE[bit] ?? 0)) | bit;
       this.onSelectionChange(this.getSelection());
       return true;
     }
@@ -508,7 +525,10 @@ export class DomView {
     on(this.root, 'pointerdown', this._onPress);
     on(this.root, 'mousedown', this._onPress);
     on(this.root, 'mousedown', this._onMouseDown);
-    on(this.root, 'click', (e) => linkClick(this, e));
+    on(this.root, 'click', (e) => {
+      this._click = { x: e.clientX, y: e.clientY, at: performance.now() };
+      linkClick(this, e);
+    });
     on(this.doc, 'selectionchange', this._onSelectionChange);
     on(this.root, 'focus', this._onFocus);
     on(this.root, 'blur', this._onBlur);
@@ -1060,7 +1080,8 @@ export class DomView {
   // --- input rules (markdown shortcuts from the plugin layer)
 
   _runInputRules() {
-    if (this.sel.anchor !== this.sel.head) return;
+    // The host's onChange for the typed text may have locked the view.
+    if (!this._canEdit() || this.sel.anchor !== this.sel.head) return;
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf) return;
     const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start);
@@ -1071,12 +1092,13 @@ export class DomView {
     const typed = this.editor.undoStep();
     this._ruleBefore = { ...this.sel };
     hit.rule.apply(this, hit.match, hit.from, hit.to);
-    if (this.sel.anchor === this.sel.head) {
+    if (this._canEdit() && this.sel.anchor === this.sel.head) {
       this.stickyMarks = carry;
       // Not the user's pick: a delete back into the run types in it.
       this._handedOn = { marks: carry, attrs: null };
       const step = this.editor.undoStep();
       if (step !== typed) this._ruleUndo = { step, sel: this.sel, armed: this._handedOn };
+      this.onSelectionChange(this.getSelection());
     }
   }
 
@@ -1340,8 +1362,8 @@ export class DomView {
   _onSelectionChange() {
     if (this.composing) return;
     if (this._syncSelFromDom() || this._movedEarly) {
+      this._movedEarly = false;
       this.cells.selectionMoved();
-      this.stickyMarks = null;
       this.onSelectionChange(this.getSelection());
       if (this._heights) this._scheduleWindow();
     }
@@ -1357,18 +1379,45 @@ export class DomView {
   _syncSelFromDom() {
     this._recoverCaret();
     const ds = this.doc.getSelection();
-    if (!ds || !ds.rangeCount || !this.root.contains(ds.anchorNode)) return false;
+    if (ds && !ds.rangeCount) this._collapseToClick(ds);
+    if (!ds || !ds.rangeCount || !(this.root.contains(ds.anchorNode) || this.root.contains(ds.focusNode))) return false;
     const key = this._domSelKey(ds);
     const last = this._lastDomSel;
     if (last && key.every((v, i) => v === last[i])) return false;
     this._lastDomSel = key;
-    const anchor = this._posFromDom(ds.anchorNode, ds.anchorOffset);
-    const head = this._posFromDom(ds.focusNode, ds.focusOffset);
+    const anchor = this._selEnd(ds.anchorNode, ds.anchorOffset);
+    const head = this._selEnd(ds.focusNode, ds.focusOffset);
     if (anchor === null || head === null) return false;
     if (anchor === this.sel.anchor && head === this.sel.head) return false;
     this.sel = { anchor, head };
+    // Armed for text at the caret that was left.
+    this.stickyMarks = null;
     this._paintAtom();
     return true;
+  }
+
+  // Chrome answers a click inside the selection of a page that is not
+  // editable by taking the selection away. It collapses here instead, as it
+  // does in an editable one.
+  _collapseToClick(ds) {
+    const click = this._click;
+    this._click = null;
+    if (!this._readOnly || !click || performance.now() - click.at > PRESS_FOCUS_MS) return;
+    const pos = this._posNear(click.x, click.y);
+    const at = pos === null ? null : this.posToDom(pos);
+    if (at) ds.collapse(at.node, at.offset);
+  }
+
+  // The position of one end of the DOM selection. In a read-only view the
+  // browser lets that run past the text, which takes in all of it on that
+  // side.
+  _selEnd(node, offset) {
+    if (this.root.contains(node)) return this._posFromDom(node, offset);
+    const start = this.doc.createRange();
+    start.setStart(this.root, 0);
+    if (start.comparePoint(node, offset) < 0) return this.index.firstLeaf()?.start ?? null;
+    const last = this.index.lastLeaf();
+    return last ? last.start + last.len : null;
   }
 
   // Outlines the image or formula that is exactly what is selected. Its

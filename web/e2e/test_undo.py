@@ -250,5 +250,23 @@ def undo_skips_a_hosts_untracked_edit_and_keeps_the_caret_on_its_text(ed):
     eq(ed.sel(), {'anchor': end + 14, 'head': end + 14})
 
 
+@test
+def an_untracked_edit_that_throws_is_still_shown(ed):
+    ed.open()
+    r = ed.leaf('Type')
+    ed.caret('Type', 4)
+    ed.js("(() => { const was = wg.view.onChange; window.changes = 0; wg.view.onChange = (c) => { window.changes++; was(c); }; })()")
+    threw = ed.js("""(at) => {
+      try {
+        wg.view.applyUntracked((e) => { e.applyEdit(at, at, 'HOST', 0, Date.now()); throw new Error('host'); });
+      } catch (err) { return err.message; }
+    }""", ed.leaf('Bullets')['start'])
+    eq(threw, 'host', 'the host hears of its own error')
+    eq(ed.js("wg.view.leaves.find((l) => l.text.startsWith('HOSTBullets')).el.textContent"), ed.leaf('HOSTBullets')['text'])
+    eq(ed.js('window.changes'), 1)
+    ed.type('Q')
+    eq(ed.leaf('TypeQ')['text'], 'TypeQ' + r['text'][4:], 'the caret stayed on its text')
+
+
 if __name__ == '__main__':
     run()

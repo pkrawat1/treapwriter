@@ -104,6 +104,7 @@ export class CellSelection {
     this.anchor = anchor;
     this.head = head;
     this._mirrored = null;
+    this.view.stickyMarks = null;
     const st = this.state();
     if (!st) return this.paint();
     this._mirror(st, true);
@@ -147,6 +148,7 @@ export class CellSelection {
     const v = this.view;
     this._clear();
     v.sel = { anchor, head };
+    v.stickyMarks = null;
     v._restoreSelection(true);
     v.onSelectionChange(v.getSelection());
   }
