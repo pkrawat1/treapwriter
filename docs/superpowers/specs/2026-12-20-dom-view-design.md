@@ -165,7 +165,7 @@ once.
 
 ## Out of scope for the first slice
 
-Comments, suggestion mode, docx export, mobile-specific toolbars.
+Mobile-specific toolbars.
 
 ## Comments
 
@@ -176,3 +176,29 @@ Thread content (author, text, replies, resolved, deleted) lives in a `CommentSto
 The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport. When the scroller is narrower than 900 px the panel lies over the page and shows only the card of the comment in use, so the text keeps its width.
 
 `AnchorIndex` (comments-core.js) keeps where every run of one valued mark sits. After an edit it asks the core for the text that changed (`touchedSince`), moves the runs outside it and reads only the blocks inside it; the whole document is read once after a load, in time slices.
+
+## Suggestion mode
+
+`view.setMode('edit' | 'suggest' | 'view')`. In suggest mode the view's command context carries `suggest: { author, time }` and the commands in `commands.js` hand over to `suggest.js`. `'view'` is `setReadOnly(true)`, and a view unlocked again is back in the mode it was in.
+
+A suggestion is ordinary attributes, so collaboration, undo, snapshots and the server need nothing of their own. With `V = <id>:<author>:<time36>`: text suggested for insertion carries the mark `ins=V`, text suggested for deletion stays in the document with `del=V`, and a block carries `sug=<op>:V`, where `split` is a block a suggested Enter made, `join` one suggested to merge into the block before it, and `ins` and `del` an image, formula or table suggested for adding or removing. Neither mark is inclusive, and `del` is never inherited, so text typed inside struck text is not struck.
+
+What the keys do in suggest mode:
+
+- Typing inserts with `ins=V`. A change beside one of the same author's suggestions takes its id, so a sentence typed with a pause, or a word struck and then retyped, is one suggestion.
+- Deleting gives text `del=V` and leaves it. The author's own suggested text really goes, and text already struck is skipped, so the caret steps over it: Backspace ends left of the struck text and Delete right of it. Every block boundary in the range puts `join:V` on the later block. An image, formula or table whole inside the range gets `del:V`; a table the range only reaches into has its cells struck and stays, as in edit mode.
+- Typing or pasting over a selection strikes it and puts the new text behind it under one id.
+- Enter splits for real and marks the new block `split:V`. Backspace at the start of a block the same author split off joins it back, which leaves no suggestion.
+- Paste, Insert table and the table menu's paragraph above or below a table mark what they add.
+
+Formatting is not tracked: marks, block kinds and attributes, list lifting and indenting, and table rows, columns and merges apply directly. So do a host's `applyUntracked` edits, which are not the user's, and opening a file. Input rules do not run, since a rule rewrites what was typed. A word being composed belongs to the mode it is committed in: one begun before suggest mode was turned on becomes a suggestion, and one begun in suggest mode is committed before the mode ends.
+
+Accepting and rejecting are ordinary edits in one undo group. Accept keeps suggested text and blocks and takes struck ones out; reject is the reverse. A join deletes exactly the boundary between the two blocks, so two people resolving the same suggestion make one join. When nothing is left of the upper block, that block goes and the lower one keeps its kind, as the same delete does in edit mode. Blocks are handled last first, and the joins after everything else, when the text that decides how two blocks merge is settled.
+
+Two people who resolve one suggestion in opposite ways at the same moment end with the edit that deletes, because a rebase drops an attribute change on text or a block that is gone. For a replacement that is both halves: the accept takes the old words and the reject the new ones. Two people who strike the same text keep one `del`, the later one. A block has one `sug`, so a merge suggested on a block someone else split off replaces the split, and rejecting the merge leaves the block.
+
+`SuggestionIndex` (suggest.js) keeps which blocks hold suggestions the way `AnchorIndex` keeps comment anchors. For that the core's `touchedSince` also names a block whose attribute changed, by its open token, because a suggested merge changes no text. The cards (suggest-ui.js) and the word count share one index per editor. The cards sit in the comment margin and keep clear of the comment cards.
+
+HTML and Word exports say what is suggested: `<ins>` and `<del>` with `data-wg-sug`, and `w:ins` and `w:del` with author and date, on runs, paragraph marks and table rows. Opening an HTML file this editor exported brings text suggestions and suggested Enters and merges back; a suggested table or image comes back as a plain one. Markdown has no way to say "suggested", so it exports a copy of the document with every suggestion rejected. A copy keeps all the text and none of the marks, and the word count leaves struck text out.
+
+The mode menu is a toolbar item (`whenReadOnly` keeps it usable in a read-only view, where it is the way out). The keys are the ones Docs uses, Mod-Shift-Alt-X for suggesting, -Z for editing and -C for viewing, because Word's Ctrl+Shift+E already centres a paragraph here.
