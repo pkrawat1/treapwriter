@@ -180,7 +180,7 @@ def print_stylesheet_hides_chrome_and_sets_page_rules(ed):
       return {
         toolbar: g('.wg-app-row', 'display'), fmt: g('.wg-fmt-row', 'display'), status: g('.wg-statusbar', 'display'),
         body: g('body', 'display'), bodyHeight: g('body', 'height'),
-        shadow: g('.wg-page', 'boxShadow'), margin: g('.wg-page', 'marginTop'), pad: g('.wg-page', 'paddingLeft'),
+        shadow: g('.wg-page', 'boxShadow'), margin: g('.wg-page', 'marginTop'), pad: g('.wg-page > .wg-dom', 'paddingLeft'),
         scroller: g('.wg-scroller', 'overflowY'),
         caret: g('#editor', 'caretColor'),
         h1: g('#editor h1', 'breakAfter'), tr: g('#editor tr', 'breakInside'), pre: g('#editor pre', 'breakInside'),

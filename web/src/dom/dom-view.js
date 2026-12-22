@@ -31,6 +31,9 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 const UNDO_COALESCE_MS = 500;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
+const CARET_MARGIN_PX = 24;
+// A focus this soon after a press on the text came from that press.
+const PRESS_FOCUS_MS = 500;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
 export function isMac() {
@@ -76,6 +79,8 @@ export class DomView {
     this.onChange = opts.onChange ?? (() => {});
     this.onSelectionChange = opts.onSelectionChange ?? (() => {});
     this.onRender = opts.onRender ?? (() => {});
+    this.onFocus = opts.onFocus ?? (() => {});
+    this.onBlur = opts.onBlur ?? (() => {});
     this.rows = [];
     this.leaves = [];
     this.sel = { anchor: 0, head: 0 };
@@ -119,6 +124,11 @@ export class DomView {
   focus() {
     this.root.focus({ preventScroll: true });
     this._restoreSelection(true);
+  }
+
+  hasFocus() {
+    const active = this.doc.activeElement;
+    return active === this.root || this.root.contains(active);
   }
 
   getSelection() {
@@ -204,10 +214,6 @@ export class DomView {
     this.history.remap(out.slice(i, (i += hist.length)));
     if (c?.base) c.base.probes = out.slice(i, i + probes.length);
     this.cells.remap(out.slice(i + probes.length));
-    if (this._heights) {
-      const sp = this.editor.lastBlockSplice?.();
-      this._spliceHint = sp && sp[1] > 0 ? [Math.max(0, sp[0] - 1), sp[0] + sp[1]] : null;
-    }
     this._sync();
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
@@ -349,10 +355,91 @@ export class DomView {
     on(this.root, 'dragover', this._onDragOver);
     on(this.root, 'drop', this._onDrop);
     on(this.root, 'dragstart', (e) => e.preventDefault());
+    on(this.root, 'pointerdown', this._onPress);
+    on(this.root, 'mousedown', this._onPress);
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => linkClick(this, e));
     on(this.doc, 'selectionchange', this._onSelectionChange);
-    if (this.scroller) on(this.scroller, 'scroll', this._onScroll, { passive: true });
+    on(this.root, 'focus', this._onFocus);
+    on(this.root, 'blur', this._onBlur);
+    for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
+    // Captured at the document, so whichever ancestor scrolls is heard.
+    on(this.doc, 'scroll', this._onScroll, { passive: true, capture: true });
+  }
+
+  // --- focus
+
+  _onPress() {
+    this._pressedAt = performance.now();
+  }
+
+  _onFocus() {
+    this.root.classList.add('wg-focused');
+    // After this event the browser puts the caret at the document start,
+    // unless a press chose where it goes.
+    if (performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
+      this._caretLost = true;
+      setTimeout(() => this._recoverCaret());
+    }
+    this.onFocus();
+  }
+
+  _onBlur() {
+    this.root.classList.remove('wg-focused');
+    this._pressedAt = undefined;
+    this._caretLost = false;
+    this.onBlur();
+  }
+
+  // Puts the caret back where it was before focus came from elsewhere, and
+  // the window with it: the browser scrolled to where it put the caret.
+  _recoverCaret() {
+    if (!this._caretLost) return;
+    this._caretLost = false;
+    const ds = this.doc.getSelection();
+    const last = this._lastDomSel;
+    if (!this.hasFocus() || !this.rows[0]?.el.isConnected) return;
+    if (ds && last && this._domSelKey(ds).every((v, i) => v === last[i])) return;
+    this._restoreSelection(false);
+    this._scrollSelectionIntoView();
+  }
+
+  // A press on the page beside or below the text, or on what surrounds the
+  // page, goes to the nearest line. The browser would drop the focus.
+  _onMarginDown(e) {
+    const box = e.currentTarget;
+    if (e.target !== box || e.button !== 0 || e.defaultPrevented) return;
+    const r = box.getBoundingClientRect();
+    const onScrollbar = e.clientX - r.left - box.clientLeft >= box.clientWidth || e.clientY - r.top - box.clientTop >= box.clientHeight;
+    if (onScrollbar) return;
+    const pos = this._posNear(e.clientX, e.clientY);
+    if (pos === null) return;
+    e.preventDefault();
+    this.root.focus({ preventScroll: true });
+    this.setSelection(e.shiftKey ? this.sel.anchor : pos, pos);
+  }
+
+  // The position in the rendered text nearest to a point of the window.
+  _posNear(x, y) {
+    const off = (v, lo, hi) => Math.max(lo - v, v - hi, 0);
+    let best = null;
+    for (const leaf of this.leaves) {
+      const r = leaf.el.getBoundingClientRect();
+      const dy = off(y, r.top, r.bottom);
+      const dx = off(x, r.left, r.right);
+      if (!best || dy < best.dy || (dy === best.dy && dx < best.dx)) best = { leaf, r, dx, dy };
+    }
+    if (!best) return null;
+    const { leaf, r } = best;
+    const end = leaf.start + leaf.len;
+    if (leaf === this.leaves[this.leaves.length - 1] && y > r.bottom) return end;
+    const cx = Math.max(r.left + 1, Math.min(r.right - 1, x));
+    const cy = Math.max(r.top + 1, Math.min(r.bottom - 1, y));
+    const at = this.doc.caretPositionFromPoint?.(cx, cy);
+    const range = at ? null : this.doc.caretRangeFromPoint?.(cx, cy);
+    const node = at?.offsetNode ?? range?.startContainer;
+    if (!node || !leaf.el.contains(node)) return y > r.bottom ? end : leaf.start;
+    return this._posFromDom(node, at ? at.offset : range.startOffset);
   }
 
   _ctx() {
@@ -378,7 +465,6 @@ export class DomView {
   _run(fn, kind = 'edit') {
     const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
-    if (this._heights) this._spliceHint = this._blockSpan(before);
     const result = fn(ctx);
     if (!result) return false;
     this.sel = { anchor: result.anchor, head: result.head };
@@ -413,12 +499,6 @@ export class DomView {
     this.stickyMarks = next.marks;
     this.stickyAttrs = next.attrs;
     if (!format.explicit) this._handedOn = next;
-  }
-
-  _blockSpan(sel) {
-    const a = this.editor.blockAt(Math.min(sel.anchor, sel.head));
-    const b = this.editor.blockAt(Math.max(sel.anchor, sel.head));
-    return [Math.max(0, a - 1), b + 1];
   }
 
   _afterHistory(sel, kind) {
@@ -1075,6 +1155,7 @@ export class DomView {
   // while the DOM still shows what the view last put there, so a position
   // the DOM cannot show exactly survives the round trip.
   _syncSelFromDom() {
+    this._recoverCaret();
     const ds = this.doc.getSelection();
     if (!ds || !ds.rangeCount || !this.root.contains(ds.anchorNode)) return false;
     const key = this._domSelKey(ds);
@@ -1104,9 +1185,7 @@ export class DomView {
     if (this.composing) return;
     const ds = this.doc.getSelection();
     if (!ds) return;
-    const active = this.doc.activeElement;
-    const focused = active === this.root || this.root.contains(active);
-    if (!focused && !force) return;
+    if (!this.hasFocus() && !force) return;
     const a = this.posToDom(this.sel.anchor);
     const h = this.posToDom(this.sel.head);
     if (!a || !h) return;
@@ -1114,25 +1193,89 @@ export class DomView {
       ds.setBaseAndExtent(a.node, a.offset, h.node, h.offset);
     }
     this._lastDomSel = this._domSelKey(ds);
+    this._caretLost = false;
   }
 
   _scrollSelectionIntoView() {
-    const sc = this.scroller;
     const leaf = this._leafRowAt(this.sel.head);
-    if (!sc || !leaf?.el) return;
-    let rect = null;
-    const p = this.posToDom(this.sel.head);
-    if (p) {
-      const r = this.doc.createRange();
-      r.setStart(p.node, p.offset);
-      r.collapse(true);
-      rect = r.getClientRects()[0] ?? null;
+    if (!leaf?.el) return;
+    this._scrollIntoView(this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect());
+  }
+
+  _scrollIntoView({ top, bottom }) {
+    for (const box of this._scrollBoxes()) {
+      const view = this._innerBox(box);
+      const spare = view.bottom - view.top - (bottom - top);
+      // Something taller than the window that already fills it stays put.
+      if (spare < 0 && top <= view.top && bottom >= view.bottom) continue;
+      const margin = Math.max(0, Math.min(CARET_MARGIN_PX, spare / 2));
+      const above = top - view.top - margin;
+      const below = bottom - view.bottom + margin;
+      const dy = above < 0 ? above : below > 0 ? Math.min(below, above) : 0;
+      const moved = dy ? this._scrollBox(box, dy) : 0;
+      top -= moved;
+      bottom -= moved;
     }
-    if (!rect || !rect.height) rect = leaf.el.getBoundingClientRect();
-    const box = sc.getBoundingClientRect();
-    const margin = 24;
-    if (rect.bottom > box.bottom - margin) sc.scrollTop += rect.bottom - box.bottom + margin;
-    else if (rect.top < box.top + margin) sc.scrollTop -= box.top + margin - rect.top;
+  }
+
+  // Where a caret at `pos` draws. A collapsed range has no box on an empty
+  // line or beside a break or an image; the first thing after the caret does.
+  _caretRect(leaf, pos) {
+    const p = this.posToDom(pos);
+    if (!p) return null;
+    const range = this.doc.createRange();
+    const tall = () => [...range.getClientRects()].find((r) => r.height);
+    range.setStart(p.node, p.offset);
+    range.collapse(true);
+    const own = tall();
+    if (own) return own;
+    range.setEnd(leaf.el, leaf.el.childNodes.length);
+    const next = tall();
+    if (next) return next;
+    range.setStart(leaf.el, 0);
+    range.setEnd(p.node, p.offset);
+    return [...range.getClientRects()].reverse().find((r) => r.height) ?? null;
+  }
+
+  // The elements whose scrolling moves the text, innermost first, ending
+  // with the page itself unless something fixed to the window holds the text.
+  _scrollBoxes() {
+    const { body, documentElement: html } = this.doc;
+    const style = (el) => this.doc.defaultView.getComputedStyle(el);
+    const out = [];
+    for (let el = this.root; el && el !== html; el = el.parentElement) {
+      const { overflowY, position } = style(el);
+      // The page takes over the body's overflow while <html> has none.
+      const own = el !== body || style(html).overflowY !== 'visible';
+      if (own && /auto|scroll|overlay/.test(overflowY)) out.push(el);
+      if (position === 'fixed') return out;
+    }
+    out.push(this.doc.scrollingElement ?? html);
+    return out;
+  }
+
+  _isPage(box) {
+    return box === (this.doc.scrollingElement ?? this.doc.documentElement);
+  }
+
+  // What a scroll box shows, in window coordinates. For the page that is
+  // the part an on-screen keyboard leaves.
+  _innerBox(box) {
+    if (this._isPage(box)) {
+      const win = this.doc.defaultView;
+      const vv = win.visualViewport;
+      return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
+    }
+    const top = box.getBoundingClientRect().top + box.clientTop;
+    return { top, bottom: top + box.clientHeight };
+  }
+
+  // Returns how far the box moved.
+  _scrollBox(box, dy) {
+    const before = box.scrollTop;
+    // Not `scrollTop +=`, which a page's smooth scrolling would animate.
+    box.scrollTo({ top: before + dy, behavior: 'instant' });
+    return box.scrollTop - before;
   }
 
   // Pins both ends to a leaf's content: block sentinels have no DOM spot.
@@ -1228,9 +1371,11 @@ export class DomView {
   _sync() {
     const t0 = performance.now();
     const count = this.editor.blockCount();
+    const place = this._heights && count > this.virtualizeAbove ? this._topOfView() : null;
     this._ranges = count <= this.virtualizeAbove ? [[0, count]] : this._virtualRanges(count);
     if (count <= this.virtualizeAbove) this._heights = null;
     const hm = this._heights;
+    this._setNativeAnchoring(!hm);
     const rows = [];
     for (let k = 0; k < this._ranges.length; k++) {
       const [a, b] = this._ranges[k];
@@ -1243,6 +1388,7 @@ export class DomView {
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
     this._reconcile(rows);
+    if (place) this._keepInView(place);
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
@@ -1278,13 +1424,31 @@ export class DomView {
       next[n - 1 - s].el = old[m - 1 - s].el;
       s++;
     }
+    // A window that moved over a long document still holds most of the same
+    // blocks. They keep their elements, and with them the selection.
+    const kept = new Map();
+    const taken = new Set();
+    if (this._heights) {
+      const byIdx = new Map();
+      for (let k = p; k < m - s; k++) if (!old[k].spacer && !old[k].loose) byIdx.set(this._idxNow(old[k].idx), old[k]);
+      for (let k = p; k < n - s; k++) {
+        const o = next[k].spacer || next[k].loose ? null : byIdx.get(next[k].idx);
+        if (!o || !o.sig || o.sig !== next[k].sig || o.el === composingEl) continue;
+        kept.set(next[k], o.el);
+        taken.add(o);
+      }
+    }
     let rebuilt = 0;
     this._rendering = true;
     try {
       for (let k = p; k < n - s; k++) {
         const r = next[k];
-        const o = old[p + (k - p)];
-        let slot = o && k - p < m - s - p ? o : null;
+        if (kept.has(r)) {
+          r.el = kept.get(r);
+          continue;
+        }
+        const o = old[k];
+        let slot = o && k < m - s && !taken.has(o) ? o : null;
         if (r.spacer) {
           r.el = slot?.spacer && slot.key === r.key ? slot.el : createSpacer(this.doc);
         } else if (r.leaf) {
@@ -1319,7 +1483,11 @@ export class DomView {
     // the composition; the browser sends no compositionend for it.
     if (composingEl && !composingEl.isConnected) this.composing = null;
     this.stats.rebuiltLeaves = rebuilt;
-    if (this._heights) this._measure();
+    if (this._heights) {
+      this._measure();
+      // Blocks shorter than their estimate can leave part of the window bare.
+      this._scheduleWindow();
+    }
   }
 
   _ensureRendered() {
@@ -1330,22 +1498,8 @@ export class DomView {
   // --- virtualization (only above `virtualizeAbove` blocks)
 
   _virtualRanges(count) {
-    const hm0 = this._heights;
-    if (!hm0) this._heights = new HeightMap(count, ESTIMATED_BLOCK_PX);
-    else if (hm0.count !== count) {
-      // Keep measured heights everywhere but the edited stretch, so the
-      // spacers above the caret do not jump back to estimates.
-      const [first, last] = this._spliceHint ?? [0, hm0.count - 1];
-      if (!hm0.replaceRange(Math.min(first, hm0.count - 1), Math.min(last, hm0.count - 1), count)) hm0.reset(count);
-    }
-    this._spliceHint = null;
-    const hm = this._heights;
-    const sc = this.scroller;
-    const offset = sc ? this._rootOffsetIn(sc) : 0;
-    const top = sc ? sc.scrollTop - offset - OVERSCAN_PX : 0;
-    const bottom = sc ? sc.scrollTop - offset + sc.clientHeight + OVERSCAN_PX : 2000;
-    let a = hm.blockAtY(Math.max(0, top));
-    let b = Math.min(count, hm.blockAtY(Math.max(0, bottom)) + 1);
+    this._followEdits(count);
+    let [a, b] = this._blocksWithin(OVERSCAN_PX);
     if (this._forceAround) {
       a = Math.min(a, this._forceAround[0]);
       b = Math.max(b, this._forceAround[1]);
@@ -1368,6 +1522,108 @@ export class DomView {
     return merged;
   }
 
+  // Brings the height map in step with the text: the blocks an edit touched
+  // go back to an estimate and every other one keeps its height, so the
+  // spacers do not move. `_idxNow` turns a block index from before into the
+  // one it has now, NaN for a block the edit touched.
+  _followEdits(count) {
+    const [seq, from, oldLen, newLen] = this.editor.touchedSince(this._heightsSeq ?? 0);
+    this._heightsSeq = seq;
+    this._idxNow = (idx) => idx;
+    const hm = this._heights;
+    if (!hm) {
+      this._heights = new HeightMap(count, ESTIMATED_BLOCK_PX);
+      return;
+    }
+    const grown = count - hm.count;
+    if (!grown && from !== undefined) return;
+    // One block more on each side: a change at a block's edge can be named
+    // by either neighbour.
+    const first = from === undefined ? 0 : Math.max(0, this.editor.blockAt(from) - 1);
+    const end = from === undefined ? count : Math.min(count, this.editor.blockAt(from + newLen) + 2);
+    const last = end - grown - 1;
+    if (!hm.replaceRange(first, last, count)) hm.reset(count);
+    this._idxNow = (idx) => (idx < first ? idx : idx > last ? idx + grown : NaN);
+  }
+
+  // The blocks [a, b) the window shows, by the height map, and `extra` px
+  // beyond each edge.
+  _blocksWithin(extra) {
+    const hm = this._heights;
+    const view = this._viewport();
+    const origin = this._contentTop();
+    return [
+      hm.blockAtY(Math.max(0, view.top - origin - extra)),
+      Math.min(hm.count, hm.blockAtY(Math.max(0, view.bottom - origin + extra)) + 1),
+    ];
+  }
+
+  // The part of the window the text can show in.
+  _viewport() {
+    let top = -Infinity;
+    let bottom = Infinity;
+    for (const box of this._scrollBoxes()) {
+      const r = this._innerBox(box);
+      top = Math.max(top, r.top);
+      bottom = Math.min(bottom, r.bottom);
+    }
+    return { top, bottom: Math.max(top, bottom) };
+  }
+
+  // Where the first block starts, in window coordinates.
+  _contentTop() {
+    const pad = parseFloat(this.doc.defaultView.getComputedStyle(this.root).paddingTop) || 0;
+    return this.root.getBoundingClientRect().top + this.root.clientTop + pad;
+  }
+
+  // The browser's scroll anchoring and the spacers correct for the same
+  // height changes, and each correction sets off the other: one wheel tick
+  // ran on for thousands of pixels. With spacers the view does it alone.
+  _setNativeAnchoring(on) {
+    if (this._nativeAnchoring === on) return;
+    this._nativeAnchoring = on;
+    for (const box of this._scrollBoxes()) box.style.overflowAnchor = on ? '' : 'none';
+  }
+
+  // What the top of the window shows, for _keepInView after a render:
+  // blocks that are rendered, or a spot the height map names.
+  _topOfView() {
+    const view = this._viewport();
+    let lo = 0;
+    let hi = this.leaves.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.leaves[mid].el.getBoundingClientRect().bottom <= view.top) lo = mid + 1;
+      else hi = mid;
+    }
+    const blocks = [];
+    // Several, since the first may be the one an edit replaces.
+    for (const leaf of this.leaves.slice(lo, lo + 8)) {
+      const y = leaf.el.getBoundingClientRect().top;
+      if (y >= view.bottom) break;
+      blocks.push({ idx: leaf.idx, y });
+    }
+    if (blocks.length) return { blocks };
+    const y = view.top - this._contentTop();
+    if (y <= 0) return null;
+    const idx = this._heights.blockAtY(y);
+    return { blocks: [{ idx, y: view.top - (y - this._heights.yOfBlock(idx)) }] };
+  }
+
+  // Scrolls so that what _topOfView found is where it was, whatever the
+  // blocks above it turned out to measure.
+  _keepInView({ blocks }) {
+    for (const { idx, y } of blocks) {
+      const now = this._idxNow(idx);
+      const row = this.rows.find((r) => !r.spacer && !r.loose && r.idx === now);
+      if (!row) continue;
+      const dy = row.el.getBoundingClientRect().top - y;
+      const box = this._scrollBoxes().find((b) => b.scrollHeight > b.clientHeight + 1);
+      if (box && Math.abs(dy) >= 0.5) this._scrollBox(box, dy);
+      return;
+    }
+  }
+
   // Widens [a, b) to whole top-level blocks so a table is never cut.
   _topLevelRange(a, b, count) {
     a = Math.max(0, Math.min(a, count - 1));
@@ -1377,23 +1633,29 @@ export class DomView {
     return [a, b];
   }
 
-  _rootOffsetIn(sc) {
-    const r = this.root.getBoundingClientRect();
-    const s = sc.getBoundingClientRect();
-    return r.top - s.top + sc.scrollTop;
-  }
-
+  // A block's height runs to the top of the next one, so the margins
+  // between them count. A table's is on its own entry, none on its cells'.
   _measure() {
     const hm = this._heights;
+    if (!this.root.getClientRects().length) return;
+    let open = null;
+    let openTop = 0;
     for (const r of this.rows) {
-      if (r.spacer || r.loose || r.depth !== 0 || hm.isMeasured(r.idx)) continue;
-      const h = r.el.offsetHeight;
-      if (h) hm.setMeasured(r.idx, h);
+      if (r.loose) continue;
+      if (r.depth > 0) {
+        hm.setMeasured(r.idx, 0);
+        continue;
+      }
+      const { top } = r.el.getBoundingClientRect();
+      if (open) hm.setMeasured(open.idx, top - openTop);
+      open = r.spacer ? null : r;
+      openTop = top;
     }
+    if (open) hm.setMeasured(open.idx, open.el.getBoundingClientRect().height);
   }
 
-  _onScroll() {
-    if (this._heights) this._scheduleWindow();
+  _onScroll(e) {
+    if (this._heights && (e.target === this.doc || e.target.contains(this.root))) this._scheduleWindow();
   }
 
   _scheduleWindow() {
@@ -1401,12 +1663,20 @@ export class DomView {
     this._windowQueued = true;
     requestAnimationFrame(() => {
       this._windowQueued = false;
-      if (!this._heights || this.composing) return;
-      const next = this._virtualRanges(this._heights.count);
-      if (JSON.stringify(next) === JSON.stringify(this._ranges)) return;
+      if (!this._heights || this.composing || !this.root.isConnected || this._windowCovered()) return;
+      const count = this.editor.blockCount();
+      const same = count === this._heights.count;
+      if (same && JSON.stringify(this._virtualRanges(count)) === JSON.stringify(this._ranges)) return;
       this._sync();
       this._restoreSelection(false);
     });
+  }
+
+  // Whether the rendered blocks still reach well past the window's edges.
+  _windowCovered() {
+    const [a, b] = this._blocksWithin(OVERSCAN_PX / 3);
+    const shown = this._ranges.some(([x, y]) => x <= a && b <= y);
+    return shown && Boolean(this._leafRowAt(this.sel.anchor) && this._leafRowAt(this.sel.head));
   }
 
   // Runs before the browser moves the caret natively, so the blocks it can

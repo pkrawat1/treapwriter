@@ -71,7 +71,7 @@ def scrolling_renders_the_viewport(ed):
     # paragraphs, so the probe takes the nearest line within a few pixels.
     box = ed.page.wait_for_function("""(() => {
       const box = document.getElementById('scroller').getBoundingClientRect();
-      const x = document.getElementById('editor').getBoundingClientRect().left + 20;
+      const x = wg.view.leaves[0].el.getBoundingClientRect().left + 20;
       const mid = box.top + box.height / 2;
       for (const dy of [0, -4, 4, -8, 8, -12, 12]) {
         const el = document.elementFromPoint(x, mid + dy);

@@ -51,6 +51,15 @@ function idsAtLeaf(leaf, off) {
   return [];
 }
 
+// Where a card that lies over the page goes: below its text, or above it, or
+// at worst over it, but on screen while the text is.
+function topOver({ y, bottom, h }, lo, hi) {
+  const below = bottom + GAP;
+  if (below + h <= hi - GAP || bottom < lo || y > hi) return below;
+  const above = y - GAP - h;
+  return above >= lo + GAP ? above : Math.max(lo + GAP, hi - GAP - h);
+}
+
 export class Comments {
   constructor({ store = new CommentStore(), user = { id: 'you', name: 'You' } } = {}) {
     this.store = store;
@@ -140,7 +149,10 @@ export class Comments {
     const win = doc.defaultView;
     const resize = () => this._schedule();
     win.addEventListener('resize', resize);
+    // An on-screen keyboard shrinks what is visible, not the window.
+    win.visualViewport?.addEventListener('resize', resize);
     this.scroller?.addEventListener('scroll', resize, { passive: true });
+    this._unhooks.push(() => win.visualViewport?.removeEventListener('resize', resize));
     this._unhooks.push(() => win.removeEventListener('resize', resize), () => this.scroller?.removeEventListener('scroll', resize));
     if (win.ResizeObserver) {
       const ro = new win.ResizeObserver(resize);
@@ -308,12 +320,8 @@ export class Comments {
 
   _reveal(id) {
     const span = this._spanFor(id);
-    const sc = this.scroller;
-    if (span && sc) {
-      const r = span.getBoundingClientRect();
-      const box = sc.getBoundingClientRect();
-      if (r.top < box.top + 24) sc.scrollTop -= box.top + 24 - r.top;
-      else if (r.bottom > box.bottom - 24) sc.scrollTop += r.bottom - box.bottom + 24;
+    if (span) {
+      this.view._scrollIntoView(span.getBoundingClientRect());
       return;
     }
     // Not rendered (virtualized): moving the caret there renders it, and the
@@ -414,49 +422,51 @@ export class Comments {
     }
 
     const pageTop = this.page.getBoundingClientRect().top;
-    const firstSpanTop = new Map();
+    // Top and bottom of every rendered anchor.
+    const spans = new Map();
     for (const s of view.root.querySelectorAll('.wg-comment')) {
+      const r = s.getBoundingClientRect();
       for (const id of commentIds(s.dataset.comment)) {
-        if (!firstSpanTop.has(id)) firstSpanTop.set(id, s.getBoundingClientRect().top - pageTop);
+        const seen = spans.get(id);
+        if (seen) seen.bottom = Math.max(seen.bottom, r.bottom - pageTop);
+        else spans.set(id, { y: r.top - pageTop, bottom: r.bottom - pageTop });
       }
     }
     const rootTop = view.root.getBoundingClientRect().top - pageTop;
-    const yOf = (id, a) => {
-      if (firstSpanTop.has(id)) return firstSpanTop.get(id);
+    const boxOf = (id, a) => {
+      if (spans.has(id)) return spans.get(id);
       const hm = view._heights;
-      return hm ? rootTop + hm.yOfBlock(Math.min(a.idx, hm.count - 1)) : null;
+      if (!hm) return null;
+      const y = rootTop + hm.yOfBlock(Math.min(a.idx, hm.count - 1));
+      return { y, bottom: y };
     };
-    const items = [];
+    let items = [];
     for (const t of shown) {
-      const y = yOf(t.id, this.anchors.get(t.id));
-      if (y != null) items.push({ id: t.id, y, thread: t });
+      const box = boxOf(t.id, this.anchors.get(t.id));
+      if (box) items.push({ id: t.id, ...box, thread: t });
     }
     if (this.pending) {
-      const a = view.posToDom(this.pending.from);
-      let y = null;
-      if (a) {
-        const r = this.doc.createRange();
-        r.setStart(a.node, a.offset);
-        r.collapse(true);
-        const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
-        y = rect.top - pageTop;
-      }
-      if (y != null) items.push({ id: NEW_ID, y });
+      const [a, b] = [this.pending.from, this.pending.to].map((pos) => {
+        const leaf = view._leafRowAt(pos);
+        return leaf && view._caretRect(leaf, pos);
+      });
+      if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop });
     }
+    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
+    if (over) items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
 
     // Build only the cards near the viewport. Heights of the rest are the
     // last measured or an estimate, so the stack above a built card stays put.
-    const sc = this.scroller;
-    const viewTop = sc ? sc.getBoundingClientRect().top - pageTop : 0;
-    const lo = viewTop - BAND;
-    const hi = viewTop + (sc?.clientHeight ?? 800) + BAND;
+    const shownPart = view._viewport();
+    const lo = shownPart.top - pageTop - BAND;
+    const hi = shownPart.bottom - pageTop + BAND;
     const near = (top, h) => top + h >= lo && top <= hi;
     let tops = null;
     for (let pass = 0; pass < 3; pass++) {
-      tops = layoutCards(
-        items.map((it) => ({ id: it.id, y: it.y, h: this.heights.get(it.id) ?? CARD_ESTIMATE })),
-        { gap: GAP, pinned: this.pending ? NEW_ID : this.active },
-      );
+      const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
+      tops = over
+        ? new Map(sized.map((it) => [it.id, topOver(it, lo + BAND, hi - BAND)]))
+        : layoutCards(sized, { gap: GAP, pinned: this.pending ? NEW_ID : this.active });
       let moved = false;
       const keep = new Set();
       for (const it of items) {

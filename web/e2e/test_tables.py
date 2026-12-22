@@ -136,7 +136,7 @@ def table_layout(ed):
     ed.open()
     lay = ed.js("""(() => {
       const t = document.querySelector('#editor > table');
-      const col = document.getElementById('editor').getBoundingClientRect();
+      const col = document.querySelector('#editor > p').getBoundingClientRect();
       const tb = t.getBoundingClientRect();
       const prev = t.previousElementSibling.getBoundingClientRect();
       const next = t.nextElementSibling.getBoundingClientRect();

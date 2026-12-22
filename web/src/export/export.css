@@ -79,6 +79,7 @@
   .wg-toast,
   .wg-find,
   .wg-find-layer,
+  .wg-comments,
   .wg-table-toolbar,
   .wg-table-menu,
   .wg-col-handle,
@@ -106,6 +107,10 @@
     background: #fff;
   }
 
+  .wg-page > .wg-dom {
+    padding: 0;
+  }
+
   .wg-dom {
     caret-color: transparent;
     font-size: 11pt;
@@ -120,12 +125,6 @@
   .wg-dom table.wg-table td.wg-cell-selected {
     background: transparent !important;
     outline: none !important;
-  }
-
-  ::highlight(wg-find),
-  ::highlight(wg-find-current) {
-    background-color: transparent;
-    color: inherit;
   }
 
   .wg-dom h1,

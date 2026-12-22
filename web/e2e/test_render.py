@@ -39,7 +39,7 @@ def renders_tables_as_real_tables(ed):
         cells: [...table.querySelectorAll('td')].map((td) => td.children.length + ':' + td.textContent),
         cols: [...table.querySelectorAll('colgroup > col')].map((c) => c.style.width),
         width: table.getBoundingClientRect().width,
-        column: document.getElementById('editor').getBoundingClientRect().width,
+        column: document.querySelector('#editor > p').getBoundingClientRect().width,
       };
     })()""")
     eq(t['rows'], 3)
