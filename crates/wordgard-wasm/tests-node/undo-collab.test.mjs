@@ -432,14 +432,21 @@ test('a split and a table inserted at the same place undo separately', () => {
 // Random runs
 // ---------------------------------------------------------------------------
 
-// The audit's generator, kept so its seeds reproduce.
-function lcg(seed) {
-  let s = seed;
+// mulberry32. Not the audit's `seed * 1103515245` generator: in doubles
+// that product loses its low bits and the sequence falls into a cycle of a
+// few hundred draws, so its 150 storms were a handful of storms repeated.
+function prng(seed) {
+  let s = seed >>> 0;
   return (n) => {
-    s = (s * 1103515245 + 12345) & 0x7fffffff;
-    return (s >> 8) % n;
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) % n;
   };
 }
+
+// WG_FUZZ_SCALE=20 runs twenty times as many, from other seeds, for a soak.
+const SCALE = Math.max(1, Number(process.env.WG_FUZZ_SCALE) || 1);
 
 // What no view can draw: tokens out of balance, text or a wrong block
 // directly in a table or row, a row or cell outside its container.
@@ -469,8 +476,8 @@ function broken(e) {
 }
 
 test('150 three-client storms of typing, deleting, undo and redo converge', () => {
-  const r = lcg(9);
-  for (let it = 0; it < 150; it++) {
+  const r = prng(9 * SCALE);
+  for (let it = 0; it < 150 * SCALE; it++) {
     const n = peers('one\ntwo\nthree', 3);
     for (let k = 0; k < 25; k++) {
       const i = r(3);
@@ -493,7 +500,7 @@ test('150 three-client storms of typing, deleting, undo and redo converge', () =
 
 test('600 two-client runs of text, table, undo and redo ops converge on a drawable doc', () => {
   for (const [seed, mode, runs] of [[1, 'all', 300], [7, 'all', 100], [5, 'text', 100], [3, 'noundo', 100]]) {
-    const rnd = lcg(seed);
+    const rnd = prng(seed * SCALE);
     const tables = (e) => opens(e).filter((_, i) => e.blockKind(i) === TABLE);
     const op = (e, author) => {
       const len = e.len();
@@ -518,7 +525,7 @@ test('600 two-client runs of text, table, undo and redo ops converge on a drawab
       else if (r < 98) e.undo();
       else e.redo();
     };
-    for (let it = 0; it < runs; it++) {
+    for (let it = 0; it < runs * SCALE; it++) {
       const label = `${mode} seed ${seed} run ${it}`;
       const n = peers('one\ntwo\nthree');
       const a = n.es[0];
