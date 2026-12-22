@@ -1,107 +1,74 @@
-// Demo wiring for dom.html. ?backend=mock skips the wasm build and runs on
-// the JS mock, which the e2e suite uses to cover both backends.
-import { DomView } from './dom-view.js';
-import { TableToolbar } from './table-ui.js';
-import { FormatToolbar } from './toolbar.js';
-import { LinkUi } from './link-ui.js';
-import { FindBar } from './find.js';
-import { WordCount } from './wordcount.js';
-import { Comments } from './comments.js';
-import { autoformatRules } from './formatting.js';
+// Demo wiring for dom.html: the editor in a page with controls of its own
+// around it. ?backend=mock runs on the JS mock, which the e2e suite uses to
+// cover both backends.
+import { createEditor, loadCore, attachExport, codeHighlight } from '../index.js';
 import { seed } from './demo-seed.js';
-import { markdownInputRules } from '../plugins/markdown-input-rules.js';
-import { blockInputRules } from '../plugins/block-input-rules.js';
 import { generate } from '../bigdoc.js';
-import { attachExport } from '../export/index.js';
 
 const $ = (id) => document.getElementById(id);
-const AUTHOR = 1;
-
-async function loadEditorClass() {
-  if (new URLSearchParams(location.search).get('backend') === 'mock') {
-    const mock = await import('../mock-editor.js');
-    return { WgEditor: mock.WgEditor, name: 'mock' };
-  }
-  const { loadBackend } = await import('../backend.js');
-  return loadBackend();
-}
+const params = new URLSearchParams(location.search);
+const backend = params.get('backend') === 'mock' ? 'mock' : 'wasm';
 
 async function main() {
-  const { WgEditor, name } = await loadEditorClass();
-  $('backend-badge').textContent = `backend: ${name}`;
-  $('backend-badge').classList.add(name);
+  const { WgEditor } = backend === 'mock' ? await import('../mock-editor.js') : await loadCore();
+  $('backend-badge').textContent = `backend: ${backend}`;
+  $('backend-badge').classList.add(backend);
 
-  let editor = seed(new WgEditor());
-  let view;
-  let tableBar;
-  const linkUi = new LinkUi($('page'));
-  const formatBar = new FormatToolbar($('format-toolbar'), { linkUi, undo: $('undo-btn'), redo: $('redo-btn') });
-  const find = new FindBar({ highlightApi: !new URLSearchParams(location.search).has('findOverlay') });
-  const wordCount = new WordCount($('wordcount'));
-  const comments = new Comments({ user: { id: 'you', name: 'You' } });
-  comments.bindButton($('comment-btn'));
-  // The ids the demo's earlier toolbar had, which tests still address.
-  for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) {
-    formatBar.buttons[cmd].id = id;
-  }
-  formatBar.styleSelect.id = 'block-select';
-
-  const syncToolbar = () => {
-    formatBar.update();
-    $('table-btn').disabled = view.readOnly;
-    linkUi.update();
-    const s = view.stats;
-    $('stats').textContent = `key ${s.lastInputMs.toFixed(2)} ms | render ${s.lastRenderMs.toFixed(2)} ms | ${editor.blockCount().toLocaleString()} blocks`;
-    tableBar?.update();
+  let ed;
+  const syncPage = () => {
+    $('table-btn').disabled = ed.view.readOnly;
+    const s = ed.view.stats;
+    $('stats').textContent = `key ${s.lastInputMs.toFixed(2)} ms | render ${s.lastRenderMs.toFixed(2)} ms | ${ed.editor.blockCount().toLocaleString()} blocks`;
   };
 
-  const mount = (ed) => {
-    view?.destroy();
-    $('editor').textContent = '';
-    view = new DomView($('editor'), ed, {
-      authorId: () => AUTHOR,
-      scroller: $('scroller'),
-      onChange: syncToolbar,
-      onSelectionChange: syncToolbar,
-      onRender: () => tableBar?.update(),
+  const mount = async (editor) => {
+    ed?.destroy();
+    ed = await createEditor({
+      parent: $('mount'),
+      editor,
+      toolbar: { host: $('format-toolbar'), undo: $('undo-btn'), redo: $('redo-btn') },
+      find: { container: document.body, scope: document, highlightApi: !params.has('findOverlay') },
+      comments: { user: { id: 'you', name: 'You' } },
+      wordCount: $('wordcount'),
+      plugins: [codeHighlight()],
+      // The File menu below prepares the page for print.
+      print: false,
     });
-    view.use(markdownInputRules);
-    view.use(blockInputRules);
-    view.use(autoformatRules);
-    linkUi.attach(view);
-    formatBar.attach(view);
-    find.attach(view);
-    wordCount.attach(view);
-    comments.attach(view);
-    if (tableBar) tableBar.attach(view);
-    else tableBar = new TableToolbar(view, $('page'));
-    window.wg = { formatBar, view, editor: ed, backend: name, ready: true, find, wordCount, comments };
-    syncToolbar();
+    const { view, ui } = ed;
+    const { toolbar: formatBar, linkUi, find, comments, wordCount } = ui;
+    ed.on('change', syncPage);
+    ed.on('selectionChange', syncPage);
+    comments.bindButton($('comment-btn'));
+    // The ids the tests address.
+    for (const [part, id] of [[ui.scroller, 'scroller'], [ui.page, 'page'], [ui.root, 'editor'], [formatBar.styleSelect, 'block-select']]) part.id = id;
+    for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) formatBar.buttons[cmd].id = id;
+    window.wg = { ed, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments };
+    syncPage();
   };
-  mount(editor);
-  attachExport(() => view, $('file-btn'), $('file-input'));
+  await mount(seed(new WgEditor()));
+  attachExport(() => ed.view, $('file-btn'), $('file-input'));
 
   const keepFocus = (id, fn) => {
     $(id).addEventListener('mousedown', (e) => e.preventDefault());
     $(id).addEventListener('click', () => {
       fn();
-      view.focus();
-      syncToolbar();
+      ed.focus();
+      syncPage();
     });
   };
-  keepFocus('undo-btn', () => view.undo());
-  keepFocus('redo-btn', () => view.redo());
-  keepFocus('table-btn', () => view.insertTable(3, 3));
+  keepFocus('undo-btn', () => ed.view.undo());
+  keepFocus('redo-btn', () => ed.view.redo());
+  keepFocus('table-btn', () => ed.view.insertTable(3, 3));
   $('find-btn').addEventListener('mousedown', (e) => e.preventDefault());
-  $('find-btn').addEventListener('click', () => find.open());
-  $('big-btn').addEventListener('click', () => {
+  $('find-btn').addEventListener('click', () => ed.ui.find.open());
+  $('big-btn').addEventListener('click', async () => {
     const t0 = performance.now();
-    editor = new WgEditor();
+    const editor = new WgEditor();
     editor.load(generate(10), 0);
     const loadMs = performance.now() - t0;
-    mount(editor);
+    await mount(editor);
     window.wg.bigLoadMs = { load: loadMs, total: performance.now() - t0 };
-    view.focus();
+    ed.focus();
   });
 }
 

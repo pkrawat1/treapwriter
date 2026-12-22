@@ -64,8 +64,7 @@
 }
 
 @media print {
-  html,
-  body {
+  .wg-app {
     height: auto;
     display: block;
     background: #fff;
@@ -91,6 +90,11 @@
   .wg-peer,
   .wg-spacer {
     display: none !important;
+  }
+
+  .wg-editor {
+    display: block;
+    height: auto;
   }
 
   .wg-scroller {

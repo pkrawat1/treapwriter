@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>A page that embeds the editor</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="../wordgard.css" />
+<style>
+  body { margin: 20px; background: rgb(250, 240, 230); font-family: Verdana; }
+  #host { height: 420px; }
+</style>
+<h1>Host page</h1>
+<div id="host"></div>
+<div id="second"></div>
+<script type="module">
+  import * as wordgard from '../src/index.js';
+  window.wordgard = wordgard;
+</script>

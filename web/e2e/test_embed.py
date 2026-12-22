@@ -1,0 +1,280 @@
+"""The entry point: a page that imports web/src/index.js and nothing else."""
+from harness import BASE, eq, run, test
+
+def open_page(ed):
+    ed.page.goto(f'{BASE}/e2e/embed.html')
+    ed.page.wait_for_function('window.wordgard')
+    ed.js(f"window.common = {{ backend: '{ed.backend}' }}")
+    # The first mount loads the core and adds the shared styles.
+    ed.js("wordgard.createEditor({ parent: document.getElementById('host'), ...common }).then((e) => e.destroy())")
+
+
+def mount(ed, options='', name='wg', parent='host'):
+    ed.js(f"""(async () => {{
+      window.{name} = await wordgard.createEditor({{ parent: document.getElementById('{parent}'), ...common, {options} }});
+    }})()""")
+
+
+def text(ed, name='wg'):
+    return ed.js(f'{name}.view.root.innerText').strip()
+
+
+def listeners(ed, session, expr):
+    obj = session.send('Runtime.evaluate', {'expression': expr})['result']['objectId']
+    return len(session.send('DOMDebugger.getEventListeners', {'objectId': obj})['listeners'])
+
+
+def snapshot(ed):
+    """A document in the snapshot form, made by the editor itself."""
+    mount(ed, "doc: '<h1>Title</h1><p>Hello <b>world 😀</b></p>'")
+    ed.js('void (window.saved = wg.getJSON(), wg.destroy())')
+
+
+@test
+def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
+    open_page(ed)
+    snapshot(ed)
+    s = ed.page.context.new_cdp_session(ed.page)
+    targets = ('document', 'window', 'document.body', "document.getElementById('host')")
+    before = [listeners(ed, s, x) for x in targets]
+    children = ed.js('document.body.childElementCount')
+    mount(ed, 'doc: saved, comments: true, wordCount: true')
+    eq(ed.js('wg.view.leaves.map((r) => r.text)'), ['Title', 'Hello world 😀'])
+    eq(ed.js('wg.editor.canUndo()'), False)
+    ed.js('wg.focus()')
+    ed.press('Mod+z')
+    eq(ed.js('JSON.stringify(wg.getJSON()) === JSON.stringify(saved)'), True, 'undo right after opening does nothing')
+    ed.press('Mod+ArrowDown' if ed.js("navigator.platform.startsWith('Mac')") else 'Control+End')
+    ed.type('!')
+    assert 'world 😀!' in ed.js('JSON.stringify(wg.getJSON())')
+    ed.press('Mod+z')
+    eq(ed.js('JSON.stringify(wg.getJSON()) === JSON.stringify(saved)'), True)
+    ed.js('wg.destroy()')
+    eq([listeners(ed, s, x) for x in targets], before)
+    eq(ed.js("[document.getElementById('host').childNodes.length, document.body.childElementCount]"), [0, children])
+    ed.js('wg.destroy()')
+
+
+@test
+def doc_is_a_snapshot_html_or_plain_text(ed):
+    open_page(ed)
+    for doc, want in [
+        ("'<h2>One</h2><ul><li>two</li></ul>'", [[2, 'One'], [9, ''], [0, 'two']]),
+        ("'a < b and <b> is a tag\\r\\nsecond 😀'", [[0, 'a < b and <b> is a tag'], [0, 'second 😀']]),
+        ("''", [[0, '']]),
+        ("{ text: '<p>shown as typed</p>' }", [[0, '<p>shown as typed</p>']]),
+        ("{ html: 'bare words' }", [[0, 'bare words']]),
+    ]:
+        mount(ed, f'doc: {doc}')
+        got = ed.js('wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.text])')
+        if want[0][0] == 2:
+            eq([t for _, t in got if t], ['One', 'two'], doc)
+            eq(got[0][0], 2)
+        else:
+            eq(got, want, doc)
+        eq(ed.js('wg.editor.canUndo()'), False)
+        ed.js('wg.destroy()')
+    err = ed.js("wordgard.createEditor({ parent: document.getElementById('host'), ...common, doc: 7 }).catch((e) => e.message)")
+    assert 'doc' in err, err
+    eq(ed.js("document.getElementById('host').childNodes.length"), 0)
+
+
+@test
+def html_comes_back_as_it_went_in(ed):
+    open_page(ed)
+    mount(ed, """doc: '<h1 style="text-align:center">T</h1><p><span style="font-family:Arial;font-size:18pt">big</span> <span data-x-mention="u1">@Ann</span></p>'
+      + '<table><tbody><tr><td><ul><li>in cell</li></ul></td><td>b</td></tr></tbody></table><p>end</p>'""")
+    same_after_a_round_trip(ed)
+    eq(ed.js("wg.view.root.querySelector('[data-x-mention=\"u1\"]').textContent"), '@Ann')
+
+
+# The mock has no way to say in a snapshot which cells a merged one covers.
+@test(backends=['wasm'])
+def html_keeps_merged_cells_and_lists_in_them(ed):
+    open_page(ed)
+    mount(ed, """doc: '<table><tbody><tr><td colspan="2"><ul><li>in cell</li></ul></td></tr><tr><td>a</td><td>b</td></tr></tbody></table><p>end</p>'""")
+    eq(ed.js("[...wg.view.root.querySelectorAll('td')].map((c) => c.colSpan)"), [2, 1, 1])
+    eq(ed.js("wg.view.root.querySelectorAll('td li').length"), 1)
+    same_after_a_round_trip(ed)
+
+
+def same_after_a_round_trip(ed):
+    eq(ed.js("""(() => {
+      const before = JSON.stringify(wg.getJSON());
+      wg.setHTML(wg.getHTML());
+      const after = JSON.stringify(wg.getJSON());
+      return after === before || [before, after];
+    })()"""), True)
+
+
+@test
+def opening_another_document_forgets_the_last_one(ed):
+    open_page(ed)
+    mount(ed, "doc: 'first document'")
+    ed.js('void (window.events = [], wg.on("transaction", (e) => events.push([e.kind, e.remote, e.changes])), wg.focus())')
+    ed.type('typed ')
+    ed.js("wg.setHTML('<p>second</p>')")
+    eq(text(ed), 'second')
+    eq(ed.js('wg.editor.canUndo()'), False)
+    ed.press('Mod+z')
+    eq(text(ed), 'second')
+    eq(ed.js('events[events.length - 1]'), ['load', False, None])
+    # The caret starts the new document, and undo gives back the selection the
+    # new document had.
+    ed.type('X')
+    eq(text(ed), 'Xsecond')
+    ed.press('Mod+z')
+    eq([text(ed), ed.js('wg.view.getSelection().head === wg.view.leaves[0].start')], ['second', True])
+    # setJSON loads what a host kept, and a bad one changes nothing.
+    ed.js("void (window.kept = wg.getJSON(), wg.setHTML('<p>third</p>'), wg.setJSON(kept))")
+    eq(text(ed), 'second')
+    assert ed.js("(() => { try { wg.setJSON({ nonsense: true }); return 'loaded'; } catch (e) { return 'threw'; } })()") == 'threw'
+    eq(text(ed), 'second')
+
+
+@test
+def loading_leaves_focus_and_scroll_of_the_host_alone(ed):
+    open_page(ed)
+    mount(ed, "doc: 'one'")
+    ed.js("void (document.querySelector('h1').tabIndex = 0, document.querySelector('h1').focus(), wg.setHTML('<p>two</p>'))")
+    eq(ed.js('document.activeElement.tagName'), 'H1')
+
+
+@test
+def events_can_be_heard_and_stopped(ed):
+    open_page(ed)
+    mount(ed, """doc: 'abc', onChange: (e) => log.push('option ' + e.kind)""".replace('log', '(window.log ??= [])'))
+    ed.js("""void (window.log = [], window.hear = (e) => log.push('on ' + e.kind),
+      wg.on('change', hear), wg.on('change', hear), window.stop = wg.on('selectionChange', () => log.push('sel')), wg.focus())""")
+    ed.js('void (stop(), log.length = 0)')
+    ed.type('x')
+    eq(ed.js('log'), ['option edit', 'on edit'])
+    ed.js("void (log.length = 0, wg.off('change', hear))")
+    ed.type('y')
+    eq(ed.js('log'), ['option edit'])
+    assert ed.js("(() => { try { wg.on('nope', () => {}); } catch (e) { return e.message; } })()")
+
+
+@test
+def read_only_can_be_switched(ed):
+    open_page(ed)
+    mount(ed, "doc: 'fixed', readOnly: true")
+    ed.js('wg.focus()')
+    ed.type('x')
+    eq(text(ed), 'fixed')
+    eq(ed.js("wg.ui.toolbar.buttons.bold.disabled"), True)
+    # The host may still open another document.
+    ed.js("wg.setHTML('<p>other</p>')")
+    eq(text(ed), 'other')
+    ed.js('void (wg.setReadOnly(false), wg.focus())')
+    ed.type('x')
+    eq(text(ed), 'xother')
+
+
+@test
+def the_toolbar_works_and_can_be_left_out_or_placed(ed):
+    open_page(ed)
+    mount(ed, "doc: 'words'")
+    ed.js('void (wg.focus(), wg.view.setSelection(wg.view.leaves[0].start, wg.view.leaves[0].start + 5))')
+    ed.page.click('#host [data-cmd="bold"]')
+    eq(ed.js("wg.getHTML().includes('<strong>words') || wg.getHTML()"), True)
+    ed.page.click('#host .toolbar button >> text=Undo')
+    eq(ed.js('wg.editor.canUndo()'), False)
+    ed.js("wg.ui.toolbar.buttons.table.click()")
+    eq(ed.js("wg.view.root.querySelectorAll('td').length"), 9)
+    ed.js('wg.destroy()')
+    mount(ed, "doc: 'words', toolbar: false, find: false")
+    eq(ed.js("document.querySelectorAll('#host .toolbar, #host .wg-find').length"), 0)
+    ed.js('wg.destroy()')
+    mount(ed, "doc: 'words', toolbar: document.getElementById('second')")
+    eq(ed.js("[document.querySelectorAll('#host .wg-fmt-row').length, document.querySelectorAll('#second .wg-fmt-row').length]"), [0, 1])
+    ed.js('wg.destroy()')
+    eq(ed.js("document.getElementById('second').childNodes.length"), 0)
+
+
+@test
+def plugins_and_phrases_are_taken_and_destroyed(ed):
+    open_page(ed)
+    mount(ed, """doc: '<pre><code class="language-javascript">const a = 1;</code></pre>',
+      phrases: { 'toolbar.undo': 'Zurück', 'editor.label': 'Dokument' },
+      keymap: { 'Mod-b': (view) => view.command((ctx, from, to) => wordgard.insertText(ctx, from, to, 'KEY')) },
+      plugins: [wordgard.codeHighlight(), { name: 'p', init() { window.p = 'in'; }, destroy() { window.p = 'out'; } }]""")
+    eq(ed.js("[wg.view.root.getAttribute('aria-label'), document.querySelector('#host .toolbar button').textContent, p]"), ['Dokument', 'Zurück', 'in'])
+    ed.js('wg.focus()')
+    ed.press('Mod+b')
+    assert 'KEY' in text(ed), text(ed)
+    ed.js('void (wg.destroy(), wordgard.setPhrases({}))')
+    eq(ed.js('p'), 'out')
+    eq(ed.js('[...CSS.highlights.keys()].length'), 0)
+
+
+@test
+def a_plugin_that_throws_at_start_leaves_the_page_clean(ed):
+    open_page(ed)
+    err = ed.js("""wordgard.createEditor({ parent: document.getElementById('host'), ...common,
+      plugins: [{ name: 'bad', init() { throw new Error('no start'); } }] }).catch((e) => e.message)""")
+    eq(err, 'no start')
+    eq(ed.js("document.getElementById('host').childNodes.length"), 0)
+
+
+@test
+def the_host_page_keeps_its_own_look(ed):
+    open_page(ed)
+    mount(ed, "doc: 'words'")
+    eq(ed.js("(() => { const s = getComputedStyle(document.body); return [s.display, s.marginTop, s.backgroundColor, s.fontFamily, getComputedStyle(document.querySelector('h1')).boxSizing]; })()"),
+       ['block', '20px', 'rgb(250, 240, 230)', 'Verdana', 'content-box'])
+    # In a parent of a given height the text scrolls and the toolbar stays.
+    ed.js("wg.setHTML('<p>line</p>'.repeat(80))")
+    eq(ed.js("[wg.ui.box.offsetHeight, wg.ui.scroller.scrollHeight > wg.ui.scroller.clientHeight]"), [420, True])
+
+
+@test
+def two_editors_share_a_page(ed):
+    open_page(ed)
+    mount(ed, "doc: 'alpha one'")
+    mount(ed, "doc: 'beta one'", name='other', parent='second')
+    ed.js('other.focus()')
+    ed.press('Mod+f')
+    eq(ed.js('[wg.ui.find.isOpen, other.ui.find.isOpen]'), [False, True])
+    ed.type('one')
+    ed.press('Escape')
+    ed.js('wg.focus()')
+    ed.type('1')
+    eq([text(ed), text(ed, 'other')], ['1alpha one', 'beta one'])
+    ed.js('wg.destroy()')
+    ed.js('other.focus()')
+    ed.type('2')
+    assert '2' in text(ed, 'other')
+
+
+@test
+def a_shared_document_is_not_replaced_behind_the_peers(ed):
+    open_page(ed)
+    mount(ed, "doc: 'shared'")
+    out = ed.js("""(() => {
+      const own = wg.editor;
+      wg.focus();
+      wg.view.command((ctx, from, to) => wordgard.insertText(ctx, from, to, 'x'));
+      own.collabReceive(own.collabSendable().batch, true, []);
+      try { wg.setHTML('<p>mine</p>'); return 'loaded'; } catch (e) { return [e.message.includes('collaboration'), wg.view.root.innerText.trim()]; }
+    })()""")
+    eq(out, [True, 'xshared'])
+
+
+@test
+def a_composition_is_given_up_when_another_document_opens(ed):
+    open_page(ed)
+    mount(ed, "doc: 'word'")
+    ed.js('wg.focus()')
+    s = ed.page.context.new_cdp_session(ed.page)
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    ed.js("wg.setHTML('<p>next</p>')")
+    s.send('Input.insertText', {'text': 'Z'})
+    ed.page.wait_for_timeout(50)
+    got = text(ed)
+    assert 'next' in got and 'に' not in got, got
+    eq(ed.js('wg.editor.textContent(0, wg.editor.len()).trim()'), got)
+
+
+if __name__ == '__main__':
+    run()

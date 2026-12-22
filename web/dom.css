@@ -1,8 +1,15 @@
-* {
+/* Rules for the page itself apply only to an app that fills it, as the demos
+   do. An embedding page keeps its own. */
+.wg-app,
+.wg-app *,
+.wg-editor,
+.wg-editor *,
+.toolbar,
+.toolbar * {
   box-sizing: border-box;
 }
 
-body {
+.wg-app {
   margin: 0;
   height: 100vh;
   display: flex;
@@ -90,6 +97,20 @@ body {
   /* The page fits itself to the room it has, which beside another editor
      is less than the window. */
   container: wg-scroller / inline-size;
+}
+
+/* What createEditor builds. It fills a parent of a given height and scrolls
+   inside it; in one without, it grows with the text and the page scrolls. */
+.wg-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.wg-app > .wg-mount {
+  flex: 1;
+  min-height: 0;
 }
 
 /* The page is the positioning context for the table toolbar, so the

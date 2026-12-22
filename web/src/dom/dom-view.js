@@ -435,9 +435,13 @@ export class DomView {
       if (c?.base) c.base.probes = mapped.slice(i, i + probes.length);
       this.cells.remap(mapped.slice(i + probes.length));
     } else {
-      // Another document was loaded: the composed word has no place in it.
+      // Another document was loaded: nothing from the last one has a place in
+      // it, and its undo steps are counted from the start again.
       if (c?.el?.wgRow) c.el.wgRow.sig = '';
       this.composing = null;
+      this.history = new SelectionHistory(this.editor);
+      this.cells._clear();
+      this.sel = { anchor: 0, head: 0 };
     }
     this._sync();
     this._ensureRendered();

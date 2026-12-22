@@ -73,7 +73,7 @@ const NOT_UI = new Set([
 ]);
 const FILES = [
   'dom/toolbar.js', 'dom/link-ui.js', 'dom/find.js', 'dom/comments.js', 'dom/wordcount.js', 'dom/table-ui.js', 'dom/table-menu.js',
-  'dom/table-actions.js', 'dom/table-resize.js', 'dom/remote-cursors.js', 'export/index.js', 'export/print.js',
+  'dom/table-actions.js', 'dom/table-resize.js', 'dom/remote-cursors.js', 'export/index.js', 'export/print.js', 'index.js',
 ];
 
 test('the scan finds the kinds of literal it is meant to', () => {
@@ -85,14 +85,14 @@ test('no English is left in the UI files', () => {
   const left = [];
   for (const file of FILES) {
     // Stylesheets and messages for developers are not UI text.
-    const code = source(file).replace(/const STYLE = `[^`]*`/, '').replace(/new Error\([^\n]*/g, '');
+    const code = source(file).replace(/const STYLE = `[^`]*`/, '').replace(/new \w*Error\([^\n]*/g, '');
     for (const s of literals(code)) if (looksLikeText(s) && !NOT_UI.has(s) && !s.startsWith('<')) left.push(`${file}: ${s}`);
   }
   assert.deepEqual(left, []);
 });
 
 test('every phrase the UI names exists, and every phrase is named', () => {
-  const files = [...readdirSync(new URL('../src/dom', import.meta.url)).map((f) => `dom/${f}`), 'export/index.js', 'export/print.js'];
+  const files = [...readdirSync(new URL('../src/dom', import.meta.url)).map((f) => `dom/${f}`), 'export/index.js', 'export/print.js', 'index.js'];
   const code = files.filter((f) => f.endsWith('.js') && f !== 'dom/phrases.js').map(source).join('\n');
   const groups = [...new Set(Object.keys(PHRASES).map((k) => k.split('.')[0]))].join('|');
   const used = new Set([...code.matchAll(new RegExp(`'((?:${groups})\\.[A-Za-z]+)'`, 'g'))].map((m) => m[1]));

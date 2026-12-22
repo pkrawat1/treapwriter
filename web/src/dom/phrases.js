@@ -8,6 +8,8 @@
 // function of those arguments, for languages whose plurals need more than
 // the singular and plural keys below.
 export const PHRASES = {
+  'editor.label': 'Document',
+
   'toolbar.label': 'Text formatting',
   'toolbar.more': 'More',
   'toolbar.moreLabel': 'More formatting options',
@@ -24,6 +26,9 @@ export const PHRASES = {
   'toolbar.sup': 'Superscript',
   'toolbar.code': 'Inline code',
   'toolbar.link': 'Insert link',
+  'toolbar.table': 'Insert table',
+  'toolbar.undo': 'Undo',
+  'toolbar.redo': 'Redo',
   'toolbar.color': 'Text colour',
   'toolbar.colorNone': 'Automatic',
   'toolbar.highlight': 'Highlight colour',
