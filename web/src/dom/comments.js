@@ -106,7 +106,7 @@ export class Comments {
 
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
-      if (this.pending && ev?.kind !== 'comment') this.cancel();
+      if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this.cancel();
       if (ev?.kind === 'undo') this._revive = true;
       this._schedule();
     });

@@ -151,7 +151,6 @@ export class WordCount {
     this.view = view;
     this._restore = [
       addHook(view, 'onChange', () => this._scheduleDoc()),
-      addHook(view, 'applyRemote', () => this._scheduleDoc()),
       addHook(view, 'onSelectionChange', () => this._scheduleSel()),
     ];
     this._remove = view.use({ name: 'word-count', destroy: () => this._unbind() });

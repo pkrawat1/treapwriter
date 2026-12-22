@@ -161,7 +161,6 @@ export class FindBar {
     this.view = view;
     this._hooks = [
       addHook(view, 'onChange', () => this._onDocChange()),
-      addHook(view, 'applyRemote', () => this._onDocChange()),
       addHook(view, 'onRender', () => this._paint()),
     ];
     this._remove = view.use({

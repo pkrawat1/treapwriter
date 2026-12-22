@@ -124,8 +124,8 @@ function mountView(client, extra = {}) {
   const view = new DomView(client.ui.editorEl, client.editor, {
     authorId: () => client.author,
     scroller: client.ui.scroller,
-    onChange: () => {
-      client.onLocalChange();
+    onChange: (change) => {
+      if (!change.remote) client.onLocalChange();
       client.fmt?.update();
     },
     onSelectionChange: () => {

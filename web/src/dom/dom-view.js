@@ -63,6 +63,7 @@ export class DomView {
     this._author = opts.authorId ?? (() => 1);
     this.scroller = opts.scroller ?? root.parentElement;
     this.virtualizeAbove = opts.virtualizeAbove ?? 2000;
+    this.onTransaction = opts.onTransaction ?? (() => {});
     this.onChange = opts.onChange ?? (() => {});
     this.onSelectionChange = opts.onSelectionChange ?? (() => {});
     this.onRender = opts.onRender ?? (() => {});
@@ -73,6 +74,9 @@ export class DomView {
     this.sel = { anchor: 0, head: 0 };
     this.stickyMarks = null;
     this.history = new SelectionHistory(editor);
+    this._toldSeq = editor.changeSeq();
+    this._untold = [];
+    this._telling = false;
     this._destroyed = false;
     this._readOnly = Boolean(opts.readOnly);
     this._entries = [];
@@ -270,7 +274,56 @@ export class DomView {
       this.history.record({ before: this._ruleBefore, after: { ...this.sel } });
       this._ruleBefore = null;
     }
-    this.onChange({ kind });
+    this._tell(kind);
+  }
+
+  // Every change of the document reaches the host here, as one event for
+  // onTransaction and onChange both: { kind, remote, seq, changes, selection }.
+  // `changes` are the text changes since the event before this one, in the
+  // form of the editor's lastChanges(): empty when only formatting changed,
+  // null when another document was loaded or the feed no longer reaches back.
+  _tell(kind, remote = false) {
+    this._noteChange(kind, remote);
+    this._flushChanges();
+  }
+
+  _noteChange(kind, remote) {
+    const seq = this.editor.changeSeq();
+    const changes = seq === this._toldSeq ? [] : this.editor.changesSince(this._toldSeq);
+    this._toldSeq = seq;
+    this._untold.push({ kind, remote, seq, changes, selection: { ...this.sel } });
+  }
+
+  // A handler may edit. That edit waits for its turn, so every handler sees
+  // the events in the order of their seq. One that throws must neither leave
+  // the view half updated nor make a transport think the batch it delivered
+  // was refused, so the error goes to the page instead of the caller.
+  _flushChanges() {
+    if (this._telling) return;
+    this._telling = true;
+    while (this._untold.length) {
+      const event = this._untold.shift();
+      for (const name of ['onChange', 'onTransaction']) {
+        try {
+          this[name](event);
+        } catch (err) {
+          setTimeout(() => {
+            throw err;
+          });
+        }
+      }
+    }
+    this._telling = false;
+  }
+
+  // `positions` taken when the editor's changeSeq() (or an event's `seq`)
+  // was `sinceSeq`, moved to where their text is now. Text put in exactly at
+  // a position goes before it, or after it with a negative `assoc`. Null
+  // when the document was replaced or the feed no longer reaches back.
+  mapPositions(positions, sinceSeq, assoc = 1) {
+    if (this._destroyed) return null;
+    const out = this.editor.mapPositions(Array.from(positions), sinceSeq, assoc);
+    return out && Array.from(out);
   }
 
   // Applies a batch from the collab authority. The core rebases it over the
@@ -286,6 +339,9 @@ export class DomView {
     const c = this.composing;
     if (!c) this._syncSelFromDom();
     else if (!c.base) this._captureCompositionBase(c);
+    // An edit made on the editor directly and never announced is the host's,
+    // not part of the batch.
+    if (this.editor.changeSeq() !== this._toldSeq) this._noteChange('edit', false);
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
     const cellPos = this.cells.positions();
@@ -300,6 +356,7 @@ export class DomView {
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(false);
+    this._tell('remote', true);
     this.onSelectionChange(this.getSelection());
     return mapped;
   }
@@ -309,8 +366,9 @@ export class DomView {
   // last edit, and the selection and the undo selections move with the text
   // it changed, read back from the core's change feed. `edit` may make any
   // number of core calls; what it did before it threw is kept and shown.
-  // Like a peer's batch, it leaves an IME composition alone.
-  applyUntracked(edit) {
+  // Like a peer's batch, it leaves an IME composition alone. `kind` is what
+  // the event says.
+  applyUntracked(edit, kind = 'edit') {
     if (this._destroyed) return;
     const c = this.composing;
     if (!c) this._syncSelFromDom();
@@ -322,11 +380,11 @@ export class DomView {
       edit(editor);
     } finally {
       editor.endUntracked();
-      this._followUntracked(seq);
+      this._followUntracked(seq, kind);
     }
   }
 
-  _followUntracked(seq) {
+  _followUntracked(seq, kind) {
     const c = this.composing;
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
@@ -348,7 +406,7 @@ export class DomView {
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(false);
-    this.onChange({ kind: 'edit' });
+    this._tell(kind);
     this.onSelectionChange(this.getSelection());
   }
 
@@ -658,7 +716,7 @@ export class DomView {
     }
     this._restoreSelection(true);
     this._scrollSelectionIntoView();
-    if (!result.selectOnly) this.onChange({ kind });
+    if (!result.selectOnly) this._tell(kind);
     this.onSelectionChange(this.getSelection());
     return true;
   }
@@ -692,7 +750,7 @@ export class DomView {
     this._restoreSelection(true);
     if (sel.cells) this.cells.restore(sel);
     this._scrollSelectionIntoView();
-    this.onChange({ kind });
+    this._tell(kind);
     this.onSelectionChange(this.getSelection());
   }
 
@@ -1208,7 +1266,7 @@ export class DomView {
     this.stickyMarks = null;
     if (done.format) this._handOnFormat(done.format);
     this._restoreSelection(true);
-    this.onChange({ kind: 'dom' });
+    this._tell('dom');
     this.onSelectionChange(this.getSelection());
     return true;
   }
@@ -1352,7 +1410,7 @@ export class DomView {
       if (edits.length === 1 && done.format && done.head === this.sel.head) this._handOnFormat(done.format);
     }
     this._restoreSelection(true);
-    if (edits.length) this.onChange({ kind: 'dom' });
+    if (edits.length) this._tell('dom');
     this.onSelectionChange(this.getSelection());
     return edits.length > 0;
   }
