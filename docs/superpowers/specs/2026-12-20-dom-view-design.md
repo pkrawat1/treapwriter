@@ -76,6 +76,22 @@ decides what a step is (typing merges, a format the text already has makes
 none, a peer's delete can empty one), so each pair is stored under the id
 `undoStep()` returns.
 
+A host that keeps positions of its own (a comment anchor, a lint mark) reads
+`changeSeq()` when it takes them and calls `mapPositions(positions, seq)`
+later: the core numbers every application that changed the text (one undo
+group, undo, redo or remote batch) and maps through all of them, or returns
+null when `seq` is older than the roughly thousand applications it keeps.
+`lastChanges()` lists what the newest one replaced.
+
+## Host edits
+
+`view.applyUntracked(edit)` runs a change the user did not ask for, such as
+an autocorrect. The core records no undo entry for it and carries the
+existing entries over it, so undo takes the user's own last edit and leaves
+the host's text. The view moves its selection and its undo selections
+through the change feed, and a typing run the edit did not touch stays one
+undo step.
+
 ## Rendering
 
 Blocks re-render only when their render signature (kind, depth, attributes,
@@ -89,6 +105,11 @@ The block holding the selection is always rendered.
 Remote steps apply to the model, the view re-renders the touched blocks and
 restores the local selection mapped through the change. Remote carets and
 selections are an overlay positioned from `Range.getClientRects()`.
+
+Text two peers both deleted has one undo that brings it back: the peer whose
+delete reached the server second keeps an undo entry only for what its own
+delete still removed, also when it had undone or redone that delete before
+the other one arrived.
 
 ## Testing
 

@@ -216,6 +216,39 @@ export class DomView {
     return mapped;
   }
 
+  // Runs `edit(editor)` as a change the user did not make (a host's
+  // autocorrect, a link it resolved): undo skips it and takes the user's own
+  // last edit, and the selection and the undo selections move with the text
+  // it changed, read back from the core's change feed. `edit` may make any
+  // number of core calls.
+  applyUntracked(edit) {
+    this._flushComposition();
+    this._syncSelFromDom();
+    const editor = this.editor;
+    const seq = editor.changeSeq();
+    editor.beginUntracked();
+    try {
+      edit(editor);
+    } finally {
+      editor.endUntracked();
+    }
+    const hist = this.history.positions();
+    const cellPos = this.cells.positions();
+    const out = editor.mapPositions([this.sel.anchor, this.sel.head, ...hist, ...cellPos], seq);
+    if (out) {
+      const mapped = Array.from(out);
+      this.sel = { anchor: mapped[0], head: mapped[1] };
+      this.history.remap(mapped.slice(2, 2 + hist.length));
+      this.cells.remap(mapped.slice(2 + hist.length));
+    }
+    this._sync();
+    this._ensureRendered();
+    this.sel = this._normalizeSel(this.sel);
+    this._restoreSelection(false);
+    this.onChange({ kind: 'edit' });
+    this.onSelectionChange(this.getSelection());
+  }
+
   islandCharRange(firstIdx, span) {
     return computeIslandCharRange(this.editor, { firstIdx }, { length: span });
   }

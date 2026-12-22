@@ -26,6 +26,7 @@ use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
+use crate::feed::{Applied, ChangeFeed};
 use crate::history::History;
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
@@ -171,6 +172,8 @@ pub struct Editor {
     /// The last `collab_receive`'s splice, stamped with the `doc_revision`
     /// and history generation it left, so a later local change retires it.
     block_splice: Option<(u64, u64, BlockSplice)>,
+    /// What changed the text lately, for hosts (see [`crate::feed`]).
+    feed: ChangeFeed,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -553,6 +556,7 @@ impl Editor {
             remote_unbalanced: false,
             emptied_tables: EmptiedTables::None,
             block_splice: None,
+            feed: ChangeFeed::default(),
         }
     }
 
@@ -610,6 +614,7 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        self.feed.reset();
     }
 
     /// Forget every undo and redo entry, so a document built with ordinary
@@ -617,6 +622,9 @@ impl Editor {
     /// themselves stay unconfirmed and still sync. An open undo group ends:
     /// what follows is recorded one entry per call.
     pub fn clear_history(&mut self) {
+        if self.history.is_grouping() {
+            self.feed.end();
+        }
         self.history.clear();
         self.typing = None;
     }
@@ -735,6 +743,7 @@ impl Editor {
                         unit_off += ch.len_utf16();
                     }
                     self.patch_structure(from, *del_len_u16, *ins_len_u16, &removed_text, insert);
+                    self.feed.record(from, del_actual, *ins_len_u16);
 
                     sections.push(Section::Replace {
                         insert: insert.clone(),
@@ -2018,6 +2027,7 @@ impl Editor {
         // A caller's own open group already decides what one press undoes.
         let caller_grouping = self.history.is_grouping();
         let generation = self.history.generation();
+        let sent = self.collab.unconfirmed.len();
         self.begin_undo_group();
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         if let Some(s) = shape.filter(|s| s.structural) {
@@ -2025,7 +2035,14 @@ impl Editor {
             self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
         }
         self.end_undo_group();
-        if !caller_grouping {
+        if self.history.is_untracked() {
+            // Nothing was recorded, so there is no entry to merge into. The
+            // user's typing run goes on around the edit as it does around a
+            // peer's, or a host stamping the page would split every word.
+            let live = self.typing.as_ref().is_some_and(|r| r.generation == generation);
+            let steps = self.collab.unconfirmed.get(sent..).unwrap_or_default().to_vec();
+            self.rebase_typing_run(live, &steps);
+        } else if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
         }
         self.doc.len()
@@ -2319,7 +2336,8 @@ impl Editor {
         }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
-        self.history.push_undo(Step::Replace(inv));
+        let link = self.collab.next_replace_serial();
+        self.history.push_undo_linked(Step::Replace(inv), link);
 
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
@@ -2843,7 +2861,8 @@ impl Editor {
         self.history.clear_redo();
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
-        self.history.push_undo(Step::Replace(inv));
+        let link = self.collab.next_replace_serial();
+        self.history.push_undo_linked(Step::Replace(inv), link);
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
         self.local_author = author;
@@ -2874,12 +2893,67 @@ impl Editor {
     /// matching `end_undo_group()` coalesce into a single undo/redo unit —
     /// one `undo()` press unwinds all of them together. Nestable.
     pub fn begin_undo_group(&mut self) {
+        // The outermost group is also one application of the change feed.
+        if !self.history.is_grouping() {
+            self.feed.begin();
+        }
         self.history.begin_group();
     }
 
     /// Close the transaction opened by `begin_undo_group()`.
     pub fn end_undo_group(&mut self) {
+        let open = self.history.is_grouping();
         self.history.end_group();
+        if open && !self.history.is_grouping() {
+            self.feed.end();
+        }
+    }
+
+    /// Until the matching [`Editor::end_untracked`], edits make no undo
+    /// entry and clear no redo, and still reach peers. For a change the
+    /// user did not ask for (a host's autocorrect, a link it resolved, a
+    /// timestamp it stamped): undo then takes back the user's own last
+    /// edit and leaves the host's text in place. The undo and redo entries
+    /// are carried over each such edit as over a peer's. Nestable.
+    pub fn begin_untracked(&mut self) {
+        self.history.begin_untracked();
+        // Entries carried over an edit no longer replay exact inverses, so
+        // undo and redo must rebalance after themselves from here on.
+        self.history_rebased = true;
+    }
+
+    /// Close one [`Editor::begin_untracked`].
+    pub fn end_untracked(&mut self) {
+        self.history.end_untracked();
+    }
+
+    /// The last application that changed the text: one undo group, undo,
+    /// redo or remote batch (see [`crate::feed`]). `seq` is 0 and `changes`
+    /// empty before the first; after `load` or `from_json` `changes` is
+    /// empty and `seq` is one no earlier position can be mapped from.
+    pub fn last_changes(&self) -> Applied {
+        self.feed.last()
+    }
+
+    /// `seq` of [`Editor::last_changes`], without copying its changes.
+    pub fn change_seq(&self) -> u64 {
+        self.feed.seq()
+    }
+
+    /// `positions`, taken when [`Editor::change_seq`] was `since`, moved
+    /// through every text change applied after it. A position on an insert
+    /// ends up after the inserted text with [`Assoc::After`] and before it
+    /// with [`Assoc::Before`]; one inside deleted text collapses to where
+    /// that text was. `None` when the feed no longer reaches back to
+    /// `since`: the caller's positions are then lost and it must take new
+    /// ones.
+    pub fn map_positions(
+        &self,
+        positions: &[usize],
+        since: u64,
+        assoc: Assoc,
+    ) -> Option<Vec<usize>> {
+        self.feed.map(positions, since, assoc)
     }
 
     /// Undo the most recent local group (one or more steps recorded together
@@ -2888,18 +2962,33 @@ impl Editor {
     /// unwinds in the correct order. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
+        self.feed.begin();
+        let caret = self.undo_group();
+        self.feed.end();
+        caret
+    }
+
+    fn undo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_undo()?;
+        let (mut group, undoes): (Vec<Step>, Vec<Option<u64>>) = group.into_iter().rev().unzip();
+        if self.history_rebased {
+            self.lift_table_out_of_rows(&mut group);
+        }
         let scope = self
             .history_rebased
-            .then(|| self.repair_scope(group.iter().rev()))
+            .then(|| self.repair_scope(&group))
             .flatten();
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
-        for step in group.into_iter().rev() {
+        for (step, undoes) in group.into_iter().zip(undoes) {
             let is_text = matches!(step, Step::Replace(_));
+            let link = is_text.then(|| self.collab.next_replace_serial());
+            if let (Some(later), Some(earlier)) = (link, undoes) {
+                self.collab.note_inverse(later, earlier);
+            }
             let (c, redo_step) = self.apply_undo_step(step);
             caret.record(c, is_text);
-            redo_steps.push(redo_step);
+            redo_steps.push((redo_step, link));
         }
         let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
@@ -2914,27 +3003,138 @@ impl Editor {
     /// front-to-back (the order they were originally applied). Returns the
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
+        self.feed.begin();
+        let caret = self.redo_group();
+        self.feed.end();
+        caret
+    }
+
+    fn redo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_redo()?;
+        let (mut group, redoes): (Vec<Step>, Vec<Option<u64>>) = group.into_iter().unzip();
+        if self.history_rebased {
+            self.lift_table_out_of_rows(&mut group);
+        }
         let scope = self
             .history_rebased
             .then(|| self.repair_scope(&group))
             .flatten();
         let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
-        for step in group {
+        for (step, redoes) in group.into_iter().zip(redoes) {
             let is_text = matches!(step, Step::Replace(_));
+            let link = is_text.then(|| self.collab.next_replace_serial());
+            if let (Some(later), Some(earlier)) = (link, redoes) {
+                self.collab.note_inverse(later, earlier);
+            }
             let (c, undo_step) = self.apply_redo_step(step);
             caret.record(c, is_text);
-            undo_steps.push(undo_step);
+            undo_steps.push((undo_step, link));
         }
         self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
         Some(self.repair_structure_after(caret, scope))
     }
 
+    /// An undo or redo that puts a whole table back where a peer's edit has
+    /// since left its place among another table's rows or cells takes it to
+    /// just after that table, where [`Editor::insert_table`] would put a
+    /// new one. `steps` are the entry's, in the order they are about to
+    /// apply.
+    ///
+    /// The place was between two blocks when the entry was recorded. A peer
+    /// who deletes the close before it together with the open after it
+    /// leaves it inside the block before, and when that is a table the
+    /// repair that follows cannot tell the returning table's rows from the
+    /// outer table's own: it hands them over, or drops them if they are
+    /// blank.
+    fn lift_table_out_of_rows(&self, steps: &mut [Step]) {
+        let mut replaces = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, Step::Replace(_)));
+        let (Some((at, Step::Replace(cs))), None) = (replaces.next(), replaces.next()) else {
+            return;
+        };
+        let [Section::Retain(from), Section::Replace {
+            insert,
+            ins_len_u16,
+            del_len_u16: 0,
+            insert_spans,
+            ..
+        }, ..] = &cs.sections[..]
+        else {
+            return;
+        };
+        let (from, len) = (*from, *ins_len_u16);
+        let returns_table = |s: &Step| matches!(s, Step::Block { open_pos, kind: TABLE, .. } if *open_pos == from);
+        if cs.len_before() != self.doc.len()
+            || !insert.starts_with(SENTINEL_OPEN)
+            || !steps[at + 1..].iter().any(returns_table)
+        {
+            return;
+        }
+        let mut to = from;
+        while let Some((open, close)) = self.block_holding(to) {
+            if !matches!(self.blocks.kind_at(open), Some(TABLE | ROW)) {
+                break;
+            }
+            to = close + 1;
+        }
+        if to == from {
+            return;
+        }
+        let mut sections = vec![
+            Section::Retain(to),
+            Section::Replace {
+                insert: insert.clone(),
+                ins_len_u16: len,
+                deleted: String::new(),
+                del_len_u16: 0,
+                deleted_spans: Vec::new(),
+                insert_spans: insert_spans.clone(),
+            },
+        ];
+        if self.doc.len() > to {
+            sections.push(Section::Retain(self.doc.len() - to));
+        }
+        steps[at] = Step::Replace(ChangeSet { sections });
+        // The steps after it name places in the document the table was
+        // going to leave: inside the table they move with it, and what lay
+        // between the old place and the new one is now before the table.
+        let moved = |q: usize| {
+            if q < from {
+                q
+            } else if q < from + len {
+                q + (to - from)
+            } else if q - len < to {
+                q - len
+            } else {
+                q
+            }
+        };
+        for step in &mut steps[at + 1..] {
+            match step {
+                Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
+                    *open_pos = moved(*open_pos);
+                }
+                Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
+                    // By the last unit, so a range ending with the table
+                    // does not end where the text after it went.
+                    if *from < *to {
+                        (*from, *to) = (moved(*from), moved(*to - 1) + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Apply one popped undo-direction step (restoring prior state) and
     /// return the new caret position plus the corresponding redo-direction
-    /// step. Shared by `undo()`'s per-step loop.
+    /// step. Shared by `undo()`'s per-step loop. A `Replace` puts exactly
+    /// one `Replace` on the unconfirmed list, which is what lets the caller
+    /// link the step returned here to it.
     fn apply_undo_step(&mut self, step: Step) -> (usize, Step) {
         match step {
             Step::Replace(inv) => {
@@ -3584,7 +3784,7 @@ impl Editor {
     /// confirming from there instead of replaying the whole log.
     pub fn collab_join(&mut self, version: u64) {
         self.collab.version = version;
-        self.collab.unconfirmed.clear();
+        self.collab.discard();
     }
 
     pub fn collab_sendable(&self) -> Option<Sendable> {
@@ -3633,7 +3833,13 @@ impl Editor {
             && !self.remote_unbalanced)
             .then(|| self.repair_scope(&batch.changes))
             .map(|s| s.map(|s| (s.from, (s.to as isize + s.delta) as usize)));
+        if !own {
+            self.feed.begin_remote();
+        }
         let mapped = self.collab_receive_checked(batch, own, positions);
+        if !own {
+            self.feed.end_remote();
+        }
         if let Some(window) = window {
             self.remote_unbalanced = self.needs_structure_repair(window);
         } else if self.remote_unbalanced {
@@ -3658,8 +3864,7 @@ impl Editor {
     fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
-            let drop = n.min(self.collab.unconfirmed.len());
-            self.collab.unconfirmed.drain(0..drop);
+            self.collab.confirm(n);
             self.collab.version += n as u64;
             self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
@@ -3683,9 +3888,14 @@ impl Editor {
 
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
-        let (u_new, r_applied) =
-            crate::step::rebase_lists(&self.collab.unconfirmed, &batch.changes, false);
-        self.collab.unconfirmed = u_new;
+        let first_serial = self.collab.first_replace_serial();
+        let (u_new, r_applied, cuts) = crate::step::rebase_lists_cuts(
+            &self.collab.unconfirmed,
+            &batch.changes,
+            false,
+            &self.collab.inverses(),
+        );
+        self.collab.set_rebased(u_new);
         let scope = if had_unconfirmed {
             self.repair_scope(&r_applied)
         } else {
@@ -3720,7 +3930,12 @@ impl Editor {
             }
             applied.push(filled);
         }
-        self.history.rebase_over(&applied);
+        // An undo entry whose step is still unconfirmed gives up the text
+        // this batch deleted too, or both sides' undo would bring it back.
+        self.history.rebase_over_cut(&applied, &|link| {
+            let cut = cuts.get(usize::try_from(link.checked_sub(first_serial)?).ok()?)?;
+            (!cut.is_empty()).then_some(cut.as_slice())
+        });
         self.history_rebased = true;
         may_unbalance |= applied.iter().any(moves_sentinels);
         let mut repaired = false;

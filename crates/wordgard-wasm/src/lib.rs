@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use serde::ser::SerializeTuple;
 use serde::{Serialize, Serializer};
 use wasm_bindgen::prelude::*;
-use wordgard_core::{AuthorId, Batch, Editor, MarkAttrs};
+use wordgard_core::{block, marks, Assoc};
+use wordgard_core::{AuthorId, Batch, Editor, MarkAttrs, Marks};
 
 // Wire structs pin the JS-facing field names (camelCase) independently of
 // core's internal serde naming.
@@ -53,6 +54,22 @@ struct WireLogEntry {
     del_len: u32,
     preview: String,
     kind: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireApplied {
+    seq: f64,
+    remote: bool,
+    changes: Vec<WireTextChange>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireTextChange {
+    from: u32,
+    del_len: u32,
+    ins_len: u32,
 }
 
 #[derive(Serialize)]
@@ -104,6 +121,12 @@ impl WgEditor {
         self.inner.load(text, author);
     }
 
+    /// Replace `[from, to)` with `text` and return the new document length.
+    /// The range is never refused: each end is clamped into the document
+    /// and moved off the middle of a surrogate pair, a `to` before `from`
+    /// becomes `from`, and a range that takes half of a block boundary is
+    /// widened until the blocks balance. An edit that then changes nothing
+    /// records nothing; `lastChanges()` says what one did change.
     /// `marks`: omitted/negative = inherit from the character left of the
     /// insertion point; >= 0 = exact mark bits for the inserted text.
     /// `attrs`: omitted/null = inherit valued marks as `markAttrsAt` reports;
@@ -141,8 +164,11 @@ impl WgEditor {
 
     /// Set (`value` a string) or remove (`value` null) valued inline mark
     /// `key` (link, color, highlight, font, size) over `[from, to)` as one
-    /// undo press. Unknown keys and invalid values are ignored; a link
-    /// with a javascript:, vbscript: or data: scheme counts as invalid.
+    /// undo press. Returns false, changing nothing, for an unknown key or
+    /// an invalid value; a link with a javascript:, vbscript: or data:
+    /// scheme counts as invalid. True otherwise, also when the range
+    /// already had the value or is empty once clamped as `applyEdit`
+    /// clamps it.
     #[wasm_bindgen(js_name = setMarkAttr)]
     pub fn set_mark_attr(
         &mut self,
@@ -152,10 +178,14 @@ impl WgEditor {
         value: Option<String>,
         author: AuthorId,
         time_ms: f64,
-    ) -> u32 {
+    ) -> bool {
         let value = value.as_deref();
-        self.inner
-            .set_mark_attr(from as usize, to as usize, key, value, author, time_ms) as u32
+        let allowed = marks::attr::known(key) && value.map_or(true, |v| marks::attr::valid(key, v));
+        if allowed {
+            self.inner
+                .set_mark_attr(from as usize, to as usize, key, value, author, time_ms);
+        }
+        allowed
     }
 
     /// Valued marks text typed at `pos` would take on, as `{ key: value }`.
@@ -165,10 +195,17 @@ impl WgEditor {
         to_js_obj(&self.inner.mark_attrs_at(pos as usize))
     }
 
-    /// Set/clear one mark bit over `[from, to)`.
+    /// Set/clear one mark bit over `[from, to)`. Returns false, changing
+    /// nothing, when `mark` is 0 or has a bit that is no mark; true
+    /// otherwise, also when the range already was that way or is empty
+    /// once clamped.
     #[wasm_bindgen(js_name = toggleMark)]
-    pub fn toggle_mark(&mut self, from: u32, to: u32, mark: u8, on: bool, author: AuthorId, time_ms: f64) {
-        self.inner.toggle_mark(from as usize, to as usize, mark, on, author, time_ms);
+    pub fn toggle_mark(&mut self, from: u32, to: u32, mark: u8, on: bool, author: AuthorId, time_ms: f64) -> bool {
+        let known = mark != 0 && mark & !Marks::ALL == 0;
+        if known {
+            self.inner.toggle_mark(from as usize, to as usize, mark, on, author, time_ms);
+        }
+        known
     }
 
     #[wasm_bindgen(js_name = marksAt)]
@@ -305,6 +342,9 @@ impl WgEditor {
 
     /// `setBlockAttr` on the single block at flat `index`, containers
     /// included: table geometry (colwidths, colspan, rowspan) lives there.
+    /// Returns false, changing nothing, for an unknown key, an invalid
+    /// value or an `index` past the last block; true otherwise, also when
+    /// the block already had the value.
     #[wasm_bindgen(js_name = setBlockAttrAt)]
     pub fn set_block_attr_at(
         &mut self,
@@ -313,10 +353,16 @@ impl WgEditor {
         value: Option<String>,
         author: AuthorId,
         time_ms: f64,
-    ) {
+    ) -> bool {
         let value = value.as_deref();
-        self.inner
-            .set_block_attr_at(index as usize, key, value, author, time_ms);
+        let allowed = block::attr::known(key)
+            && value.map_or(true, |v| block::attr::valid(key, v))
+            && (index as usize) < self.inner.block_count();
+        if allowed {
+            self.inner
+                .set_block_attr_at(index as usize, key, value, author, time_ms);
+        }
+        allowed
     }
 
     /// Attributes of the block at flat `index`, as `{ key: value }`.
@@ -728,5 +774,90 @@ impl WgEditor {
     #[wasm_bindgen(js_name = clearHistory)]
     pub fn clear_history(&mut self) {
         self.inner.clear_history();
+    }
+}
+
+// The host API: what changed, and edits undo skips.
+#[wasm_bindgen]
+impl WgEditor {
+    /// The last application that changed the text, as
+    /// `{ seq, remote, changes: [{ from, delLen, insLen }] }`. One
+    /// application is one undo group (so one ungrouped `applyEdit` or table
+    /// op), one `undo()`, one `redo()` or one remote batch with the repair
+    /// it needed, and `seq` goes up by one for each. Every change is over
+    /// the document as the one before it left it, so applying them in
+    /// order moves a position from before the application to after it.
+    /// Marks, kinds and attributes move no position and are not reported.
+    ///
+    /// Reading this closes the application: what an undo group still open
+    /// changes afterwards is reported as the next one. Before the first
+    /// change, and after `load` or `fromJSON`, `changes` is empty.
+    #[wasm_bindgen(js_name = lastChanges)]
+    pub fn last_changes(&self) -> Result<JsValue, JsError> {
+        let last = self.inner.last_changes();
+        let change = |c: &wordgard_core::TextChange| WireTextChange {
+            from: c.from as u32,
+            del_len: c.del_len as u32,
+            ins_len: c.ins_len as u32,
+        };
+        to_js(&WireApplied {
+            seq: last.seq as f64,
+            remote: last.remote,
+            changes: last.changes.iter().map(change).collect(),
+        })
+    }
+
+    /// `seq` of `lastChanges()` without building the object: read it when
+    /// taking positions, pass it to `mapPositions` later.
+    #[wasm_bindgen(js_name = changeSeq)]
+    pub fn change_seq(&self) -> f64 {
+        self.inner.change_seq() as f64
+    }
+
+    /// `positions`, taken when `changeSeq()` was `sinceSeq`, moved through
+    /// every text change applied since: local edits, undo, redo, repairs
+    /// and remote batches alike. A position on an insert ends up after the
+    /// inserted text, or before it when `assoc` is negative (use that for
+    /// the end of a range that should not grow); one inside deleted text
+    /// collapses to where the text was. Returns a `Uint32Array`, or null
+    /// when `sinceSeq` is older than the window the editor keeps (about a
+    /// thousand applications), was never given out, or predates
+    /// `load`/`fromJSON`: the positions cannot be recovered and must be
+    /// taken again.
+    #[wasm_bindgen(js_name = mapPositions)]
+    pub fn map_positions(&self, positions: Vec<u32>, since_seq: f64, assoc: Option<i32>) -> JsValue {
+        // `Option<Vec<u32>>` would cross as undefined; hosts test for null.
+        if !(since_seq >= 0.0 && since_seq.fract() == 0.0) {
+            return JsValue::NULL;
+        }
+        let positions: Vec<usize> = positions.into_iter().map(|p| p as usize).collect();
+        let assoc = if assoc.is_some_and(|a| a < 0) {
+            Assoc::Before
+        } else {
+            Assoc::After
+        };
+        match self.inner.map_positions(&positions, since_seq as u64, assoc) {
+            Some(mapped) => {
+                let mapped: Vec<u32> = mapped.into_iter().map(|p| p as u32).collect();
+                js_sys::Uint32Array::from(&mapped[..]).into()
+            }
+            None => JsValue::NULL,
+        }
+    }
+
+    /// Until the matching `endUntracked()`, edits make no undo entry and
+    /// clear no redo, and still sync to peers. For a change the user did
+    /// not ask for: `undo()` then takes back the user's own last edit and
+    /// leaves this one in place. Nestable. Call `view.refresh()` (or map
+    /// the view's positions with `mapPositions`) after editing past a view.
+    #[wasm_bindgen(js_name = beginUntracked)]
+    pub fn begin_untracked(&mut self) {
+        self.inner.begin_untracked();
+    }
+
+    /// Close one `beginUntracked()`.
+    #[wasm_bindgen(js_name = endUntracked)]
+    pub fn end_untracked(&mut self) {
+        self.inner.end_untracked();
     }
 }

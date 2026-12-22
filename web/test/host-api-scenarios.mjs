@@ -1,0 +1,286 @@
+// Host API scenarios shared by the mock suite (web/test/host-api.test.mjs)
+// and the wasm suite (crates/wordgard-wasm/tests-node/host-api.test.mjs):
+// the change feed (lastChanges, mapPositions), untracked edits and the
+// setters that say whether they applied. Each runs against one backend's
+// { WgEditor } and returns what a host would read, with positions relative
+// to a block's content start, so the core's sentinel tokens and the mock's
+// newlines cannot show through and both are held to one `expected`.
+import { at } from './formatting-scenarios.mjs';
+
+const editor = (WgEditor, text) => {
+  const e = new WgEditor();
+  e.load(text, 0);
+  return e;
+};
+// Block `i`'s text.
+const text = (e, i = 0) => e.blocks(i, i + 1)[0].text;
+// `changes` with `from` relative to block 0's content start.
+const rel = (e, changes) => changes.map((c) => ({ ...c, from: c.from - at(e, 0) }));
+const send = (from, to) => {
+  const s = from.collabSendable();
+  to.collabReceive(s.batch, false, []);
+  from.collabReceive(s.batch, true, []);
+};
+
+export const scenarios = [
+  {
+    name: "typing 'ab' at 3 is reported as one change",
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello world');
+      const seq = e.changeSeq();
+      const fresh = e.lastChanges();
+      e.applyEdit(at(e, 0, 3), at(e, 0, 3), 'ab', 1, 0);
+      const typed = e.lastChanges();
+      // Marks and kinds move no position, so they are no application.
+      e.toggleMark(at(e, 0, 1), at(e, 0, 4), 1, true, 1, 1);
+      e.setBlockKind(at(e, 0), at(e, 0), 1, 1, 2);
+      const after = e.lastChanges();
+      e.applyEdit(at(e, 0, 1), at(e, 0, 3), '\u{1F600}', 1, 3);
+      return {
+        fresh: [fresh.seq - seq, fresh.remote, fresh.changes],
+        typed: [typed.seq - seq, typed.remote, rel(e, typed.changes)],
+        unchanged: after.seq - seq,
+        astral: rel(e, e.lastChanges().changes),
+        seq: e.changeSeq() - seq,
+      };
+    },
+    expected: {
+      fresh: [0, false, []],
+      typed: [1, false, [{ from: 3, delLen: 0, insLen: 2 }]],
+      unchanged: 1,
+      astral: [{ from: 1, delLen: 2, insLen: 2 }],
+      seq: 2,
+    },
+  },
+  {
+    name: 'mapPositions carries a range over an insert, a delete, an undo and a redo',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello brave world');
+      const seq = e.changeSeq();
+      const range = [at(e, 0, 7), at(e, 0, 12)];
+      const map = (since = seq, assoc) => {
+        const out = e.mapPositions(range, since, assoc);
+        return out && Array.from(out, (p) => p - at(e, 0));
+      };
+      e.applyEdit(at(e, 0), at(e, 0), 'abcd', 1, 0);
+      const inserted = map();
+      e.applyEdit(at(e, 0, 9), at(e, 0, 13), '', 1, 1);
+      const deleted = map();
+      e.undo();
+      e.undo();
+      const undone = map();
+      e.redo();
+      const redone = map();
+      const now = e.changeSeq();
+      // An insert exactly on the range's end: after it, or before when asked.
+      e.applyEdit(at(e, 0, redone[1]), at(e, 0, redone[1]), 'xy', 1, 2);
+      return {
+        inserted,
+        deleted,
+        undone,
+        redone,
+        same: map(e.changeSeq()),
+        onInsert: [map()[1] - redone[1], map(seq, -1)[1] - redone[1], now - seq],
+        never: [map(e.changeSeq() + 1), map(-1), map(1.5)],
+      };
+    },
+    expected: {
+      inserted: [11, 16],
+      deleted: [9, 12],
+      // The first position sat in the deleted text, so it stays where that
+      // collapsed to when the undo brings the text back.
+      undone: [9, 12],
+      redone: [13, 16],
+      same: [7, 12],
+      onInsert: [2, 0, 5],
+      never: [null, null, null],
+    },
+  },
+  {
+    name: 'a remote batch is one application marked remote',
+    run({ WgEditor }) {
+      const a = editor(WgEditor, 'one\ntwo');
+      const b = editor(WgEditor, 'one\ntwo');
+      b.applyEdit(at(b, 0), at(b, 0), 'X', 2, 0);
+      b.applyEdit(at(b, 1), at(b, 1, 1), '\u{1F600}', 2, 1);
+      const seq = a.changeSeq();
+      const anchor = at(a, 1, 1);
+      send(b, a);
+      const last = a.lastChanges();
+      const moved = a.mapPositions([anchor], seq)[0] - at(a, 1);
+      // Our own batch coming back changes nothing here.
+      a.applyEdit(at(a, 0), at(a, 0), 'Y', 1, 2);
+      const local = a.changeSeq();
+      const s = a.collabSendable();
+      a.collabReceive(s.batch, true, []);
+      return {
+        remote: [last.seq - seq, last.remote, last.changes.length],
+        moved,
+        own: [a.changeSeq() - local, a.lastChanges().remote],
+        text: [text(a, 0), text(a, 1)],
+      };
+    },
+    expected: { remote: [1, true, 2], moved: 2, own: [0, false], text: ['YXone', '\u{1F600}wo'] },
+  },
+  {
+    name: 'an undo group, an undo and a redo are one application each, closed once read',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'abcdef');
+      const seq = e.changeSeq();
+      e.beginUndoGroup();
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'X', 1, 0);
+      e.applyEdit(at(e, 0, 4), at(e, 0, 4), 'YY', 1, 1);
+      e.endUndoGroup();
+      const group = [e.changeSeq() - seq, rel(e, e.lastChanges().changes)];
+      e.undo();
+      const undo = [e.changeSeq() - seq, rel(e, e.lastChanges().changes)];
+      e.redo();
+      const redo = [e.changeSeq() - seq, rel(e, e.lastChanges().changes)];
+      e.beginUndoGroup();
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'a', 1, 2);
+      const seen = e.lastChanges().seq;
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'b', 1, 3);
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'c', 1, 4);
+      e.endUndoGroup();
+      const rest = e.lastChanges();
+      return {
+        group,
+        undo,
+        redo,
+        rest: [rest.seq - seen, rest.changes.length],
+        mapped: e.mapPositions([at(e, 0, 2)], seen)[0] - at(e, 0),
+      };
+    },
+    expected: {
+      group: [1, [{ from: 1, delLen: 0, insLen: 1 }, { from: 4, delLen: 0, insLen: 2 }]],
+      undo: [2, [{ from: 4, delLen: 2, insLen: 0 }, { from: 1, delLen: 1, insLen: 0 }]],
+      redo: [3, [{ from: 1, delLen: 0, insLen: 1 }, { from: 4, delLen: 0, insLen: 2 }]],
+      rest: [1, 2],
+      mapped: 4,
+    },
+  },
+  {
+    name: 'a seq from before a load, or older than the window, maps to null',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello');
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'a', 1, 0);
+      const before = e.changeSeq();
+      e.load('other', 0);
+      const loaded = [e.mapPositions([2], before), e.lastChanges().changes, e.changeSeq() > before];
+      const seq = e.changeSeq();
+      for (let i = 0; i < 1100; i++) e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'a', 1, i);
+      const p = at(e, 0, 1);
+      return {
+        loaded,
+        old: e.mapPositions([p], seq),
+        kept: e.mapPositions([p], e.changeSeq() - 1000)[0] - p,
+      };
+    },
+    expected: { loaded: [null, [], true], old: null, kept: 1000 },
+  },
+  {
+    name: 'undo skips an untracked edit and takes the user\'s edit before it',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello world');
+      e.applyEdit(at(e, 0, 11), at(e, 0, 11), ' again', 1, 0);
+      const step = e.undoStep();
+      e.beginUntracked();
+      e.applyEdit(at(e, 0), at(e, 0), '\u{1F600}[auto] ', 1, 1);
+      e.endUntracked();
+      const both = text(e);
+      const entry = e.undoStep() === step;
+      const caret = e.undo() - at(e, 0);
+      const undone = text(e);
+      const more = e.canUndo();
+      e.redo();
+      return { both, entry, caret, undone, more, redone: text(e) };
+    },
+    expected: {
+      both: '\u{1F600}[auto] hello world again',
+      entry: true,
+      caret: 20,
+      undone: '\u{1F600}[auto] hello world',
+      more: false,
+      redone: '\u{1F600}[auto] hello world again',
+    },
+  },
+  {
+    name: 'an untracked edit keeps redo, reaches peers and takes typed text out of its entry',
+    run({ WgEditor }) {
+      const a = editor(WgEditor, 'hello world');
+      const b = editor(WgEditor, 'hello world');
+      a.applyEdit(at(a, 0, 11), at(a, 0, 11), '!', 1, 0);
+      a.undo();
+      a.beginUntracked();
+      a.beginUntracked();
+      a.applyEdit(at(a, 0), at(a, 0), '>> ', 1, 1);
+      a.endUntracked();
+      a.applyEdit(at(a, 0, 3), at(a, 0, 4), '', 1, 2);
+      a.endUntracked();
+      const can = [a.canUndo(), a.canRedo()];
+      a.redo();
+      const redone = text(a);
+      send(a, b);
+      const peer = [text(b), a.docHash() === b.docHash()];
+      // The host deletes half of what the user typed: one undo takes the rest.
+      a.applyEdit(at(a, 0, 3), at(a, 0, 3), 'XY', 1, 3);
+      a.beginUntracked();
+      a.applyEdit(at(a, 0, 4), at(a, 0, 5), '', 1, 4);
+      a.endUntracked();
+      const cut = text(a);
+      a.undo();
+      return { can, redone, peer, cut, undone: text(a) };
+    },
+    expected: {
+      can: [false, true],
+      redone: '>> ello world!',
+      peer: ['>> ello world!', true],
+      cut: '>> Xello world!',
+      undone: '>> ello world!',
+    },
+  },
+  {
+    name: 'setters say whether they applied, and applyEdit clamps instead of refusing',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello');
+      const [from, to] = [at(e, 0), at(e, 0, 5)];
+      const steps = () => e.collabSendable()?.batch.changes.length ?? 0;
+      const refused = [
+        e.setMarkAttr(from, to, 'nope', 'x', 1, 0),
+        e.setMarkAttr(from, to, 'link', 'javascript:alert(1)', 1, 0),
+        e.toggleMark(from, to, 128, true, 1, 0),
+        e.toggleMark(from, to, 0, true, 1, 0),
+        e.toggleMark(from, to, 1 | 128, true, 1, 0),
+        e.setBlockAttrAt(0, 'nope', 'x', 1, 0),
+        e.setBlockAttrAt(0, 'align', 'sideways', 1, 0),
+        e.setBlockAttrAt(99, 'align', 'center', 1, 0),
+      ];
+      const nothing = [steps(), e.canUndo(), e.marksAt(from + 1), e.blockAttrs(0)];
+      const applied = [
+        e.setMarkAttr(from, to, 'color', 'red', 1, 1),
+        e.setMarkAttr(from, to, 'color', 'red', 1, 2),
+        e.setMarkAttr(from, to, 'color', null, 1, 3),
+        e.setMarkAttr(to, to, 'color', 'red', 1, 4),
+        e.toggleMark(from, to, 1, true, 1, 5),
+        e.toggleMark(from, to, 1, true, 1, 6),
+        e.toggleMark(to, to, 2, true, 1, 7),
+        e.setBlockAttrAt(0, 'align', 'center', 1, 8),
+        e.setBlockAttrAt(0, 'align', 'center', 1, 9),
+        e.setBlockAttrAt(0, 'align', null, 1, 10),
+      ];
+      // Past the end and back to front: clamped, never refused.
+      const len = e.len();
+      const grew = e.applyEdit(len + 50, len + 90, 'x', 1, 11) - len;
+      const clamped = e.lastChanges().changes.length;
+      return { refused, nothing, applied, grew, clamped, text: text(e).replace('x', '') };
+    },
+    expected: {
+      refused: [false, false, false, false, false, false, false, false],
+      nothing: [0, false, 0, {}],
+      applied: [true, true, true, true, true, true, true, true, true, true],
+      grew: 1,
+      clamped: 1,
+      text: 'hello',
+    },
+  },
+];
