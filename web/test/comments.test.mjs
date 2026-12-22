@@ -4,6 +4,7 @@ import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, PARAGRAPH } from '../src/dom/model.js';
 import {
   CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, isThreadId,
+  AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
 import { markAttrValid, markAttrInclusive } from '../src/format-attrs.js';
 import { rangeToClipIR } from '../src/clipboard-paste.js';
@@ -69,10 +70,25 @@ describe('CommentStore', () => {
     assert.equal(b.list().length, 0);
     assert.equal(b.list({ resolved: true }).length, 1);
     a.setDeleted('c1', true);
-    assert.equal(b.get('c1').deleted, true);
-    assert.equal(b.list({ resolved: true }).length, 0);
+    assert.equal(b.get('c1'), null, 'a peer has no undo that needs it');
+    assert.deepEqual(a.snapshot().threads, [], 'nor does a saved document');
     a.setDeleted('c1', false);
-    assert.equal(b.get('c1').deleted, false);
+    assert.deepEqual(b.snapshot(), a.snapshot());
+    assert.equal(b.get('c1').replies[0].text, 'agreed');
+  });
+
+  test('a peer that deleted the same thread keeps its own copy for its own undo', () => {
+    const a = new CommentStore();
+    const b = new CommentStore();
+    a.addThread({ id: 'c1', author: me, text: 'x', time: 1 });
+    b.merge(a.snapshot().threads);
+    b.setDeleted('c1', true);
+    assert.ok(!b.apply({ op: 'delete', id: 'c1', value: true }));
+    assert.ok(b.setDeleted('c1', false));
+    a.setDeleted('c1', true);
+    a.dropDeleted();
+    assert.equal(a.threads.size, 0);
+    assert.ok(!a.apply({ op: 'delete', id: 'c1', value: false, thread: { id: 'c1', text: '' } }), 'a bad thread is refused');
   });
 
   test('applying an op twice, or one for an unknown thread, changes nothing', () => {
@@ -161,6 +177,15 @@ for (const { name, WgEditor } of backends) {
       assert.equal(valuesPerLeaf(e)[0][7], 'c2');
     });
 
+    test('a comment inside one table cell is found', () => {
+      const e = seeded(WgEditor);
+      e.insertTable(0, 2, 2, 1, 0);
+      const at = leaves(e)[1].start;
+      e.applyEdit(at, at, 'in a \u{1F600} cell', 1, 0);
+      assert.ok(addAnchor(ctxOf(e), at + 5, at + 7, 'c1'));
+      assert.equal(scanAnchors(e).get('c1').quote, '\u{1F600}');
+    });
+
     test('removing a comment that spans runs is one undo step', () => {
       const e = seeded(WgEditor);
       const [l0] = leaves(e);
@@ -203,6 +228,99 @@ for (const { name, WgEditor } of backends) {
       assert.equal(scanAnchors(e).has('c1'), false);
       e.undo();
       assert.equal(scanAnchors(e).get('c1').quote, 'beta');
+    });
+
+    test('an AnchorIndex kept through random edits equals a fresh scan', () => {
+      const plain = (anchors) => [...anchors.values()]
+        .map(({ id, from, to, idx, ranges, quote }) => ({ id, from, to, idx, ranges, quote }))
+        .sort((a, b) => (a.id < b.id ? -1 : 1));
+      let seed = 7;
+      const rnd = (n) => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % n;
+      };
+      const texts = ['', 'x', 'a\nb', '\u{1F680}', 'more text'];
+      for (let round = 0; round < 25; round++) {
+        const e = seeded(WgEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
+        const peer = seeded(WgEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
+        const ctx = ctxOf(e);
+        const index = new AnchorIndex(e, COMMENT_KEY, { ids: commentIds });
+        index.update();
+        // Leaf edges and character starts only: the core snaps the rest, and
+        // the mock does not.
+        const spot = (ed) => {
+          const row = leaves(ed)[rnd(leaves(ed).length)];
+          const chars = [...row.text.slice(0, row.len)];
+          return row.start + chars.slice(0, rnd(chars.length + 1)).join('').length;
+        };
+        for (let step = 0; step < 30; step++) {
+          const [a, b] = [spot(e), spot(e)].sort((x, y) => x - y);
+          const what = rnd(9);
+          if (what < 3) e.applyEdit(a, what ? a : b, texts[rnd(texts.length)], 1, step * 1000);
+          else if (what < 5) addAnchor(ctx, a, b, `c${rnd(4)}`);
+          else if (what === 5) removeAnchor(ctx, `c${rnd(4)}`);
+          else if (what === 6) e.undo();
+          else if (what === 7) e.redo();
+          // The mock can leave a cell outside its table when tables, undo and
+          // a peer mix, and has no position map for one.
+          else if (rnd(3) === 0 && name === 'wasm') e.insertTable(a, 2, 2, 1, step * 1000);
+          else {
+            const at = spot(peer);
+            peer.applyEdit(at, at, 'peer', 2, step * 1000);
+            for (const [from, to] of [[e, peer], [peer, e]]) {
+              const s = from.collabSendable();
+              if (!s) continue;
+              from.collabReceive(s.batch, true, []);
+              to.collabReceive(s.batch, false, []);
+            }
+          }
+          // Several edits can go by between two updates.
+          if (rnd(3)) assert.ok(index.update());
+        }
+        index.update();
+        assert.deepEqual(plain(index.anchors), plain(scanAnchors(e)), `round ${round}`);
+      }
+    });
+
+    test('an AnchorIndex reads only what an edit touched, and starts again after a load', () => {
+      const e = seeded(WgEditor, Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\n'));
+      const rows = leaves(e);
+      addAnchor(ctxOf(e), rows[2000].start, rows[2000].start + 4, 'c1');
+      const index = new AnchorIndex(e, COMMENT_KEY, { ids: commentIds, pacer: { due: () => false, reset() {} } });
+      index.update();
+      let read = 0;
+      const blocks = e.blocks;
+      e.blocks = function (from, to) {
+        read += to - from;
+        return blocks.call(this, from, to);
+      };
+      e.applyEdit(rows[5].start, rows[5].start, 'a\nb', 1, 0);
+      assert.ok(index.update());
+      assert.ok(read < 20, `${read} blocks read`);
+      const a = index.anchors.get('c1');
+      const shift = leaves(e)[2001].start - rows[2000].start;
+      assert.deepEqual([a.from, a.idx], [rows[2000].start + shift, 2001]);
+      e.load('nothing here', 0);
+      assert.ok(index.update());
+      assert.equal(index.anchors.size, 0);
+    });
+
+    test('a long scan runs in slices, reads what was just edited first and says when it is done', async () => {
+      const e = seeded(WgEditor, Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n'));
+      const rows = leaves(e);
+      const ctx = ctxOf(e);
+      addAnchor(ctx, rows[1900].start, rows[1900].start + 4, 'far');
+      let ready = 0;
+      const index = new AnchorIndex(e, COMMENT_KEY, { ids: commentIds, onReady: () => ready++, pacer: { due: () => true, reset() {} } });
+      assert.equal(index.update(), false);
+      addAnchor(ctx, rows[1000].start, rows[1000].start + 4, 'near');
+      assert.equal(index.update(), false);
+      assert.deepEqual([...index.anchors.keys()], ['near']);
+      e.applyEdit(rows[0].start, rows[0].start, 'typed while it reads ', 1, 0);
+      await new Promise((r) => { const poll = () => (index.ready ? r() : setTimeout(poll, 1)); poll(); });
+      assert.equal(ready, 1);
+      assert.deepEqual([...index.anchors.keys()], ['near', 'far']);
+      assert.equal(index.anchors.get('far').from, scanAnchors(e).get('far').from);
     });
 
     test('rewriteComments reports no change when nothing differs', () => {

@@ -11,7 +11,9 @@
 // block the view has not rendered (a virtualized window) still gets a card,
 // at the height the view estimates for that block.
 import { addHook } from './view-hooks.js';
-import { CommentStore, commentIds, scanAnchors, addAnchor, removeAnchor, newThreadId, layoutCards } from './comments-core.js';
+import {
+  COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId, layoutCards,
+} from './comments-core.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 120;
@@ -57,12 +59,11 @@ export class Comments {
     this.active = null;
     this.pending = null;
     this.showResolved = false;
-    this.anchors = new Map();
+    this.index = null;
     this.cards = new Map();
     this.heights = new Map();
     this._unhooks = [];
     this._raf = 0;
-    this._dirty = true;
     this._button = null;
     store.onChange(() => this._schedule());
   }
@@ -71,7 +72,9 @@ export class Comments {
   attach(view) {
     this.detach();
     this.view = view;
-    this._dirty = true;
+    // The undo history that could bring them back went with the last view.
+    this.store.dropDeleted();
+    this.index = new AnchorIndex(view.editor, COMMENT_KEY, { ids: commentIds, onReady: () => this._schedule() });
     const doc = view.doc;
     this.doc = doc;
     this.page = view.root.parentElement;
@@ -92,7 +95,6 @@ export class Comments {
 
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
-      this._dirty = true;
       if (this.pending && ev?.kind !== 'comment') this.cancel();
       if (ev?.kind === 'undo') this._revive = true;
       this._schedule();
@@ -107,16 +109,8 @@ export class Comments {
 
     // Remote edits move the range a composer is open on, the way they move
     // the view's own selection.
-    // The anchor scan walks the whole document, so it reruns only after the
-    // document may have changed, not on every scroll-driven render.
-    const origRefresh = view.refresh;
-    view.refresh = () => {
-      this._dirty = true;
-      return origRefresh.call(view);
-    };
     const orig = view.applyRemote;
     view.applyRemote = (batch, own, extra = []) => {
-      this._dirty = true;
       if (!this.pending) return orig.call(view, batch, own, extra);
       const out = orig.call(view, batch, own, [...extra, this.pending.from, this.pending.to]);
       const n = extra.length;
@@ -125,7 +119,6 @@ export class Comments {
     };
     this._unhooks.push(() => {
       delete view.applyRemote;
-      delete view.refresh;
     });
 
     const keydown = (e) => {
@@ -166,6 +159,8 @@ export class Comments {
     this.scroller?.classList.remove('wg-has-comments');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
+    this.index?.dispose();
+    this.index = null;
     this.view = null;
     this.pending = null;
   }
@@ -252,12 +247,18 @@ export class Comments {
     return this.store.setResolved(id, resolved);
   }
 
+  // id -> where its text is (see AnchorIndex).
+  get anchors() {
+    return this.index?.anchors ?? new Map();
+  }
+
   // One undo step removes the highlight everywhere the thread sits; undoing
   // it brings the anchor back and, through _revive, the thread.
   remove(id) {
     const view = this.view;
     if (!view) return false;
-    view.command((ctx, f, t, sel) => (removeAnchor(ctx, id) ? sel : null), 'comment');
+    const anchor = this.index.update() ? this.anchors.get(id) ?? null : undefined;
+    view.command((ctx, f, t, sel) => (removeAnchor(ctx, id, anchor) ? sel : null), 'comment');
     this.store.setDeleted(id, true);
     if (this.active === id) this.active = null;
     this.refresh();
@@ -317,6 +318,7 @@ export class Comments {
     }
     // Not rendered (virtualized): moving the caret there renders it, and the
     // next refresh finishes the scroll once the span exists.
+    this.index.update();
     const a = this.anchors.get(id);
     if (!a) return;
     this._revealId = id;
@@ -382,12 +384,11 @@ export class Comments {
     if (!view) return;
     this._raf && this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
-    if (!this.store.threads.size) this.anchors = new Map();
-    else if (this._dirty) {
-      this._dirty = false;
-      this.anchors = scanAnchors(view.editor);
-    }
-    if (this._revive) {
+    // With no threads there is nothing to place, and a document nobody
+    // comments on is never read.
+    if (!this.store.threads.size) this.index.track();
+    else if (!this.index.update() && this.cards.size && !this.pending) return; // what shows stays until the scan is done
+    if (this._revive && this.index.ready) {
       this._revive = false;
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
     }

@@ -133,3 +133,16 @@ test('text after a nested table reports and relayouts the block that owns it', (
   assert.equal(local.blocks(0, 1)[0].text, 'hellXYo');
   assert.ok(!v._layoutCache.has(0), 'local');
 });
+
+test('touchedSince names the text that changed since it was last asked', () => {
+  const e = new WgEditor();
+  e.load('one\ntwo', 0);
+  const [seq, ...unknown] = e.touchedSince(0);
+  assert.equal(unknown.length, 0);
+  e.applyEdit(2, 2, '\u{1F600}', 1, 0);
+  e.setMarkAttr(4, 5, 'comment', 'c1', 1, 0);
+  const [now, ...splice] = e.touchedSince(seq);
+  assert.deepEqual(splice, [2, 1, 3]);
+  e.undo();
+  assert.deepEqual(e.touchedSince(now).slice(1), [4, 1, 1]);
+});
