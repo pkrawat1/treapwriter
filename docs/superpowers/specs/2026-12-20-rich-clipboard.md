@@ -17,7 +17,7 @@ the wrong blocks with the real core (which writes two sentinels per break).
 ## IR
 
 A block may carry `attrs` (indent, align, checked, lang), an `image`
-(`{src, alt, width}`) or a `table` (`{rows, colwidths}`); a run may carry
+(`{src, alt, width}`) or a `table` (`{rows, colwidths, headerrow}`); a run may carry
 `attrs` (link, color, highlight, font, size). A block with `kind`
 undefined takes the kind of the block it lands in: that is how plain text
 pasted into a list stays a list and into code stays code.
@@ -37,6 +37,17 @@ nested `ul`/`ol` from the indent attribute, task lists in Tiptap's
 highlight, font and size. A `<meta name="generator" content="wordgard">`
 marks it as ours. The plain text reads like Markdown.
 
+HTML collapses spaces, so runs of them and spaces at a line's edge go out as
+alternating no-break spaces, and tabs in a `white-space:pre` span. Our own
+paste turns no-break spaces back into spaces; the ones the author typed sit
+in a `data-wg-nbsp` span, which is how it tells them apart. A header row is
+`<thead>` with `<th scope="col">`, or `<th>` cells in the one `<tbody>` when a
+header cell spans into the body, because a span cannot leave its row group.
+
+List levels are relative to the least nested item copied. A list that starts
+deeper than its first level nests `ul` directly in `ul`, as Google Docs does,
+because a wrapper `li` pastes elsewhere as an empty bullet.
+
 A selection inside one table cell copies as text. One that crosses cells
 or leaves the table copies the rows it touches as a table.
 
@@ -45,11 +56,20 @@ or leaves the table copies the rows it touches as a table.
 - HTML wins over image files, because Word and web pages put a picture of
   the selection next to the real markup. Then image files, then text.
 - Mod-Shift-V and any paste into a code block read only the plain text.
-- In a table cell only inline content goes in: blocks join with line
-  breaks and table cells with tabs.
+- A paste into a table cell keeps its blocks. Only a table in it is
+  flattened, each row to a line of its cells joined by tabs. The mock's cells
+  hold one line, so there the blocks join with line breaks.
+- A table, or tab separated text, pasted with the caret in a cell or over
+  selected cells fills the cells from the top-left one. The table grows to
+  fit, merged cells it touches split, its own merged cells are merged again
+  after the write, and it repeats over a larger selection.
+- A URL pasted over selected text of one block links that text. It replaces
+  the text when that is itself a URL, and with Mod-Shift-V.
+- List items pasted into a list item nest from that item's level.
 - A table goes in front of a top-level block: mid-line, the line splits
   around it; at the end of a line or in an empty paragraph, an empty
   paragraph stays after it.
+- If the HTML reader throws, the plain text is pasted.
 - The first pasted block joins the block at the caret and keeps that
   block's kind unless it starts at the block's start and the block is empty
   or more blocks follow. The block's tail joins the last pasted block.
