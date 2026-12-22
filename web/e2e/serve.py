@@ -28,11 +28,25 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+def claim(ports, handler):
+    for port in ports:
+        try:
+            return Server(('127.0.0.1', port), handler)
+        except OSError:
+            continue
+    sys.exit(f'no free port in {ports}')
+
+
+# With a third argument the port may be a range such as 8750-8799. The first
+# one that binds is written to that file: a caller that probed for a free port
+# itself could race another run and end up testing that run's checkout.
 def main():
-    port = int(sys.argv[1])
-    root = sys.argv[2]
-    handler = functools.partial(QuietHandler, directory=root)
-    with Server(('127.0.0.1', port), handler) as httpd:
+    first, _, last = sys.argv[1].partition('-')
+    handler = functools.partial(QuietHandler, directory=sys.argv[2])
+    with claim(range(int(first), int(last or first) + 1), handler) as httpd:
+        if len(sys.argv) > 3:
+            with open(sys.argv[3], 'w') as f:
+                f.write(f'{httpd.server_address[1]}\n')
         httpd.serve_forever()
 
 

@@ -6,20 +6,16 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 web="$(dirname "$here")"
 
-port=""
-for p in $(seq 8750 8799); do
-  if ! lsof -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then port=$p; break; fi
-done
-[ -n "$port" ] || { echo "no free port in 8750-8799" >&2; exit 1; }
-
-python3 "$here/serve.py" "$port" "$web" &
-server=$!
 logs="$(mktemp -d)"
+python3 "$here/serve.py" 8750-8799 "$web" "$logs/port" &
+server=$!
 trap 'kill $server 2>/dev/null || true; rm -rf "$logs"' EXIT
-for _ in $(seq 50); do
-  curl -sf "http://127.0.0.1:$port/dom.html" >/dev/null && break
+for _ in $(seq 100); do
+  [ -s "$logs/port" ] && break
+  kill -0 $server 2>/dev/null || exit 1
   sleep 0.1
 done
+port="$(cat "$logs/port")"
 
 export WG_BASE="http://127.0.0.1:$port"
 cd "$here"
