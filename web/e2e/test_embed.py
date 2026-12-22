@@ -239,6 +239,9 @@ def the_host_page_keeps_its_own_look(ed):
     mount(ed, "doc: 'words'")
     eq(ed.js("(() => { const s = getComputedStyle(document.body); return [s.display, s.marginTop, s.backgroundColor, s.fontFamily, getComputedStyle(document.querySelector('h1')).boxSizing]; })()"),
        ['block', '20px', 'rgb(250, 240, 230)', 'Verdana', 'content-box'])
+    # In a parent without a height the editor is as tall as its text.
+    mount(ed, "doc: 'line\\n'.repeat(80)", name='other', parent='second')
+    eq(ed.js("[other.ui.box.offsetHeight > 1500, other.ui.scroller.scrollHeight <= other.ui.scroller.clientHeight]"), [True, True])
     # In a parent of a given height the text scrolls and the toolbar stays.
     ed.js("wg.setHTML('<p>line</p>'.repeat(80))")
     eq(ed.js("[wg.ui.box.offsetHeight, wg.ui.scroller.scrollHeight > wg.ui.scroller.clientHeight]"), [420, True])

@@ -30,19 +30,19 @@ async function main() {
       find: { container: document.body, scope: document, highlightApi: !params.has('findOverlay') },
       comments: { user: { id: 'you', name: 'You' } },
       wordCount: $('wordcount'),
-      plugins: [codeHighlight()],
       // The File menu below prepares the page for print.
       print: false,
     });
     const { view, ui } = ed;
     const { toolbar: formatBar, linkUi, find, comments, wordCount } = ui;
+    const offCode = view.use(codeHighlight());
     ed.on('change', syncPage);
     ed.on('selectionChange', syncPage);
     comments.bindButton($('comment-btn'));
     // The ids the tests address.
     for (const [part, id] of [[ui.scroller, 'scroller'], [ui.page, 'page'], [ui.root, 'editor'], [formatBar.styleSelect, 'block-select']]) part.id = id;
     for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) formatBar.buttons[cmd].id = id;
-    window.wg = { ed, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments };
+    window.wg = { ed, offCode, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments };
     syncPage();
   };
   await mount(seed(new WgEditor()));

@@ -1,5 +1,5 @@
 /* Rules for the page itself apply only to an app that fills it, as the demos
-   do. An embedding page keeps its own. */
+   do, and give way to a plain body rule. An embedding page keeps its own. */
 .wg-app,
 .wg-app *,
 .wg-editor,
@@ -9,7 +9,7 @@
   box-sizing: border-box;
 }
 
-.wg-app {
+:where(.wg-app) {
   margin: 0;
   height: 100vh;
   display: flex;

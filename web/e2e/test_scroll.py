@@ -89,7 +89,7 @@ def enter_keeps_the_caret_in_view_when_the_page_itself_scrolls(ed):
 def every_box_around_the_text_scrolls_for_the_caret(ed):
     ed.open()
     # The editor's own box is half out of a page that scrolls too.
-    ed.page.add_style_tag(content='body{height:auto;display:block} .wg-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
+    ed.page.add_style_tag(content='body{height:auto;display:block} .wg-editor{display:block} .wg-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
     load(ed, '\n'.join(f'paragraph {i}' for i in range(60)))
     ed.js('scrollTo(0, 0); wg.view.focus()')
     ed.caret('paragraph 59', None)

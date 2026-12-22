@@ -6,7 +6,6 @@ from test_composition import cdp, comp, commit
 CODE = ['const a = 1; // \U0001F600', '/* over', 'two lines */', "return 'x'", '日本 let']
 
 SETUP = """async (a) => {
-  const { codeHighlight } = await import('/src/dom/code-highlight.js');
   const v = wg.view, e = wg.editor;
   e.load(a.lines.join('\\n'), 0);
   if (a.lang) {
@@ -18,7 +17,6 @@ SETUP = """async (a) => {
   v.refresh();
   v.focus();
   v.setCaret(v.leaves[0].start);
-  window.offCode = v.use(codeHighlight());
 }"""
 
 
@@ -50,7 +48,7 @@ def code_is_coloured_without_a_node(ed):
     ed.type('0 + `')
     settle(ed)
     eq(shown(ed, 'code-number'), ['0'], 'repainted after an edit')
-    ed.js('offCode()')
+    ed.js('wg.offCode()')
     settle(ed)
     eq(ed.js('CSS.highlights.size'), 0, 'gone with the plugin')
 
