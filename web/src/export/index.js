@@ -5,6 +5,7 @@
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
+import { authorName } from '../colors.js';
 import { documentIR, importTextToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { PrintPrep } from './print.js';
 import { t } from '../dom/phrases.js';
@@ -45,13 +46,15 @@ async function fetchImages(blocks) {
 export function attachExport(getView, button, fileInput) {
   const view = () => getView();
   const api = {
-    ir: () => documentIR(view().index),
-    toMarkdown: (opts) => irToMarkdown(api.ir(), opts),
-    toHtml: () => irToHtmlDocument(api.ir()),
+    // Word and HTML can say what is suggested. Markdown cannot, so it gets
+    // the document as it is until someone accepts.
+    ir: (opts) => documentIR(view().index, opts),
+    toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
+    toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' })),
     async toDocx() {
-      const ir = api.ir();
+      const ir = api.ir({ suggestions: 'keep' });
       const fetched = await fetchImages(ir);
-      return irToDocx(ir, { resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src) });
+      return irToDocx(ir, { resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName });
     },
     download(name, data, type) {
       const url = URL.createObjectURL(new Blob([data], { type }));

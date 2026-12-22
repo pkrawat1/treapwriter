@@ -17,7 +17,7 @@
 // tracked: they apply directly, as do a host's own edits (applyUntracked).
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
-import { fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind } from './model.js';
+import { ModelIndex, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { indentOf } from './format.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
@@ -794,9 +794,9 @@ function entryOf(row) {
 //   index.entries;         // see entryOf, in document order
 //   index.suggestions;     // id -> summary, see summarize
 export class SuggestionIndex {
-  constructor(editor, { onReady = () => {}, pacer = new Pacer(4) } = {}) {
+  constructor(editor, { onReady = null, pacer = new Pacer(4) } = {}) {
     this.editor = editor;
-    this.onReady = onReady;
+    this._listeners = new Set(onReady ? [onReady] : []);
     this.pacer = pacer;
     this.entries = [];
     this._pending = [];
@@ -807,6 +807,13 @@ export class SuggestionIndex {
 
   get ready() {
     return this._pending.length === 0;
+  }
+
+  // `fn` runs when a scan that outlasted update() finishes. Returns a
+  // function that takes it off again.
+  listen(fn) {
+    this._listeners.add(fn);
+    return () => this._listeners.delete(fn);
   }
 
   track() {
@@ -828,7 +835,7 @@ export class SuggestionIndex {
     const scan = runSliced(this._read(), this.pacer, () => {
       const late = this._scan !== null;
       this._scan = null;
-      if (late) this.onReady();
+      if (late) for (const fn of [...this._listeners]) fn();
     });
     if (!scan.finished) this._scan = scan;
     return this.ready;
@@ -909,6 +916,47 @@ export class SuggestionIndex {
     this._summary ??= summarize(this.entries);
     return this._summary;
   }
+}
+
+const shared = new WeakMap();
+
+// The one index of `editor` that everything showing its suggestions shares
+// (the cards, the word count), so the document is read once.
+export function suggestionIndexFor(editor) {
+  let index = shared.get(editor);
+  if (!index) shared.set(editor, (index = new SuggestionIndex(editor)));
+  return index;
+}
+
+// The stretches of [from, to) that are suggested for deletion, in order, as
+// [from, to] pairs.
+export function struckRanges(entries, from = 0, to = Infinity) {
+  const out = [];
+  for (const e of entries) {
+    if (e.end <= from) continue;
+    if (e.start >= to) break;
+    for (const r of e.runs) {
+      const a = Math.max(from, r.from);
+      const b = Math.min(to, r.to);
+      if (!r.del || b <= a) continue;
+      const last = out[out.length - 1];
+      if (last && last[1] === a) last[1] = b;
+      else out.push([a, b]);
+    }
+  }
+  return out;
+}
+
+// A copy of `editor`'s document with every suggestion rejected, or `editor`
+// itself when it holds none: what a format with no way to say "suggested"
+// exports. `entries` is where the suggestions are, read now when not given.
+export function rejectedCopy(editor, entries = scanSuggestions(editor)) {
+  if (!entries.length) return editor;
+  const copy = new editor.constructor();
+  copy.fromJSON(editor.toJSON());
+  const index = new ModelIndex(copy);
+  resolveSuggestions({ editor: copy, index, author: 0, now: () => 0 }, null, false, scanSuggestions(copy));
+  return copy;
 }
 
 function shifted(e, d) {

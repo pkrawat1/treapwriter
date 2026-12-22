@@ -7,6 +7,7 @@ import {
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
   NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, indentOf,
 } from './clipboard-ir.js';
+import { suggestionValid } from './format-attrs.js';
 
 // Marks the HTML as ours, so a paste back in keeps fonts and sizes that a
 // foreign page's styling would otherwise smuggle in.
@@ -86,7 +87,39 @@ function runHtml(run, pre, shown) {
   // whatever a peer sent.
   const style = styleFor(cleanInlineAttrs(run.attrs));
   if (style) html = `<span style="${escapeAttr(style)}">${html}</span>`;
+  // Only a whole-document export has these: a copy leaves them behind.
+  for (const key of ['ins', 'del']) {
+    if (run.attrs?.[key]) html = suggestedHtml(key, run.attrs[key], html);
+  }
   return html;
+}
+
+// <ins> or <del> around `html` for the suggestion `value` (see
+// dom/suggest.js): the value itself for a re-import, and its author and
+// time for anything else that reads the file. `block` names what a
+// suggestion does to the block it is in or around.
+function suggestedHtml(tag, value, html, block = '') {
+  if (!suggestionValid(value)) return html;
+  const [, author, time] = value.split(':');
+  const when = new Date(parseInt(time, 36));
+  const date = Number.isNaN(when.getTime()) ? '' : ` datetime="${when.toISOString()}"`;
+  const what = block ? ` data-wg-block="${block}"` : '';
+  return `<${tag} data-wg-sug="${escapeAttr(value)}" data-author="${author}"${date}${what}>${html}</${tag}>`;
+}
+
+// What a block with a suggestion of its own starts with: an empty <ins> for
+// a suggested new paragraph, an empty <del> for one suggested to merge into
+// the paragraph before it.
+function blockMark(block) {
+  const [op, ...rest] = String(block.sug ?? '').split(':');
+  if (op !== 'split' && op !== 'join') return '';
+  return suggestedHtml(op === 'split' ? 'ins' : 'del', rest.join(':'), '', op);
+}
+
+// An image or table someone suggested adding or removing, wrapped whole.
+function blockWrap(sug, html) {
+  const [op, ...rest] = String(sug ?? '').split(':');
+  return op === 'ins' || op === 'del' ? suggestedHtml(op, rest.join(':'), html, op) : html;
 }
 
 // Consecutive runs that share a link share one <a>, so a link with a bold
@@ -132,7 +165,7 @@ function bodyHtml(block) {
   const html = inlinesToHtml(block.inlines);
   // An empty paragraph needs a <br> to survive a paste into Docs or Word,
   // which otherwise drop it.
-  return html || '<br>';
+  return blockMark(block) + (html || '<br>');
 }
 
 function imageHtml(image) {
@@ -185,7 +218,7 @@ function listHtml(blocks, i) {
     const hasChild = after && isListKind(after.kind) && !after.image && indentOf(after) > level;
     // An empty item needs a <br> before a nested list, or it reads as the
     // wrapper item other editors write around one.
-    out += itemOpen(b) + (inlinesToHtml(b.inlines) || (hasChild ? '<br>' : ''));
+    out += itemOpen(b) + blockMark(b) + (inlinesToHtml(b.inlines) || (hasChild ? '<br>' : ''));
     top.liOpen = true;
   }
   while (stack.length) closeTop();
@@ -196,7 +229,7 @@ function codeHtml(blocks, i) {
   const lang = blocks[i].attrs?.lang;
   const lines = [];
   for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image; i++) {
-    lines.push(inlinesToHtml(blocks[i].inlines, true));
+    lines.push(blockMark(blocks[i]) + inlinesToHtml(blocks[i].inlines, true));
   }
   // One line break at the end of a <pre> draws nothing.
   if (lines.length > 1 && !lines[lines.length - 1]) lines.push('');
@@ -252,10 +285,10 @@ function blocksHtml(blocks) {
     const b = blocks[i];
     if (b.image) {
       const img = imageHtml(b.image);
-      if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${img}</p>`);
+      if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${blockWrap(b.sug, img)}</p>`);
       i++;
     } else if (b.kind === TABLE && b.table) {
-      parts.push(tableHtml(b.table));
+      parts.push(blockWrap(b.table.sug, tableHtml(b.table)));
       i++;
     } else if (isListKind(b.kind)) {
       const r = listHtml(blocks, i);

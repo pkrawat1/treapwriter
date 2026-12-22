@@ -54,6 +54,7 @@ export const isHeadingKind = (k) => k >= H1 && k <= H6;
 // table's own entries, never through this list.
 export const FLOW_BLOCK_ATTRS = ['indent', 'align', 'checked', 'lang'];
 export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
+const SUGGESTED_INLINE_ATTRS = [...INLINE_ATTRS, 'ins', 'del'];
 
 // Links keep only schemes a reader can follow safely. markAttrValid already
 // refuses javascript:, vbscript: and data:; an allowlist also drops the
@@ -85,11 +86,14 @@ export function safeAlt(alt) {
   return String(alt ?? '').replace(/[\]\n\r\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
 }
 
-export function cleanInlineAttrs(attrs) {
+// `suggestions` also keeps the marks of suggested insertions and deletions,
+// which only a whole-document export and its re-import carry: a copy leaves
+// them behind.
+export function cleanInlineAttrs(attrs, suggestions = false) {
   if (!attrs) return null;
   const out = {};
   let any = false;
-  for (const key of INLINE_ATTRS) {
+  for (const key of suggestions ? SUGGESTED_INLINE_ATTRS : INLINE_ATTRS) {
     const v = attrs[key];
     if (v == null) continue;
     const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;

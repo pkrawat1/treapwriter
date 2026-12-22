@@ -10,6 +10,7 @@ import {
   NBSP_ATTR,
   safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
 } from './clipboard-ir.js';
+import { suggestionValid } from './format-attrs.js';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -306,7 +307,13 @@ class Walker {
     let marks = ctx.marks;
     let attrs = ctx.attrs;
     let link = ctx.link;
-    const bit = TAG_MARKS[tag];
+    // A suggestion this editor exported (see suggestedHtml in
+    // clipboard-html.js) is no underline or strike-through. One that names a
+    // block is about the block it starts, and an image or table inside it
+    // comes in as it is.
+    const sug = !this.foreign && (tag === 'ins' || tag === 'del') ? attr(node, 'data-wg-sug') : null;
+    const suggested = sug && suggestionValid(sug);
+    const bit = suggested ? 0 : TAG_MARKS[tag];
     if (bit && !(bit === MARK_CODE && ctx.code)) marks |= bit;
     if (bit === MARK_SUB) marks &= ~MARK_SUP;
     if (bit === MARK_SUP) marks &= ~MARK_SUB;
@@ -319,6 +326,11 @@ class Walker {
         set('link', href);
         link = true;
       }
+    }
+    if (suggested) {
+      const op = attr(node, 'data-wg-block');
+      if (!op) set(tag, sug);
+      else if ((op === 'split' || op === 'join') && this.cur) this.cur.sug = `${op}:${sug}`;
     }
     if (tag === 'mark') set('highlight', 'yellow');
     if (tag === 'font') {
@@ -366,7 +378,7 @@ class Walker {
     }
     const ws = st['white-space'];
     const pre = ctx.pre || (ws ? /^pre|break-spaces/.test(ws) : false);
-    if (attrs !== ctx.attrs) attrs = cleanInlineAttrs(attrs);
+    if (attrs !== ctx.attrs) attrs = cleanInlineAttrs(attrs, !this.foreign);
     const nbsp = ctx.nbsp || (attr(node, NBSP_ATTR) ?? null) !== null;
     return { ...ctx, marks, attrs, link, pre, nbsp };
   }

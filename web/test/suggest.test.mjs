@@ -8,14 +8,23 @@ import {
 } from '../src/dom/commands.js';
 import {
   parseSuggestion, parseBlockSuggestion, acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions,
-  SuggestionIndex, summarize, withoutSuggested,
+  SuggestionIndex, summarize, withoutSuggested, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
-import { pasteIR } from '../src/clipboard-paste.js';
+import { pasteIR, rangeToClipIR } from '../src/clipboard-paste.js';
+import { parseClipboardHtml } from '../src/clipboard-parse.js';
+import { irToClipboardHtml, irToText } from '../src/clipboard-html.js';
+import { irToHtmlDocument } from '../src/export/html.js';
+import { irToMarkdown } from '../src/export/markdown.js';
+import { irToDocx } from '../src/export/docx.js';
+import { documentIR } from '../src/export/doc-io.js';
+import { parseHtml } from './html-parse.mjs';
 import { NEVER } from '../src/dom/sliced.js';
 import { SAMPLE_IMAGE_LINE } from '../src/plugins/image-widget.js';
 import { graphemeStops } from '../src/dom/commands.js';
 
 const H1 = 1;
+// A 1x1 PNG, which every exporter can embed (the sample image is an SVG).
+const SAMPLE_PNG_LINE = '![pixel](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)';
 
 export function setup(WgEditor, text, author = 1) {
   const editor = new WgEditor();
@@ -537,6 +546,98 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(formats(withoutSuggested(row, 'del')), [['hello you', 0, {}]]);
     const plain = setup(WgEditor, 'plain').leaves()[0];
     assert.equal(withoutSuggested(plain, 'ins'), plain);
+  });
+}
+
+// --- export, copy and import
+
+for (const { name, WgEditor } of backends) {
+  const suggested = () => {
+    const s = setup(WgEditor, 'hello world\nsecond\nthird\nfourth');
+    insertText(s.sug(), s.at(0, 6), s.end(0), 'you');
+    deleteBackward(s.sug(), s.at(1));
+    splitBlock(s.sug(), s.end(2), s.end(2));
+    typeText(s, 'new', s.at(3));
+    return s;
+  };
+  const read = (html) => parseClipboardHtml(html, parseHtml);
+
+  test(`${name}: exported HTML says what is suggested, and reading it back gives the same suggestions`, () => {
+    const s = suggested();
+    const html = irToHtmlDocument(documentIR(s.index, { suggestions: 'keep' }));
+    assert.match(html, /<p>hello <del data-wg-sug="t0:1:[a-z0-9]+" data-author="1" datetime="1970-01-01T00:00:01\.\d+Z">world<\/del><ins data-wg-sug="t0:1:[a-z0-9]+"[^>]*>you<\/ins><\/p>/);
+    assert.match(html, /<p><del data-wg-sug="t1:1:[a-z0-9]+"[^>]* data-wg-block="join"><\/del>second<\/p>/);
+    assert.match(html, /<p><ins data-wg-sug="t2:1:[a-z0-9]+"[^>]* data-wg-block="split"><\/ins><ins [^>]*>new<\/ins><\/p>/);
+    const back = setup(WgEditor, '');
+    pasteIR(back.edit(), back.at(0), back.at(0), read(html));
+    assert.deepEqual(back.leaves().map((r) => [marked(r), blockSug(r)]), s.leaves().map((r) => [marked(r), blockSug(r)]));
+    assert.deepEqual([...back.sugs().values()], [...s.sugs().values()]);
+    // Rejecting in the copy that was read back gives the original text.
+    rejectAll(back.edit());
+    assert.deepEqual(back.texts(), ['hello world', 'second', 'third', 'fourth']);
+  });
+
+  test(`${name}: a copy carries the text and none of the suggestion marks`, () => {
+    const s = suggested();
+    const ir = rangeToClipIR(s.index, 0, s.editor.len());
+    const html = irToClipboardHtml(ir);
+    assert.doesNotMatch(html, /<ins|<del|data-wg-sug|wg-sug/);
+    assert.match(html, /hello worldyou/);
+    assert.equal(irToText(ir), 'hello worldyou\nsecond\nthird\nnew\nfourth');
+    const back = setup(WgEditor, '');
+    pasteIR(back.edit(), back.at(0), back.at(0), read(html));
+    assert.equal(back.sugs().size, 0);
+    // The default document read is the same: all the text, no marks.
+    assert.deepEqual(documentIR(s.index), rangeToClipIR(s.index, 0, s.editor.len(), { keepIndent: true }));
+    // A page that is not this editor's cannot bring suggestions in.
+    const foreign = setup(WgEditor, '');
+    pasteIR(foreign.edit(), foreign.at(0), foreign.at(0), read('<p>a<ins data-wg-sug="x:1:0">b</ins><del data-wg-sug="y:1:0">c</del></p>'));
+    assert.deepEqual([foreign.texts(), foreign.sugs().size], [['abc'], 0]);
+  });
+
+  test(`${name}: Markdown is the document with every suggestion rejected`, () => {
+    const s = suggested();
+    const before = s.doc();
+    assert.equal(irToMarkdown(documentIR(s.index, { suggestions: 'reject' })).trim(), 'hello world\n\nsecond\n\nthird\n\nfourth');
+    assert.deepEqual(s.doc(), before, 'the document itself is untouched');
+    assert.equal(rejectedCopy(setup(WgEditor, 'plain').editor).len() > 0, true);
+    const plain = setup(WgEditor, 'plain');
+    assert.equal(rejectedCopy(plain.editor), plain.editor, 'nothing suggested, nothing copied');
+  });
+
+  test(`${name}: a Word export tracks the suggestions as Word does`, () => {
+    const s = suggested();
+    const zip = irToDocx(documentIR(s.index, { suggestions: 'keep' }), { authorName: (id) => `Person <${id}>` });
+    const xml = new TextDecoder().decode(zip).match(/<w:body>.*<\/w:body>/s)[0];
+    const rev = 'w:id="\\d+" w:author="Person &lt;1&gt;" w:date="1970-01-01T00:00:01Z"';
+    assert.match(xml, new RegExp(`<w:del ${rev}><w:r><w:delText xml:space="preserve">world</w:delText></w:r></w:del><w:ins ${rev}><w:r><w:t xml:space="preserve">you</w:t></w:r></w:ins>`));
+    // The merge and the new paragraph are on the paragraph mark before them.
+    assert.match(xml, new RegExp(`<w:p><w:pPr><w:rPr><w:del ${rev}/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">hello </w:t>`));
+    assert.match(xml, new RegExp(`<w:p><w:pPr><w:rPr><w:ins ${rev}/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">third</w:t>`));
+    const ids = [...xml.matchAll(/<w:(?:ins|del) w:id="(\d+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(ids).size, ids.length, 'every tracked change has an id of its own');
+  });
+
+  test(`${name}: a suggested table and image are tracked in HTML and Word`, () => {
+    const s = setup(WgEditor, `above\n${SAMPLE_PNG_LINE}\nbelow`);
+    insertTableAt(s.sug(), s.at(0, 2), 1, 2);
+    const image = s.leaves().find((r) => r.atom);
+    deleteRange(s.sug(), image.start, image.start + image.len);
+    const ir = documentIR(s.index, { suggestions: 'keep' });
+    const html = irToHtmlDocument(ir);
+    assert.match(html, /<ins data-wg-sug="t0:1:[a-z0-9]+"[^>]* data-wg-block="ins"><table/);
+    assert.match(html, /<p><del data-wg-sug="t1:1:[a-z0-9]+"[^>]* data-wg-block="del"><img /);
+    const xml = new TextDecoder().decode(irToDocx(ir)).match(/<w:body>.*<\/w:body>/s)[0];
+    assert.match(xml, /<w:tr><w:trPr><w:ins w:id="\d+" w:author="Author 1"[^>]*\/><\/w:trPr>/);
+    assert.match(xml, /<w:p><w:del w:id="\d+" w:author="Author 1"[^>]*><w:r><w:drawing>/);
+  });
+
+  test(`${name}: the stretches that are struck are known for the word count`, () => {
+    const s = suggested();
+    const entries = scanSuggestions(s.editor);
+    assert.deepEqual(struckRanges(entries), [[s.at(0, 6), s.at(0, 11)]]);
+    assert.deepEqual(struckRanges(entries, s.at(0, 8), s.at(0, 9)), [[s.at(0, 8), s.at(0, 9)]]);
+    assert.deepEqual(struckRanges(entries, s.at(1), Infinity), []);
   });
 }
 

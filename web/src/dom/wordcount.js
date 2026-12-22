@@ -3,6 +3,7 @@
 // edit and in time slices, so a keystroke only pays for resetting a timer
 // and a 10 MB document never blocks input while it is counted.
 import { NEVER, Pacer, runSliced, drain } from './sliced.js';
+import { suggestionIndexFor, struckRanges } from './suggest.js';
 import { isAtomText } from './find-core.js';
 import { addHook } from './view-hooks.js';
 import { t, formatNumber } from './phrases.js';
@@ -155,6 +156,7 @@ export class WordCount {
       addHook(view, 'onSelectionChange', () => this._scheduleSel()),
     ];
     this._remove = view.use({ name: 'word-count', destroy: () => this._unbind() });
+    this._suggested = suggestionIndexFor(view.editor);
     this.doc = null;
     this.sel = null;
     this._render();
@@ -174,7 +176,34 @@ export class WordCount {
     this.el.textContent = '';
   }
 
+  // The text of [from, to) without what is suggested for deletion, which is
+  // not part of the document until someone rejects the suggestion. While a
+  // long document is still being read for suggestions everything counts, and
+  // the count is taken again when the reading is done.
+  _text(from, to) {
+    const raw = this.view.editor.text(from, to);
+    const index = this._suggested;
+    if (!index.update() && !this._recount) {
+      this._recount = index.listen(() => {
+        this._recount?.();
+        this._recount = null;
+        if (this.view) this._scheduleDoc();
+      });
+    }
+    const struck = struckRanges(index.entries, from, to);
+    if (!struck.length) return raw;
+    let out = '';
+    let at = from;
+    for (const [a, b] of struck) {
+      out += raw.slice(at - from, a - from);
+      at = b;
+    }
+    return out + raw.slice(at - from);
+  }
+
   _unbind() {
+    this._recount?.();
+    this._recount = null;
     for (const remove of this._restore) remove();
     this._restore = [];
     this._cancel();
@@ -212,7 +241,7 @@ export class WordCount {
     const view = this.view;
     if (!view) return;
     const { editor } = view;
-    const raw = editor.text(0, editor.len());
+    const raw = this._text(0, editor.len());
     this._docRun?.cancel();
     const run = runSliced(countGen(raw, new Pacer(8)), new Pacer(8), (counts) => {
       this._docRun = null;
@@ -238,7 +267,7 @@ export class WordCount {
       }
       return;
     }
-    const raw = view.editor.text(from, to);
+    const raw = this._text(from, to);
     const run = runSliced(countGen(raw, new Pacer(8)), new Pacer(8), (counts) => {
       this._selRun = null;
       this.sel = counts;

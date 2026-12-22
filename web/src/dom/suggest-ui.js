@@ -14,7 +14,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import { layoutCards } from './comments-core.js';
-import { SuggestionIndex, resolveSuggestions } from './suggest.js';
+import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { authorName, authorColor } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
 
@@ -87,7 +87,8 @@ export class Suggestions {
   attach(view) {
     this.detach();
     this.view = view;
-    this.index = new SuggestionIndex(view.editor, { onReady: () => this._schedule() });
+    this.index = suggestionIndexFor(view.editor);
+    this._unhooks.push(this.index.listen(() => this._schedule()));
     const doc = view.doc;
     this.doc = doc;
     this.page = view.root.parentElement;
@@ -175,7 +176,6 @@ export class Suggestions {
     this.scroller?.classList.remove('wg-has-suggestions');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
-    this.index?.dispose();
     this.index = null;
     this.view = null;
   }

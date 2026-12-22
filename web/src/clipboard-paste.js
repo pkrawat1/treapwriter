@@ -9,6 +9,7 @@ import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
 import { suggestPaste } from './dom/suggest.js';
 import { isEmptyPara } from './clipboard-parse.js';
+import { blockAttrValid } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
@@ -23,6 +24,10 @@ const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
 
 // --- copy
 
+// Set while a whole document is read for an export that can say what is
+// suggested (see rangeToClipIR). A copy never carries suggestions.
+let suggestions = false;
+
 function runsOf(row, a, b) {
   const inlines = [];
   let off = 0;
@@ -32,7 +37,7 @@ function runsOf(row, a, b) {
     const e = Math.min(off + len, b, row.len);
     off += len;
     if (e <= s) continue;
-    pushInline(inlines, row.text.slice(s, e), marks | 0, cleanInlineAttrs(attrs));
+    pushInline(inlines, row.text.slice(s, e), marks | 0, cleanInlineAttrs(attrs, suggestions));
   }
   return inlines;
 }
@@ -49,6 +54,7 @@ function leafBlock(row, attrs, a = 0, b = row.len) {
 function withAttrs(block, attrs, keys) {
   const clean = cleanBlockAttrs(attrs, keys);
   if (clean) block.attrs = clean;
+  if (suggestions && blockAttrValid('sug', attrs?.sug)) block.sug = attrs.sug;
   return block;
 }
 
@@ -145,6 +151,7 @@ function readTable(index, tableIdx) {
   const own = cleanBlockAttrs(rows[0].attrs, ['colwidths', 'headerrow']);
   if (own?.colwidths) table.colwidths = own.colwidths;
   if (own?.headerrow === 'true') table.headerrow = true;
+  if (suggestions && blockAttrValid('sug', rows[0].attrs?.sug)) table.sug = rows[0].attrs.sug;
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
 }
 
@@ -203,8 +210,20 @@ function tableIdxOf(index, row) {
 // that reaches across cells or out of a table copies the rows it touches,
 // whole, as a table. List levels come out relative to the least nested item
 // copied, so items taken from deep in a list paste as a list of their own;
-// `keepIndent` is for a reader that wants the document as it is.
-export function rangeToClipIR(index, from, to, { keepIndent = false } = {}) {
+// `keepIndent` is for a reader that wants the document as it is, and
+// `keepSuggestions` for one that can say what is suggested: runs then keep
+// their `ins` and `del`, and a block or table its `sug`.
+export function rangeToClipIR(index, from, to, opts = {}) {
+  const was = suggestions;
+  suggestions = Boolean(opts.keepSuggestions);
+  try {
+    return readRange(index, from, to, opts);
+  } finally {
+    suggestions = was;
+  }
+}
+
+function readRange(index, from, to, { keepIndent = false } = {}) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
   const editor = index.editor;
@@ -288,6 +307,10 @@ function applyRuns(ctx, pos, inlines) {
       for (const key of INLINE_ATTRS) {
         if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
+      // Only a file this editor exported has these.
+      for (const key of ['ins', 'del']) {
+        if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
+      }
     }
     pos = end;
   }
@@ -346,6 +369,11 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     else wants.push(null);
   }
   applyBlockShapes(ctx, rows, starts, texts, wants);
+  // A block the file said was suggested, unless it merged into the line
+  // the paste landed on.
+  for (let i = 0; i < starts.length; i++) {
+    if (blocks[i].sug && (i > 0 || wants[0])) editor.setBlockAttr(starts[i], starts[i], 'sug', blocks[i].sug, ctx.author, ctx.now());
+  }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
     if (!isAtom(blocks[i])) applyRuns(ctx, starts[i], blocks[i].inlines);
@@ -414,6 +442,7 @@ function insertTableBefore(ctx, before, table) {
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
   if (canAttrAt && table.headerrow) editor.setBlockAttrAt(tableIdx, 'headerrow', 'true', ctx.author, ctx.now());
   if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
+  if (canAttrAt && table.sug) editor.setBlockAttrAt(tableIdx, 'sug', table.sug, ctx.author, ctx.now());
   const cells = [];
   const spans = [];
   for (let r = 0; r < rows; r++) {
