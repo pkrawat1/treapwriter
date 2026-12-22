@@ -817,3 +817,108 @@ proptest! {
         prop_assert_eq!(sorted(&got), sorted(&initial.replace('\n', "")), "{:?}", got);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A redone table stays a table of its own.
+// ---------------------------------------------------------------------------
+
+fn table_shapes(e: &Editor) -> Vec<(usize, usize)> {
+    e.blocks(0, e.block_count())
+        .into_iter()
+        .filter(|b| b.kind == wordgard_core::block::TABLE)
+        .map(|b| {
+            let g = e.table_at(b.pos).unwrap();
+            (g.rows.len(), g.width)
+        })
+        .collect()
+}
+
+#[test]
+fn a_redone_table_below_a_table_a_peer_joined_to_the_next_line_stays_its_own() {
+    let (mut a, mut b, mut server) = two("x");
+    a.insert_table(0, 1, 1, 1, 1.0);
+    let cell = a.table_at(0).unwrap().cells[0].pos;
+    a.apply_edit(cell, cell, "A\u{1F600}", 1, 2.0, None);
+    settle(&mut a, &mut b, &mut server);
+
+    // A second, blank table between the first and the paragraph, undone.
+    let below = at(&a, "x", 0) - 1;
+    a.insert_table(below, 2, 1, 1, 3.0);
+    assert_eq!(table_shapes(&a), [(1, 1), (2, 1)]);
+    a.undo();
+    // The peer deletes the first table's close, the paragraph's open and
+    // its text, so the paragraph's close now ends the table and the place
+    // the second table was is inside the first, after its row.
+    let close = at(&b, "x", 0) - 2;
+    b.apply_edit(close, close + 3, "", 2, 4.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(table_shapes(&a), [(1, 1)]);
+
+    assert!(a.redo().is_some());
+    assert_eq!(table_shapes(&a), [(1, 1), (2, 1)], "{:?}", a.text(0, a.len()));
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(table_shapes(&b), [(1, 1), (2, 1)]);
+    a.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(table_shapes(&b), [(1, 1)]);
+    assert_eq!(b.text_content(0, b.len()), "A\u{1F600}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    // A inserts a table and undoes it, a peer edits, A redoes: the table is
+    // back whole, as one more table, and every other table has the rows and
+    // columns it had.
+    #[test]
+    fn a_redone_table_is_one_more_table(
+        seed in 0usize..4,
+        first in (any::<u16>(), 1usize..3, 1usize..3, any::<bool>(), any::<bool>()),
+        second in (any::<u16>(), 1usize..3, 1usize..3),
+        peer in prop::collection::vec((0u8..4, any::<u16>(), 1usize..5), 1..4),
+    ) {
+        let initial = ["bef\n\naft", "bef\naft", "bef\n\n\naft", "x"][seed];
+        let (mut a, mut b, mut server) = two(initial);
+        let (raw, rows, cols, fill, merge) = first;
+        let at = raw as usize % (a.len() + 1);
+        a.insert_table(at, rows, cols, 1, 1.0);
+        let open = table_open(&a);
+        if fill {
+            let g = a.table_at(open).unwrap();
+            for (i, cell) in g.cells.iter().enumerate().rev() {
+                a.apply_edit(cell.pos, cell.pos, ["A", "\u{1F600}", "C", "D"][i % 4], 1, 2.0, None);
+            }
+        }
+        if merge {
+            let _ = a.table_merge_cells(open, 0, 0, rows - 1, cols - 1, 1, 3.0);
+        }
+        settle(&mut a, &mut b, &mut server);
+
+        let (raw, rows, cols) = second;
+        let at = raw as usize % (a.len() + 1);
+        a.insert_table(at, rows, cols, 1, 4.0);
+        settle(&mut a, &mut b, &mut server);
+        a.undo();
+        settle(&mut a, &mut b, &mut server);
+        for (t, (kind, raw, span)) in peer.into_iter().enumerate() {
+            let from = raw as usize % (b.len() + 1);
+            let time = 5.0 + t as f64;
+            match kind {
+                0 => drop(b.apply_edit(from, from, "\n", 2, time, None)),
+                1 => drop(b.apply_edit(from, (from + span).min(b.len()), "", 2, time, None)),
+                _ => drop(b.apply_edit(from, from, "q", 2, time, None)),
+            }
+        }
+        settle(&mut a, &mut b, &mut server);
+
+        let mut before = table_shapes(&a);
+        prop_assume!(a.redo().is_some());
+        let mut after = table_shapes(&a);
+        prop_assert!(a.check_invariants() && a.tables_valid());
+        settle(&mut a, &mut b, &mut server);
+        before.push((rows, cols));
+        before.sort_unstable();
+        after.sort_unstable();
+        prop_assert_eq!(after, before, "{:?}", a.text(0, a.len()));
+    }
+}

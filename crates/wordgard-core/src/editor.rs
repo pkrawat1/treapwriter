@@ -2970,13 +2970,17 @@ impl Editor {
 
     fn undo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_undo()?;
+        let mut group: Vec<Step> = group.into_iter().rev().collect();
+        if self.history_rebased {
+            self.lift_table_out_of_rows(&mut group);
+        }
         let scope = self
             .history_rebased
-            .then(|| self.repair_scope(group.iter().rev()))
+            .then(|| self.repair_scope(&group))
             .flatten();
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
-        for step in group.into_iter().rev() {
+        for step in group {
             let is_text = matches!(step, Step::Replace(_));
             let link = is_text.then(|| self.collab.next_replace_serial());
             let (c, redo_step) = self.apply_undo_step(step);
@@ -3003,7 +3007,10 @@ impl Editor {
     }
 
     fn redo_group(&mut self) -> Option<usize> {
-        let (id, group) = self.history.pop_redo()?;
+        let (id, mut group) = self.history.pop_redo()?;
+        if self.history_rebased {
+            self.lift_table_out_of_rows(&mut group);
+        }
         let scope = self
             .history_rebased
             .then(|| self.repair_scope(&group))
@@ -3020,6 +3027,100 @@ impl Editor {
         self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
         Some(self.repair_structure_after(caret, scope))
+    }
+
+    /// An undo or redo that puts a whole table back where a peer's edit has
+    /// since left its place among another table's rows or cells takes it to
+    /// just after that table, where [`Editor::insert_table`] would put a
+    /// new one. `steps` are the entry's, in the order they are about to
+    /// apply.
+    ///
+    /// The place was between two blocks when the entry was recorded. A peer
+    /// who deletes the close before it together with the open after it
+    /// leaves it inside the block before, and when that is a table the
+    /// repair that follows cannot tell the returning table's rows from the
+    /// outer table's own: it hands them over, or drops them if they are
+    /// blank.
+    fn lift_table_out_of_rows(&self, steps: &mut [Step]) {
+        let mut replaces = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, Step::Replace(_)));
+        let (Some((at, Step::Replace(cs))), None) = (replaces.next(), replaces.next()) else {
+            return;
+        };
+        let [Section::Retain(from), Section::Replace {
+            insert,
+            ins_len_u16,
+            del_len_u16: 0,
+            insert_spans,
+            ..
+        }, ..] = &cs.sections[..]
+        else {
+            return;
+        };
+        let (from, len) = (*from, *ins_len_u16);
+        let returns_table = |s: &Step| matches!(s, Step::Block { open_pos, kind: TABLE, .. } if *open_pos == from);
+        if cs.len_before() != self.doc.len()
+            || !insert.starts_with(SENTINEL_OPEN)
+            || !steps[at + 1..].iter().any(returns_table)
+        {
+            return;
+        }
+        let mut to = from;
+        while let Some((open, close)) = self.block_holding(to) {
+            if !matches!(self.blocks.kind_at(open), Some(TABLE | ROW)) {
+                break;
+            }
+            to = close + 1;
+        }
+        if to == from {
+            return;
+        }
+        let mut sections = vec![
+            Section::Retain(to),
+            Section::Replace {
+                insert: insert.clone(),
+                ins_len_u16: len,
+                deleted: String::new(),
+                del_len_u16: 0,
+                deleted_spans: Vec::new(),
+                insert_spans: insert_spans.clone(),
+            },
+        ];
+        if self.doc.len() > to {
+            sections.push(Section::Retain(self.doc.len() - to));
+        }
+        steps[at] = Step::Replace(ChangeSet { sections });
+        // The steps after it name places in the document the table was
+        // going to leave: inside the table they move with it, and what lay
+        // between the old place and the new one is now before the table.
+        let moved = |q: usize| {
+            if q < from {
+                q
+            } else if q < from + len {
+                q + (to - from)
+            } else if q - len < to {
+                q - len
+            } else {
+                q
+            }
+        };
+        for step in &mut steps[at + 1..] {
+            match step {
+                Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
+                    *open_pos = moved(*open_pos);
+                }
+                Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
+                    // By the last unit, so a range ending with the table
+                    // does not end where the text after it went.
+                    if *from < *to {
+                        (*from, *to) = (moved(*from), moved(*to - 1) + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
