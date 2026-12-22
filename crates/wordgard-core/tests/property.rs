@@ -10,6 +10,7 @@ use wordgard_core::marks::Marks;
 use wordgard_core::step::Step;
 use wordgard_core::{AuthorId, ChangeSet, Editor};
 use wordgard_core::block::{BlockKind, CELL, ROW, TABLE};
+use wordgard_core::editor::MAX_DEPTH;
 use wordgard_core::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use std::hash::{Hash, Hasher};
 
@@ -1259,6 +1260,27 @@ fn table_op() -> impl Strategy<Value = TableOp> {
     ]
 }
 
+/// What a table asked for at `pos` meets: whether it splits the line around
+/// `pos` in two, and whether it would nest past the depth limit. The second
+/// is `None` at a position in no line, where only a deep document may refuse.
+fn table_meets(e: &Editor, pos: usize) -> (bool, Option<bool>) {
+    const TABLE_DEPTH: usize = 4;
+    for b in e.blocks(0, e.block_count()) {
+        if matches!(b.kind, TABLE | ROW | CELL) {
+            continue;
+        }
+        let units: Vec<u16> = b.text.encode_utf16().collect();
+        if pos < b.pos || pos > b.pos + units.len() {
+            continue;
+        }
+        let off = pos - b.pos;
+        let mid_pair = units.get(off).is_some_and(|u| (0xDC00..0xE000).contains(u));
+        let off = off - mid_pair as usize;
+        return (off > 0 && off < units.len(), Some(b.depth + TABLE_DEPTH > MAX_DEPTH));
+    }
+    (false, None)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
 
@@ -1278,11 +1300,23 @@ proptest! {
                     e.apply_edit(f, t, &ins, a0, 0.0, None);
                 }
                 TableOp::InsertTable(p, rows, cols) => {
-                    let before = e.block_count();
+                    // Positions past the end only ever meet the last block.
+                    let p = p % (e.len() + 1);
+                    let (splits, too_deep) = table_meets(&e, p);
+                    let deepest = e.blocks(0, e.block_count()).iter().map(|b| b.depth).max();
+                    let before = (e.block_count(), e.doc_hash());
                     e.insert_table(p, rows, cols, a0, 0.0);
-                    // table + rows + cells + one paragraph per cell.
-                    let expected_new = 1 + rows + 2 * rows * cols;
-                    prop_assert_eq!(e.block_count(), before + expected_new);
+                    let refused = (e.block_count(), e.doc_hash()) == before;
+                    match too_deep {
+                        Some(deep) => prop_assert_eq!(refused, deep),
+                        None => prop_assert!(!refused || deepest > Some(MAX_DEPTH - 4)),
+                    }
+                    if !refused {
+                        // table + rows + cells + one paragraph per cell, and
+                        // the second half of a line it split.
+                        let expected_new = 1 + rows + 2 * rows * cols + splits as usize;
+                        prop_assert_eq!(e.block_count(), before.0 + expected_new);
+                    }
                 }
             }
             prop_assert!(e.check_invariants());

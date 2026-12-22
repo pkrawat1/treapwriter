@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 175a758882d2a4b3e6422ec6a1e1189d91b0935987b175a41c44b69e7bbd2449 # shrinks to init = "a\na", ops = [Type("a", 0), Type("a", 0), Type("🦀", 0), Type("🦀", 0), Type("a", 0), Type("a", 0), Backspace(0), Other(Edit(28901, 54083, "\n", 0, None), 0), Type("🦀", 0), Other(InsertTable(42632, 1, 1), 0), Backspace(0)]
+cc a5406e42c03e4653f22244942bad6174fbd283d4d0170ff16e7e636f13bba616 # shrinks to init = "\n", a0 = 0, ops = [Edit(2, 0, "aa"), InsertTable(4, 1, 1)]
