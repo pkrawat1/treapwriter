@@ -439,9 +439,30 @@ pub fn rebase_list_over_single(
     over: &Step,
     list_before: bool,
 ) -> (Vec<Step>, Vec<Step>) {
+    rebase_single(list, over, list_before, &mut |_, _, _| {})
+}
+
+/// [`rebase_list_over_single`] that shows `pair` every `Replace` of `list`
+/// (counted from 0 among the list's `Replace` steps) beside the form of
+/// `over` it is about to map over, both over the same document.
+fn rebase_single(
+    list: &[Step],
+    over: &Step,
+    list_before: bool,
+    pair: &mut dyn FnMut(usize, &ChangeSet, &ChangeSet),
+) -> (Vec<Step>, Vec<Step>) {
     let mut over_cur = vec![over.clone()];
     let mut list_out = Vec::with_capacity(list.len());
+    let mut replace = 0usize;
     for l in list {
+        if let Step::Replace(l_cs) = l {
+            for o in &over_cur {
+                if let Step::Replace(o_cs) = o {
+                    pair(replace, l_cs, o_cs);
+                }
+            }
+            replace += 1;
+        }
         let l_mapped = map_over_list(l.clone(), &over_cur, list_before);
         let mut next_over = Vec::new();
         for o in &over_cur {
@@ -465,6 +486,104 @@ pub fn rebase_lists(a: &[Step], b: &[Step], a_before: bool) -> (Vec<Step>, Vec<S
         b_out.extend(b_mapped);
     }
     (a_cur, b_out)
+}
+
+/// For each `Replace` of a rebased list, in order: the parts of its deleted
+/// text the other list deleted as well, as ascending ranges in that text as
+/// it was before the rebase, every section's laid end to end.
+pub type DoubleDeletes = Vec<Vec<(usize, usize)>>;
+
+/// [`rebase_lists`] that also says what both lists deleted. A rebased
+/// `Replace` only shows that it deletes less than it did; an undo entry
+/// that re-inserts the text needs to know which part a peer's undo now
+/// owns (see [`crate::history`]).
+pub fn rebase_lists_cuts(
+    a: &[Step],
+    b: &[Step],
+    a_before: bool,
+) -> (Vec<Step>, Vec<Step>, DoubleDeletes) {
+    let replaces = a.iter().filter(|s| matches!(s, Step::Replace(_))).count();
+    // Per `Replace` that lost any: the length of its deleted text and the
+    // ranges of it the step still deletes, which laid end to end are the
+    // deleted text of its current form.
+    let mut kept: Vec<Option<(usize, Vec<(usize, usize)>)>> = vec![None; replaces];
+    let mut a_cur = a.to_vec();
+    let mut b_out = Vec::with_capacity(b.len());
+    for b_step in b {
+        let (a_next, b_mapped) = rebase_single(&a_cur, b_step, a_before, &mut |i, l, o| {
+            let both = l.deleted_by_both(o);
+            if both.is_empty() {
+                return;
+            }
+            let (_, left) = kept[i].get_or_insert_with(|| {
+                let total = deleted_len(l);
+                (total, vec![(0, total)])
+            });
+            *left = without_ranges(left, &both);
+        });
+        a_cur = a_next;
+        b_out.extend(b_mapped);
+    }
+    let cuts = kept
+        .into_iter()
+        .map(|k| {
+            let Some((total, left)) = k else {
+                return Vec::new();
+            };
+            let mut gone = Vec::new();
+            let mut at = 0usize;
+            for (from, to) in left {
+                if from > at {
+                    gone.push((at, from));
+                }
+                at = to;
+            }
+            if total > at {
+                gone.push((at, total));
+            }
+            gone
+        })
+        .collect();
+    (a_cur, b_out, cuts)
+}
+
+fn deleted_len(cs: &ChangeSet) -> usize {
+    cs.sections
+        .iter()
+        .map(|s| match s {
+            Section::Retain(_) => 0,
+            Section::Replace { del_len_u16, .. } => *del_len_u16,
+        })
+        .sum()
+}
+
+/// `kept` without `cuts`, where `cuts` are ascending ranges in the text
+/// the `kept` ranges make laid end to end.
+fn without_ranges(kept: &[(usize, usize)], cuts: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    // `start` is where the current piece begins in the end-to-end text.
+    let (mut start, mut c) = (0usize, 0usize);
+    for &(from, to) in kept {
+        let len = to - from;
+        let mut at = 0usize;
+        while c < cuts.len() && cuts[c].0 < start + len {
+            let s = cuts[c].0.max(start) - start;
+            let e = cuts[c].1.min(start + len) - start;
+            if s > at {
+                out.push((from + at, from + s));
+            }
+            at = e;
+            if cuts[c].1 > start + len {
+                break;
+            }
+            c += 1;
+        }
+        if at < len {
+            out.push((from + at, to));
+        }
+        start += len;
+    }
+    out
 }
 
 /// `(from, to, prev)`: one surviving piece of a mapped range step.

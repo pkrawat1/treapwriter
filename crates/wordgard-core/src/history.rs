@@ -20,6 +20,15 @@
 //! stays valid). Groups are rebased as nested sub-chains so their internal
 //! step order is preserved; a group that rebases down to zero surviving steps
 //! is dropped from the stack entirely.
+//!
+//! One thing the mapping cannot see: text a peer deleted while our own delete
+//! of it was still unconfirmed. Our step shrank by that text when it was
+//! rebased, so the remote list that reaches the history no longer mentions
+//! it, and an entry that re-inserts it would bring back text the peer's undo
+//! brings back as well. The editor names those parts per `Replace` it sent
+//! (see [`crate::step::rebase_lists_cuts`]); an entry linked to such a step
+//! loses them from what it re-inserts, and the remote carried further down
+//! deletes them again, as it did before our step hid that.
 
 use crate::step::{rebase_list_over_single, Step};
 
@@ -33,8 +42,20 @@ pub const DEFAULT_UNDO_LIMIT: usize = 500;
 /// it through undo, redo and rebasing, and the later of two is the greater.
 struct Group {
     id: u64,
-    steps: Vec<Step>,
+    steps: Vec<Item>,
 }
+
+/// One step of an entry. `link` is the serial of the `Replace` this step
+/// inverts (see `CollabClient::next_replace_serial`), kept so a rebase can
+/// ask what a peer deleted of the same text while that step was unconfirmed.
+struct Item {
+    step: Step,
+    link: Option<u64>,
+}
+
+/// The parts of the text a linked step deleted that a peer deleted too, by
+/// the step's serial: ascending ranges in the text its inverse re-inserts.
+pub type Cuts<'a> = &'a dyn Fn(u64) -> Option<&'a [(usize, usize)]>;
 
 /// Undo/redo state. Each stack is a chain of groups (see module docs).
 pub struct History {
@@ -44,7 +65,7 @@ pub struct History {
     next_id: u64,
     /// Steps pushed since the last unmatched `begin_group()`, buffered here
     /// instead of going straight onto `undo`. `None` when not grouping.
-    pending: Option<Vec<Step>>,
+    pending: Option<Vec<Item>>,
     /// Nesting depth of `begin_group`/`end_group` calls — only the outermost
     /// `end_group()` flushes `pending`, so a grouped call (e.g. `insert_table`)
     /// can itself invoke another already-grouped operation without splitting
@@ -147,7 +168,7 @@ impl History {
     }
 
     /// Record `steps` as a new undo entry.
-    fn push_new(&mut self, steps: Vec<Step>) {
+    fn push_new(&mut self, steps: Vec<Item>) {
         let id = self.next_id;
         self.next_id += 1;
         self.undo.push(Group { id, steps });
@@ -186,32 +207,52 @@ impl History {
     /// `begin_group`/`end_group`), buffers into it instead of pushing a new
     /// top-level entry.
     pub fn push_undo(&mut self, s: Step) {
-        if s.is_empty() {
+        self.push_item(Item { step: s, link: None });
+    }
+
+    /// [`History::push_undo`] for the inverse of a `Replace` going onto the
+    /// unconfirmed list with serial `link`.
+    pub fn push_undo_linked(&mut self, s: Step, link: u64) {
+        self.push_item(Item {
+            step: s,
+            link: Some(link),
+        });
+    }
+
+    fn push_item(&mut self, item: Item) {
+        if item.step.is_empty() {
             return;
         }
         self.generation += 1;
         match &mut self.pending {
-            Some(buf) => buf.push(s),
-            None => self.push_new(vec![s]),
+            Some(buf) => buf.push(item),
+            None => self.push_new(vec![item]),
         }
     }
 
-    /// Push an already-assembled group of steps as one top-level undo entry
-    /// (used by `Editor::redo` when replaying a whole batched group forward).
-    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Step>) {
+    /// Push an already-assembled group of steps, each with its link if it
+    /// has one, as one top-level undo entry (used by `Editor::redo` when
+    /// replaying a whole batched group forward).
+    pub fn push_undo_group(&mut self, id: u64, steps: Vec<(Step, Option<u64>)>) {
         self.generation += 1;
         if !steps.is_empty() {
-            self.undo.push(Group { id, steps });
+            self.undo.push(Group {
+                id,
+                steps: items(steps),
+            });
             self.trim();
         }
     }
 
     /// Push an already-assembled group of steps as one top-level redo entry
     /// (used by `Editor::undo` when unwinding a whole batched group).
-    pub fn push_redo_group(&mut self, id: u64, steps: Vec<Step>) {
+    pub fn push_redo_group(&mut self, id: u64, steps: Vec<(Step, Option<u64>)>) {
         self.generation += 1;
         if !steps.is_empty() {
-            self.redo.push(Group { id, steps });
+            self.redo.push(Group {
+                id,
+                steps: items(steps),
+            });
         }
     }
 
@@ -220,7 +261,7 @@ impl History {
     pub fn pop_undo(&mut self) -> Option<(u64, Vec<Step>)> {
         self.generation += 1;
         self.seal_pending();
-        self.undo.pop().map(|g| (g.id, g.steps))
+        self.undo.pop().map(|g| (g.id, steps(g.steps)))
     }
 
     /// Pop the most recent redo group and its id, in forward-application
@@ -228,7 +269,7 @@ impl History {
     pub fn pop_redo(&mut self) -> Option<(u64, Vec<Step>)> {
         self.generation += 1;
         self.seal_pending();
-        self.redo.pop().map(|g| (g.id, g.steps))
+        self.redo.pop().map(|g| (g.id, steps(g.steps)))
     }
 
     /// An open group's buffered steps sit above the top of `undo`, so an
@@ -252,16 +293,32 @@ impl History {
     /// rebase first and the remote carries down from them into `undo`. The
     /// group stays open even if every buffered step rebases away.
     pub fn rebase_over(&mut self, remote: &[Step]) {
+        self.rebase_over_cut(remote, &|_| None);
+    }
+
+    /// [`History::rebase_over`] for a peer's batch: `cuts` names what the
+    /// batch deleted of the text each still unconfirmed `Replace` deleted
+    /// (see the module docs).
+    pub fn rebase_over_cut(&mut self, remote: &[Step], cuts: Cuts) {
         self.generation += 1;
         let mut r = remote.to_vec();
         if let Some(buf) = self.pending.take() {
-            let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront);
+            let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront, cuts);
             self.pending = Some(rebuilt);
             r = r_down;
         }
-        rebase_topdown(&mut self.undo, r, Replay::BackToFront);
-        rebase_topdown(&mut self.redo, remote.to_vec(), Replay::FrontToBack);
+        rebase_topdown(&mut self.undo, r, Replay::BackToFront, cuts);
+        rebase_topdown(&mut self.redo, remote.to_vec(), Replay::FrontToBack, cuts);
     }
+}
+
+fn items(steps: Vec<(Step, Option<u64>)>) -> Vec<Item> {
+    let item = |(step, link)| Item { step, link };
+    steps.into_iter().map(item).collect()
+}
+
+fn steps(items: Vec<Item>) -> Vec<Step> {
+    items.into_iter().map(|i| i.step).collect()
 }
 
 /// Which end of a group is over the newest doc state: the entry its replay
@@ -276,20 +333,40 @@ enum Replay {
 /// Rebase one group's entries over `r` (over the doc the group's
 /// first-replayed entry is over), walking them in replay order. Returns the
 /// rebuilt group in its stored order and `r` carried down below it.
-fn rebase_group(group: Vec<Step>, mut r: Vec<Step>, replay: Replay) -> (Vec<Step>, Vec<Step>) {
+fn rebase_group(
+    group: Vec<Item>,
+    mut r: Vec<Step>,
+    replay: Replay,
+    cuts: Cuts,
+) -> (Vec<Item>, Vec<Step>) {
     let mut entries = group;
     if replay == Replay::BackToFront {
         entries.reverse();
     }
-    let mut rebuilt_group: Vec<Step> = Vec::with_capacity(entries.len());
-    for entry in entries {
+    let mut rebuilt_group: Vec<Item> = Vec::with_capacity(entries.len());
+    for Item { step, link } in entries {
+        // What a peer deleted of the text this entry re-inserts comes off
+        // the entry, and goes back into the remote below it: the state
+        // under the entry has that text again, and the entries there were
+        // recorded against it.
+        let (entry, again) = match (&step, link.and_then(cuts)) {
+            (Step::Replace(cs), Some(cut)) => {
+                let (kept, again) = cs.without_inserted(cut);
+                (Step::Replace(kept), Some(Step::Replace(again)))
+            }
+            _ => (step, None),
+        };
         // list_before = true so the remote (list) keeps authority (before=true)
         // and the entry maps over the remote with before=false.
-        let (r_down, entry_new) = rebase_list_over_single(&r, &entry, true);
+        let (mut r_down, entry_new) = rebase_list_over_single(&r, &entry, true);
+        if let Some(again) = again {
+            r_down.insert(0, again);
+        }
         r = r_down;
         for e in entry_new {
             if !e.is_empty() {
-                rebuilt_group.push(e);
+                // Only a `Replace` is linked, and it maps to one step.
+                rebuilt_group.push(Item { step: e, link });
             }
         }
     }
@@ -299,14 +376,14 @@ fn rebase_group(group: Vec<Step>, mut r: Vec<Step>, replay: Replay) -> (Vec<Step
     (rebuilt_group, r)
 }
 
-fn rebase_topdown(stack: &mut Vec<Group>, remote: Vec<Step>, replay: Replay) {
+fn rebase_topdown(stack: &mut Vec<Group>, remote: Vec<Step>, replay: Replay, cuts: Cuts) {
     let old = std::mem::take(stack);
     let mut r = remote;
     let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `r`
     // carries down past everything already unwound above each group.
     for Group { id, steps } in old.into_iter().rev() {
-        let (steps, r_down) = rebase_group(steps, r, replay);
+        let (steps, r_down) = rebase_group(steps, r, replay, cuts);
         r = r_down;
         if !steps.is_empty() {
             rebuilt.push(Group { id, steps });

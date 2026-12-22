@@ -615,3 +615,205 @@ fn caret_after_astral_text_stranded_by_concurrent_split_stays_char_aligned() {
     assert_eq!(a.doc_hash(), b.doc_hash());
     assert_eq!(a.collab_version(), b.collab_version());
 }
+
+// ---------------------------------------------------------------------------
+// Two peers delete the same text and both undo: it comes back once.
+// ---------------------------------------------------------------------------
+
+/// Two editors on `initial` and their server.
+fn two(initial: &str) -> (Editor, Editor, CollabServer) {
+    let mut a = Editor::new();
+    a.load(initial, INIT_AUTHOR);
+    let mut b = Editor::new();
+    b.load(initial, INIT_AUTHOR);
+    (a, b, CollabServer::new())
+}
+
+fn settle(a: &mut Editor, b: &mut Editor, server: &mut CollabServer) {
+    for _ in 0..4 {
+        sync(a, server, 1);
+        sync(b, server, 2);
+    }
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert!(a.check_invariants() && a.tables_valid());
+}
+
+/// Flat position of `needle`'s first unit plus `off`.
+fn at(e: &Editor, needle: &str, off: usize) -> usize {
+    let text = e.text(0, e.len());
+    let byte = text.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {text:?}"));
+    text[..byte].encode_utf16().count() + off
+}
+
+fn paragraphs(e: &Editor) -> Vec<String> {
+    e.blocks(0, e.block_count()).into_iter().map(|b| b.text).collect()
+}
+
+#[test]
+fn text_both_peers_deleted_comes_back_once_when_both_undo() {
+    let (mut a, mut b, mut server) = two("hello \u{1F600}world");
+    for (e, author) in [(&mut a, 1), (&mut b, 2)] {
+        let from = at(e, " \u{1F600}world", 0);
+        e.apply_edit(from, from + 8, "", author, 1.0, None);
+    }
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello"]);
+
+    a.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello \u{1F600}world"]);
+    // B's delete removed nothing once A's had, so B has nothing to undo.
+    assert!(!b.can_undo());
+    assert_eq!(b.undo(), None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&b), ["hello \u{1F600}world"]);
+}
+
+#[test]
+fn overlapping_deletes_restore_each_character_once() {
+    let (mut a, mut b, mut server) = two("a\u{1F600}cdefgh");
+    let from = at(&a, "\u{1F600}cde", 0);
+    a.apply_edit(from, from + 5, "", 1, 1.0, None);
+    let from = at(&b, "defg", 0);
+    b.apply_edit(from, from + 4, "", 2, 1.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["ah"]);
+
+    // A's delete reached the server whole; B's shrank to "fg".
+    b.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["afgh"]);
+    a.undo();
+    settle(&mut a, &mut b, &mut server);
+    let mut units: Vec<u16> = paragraphs(&a)[0].encode_utf16().collect();
+    units.sort_unstable();
+    let mut want: Vec<u16> = "a\u{1F600}cdefgh".encode_utf16().collect();
+    want.sort_unstable();
+    assert_eq!(units, want, "{:?}", paragraphs(&a));
+    b.redo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a)[0].matches(['f', 'g']).count(), 0);
+}
+
+#[test]
+fn a_block_both_peers_deleted_comes_back_once_with_its_kind() {
+    let (mut a, mut b, mut server) = two("abc\ndef\nghi");
+    let p = at(&a, "def", 0);
+    a.set_block_kind(p, p, wordgard_core::block::H1, 1, 1.0);
+    settle(&mut a, &mut b, &mut server);
+    for (e, author) in [(&mut a, 1), (&mut b, 2)] {
+        // From the block's open token through its close.
+        e.apply_edit(p - 1, p + 4, "", author, 2.0, None);
+    }
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["abc", "ghi"]);
+
+    b.undo();
+    a.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["abc", "def", "ghi"]);
+    assert_eq!(a.block_kind(1), wordgard_core::block::H1);
+}
+
+/// A 3x2 table, its first column one merged cell over rows 0 and 1 when
+/// `merged`.
+fn table(merged: bool) -> (Editor, Editor, CollabServer) {
+    let (mut a, mut b, mut server) = two("bef\naft");
+    let p = at(&a, "aft", 0) - 1;
+    a.insert_table(p, 3, 2, 1, 1.0);
+    let g = a.table_at(p).unwrap();
+    for (i, cell) in g.cells.iter().enumerate().rev() {
+        let text = ["A\u{1F600}", "B", "C", "D", "E", "F"][i];
+        a.apply_edit(cell.pos, cell.pos, text, 1, 2.0, None);
+    }
+    if merged {
+        assert!(a.table_merge_cells(p, 0, 0, 1, 0, 1, 3.0).is_some());
+    }
+    settle(&mut a, &mut b, &mut server);
+    (a, b, server)
+}
+
+fn table_open(e: &Editor) -> usize {
+    let table = |b: &wordgard_core::BlockData| b.kind == wordgard_core::block::TABLE;
+    e.blocks(0, e.block_count()).into_iter().find(table).unwrap().pos
+}
+
+#[test]
+fn a_table_row_both_peers_deleted_comes_back_once() {
+    // Not row 0 of the merged table: deleting the row a merged cell starts
+    // in moves the cell down a row, and two peers doing that each insert
+    // their own copy of it before anyone undoes anything.
+    for (merged, row) in [(false, 0), (false, 1), (false, 2), (true, 1), (true, 2)] {
+        let (mut a, mut b, mut server) = table(merged);
+        let before = (a.doc_hash(), paragraphs(&a));
+        for (e, author) in [(&mut a, 1), (&mut b, 2)] {
+            let p = table_open(e);
+            assert!(e.table_delete_row(p, row, author, 4.0).is_some());
+        }
+        settle(&mut a, &mut b, &mut server);
+        assert_eq!(a.table_at(table_open(&a)).unwrap().rows.len(), 2);
+
+        a.undo();
+        settle(&mut a, &mut b, &mut server);
+        b.undo();
+        settle(&mut a, &mut b, &mut server);
+        assert_eq!(paragraphs(&a), before.1, "row {row}, merged {merged}");
+        assert_eq!(a.doc_hash(), before.0, "row {row}, merged {merged}");
+    }
+}
+
+// Each client's deletes go out before anyone undoes: a delete undone while
+// still unconfirmed has already put the text back as new text of its own.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn text_deleted_by_several_peers_comes_back_once(
+        n in 2usize..=3,
+        deletes in prop::collection::vec((0usize..3, any::<u16>(), 0usize..9, any::<u8>()), 1..10),
+        undo_order in prop::collection::vec((0usize..3, any::<u8>()), 0..40),
+    ) {
+        // Every character is different, so a second copy shows.
+        let initial = "ab\u{1F600}cdef\nghi\u{1F680}jkl\nmnopq";
+        let mut server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..n)
+            .map(|_| {
+                let mut e = Editor::new();
+                e.load(initial, INIT_AUTHOR);
+                e
+            })
+            .collect();
+        for (t, (ci, rf, span, mask)) in deletes.into_iter().enumerate() {
+            let ci = ci % n;
+            let c = &mut clients[ci];
+            let from = rf as usize % (c.len() + 1);
+            c.apply_edit(from, (from + span).min(c.len()), "", client_author(ci), t as f64, None);
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    sync(c, &mut server, client_author(i));
+                }
+            }
+        }
+        prop_assert!(drain_and_check(&mut clients, &mut server, initial));
+        for (ci, mask) in undo_order {
+            clients[ci % n].undo();
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    sync(c, &mut server, client_author(i));
+                }
+            }
+        }
+        prop_assert!(drain_and_check(&mut clients, &mut server, initial));
+        for c in clients.iter_mut() {
+            while c.undo().is_some() {}
+        }
+        prop_assert!(drain_and_check(&mut clients, &mut server, initial));
+        let sorted = |s: &str| {
+            let mut v: Vec<char> = s.chars().collect();
+            v.sort_unstable();
+            v
+        };
+        let got = clients[0].text_content(0, clients[0].len());
+        prop_assert_eq!(sorted(&got), sorted(&initial.replace('\n', "")), "{:?}", got);
+    }
+}

@@ -2319,7 +2319,8 @@ impl Editor {
         }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
-        self.history.push_undo(Step::Replace(inv));
+        let link = self.collab.next_replace_serial();
+        self.history.push_undo_linked(Step::Replace(inv), link);
 
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
@@ -2843,7 +2844,8 @@ impl Editor {
         self.history.clear_redo();
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
-        self.history.push_undo(Step::Replace(inv));
+        let link = self.collab.next_replace_serial();
+        self.history.push_undo_linked(Step::Replace(inv), link);
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
         self.local_author = author;
@@ -2897,9 +2899,10 @@ impl Editor {
         let mut redo_steps = Vec::with_capacity(group.len());
         for step in group.into_iter().rev() {
             let is_text = matches!(step, Step::Replace(_));
+            let link = is_text.then(|| self.collab.next_replace_serial());
             let (c, redo_step) = self.apply_undo_step(step);
             caret.record(c, is_text);
-            redo_steps.push(redo_step);
+            redo_steps.push((redo_step, link));
         }
         let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
@@ -2923,9 +2926,10 @@ impl Editor {
         let mut undo_steps = Vec::with_capacity(group.len());
         for step in group {
             let is_text = matches!(step, Step::Replace(_));
+            let link = is_text.then(|| self.collab.next_replace_serial());
             let (c, undo_step) = self.apply_redo_step(step);
             caret.record(c, is_text);
-            undo_steps.push(undo_step);
+            undo_steps.push((undo_step, link));
         }
         self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
@@ -2934,7 +2938,9 @@ impl Editor {
 
     /// Apply one popped undo-direction step (restoring prior state) and
     /// return the new caret position plus the corresponding redo-direction
-    /// step. Shared by `undo()`'s per-step loop.
+    /// step. Shared by `undo()`'s per-step loop. A `Replace` puts exactly
+    /// one `Replace` on the unconfirmed list, which is what lets the caller
+    /// link the step returned here to it.
     fn apply_undo_step(&mut self, step: Step) -> (usize, Step) {
         match step {
             Step::Replace(inv) => {
@@ -3584,7 +3590,7 @@ impl Editor {
     /// confirming from there instead of replaying the whole log.
     pub fn collab_join(&mut self, version: u64) {
         self.collab.version = version;
-        self.collab.unconfirmed.clear();
+        self.collab.discard();
     }
 
     pub fn collab_sendable(&self) -> Option<Sendable> {
@@ -3658,8 +3664,7 @@ impl Editor {
     fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
-            let drop = n.min(self.collab.unconfirmed.len());
-            self.collab.unconfirmed.drain(0..drop);
+            self.collab.confirm(n);
             self.collab.version += n as u64;
             self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
@@ -3683,9 +3688,10 @@ impl Editor {
 
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
-        let (u_new, r_applied) =
-            crate::step::rebase_lists(&self.collab.unconfirmed, &batch.changes, false);
-        self.collab.unconfirmed = u_new;
+        let first_serial = self.collab.first_replace_serial();
+        let (u_new, r_applied, cuts) =
+            crate::step::rebase_lists_cuts(&self.collab.unconfirmed, &batch.changes, false);
+        self.collab.set_rebased(u_new);
         let scope = if had_unconfirmed {
             self.repair_scope(&r_applied)
         } else {
@@ -3720,7 +3726,12 @@ impl Editor {
             }
             applied.push(filled);
         }
-        self.history.rebase_over(&applied);
+        // An undo entry whose step is still unconfirmed gives up the text
+        // this batch deleted too, or both sides' undo would bring it back.
+        self.history.rebase_over_cut(&applied, &|link| {
+            let cut = cuts.get(usize::try_from(link.checked_sub(first_serial)?).ok()?)?;
+            (!cut.is_empty()).then_some(cut.as_slice())
+        });
         self.history_rebased = true;
         may_unbalance |= applied.iter().any(moves_sentinels);
         let mut repaired = false;

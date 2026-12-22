@@ -45,6 +45,14 @@ pub struct CollabClient {
     pub unconfirmed: Vec<Step>,
     /// The local author (attributes outgoing batches).
     pub author: AuthorId,
+    /// `Replace` steps that have left `unconfirmed`, confirmed or thrown
+    /// away. Never reset, so a serial is never handed out twice.
+    replaces_gone: u64,
+    /// The leading steps of `unconfirmed` already counted, and the
+    /// `Replace` steps among them. Counting only what was pushed since
+    /// keeps a serial O(1) per edit however long the list has grown.
+    counted: usize,
+    counted_replaces: u64,
 }
 
 impl CollabClient {
@@ -55,8 +63,49 @@ impl CollabClient {
     /// Reset for a freshly loaded document authored by `author`.
     pub fn reset(&mut self, author: AuthorId) {
         self.version = 0;
-        self.unconfirmed.clear();
+        self.discard();
         self.author = author;
+    }
+
+    /// The serial the next `Replace` pushed onto `unconfirmed` has: its
+    /// place among every `Replace` this client ever put there. It stays the
+    /// step's through a rebase, which maps each `Replace` to exactly one,
+    /// so an undo entry can name the step it inverts while that is
+    /// unconfirmed (see [`crate::history`]).
+    pub fn next_replace_serial(&mut self) -> u64 {
+        if self.counted > self.unconfirmed.len() {
+            (self.counted, self.counted_replaces) = (0, 0);
+        }
+        self.counted_replaces += replaces(&self.unconfirmed[self.counted..]);
+        self.counted = self.unconfirmed.len();
+        self.replaces_gone + self.counted_replaces
+    }
+
+    /// The serial of the first unconfirmed `Replace`.
+    pub fn first_replace_serial(&self) -> u64 {
+        self.replaces_gone
+    }
+
+    /// Drop the first `n` unconfirmed steps, which the server confirmed.
+    pub fn confirm(&mut self, n: usize) {
+        let n = n.min(self.unconfirmed.len());
+        self.replaces_gone += replaces(&self.unconfirmed[..n]);
+        self.unconfirmed.drain(..n);
+        (self.counted, self.counted_replaces) = (0, 0);
+    }
+
+    /// Throw every unconfirmed step away.
+    pub fn discard(&mut self) {
+        self.replaces_gone += replaces(&self.unconfirmed);
+        self.unconfirmed.clear();
+        (self.counted, self.counted_replaces) = (0, 0);
+    }
+
+    /// Put the rebased form of the unconfirmed steps in their place.
+    pub fn set_rebased(&mut self, steps: Vec<Step>) {
+        debug_assert_eq!(replaces(&steps), replaces(&self.unconfirmed));
+        self.unconfirmed = steps;
+        (self.counted, self.counted_replaces) = (0, 0);
     }
 
     /// The batch to send, or `None` if there is nothing unconfirmed.
@@ -73,6 +122,10 @@ impl CollabClient {
             })
         }
     }
+}
+
+fn replaces(steps: &[Step]) -> u64 {
+    steps.iter().filter(|s| matches!(s, Step::Replace(_))).count() as u64
 }
 
 /// The central authority: a monotonically growing log of accepted batches.

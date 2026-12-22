@@ -478,7 +478,8 @@ impl Editor {
                 }
                 let mut inv = applied.invert();
                 inv.fill_insert_author(*author);
-                self.history.push_undo(Step::Replace(inv));
+                let link = self.collab.next_replace_serial();
+                self.history.push_undo_linked(Step::Replace(inv), link);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, *author, *time);
             }

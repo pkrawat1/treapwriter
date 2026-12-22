@@ -414,6 +414,150 @@ impl ChangeSet {
         }
         out.finish()
     }
+
+    /// The parts of this change's deleted text that `over`, built over the
+    /// same document, deletes too: ascending `(start, end)` UTF-16 ranges in
+    /// the deleted text of every section laid end to end. [`ChangeSet::map`]
+    /// drops exactly these, and nothing in its result says which they were.
+    pub fn deleted_by_both(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
+        let ranges = |cs: &ChangeSet| {
+            let mut at = 0usize;
+            let mut out: Vec<(usize, usize)> = Vec::new();
+            for s in &cs.sections {
+                match s {
+                    Section::Retain(n) => at += n,
+                    Section::Replace { del_len_u16, .. } => {
+                        if *del_len_u16 > 0 {
+                            out.push((at, at + del_len_u16));
+                        }
+                        at += del_len_u16;
+                    }
+                }
+            }
+            out
+        };
+        let theirs = ranges(over);
+        if theirs.is_empty() {
+            return Vec::new();
+        }
+        let mut both: Vec<(usize, usize)> = Vec::new();
+        // `off` is where each of this change's deleted ranges starts in the
+        // end-to-end text.
+        let (mut off, mut t) = (0usize, 0usize);
+        for (from, to) in ranges(self) {
+            while t < theirs.len() && theirs[t].1 <= from {
+                t += 1;
+            }
+            let mut i = t;
+            while i < theirs.len() && theirs[i].0 < to {
+                let (s, e) = (theirs[i].0.max(from), theirs[i].1.min(to));
+                match both.last_mut() {
+                    Some(last) if last.1 == off + (s - from) => last.1 = off + (e - from),
+                    _ => both.push((off + (s - from), off + (e - from))),
+                }
+                i += 1;
+            }
+            off += to - from;
+        }
+        both
+    }
+
+    /// This change without the parts `cuts` of its inserted text (ascending
+    /// ranges in the inserted text of every section laid end to end), and
+    /// the change that deletes those parts from the document this one
+    /// leaves. Applying this change and then the second gives the document
+    /// the first result gives.
+    pub fn without_inserted(&self, cuts: &[(usize, usize)]) -> (ChangeSet, ChangeSet) {
+        fn retain(out: &mut Vec<Section>, n: usize) {
+            if n == 0 {
+                return;
+            }
+            if let Some(Section::Retain(last)) = out.last_mut() {
+                *last += n;
+            } else {
+                out.push(Section::Retain(n));
+            }
+        }
+        let mut kept: Vec<Section> = Vec::new();
+        let mut cut: Vec<Section> = Vec::new();
+        // `off` is where each section's insert starts in the end-to-end text.
+        let (mut off, mut c) = (0usize, 0usize);
+        for s in &self.sections {
+            let Section::Replace {
+                insert,
+                ins_len_u16,
+                deleted,
+                del_len_u16,
+                deleted_spans,
+                insert_spans,
+            } = s
+            else {
+                let Section::Retain(n) = s else { unreachable!() };
+                retain(&mut kept, *n);
+                retain(&mut cut, *n);
+                continue;
+            };
+            let end = off + ins_len_u16;
+            while c < cuts.len() && cuts[c].1 <= off {
+                c += 1;
+            }
+            if c >= cuts.len() || cuts[c].0 >= end {
+                kept.push(s.clone());
+                retain(&mut cut, *ins_len_u16);
+                off = end;
+                continue;
+            }
+            let units: Vec<u16> = insert.encode_utf16().collect();
+            let mut left: Vec<u16> = Vec::with_capacity(units.len());
+            let mut left_spans: Vec<(usize, AuthorId)> = Vec::new();
+            let mut at = 0usize;
+            let mut keep = |from: usize, to: usize, cut: &mut Vec<Section>| {
+                if to > from {
+                    left.extend_from_slice(&units[from..to]);
+                    if let Some(spans) = insert_spans {
+                        for (len, a) in slice_spans(spans, from, to) {
+                            push_span(&mut left_spans, len, a);
+                        }
+                    }
+                    retain(cut, to - from);
+                }
+            };
+            let mut i = c;
+            while i < cuts.len() && cuts[i].0 < end {
+                let from = cuts[i].0.max(off) - off;
+                let to = cuts[i].1.min(end) - off;
+                keep(at, from, &mut cut);
+                if to > from {
+                    cut.push(Section::Replace {
+                        insert: String::new(),
+                        ins_len_u16: 0,
+                        deleted: String::from_utf16_lossy(&units[from..to]),
+                        del_len_u16: to - from,
+                        deleted_spans: insert_spans
+                            .as_ref()
+                            .map(|spans| slice_spans(spans, from, to))
+                            .unwrap_or_default(),
+                        insert_spans: None,
+                    });
+                }
+                at = to;
+                i += 1;
+            }
+            keep(at, units.len(), &mut cut);
+            if !left.is_empty() || *del_len_u16 > 0 {
+                kept.push(Section::Replace {
+                    ins_len_u16: left.len(),
+                    insert: String::from_utf16_lossy(&left),
+                    deleted: deleted.clone(),
+                    del_len_u16: *del_len_u16,
+                    deleted_spans: deleted_spans.clone(),
+                    insert_spans: insert_spans.as_ref().map(|_| left_spans),
+                });
+            }
+            off = end;
+        }
+        (ChangeSet { sections: kept }, ChangeSet { sections: cut })
+    }
 }
 
 // ---------------------------------------------------------------------------

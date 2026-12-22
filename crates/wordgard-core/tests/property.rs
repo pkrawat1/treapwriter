@@ -647,6 +647,72 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------------
+// #4b — what two changes both delete, and an inverse without it
+// ---------------------------------------------------------------------------
+
+/// Every section's deleted text, end to end.
+fn deleted_units(cs: &ChangeSet) -> Vec<u16> {
+    let mut out = Vec::new();
+    for s in &cs.sections {
+        if let Section::Replace { deleted, .. } = s {
+            out.extend(deleted.encode_utf16());
+        }
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn deleted_by_both_names_what_map_drops(
+        init in text_of(12),
+        a0 in 0u16..4,
+        op_a in op(),
+        op_a2 in op(),
+        op_b in op(),
+    ) {
+        let base = Ref::new(&init, a0);
+        // Two edits composed, so `a` deletes in more than one place.
+        let (f, t, ins, auth_a) = op_a;
+        let (f, t) = clamp_snap(&base, f, t);
+        let a1 = base.fill(&ChangeSet::replace(base.len(), f, t, &ins)).with_insert_author(auth_a);
+        let mut mid = base.clone();
+        mid.apply_changeset(&a1, auth_a);
+        let (f, t, ins, _) = op_a2;
+        let (f, t) = clamp_snap(&mid, f, t);
+        let a2 = mid.fill(&ChangeSet::replace(mid.len(), f, t, &ins)).with_insert_author(auth_a);
+        let a = a1.compose(&a2);
+        let (f, t, ins, auth_b) = op_b;
+        let (f, t) = clamp_snap(&base, f, t);
+        let b = base.fill(&ChangeSet::replace(base.len(), f, t, &ins)).with_insert_author(auth_b);
+
+        let both = a.deleted_by_both(&b);
+        let mut left = deleted_units(&a);
+        for &(from, to) in both.iter().rev() {
+            left.drain(from..to);
+        }
+        prop_assert_eq!(deleted_units(&a.map(&b, false)), left, "{:?}", both);
+
+        // The inverse minus those parts is the inverse followed by their
+        // deletion, text and authorship alike.
+        let mut after = base.clone();
+        after.apply_changeset(&a, auth_a);
+        let inv = a.invert();
+        let (kept, cut) = inv.without_inserted(&both);
+        prop_assert_eq!(kept.len_before(), inv.len_before());
+        prop_assert_eq!(cut.len_before(), inv.len_after());
+        let mut whole = after.clone();
+        whole.apply_changeset(&inv, auth_a);
+        whole.apply_changeset(&cut, auth_a);
+        let mut less = after.clone();
+        less.apply_changeset(&kept, auth_a);
+        prop_assert_eq!(whole.text(), less.text());
+        prop_assert_eq!(whole.runs(), less.runs());
+    }
+}
+
+// ---------------------------------------------------------------------------
 // #5 — map_pos is monotone and clamped
 // ---------------------------------------------------------------------------
 
