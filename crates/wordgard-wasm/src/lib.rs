@@ -667,6 +667,15 @@ impl WgEditor {
     }
 }
 
+/// A snapshot given as the object or as its JSON text.
+fn read_snapshot(json: JsValue) -> Result<wordgard_core::Snapshot, JsError> {
+    let text = json
+        .as_string()
+        .or_else(|| js_sys::JSON::stringify(&json).ok()?.as_string())
+        .ok_or_else(|| JsError::new("expected a snapshot"))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
 #[wasm_bindgen]
 impl WgEditor {
     /// The whole document as a plain object, `{v: 1, blocks: [...]}`, that
@@ -691,11 +700,16 @@ impl WgEditor {
     /// leaves the editor as it was.
     #[wasm_bindgen(js_name = fromJSON)]
     pub fn from_json(&mut self, json: JsValue) -> Result<(), JsError> {
-        let text = json
-            .as_string()
-            .or_else(|| js_sys::JSON::stringify(&json).ok()?.as_string())
-            .ok_or_else(|| JsError::new("fromJSON: expected a snapshot"))?;
-        Ok(self.inner.load_snapshot(&serde_json::from_str(&text)?)?)
+        Ok(self.inner.load_snapshot(&read_snapshot(json)?)?)
+    }
+
+    /// Put a document `toJSON` wrote in place of this one as an edit by
+    /// `author`: peers get it like typing and one undo takes it back. Where
+    /// `fromJSON` opens a document, this brings back a copy the server does
+    /// not have. Throws like `fromJSON`.
+    #[wasm_bindgen(js_name = restoreJSON)]
+    pub fn restore_json(&mut self, json: JsValue, author: AuthorId, time_ms: f64) -> Result<(), JsError> {
+        Ok(self.inner.restore_snapshot(&read_snapshot(json)?, author, time_ms)?)
     }
 
     /// Whether `undo()` has anything to undo.

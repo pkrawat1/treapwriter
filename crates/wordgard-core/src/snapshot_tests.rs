@@ -247,6 +247,81 @@ fn a_joiner_who_loads_a_snapshot_follows_the_batches_after_it() {
     assert_same(&a, &b);
 }
 
+/// An authority with the document `text`, and `n` editors on it.
+fn hosted(text: &str, n: usize) -> (crate::collab::CollabServer, Vec<Editor>) {
+    let editors = (0..n).map(|_| {
+        let mut e = Editor::new();
+        e.load(text, 0);
+        e
+    });
+    (crate::collab::CollabServer::new(), editors.collect())
+}
+
+/// Submit from each editor in turn until nobody has anything left to send.
+fn sync(server: &mut crate::collab::CollabServer, editors: &mut [Editor]) {
+    while editors.iter().any(|e| e.collab_sendable().is_some()) {
+        for i in 0..editors.len() {
+            for e in editors.iter_mut() {
+                for batch in server.changes_since(e.collab_version()) {
+                    e.try_collab_receive(batch, false, &[]).unwrap();
+                }
+            }
+            if let Some(s) = editors[i].collab_sendable() {
+                server.try_receive(s.version, s.batch.clone()).unwrap();
+                editors[i].collab_receive(s.batch, true, &[]);
+            }
+        }
+    }
+    for e in editors.iter_mut() {
+        for batch in server.changes_since(e.collab_version()) {
+            e.try_collab_receive(batch, false, &[]).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_restored_copy_reaches_peers_and_undoes_in_one_press() {
+    let kept = rich();
+    let snap = kept.snapshot().unwrap();
+    let (mut server, mut eds) = hosted("a seed\nthe server had", 2);
+    eds[1].insert_table(1, 2, 2, 2, 0.0);
+    sync(&mut server, &mut eds);
+    let before = eds[0].doc_hash();
+
+    eds[0].restore_snapshot(&snap, 7, 0.0).unwrap();
+    assert_same(&kept, &eds[0]);
+    sync(&mut server, &mut eds);
+    assert_same(&kept, &eds[1]);
+
+    eds[0].undo().unwrap();
+    assert_eq!(eds[0].doc_hash(), before);
+    sync(&mut server, &mut eds);
+    assert_eq!(eds[1].doc_hash(), before);
+    eds[0].redo().unwrap();
+    assert_same(&kept, &eds[0]);
+
+    let bad = Snapshot { v: 9, ..snap };
+    assert!(eds[0].restore_snapshot(&bad, 7, 0.0).is_err());
+    assert_same(&kept, &eds[0]);
+}
+
+#[test]
+fn a_restore_that_meets_a_peers_typing_converges() {
+    let kept = rich();
+    let snap = kept.snapshot().unwrap();
+    for restore_first in [true, false] {
+        let (mut server, mut eds) = hosted("a seed\nthe server had", 2);
+        let (r, t) = if restore_first { (0, 1) } else { (1, 0) };
+        eds[r].restore_snapshot(&snap, 7, 0.0).unwrap();
+        eds[t].apply_edit(4, 4, "\u{1F600} mine\nand", 3, 0.0, None);
+        eds[t].insert_table(2, 2, 2, 3, 0.0);
+        sync(&mut server, &mut eds);
+        assert_same(&eds[0], &eds[1]);
+        let text = eds[0].text_content(0, eds[0].len());
+        assert!(text.contains(" by two") && text.contains(" mine"), "{text}");
+    }
+}
+
 #[test]
 fn clearing_history_keeps_the_steps_to_sync() {
     let mut e = Editor::new();
@@ -442,5 +517,31 @@ proptest::proptest! {
                 "{err}"
             ),
         }
+    }
+
+    #[test]
+    fn any_copy_restores_over_any_document(
+        ops in proptest::collection::vec(op(), 1..20),
+        over in proptest::collection::vec(op(), 0..10),
+    ) {
+        let mut kept = Editor::new();
+        kept.load("one\ntwo\nthree", 1);
+        for op in &ops {
+            run(&mut kept, op);
+        }
+        let Ok(snap) = kept.snapshot() else {
+            return Ok(());
+        };
+        let (mut server, mut eds) = hosted("un\ndeux", 2);
+        for op in &over {
+            run(&mut eds[0], op);
+        }
+        let before = eds[0].doc_hash();
+        eds[0].restore_snapshot(&snap, 7, 0.0).unwrap();
+        assert_same(&kept, &eds[0]);
+        sync(&mut server, &mut eds);
+        assert_same(&kept, &eds[1]);
+        eds[0].undo();
+        assert_eq!(eds[0].doc_hash(), before);
     }
 }
