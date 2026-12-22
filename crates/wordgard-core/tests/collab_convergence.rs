@@ -740,10 +740,9 @@ fn table_open(e: &Editor) -> usize {
 
 #[test]
 fn a_table_row_both_peers_deleted_comes_back_once() {
-    // Not row 0 of the merged table: deleting the row a merged cell starts
-    // in moves the cell down a row, and two peers doing that each insert
-    // their own copy of it before anyone undoes anything.
-    for (merged, row) in [(false, 0), (false, 1), (false, 2), (true, 1), (true, 2)] {
+    // Row 0 of the merged table holds the cell that covers row 1 too, which
+    // each delete moves down a row.
+    for (merged, row) in [(false, 0), (false, 1), (false, 2), (true, 0), (true, 1), (true, 2)] {
         let (mut a, mut b, mut server) = table(merged);
         let before = (a.doc_hash(), paragraphs(&a));
         for (e, author) in [(&mut a, 1), (&mut b, 2)] {

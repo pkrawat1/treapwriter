@@ -456,6 +456,7 @@ impl Editor {
         } else {
             Vec::new()
         };
+        let behind = self.deleted_behind(from, to);
         let mut cs = ChangeSet::replace(self.doc.len(), from, to, insert);
         for s in &mut cs.sections {
             if let Section::Replace { insert_spans, .. } = s {
@@ -479,7 +480,8 @@ impl Editor {
                 let mut inv = applied.invert();
                 inv.fill_insert_author(*author);
                 let link = self.collab.next_replace_serial();
-                self.history.push_undo_linked(Step::Replace(inv), link);
+                self.history
+                    .push_undo_linked(Step::Replace(inv), link, &behind);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, *author, *time);
             }
@@ -594,13 +596,27 @@ impl Editor {
         }
     }
 
-    /// Put `frag` back at `at` as the acting author would see it was: its
-    /// own authors, kinds, attributes and marks. Local ops only.
-    fn put_fragment(&mut self, at: usize, frag: &Fragment, author: AuthorId, time: f64) {
+    /// Put `frag` at `at` as what the `Replace` with serial `taken`, already
+    /// part of this op, deleted at `from` of its text. To a peer that is one
+    /// text changing places: deleting it from either place deletes it.
+    fn move_fragment(
+        &mut self,
+        (taken, from): (u64, usize),
+        at: usize,
+        frag: &Fragment,
+        author: AuthorId,
+        time: f64,
+    ) {
+        let put = self.collab.next_replace_serial();
         self.put_fragment_over(at, at, frag, author, time);
+        for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
+            self.collab.note_moved(serial, half);
+        }
     }
 
-    /// [`Editor::put_fragment`] in place of `[at, to)`.
+    /// Put `frag`, as the acting author would see it was, in place of
+    /// `[at, to)`: its own authors, kinds, attributes and marks. Local ops
+    /// only.
     pub(super) fn put_fragment_over(
         &mut self,
         at: usize,
@@ -998,6 +1014,8 @@ impl Editor {
                 .filter(|c| c.rowspan > 1)
                 .collect();
             moves.sort_by(|a, b| b.col.cmp(&a.col));
+            let row = &g.rows[r];
+            let mut moved: Vec<(usize, usize, Fragment)> = Vec::new();
             for c in moves {
                 let mut frag = e.capture(c.open, c.close + 1);
                 if let Some((_, _, attrs)) = frag.blocks.first_mut() {
@@ -1006,11 +1024,14 @@ impl Editor {
                         None => attrs.remove(attr::ROWSPAN),
                     };
                 }
-                let at = g.insert_pos(r + 1, c.col + 1);
-                e.put_fragment(at, &frag, author, time_ms);
+                moved.push((c.open - row.open, g.insert_pos(r + 1, c.col + 1), frag));
             }
-            let row = &g.rows[r];
+            let taken = e.collab.next_replace_serial();
             e.t_replace(rec, row.open, row.close + 1, "", None)?;
+            for (from, at, frag) in moved {
+                let at = at - (row.close + 1 - row.open);
+                e.move_fragment((taken, from), at, &frag, author, time_ms);
+            }
             e.cell_pos(g.open, r.min(n - 2), col)
         })
     }
@@ -1287,23 +1308,26 @@ impl Editor {
         let (rows, cols) = (bottom - top + 1, right - left + 1);
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
             let a = &g.cells[anchor];
-            let frags: Vec<Fragment> = others
+            let frags: Vec<(usize, Fragment)> = others
                 .iter()
                 .map(|&i| &g.cells[i])
                 .filter(|c| !e.cell_is_blank(c))
-                .map(|c| e.capture(c.open + 1, c.close))
+                .map(|c| (c.open, e.capture(c.open + 1, c.close)))
                 .collect();
             // Every other cell comes after the anchor, so deleting them
             // back to front leaves the anchor where it was.
             let mut gone: Vec<&TableCell> = others.iter().map(|&i| &g.cells[i]).collect();
             gone.sort_by(|x, y| y.open.cmp(&x.open));
+            let mut taken: BTreeMap<usize, u64> = BTreeMap::new();
             for c in gone {
+                taken.insert(c.open, e.collab.next_replace_serial());
                 e.t_replace(rec, c.open, c.close + 1, "", None);
             }
             let anchor_blank = e.cell_is_blank(a);
             let mut at = a.close;
-            for frag in &frags {
-                e.put_fragment(at, frag, author, time_ms);
+            for (open, frag) in &frags {
+                // Past the cell's own open token.
+                e.move_fragment((taken[open], 1), at, frag, author, time_ms);
                 at += frag.len;
             }
             if anchor_blank && !frags.is_empty() {

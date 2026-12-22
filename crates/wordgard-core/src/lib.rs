@@ -21,6 +21,7 @@ pub mod editor;
 pub mod feed;
 pub mod history;
 pub mod marks;
+pub mod rebase;
 pub mod schema;
 pub mod step;
 mod structure;

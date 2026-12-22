@@ -558,6 +558,107 @@ impl ChangeSet {
         }
         (ChangeSet { sections: kept }, ChangeSet { sections: cut })
     }
+
+    /// This change over the document `swap` leaves, and `swap` over the
+    /// document this change leaves; doing either pair in turn gives the same
+    /// text. An insert at `swap.from` stays before both stretches and one at
+    /// `swap.mid` stays with the first. The flag says whether the change's
+    /// own deleted or inserted text now runs in another order.
+    pub fn over_swap(&self, swap: Swap) -> (ChangeSet, Swap, bool) {
+        let ends = [swap.from, swap.mid, swap.to, usize::MAX];
+        let mut parts: [Vec<Tok>; 4] = Default::default();
+        let mut at = 0usize;
+        for t in flatten(self, TokOrder::InsFirst) {
+            if let Tok::Ins { .. } = t {
+                let part = match at {
+                    p if p <= swap.from => 0,
+                    p if p <= swap.mid => 1,
+                    p if p < swap.to => 2,
+                    _ => 3,
+                };
+                parts[part].push(t);
+                continue;
+            }
+            let (end, mut off) = (at + source_width(&t), 0usize);
+            for (part, &stop) in ends.iter().enumerate() {
+                let n = stop.min(end).saturating_sub(at);
+                if n == 0 {
+                    continue;
+                }
+                parts[part].push(match &t {
+                    Tok::Del { text, spans } => Tok::Del {
+                        text: text[off..off + n].to_vec(),
+                        spans: slice_spans(spans, off, off + n),
+                    },
+                    _ => Tok::Keep(n),
+                });
+                at += n;
+                off += n;
+            }
+        }
+        let has = |part: usize, ins: bool| {
+            parts[part].iter().any(|t| match t {
+                Tok::Ins { .. } => ins,
+                Tok::Del { .. } => !ins,
+                Tok::Keep(_) => false,
+            })
+        };
+        let reordered = [true, false].into_iter().any(|ins| has(1, ins) && has(2, ins));
+        let len = |part: usize| parts[part].iter().map(target_width).sum::<usize>();
+        let from = len(0);
+        let mid = from + len(1);
+        let after = Swap {
+            from,
+            mid,
+            to: mid + len(2),
+        };
+        let mut out = Builder::new();
+        for t in [0, 2, 1, 3].into_iter().flat_map(|part| &parts[part]) {
+            match t {
+                Tok::Keep(n) => out.retain(*n),
+                Tok::Del { text, spans } => out.delete(text, spans),
+                Tok::Ins { text, spans } => out.insert(text, spans.as_deref()),
+            }
+        }
+        (out.finish(), after, reordered)
+    }
+}
+
+/// `[from, mid)` and `[mid, to)`, two stretches of a document that change
+/// places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swap {
+    pub from: usize,
+    pub mid: usize,
+    pub to: usize,
+}
+
+impl Swap {
+    /// Where the unit at `p` goes.
+    pub fn unit(&self, p: usize) -> usize {
+        if p < self.from || p >= self.to {
+            p
+        } else if p < self.mid {
+            p + (self.to - self.mid)
+        } else {
+            p - (self.mid - self.from)
+        }
+    }
+
+    /// The parts of `[from, to)` that stay in one piece, each with where it
+    /// starts afterwards.
+    pub fn pieces(&self, from: usize, to: usize) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = from;
+        for stop in [self.from, self.mid, self.to, usize::MAX] {
+            let end = stop.min(to);
+            if at < end {
+                out.push((at, end, self.unit(at)));
+                at = end;
+            }
+        }
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +684,7 @@ pub(crate) fn push_span(out: &mut Vec<(usize, AuthorId)>, len: usize, author: Au
 }
 
 /// Slice a run-length span list to `[start, end)` (UTF-16 units), coalesced.
-fn slice_spans(spans: &[(usize, AuthorId)], start: usize, end: usize) -> Vec<(usize, AuthorId)> {
+pub(crate) fn slice_spans(spans: &[(usize, AuthorId)], start: usize, end: usize) -> Vec<(usize, AuthorId)> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     for &(len, a) in spans {

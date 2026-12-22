@@ -9,6 +9,7 @@
 //! lives in `Editor::collab_receive`, which needs the doc + author tree.
 
 use crate::change::AuthorId;
+use crate::rebase::{rebase_unconfirmed, Lost, Moved};
 use crate::step::Step;
 use serde::{Deserialize, Serialize};
 
@@ -55,8 +56,10 @@ pub struct CollabClient {
     counted_replaces: u64,
     /// `(later, earlier)` serials: the unconfirmed `Replace` `later` is an
     /// undo or redo that put back what the unconfirmed `earlier` deleted
-    /// (see [`crate::step::rebase_lists_cuts`]).
+    /// (see [`rebase_unconfirmed`]).
     inverses: Vec<(u64, u64)>,
+    /// What the unconfirmed `Replace` with each serial moves.
+    moved: Vec<(u64, Moved)>,
 }
 
 impl CollabClient {
@@ -99,6 +102,7 @@ impl CollabClient {
         // Every peer's later step already knows a confirmed delete.
         let first = self.replaces_gone;
         self.inverses.retain(|&(_, earlier)| earlier >= first);
+        self.moved.retain(|&(serial, _)| serial >= first);
     }
 
     /// Throw every unconfirmed step away.
@@ -107,6 +111,7 @@ impl CollabClient {
         self.unconfirmed.clear();
         (self.counted, self.counted_replaces) = (0, 0);
         self.inverses.clear();
+        self.moved.clear();
     }
 
     /// Note that the `Replace` about to be pushed with serial `later` is an
@@ -117,19 +122,42 @@ impl CollabClient {
         }
     }
 
-    /// The noted pairs, each serial as its place among the unconfirmed
-    /// `Replace` steps.
-    pub fn inverses(&self) -> Vec<(usize, usize)> {
-        let first = self.replaces_gone;
-        let place = |serial: u64| (serial - first) as usize;
-        self.inverses.iter().map(|&(l, e)| (place(l), place(e))).collect()
+    /// Note that the `Replace` with serial `serial`, unconfirmed or about to
+    /// be pushed, is half of a move.
+    pub fn note_moved(&mut self, serial: u64, moved: Moved) {
+        if serial >= self.replaces_gone {
+            self.moved.push((serial, moved));
+        }
     }
 
-    /// Put the rebased form of the unconfirmed steps in their place.
-    pub fn set_rebased(&mut self, steps: Vec<Step>) {
-        debug_assert_eq!(replaces(&steps), replaces(&self.unconfirmed));
-        self.unconfirmed = steps;
+    /// Rebase the unconfirmed steps over a peer's batch, and return the batch
+    /// as it applies here and what it did to the text each unconfirmed
+    /// `Replace` deleted.
+    pub fn rebase(&mut self, batch: &[Step]) -> (Vec<Step>, Vec<Lost>) {
+        let first = self.replaces_gone;
+        let place = |serial: u64| (serial - first) as usize;
+        let inverses: Vec<_> = self
+            .inverses
+            .iter()
+            .map(|&(l, e)| (place(l), place(e)))
+            .collect();
+        let count = replaces(&self.unconfirmed);
+        let mut moved = vec![Vec::new(); count as usize];
+        for (serial, m) in self.moved.drain(..) {
+            if let Some(of_step) = moved.get_mut(place(serial)) {
+                of_step.push(m);
+            }
+        }
+        let (ours, theirs, lost) =
+            rebase_unconfirmed(&self.unconfirmed, batch, &inverses, &mut moved);
+        debug_assert_eq!(replaces(&ours), count);
+        self.moved = (first..)
+            .zip(moved)
+            .flat_map(|(serial, ms)| ms.into_iter().map(move |m| (serial, m)))
+            .collect();
+        self.unconfirmed = ours;
         (self.counted, self.counted_replaces) = (0, 0);
+        (theirs, lost)
     }
 
     /// The batch to send, or `None` if there is nothing unconfirmed.
