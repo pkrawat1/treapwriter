@@ -174,6 +174,16 @@ function atomEl(doc, row) {
   return el;
 }
 
+// Moves the selected look from the atom in `was` (what the last call returned)
+// to the one in leaf element `leafEl`; either may be null. A render can have
+// replaced the old element, so the class never travels with a row.
+export function moveAtomSelection(was, leafEl) {
+  const el = leafEl?.querySelector('[data-wg-atom]') ?? null;
+  if (was !== el) was?.classList.remove('wg-atom-selected');
+  el?.classList.add('wg-atom-selected');
+  return el;
+}
+
 // (Re)fills a leaf element from its row. Returns the element the caret
 // lives in for an empty block, which is the <code> inside <pre>.
 export function fillLeaf(el, row) {

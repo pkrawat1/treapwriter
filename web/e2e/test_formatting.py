@@ -518,6 +518,145 @@ def toolbar_is_reachable_from_the_keyboard(ed):
     eq(ed.js('document.activeElement.id'), 'editor')
 
 
+def bold(ed, start, end):
+    ed.js('([s, e]) => { wg.editor.toggleMark(s, e, 1, true, 2, 0); wg.view.refresh(); }', [start, end])
+
+
+def looks(ed, n):
+    """spans() with neighbours that look the same joined, whoever wrote them."""
+    out = []
+    for text, marks, a in spans(ed, n):
+        if out and out[-1][1:] == [marks, a]:
+            out[-1][0] += text
+        else:
+            out.append([text, marks, a])
+    return out
+
+
+def word_box(ed, selector):
+    return ed.js("""(sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return [r.x + r.width / 2, r.y + r.height / 2];
+    }""", selector)
+
+
+@test
+def typing_over_a_word_keeps_its_formatting(ed):
+    fresh(ed, [[0, 'some bold text']])
+    s = ed.leaf('some')['start']
+    bold(ed, s + 5, s + 9)
+    set_mark_attr(ed, s + 5, s + 9, 'color', '#cc0000')
+    before = looks(ed, 0)
+    ed.page.mouse.dblclick(*word_box(ed, '#editor strong'))
+    ed.type('new')
+    red = {'color': '#cc0000'}
+    eq(looks(ed, 0), [['some ', 0, {}], ['new', 1, red], [' text', 0, {}]])
+    ed.press('Mod+z')
+    eq(looks(ed, 0), before)
+    # Spellcheck's replacement.
+    ed.js("""() => {
+      const text = document.querySelector('#editor strong').firstChild;
+      const range = new StaticRange({ startContainer: text, startOffset: 0, endContainer: text, endOffset: 4 });
+      text.parentNode.dispatchEvent(new InputEvent('beforeinput',
+        { inputType: 'insertReplacementText', data: 'bald', targetRanges: [range], bubbles: true, cancelable: true }));
+    }""")
+    eq(looks(ed, 0)[1], ['bald', 1, red])
+    ed.press('Mod+z')
+    # A plain word after a bold one stays plain.
+    ed.select(s + 9, s + 14)
+    ed.type(' more')
+    eq(looks(ed, 0), [['some ', 0, {}], ['bold', 1, red], [' more', 0, {}]])
+
+
+@test
+def typing_over_a_link_keeps_the_link(ed):
+    fresh(ed, [[0, 'see docs now']])
+    s = ed.leaf('see')['start']
+    link = {'link': 'https://a.org'}
+    set_mark_attr(ed, s + 4, s + 8, 'link', link['link'])
+    ed.page.mouse.dblclick(*word_box(ed, '#editor a'))
+    ed.type('help')
+    eq(looks(ed, 0), [['see ', 0, {}], ['help', 0, link], [' now', 0, {}]], 'every letter, not just the first')
+    # Once the caret has moved, typing at its end is plain again.
+    ed.press('ArrowLeft')
+    ed.page.wait_for_timeout(50)
+    ed.press('ArrowRight')
+    ed.page.wait_for_timeout(50)
+    ed.type('!')
+    eq(looks(ed, 0), [['see ', 0, {}], ['help', 0, link], ['! now', 0, {}]])
+    # Running past the link's end drops it.
+    ed.select(s + 6, s + 10)
+    ed.type('X')
+    eq(looks(ed, 0), [['see ', 0, {}], ['he', 0, link], ['Xnow', 0, {}]])
+
+
+@test
+def enter_and_line_breaks_continue_the_formatting(ed):
+    style = {'color': '#cc0000', 'size': '24pt', 'font': 'Georgia'}
+    fresh(ed, [[0, 'styled'], [0, 'plain']])
+    s = ed.leaf('styled')['start']
+    bold(ed, s, s + 6)
+    for key, value in {**style, 'link': 'https://a.org'}.items():
+        set_mark_attr(ed, s, s + 6, key, value)
+    ed.caret('styled', None)
+    ed.press('Enter')
+    eq(pressed(ed, 'bold'), 'true', 'the toolbar shows what typing will do')
+    ed.press('Enter')
+    ed.type('go on')
+    eq(looks(ed, 2), [['go on', 1, style]], 'also after an empty line, and never the link')
+    ed.press('Shift+Enter')
+    ed.type('x')
+    eq(looks(ed, 2), [['go on\u2028x', 1, style]])
+    # Moving away drops it.
+    ed.press('Enter')
+    ed.caret('plain', None)
+    ed.type('!')
+    eq(looks(ed, 4), [['plain!', 0, {}]])
+    # A formatted heading does not format the text after it.
+    fresh(ed, [[1, 'Title']])
+    s = ed.leaf('Title')['start']
+    bold(ed, s, s + 5)
+    ed.caret('Title', None)
+    ed.press('Enter')
+    ed.type('body')
+    eq(looks(ed, 1), [['body', 0, {}]])
+
+
+@test
+def deleting_keeps_the_formatting_for_what_is_typed_next(ed):
+    fresh(ed, [[0, 'xy']])
+    ed.caret('xy', None)
+    ed.press('Mod+b')
+    ed.type('a')
+    ed.press('Backspace')
+    eq(pressed(ed, 'bold'), 'true')
+    ed.type('b')
+    eq(looks(ed, 0), [['xy', 0, {}], ['b', 1, {}]])
+    # Deleting on into plain text goes back to plain.
+    ed.press('Backspace')
+    ed.press('Backspace')
+    ed.type('z')
+    eq(looks(ed, 0), [['xz', 0, {}]])
+    # Bold picked by the user outlasts any number of deletes.
+    ed.press('Mod+b')
+    ed.press('Backspace')
+    ed.press('Backspace')
+    eq(ed.texts(), [''])
+    ed.type('c')
+    eq(looks(ed, 0), [['c', 1, {}]])
+    # Fixing a typo in text the ** shortcut just made bold stays bold.
+    fresh(ed, [[0, '']])
+    ed.type('**bolt**')
+    ed.press('Backspace')
+    ed.type('d')
+    eq(looks(ed, 0), [['bold', 1, {}]])
+    # A deleted selection.
+    ed.press('Mod+a')
+    ed.press('Backspace')
+    ed.type('e')
+    eq(looks(ed, 0), [['e', 1, {}]])
+
+
 @test
 def formatting_sample_renders(ed):
     ed.open('sample=formatting')
