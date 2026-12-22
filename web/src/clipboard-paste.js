@@ -5,7 +5,8 @@
 // sentinels where the mock has one newline.
 import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
-import { tableCells } from './dom/model.js';
+import { atomOf, tableCells } from './dom/model.js';
+import { clearRange } from './dom/commands.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
@@ -288,26 +289,28 @@ function applyRuns(ctx, pos, inlines) {
 
 const EMPTY = () => ({ kind: undefined, inlines: [] });
 
-// Pastes flow blocks (no tables) over [from, to) in one text edit, then
-// sets kinds, block attributes and marks on top. Returns the end position.
+// An image or formula: its paragraph can hold nothing else, or its pattern
+// reads as source text.
+const isAtom = (block) => !!block.image || (block.kind === PARAGRAPH && !!atomOf({ kind: PARAGRAPH, text: blockText(block) }));
+
+// Pastes flow blocks (no tables) at `pos` in one text edit, then sets kinds,
+// block attributes and marks on top. Returns the end position.
 //
 // The first block joins the block the caret is in and the host's tail joins
 // the last block, as in every editor. Kinds: a block with kind undefined
 // (plain text) takes the host's kind, so lines pasted into a list stay list
 // items (Word, Docs). The first block's own kind wins only at the start of
-// the host, when the host is empty or more blocks follow.
-function pasteFlow(ctx, from, to, blocks) {
+// the host, when the host is empty or more blocks follow. After a pasted
+// table the first block joins nothing (`afterTable`), so unless it is also
+// the last, its kind always wins.
+function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const { editor, index } = ctx;
-  const host = index.leafAt(from);
-  if (!host || !blocks.length) return from;
+  const host = index.leafAt(pos);
+  if (!host || !blocks.length) return pos;
   blocks = blocks.slice();
-  // Atoms and images need a block of their own: an empty first or last
-  // block splits the line instead of merging text into the pattern.
-  const tailRow = to === from ? host : index.leafAt(to);
-  const headSplit = (host.atom && from >= endOf(host)) || (!host.atom && blocks[0].image && from > host.start);
-  const tailSplit =
-    (host.atom && from <= host.start) ||
-    (!!tailRow && to < endOf(tailRow) && (blocks[blocks.length - 1].image || (tailRow.atom && !host.atom)));
+  // An empty first or last block splits the line, so no text joins an atom.
+  const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0]));
+  const tailSplit = host.atom ? pos <= host.start : pos < endOf(host) && isAtom(blocks[blocks.length - 1]);
   if (headSplit) blocks.unshift(EMPTY());
   if (tailSplit) blocks.push(EMPTY());
 
@@ -315,31 +318,31 @@ function pasteFlow(ctx, from, to, blocks) {
   const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;
   const hostAttrs = { ...(hostEntry.attrs ?? {}) };
   if (hostKind === TASK) hostAttrs.checked = 'false';
-  const hostEmpty = from === host.start && to >= endOf(host) && !host.atom;
+  const hostEmpty = host.len === 0;
   // Pasted into a list, items nest from the level of the item they land in.
   const firstItem = isListKind(hostKind) ? blocks.find((b) => isListKind(b.kind)) : null;
   const shift = firstItem ? indentOf(hostEntry) - indentOf(firstItem) : 0;
   if (shift) blocks = blocks.map((b) => (isListKind(b.kind) ? shiftIndent(b, shift) : b));
   const n = blocks.length;
   const texts = blocks.map(blockText);
-  editor.applyEdit(from, to, texts.join('\n'), ctx.author, ctx.now(), 0, {});
+  editor.applyEdit(pos, pos, texts.join('\n'), ctx.author, ctx.now(), 0, {});
 
-  const startIdx = editor.blockAt(from);
+  const startIdx = editor.blockAt(pos);
   const rows = editor.blocks(startIdx, startIdx + n);
   const starts = [];
   const wants = [];
   for (let i = 0; i < n && rows[i]; i++) {
     const b = blocks[i];
-    starts.push(i === 0 ? from : rows[i].pos);
-    if (b.image) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ['align']) });
+    starts.push(i === 0 ? pos : rows[i].pos);
+    if (isAtom(b)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ['align']) });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
-    else if (from === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && b.kind !== PARAGRAPH))) wants.push({ kind: b.kind, attrs: b.attrs });
+    else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) wants.push({ kind: b.kind, attrs: b.attrs });
     else wants.push(null);
   }
   applyBlockShapes(ctx, rows, starts, texts, wants);
-  let end = from;
+  let end = pos;
   for (let i = 0; i < starts.length; i++) {
-    if (!blocks[i].image) applyRuns(ctx, starts[i], blocks[i].inlines);
+    if (!isAtom(blocks[i])) applyRuns(ctx, starts[i], blocks[i].inlines);
     end = starts[i] + texts[i].length;
   }
   return end;
@@ -423,7 +426,7 @@ function insertTableBefore(ctx, before, table) {
   for (let k = cells.length - 1; k >= 0; k--) {
     const { abs, blocks } = cells[k];
     const [leaf] = editor.blocks(abs + 1, abs + 2);
-    pasteFlow(ctx, leaf.pos, leaf.pos, blocksForCell(index, blocks, true));
+    pasteFlow(ctx, leaf.pos, blocksForCell(index, blocks, true));
   }
   // A core with native merges lays spans out as HTML does, with no cell in a
   // covered slot, so the covered placeholders are merged away. Spans are set
@@ -557,62 +560,48 @@ export function urlToLink(index, from, to, ir) {
 }
 
 // Pastes IR over [from, to) as one undo step and returns the caret after
-// it, for DomView._run. `ctx` is the view's command context.
+// it, for DomView._run. `ctx` is the view's command context. What the range
+// loses is what typing over it would delete: cells empty, tables stay.
 export function pasteIR(ctx, from, to, ir) {
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   if (!ir.length) return null;
   return withUndoGroup(editor, () => {
-    [from, to] = expandAtoms(index, from, to);
-    const host = index.leafAt(from);
+    const over = from < to;
+    let pos = over ? clearRange(ctx, from, to) : from;
+    const host = index.leafAt(pos);
     if (!host) return null;
     // Text put between two blocks' sentinels would be in no block.
-    from = Math.max(host.start, Math.min(from, endOf(host)));
-    to = Math.max(from, to);
-    const cell = host.depth > 0 ? index.cellOf(host) : -1;
-    if (cell !== -1) {
-      const blocks = blocksForCell(index, ir, from === host.start && to >= endOf(host));
-      if (!blocks.length || (blocks.length === 1 && !blockText(blocks[0]) && from === to)) return null;
-      // Over a selection that leaves the cell, line breaks in the new text
-      // would fall between cells.
-      const end = to > endOf(host) ? index.leafAt(to) : host;
-      if (index.cellOf(end) !== cell) {
-        editor.applyEdit(from, to, '', ctx.author, ctx.now(), 0);
-        to = from;
-      }
-      return caretAt(pasteFlow(ctx, from, to, blocks));
+    pos = Math.max(host.start, Math.min(pos, endOf(host)));
+    if (host.depth > 0 && index.cellOf(host) !== -1) {
+      const blocks = blocksForCell(index, ir, host.len === 0);
+      if (!over && (!blocks.length || (blocks.length === 1 && !blockText(blocks[0])))) return null;
+      return caretAt(pasteFlow(ctx, pos, blocks));
     }
-    if (!ir.some((b) => b.table)) return caretAt(pasteFlow(ctx, from, to, ir.filter((b) => b.inlines || b.image)));
-    let pos = from;
-    if (to > from) editor.applyEdit(from, to, '', ctx.author, ctx.now(), 0);
     let flow = [];
+    let afterTable = false;
     const flushFlow = (beforeTable) => {
-      // A table takes the place of the empty paragraph the caret is in, so
-      // a pasted blank line before it needs another one to give up.
+      // Between the last of these blocks and what is left of the line comes
+      // the table, so they do not join. A lone first block does join the
+      // line's start, and pasteTable splits the line behind it; a blank one
+      // would be the empty paragraph a table takes the place of.
       const last = flow[flow.length - 1];
-      if (beforeTable && last && !blockText(last)) flow.push(EMPTY());
-      if (flow.length) pos = pasteFlow(ctx, pos, pos, flow);
+      if (beforeTable && last && (afterTable || flow.length > 1 || !blockText(last))) flow.push(EMPTY());
+      if (flow.length) pos = pasteFlow(ctx, pos, flow, afterTable);
       flow = [];
     };
     for (const b of ir) {
       if (b.table && b.table.rows.length && b.table.rows[0].length) {
         flushFlow(true);
         pos = pasteTable(ctx, pos, b.table);
-      } else if (!b.table) {
+        afterTable = true;
+      } else if (!b.table && (b.inlines || b.image)) {
         flow.push(b);
       }
     }
     flushFlow(false);
     return caretAt(pos);
   });
-}
-
-function expandAtoms(index, from, to) {
-  const a = index.leafAt(from);
-  if (a?.atom && from > a.start && from < endOf(a)) from = a.start;
-  const b = to === from ? a : index.leafAt(to);
-  if (b?.atom && to > b.start && to < endOf(b)) to = endOf(b);
-  return [from, to];
 }
 
 // Paste into a code block reads only the plain text, as in every editor

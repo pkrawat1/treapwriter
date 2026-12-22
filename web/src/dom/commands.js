@@ -200,6 +200,16 @@ function planDelete(index, from, to, typing = false) {
   return { edits, caret: plan.caret };
 }
 
+// Deletes [from, to) the way typing over it does. Returns where what
+// replaces it goes in.
+export function clearRange(ctx, from, to) {
+  [from, to] = expandAtoms(ctx.index, from, to);
+  const plan = planDelete(ctx.index, from, to, true);
+  if (plan) applyEdits(ctx, plan.edits);
+  else replace(ctx, from, to, '');
+  return plan ? plan.caret : from;
+}
+
 // --- formatting of the next typed text
 
 // A link or comment marks particular text; colours, fonts and marks carry on.

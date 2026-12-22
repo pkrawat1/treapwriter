@@ -16,6 +16,7 @@ import { pasteIR, rangeToClipIR, tableRectToClipIR, flattenToBlock, urlToLink } 
 import { plainTextToIR } from '../src/clipboard-transfer.js';
 import { applyIR } from '../src/clipboard.js';
 import { ModelIndex } from '../src/dom/model.js';
+import { insertTableAt, insertText } from '../src/dom/commands.js';
 
 const P = 0, H1 = 1, H2 = 2, QUOTE = 7, CODE = 8, BULLET = 9, ORDERED = 10, TABLE = 11, CELL = 13, TASK = 14;
 const BOLD = 1, ITALIC = 2, UNDERLINE = 4, STRIKE = 16, SUB = 32, SUP = 64;
@@ -651,6 +652,94 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(tops(), whole);
       pasteIR(ctxFor(ed), covered, covered, parse(`<p>P1</p>${t}<p>P2</p>`));
       assert.deepEqual(tops().slice(0, 5), [...whole.slice(0, 2), 'P1', 'AB', 'P2']);
+    });
+
+    const IMG = '![x](https://i.example/p.png)';
+    const MATH = '$$x^2$$';
+
+    // 'top', a 2x2 table, 'mid', an image, a formula, 'end'.
+    const mixed = () => {
+      const ed = new WgEditor();
+      ed.load(`top\nmid\n${IMG}\n${MATH}\nend`, 0);
+      const ctx = ctxFor(ed);
+      insertTableAt(ctx, at(ed, 0, 3), 2, 2);
+      const rows = () => ctx.index.rowsBetween(0, ed.blockCount()).filter((r) => r.leaf);
+      ['a1', 'b1', 'a2', 'b2'].forEach((t, i) => insertText(ctx, rows()[1 + i].start, rows()[1 + i].start, t));
+      return { ed, ctx, rows };
+    };
+
+    test('pasting over a selection takes away what typing over it does', () => {
+      const probe = mixed();
+      const spots = probe.rows().flatMap((r) => [...new Set([r.start, r.start + 1, r.start + r.len])].filter((p) => p <= r.start + r.len));
+      for (const from of spots) {
+        for (const to of spots) {
+          if (to <= from) continue;
+          const typed = mixed();
+          const pasted = mixed();
+          const want = insertText(typed.ctx, from, to, 'X').head;
+          const got = pasteIR(pasted.ctx, from, to, plainTextToIR('X')).head;
+          assert.deepEqual(leaves(pasted.ed), leaves(typed.ed), `${from} to ${to}`);
+          assert.equal(got, want, `caret, ${from} to ${to}`);
+          if (isCore) assert.ok(pasted.ed.tablesValid(), `${from} to ${to}`);
+          pasted.ed.undo();
+          assert.deepEqual(leaves(pasted.ed), leaves(probe.ed), `one undo, ${from} to ${to}`);
+        }
+      }
+    });
+
+    test('a formula lands as its own paragraph beside other text, like an image', () => {
+      const math = parse(irToClipboardHtml([{ kind: P, inlines: [{ text: MATH, marks: 0 }] }]));
+      const paste = (off, ir, kind = P) => {
+        const ed = new WgEditor();
+        ed.load('host\nafter', 0);
+        if (kind !== P) ed.setBlockKind(at(ed, 0), at(ed, 0), kind, 0, 0);
+        pasteIR(ctxFor(ed), at(ed, 0, off), at(ed, 0, off), ir);
+        return leaves(ed).slice(0, -1).map((l) => l.slice(0, 2));
+      };
+      assert.deepEqual(paste(2, math), [[P, 'ho'], [P, MATH], [P, 'st']]);
+      assert.deepEqual(paste(4, math), [[P, 'host'], [P, MATH]]);
+      assert.deepEqual(paste(0, math, H1), [[P, MATH], [H1, 'host']]);
+      assert.deepEqual(paste(2, [{ kind: P, inlines: [{ text: 'one', marks: 0 }] }, ...math], H1), [[H1, 'hoone'], [P, MATH], [H1, 'st']]);
+      assert.deepEqual(paste(2, plainTextToIR(MATH)), [[P, `ho${MATH}st`]], 'plain text stays in the line');
+    });
+
+    test('pasting over an image or formula leaves no blank paragraph', () => {
+      for (const atom of [IMG, MATH]) {
+        const over = (ir) => {
+          const ed = new WgEditor();
+          ed.load(`one\n${atom}\ntwo`, 0);
+          pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1, atom.length), ir);
+          return leaves(ed).map((l) => l[1]);
+        };
+        assert.deepEqual(over(plainTextToIR('X')), ['one', 'X', 'two']);
+        assert.deepEqual(over(plainTextToIR('X\nY')), ['one', 'X', 'Y', 'two']);
+        assert.deepEqual(over(parse('<p>$$y$$</p>')), ['one', '$$y$$', 'two']);
+        assert.deepEqual(over(parse(`<img src="https://i.example/q.png" alt="q">`)), ['one', '![q](https://i.example/q.png)', 'two']);
+      }
+    });
+
+    test('paragraphs between pasted tables keep their own kind, the split line keeps its', () => {
+      const t = '<table><tr><td>t</td></tr></table>';
+      const paste = (text, off, kind, attrs, html) => {
+        const ed = new WgEditor();
+        ed.load(`${text}\ntail`, 0);
+        ed.setBlockKind(at(ed, 0), at(ed, 0), kind, 0, 0);
+        for (const [k, v] of Object.entries(attrs)) ed.setBlockAttr(at(ed, 0), at(ed, 0), k, v, 0, 0);
+        pasteIR(ctxFor(ed), at(ed, 0, off), at(ed, 0, off), parse(html));
+        const all = ed.blocks(0, ed.blockCount()).filter((b) => b.depth === 0);
+        assert.deepEqual([all.at(-1).kind, all.at(-1).text], [P, 'tail']);
+        return all.slice(0, -1).map((b) => (b.kind === TABLE ? 'T' : [b.kind, b.text, b.attrs ?? {}]));
+      };
+      assert.deepEqual(paste('Heading', 4, H1, {}, `<p>A</p>${t}<p style="text-align:center">mid</p>${t}<p>B</p>`), [
+        [H1, 'HeadA', {}], 'T', [P, 'mid', { align: 'center' }], 'T', [H1, 'Bing', {}],
+      ]);
+      const item = { indent: '1' };
+      assert.deepEqual(paste('item', 2, BULLET, item, `${t}<p>m1</p><p>m2</p>${t}`), [
+        [BULLET, 'it', item], 'T', [P, 'm1', {}], [P, 'm2', {}], 'T', [BULLET, 'em', item],
+      ]);
+      assert.deepEqual(paste('item', 2, BULLET, item, `<p>m1</p><h2>m2</h2>${t}<p>m3</p><h2>m4</h2>`), [
+        [BULLET, 'itm1', item], [H2, 'm2', {}], 'T', [P, 'm3', {}], [H2, 'm4em', {}],
+      ]);
     });
 
     test('blank paragraphs around pasted tables stay', () => {
