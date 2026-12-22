@@ -229,12 +229,22 @@ class Walker {
     this.out.push(b);
   }
 
-  pushImage(src, alt, width) {
+  pushImage(src, alt, width, attrs) {
     if (this.cur && !this.cur.inlines.length) this.cur = null;
     this.flush();
     const image = { src, alt: safeAlt(alt) };
     if (width) image.width = width;
-    this.out.push({ kind: PARAGRAPH, inlines: [], image });
+    const block = { kind: PARAGRAPH, inlines: [], image };
+    // A foreign page's indent is its layout, not the author's.
+    const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent']);
+    if (clean) block.attrs = clean;
+    this.out.push(block);
+  }
+
+  // Colours a word processor writes on ordinary text are dropped, but in a
+  // copy from this editor someone picked them.
+  color(value, defaults) {
+    return this.foreign ? cleanColor(value, defaults) : value?.trim() || null;
   }
 
   // --- text
@@ -304,7 +314,7 @@ class Walker {
       attrs = { ...(attrs ?? {}), [key]: value };
     };
     if (tag === 'a') {
-      const href = safeLink(attr(node, 'href'));
+      const href = safeLink(attr(node, 'href'), !this.foreign);
       if (href) {
         set('link', href);
         link = true;
@@ -312,7 +322,7 @@ class Walker {
     }
     if (tag === 'mark') set('highlight', 'yellow');
     if (tag === 'font') {
-      const c = cleanColor(attr(node, 'color'), DEFAULT_COLORS);
+      const c = this.color(attr(node, 'color'), DEFAULT_COLORS);
       if (c) set('color', c);
     }
     const st = styleOf(node);
@@ -338,14 +348,14 @@ class Walker {
     else if (va === 'sub') marks = (marks | MARK_SUB) & ~MARK_SUP;
     else if (va === 'baseline') marks &= ~(MARK_SUB | MARK_SUP);
     if (st.color && !(ctx.link && this.foreign)) {
-      const c = cleanColor(st.color, DEFAULT_COLORS);
+      const c = this.color(st.color, DEFAULT_COLORS);
       if (c) set('color', c);
     }
     const bg = st['mso-highlight'] ?? st['background-color'] ?? st.background;
     // A cell's fill is not a highlight behind its text, and cells have no
     // fill attribute to keep it in.
     if (bg && tag !== 'td' && tag !== 'th') {
-      const c = cleanColor(bg, DEFAULT_BACKGROUNDS);
+      const c = this.color(bg, DEFAULT_BACKGROUNDS);
       if (c) set('highlight', c);
     }
     // Fonts and sizes only survive a copy from this editor: a web page or
@@ -485,7 +495,7 @@ class Walker {
     const w = intAttr(attr(node, 'width') ?? (/px$/.test(st.width ?? '') ? st.width : ''), 1, 4000);
     // Text after the image opens a new block of the paragraph's kind
     // through ctx, so the image always ends up a paragraph of its own.
-    this.pushImage(src, attr(node, 'alt') ?? '', w);
+    this.pushImage(src, attr(node, 'alt') ?? '', w, ctx.blockAttrs);
   }
 
   list(node, tag, ctx) {

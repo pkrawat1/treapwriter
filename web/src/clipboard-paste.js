@@ -16,6 +16,8 @@ import {
 
 const endOf = (row) => row.start + row.len;
 const caretAt = (pos) => ({ anchor: pos, head: pos });
+// What the paragraph around an image or formula can carry.
+const ATOM_ATTRS = ['align', 'indent'];
 const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
 
 // --- copy
@@ -38,10 +40,13 @@ function leafBlock(row, attrs, a = 0, b = row.len) {
   if (row.atom?.type === 'image' && a === 0 && b === row.len) {
     const img = parseImageText(row.text);
     const src = img && safeImageUrl(img.src);
-    if (src) return { kind: PARAGRAPH, inlines: [], image: { ...img, src } };
+    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src } }, attrs, ATOM_ATTRS);
   }
-  const block = { kind: row.kind, inlines: runsOf(row, a, b) };
-  const clean = cleanBlockAttrs(attrs);
+  return withAttrs({ kind: row.kind, inlines: runsOf(row, a, b) }, attrs);
+}
+
+function withAttrs(block, attrs, keys) {
+  const clean = cleanBlockAttrs(attrs, keys);
   if (clean) block.attrs = clean;
   return block;
 }
@@ -334,7 +339,7 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   for (let i = 0; i < n && rows[i]; i++) {
     const b = blocks[i];
     starts.push(i === 0 ? pos : rows[i].pos);
-    if (isAtom(b)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ['align']) });
+    if (isAtom(b)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ATOM_ATTRS) });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) wants.push({ kind: b.kind, attrs: b.attrs });
     else wants.push(null);

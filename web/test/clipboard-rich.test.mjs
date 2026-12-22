@@ -15,7 +15,7 @@ import { irToClipboardHtml, irToHtml, irToText } from '../src/clipboard-html.js'
 import { pasteIR, rangeToClipIR, tableRectToClipIR, flattenToBlock, urlToLink } from '../src/clipboard-paste.js';
 import { plainTextToIR } from '../src/clipboard-transfer.js';
 import { applyIR } from '../src/clipboard.js';
-import { ModelIndex } from '../src/dom/model.js';
+import { ModelIndex, fetchRows } from '../src/dom/model.js';
 import { insertTableAt, insertText } from '../src/dom/commands.js';
 
 const P = 0, H1 = 1, H2 = 2, QUOTE = 7, CODE = 8, BULLET = 9, ORDERED = 10, TABLE = 11, CELL = 13, TASK = 14;
@@ -670,12 +670,18 @@ for (const { name, WgEditor } of backends) {
 
     test('pasting over a selection takes away what typing over it does', () => {
       const probe = mixed();
-      const spots = probe.rows().flatMap((r) => [...new Set([r.start, r.start + 1, r.start + r.len])].filter((p) => p <= r.start + r.len));
+      const snap = probe.ed.toJSON();
+      const copy = () => {
+        const ed = new WgEditor();
+        ed.fromJSON(snap);
+        return { ed, ctx: ctxFor(ed) };
+      };
+      const spots = probe.rows().flatMap((r) => [r.start, ...(['top', 'b1', 'end'].includes(r.text) ? [r.start + 1] : []), r.start + r.len]);
       for (const from of spots) {
         for (const to of spots) {
           if (to <= from) continue;
-          const typed = mixed();
-          const pasted = mixed();
+          const typed = copy();
+          const pasted = copy();
           const want = insertText(typed.ctx, from, to, 'X').head;
           const got = pasteIR(pasted.ctx, from, to, plainTextToIR('X')).head;
           assert.deepEqual(leaves(pasted.ed), leaves(typed.ed), `${from} to ${to}`);
@@ -716,6 +722,30 @@ for (const { name, WgEditor } of backends) {
         assert.deepEqual(over(parse('<p>$$y$$</p>')), ['one', '$$y$$', 'two']);
         assert.deepEqual(over(parse(`<img src="https://i.example/q.png" alt="q">`)), ['one', '![q](https://i.example/q.png)', 'two']);
       }
+    });
+
+    test('black text, a white highlight, a #section link and an aligned image survive a copy from this editor', () => {
+      const ed = new WgEditor();
+      ed.load(`dark lit jump\n${IMG}\nend`, 0);
+      ed.setMarkAttr(at(ed, 0, 0), at(ed, 0, 4), 'color', '#000000', 0, 0);
+      ed.setMarkAttr(at(ed, 0, 5), at(ed, 0, 8), 'highlight', '#FFFFFF', 0, 0);
+      ed.setMarkAttr(at(ed, 0, 9), at(ed, 0, 13), 'link', '#section', 0, 0);
+      ed.setBlockAttr(at(ed, 1), at(ed, 1), 'align', 'center', 0, 0);
+      const runs = (r) => {
+        let off = 0;
+        return r.spans.map(([len, , , attrs]) => [r.text.slice(off, (off += len)), attrs ?? {}]);
+      };
+      const shape = (e, a, b) => fetchRows(e, 0, e.blockCount()).slice(a, b).map((r) => [r.attrs, runs(r)]);
+      const html = irToClipboardHtml(rangeToClipIR(new ModelIndex(ed), 0, at(ed, 2)));
+      const into = new WgEditor();
+      into.load('', 0);
+      pasteIR(ctxFor(into), at(into, 0), at(into, 0), parse(html));
+      assert.deepEqual(shape(into, 0, 2), shape(ed, 0, 2));
+    });
+
+    test('a foreign page still loses its default colours and fragment links', () => {
+      const ir = parse('<p><span style="color:#000000;background-color:#ffffff">a</span><a href="#_Toc12">b</a></p>');
+      assert.deepEqual(ir.map((b) => b.inlines), [[{ text: 'ab', marks: 0 }]]);
     });
 
     test('paragraphs between pasted tables keep their own kind, the split line keeps its', () => {

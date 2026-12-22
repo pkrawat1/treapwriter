@@ -58,13 +58,14 @@ export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
 // Links keep only schemes a reader can follow safely. markAttrValid already
 // refuses javascript:, vbscript: and data:; an allowlist also drops the
 // relative and fragment hrefs Word fills its clipboard with (#_Toc12),
-// which point nowhere once pasted.
+// which point nowhere once pasted. `own` marks a link of this editor, whose
+// link box does take a fragment.
 const LINK_SCHEMES = /^(https?:|mailto:|tel:|ftp:)/i;
 
-export function safeLink(href) {
+export function safeLink(href, own = false) {
   if (typeof href !== 'string') return null;
   const v = href.trim();
-  if (!LINK_SCHEMES.test(v)) return null;
+  if (!LINK_SCHEMES.test(v) && !(own && /^#\S+$/.test(v))) return null;
   return markAttrValid('link', v) ? v : null;
 }
 
@@ -91,7 +92,7 @@ export function cleanInlineAttrs(attrs) {
   for (const key of INLINE_ATTRS) {
     const v = attrs[key];
     if (v == null) continue;
-    const ok = key === 'link' ? safeLink(v) : markAttrValid(key, v) ? v : null;
+    const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;
     if (ok) {
       out[key] = ok;
       any = true;

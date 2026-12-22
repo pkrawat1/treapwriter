@@ -103,13 +103,13 @@ export function inlinesToHtml(inlines, pre = false) {
     return runHtml(run, pre, shown.slice(at - run.text.length, at));
   };
   while (i < inlines.length) {
-    const href = safeLink(inlines[i].attrs?.link);
+    const href = safeLink(inlines[i].attrs?.link, true);
     if (!href) {
       out += next();
       continue;
     }
     let inner = '';
-    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) inner += next();
+    while (i < inlines.length && safeLink(inlines[i].attrs?.link, true) === href) inner += next();
     out += `<a href="${escapeAttr(href)}">${inner}</a>`;
   }
   // The last <br> of a block draws nothing, in a browser and in our parser.
