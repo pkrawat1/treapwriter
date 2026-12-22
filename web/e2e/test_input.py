@@ -7,6 +7,43 @@ CODE = 8
 MAC = sys.platform == 'darwin'
 
 QUOTE = "A quote line. Spellcheck, IME and find-in-page are the browser's own."
+CODE = 8
+
+
+def doc(ed, lines):
+    """Replaces the document with `lines` ([kind, text])."""
+    ed.open()
+    ed.js("""(lines) => {
+      const e = wg.editor;
+      e.load(lines.map((l) => l[1]).join('\\n'), 0);
+      const leaves = wg.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      lines.forEach(([kind], i) => {
+        if (kind) e.setBlockKind(leaves[i].start, leaves[i].start, kind, 0, 0);
+      });
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(leaves[0].start);
+    }""", lines)
+    return ed
+
+
+def runs(ed, n):
+    """[text, marks, valued marks] runs of leaf n."""
+    return ed.js("""(n) => {
+      const r = wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n];
+      const out = [];
+      let pos = 0;
+      for (const [len, , marks, a] of r.spans) {
+        if (pos >= r.text.length) break;
+        out.push([r.text.slice(pos, pos + len), marks, a || {}]);
+        pos += len;
+      }
+      return out;
+    }""", n)
+
+
+def indents(ed):
+    return ed.js("wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf).map((r) => r.attrs.indent ?? null)")
 
 
 @test
@@ -294,7 +331,7 @@ def fresh(ed, lines, table_after=None):
     return ed
 
 
-def doc(ed):
+def doc_state(ed):
     """Every entry with its attributes and formatting: what undo must restore."""
     return ed.js("""wg.view.index.rowsBetween(0, wg.editor.blockCount())
       .map((r) => [r.kind, r.depth, r.text, r.attrs, r.spans])""")
@@ -308,7 +345,7 @@ def short(ed):
 def undoes(ed, before, presses=1):
     for _ in range(presses):
         ed.press('Mod+z')
-    eq(doc(ed), before, 'undo restores the document')
+    eq(doc_state(ed), before, 'undo restores the document')
 
 
 def click_select(ed, a, a_off, b, b_off):
@@ -334,7 +371,7 @@ def click_select(ed, a, a_off, b, b_off):
 @test
 def editing_across_an_image_edge_keeps_the_image(ed):
     fresh(ed, [[0, 'top'], [0, 'IMAGE'], [2, 'after'], [0, '$$x^2$$'], [0, 'end']])
-    before = doc(ed)
+    before = doc_state(ed)
     img = ed.leaf('![')
     after = ed.leaf('after')
     # From just right of the image into the next paragraph, by keyboard.
@@ -353,14 +390,14 @@ def editing_across_an_image_edge_keeps_the_image(ed):
     eq(short(ed), ['top', 'IMAGE', 'XYter', '$$x^2$$', 'end'])
     ed.press('Mod+z')
     ed.press('Mod+z')
-    eq(doc(ed), before)
+    eq(doc_state(ed), before)
     # From a paragraph up to a formula's edge, then from a formula to an image.
     f = ed.leaf('$$')
     ed.select(after['start'] + 2, f['start'])
     ed.type('Z')
     eq(short(ed), ['top', 'IMAGE', 'afZ', '$$x^2$$', 'end'])
     fresh(ed, [[0, 'top'], [0, '$$x^2$$'], [0, 'mid'], [0, 'IMAGE'], [0, 'end']])
-    before = doc(ed)
+    before = doc_state(ed)
     f = ed.leaf('$$')
     ed.select(f['start'] + f['len'], ed.leaf('![')['start'])
     ed.type('T')
@@ -374,7 +411,7 @@ def editing_across_an_image_edge_keeps_the_image(ed):
 @test
 def enter_with_an_image_selected_keeps_it(ed):
     fresh(ed, [[0, 'top'], [0, 'IMAGE'], [0, 'end']])
-    before = doc(ed)
+    before = doc_state(ed)
     ed.page.click('#editor img.wg-image')
     ed.press('Enter')
     eq(short(ed), ['top', 'IMAGE', '', 'end'])
@@ -393,7 +430,7 @@ def enter_in_code_keeps_blank_lines(ed):
     eq([r[:2] for r in ed.leaves()], [[CODE, 'a'], [CODE, ''], [CODE, 'b'], [0, 'end']])
     # On the blank line between the two: one more blank line.
     ed.press('ArrowUp')
-    before = doc(ed)
+    before = doc_state(ed)
     ed.press('Enter')
     eq([r[:2] for r in ed.leaves()], [[CODE, 'a'], [CODE, ''], [CODE, ''], [CODE, 'b'], [0, 'end']])
     undoes(ed, before)
@@ -426,7 +463,7 @@ def cut(ed):
 def selection_out_of_a_table_deletes_all_of_it(ed):
     lines = [[0, 'top'], [0, 'below one'], [0, 'below two']]
     fresh(ed, lines, 0)
-    before = doc(ed)
+    before = doc_state(ed)
     click_select(ed, 'b1', 1, 'below two', 6)
     eq(ed.sel(), {'anchor': ed.leaf('b1')['start'] + 1, 'head': ed.leaf('below two')['start'] + 6})
     ed.press('Backspace')
@@ -445,7 +482,7 @@ def selection_out_of_a_table_deletes_all_of_it(ed):
 @test
 def selection_into_a_table_deletes_all_of_it(ed):
     fresh(ed, [[0, 'first'], [0, 'top'], [0, 'below']], 1)
-    before = doc(ed)
+    before = doc_state(ed)
     click_select(ed, 'first', 2, 'a2', 1)
     ed.type('Xyz')
     eq(ed.texts(), ['fiXyz', '', '', '2', 'b2', '', 'below'])
@@ -463,11 +500,11 @@ def removing_a_blank_line_keeps_the_style_below(ed):
 
     def block(text):
         n = ed.texts().index(text)
-        rows = [r for r in doc(ed) if r[2] == text]
+        rows = [r for r in doc_state(ed) if r[2] == text]
         return [n, rows[0][0], rows[0][3]]
 
     fresh(ed, lines)
-    before = doc(ed)
+    before = doc_state(ed)
     ed.caret('Title', 0)
     ed.press('Backspace')
     eq(block('Title'), [1, 1, centred])
@@ -497,11 +534,108 @@ def ctrl_k_deletes_to_the_end_of_the_line(ed):
     if not MAC:
         return 'macOS only'
     fresh(ed, [[0, 'one two three'], [0, 'next']])
-    before = doc(ed)
+    before = doc_state(ed)
     ed.caret('one', 3)
     ed.press('Control+k')
     eq(ed.texts(), ['one', 'next'])
     undoes(ed, before)
+
+
+@test
+def tab_over_several_paragraphs_indents_each_and_keeps_the_text(ed):
+    doc(ed, [[0, 'one'], [0, 'two'], [0, 'three'], [0, 'four']])
+    a = ed.leaf('one')['start'] + 1
+    b = ed.leaf('three')['start'] + 2
+    ed.select(a, b)
+    ed.press('Tab')
+    eq(ed.texts(), ['one', 'two', 'three', 'four'], 'no text is replaced by a tab character')
+    eq(indents(ed), ['1', '1', '1', None])
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    eq(ed.js('document.activeElement.id'), 'editor')
+    ed.press('Shift+Tab')
+    eq(indents(ed), [None] * 4)
+    eq(ed.texts(), ['one', 'two', 'three', 'four'])
+    ed.press('Tab')
+    eq(indents(ed), ['1', '1', '1', None])
+    ed.press('Mod+z')
+    eq(indents(ed), [None] * 4, 'one undo takes the indent off all three')
+    eq(ed.texts(), ['one', 'two', 'three', 'four'])
+
+
+@test
+def tab_over_several_code_lines_prefixes_each_with_a_tab(ed):
+    doc(ed, [[CODE, 'if (x) {'], [CODE, 'run();'], [0, 'after']])
+    a = ed.leaf('if')['start'] + 2
+    b = ed.leaf('run')['start'] + 3
+    ed.select(a, b)
+    ed.press('Tab')
+    eq(ed.texts(), ['\tif (x) {', '\trun();', 'after'])
+    eq(ed.sel(), {'anchor': a + 1, 'head': b + 2}, 'the selection moves with its text')
+    eq(ed.dom_sel(), ed.sel())
+    eq(ed.js("[...document.querySelectorAll('#editor pre')].map((p) => p.textContent)"), ['\tif (x) {', '\trun();'])
+    ed.press('Shift+Tab')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'])
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    ed.press('Shift+Tab')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'], 'with no leading tab left Shift+Tab changes nothing')
+    ed.press('Tab')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'], 'one undo strips both tabs')
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    # A selection inside one block is still replaced by a tab character.
+    ed.select(a, a + 2)
+    ed.press('Tab')
+    eq(ed.texts()[0], 'if\tx) {')
+
+
+@test
+def tab_over_mixed_blocks_handles_each_kind(ed):
+    doc(ed, [[0, 'para'], [CODE, 'code'], [9, 'item'], [0, 'last']])
+    ed.select(ed.leaf('para')['start'] + 2, ed.leaf('last')['start'])
+    ed.press('Tab')
+    eq(ed.texts(), ['para', '\tcode', 'item', 'last'])
+    eq(indents(ed), ['1', None, '1', None], 'the block the selection only reaches the start of stays put')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['para', 'code', 'item', 'last'])
+    eq(indents(ed), [None] * 4)
+
+
+@test
+def tab_with_the_selection_ending_in_a_table_cell_still_moves_between_cells(ed):
+    ed.open()
+    before = ed.texts()
+    ed.select(ed.leaf('A quote line')['start'] + 2, ed.leaf('Role')['start'] + 2)
+    ed.press('Tab')
+    eq(ed.texts(), before, 'nothing is replaced or indented')
+    r = ed.leaf('Notes')
+    eq(ed.sel(), {'anchor': r['start'], 'head': r['start'] + r['len']})
+
+
+@test
+def literal_asterisks_survive_typing(ed):
+    literal = ['5 * 3 * 2 = 30', 'call f(*args, **kwargs) and g(*a)', '4* hotel, 5* service', 'x**2 + y**2']
+    doc(ed, [[0, '']])
+    for i, text in enumerate(literal):
+        if i:
+            ed.press('Enter')
+        ed.type(text)
+    eq(ed.texts(), literal)
+    eq(ed.js("document.querySelectorAll('#editor em, #editor strong').length"), 0)
+
+
+@test
+def emphasis_rule_keeps_inner_marks_and_stays_out_of_inline_code(ed):
+    doc(ed, [[0, '']])
+    ed.type('a **b *c* d** e')
+    eq(runs(ed, 0), [['a ', 0, {}], ['b ', 1, {}], ['c', 3, {}], [' d', 1, {}], [' e', 0, {}]],
+       'bold completed around an italic word keeps the italic')
+    ed.press('Enter')
+    ed.type('see `code`')
+    eq(runs(ed, 1), [['see ', 0, {}], ['code', 8, {}]])
+    ed.select(ed.leaf('see')['start'] + 6, ed.leaf('see')['start'] + 6)
+    ed.type('**x** *y*')
+    eq(ed.texts()[1], 'see co**x** *y*de', 'asterisks typed inside inline code are content')
+    eq(runs(ed, 1), [['see ', 0, {}], ['co**x** *y*de', 8, {}]])
 
 
 if __name__ == '__main__':

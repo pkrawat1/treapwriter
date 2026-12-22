@@ -304,6 +304,37 @@ def ime_composition_in_a_list_survives_a_peer_adding_items_above(ed):
     wait_converged(p)
 
 
+IMAGE = '![dot](data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%2F%3E)'
+
+
+@test
+def ime_composition_beside_an_image_survives_remote_edits(ed):
+    """A commit after a remote batch is rebased, and there too text
+    composed beside an image has to get a paragraph of its own."""
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    last = leaf(p, 'alice', PARA3)
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, a.text)", {'at': last['start'] + last['len'], 'text': '\n' + IMAGE})
+    p.wait_for_function("document.querySelectorAll('#bob-editor img.wg-image').length === 1", timeout=5000)
+    wait_converged(p)
+    place(p, 'bob', '![dot]', None)
+    s = cdp(p)
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    v = p.evaluate("wgc.clients.get('bob').editor.collabVersion()")
+    h = leaf(p, 'alice', 'Collaborating')['start']
+    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
+    p.wait_for_function(f"wgc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
+    p.wait_for_timeout(50)
+    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    s.send('Input.insertText', {'text': '日本'})
+    eq(texts(p, 'bob')[-2:], [IMAGE, '日本'])
+    eq(p.evaluate("document.querySelectorAll('#bob-editor img.wg-image').length"), 1)
+    r = leaf(p, 'bob', '日本')
+    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['head'], r['start'] + 2)
+    wait_converged(p)
+    eq(texts(p, 'alice')[-2:], [IMAGE, '日本'])
+    eq(p.evaluate("document.querySelectorAll('#alice-editor img.wg-image').length"), 1)
+
+
 @test
 def offline_then_online_converges(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')

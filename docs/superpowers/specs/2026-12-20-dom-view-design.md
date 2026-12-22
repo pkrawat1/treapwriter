@@ -39,11 +39,25 @@ The canvas view stays as an optional mode for very large documents.
    prevented and applied to the model, then the touched blocks re-render and
    the selection is restored from the model.
 2. Composition (IME, Android keyboards, dictation) is not prevented. The
-   browser mutates the DOM while composing, and the view leaves composing
-   blocks alone. On `compositionend`, and on any MutationObserver record
-   outside a view render, the view reads the affected block's DOM text, diffs
-   it against the model text, applies the minimal edit and re-renders.
-3. Keyboard shortcuts go through the existing keymap plugin layer.
+   browser mutates the DOM while composing, and the view re-renders nothing
+   the composition touched until it ends. Then it reads every block the DOM
+   changed in, diffs each against the model text, applies the minimal edits
+   as one undo step and re-renders. Outside a composition, any
+   MutationObserver record outside a view render is read back the same way
+   at once.
+   - A selection that spans blocks is deleted through the model when the
+     composition starts, so the browser only ever composes inside one block.
+     Nothing is edited on the keyCode 229 keydown, which may start no
+     composition at all.
+   - The browser can drop a composition without `compositionend`. The view
+     ends its tracking on a keydown or `beforeinput` that is not part of the
+     composition, on a paragraph break, and when the composing block leaves
+     the document.
+   - Text composed beside an image or formula gets a paragraph of its own,
+     like typed text.
+3. Keyboard shortcuts go through the existing keymap plugin layer. Tab over
+   a selection that spans several blocks runs before it and indents each
+   block (code lines take a leading tab); it never replaces the selection.
 
 ## Positions
 

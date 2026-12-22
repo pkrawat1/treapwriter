@@ -12,14 +12,18 @@ const BOLD = 1;
 const ITALIC = 2;
 const CODE = 8;
 
-// Order matters: bold's `\*\*...\*\*` is checked before italic's `\*...\*` so a
-// just-completed `**b**` is claimed by bold, not misread as italic partway
-// through. Italic's `(?<!\*)` lookbehind stops it from firing on the intermediate
-// "**b*" state while the user is still typing the second `*` of a bold pair.
+// A delimiter opens emphasis only at the start of the text or after
+// whitespace or an opening bracket, and a non-space character has to sit
+// just inside both delimiters. Without that, arithmetic ("5 * 3 * 2"),
+// ratings ("4* hotel, 5* service"), powers ("x**2 + y**2") and call
+// signatures ("f(*args, **kwargs)") lost their asterisks. The opening test
+// is a lookbehind, so match.index is still the opening delimiter. It also
+// keeps italic off the intermediate "**b*" while a bold pair is being typed.
+// `delim` is the delimiter's length.
 const RULES = [
-  { mark: BOLD, regex: /\*\*([^*]+)\*\*$/ },
-  { mark: ITALIC, regex: /(?<!\*)\*([^*]+)\*$/ },
-  { mark: CODE, regex: /`([^`]+)`$/ },
+  { mark: BOLD, delim: 2, regex: /(?<=^|[\s([{])\*\*(?!\s)([^*]+)(?<!\s)\*\*$/ },
+  { mark: ITALIC, delim: 1, regex: /(?<=^|[\s([{])\*(?!\s)([^*]+)(?<!\s)\*$/ },
+  { mark: CODE, delim: 1, regex: /`([^`]+)`$/ },
 ];
 
 // Pure: given the text up to caret (already the current line's substring) and
@@ -36,18 +40,22 @@ export function matchRule(textUpToCaret, lineStart) {
 }
 
 // apply(view, match, from, to): [from, to) covers the whole matched text
-// including delimiters (spec §10.5). Replaces it with the unwrapped inner text
-// (same author, inheriting whatever marks preceded the match — applyEdit's
-// default), then toggles the target mark on over just that inner range.
+// including delimiters (spec §10.5). The two delimiters are deleted as
+// separate edits and the mark is toggled on over what lies between them.
+// Replacing the whole match with its inner text instead would retype that
+// text, and an italic word, a colour or a link inside it would be lost.
 function applyRule(view, rule, match, from, to) {
-  const inner = match[1];
+  const d = rule.delim;
+  const end = to - 2 * d;
   const author = typeof view.authorId === 'function' ? view.authorId() : 0;
   const now = Date.now();
   withUndoGroup(view.editor, () => {
-    view.editor.applyEdit(from, to, inner, author, now);
-    if (inner.length) view.editor.toggleMark(from, from + inner.length, rule.mark, true, author, now);
+    // Closing delimiter first, so `from` still names the opening one.
+    view.editor.applyEdit(to - d, to, '', author, now);
+    view.editor.applyEdit(from, from + d, '', author, now);
+    if (end > from) view.editor.toggleMark(from, end, rule.mark, true, author, now);
   });
-  view.setCaret?.(from + inner.length);
+  view.setCaret?.(end);
   view.refresh();
   view.notifyChange?.('edit');
 }

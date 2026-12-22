@@ -1,9 +1,54 @@
-"""Requirement 3: IME composition runs natively and is read back after."""
+"""Requirement 3: IME composition runs natively and is read back after.
+
+No real IME device is available here. Every composition in this file is
+simulated through Chrome's DevTools protocol: Input.imeSetComposition updates
+the composing text, Input.insertText commits it, and a key the IME swallows
+is a rawKeyDown with keyCode 229. That drives Blink's real composition code,
+but not the event orders of Safari, Firefox or an Android keyboard.
+"""
 from harness import test, eq, run
+
+LAST = 'Type anywhere. Tab and Shift+Tab move between table cells.'
 
 
 def cdp(ed):
     return ed.page.context.new_cdp_session(ed.page)
+
+
+def comp(s, text):
+    s.send('Input.imeSetComposition', {'text': text, 'selectionStart': len(text), 'selectionEnd': len(text)})
+
+
+def commit(s, text):
+    s.send('Input.insertText', {'text': text})
+
+
+def ime_key(s, key='Process', **extra):
+    """A keydown the IME takes: keyCode 229 and no text of its own."""
+    s.send('Input.dispatchKeyEvent', {'type': 'rawKeyDown', 'windowsVirtualKeyCode': 229, 'key': key, 'code': '', **extra})
+
+
+def composing(ed):
+    return ed.js('!!wg.view.composing')
+
+
+def fresh(ed, *lines):
+    """Replaces the document with plain paragraphs."""
+    ed.open()
+    ed.js("""(text) => {
+      wg.editor.load(text, 0);
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(wg.view.index.firstLeaf().start);
+    }""", '\n'.join(lines))
+    return ed
+
+
+def atom(ed, kind):
+    return ed.js("""(kind) => {
+      const r = wg.view.leaves.find((r) => r.atom && r.atom.type === kind);
+      return { start: r.start, len: r.len, text: r.text };
+    }""", kind)
 
 
 @test
@@ -83,6 +128,283 @@ def foreign_markup_is_replaced_by_model(ed):
     ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('Hi '))", timeout=2000)
     eq(ed.leaf('Hi ')['text'], 'Hi Bullets group into one list')
     eq(ed.js("document.querySelectorAll('#editor font').length"), 0)
+
+
+@test
+def ime_key_without_a_composition_edits_nothing(ed):
+    """The Convert key of a Japanese keyboard arrives as keyCode 229 and
+    need not start a composition; the selected word stays."""
+    ed.open()
+    r = ed.leaf('Type anywhere')
+    ed.select(r['start'] + 5, r['start'] + 13)
+    ime_key(cdp(ed), 'Convert')
+    eq(ed.leaf('Type')['text'], LAST)
+    eq(ed.sel(), {'anchor': r['start'] + 5, 'head': r['start'] + 13})
+    eq(composing(ed), False)
+
+
+@test
+def ime_key_then_backspace_deletes_only_the_selection(ed):
+    """Android keyboards send keyCode 229 and then deleteContentBackward."""
+    ed.open()
+    r = ed.leaf('Type anywhere')
+    ed.select(r['start'] + 5, r['start'] + 13)
+    ime_key(cdp(ed), 'Unidentified', commands=['deleteBackward'])
+    eq(ed.leaf('Type')['text'], 'Type . Tab and Shift+Tab move between table cells.')
+    eq(ed.sel()['head'], r['start'] + 5)
+
+
+@test
+def composition_over_several_blocks_replaces_the_selection(ed):
+    """No keyCode 229 comes first here, as with dictation or handwriting."""
+    fresh(ed, 'alpha one', 'beta two', 'gamma three')
+    original = ed.texts()
+    ed.select(ed.leaf('alpha')['start'] + 5, ed.leaf('gamma')['start'] + 5)
+    s = cdp(ed)
+    comp(s, 'hello')
+    eq(ed.js("[...document.querySelectorAll('#editor > p')].map((p) => p.textContent)"), ['alphahello three'])
+    assert composing(ed), 'the composition runs on in the joined block'
+    commit(s, 'hello')
+    eq(ed.texts(), ['alphahello three'])
+    eq(composing(ed), False)
+    eq(ed.sel()['head'], ed.leaf('alpha')['start'] + 10)
+    ed.type(' more')
+    eq(ed.texts(), ['alphahello more three'], 'typing after the commit goes in in order')
+    eq(ed.dom_sel()['head'], ed.leaf('alpha')['start'] + 15)
+    for _ in range(3):
+        if ed.texts() == original:
+            break
+        ed.press('Mod+z')
+    eq(ed.texts(), original, 'undo brings the three paragraphs back')
+
+
+@test
+def recomposing_a_range_that_crosses_blocks_goes_through_the_model(ed):
+    """A keyboard may take existing text back into the composition, and
+    that range can run over a block boundary (replacementStart/End)."""
+    fresh(ed, 'alpha one', 'beta two', 'gamma')
+    original = ed.texts()
+    ed.caret('beta', 2)
+    s = cdp(ed)
+    s.send('Input.imeSetComposition', {'text': 'X', 'selectionStart': 1, 'selectionEnd': 1,
+                                      'replacementStart': 6, 'replacementEnd': 12})
+    eq(ed.js("[...document.querySelectorAll('#editor > p')].map((p) => p.textContent)"), ['alpha Xeta two', 'gamma'])
+    commit(s, 'XY')
+    eq(ed.texts(), ['alpha XYeta two', 'gamma'])
+    eq(ed.sel()['head'], ed.leaf('alpha')['start'] + 8)
+    ed.type('Z')
+    eq(ed.texts(), ['alpha XYZeta two', 'gamma'])
+    for _ in range(3):
+        if ed.texts() == original:
+            break
+        ed.press('Mod+z')
+    eq(ed.texts(), original)
+
+
+@test
+def changes_to_other_blocks_mid_composition_are_read_back_with_it(ed):
+    """Nothing re-renders while the IME is working; every block the DOM
+    changed in is read back when the composition ends, as one undo step."""
+    fresh(ed, 'alpha one', 'beta two', 'gamma')
+    ed.caret('alpha', 5)
+    s = cdp(ed)
+    comp(s, 'abc')
+    ed.js("document.querySelectorAll('#editor > p')[2].firstChild.data = 'GAMMA'")
+    ed.page.wait_for_timeout(50)
+    eq(ed.texts(), ['alpha one', 'beta two', 'gamma'], 'the model waits for the commit')
+    assert composing(ed)
+    commit(s, 'abc')
+    eq(ed.texts(), ['alphaabc one', 'beta two', 'GAMMA'])
+    eq(ed.sel()['head'], ed.leaf('alpha')['start'] + 8)
+    ed.press('Mod+z')
+    eq(ed.texts(), ['alpha one', 'beta two', 'gamma'])
+
+
+@test
+def composition_over_selected_cells_replaces_the_anchor_cell(ed):
+    ed.open()
+    ed.caret('Name', None)
+    ed.press('Shift+ArrowRight')
+    assert ed.js('wg.view.cells.active'), 'two cells are selected'
+    s = cdp(ed)
+    comp(s, 'に')
+    commit(s, '日')
+    eq(ed.js("[...document.querySelector('#editor table').rows[0].cells].map((c) => c.textContent)"), ['日', 'Role', 'Notes'])
+    eq(ed.leaf('日')['text'], '日')
+    eq(ed.leaf('Role')['text'], 'Role')
+    eq(ed.sel()['head'], ed.leaf('日')['start'] + 1)
+
+
+@test
+def composition_input_with_no_start_event_is_tracked_from_its_first_input(ed):
+    """Synthetic events: Chrome always sends compositionstart first, so the
+    case of a browser that does not can only be staged."""
+    fresh(ed, 'alpha one', 'beta two')
+    ed.select(ed.leaf('alpha')['start'] + 5, ed.leaf('beta')['start'] + 4)
+    ed.js("""() => document.getElementById('editor').dispatchEvent(new InputEvent('beforeinput',
+      { inputType: 'insertCompositionText', data: 'x', isComposing: true, bubbles: true, cancelable: false }))""")
+    eq(ed.texts(), ['alpha two'], 'the selection across blocks is deleted through the model')
+    assert composing(ed)
+    ed.js("""() => {
+      const s = document.getSelection();
+      s.focusNode.insertData(s.focusOffset, 'x');
+      document.getElementById('editor').dispatchEvent(new CompositionEvent('compositionend', { data: 'x', bubbles: true }));
+    }""")
+    eq(ed.texts(), ['alphax two'])
+    eq(composing(ed), False)
+
+
+@test
+def composition_over_a_selection_in_one_block_is_left_to_the_browser(ed):
+    ed.open()
+    r = ed.leaf('Type anywhere')
+    ed.select(r['start'] + 5, r['start'] + 13)
+    s = cdp(ed)
+    comp(s, 'に')
+    eq(ed.leaf('Type')['text'], LAST, 'the model waits for the commit')
+    commit(s, '日')
+    eq(ed.leaf('Type')['text'], 'Type 日. Tab and Shift+Tab move between table cells.')
+    ed.press('Mod+z')
+    eq(ed.leaf('Type')['text'], LAST)
+    eq(ed.sel(), {'anchor': r['start'] + 5, 'head': r['start'] + 13})
+
+
+@test
+def enter_mid_composition_commits_then_splits(ed):
+    ed.open()
+    n = len(ed.texts())
+    ed.caret('Type anywhere', 4)
+    s = cdp(ed)
+    comp(s, 'abc')
+    s.send('Input.dispatchKeyEvent', {'type': 'keyDown', 'windowsVirtualKeyCode': 13, 'key': 'Enter', 'code': 'Enter',
+                                      'text': '\r', 'commands': ['insertNewline']})
+    eq(ed.texts()[-2:], ['Typeabc', LAST[4:]], 'the composed text is kept and the block splits after it')
+    eq(len(ed.texts()), n + 1)
+    eq(composing(ed), False)
+    eq(ed.sel()['head'], ed.leaf(' anywhere')['start'])
+    eq(ed.js("[...document.querySelectorAll('#editor > p')].slice(-2).map((p) => p.textContent)"), ['Typeabc', LAST[4:]])
+    ed.type('Q')
+    eq(ed.texts()[-1], 'Q' + LAST[4:])
+
+
+@test
+def typing_through_a_composition_the_browser_dropped_keeps_its_order(ed):
+    """Chrome ends a composition without compositionend when its text node
+    is replaced under it. The view must not go on believing in it."""
+    ed.open()
+    ed.caret('Type anywhere', 4)
+    s = cdp(ed)
+    comp(s, 'abc')
+    ed.js("""(() => {
+      const el = wg.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el;
+      el.textContent = el.textContent;
+    })()""")
+    box = ed.js("(() => { const r = document.querySelector('#editor h2').getBoundingClientRect(); return [r.left + 20, r.top + 8]; })()")
+    ed.page.mouse.click(*box)
+    ed.type('HELLO')
+    eq(composing(ed), False)
+    h2 = ed.leaves()[2][1]
+    assert 'HELLO' in h2 and h2.replace('HELLO', '') == 'Lists', h2
+    eq(ed.js("document.querySelector('#editor h2').textContent"), h2)
+    eq(ed.texts()[-1], 'Typeabc' + LAST[4:], 'what was composed so far is kept')
+
+
+@test
+def a_key_the_composition_did_not_take_ends_it(ed):
+    """beforeinput with isComposing false while the view still composes."""
+    ed.open()
+    ed.caret('Type anywhere', 4)
+    s = cdp(ed)
+    comp(s, 'abc')
+    ed.type('Q')
+    eq(composing(ed), False)
+    eq(ed.texts()[-1], 'TypeabcQ' + LAST[4:])
+    ed.type('HELLO')
+    eq(ed.texts()[-1], 'TypeabcQHELLO' + LAST[4:])
+    eq(ed.dom_sel()['head'], ed.leaf('Typeabc')['start'] + 13)
+
+
+@test
+def composition_ends_when_its_block_leaves_the_document(ed):
+    ed.open()
+    n = len(ed.texts())
+    ed.caret('Type anywhere', 4)
+    s = cdp(ed)
+    comp(s, 'abc')
+    # A script removes the composing element: nothing was committed, and
+    # the model still has the block.
+    ed.js("wg.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el.remove()")
+    ed.page.wait_for_function('!wg.view.composing', timeout=2000)
+    eq(ed.texts()[-1], LAST)
+    eq(ed.js("document.querySelector('#editor').lastElementChild.textContent"), LAST)
+    # An edit that deletes the composing block (a peer's, say) takes the
+    # composition with it at once.
+    ed.caret('Type anywhere', 4)
+    comp(s, 'abc')
+    assert composing(ed)
+    ed.js("""(() => {
+      const r = wg.view.leaves.find((r) => r.text.startsWith('Type anywhere'));
+      const sentinel = wg.view.index.model === 'newline' ? 0 : 1;
+      wg.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
+      wg.view.refresh();
+    })()""")
+    eq(composing(ed), False)
+    eq(len(ed.texts()), n - 1)
+    ed.caret('Lists', 5)
+    ed.type('HELLO')
+    eq(ed.leaves()[2][1], 'ListsHELLO')
+
+
+@test
+def composition_beside_an_image_gets_its_own_paragraph(ed):
+    ed.open()
+    n = len(ed.texts())
+    img = atom(ed, 'image')
+    ed.select(img['start'] + img['len'], img['start'] + img['len'])
+    s = cdp(ed)
+    comp(s, 'に')
+    commit(s, '日')
+    texts = ed.texts()
+    i = texts.index(img['text'])
+    eq(texts[i + 1], '日', 'the text went into a paragraph of its own after the image')
+    eq(len(texts), n + 1)
+    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1)
+    eq(ed.sel()['head'], ed.leaf('日')['start'] + 1)
+    eq(ed.dom_sel()['head'], ed.sel()['head'])
+    # Before a formula the new paragraph goes above it.
+    math = atom(ed, 'math')
+    ed.select(math['start'], math['start'])
+    comp(s, 'ほ')
+    commit(s, '本')
+    texts = ed.texts()
+    j = texts.index(math['text'])
+    eq(texts[j - 1], '本')
+    eq(len(texts), n + 2)
+    eq(ed.js("document.querySelectorAll('#editor .wg-math').length"), 1)
+    eq(ed.sel()['head'], ed.leaf('本')['start'] + 1)
+    # One undo per commit takes each paragraph away again.
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(len(ed.texts()), n)
+    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1)
+
+
+@test
+def committed_composition_runs_the_input_rules(ed):
+    """Android keyboards commit every word through a composition, so "- "
+    has to make a list there too."""
+    fresh(ed, '')
+    s = cdp(ed)
+    comp(s, '-')
+    commit(s, '- ')
+    eq(ed.leaves()[0][:2], [9, ''])
+    ed.type('item')
+    eq(ed.leaves()[0][:2], [9, 'item'])
+    fresh(ed, '')
+    comp(s, '**bold*')
+    commit(s, '**bold**')
+    eq(ed.texts(), ['bold'])
+    eq(ed.js("[...document.querySelectorAll('#editor strong')].map((e) => e.textContent)"), ['bold'])
 
 
 if __name__ == '__main__':
