@@ -1,6 +1,7 @@
 // IR to GitHub-flavoured Markdown. Marks Markdown has no syntax for
 // (underline, sub, super) go out as the inline HTML GFM renders; colours,
 // fonts and sizes are dropped, because no Markdown reader keeps them.
+import { numberBlocks } from '../list-numbering.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
@@ -96,13 +97,15 @@ function inlineLine(block, opts) {
 
 function cellMarkdown(cell, opts) {
   const parts = [];
-  for (const b of cell.blocks) {
+  const numbers = numberBlocks(cell.blocks);
+  for (const [i, b] of cell.blocks.entries()) {
     if (b.image) parts.push(imageMarkdown(b.image, opts.images));
     else if (b.table) {
       for (const r of b.table.rows) parts.push(r.filter((c) => !c.covered).map((c) => cellMarkdown(c, opts)).join(' '));
     } else {
       const t = inlinesToMarkdown(b.inlines, true).replace(/ {2}\n/g, '<br>').replace(/\n/g, '<br>');
-      if (t.trim()) parts.push(t.trim());
+      // A table cell holds no list, so the markers are written out.
+      if (t.trim()) parts.push(`${isListKind(b.kind) ? listMarker(b, numbers[i]) : ''}${t.trim()}`);
     }
   }
   return parts.join('<br>').replace(/\|/g, (m, off, s) => (s[off - 1] === '\\' ? m : '\\|'));
@@ -118,37 +121,37 @@ function tableMarkdown(table, opts) {
   return out.join('\n');
 }
 
-function listMarkdown(blocks, start, opts) {
+function listMarker(block, number) {
+  if (block.kind === ORDERED) return `${number}. `;
+  return block.kind === TASK ? `- [${block.attrs?.checked === 'true' ? 'x' : ' '}] ` : '- ';
+}
+
+function listMarkdown(blocks, start, numbers) {
   const lines = [];
   const widths = []; // marker width per level, for the child indent
-  const counters = [];
-  const kinds = [];
+  const next = []; // the number that would follow, per level
   let lastFamily = null;
   let i = start;
   for (; i < blocks.length && isListKind(blocks[i].kind) && !blocks[i].image; i++) {
     const b = blocks[i];
     const level = indentOf(b);
-    counters.length = level + 1;
-    kinds.length = level + 1;
-    if (kinds[level] !== undefined && kinds[level] !== b.kind && (kinds[level] === ORDERED) !== (b.kind === ORDERED)) counters[level] = 0;
+    next.length = level + 1;
     // A new list family at the top level needs a blank line, or a reader
     // could take it for a continuation of the list above.
     const family = b.kind === ORDERED ? 'ol' : 'ul';
     if (level === 0 && lines.length && family !== lastFamily) lines.push('');
     if (level === 0) lastFamily = family;
-    kinds[level] = b.kind;
-    let marker;
-    if (b.kind === ORDERED) {
-      counters[level] = (counters[level] ?? 0) + 1;
-      marker = `${counters[level]}. `;
-    } else {
-      counters[level] = 0;
-      marker = b.kind === TASK ? `- [${b.attrs?.checked === 'true' ? 'x' : ' '}] ` : '- ';
-    }
+    const number = numbers[i];
+    // A reader numbers a list from its first marker alone, so one that starts
+    // over is a new list, which only a comment can set apart.
+    const restarts = number !== null && next[level] !== undefined && next[level] !== number;
+    next[level] = number === null ? undefined : number + 1;
+    const marker = listMarker(b, number);
     widths[level] = b.kind === TASK ? 2 : marker.length;
     let pad = '';
     for (let l = 0; l < level; l++) pad += ' '.repeat(widths[l] ?? 2);
     const text = inlinesToMarkdown(b.inlines).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
+    if (restarts) lines.push(`${pad}<!-- -->`);
     lines.push(`${pad}${marker}${text}`);
   }
   return { md: lines.join('\n'), next: i };
@@ -181,6 +184,7 @@ function quoteMarkdown(blocks, start, opts) {
 export function irToMarkdown(blocks, opts = {}) {
   const o = { images: opts.images ?? 'embed' };
   const parts = [];
+  const numbers = numberBlocks(blocks);
   let i = 0;
   while (i < blocks.length) {
     const b = blocks[i];
@@ -193,7 +197,7 @@ export function irToMarkdown(blocks, opts = {}) {
       if (b.table.rows.length) parts.push(tableMarkdown(b.table, o));
       i++;
     } else if (isListKind(b.kind)) {
-      r = listMarkdown(blocks, i, o);
+      r = listMarkdown(blocks, i, numbers);
     } else if (b.kind === CODE) {
       r = codeMarkdown(blocks, i);
     } else if (b.kind === QUOTE) {

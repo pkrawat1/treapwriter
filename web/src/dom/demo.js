@@ -12,6 +12,8 @@ import { seed } from './demo-seed.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { generate } from '../bigdoc.js';
+import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
+import { typographyRules } from '../plugins/typography-rules.js';
 import { attachExport } from '../export/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -45,6 +47,8 @@ async function main() {
     formatBar.buttons[cmd].id = id;
   }
   formatBar.styleSelect.id = 'block-select';
+  const typography = typographyRules();
+  addParagraphItems(formatBar, typography);
 
   const syncToolbar = () => {
     formatBar.update();
@@ -68,6 +72,8 @@ async function main() {
     view.use(markdownInputRules);
     view.use(blockInputRules);
     view.use(autoformatRules);
+    view.use(paragraphKeymap);
+    view.use(typography);
     linkUi.attach(view);
     formatBar.attach(view);
     find.attach(view);

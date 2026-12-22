@@ -8,6 +8,7 @@ import { PARAGRAPH, CODE, isListKind } from './model.js';
 import { selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import { TASK, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
+import { directionOf } from '../text-direction.js';
 
 export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
 const MAX_SCAN_BLOCKS = 2000;
@@ -23,6 +24,39 @@ export function setBlockAttrIn(ctx, from, to, key, value) {
   const last = leaves[leaves.length - 1];
   ctx.editor.setBlockAttr(leaves[0].start, last.start + last.len, key, value, ctx.author, ctx.now());
   return true;
+}
+
+// `key` set on each selected block to what `valueOf` says of it, undefined
+// leaving it as it is. Neighbours that get the same value share one call, as
+// each costs the core a pass over its block tree.
+export function setBlockAttrBy(ctx, from, to, key, valueOf) {
+  const runs = [];
+  let changed = false;
+  withUndoGroup(ctx.editor, () => {
+    for (const r of selectedBlocks(ctx, from, to)) {
+      const value = valueOf(r);
+      if (value === undefined || (r.attrs[key] ?? null) === value) continue;
+      const run = runs.at(-1);
+      if (run && run.value === value && run.last.idx + 1 === r.idx && run.last.depth === r.depth) run.last = r;
+      else runs.push({ first: r, last: r, value });
+    }
+    for (const { first, last, value } of runs) {
+      ctx.editor.setBlockAttr(first.start, last.start + last.len, key, value, ctx.author, ctx.now());
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+// Which way a block on screen reads. Code reads left to right unless told
+// otherwise.
+export function blockDirection(r) {
+  return r.kind === CODE && !r.attrs.dir ? 'ltr' : directionOf(r.attrs, r.text);
+}
+
+// Where text starts is stored as no alignment, so it follows the direction.
+export function setAlignIn(ctx, from, to, align) {
+  return setBlockAttrBy(ctx, from, to, 'align', (r) => (align === (blockDirection(r) === 'rtl' ? 'right' : 'left') ? null : align));
 }
 
 // Moves the selected blocks `delta` indent levels, within 0..8, a list item
@@ -152,7 +186,7 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
   if (leaf && !ranges[0].whole && sel.head === leaf.start && from < leaf.start) leaf = index.prevLeaf(leaf) ?? leaf;
   const state = {
     kind: leaf ? leaf.kind : PARAGRAPH,
-    align: leaf?.attrs.align ?? 'left',
+    align: leaf?.attrs.align ?? (leaf && blockDirection(leaf) === 'rtl' ? 'right' : 'left'),
     indent: leaf ? indentOf(leaf.attrs) : 0,
     checked: leaf?.attrs.checked === 'true',
     lang: leaf?.attrs.lang ?? null,

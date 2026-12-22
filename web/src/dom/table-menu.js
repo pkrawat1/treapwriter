@@ -1,8 +1,11 @@
-// The right-click menu inside a table: the table toolbar's actions with
-// their long labels, at the pointer. A right click outside the cell
-// selection first puts the caret in the clicked cell, so the menu acts on
-// the cell under the pointer, as in Google Docs and Word.
+// The right-click menu inside a table and on a numbered item: the table
+// toolbar's actions with their long labels and the numbering ones, at the
+// pointer. A right click outside the selection first puts the caret where it
+// was made, so the menu acts on what is under the pointer, as in Google Docs
+// and Word.
 import { tableMenuActions } from './table-actions.js';
+import { listMenuActions } from './list-numbers.js';
+import { ORDERED } from './model.js';
 import { follow, tableHere } from './table-grid.js';
 import { t } from './phrases.js';
 
@@ -14,7 +17,6 @@ export class TableMenu {
     this.el = doc.createElement('div');
     this.el.className = 'wg-table-menu';
     this.el.setAttribute('role', 'menu');
-    this.el.setAttribute('aria-label', t('table.label'));
     this.el.setAttribute('contenteditable', 'false');
     this.el.hidden = true;
     page.appendChild(this.el);
@@ -25,15 +27,16 @@ export class TableMenu {
       if (!this.el.hidden && !this.el.contains(e.target)) this.close();
     }, { capture: true, signal });
     doc.addEventListener('keydown', (e) => this._key(e), { capture: true, signal });
-    // The Menu key and Shift+F10 open it at the caret's cell.
+    // The Menu key and Shift+F10 open it at the caret.
     page.addEventListener('keydown', (e) => {
       if (!this.host.live) return;
       if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
-      const td = this._selectionCell();
-      if (!td) return;
+      const at = this._selectionParts();
+      const el = at.item ?? at.td;
+      if (!el) return;
       e.preventDefault();
-      const box = td.getBoundingClientRect();
-      this._show(td, box.left + 8, box.top + 8, true);
+      const box = el.getBoundingClientRect();
+      this._show(at, box.left + 8, box.top + 8, true);
     }, { signal });
     doc.addEventListener('scroll', () => this.close(), { capture: true, signal });
   }
@@ -59,6 +62,8 @@ export class TableMenu {
       this.close(true);
       return;
     }
+    // A number being typed keeps the arrows, Enter and Space to itself.
+    if (e.target.nodeName === 'INPUT') return;
     const items = this._items();
     const at = items.indexOf(this.el.ownerDocument.activeElement);
     let to = null;
@@ -82,37 +87,61 @@ export class TableMenu {
     to?.focus();
   }
 
-  // The <td> holding the caret or the cell selection's head, or null.
-  _selectionCell() {
+  // The <td> and the numbered <li> a node is in, each null outside one.
+  _parts(node) {
+    const view = this.host.view;
+    const li = (node?.nodeType === 1 ? node : node?.parentNode)?.closest?.('li');
+    return { td: view.cells._cellEl(node), item: li?.wgRow?.kind === ORDERED ? li : null };
+  }
+
+  // The same for the caret or the cell selection's head.
+  _selectionParts() {
     const view = this.host.view;
     view.getSelection();
-    const p = view.posToDom(view.sel.head);
-    return p ? view.cells._cellEl(p.node) : null;
+    return this._parts(view.posToDom(view.sel.head)?.node ?? null);
   }
 
   _open(e) {
     const view = this.host.view;
     if (!this.host.live || !view.root.contains(e.target)) return;
-    const td = view.cells._cellEl(e.target);
-    if (!td) return;
+    const at = this._parts(e.target);
+    if (!at.td && !at.item) return;
     // A keyboard-raised contextmenu event has no pointer; the page's own
     // keydown handler opens it from the caret.
     if (e.clientX === 0 && e.clientY === 0) return;
     e.preventDefault();
-    this._show(td, e.clientX, e.clientY, false, e);
+    this._show(at, e.clientX, e.clientY, false, e);
   }
 
-  _show(td, x0, y0, keyboard, e = null) {
+  _show({ td, item }, x0, y0, keyboard, e = null) {
     const view = this.host.view;
     view.getSelection();
-    if (!keyboard && !(view.cells.active && view.cells.covers(td))) this._caretInto(view, td, e);
-    const actions = tableMenuActions(view);
-    if (!actions) return;
-    const st = view.cells.state();
-    const cells = st ? [st.a, st.h] : [tableHere(view.editor, view.sel.head).cell];
-    const where = follow(view.editor, cells.map((c) => c.open));
+    if (!keyboard && !(td && view.cells.active && view.cells.covers(td))) this._caretInto(view, item ?? td, e);
+    const actionsNow = () => [...((td && tableMenuActions(view)) || []), ...listMenuActions(view)];
+    const actions = actionsNow();
+    if (!actions.length) return;
+    const opens = [];
+    if (td) {
+      const st = view.cells.state();
+      const cells = st ? [st.a, st.h] : [tableHere(view.editor, view.sel.head).cell];
+      opens.push(...cells.map((c) => c.open));
+    }
+    if (item) opens.push(view.editor.blocks(item.wgRow.idx, item.wgRow.idx + 1)[0].pos);
+    const where = follow(view.editor, opens);
+    // A peer may have edited since, so the action is made again for where
+    // the selection is now, unless what the menu was opened on went and it is
+    // elsewhere.
+    const run = (id, value) => {
+      this.close();
+      view.getSelection();
+      const now = where().includes(null) ? null : actionsNow().find((x) => x.id === id);
+      if (now && !now.disabled) now.run(value);
+      view.focus();
+      this.host.update();
+    };
     const doc = this.el.ownerDocument;
     this.el.textContent = '';
+    this.el.setAttribute('aria-label', t(td ? 'table.label' : 'list.menu'));
     for (const a of actions) {
       if (a.hidden) continue;
       const b = doc.createElement('button');
@@ -128,16 +157,12 @@ export class TableMenu {
         b.setAttribute('role', 'menuitem');
       }
       b.addEventListener('mousedown', (ev) => ev.preventDefault());
-      b.addEventListener('click', () => {
+      b.addEventListener('click', (ev) => {
         if (b.getAttribute('aria-disabled') === 'true') return;
-        this.close();
-        // A peer may have edited since, so the action is made again for where
-        // the selection is now, unless its cells went and it is elsewhere.
-        view.getSelection();
-        const now = where().includes(null) ? null : tableMenuActions(view)?.find((x) => x.id === a.id);
-        if (now && !now.disabled) now.run();
-        view.focus();
-        this.host.update();
+        // The press that asks for a number must not read as one outside.
+        ev.stopPropagation();
+        if (a.input) this._ask(a.input, (value) => run(a.id, value));
+        else run(a.id);
       });
       this.el.appendChild(b);
     }
@@ -156,15 +181,37 @@ export class TableMenu {
     if (keyboard) this._items()[0]?.focus();
   }
 
-  _caretInto(view, td, e) {
+  // Swaps the menu's entries for a number field.
+  _ask({ label, value, min, max }, done) {
+    const doc = this.el.ownerDocument;
+    const form = doc.createElement('form');
+    const field = doc.createElement('label');
+    const input = doc.createElement('input');
+    Object.assign(input, { type: 'number', min, max, step: 1, required: true, value });
+    field.append(label, input);
+    const ok = doc.createElement('button');
+    ok.type = 'submit';
+    ok.textContent = t('list.apply');
+    form.append(field, ok);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      done(Number(input.value));
+    });
+    this.el.textContent = '';
+    this.el.appendChild(form);
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+
+  _caretInto(view, el, e) {
     const doc = view.doc;
     let pos = null;
     const r = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
-    if (r && td.contains(r.startContainer)) pos = view.domToPos(r.startContainer, r.startOffset);
-    if (pos === null) pos = view._edgeLeafIn(td, false)?.start ?? null;
+    if (r && el.contains(r.startContainer)) pos = view.domToPos(r.startContainer, r.startOffset);
+    if (pos === null) pos = (el.wgRow?.leaf ? el.wgRow : view._edgeLeafIn(el, false))?.start ?? null;
     if (pos === null) return;
-    const cur = view.cells._cellEl(view.posToDom(view.getSelection().head)?.node ?? null);
-    if (cur !== td) view.setSelection(pos);
+    const head = view.posToDom(view.getSelection().head)?.node ?? null;
+    if (!el.contains(head)) view.setSelection(pos);
     else view.cells.drop();
   }
 }

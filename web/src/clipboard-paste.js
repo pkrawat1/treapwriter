@@ -11,13 +11,14 @@ import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
-  isListKind, indentOf, shiftIndent,
+  isListKind, indentOf, shiftIndent, ORDERED,
 } from './clipboard-ir.js';
+import { ListNumbering, numberBlocks } from './list-numbering.js';
 
 const endOf = (row) => row.start + row.len;
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 // What the paragraph around an image or formula can carry.
-const ATOM_ATTRS = ['align', 'indent'];
+const ATOM_ATTRS = ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter'];
 const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
 
 // --- copy
@@ -253,9 +254,23 @@ export function rangeToClipIR(index, from, to, { keepIndent = false } = {}) {
       delete out[0].attrs;
     }
   }
+  keepNumbers(editor, leaves[0], out);
   const levels = keepIndent ? [] : out.filter((b) => isListKind(b.kind)).map(indentOf);
   const base = levels.length ? Math.min(...levels) : 0;
   return base ? out.map((b) => (isListKind(b.kind) ? shiftIndent(b, -base) : b)) : out;
+}
+
+// Items copied from the middle of a list still show their numbers in what
+// the copy writes, where counting from the first of them would not.
+function keepNumbers(editor, first, blocks) {
+  if (first.depth !== 0 || first.idx === 0 || !blocks.some((b) => b.kind === ORDERED)) return;
+  const before = new ListNumbering(editor.listsBefore(first.idx, 0x1ff));
+  const alone = numberBlocks(blocks);
+  blocks.forEach((b, i) => {
+    if (b.image || b.table || !isListKind(b.kind)) return before.end();
+    const number = before.item(b.kind, indentOf(b), b.attrs?.start);
+    if (number !== alone[i]) b.number = number;
+  });
 }
 
 // --- paste
@@ -321,7 +336,8 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
 
   const [hostEntry] = editor.blocks(host.idx, host.idx + 1);
   const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;
-  const hostAttrs = { ...(hostEntry.attrs ?? {}) };
+  // A line that takes the host's shape takes neither its tick nor its number.
+  const { start: hostStart, ...hostAttrs } = hostEntry.attrs ?? {};
   if (hostKind === TASK) hostAttrs.checked = 'false';
   const hostEmpty = host.len === 0;
   // Pasted into a list, items nest from the level of the item they land in.
@@ -341,8 +357,10 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     starts.push(i === 0 ? pos : rows[i].pos);
     if (isAtom(b)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ATOM_ATTRS) });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
-    else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) wants.push({ kind: b.kind, attrs: b.attrs });
-    else wants.push(null);
+    else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) {
+      // The number the empty item was given stays, unless the paste brings one.
+      wants.push({ kind: b.kind, attrs: hostEmpty && hostStart && b.kind === hostKind ? { start: hostStart, ...b.attrs } : b.attrs });
+    } else wants.push(null);
   }
   applyBlockShapes(ctx, rows, starts, texts, wants);
   let end = pos;

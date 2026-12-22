@@ -15,6 +15,7 @@ const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const HR = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 const QUOTE = /^ {0,3}>/;
 const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
+const COMMENT = /^ *<!--.*?--> *$/;
 const TABLE_SEP = /^ *\|? *:?-+:?(?: *\| *:?-+:?)* *\|? *$/;
 
 const ALLOWED_TAGS = /<\/?(?:u|sub|sup|br|kbd|mark|ins)\s*\/?>/gi;
@@ -98,9 +99,15 @@ function itemKind(marker, body) {
 function listHtml(lines, start) {
   const items = [];
   const stack = [];
+  let restart = false;
   let i = start;
   for (; i < lines.length; i++) {
     const line = lines[i];
+    // A comment between two items starts the numbering over.
+    if (COMMENT.test(line)) {
+      restart = true;
+      continue;
+    }
     if (HR.test(line)) break;
     const m = ITEM.exec(line);
     if (m) {
@@ -108,7 +115,9 @@ function listHtml(lines, start) {
       while (stack.length && ind < stack[stack.length - 1]) stack.pop();
       const level = Math.min(stack.length, 8);
       stack.push(ind + m[2].length + 1);
-      items.push({ level, ...itemKind(m[2], line.slice(m[0].length)) });
+      const number = /^\d/.test(m[2]) ? Number.parseInt(m[2], 10) : null;
+      items.push({ level, number, restart, ...itemKind(m[2], line.slice(m[0].length)) });
+      restart = false;
     } else if (line.trim() === '') {
       // A blank line ends the list unless an indented line or another item follows.
       const next = lines.slice(i + 1).find((l) => l.trim() !== '');
@@ -128,14 +137,15 @@ function listHtml(lines, start) {
   };
   for (const it of items) {
     while (open.length > it.level + 1) close();
-    if (open.length === it.level + 1 && open[it.level].tag !== it.tag) close();
+    if (open.length === it.level + 1 && (open[it.level].tag !== it.tag || it.restart)) close();
     while (open.length < it.level + 1) {
       const parent = open[open.length - 1];
       if (parent && !parent.li) {
         out += '<li>';
         parent.li = true;
       }
-      out += it.tag === 'ol' ? '<ol>' : it.tag === 'task' ? '<ul data-type="taskList">' : '<ul>';
+      const from = open.length === it.level && it.number !== null && it.number !== 1 ? ` start="${it.number}"` : '';
+      out += it.tag === 'ol' ? `<ol${from}>` : it.tag === 'task' ? '<ul data-type="taskList">' : '<ul>';
       open.push({ tag: it.tag, li: false });
     }
     const top = open[open.length - 1];
@@ -149,7 +159,7 @@ function listHtml(lines, start) {
 }
 
 function startsBlock(line) {
-  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line);
+  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line) || COMMENT.test(line);
 }
 
 export function markdownToHtml(md) {
@@ -162,7 +172,7 @@ function blockHtml(lines) {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    if (line.trim() === '') {
+    if (line.trim() === '' || COMMENT.test(line)) {
       i++;
       continue;
     }

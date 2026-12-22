@@ -382,7 +382,7 @@ export const scenarios = [
     expected: [],
   },
   {
-    name: 'the lists open before a block are counted by level',
+    name: 'the lists open before a block are numbered by level',
     run({ WgEditor }) {
       const ed = new WgEditor();
       const items = [[10, 0], [0, 0], [10, 0], [10, 1], [10, 1], [10, 0], [9, 2], [10, 1], [14, 1], [10, 0]];
@@ -394,7 +394,24 @@ export const scenarios = [
       return [0, 1, 2, 5, 6, 7, 8, 9, 10].map((i) => Array.from(ed.listsBefore(i)));
     },
     expected: [
-      [], [10, 1], [], [10, 1, 10, 2], [10, 2], [10, 2, 0, 0, 9, 1], [10, 2, 10, 1], [10, 2, 14, 1], [10, 3],
+      [], [10, 1], [], [10, 1, 10, 2], [10, 2], [10, 2, 0, 0, 9, 0], [10, 2, 10, 1], [10, 2, 14, 0], [10, 3],
+    ],
+  },
+  {
+    name: 'a start attribute sets or continues the number, across the blocks between lists',
+    run({ WgEditor }) {
+      const ed = new WgEditor();
+      const items = [[10, '5'], [10], [0], [10, 'continue'], [0], [9], [0]];
+      ed.load(items.map(() => 'x').join('\n'), 1);
+      items.forEach(([kind, start], i) => {
+        ed.setBlockKind(at(ed, i), at(ed, i), kind, 1, 1);
+        if (start) ed.setBlockAttr(at(ed, i), at(ed, i), 'start', start, 1, 1);
+      });
+      // Level 0's number is only asked for where no ordered list is open.
+      return [2, 3, 4, 6, 7].map((i) => [Array.from(ed.listsBefore(i, 0)), Array.from(ed.listsBefore(i, 1))]);
+    },
+    expected: [
+      [[10, 6], [10, 6]], [[], [0, 6]], [[10, 7], [10, 7]], [[9, 0], [9, 7]], [[], [0, 7]],
     ],
   },
   {

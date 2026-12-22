@@ -8,7 +8,7 @@ import { BULLET, ORDERED, CODE, isListKind } from './model.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import {
-  setBlockAttrIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
+  setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
@@ -24,9 +24,8 @@ export function runFormat(view, fn, kind = 'format') {
 export const EXCLUSIVE = { [MARK_SUB]: MARK_SUP, [MARK_SUP]: MARK_SUB };
 
 
-// Left is the default, so it is stored as no attribute at all.
 export function setAlign(view, align) {
-  runFormat(view, (ctx, from, to) => setBlockAttrIn(ctx, from, to, 'align', align === 'left' ? null : align), 'block');
+  runFormat(view, (ctx, from, to) => setAlignIn(ctx, from, to, align), 'block');
   return true;
 }
 
@@ -204,9 +203,10 @@ export function taskMouseDown(view, e) {
   if (!li || !li.wgRow || !view.root.contains(li)) return false;
   const style = view.doc.defaultView.getComputedStyle(li);
   const box = li.getBoundingClientRect();
-  const pad = parseFloat(style.paddingLeft) || 0;
+  const rtl = style.direction === 'rtl';
+  const pad = parseFloat(rtl ? style.paddingRight : style.paddingLeft) || 0;
   const line = (parseFloat(style.fontSize) || 16) * 1.7;
-  if (e.clientX - box.left >= pad || e.clientY - box.top > line) return false;
+  if ((rtl ? box.right - e.clientX : e.clientX - box.left) >= pad || e.clientY - box.top > line) return false;
   e.preventDefault();
   const pos = li.wgRow.start;
   view.command((ctx, from, to, sel) => (toggleChecked(ctx, pos) ? sel : null), 'block');

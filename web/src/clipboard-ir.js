@@ -52,7 +52,9 @@ export const isHeadingKind = (k) => k >= H1 && k <= H6;
 
 // Block attributes a pasted block carries. Table geometry is set on the
 // table's own entries, never through this list.
-export const FLOW_BLOCK_ATTRS = ['indent', 'align', 'checked', 'lang'];
+export const FLOW_BLOCK_ATTRS = [
+  'indent', 'align', 'checked', 'lang', 'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir',
+];
 export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
 
 // Links keep only schemes a reader can follow safely. markAttrValid already

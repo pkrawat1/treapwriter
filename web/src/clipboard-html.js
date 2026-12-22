@@ -7,6 +7,9 @@ import {
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
   NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, indentOf,
 } from './clipboard-ir.js';
+import { blockAttrValid } from './format-attrs.js';
+import { numberBlocks } from './list-numbering.js';
+import { directionOf } from './text-direction.js';
 
 // Marks the HTML as ours, so a paste back in keeps fonts and sizes that a
 // foreign page's styling would otherwise smuggle in.
@@ -117,14 +120,23 @@ export function inlinesToHtml(inlines, pre = false) {
   return out;
 }
 
-function blockStyle(attrs, withIndent) {
+// `text` is the block's, for a direction its letters decide: what a reader
+// of this HTML has no other way to know.
+function blockStyle(attrs, withIndent, text = '') {
   const parts = [];
   const align = attrs?.align;
   if (align && ['left', 'center', 'right', 'justify'].includes(align)) parts.push(`text-align:${align}`);
   const indent = withIndent ? indentOf({ attrs }) : 0;
-  if (indent) parts.push(`margin-left:${indent * 40}px`);
+  const rtl = directionOf(attrs, text) === 'rtl';
+  if (indent) parts.push(`margin-${rtl ? 'right' : 'left'}:${indent * 40}px`);
+  const value = (key) => (attrs?.[key] && blockAttrValid(key, attrs[key]) ? attrs[key] : null);
+  if (value('lineheight')) parts.push(`line-height:${value('lineheight')}`);
+  if (value('spacebefore')) parts.push(`margin-top:${value('spacebefore')}pt`);
+  if (value('spaceafter')) parts.push(`margin-bottom:${value('spaceafter')}pt`);
   let s = parts.length ? ` style="${parts.join(';')}"` : '';
   if (indent) s += ` data-indent="${indent}"`;
+  if (attrs?.dir === 'ltr' || attrs?.dir === 'rtl') s += ` dir="${attrs.dir}"`;
+  else if (rtl) s += ' dir="auto"';
   return s;
 }
 
@@ -146,12 +158,19 @@ function listTag(kind) {
   return kind === ORDERED ? 'ol' : 'ul';
 }
 
-function listOpen(kind) {
-  return kind === TASK ? '<ul data-type="taskList">' : `<${listTag(kind)}>`;
+// The list takes the direction of its first item, for the side its markers
+// are on.
+function listOpen(block, number) {
+  const dir = directionOf(block.attrs, inlineText(block)) === 'rtl' ? ' dir="rtl"' : '';
+  if (block.kind === TASK) return `<ul data-type="taskList"${dir}>`;
+  const start = number !== null && number !== 1 ? ` start="${number}"` : '';
+  return `<${listTag(block.kind)}${start}${dir}>`;
 }
 
 function itemOpen(block) {
-  const style = blockStyle(block.attrs, false);
+  let style = blockStyle(block.attrs, false, inlineText(block));
+  const start = block.attrs?.start;
+  if (block.kind === ORDERED && start && blockAttrValid('start', start)) style += ` data-wg-start="${start}"`;
   if (block.kind !== TASK) return `<li${style}>`;
   const checked = block.attrs?.checked === 'true';
   return `<li data-type="taskItem" data-checked="${checked}"${style}>`;
@@ -159,8 +178,10 @@ function itemOpen(block) {
 
 // A run of list blocks becomes properly nested lists: each block's indent
 // is its nesting level, and its kind picks ul, ol or a task list per level.
-function listHtml(blocks, i) {
-  const stack = []; // { kind, liOpen }
+// An ordered item that does not follow on from the one above opens a new
+// list, which more readers honour than a value on the item.
+function listHtml(blocks, i, numbers) {
+  const stack = []; // { kind, liOpen, next }
   let out = '';
   const closeTop = () => {
     const top = stack.pop();
@@ -171,16 +192,18 @@ function listHtml(blocks, i) {
     const b = blocks[i];
     const level = indentOf(b);
     while (stack.length > level + 1) closeTop();
-    if (stack.length === level + 1 && stack[level].kind !== b.kind) closeTop();
+    const number = numbers[i];
+    if (stack.length === level + 1 && (stack[level].kind !== b.kind || (number !== null && stack[level].next !== number))) closeTop();
     while (stack.length < level + 1) {
       // A nested list lives inside the previous item. With no item to
       // hold it, it goes straight into the outer list, as Google Docs
       // writes it: a wrapper item would show as an empty bullet.
-      out += listOpen(b.kind);
-      stack.push({ kind: b.kind, liOpen: false });
+      out += listOpen(b, stack.length === level ? number : null);
+      stack.push({ kind: b.kind, liOpen: false, next: 1 });
     }
     const top = stack[stack.length - 1];
     if (top.liOpen) out += '</li>';
+    if (number !== null) top.next = number + 1;
     const after = blocks[i + 1];
     const hasChild = after && isListKind(after.kind) && !after.image && indentOf(after) > level;
     // An empty item needs a <br> before a nested list, or it reads as the
@@ -208,7 +231,7 @@ function codeHtml(blocks, i) {
 function quoteHtml(blocks, i) {
   let inner = '';
   for (; i < blocks.length && blocks[i].kind === QUOTE && !blocks[i].image; i++) {
-    inner += `<p${blockStyle(blocks[i].attrs, true)}>${bodyHtml(blocks[i])}</p>`;
+    inner += `<p${blockStyle(blocks[i].attrs, true, inlineText(blocks[i]))}>${bodyHtml(blocks[i])}</p>`;
   }
   return { html: `<blockquote>${inner}</blockquote>`, next: i };
 }
@@ -247,6 +270,7 @@ function tableHtml(table) {
 
 function blocksHtml(blocks) {
   const parts = [];
+  const numbers = numberBlocks(blocks);
   let i = 0;
   while (i < blocks.length) {
     const b = blocks[i];
@@ -258,7 +282,7 @@ function blocksHtml(blocks) {
       parts.push(tableHtml(b.table));
       i++;
     } else if (isListKind(b.kind)) {
-      const r = listHtml(blocks, i);
+      const r = listHtml(blocks, i, numbers);
       parts.push(r.html);
       i = r.next;
     } else if (b.kind === CODE) {
@@ -271,7 +295,7 @@ function blocksHtml(blocks) {
       i = r.next;
     } else {
       const tag = isHeadingKind(b.kind) ? `h${b.kind}` : 'p';
-      parts.push(`<${tag}${blockStyle(b.attrs, true)}>${bodyHtml(b)}</${tag}>`);
+      parts.push(`<${tag}${blockStyle(b.attrs, true, inlineText(b))}>${bodyHtml(b)}</${tag}>`);
       i++;
     }
   }
@@ -304,36 +328,30 @@ function cellText(cell) {
 // a chat box shows best: two spaces per level, "- ", "1. ", "[x] ".
 export function irToText(blocks) {
   const lines = [];
-  const counters = [];
-  for (const block of blocks) {
+  const numbers = numberBlocks(blocks);
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
     if (block.image) {
       lines.push(block.image.alt ? safeAlt(block.image.alt) : '');
-      counters.length = 0;
       continue;
     }
     if (block.kind === TABLE && block.table) {
       for (const row of block.table.rows) {
         lines.push(row.filter((c) => !c.covered).map(cellText).join('\t'));
       }
-      counters.length = 0;
       continue;
     }
     const text = inlineText(block);
     if (isListKind(block.kind)) {
-      const level = indentOf(block);
-      counters.length = level + 1;
-      const pad = '  '.repeat(level);
+      const pad = '  '.repeat(indentOf(block));
       if (block.kind === ORDERED) {
-        counters[level] = (counters[level] ?? 0) + 1;
-        lines.push(`${pad}${counters[level]}. ${text}`);
+        lines.push(`${pad}${numbers[i]}. ${text}`);
       } else {
-        counters[level] = 0;
         const box = block.kind === TASK ? (block.attrs?.checked === 'true' ? '[x] ' : '[ ] ') : '';
         lines.push(`${pad}- ${box}${text}`);
       }
       continue;
     }
-    counters.length = 0;
     lines.push(block.kind === QUOTE ? `> ${text}` : text);
   }
   return lines.join('\n');
