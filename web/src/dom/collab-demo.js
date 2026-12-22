@@ -14,6 +14,7 @@ import { routeRemote } from './collab.js';
 import { PresenceBook } from './presence.js';
 import { Comments } from './comments.js';
 import { FormatToolbar } from './toolbar.js';
+import { attachSuggestions } from './suggest-ui.js';
 import { LinkUi } from './link-ui.js';
 import { TableToolbar } from './table-ui.js';
 import { FindBar } from './find.js';
@@ -157,6 +158,7 @@ function mountView(client, extra = {}) {
     client.comments.bindButton(btn);
   }
   client.comments.attach(view);
+  client.suggestions = attachSuggestions(view, { toolbar: client.fmt });
   // The table bar, right-click menu and column resizer, and a find bar, per
   // column, so this page edits tables and searches as dom.html does.
   if (client.tableBar) client.tableBar.attach(view);

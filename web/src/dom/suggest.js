@@ -114,6 +114,12 @@ function valueNear(ctx, from, to, order = ['ins', 'del']) {
     const v = next && own(parseBlockSuggestion(next.attrs.sug));
     if (v) return v;
   }
+  // Inside a table this author suggested adding, where everything is part
+  // of that suggestion.
+  if (a && a.depth > 0 && typeof index.editor.tableAt === 'function') {
+    const v = own(parseBlockSuggestion(index.editor.tableAt(from)?.attrs?.sug));
+    if (v) return v;
+  }
   return mint(ctx);
 }
 
@@ -428,7 +434,7 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
   const { index, editor } = ctx;
   if (from > to) [from, to] = [to, from];
   [from, to] = commands.internals.expandAtoms(index, from, to);
-  return withUndoGroup(editor, () => {
+  const run = () => {
     let at = from;
     const V = valueNear(ctx, from, to);
     if (from < to) {
@@ -443,7 +449,11 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
     // As in insertText: the core drops a link at its end.
     const format = attrs?.link ? { marks: marks === -1 ? null : marks, attrs } : undefined;
     return { ...caretAt(head), format };
-  });
+  };
+  // Plain typing is one core edit and no undo group, so the core joins the
+  // letters of a word into one undo step as it does in edit mode.
+  const typing = from === to && !text.includes('\n') && !index.leafAt(from)?.atom;
+  return typing ? run() : withUndoGroup(editor, run);
 }
 
 export function suggestSoftBreak(ctx, from, to) {

@@ -1,0 +1,536 @@
+// Suggestion mode for the DOM view as the user sees it, in the style of
+// Docs: a mode menu in the toolbar (Editing, Suggesting, Viewing) with Docs'
+// keys (Mod-Shift-Alt-X suggesting on and off, -Z editing, -C viewing), and a card in the margin for
+// every suggestion, aligned to its text, that says who suggested what and
+// accepts or rejects it. The suggestions themselves are attributes in the
+// document (see suggest.js); this file only finds and shows them.
+//
+//   const suggestions = attachSuggestions(view, { toolbar: formatBar });
+//   suggestions.accept(id); suggestions.rejectAll(); suggestions.next();
+//
+// The panel lives in the page next to the contentEditable root, never inside
+// it, so the view's mutation observer never sees it. It shares the margin
+// with the comment panel and keeps its cards clear of the comment cards.
+import { addHook } from './view-hooks.js';
+import { t, pageLocale } from './phrases.js';
+import { layoutCards } from './comments-core.js';
+import { SuggestionIndex, resolveSuggestions } from './suggest.js';
+import { authorName, authorColor } from '../colors.js';
+import { SOFT_BREAK } from './model.js';
+
+const GAP = 8;
+const CARD_ESTIMATE = 96;
+// Cards further than this from the viewport are not built.
+const BAND = 900;
+const MODES = [['edit', 'suggest.modeEdit'], ['suggest', 'suggest.modeSuggest'], ['view', 'suggest.modeView']];
+const ADDED = { table: 'suggest.addTable', image: 'suggest.addImage', math: 'suggest.addFormula' };
+const REMOVED = { table: 'suggest.removeTable', image: 'suggest.removeImage', math: 'suggest.removeFormula' };
+const SOFT_BREAKS = new RegExp(SOFT_BREAK, 'g');
+
+const el = (doc, tag, cls, text) => {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+
+function fmtTime(ms) {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleString(pageLocale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+// What a suggestion does, in a line (see summarize in suggest.js).
+export function describeSuggestion(s) {
+  const show = (text) => text.replace(SOFT_BREAKS, ' ');
+  if (s.ins && s.del) return t('suggest.replace', show(s.del), show(s.ins));
+  if (s.ins) return t('suggest.add', show(s.ins));
+  if (s.del) return t('suggest.delete', show(s.del));
+  if (s.added.length) return t(ADDED[s.added[0]] ?? 'suggest.split');
+  if (s.removed.length) return t(REMOVED[s.removed[0]] ?? 'suggest.join');
+  return t(s.splits ? 'suggest.split' : 'suggest.join');
+}
+
+// Tops for cards that want to sit at `y` and are `h` tall, in order, none
+// overlapping another or one of `taken` ({top, bottom}, sorted by top).
+function stackAround(items, taken) {
+  const tops = new Map();
+  let bottom = -GAP;
+  for (const it of [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1))) {
+    let top = Math.max(it.y, bottom + GAP, 0);
+    for (const box of taken) {
+      if (box.bottom + GAP > top && box.top < top + it.h + GAP) top = box.bottom + GAP;
+    }
+    tops.set(it.id, top);
+    bottom = top + it.h;
+  }
+  return tops;
+}
+
+export class Suggestions {
+  // `authors.name(id)` and `authors.color(id)` say how an author id shows.
+  constructor({ toolbar = null, authors = { name: authorName, color: authorColor } } = {}) {
+    this.toolbar = toolbar;
+    this.authors = authors;
+    this.view = null;
+    this.index = null;
+    this.active = null;
+    this.cards = new Map();
+    this.heights = new Map();
+    this._unhooks = [];
+    this._raf = 0;
+  }
+
+  attach(view) {
+    this.detach();
+    this.view = view;
+    this.index = new SuggestionIndex(view.editor, { onReady: () => this._schedule() });
+    const doc = view.doc;
+    this.doc = doc;
+    this.page = view.root.parentElement;
+    this.scroller = view.scroller;
+    this.panel = el(doc, 'aside', 'wg-suggestions');
+    this.panel.setAttribute('contenteditable', 'false');
+    this.panel.setAttribute('aria-label', t('suggest.label'));
+    this.panel.hidden = true;
+    this.page.appendChild(this.panel);
+
+    const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
+    hook('onChange', () => this._schedule());
+    hook('onSelectionChange', () => this._onSelection());
+    // Before the browser paints, or a rebuilt block would flash unmarked.
+    hook('onRender', () => {
+      this._paintActive();
+      this._schedule();
+    });
+
+    const click = (e) => {
+      const hit = e.target.closest?.('[data-sug]');
+      if (hit && view.root.contains(hit)) this.setActive(hit.dataset.sug);
+    };
+    view.root.addEventListener('click', click);
+    this._unhooks.push(() => view.root.removeEventListener('click', click));
+
+    const win = doc.defaultView;
+    const again = () => this._schedule();
+    win.addEventListener('resize', again);
+    win.visualViewport?.addEventListener('resize', again);
+    this.scroller?.addEventListener('scroll', again, { passive: true });
+    this._unhooks.push(() => win.removeEventListener('resize', again), () => win.visualViewport?.removeEventListener('resize', again));
+    this._unhooks.push(() => this.scroller?.removeEventListener('scroll', again));
+    if (win.ResizeObserver) {
+      const ro = new win.ResizeObserver(again);
+      ro.observe(this.page);
+      this._unhooks.push(() => ro.disconnect());
+    }
+    // The comment cards move without telling anyone, and these make room.
+    if (win.MutationObserver) {
+      const mo = new win.MutationObserver((records) => {
+        if (records.some((r) => r.target.closest?.('.wg-comments'))) this._schedule();
+      });
+      mo.observe(this.page, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'hidden'] });
+      this._unhooks.push(() => mo.disconnect());
+    }
+
+    this._mountMode();
+    this._remove = view.use({
+      name: 'suggestions',
+      // Docs' own keys. Word's Ctrl+Shift+E centres a paragraph here, as
+      // it does in Docs.
+      keymap: {
+        'Mod-Shift-Alt-x': (v) => {
+          v.setMode(v.mode === 'suggest' ? 'edit' : 'suggest');
+          return true;
+        },
+        'Mod-Shift-Alt-z': (v) => (v.setMode('edit'), true),
+        'Mod-Shift-Alt-c': (v) => (v.setMode('view'), true),
+      },
+      modeChanged: () => {
+        this._syncMode();
+        this._schedule();
+      },
+      destroy: () => this._unbind(),
+    });
+    this._schedule();
+    return this;
+  }
+
+  detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+  }
+
+  _unbind() {
+    for (const off of this._unhooks.splice(0)) off();
+    this.panel?.remove();
+    this.cards.clear();
+    this.scroller?.classList.remove('wg-has-suggestions');
+    if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    this.index?.dispose();
+    this.index = null;
+    this.view = null;
+  }
+
+  // --- the mode
+
+  get mode() {
+    return this.view?.mode ?? 'edit';
+  }
+
+  setMode(mode) {
+    this.view?.setMode(mode);
+  }
+
+  // The toolbar's mode menu, which also holds what acts on every suggestion
+  // at once, since the cards scroll away with the text. It stays usable in
+  // a read-only view, where it is the way back out.
+  _mountMode() {
+    const { toolbar } = this;
+    if (!toolbar) return;
+    const busy = (v) => !v.readOnly && this.count() > 0;
+    const act = (id, key, run, isEnabled) => ({ id, label: t(key), run: () => run.call(this), isEnabled });
+    const remove = toolbar.addItem({
+      id: 'mode',
+      group: 'style',
+      label: t('suggest.mode'),
+      whenReadOnly: true,
+      menu: () => [
+        ...MODES.map(([mode, key]) => ({ id: mode, label: t(key), run: (v) => v.setMode(mode), isActive: (v) => v.mode === mode })),
+        act('next', 'suggest.next', this.next, () => this.count() > 0),
+        act('previous', 'suggest.previous', this.previous, () => this.count() > 0),
+        act('acceptAll', 'suggest.acceptAll', this.acceptAll, busy),
+        act('rejectAll', 'suggest.rejectAll', this.rejectAll, busy),
+      ],
+    });
+    this._unhooks.push(remove);
+    this._modeBtn = toolbar.buttons.mode;
+    this._syncMode();
+  }
+
+  _syncMode() {
+    const btn = this._modeBtn;
+    if (!btn || !this.view) return;
+    const [, key] = MODES.find(([mode]) => mode === this.view.mode);
+    btn.textContent = t(key);
+    btn.dataset.mode = this.view.mode;
+    btn.title = `${t('suggest.mode')} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '\u2325\u21e7\u2318X' : 'Ctrl+Alt+Shift+X'})`;
+    this.toolbar.layoutOverflow();
+  }
+
+  // --- the suggestions
+
+  // id -> what it is and where (see summarize in suggest.js). Current only
+  // once the index has read what changed; see `ready`.
+  get suggestions() {
+    return this.index?.suggestions ?? new Map();
+  }
+
+  get ready() {
+    return Boolean(this.index?.update());
+  }
+
+  count() {
+    return this.suggestions.size;
+  }
+
+  // In document order.
+  list() {
+    return [...this.suggestions.values()].sort((a, b) => a.from - b.from);
+  }
+
+  accept(id) {
+    return this._resolve([id], true);
+  }
+
+  reject(id) {
+    return this._resolve([id], false);
+  }
+
+  acceptAll() {
+    return this._resolve(null, true);
+  }
+
+  rejectAll() {
+    return this._resolve(null, false);
+  }
+
+  // One undo step, in any mode but a read-only one. The selection stays
+  // with its text.
+  _resolve(ids, accept) {
+    const view = this.view;
+    if (!view || view.readOnly) return false;
+    const { editor } = view;
+    // While a long document is still being read the resolve reads it itself.
+    const entries = this.index.update() ? this.index.entries : undefined;
+    const sel = view.getSelection();
+    const seq = editor.changeSeq();
+    const done = view.command((ctx) => {
+      const at = resolveSuggestions({ ...ctx, suggest: null }, ids, accept, entries);
+      if (!at) return null;
+      const kept = editor.mapPositions([sel.anchor, sel.head], seq);
+      return kept ? { anchor: kept[0], head: kept[1] } : at;
+    }, 'suggest');
+    if (ids?.includes(this.active)) this.active = null;
+    this.refresh();
+    return done;
+  }
+
+  next() {
+    return this._step(1);
+  }
+
+  previous() {
+    return this._step(-1);
+  }
+
+  // Selects the suggestion after or before the caret, round the ends.
+  _step(dir) {
+    const view = this.view;
+    if (!view) return false;
+    this.index.update();
+    const list = this.list();
+    if (!list.length) return false;
+    const { head } = view.getSelection();
+    const at = list.findIndex((s) => s.id === this.active);
+    let k;
+    if (at >= 0) k = (at + dir + list.length) % list.length;
+    else if (dir > 0) k = Math.max(0, list.findIndex((s) => s.from >= head));
+    else {
+      k = list.length - 1;
+      while (k > 0 && list[k].from >= head) k--;
+    }
+    this.select(list[k].id);
+    return true;
+  }
+
+  // Makes a suggestion the active one and selects what it covers, which
+  // also brings it on screen.
+  select(id) {
+    const s = this.suggestions.get(id);
+    if (!s || !this.view) return false;
+    this._picked = id;
+    this.view.setSelection(s.from, s.to);
+    this.setActive(id);
+    return true;
+  }
+
+  setActive(id) {
+    if (this.active === id) return;
+    this.active = id;
+    this._paintActive();
+    for (const [key, card] of this.cards) card.el.classList.toggle('wg-active', key === id);
+    this._schedule();
+  }
+
+  // The suggestion the caret is in or beside, if any.
+  _at(pos) {
+    const { entries } = this.index;
+    let lo = 0;
+    let hi = entries.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const e = entries[mid];
+      if (pos < e.start) hi = mid - 1;
+      else if (pos > e.end) lo = mid + 1;
+      else {
+        const run = e.runs.find((r) => r.from <= pos && pos <= r.to);
+        if (run) return (run.ins ?? run.del).id;
+        return e.sug && pos === e.start ? e.sug.id : null;
+      }
+    }
+    return null;
+  }
+
+  _onSelection() {
+    if (!this.view || !this.index.ready) return;
+    const { anchor, head } = this.view.sel;
+    // A card's click selects its range; that must not hand the highlight to
+    // a neighbour that starts where it does.
+    if (this._picked) {
+      const s = this.suggestions.get(this._picked);
+      if (s && Math.min(anchor, head) === s.from && Math.max(anchor, head) === s.to) return;
+      this._picked = null;
+    }
+    if (anchor !== head) return;
+    const id = this._at(head);
+    if (id !== this._caretId) {
+      this._caretId = id;
+      this.setActive(id);
+    }
+  }
+
+  _paintActive() {
+    if (!this.view) return;
+    for (const node of this.view.root.querySelectorAll('.wg-sug-active')) {
+      if (node.dataset.sug !== this.active) node.classList.remove('wg-sug-active');
+    }
+    if (!this.active) return;
+    for (const node of this.view.root.querySelectorAll('[data-sug]')) {
+      if (node.dataset.sug === this.active) node.classList.add('wg-sug-active');
+    }
+  }
+
+  _schedule() {
+    if (this._raf || !this.view) return;
+    this._raf = this.doc.defaultView.requestAnimationFrame(() => {
+      this._raf = 0;
+      this.refresh();
+    });
+  }
+
+  // --- the panel
+
+  refresh() {
+    const view = this.view;
+    if (!view) return;
+    if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
+    this._raf = 0;
+    const ready = this.index.update();
+    const all = this.suggestions;
+    // A long document is read in slices; the cards it has not got back to
+    // yet stay as they are until it has.
+    if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
+    if (this.active && !all.has(this.active)) this.active = null;
+    this._paintActive();
+    this.panel.hidden = all.size === 0;
+    this.scroller?.classList.toggle('wg-has-suggestions', !this.panel.hidden);
+    if (this.panel.hidden) {
+      for (const c of this.cards.values()) c.el.remove();
+      this.cards.clear();
+      return;
+    }
+
+    const pageTop = this.page.getBoundingClientRect().top;
+    const marks = new Map();
+    for (const node of view.root.querySelectorAll('[data-sug]')) {
+      const r = node.getBoundingClientRect();
+      const seen = marks.get(node.dataset.sug);
+      if (seen) seen.bottom = Math.max(seen.bottom, r.bottom - pageTop);
+      else marks.set(node.dataset.sug, { y: r.top - pageTop, bottom: r.bottom - pageTop });
+    }
+    const rootTop = view.root.getBoundingClientRect().top - pageTop;
+    let items = [];
+    // Suggestions on one line keep the order they have in the text.
+    const nudge = 1e-4;
+    for (const s of this.list()) {
+      let box = marks.get(s.id);
+      // Not rendered (a virtualized window): where the view estimates its
+      // block to be.
+      if (!box && view._heights) {
+        const hm = view._heights;
+        const y = rootTop + hm.yOfBlock(Math.min(view.editor.blockAt(s.from), hm.count - 1));
+        box = { y, bottom: y };
+      }
+      if (box) items.push({ id: s.id, y: box.y + items.length * nudge, bottom: box.bottom, s });
+    }
+    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
+    if (over) items = items.filter((it) => it.id === this.active);
+    const taken = over ? [] : [...this.page.querySelectorAll('.wg-comments:not([hidden]) .wg-comment-card')]
+      .map((c) => c.getBoundingClientRect())
+      .map((r) => ({ top: r.top - pageTop, bottom: r.bottom - pageTop }))
+      .sort((a, b) => a.top - b.top);
+
+    const shown = view._viewport();
+    const lo = shown.top - pageTop - BAND;
+    const hi = shown.bottom - pageTop + BAND;
+    let tops = null;
+    for (let pass = 0; pass < 3; pass++) {
+      const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
+      if (over) tops = new Map(sized.map((it) => [it.id, it.bottom + GAP]));
+      else if (taken.length) tops = stackAround(sized, taken);
+      else tops = layoutCards(sized, { gap: GAP, pinned: this.active });
+      let moved = false;
+      const keep = new Set();
+      for (const it of items) {
+        const top = tops.get(it.id);
+        const h = this.heights.get(it.id) ?? CARD_ESTIMATE;
+        if ((top + h < lo || top > hi) && it.id !== this.active) continue;
+        keep.add(it.id);
+        const card = this._card(it.s);
+        if (card.el.parentNode !== this.panel) this.panel.appendChild(card.el);
+        card.el.style.top = `${Math.round(top)}px`;
+        card.el.classList.toggle('wg-active', it.id === this.active);
+        const measured = card.el.offsetHeight;
+        if (measured && measured !== this.heights.get(it.id)) {
+          this.heights.set(it.id, measured);
+          moved = true;
+        }
+      }
+      for (const [id, c] of this.cards) {
+        if (!keep.has(id)) {
+          c.el.remove();
+          this.cards.delete(id);
+        }
+      }
+      if (!moved) break;
+    }
+    this.layout = tops;
+    // Virtualized heights settle after a render, which moves the marks
+    // without any event; repeat until the layout is stable.
+    const sig = view._heights ? items.map((it) => Math.round(it.y)).join() : '';
+    if (sig !== this._sig) {
+      this._sig = sig;
+      if (sig) this._schedule();
+    }
+  }
+
+  _card(s) {
+    const view = this.view;
+    const name = this.authors.name(s.author);
+    const what = describeSuggestion(s);
+    const sig = `${name}|${s.time}|${what}|${view.readOnly}`;
+    let card = this.cards.get(s.id);
+    if (card && card.sig === sig) return card;
+    const doc = this.doc;
+    const root = el(doc, 'div', 'wg-sug-card');
+    root.dataset.sug = s.id;
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', t('suggest.by', name));
+    const color = this.authors.color(s.author);
+    if (color) root.style.setProperty('--wg-sug-color', color);
+    const head = el(doc, 'div', 'wg-sug-head');
+    head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));
+    root.append(head, el(doc, 'div', 'wg-sug-what', what));
+    if (!view.readOnly) {
+      const actions = el(doc, 'div', 'wg-sug-actions');
+      const act = (cls, key, fn) => {
+        const b = el(doc, 'button', cls, t(key));
+        b.type = 'button';
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          fn.call(this, s.id);
+          this.view?.focus();
+        });
+        actions.appendChild(b);
+      };
+      act('wg-sug-accept', 'suggest.accept', this.accept);
+      act('wg-sug-reject', 'suggest.reject', this.reject);
+      root.append(actions);
+    }
+    // The text keeps its selection while a card is pressed.
+    root.addEventListener('mousedown', (e) => e.preventDefault());
+    root.addEventListener('click', () => {
+      this.select(s.id);
+      this.view?.focus();
+    });
+    card?.el.replaceWith?.(root);
+    card = { el: root, sig };
+    this.cards.set(s.id, card);
+    return card;
+  }
+}
+
+// A Suggestions bound to `view` for as long as the view lives: its toolbar
+// item, panel and listeners go when the view is destroyed.
+export function attachSuggestions(view, opts) {
+  return new Suggestions(opts).attach(view);
+}

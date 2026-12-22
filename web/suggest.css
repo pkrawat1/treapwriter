@@ -1,0 +1,227 @@
+/* Suggested changes (track changes) in the DOM view, and the cards for them
+   in the margin. Every mark is drawn in its author's colour, which the view
+   sets as --wg-sug-color; the fallback is for an author without one. */
+.wg-dom ins.wg-sug-ins,
+.wg-dom del.wg-sug-del {
+  --wg-sug-ink: color-mix(in srgb, var(--wg-sug-color, #188038) 62%, #000);
+  color: var(--wg-sug-ink);
+  text-decoration-color: var(--wg-sug-ink);
+  text-decoration-thickness: from-font;
+}
+
+.wg-dom ins.wg-sug-ins {
+  text-decoration-line: underline;
+  background: color-mix(in srgb, var(--wg-sug-color, #188038) 14%, transparent);
+}
+
+.wg-dom del.wg-sug-del {
+  text-decoration-line: line-through;
+}
+
+/* Text one person added and another struck shows both lines. */
+.wg-dom del.wg-sug-del ins.wg-sug-ins {
+  text-decoration-line: underline line-through;
+}
+
+.wg-dom [data-sug].wg-sug-active {
+  background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+}
+
+/* A change bar in the margin beside a block that was added, split off, is
+   to merge into the one above, or is to go. */
+.wg-dom .wg-sug-block:not(table) {
+  position: relative;
+}
+
+.wg-dom .wg-sug-block:not(table)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: -14px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--wg-sug-color, #188038);
+}
+
+/* The paragraph mark that a suggested Enter adds and a suggested merge takes
+   away. A checklist item draws its box there instead. */
+.wg-dom .wg-sug-split:not([data-kind='14'])::before,
+.wg-dom .wg-sug-join:not([data-kind='14'])::before {
+  content: '\00b6';
+  margin-inline-end: 2px;
+  font-weight: 400;
+  color: color-mix(in srgb, var(--wg-sug-color, #188038) 62%, #000);
+}
+
+.wg-dom .wg-sug-join:not([data-kind='14'])::before {
+  text-decoration: line-through;
+}
+
+.wg-dom .wg-atom-block.wg-sug-del > [data-wg-atom] {
+  opacity: 0.45;
+  outline: 2px dashed var(--wg-sug-color, #d93025);
+  outline-offset: 2px;
+}
+
+.wg-dom .wg-atom-block.wg-sug-ins > [data-wg-atom] {
+  outline: 2px solid var(--wg-sug-color, #188038);
+  outline-offset: 2px;
+}
+
+.wg-dom table.wg-sug-ins {
+  outline: 2px solid var(--wg-sug-color, #188038);
+  outline-offset: 2px;
+}
+
+.wg-dom table.wg-sug-del {
+  opacity: 0.55;
+  outline: 2px dashed var(--wg-sug-color, #d93025);
+  outline-offset: 2px;
+}
+
+/* The mode menu in the toolbar says which mode is on. */
+.wg-fmt-toolbar button[data-cmd='mode'] {
+  width: auto;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.wg-fmt-toolbar button[data-cmd='mode'][data-mode='suggest'] {
+  color: #137333;
+  background: #e6f4ea;
+}
+
+.wg-fmt-toolbar button[data-cmd='mode'][data-mode='view'] {
+  color: #5f6368;
+  background: #f1f3f4;
+}
+
+@media screen {
+  /* As for comments: room for the cards beside the page when it has it. */
+  @container wg-scroller (min-width: 900px) {
+    .wg-scroller.wg-has-suggestions > .wg-page {
+      margin-right: max(288px, (100cqw - 816px) / 2);
+    }
+  }
+}
+
+.wg-suggestions {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 16px);
+  width: 264px;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: #202124;
+}
+
+.wg-sug-card {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-inline-start: 4px solid var(--wg-sug-color, #188038);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.2);
+  cursor: pointer;
+}
+
+.wg-sug-card.wg-active {
+  box-shadow: 0 2px 8px rgba(60, 64, 67, 0.35);
+}
+
+.wg-sug-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.wg-sug-author {
+  font-weight: 600;
+}
+
+.wg-sug-time {
+  color: #5f6368;
+  font-size: 11px;
+}
+
+.wg-sug-what {
+  margin: 4px 0 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.wg-sug-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.wg-sug-actions button {
+  font: inherit;
+  padding: 2px 10px;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.wg-sug-actions button:hover {
+  background: #f1f3f4;
+}
+
+.wg-sug-actions .wg-sug-accept {
+  color: #137333;
+  border-color: #137333;
+}
+
+.wg-sug-actions .wg-sug-reject {
+  color: #b3261e;
+  border-color: #b3261e;
+}
+
+/* A screen too narrow for a margin shows the active card over the page, as
+   the comment panel does. */
+@container wg-scroller (max-width: 899.98px) {
+  .wg-suggestions {
+    --wg-suggestions-over: 1;
+    left: auto;
+    right: 8px;
+    width: min(320px, 100% - 16px);
+    z-index: 5;
+  }
+}
+
+/* Paper shows the marks, which is what a reviewer prints them for, and
+   never the cards. Black ink stands in for the authors' colours. */
+@media print {
+  .wg-suggestions {
+    display: none;
+  }
+
+  .wg-dom ins.wg-sug-ins,
+  .wg-dom del.wg-sug-del {
+    color: inherit;
+    background: none;
+    text-decoration-color: currentColor;
+  }
+
+  .wg-dom .wg-sug-block:not(table)::after {
+    background: #000;
+  }
+
+  .wg-dom .wg-sug-split:not([data-kind='14'])::before,
+  .wg-dom .wg-sug-join:not([data-kind='14'])::before {
+    color: inherit;
+  }
+
+  .wg-dom table.wg-sug-ins,
+  .wg-dom table.wg-sug-del,
+  .wg-dom .wg-atom-block.wg-sug-ins > [data-wg-atom],
+  .wg-dom .wg-atom-block.wg-sug-del > [data-wg-atom] {
+    outline-color: #000;
+    opacity: 1;
+  }
+}

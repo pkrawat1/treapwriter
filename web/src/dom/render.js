@@ -13,6 +13,7 @@ import { parseMath } from '../plugins/math-render.js';
 import { safeImageSrc } from '../plugins/image-widget.js';
 import { columnPercents, spanWidth } from './table-grid.js';
 import { commentIds } from './comments-core.js';
+import { suggestedRun, suggestedBlock } from './suggest-render.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -57,7 +58,7 @@ function wrapMarks(doc, node, marks, attrs) {
     span.appendChild(node);
     node = span;
   }
-  return node;
+  return suggestedRun(doc, node, attrs);
 }
 
 // Consecutive runs with the same link share one <a>, so a link reads as
@@ -114,6 +115,7 @@ function applyBlockAttrs(el, row) {
   const lang = row.kind === CODE ? safeLang(attrs.lang) : null;
   if (lang) el.dataset.lang = lang;
   else delete el.dataset.lang;
+  suggestedBlock(el, attrs);
 }
 
 function mathNode(doc, node) {
@@ -311,6 +313,7 @@ function placeTable(rows, i, opts, usedLists) {
   }
   if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
   else delete table.dataset.headerRow;
+  suggestedBlock(table, attrs);
   syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
     syncChildren(tr.el, tr.tds.map((td) => td.el), opts.pin);

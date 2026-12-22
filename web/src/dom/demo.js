@@ -13,6 +13,7 @@ import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { generate } from '../bigdoc.js';
 import { attachExport } from '../export/index.js';
+import { attachSuggestions } from './suggest-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const AUTHOR = 1;
@@ -75,7 +76,8 @@ async function main() {
     comments.attach(view);
     if (tableBar) tableBar.attach(view);
     else tableBar = new TableToolbar(view, $('page'));
-    window.wg = { formatBar, view, editor: ed, backend: name, ready: true, find, wordCount, comments };
+    const suggestions = attachSuggestions(view, { toolbar: formatBar });
+    window.wg = { formatBar, view, editor: ed, backend: name, ready: true, find, wordCount, comments, suggestions };
     syncToolbar();
   };
   mount(editor);
