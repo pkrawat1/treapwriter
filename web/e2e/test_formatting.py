@@ -665,9 +665,11 @@ def deleting_keeps_the_formatting_for_what_is_typed_next(ed):
     eq(ed.texts(), [''])
     ed.type('c')
     eq(looks(ed, 0), [['c', 1, {}]])
-    # Fixing a typo in text the ** shortcut just made bold stays bold.
+    # Fixing a typo in text the ** shortcut made bold stays bold. The first
+    # Backspace after the shortcut itself would undo it, so type on first.
     fresh(ed, [[0, '']])
-    ed.type('**bolt**')
+    ed.type('**bolt** ')
+    ed.press('Backspace')
     ed.press('Backspace')
     ed.type('d')
     eq(looks(ed, 0), [['bold', 1, {}]])
@@ -695,6 +697,203 @@ def formatting_sample_renders(ed):
         'checked': ['Checked task'], 'nested': ['1:Tab nests an item', '2:Shift+Tab lifts it back'],
         'centred': ['A centred line'], 'lang': ['js'], 'link': 'a link',
     })
+
+
+def table(ed, rows=2, cols=2):
+    """A table a1 b1 .. between 'above' and 'below', every b cell bold."""
+    fresh(ed, [[0, 'above'], [0, 'below']])
+    ed.js("""async ({ rows, cols }) => {
+      const { editor: e, view: v } = wg;
+      const { insertTableAt, insertText } = await import('./src/dom/commands.js');
+      const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
+      insertTableAt(ctx, v.leaves[0].start, rows, cols);
+      const starts = () => v.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf && r.depth > 0).map((r) => r.start);
+      for (let i = 0; i < rows * cols; i++) {
+        const text = 'abc'[i % cols] + (Math.floor(i / cols) + 1) + '\\u{1F600}';
+        insertText(ctx, starts()[i], starts()[i], text, i % cols === 1 ? 1 : 0);
+      }
+      e.clearHistory();
+      v.refresh();
+    }""", {'rows': rows, 'cols': cols})
+
+
+def cell_state(ed):
+    """{cell text: [kind, attrs, marks, valued marks]} for the table."""
+    return ed.js("""(() => {
+      const out = {};
+      for (const r of wg.view.index.rowsBetween(0, wg.editor.blockCount())) {
+        if (r.leaf && r.depth > 0) out[r.text.slice(0, 2)] = [r.kind, r.attrs, r.spans[0][2], r.spans[0][3] ?? {}];
+      }
+      return out;
+    })()""")
+
+
+def select_cells(ed, first, *keys):
+    ed.caret(first, None)
+    for k in keys:
+        ed.press(k)
+    return ed.js("[...document.querySelectorAll('#editor td.wg-cell-selected')].map((td) => td.textContent.slice(0, 2))")
+
+
+@test
+def formats_apply_to_the_selected_cells_only(ed):
+    table(ed, 3, 3)
+    plain = cell_state(ed)
+    ops = {
+        'colour': (lambda: set_style(ed, 'color', '#ff0000'), 3, {'color': '#ff0000'}),
+        'centre': (lambda: click_tb(ed, 'align-center'), 1, {'align': 'center'}),
+        'indent': (lambda: click_tb(ed, 'indent'), 1, {'indent': '1'}),
+    }
+    if ed.backend == 'wasm':  # a mock cell has no kind of its own
+        ops['bullets'] = (lambda: click_tb(ed, 'list-bullet'), 0, BULLET)
+        ops['heading'] = (lambda: ed.page.select_option(f'{TB} [data-cmd="style"]', '2'), 0, 2)
+    for name, (run_op, slot, want) in ops.items():
+        eq(select_cells(ed, 'a1', 'Shift+ArrowDown', 'Shift+ArrowDown'), ['a1', 'a2', 'a3'])
+        run_op()
+        got = cell_state(ed)
+        expected = {k: [*v] for k, v in plain.items()}
+        for k in ('a1', 'a2', 'a3'):
+            expected[k][slot] = want
+        eq(got, expected, name)
+        eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'{name} keeps the cells')
+        ed.page.evaluate('wg.view.focus()')
+        ed.press('Mod+z')
+        if ed.backend == 'wasm':
+            eq(cell_state(ed), plain, f'one undo reverts {name}')
+            eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'undo of {name} keeps the cells')
+            ed.press('Mod+Shift+z')
+            eq(cell_state(ed), expected)
+            eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'redo of {name} keeps the cells')
+            ed.press('Mod+z')
+        eq(cell_state(ed), plain, name)
+
+
+def set_style(ed, key, value):
+    ed.js("""async ([key, value]) => (await import('./src/dom/formatting.js')).setStyle(wg.view, key, value)""", [key, value])
+
+
+@test
+def clearing_and_linking_selected_cells_leaves_the_others(ed):
+    table(ed)
+    before = cell_state(ed)
+    eq([before[k][2] for k in ('a1', 'b1', 'a2', 'b2')], [0, 1, 0, 1])
+    eq(select_cells(ed, 'a1', 'Shift+ArrowDown'), ['a1', 'a2'])
+    eq(pressed(ed, 'bold'), 'false')
+    ed.press('Mod+\\')
+    eq(cell_state(ed), before, 'b1 between the two stays bold')
+    ed.press('Mod+b')
+    eq(pressed(ed, 'bold'), 'true', 'the toolbar reads the cells, not what is between them')
+    ed.press('Mod+b')
+    eq(cell_state(ed), before)
+    ed.press('Mod+k')
+    ed.page.fill('.wg-link-url', 'https://x.test/')
+    ed.press('Enter')
+    linked = cell_state(ed)
+    eq([linked[k][3].get('link') for k in ('a1', 'b1', 'a2', 'b2')], ['https://x.test/', None, 'https://x.test/', None])
+    eq(select_cells(ed, 'a1', 'Shift+ArrowDown'), ['a1', 'a2'])
+    ed.press('Mod+k')
+    ed.page.fill('.wg-link-url', '')
+    ed.press('Enter')
+    eq(cell_state(ed), before)
+
+
+@test(backends=['wasm'])
+def cells_of_mixed_kinds_become_one_list(ed):
+    """Merged cells, a cell with two blocks and one that is a list already."""
+    table(ed, 3, 3)
+    ed.js("""(() => {
+      const e = wg.editor;
+      const at = (t) => wg.view.leaves.find((r) => r.text.startsWith(t));
+      e.setBlockKind(at('a1').start, at('a1').start, 9, 0, 0);
+      const a3 = at('a3');
+      e.applyEdit(a3.start + a3.len, a3.start + a3.len, '\\n', 0, 0);
+      e.tableMergeCells(at('a2').start, 1, 0, 1, 1, 0, 0);
+      wg.view.refresh();
+    })()""")
+    kinds_now = lambda: [[k, t[:2]] for k, t, d in ed.leaves() if d > 0]  # noqa: E731
+    before = kinds_now()
+    ed.caret('a1', None)
+    ed.press('Shift+ArrowDown')
+    ed.press('Shift+ArrowDown')
+    chosen = ed.js("[...document.querySelectorAll('#editor td.wg-cell-selected')].map((td) => td.textContent.slice(0, 2))")
+    assert 'a1' in chosen and 'a3' in chosen and 'c1' not in chosen, chosen
+    click_tb(ed, 'list-bullet')
+    after = kinds_now()
+    eq([t for k, t in after if k != BULLET], ['c1', 'c2', 'c3'], 'the empty line in a3 is one of its blocks')
+    eq(pressed(ed, 'list-bullet'), 'true')
+    click_tb(ed, 'list-bullet')
+    eq({k for k, _ in kinds_now()}, {0}, 'and off for all of them')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(kinds_now(), before)
+
+
+@test
+def block_commands_leave_a_block_the_selection_only_touches(ed):
+    for how in ('heading', 'bullets', 'centre', 'indent'):
+        fresh(ed, [[0, 'one'], [0, 'two'], [0, 'three']])
+        ed.caret('one', 0)
+        ed.press('Shift+ArrowDown')
+        eq(ed.sel(), {'anchor': ed.leaf('one')['start'], 'head': ed.leaf('two')['start']})
+        if how == 'heading':
+            ed.page.select_option(f'{TB} [data-cmd="style"]', '1')
+            eq(kinds(ed), [1, 0, 0])
+            eq(ed.js(f"document.querySelector('{TB} [data-cmd=style]').value"), '1', 'the toolbar shows the block it changed')
+        elif how == 'bullets':
+            ed.press('Mod+Shift+8')
+            eq(kinds(ed), [BULLET, 0, 0])
+            eq(pressed(ed, 'list-bullet'), 'true')
+            ed.press('Mod+Shift+8')
+            eq(kinds(ed), [0, 0, 0], 'the same selection toggles it off')
+        elif how == 'centre':
+            ed.press('Mod+Shift+e')
+            eq([attrs(ed, i) for i in range(3)], [{'align': 'center'}, {}, {}])
+        else:
+            ed.press('Mod+]')
+            eq([attrs(ed, i) for i in range(3)], [{'indent': '1'}, {}, {}])
+
+
+@test
+def tab_moves_a_list_item_with_its_sub_items(ed):
+    def levels():
+        return [int(attrs(ed, i).get('indent', 0)) for i in range(6)]
+    lines = [[BULLET, 'a'], [BULLET, 'b'], [ORDERED, 'b1', {'indent': '1'}], [BULLET, 'b2', {'indent': '1'}],
+             [BULLET, 'c'], [0, 'text', {'indent': '3'}]]
+    fresh(ed, lines)
+    ed.caret('b', 1)
+    ed.press('Tab')
+    eq(levels(), [0, 1, 2, 2, 0, 3])
+    ed.press('Mod+z')
+    eq(levels(), [0, 0, 1, 1, 0, 3], 'one undo step')
+    ed.press('Tab')
+    ed.press('Shift+Tab')
+    eq(levels(), [0, 0, 1, 1, 0, 3])
+    ed.press('Shift+Tab')
+    eq(levels(), [0, 0, 1, 1, 0, 3], 'an item at the first level keeps its sub-items under it')
+    ed.caret('c', 0)
+    ed.press('Tab')
+    eq(levels(), [0, 0, 1, 1, 1, 3], 'a paragraph is no sub-item')
+    fresh(ed, [[BULLET, 'a'], [BULLET, 'b', {'indent': '1'}], [BULLET, 'c', {'indent': '2'}], [0, 'x'], [0, 'y'], [0, 'z']])
+    ed.caret('b', 0)
+    ed.press('Shift+Tab')
+    eq(levels(), [0, 0, 1, 0, 0, 0])
+
+
+@test
+def leaving_a_checklist_drops_the_tick_and_backspace_the_indent(ed):
+    done = [TASK, 'done', {'checked': 'true'}]
+    fresh(ed, [done, done])
+    ed.page.select_option(f'{TB} [data-cmd="style"]', '0')
+    eq([kinds(ed), attrs(ed, 0), attrs(ed, 1)], [[0, TASK], {}, {'checked': 'true'}])
+    ed.press('Mod+Shift+9')
+    eq([kinds(ed)[0], attrs(ed, 0)], [TASK, {}], 'a new item starts unticked')
+    fresh(ed, [[0, 'top'], [0, 'deep', {'indent': '2', 'align': 'right'}], [0, 'last', {'indent': '1'}]])
+    ed.caret('deep', 0)
+    for want in ({'indent': '1', 'align': 'right'}, {'align': 'right'}):
+        ed.press('Backspace')
+        eq([attrs(ed, 1), attrs(ed, 2), ed.texts()], [want, {'indent': '1'}, ['top', 'deep', 'last']])
+    ed.press('Backspace')
+    eq(ed.texts(), ['topdeep', 'last'])
 
 
 if __name__ == '__main__':

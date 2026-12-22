@@ -5,11 +5,11 @@
 // CKEditor 5 agree on; where they differ the comment says which one won.
 import { withUndoGroup } from '../undo-group.js';
 import {
-  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, isHeading, isListKind, blockModelOf,
+  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, TASK, isHeading, isListKind, blockModelOf,
 } from './model.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
-import { MARK_STRIKE, MARK_SUB, MARK_SUP, indentOf, attrsKey, uniformAttr } from './format.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -35,6 +35,12 @@ export function nextGrapheme(text, off) {
     if (index + segment.length > off) return index + segment.length;
   }
   return text.length;
+}
+
+// Offsets in `text` a caret can stop at, both ends included.
+export function graphemeStops(text) {
+  if (!graphemes) return Array.from({ length: text.length + 1 }, (_, i) => i);
+  return [0, ...Array.from(graphemes.segment(text), ({ index, segment }) => index + segment.length)];
 }
 
 // Replace [from, to) and report where the caret lands: the core may grow a
@@ -357,24 +363,28 @@ export function deleteBackward(ctx, pos, hint = null) {
   const sameContainer = prev && index.cellOf(prev) === cell;
   // The caret stays at the same text, so whatever was armed there still is.
   const format = nextFormat(ctx, null, true);
-  // Lists lift out first (Docs, CKEditor, ProseMirror), a nested item one
-  // level at a time; quote and code lines join a line of their own kind
-  // and lift out otherwise. Code below an empty line stays code and the
-  // line goes (ProseMirror, CKEditor).
-  if (isListKind(leaf.kind) && indentOf(leaf.attrs)) {
+  // An indent goes first, one level at a time, on list items and paragraphs
+  // alike. Then lists lift out (Docs, CKEditor, ProseMirror); quote
+  // and code lines join a line of their own kind and lift out otherwise.
+  // Code below an empty line stays code and the line goes (ProseMirror,
+  // CKEditor).
+  if (indentOf(leaf.attrs)) {
     outdentLeaf(ctx, leaf);
     return { ...caretAt(pos), format };
   }
   const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
   if (isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
-    editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
+    setLeafKind(ctx, leaf, PARAGRAPH);
     return { ...caretAt(pos), format };
   }
   if (!prev) return null;
   if (!sameContainer) {
     // Never merge across a table edge. An empty paragraph after a table
-    // goes away; anything else stays put, as in Docs.
-    if (cell === -1 && leaf.len === 0 && index.nextLeaf(leaf)) {
+    // goes away; anything else stays put, as in Docs. So does an empty one
+    // that is the only place for a caret between this table and another, or
+    // the end of the document.
+    const next = cell === -1 && leaf.len === 0 ? index.nextLeaf(leaf) : null;
+    if (next && index.cellOf(next) === -1) {
       const [a, b] = blockRange(index, leaf);
       replace(ctx, a, b, '');
       return caretAt(endOf(prev));
@@ -422,6 +432,10 @@ export function deleteForward(ctx, pos, hint = null) {
   }
   if (!sameContainer) {
     if (cell !== -1 || leaf.len > 0) return null;
+    // As in deleteBackward: without a line above, this is the only place
+    // for a caret before the table.
+    const prev = index.prevLeaf(leaf);
+    if (!prev || index.cellOf(prev) !== -1) return null;
     const [a, b] = blockRange(index, leaf);
     replace(ctx, a, b, '');
     return caretAt(next.start - (b - a));
@@ -435,11 +449,15 @@ export function deleteForward(ctx, pos, hint = null) {
 // split at its end continues as a paragraph and an empty list or quote line
 // turns into a paragraph instead of splitting (all four editors). Code only
 // ends at a second blank line, since listings have blank lines of their own.
+// At the very start of a table with no line above it, Enter makes that line,
+// as in Word: nothing else can put a caret there.
 export function splitBlock(ctx, from, to) {
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(index, from, to);
   return withUndoGroup(editor, () => {
+    const above = from === to ? lineAboveTable(ctx, from) : null;
+    if (above) return above;
     let pos = from;
     let format;
     const picked = index.leafAt(from);
@@ -465,7 +483,7 @@ export function splitBlock(ctx, from, to) {
       return { ...caretAt(pos), format };
     }
     if (leaf.len === 0 && (isListKind(leaf.kind) || leaf.kind === QUOTE)) {
-      editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
+      setLeafKind(ctx, leaf, PARAGRAPH);
       return { ...caretAt(pos), format };
     }
     if (from === to && leaf.len === 0 && leaf.kind === CODE) {
@@ -530,10 +548,72 @@ export function exitCode(ctx, pos) {
   });
 }
 
-// One indent level up; level 0 drops the attribute rather than storing "0".
-function outdentLeaf(ctx, leaf) {
-  const next = indentOf(leaf.attrs) - 1;
-  ctx.editor.setBlockAttr(leaf.start, leaf.start, 'indent', next > 0 ? String(next) : null, ctx.author, ctx.now());
+// The list items after `leaf` nested under an item at `level`: every deeper
+// one up to the first that is not, in the same container.
+function subItems(index, leaf, level) {
+  const out = [];
+  const count = index.editor.blockCount();
+  for (let at = leaf.idx + 1; at < count; at += SCAN) {
+    for (const r of index.rowsBetween(at, Math.min(count, at + SCAN))) {
+      if (!r.leaf || r.loose || r.depth !== leaf.depth || !isListKind(r.kind) || indentOf(r.attrs) <= level) return out;
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+// Moves `leaves` (in document order) `delta` indent levels. A run of list
+// items takes along the items nested under it and moves as one, by as much
+// as all of them can, so the nesting inside it never changes. Anything else
+// moves on its own.
+export function shiftIndent(ctx, leaves, delta) {
+  const groups = [];
+  let prev = null;
+  for (const r of leaves) {
+    const list = isListKind(r.kind);
+    if (list && prev && prev.idx + 1 === r.idx && prev.depth === r.depth) groups[groups.length - 1].push(r);
+    else groups.push([r]);
+    prev = list ? r : null;
+  }
+  const changes = [];
+  for (const group of groups) {
+    const last = group[group.length - 1];
+    const min = group.reduce((m, r) => Math.min(m, indentOf(r.attrs)), MAX_INDENT);
+    const all = isListKind(last.kind) ? group.concat(subItems(ctx.index, last, min)) : group;
+    const max = all.reduce((m, r) => Math.max(m, indentOf(r.attrs)), 0);
+    const by = delta > 0 ? Math.min(delta, MAX_INDENT - max) : Math.max(delta, -min);
+    if (by) for (const r of all) changes.push([r, indentOf(r.attrs) + by]);
+  }
+  if (!changes.length) return false;
+  withUndoGroup(ctx.editor, () => {
+    for (const [r, next] of changes) {
+      ctx.editor.setBlockAttr(r.start, r.start, 'indent', next ? String(next) : null, ctx.author, ctx.now());
+    }
+  });
+  return true;
+}
+
+const outdentLeaf = (ctx, leaf) => shiftIndent(ctx, [leaf], -1);
+
+// Retags one leaf. A task's state means nothing on another kind and would
+// come back stale if the block became a task again.
+export function setLeafKind(ctx, leaf, kind) {
+  const { editor, author } = ctx;
+  withUndoGroup(editor, () => {
+    if (leaf.kind !== kind) editor.setBlockKind(leaf.start, leaf.start, kind, author, ctx.now());
+    if (kind !== TASK && leaf.attrs.checked != null) {
+      editor.setBlockAttr(leaf.start, leaf.start, 'checked', null, author, ctx.now());
+    }
+  });
+}
+
+// The blocks a block command changes for [from, to]. `ctx.whole` says the
+// range is exactly the blocks in it, such as a selected cell's content, and
+// not a text selection whose last block may only be touched.
+export function selectedBlocks(ctx, from, to) {
+  const { index } = ctx;
+  if (from > to) [from, to] = [to, from];
+  return ctx.whole ? index.leavesIn(from, to) : index.blocksIn(from, to);
 }
 
 export function softBreak(ctx, from, to) {
@@ -545,14 +625,24 @@ export function softBreak(ctx, from, to) {
   return { ...insertText(ctx, from, to, SOFT_BREAK), format: nextFormat(ctx, base, true) };
 }
 
-// Every leaf the range touches gets `kind`; containers keep theirs, since
-// the core's range form would retag a table's own blocks too. Atoms stay
-// paragraphs, or they would stop being atoms.
+// Runs `fn(ctx, from, to)`, which returns whether it changed anything, over
+// each of a view's selectionRanges() as one undo step. No `fn` may move
+// text: the later ranges would be off.
+export function overRanges(ctx, ranges, fn) {
+  let changed = false;
+  withUndoGroup(ctx.editor, () => {
+    for (const { from, to, whole } of ranges) changed = Boolean(fn({ ...ctx, whole }, from, to)) || changed;
+  });
+  return changed;
+}
+
+// Every selected leaf gets `kind`, one by one since each may have a task
+// state to drop. Atoms stay paragraphs, or they would stop being atoms.
 export function setKind(ctx, from, to, kind) {
-  const leaves = ctx.index.leavesIn(Math.min(from, to), Math.max(from, to)).filter((r) => !r.atom && r.kind !== kind);
+  const leaves = selectedBlocks(ctx, from, to).filter((r) => !r.atom && r.kind !== kind);
   if (!leaves.length) return null;
   withUndoGroup(ctx.editor, () => {
-    for (const r of leaves) ctx.editor.setBlockKind(r.start, r.start, kind, ctx.author, ctx.now());
+    for (const r of leaves) setLeafKind(ctx, r, kind);
   });
   return { anchor: from, head: to };
 }
@@ -574,22 +664,28 @@ export function marksAllOn(index, from, to, bit) {
   return any;
 }
 
-// The marks every character in [from, to) carries. One pass over the
-// range's leaves, since a select-all can span the whole document.
+// The marks every character in [from, to) carries.
 export function activeMarksIn(index, from, to) {
-  if (from >= to) return 0;
+  return marksInRanges(index, [{ from, to }]);
+}
+
+// The marks every character in `ranges` ({from, to}) carries. One pass over
+// their leaves, since a select-all can span the whole document.
+export function marksInRanges(index, ranges) {
   let mask = ALL_MARK_BITS.reduce((m, b) => m | b, 0);
   let any = false;
-  for (const r of index.leavesIn(from, to)) {
-    let off = r.start;
-    for (const [len, , marks] of r.spans) {
-      const a = Math.max(off, from);
-      const b = Math.min(off + len, to, endOf(r));
-      off += len;
-      if (b <= a) continue;
-      any = true;
-      mask &= marks;
-      if (!mask) return 0;
+  for (const { from, to } of ranges) {
+    for (const r of from < to ? index.leavesIn(from, to) : []) {
+      let off = r.start;
+      for (const [len, , marks] of r.spans) {
+        const a = Math.max(off, from);
+        const b = Math.min(off + len, to, endOf(r));
+        off += len;
+        if (b <= a) continue;
+        any = true;
+        mask &= marks;
+        if (!mask) return 0;
+      }
     }
   }
   return any ? mask : 0;
@@ -635,6 +731,63 @@ export function insertTableAt(ctx, pos, rows, cols) {
     const { tableIdx, model } = findFreshTable(editor, at, rows, cols, 'insertTableAt');
     return caretAt(emptyCellInsertPos(editor, tableIdx + model.grid[0][0].entryIdx));
   });
+}
+
+// Whether an empty line above `grid` would be the first block of its
+// container.
+function opensContainer(index, grid) {
+  if (grid.index === 0) return true;
+  const [before, table] = index.editor.blocks(grid.index - 1, grid.index + 1);
+  return before.depth < table.depth;
+}
+
+// An empty paragraph right above or below the table `grid` describes, with
+// the caret in it, or null when the editor cannot make one there.
+export function insertParagraphBeside(ctx, grid, below) {
+  const { editor, index, author } = ctx;
+  return withUndoGroup(editor, () => {
+    if (!below && opensContainer(index, grid)) {
+      // The mock keeps a table where its first line is, so no line fits in
+      // front of one that starts the document.
+      if (index.model === 'newline') return null;
+      // Text put in front of a table goes into its first cell: the core only
+      // makes a block of its own right behind a table. So a second table
+      // stands in front of this one while the paragraph goes in.
+      const { open } = grid;
+      const len = editor.len();
+      editor.insertTable(open, 1, 1, author, ctx.now());
+      if (editor.len() === len) return null;
+      const { close } = editor.tableAt(open);
+      replace(ctx, close, close, '\n', 0);
+      editor.tableDelete(open, author, ctx.now());
+      return caretAt(open + 1);
+    }
+    // Right before a table is the end of the block above it. At a table's
+    // own end the core starts a new block behind it.
+    const at = below ? grid.close : grid.open - 1;
+    const pos = replace(ctx, at, at, '\n', 0);
+    const { kind, attrs } = index.leafAt(pos);
+    if (kind !== PARAGRAPH) editor.setBlockKind(pos, pos, PARAGRAPH, author, ctx.now());
+    for (const key of Object.keys(attrs)) editor.setBlockAttr(pos, pos, key, null, author, ctx.now());
+    return caretAt(pos);
+  });
+}
+
+// Enter at `pos`, the first position in a table that starts its container or
+// follows another table: the paragraph it makes above, else null.
+function lineAboveTable(ctx, pos) {
+  const { editor, index } = ctx;
+  const leaf = index.leafAt(pos);
+  if (!leaf || leaf.depth === 0 || pos !== leaf.start || typeof editor.tableAt !== 'function') return null;
+  const grid = editor.tableAt(pos);
+  // The first cell's first block comes right after TABLE, ROW and CELL.
+  if (!grid || leaf.idx !== grid.index + 3) return null;
+  if (!opensContainer(index, grid)) {
+    const [before, table] = editor.blocks(grid.index - 1, grid.index + 1);
+    // Of the blocks beside a table, only another table holds deeper ones.
+    if (before.depth === table.depth) return null;
+  }
+  return insertParagraphBeside(ctx, grid, false);
 }
 
 // Paste of clipboard IR blocks: one edit for the text, then kinds and marks

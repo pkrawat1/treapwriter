@@ -5,6 +5,7 @@
 // the editor, never inside the contentEditable root.
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
+import { overRanges } from './commands.js';
 
 export class LinkUi {
   constructor(host) {
@@ -124,7 +125,7 @@ export class LinkUi {
         return { anchor: end, head: end };
       }, 'edit');
     } else {
-      view.command((ctx, from, to, sel) => (setMarkAttrIn(ctx, t.from, t.to, 'link', href) ? sel : null), 'format');
+      this._setLink(t, href);
     }
     this.close();
   }
@@ -134,8 +135,17 @@ export class LinkUi {
     const link = linkAt(view.index, view.getSelection().head);
     this.mode = null;
     view.focus();
-    if (link) view.command((ctx, from, to, sel) => (setMarkAttrIn(ctx, link.from, link.to, 'link', null) ? sel : null), 'format');
+    if (link || view.cells.active) this._setLink(link, null);
     this.close();
+  }
+
+  // Links (or with a null `href` unlinks) `range`, or every selected cell.
+  _setLink(range, href) {
+    const view = this.view;
+    const ranges = view.cells.active ? view.selectionRanges() : [range];
+    view.command((ctx, from, to, sel) => (
+      overRanges(ctx, ranges, (c, a, b) => setMarkAttrIn(c, a, b, 'link', href)) ? sel : null
+    ), 'format');
   }
 
   close() {

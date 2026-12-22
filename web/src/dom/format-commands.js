@@ -5,8 +5,9 @@
 // true when it changed the document; the view keeps the selection.
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, CODE, isListKind } from './model.js';
+import { selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
 import { MARK_CODE } from '../canvas/layout.js';
-import { TASK, MAX_INDENT, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
+import { TASK, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
 
 export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
 const MAX_SCAN_BLOCKS = 2000;
@@ -14,51 +15,41 @@ const ALL_BITS = 0x7f;
 
 const leavesIn = (ctx, from, to) => ctx.index.leavesIn(Math.min(from, to), Math.max(from, to));
 
-// `key` = `value` (null removes it) on every block the range touches. The
-// core's range form skips table containers and is one undo press.
+// `key` = `value` (null removes it) on every selected block. The core's
+// range form skips table containers and is one undo press.
 export function setBlockAttrIn(ctx, from, to, key, value) {
-  const leaves = leavesIn(ctx, from, to);
+  const leaves = selectedBlocks(ctx, from, to);
   if (!leaves.length || leaves.every((r) => (r.attrs[key] ?? null) === value)) return false;
-  ctx.editor.setBlockAttr(Math.min(from, to), Math.max(from, to), key, value, ctx.author, ctx.now());
+  const last = leaves[leaves.length - 1];
+  ctx.editor.setBlockAttr(leaves[0].start, last.start + last.len, key, value, ctx.author, ctx.now());
   return true;
 }
 
-// Moves every block in the range `delta` indent levels, clamped to 0..8.
-// `listsOnly` limits it to list items, which is what Tab does.
+// Moves the selected blocks `delta` indent levels, within 0..8, a list item
+// with everything nested under it. `listsOnly` limits it to list items,
+// which is what Tab does.
 export function changeIndent(ctx, from, to, delta, listsOnly = false) {
-  const changes = [];
-  for (const r of leavesIn(ctx, from, to)) {
-    if (listsOnly && !isListKind(r.kind)) continue;
-    const cur = indentOf(r.attrs);
-    const next = Math.max(0, Math.min(MAX_INDENT, cur + delta));
-    if (next !== cur) changes.push([r, next]);
-  }
-  if (!changes.length) return false;
-  withUndoGroup(ctx.editor, () => {
-    for (const [r, next] of changes) {
-      ctx.editor.setBlockAttr(r.start, r.start, 'indent', next ? String(next) : null, ctx.author, ctx.now());
-    }
-  });
-  return true;
+  return shiftIndent(ctx, selectedBlocks(ctx, from, to).filter((r) => !listsOnly || isListKind(r.kind)), delta);
 }
 
-// Bulleted, numbered and checklist buttons: when every block in the range
-// is already `kind` they become paragraphs, otherwise they all become
-// `kind`, keeping their indent (Docs and Word). Atoms stay paragraphs.
-export function toggleList(ctx, from, to, kind) {
-  const leaves = leavesIn(ctx, from, to).filter((r) => !r.atom);
+const listable = (ctx, from, to) => selectedBlocks(ctx, from, to).filter((r) => !r.atom);
+
+// Whether every block in the range already is `kind`, null when there is
+// none a list kind can go on.
+export function allOfKind(ctx, from, to, kind) {
+  const leaves = listable(ctx, from, to);
+  return leaves.length ? leaves.every((r) => r.kind === kind) : null;
+}
+
+// Bulleted, numbered and checklist buttons: when every selected block is
+// already `kind` (`off`, which a selection of several ranges decides over
+// all of them) they become paragraphs, otherwise they all become `kind`,
+// keeping their indent (Docs and Word). Atoms stay paragraphs.
+export function toggleList(ctx, from, to, kind, off = allOfKind(ctx, from, to, kind)) {
+  const leaves = listable(ctx, from, to);
   if (!leaves.length) return false;
-  const off = leaves.every((r) => r.kind === kind);
   withUndoGroup(ctx.editor, () => {
-    for (const r of leaves) {
-      const target = off ? PARAGRAPH : kind;
-      if (r.kind !== target) ctx.editor.setBlockKind(r.start, r.start, target, ctx.author, ctx.now());
-      // A task's state means nothing on another kind and would come back
-      // stale if it were turned into a task again.
-      if (target !== TASK && r.attrs.checked != null) {
-        ctx.editor.setBlockAttr(r.start, r.start, 'checked', null, ctx.author, ctx.now());
-      }
-    }
+    for (const r of leaves) setLeafKind(ctx, r, off ? PARAGRAPH : kind);
   });
   return true;
 }
@@ -149,11 +140,16 @@ export function autolinkAt(ctx, pos) {
 }
 
 // What the toolbar shows for a selection: the focus block's kind and block
-// attributes, and each valued mark's value when the range has one.
-export function formatState(index, editor, sel, stickyAttrs = null) {
+// attributes, and each valued mark's value when the whole selection has one.
+// `ranges` are the view's selectionRanges(), by default the one of `sel`.
+export function formatState(index, editor, sel, stickyAttrs = null, ranges = null) {
   const from = Math.min(sel.anchor, sel.head);
   const to = Math.max(sel.anchor, sel.head);
-  const leaf = index.leafAt(sel.head);
+  ranges ??= [{ from, to }];
+  let leaf = index.leafAt(sel.head);
+  // A focus that only touches its block is outside what block commands
+  // change, so the block above speaks for the selection.
+  if (leaf && !ranges[0].whole && sel.head === leaf.start && from < leaf.start) leaf = index.prevLeaf(leaf) ?? leaf;
   const state = {
     kind: leaf ? leaf.kind : PARAGRAPH,
     align: leaf?.attrs.align ?? 'left',
@@ -165,17 +161,25 @@ export function formatState(index, editor, sel, stickyAttrs = null) {
   // A select-all over a huge document is not worth a full scan per
   // selection change; the pickers then show no current value.
   const span = from === to ? 0 : index.editor.blockAt(to) - index.editor.blockAt(from);
-  const leaves = from === to ? (leaf ? [leaf] : []) : span > MAX_SCAN_BLOCKS ? [] : index.leavesIn(from, to);
+  const pieces = [];
+  if (from === to) {
+    if (leaf) pieces.push([leaf, from - leaf.start, from - leaf.start]);
+  } else if (span <= MAX_SCAN_BLOCKS) {
+    for (const range of ranges) {
+      for (const r of index.leavesIn(range.from, range.to)) {
+        const a = Math.max(range.from, r.start) - r.start;
+        const b = Math.min(range.to, r.start + r.len) - r.start;
+        if (b > a) pieces.push([r, a, b]);
+      }
+    }
+  }
   for (const key of STYLE_KEYS) {
     if (from === to && stickyAttrs) {
       state[key] = stickyAttrs[key] ?? null;
       continue;
     }
     let value;
-    for (const r of leaves) {
-      const a = Math.max(from, r.start) - r.start;
-      const b = Math.min(to, r.start + r.len) - r.start;
-      if (from !== to && b <= a && leaves.length > 1) continue;
+    for (const [r, a, b] of pieces) {
       const v = uniformAttr(r.text, r.spans, a, b, key);
       if (value === undefined) value = v;
       else if (value !== v) value = null;

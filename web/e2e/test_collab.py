@@ -409,6 +409,24 @@ def undo_after_a_remote_edit_undoes_only_local_text(ed):
 
 
 @test
+def backspace_after_an_autoformat_undoes_it_only_until_a_peer_edits(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    original = leaf(p, 'alice', PARA2)['text']
+    place(p, 'alice', PARA2, None)
+    p.keyboard.type(' **b**')
+    p.keyboard.press('Backspace')
+    eq(leaf(p, 'alice', PARA2)['text'], original + ' **b**')
+    p.keyboard.type(' **c**')
+    eq(leaf(p, 'alice', PARA2)['text'], original + ' **b** c')
+    b = leaf(p, 'bob', PARA2)['start']
+    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, '>> ')", {'at': b})
+    p.wait_for_function("wgc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
+    p.keyboard.press('Backspace')
+    eq(leaf(p, 'alice', PARA2)['text'], '>> ' + original + ' **b** ', 'a plain delete')
+    wait_converged(p)
+
+
+@test
 def hostile_peer_names_and_colors_stay_inert(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0')
     p.evaluate("""(() => {

@@ -9,10 +9,10 @@ import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
-  activeMarksIn, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
+  marksInRanges, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
 } from './commands.js';
 import { SelectionHistory } from './history.js';
-import { formatKeymap, taskMouseDown, linkClick } from './formatting.js';
+import { formatKeymap, runFormat, taskMouseDown, linkClick } from './formatting.js';
 import { findInputRule } from './input-rules.js';
 import { spansBlocks, tabIndent } from './tab-indent.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
@@ -228,7 +228,14 @@ export class DomView {
   activeMarks() {
     const { from, to } = this._range();
     if (from === to) return this.stickyMarks ?? this.editor.marksAt(from);
-    return activeMarksIn(this.index, from, to);
+    return marksInRanges(this.index, this.selectionRanges());
+  }
+
+  // The ranges a formatting command covers: one per selected cell, since the
+  // text between two cells of a column belongs to other columns, or the
+  // selection itself. `whole` marks a cell's, which has all its blocks.
+  selectionRanges() {
+    return this.cells.ranges() ?? [this._range()];
   }
 
   activeBlockKind() {
@@ -253,8 +260,7 @@ export class DomView {
   }
 
   setBlockKind(kind) {
-    const { from, to } = this._range();
-    this._run((ctx) => setKind(ctx, from, to, kind), 'block');
+    runFormat(this, (ctx, from, to) => setKind(ctx, from, to, kind), 'block');
   }
 
   insertTable(rows, cols) {
@@ -483,7 +489,9 @@ export class DomView {
       this._run((ctx) => softBreak(ctx, from, to));
     } else if (BACKWARD_DELETES.has(type) || FORWARD_DELETES.has(type) || RANGE_DELETES.has(type)) {
       const hint = this._targetRange(e);
-      if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
+      if (from === to && type === 'deleteContentBackward' && this._undoInputRule()) {
+        // The typed characters are back; none of them goes with this key.
+      } else if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
       else if (BACKWARD_DELETES.has(type)) this._run((ctx) => deleteBackward(ctx, from, hint));
       else if (FORWARD_DELETES.has(type)) this._run((ctx) => deleteForward(ctx, from, hint));
       else if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
@@ -805,13 +813,28 @@ export class DomView {
     // Text typed after a converted **bold** run is plain again, as in
     // ProseMirror's and CKEditor's autoformat.
     const carry = this.editor.marksAt(hit.from);
+    const typed = this.editor.undoStep();
     this._ruleBefore = { ...this.sel };
     hit.rule.apply(this, hit.match, hit.from, hit.to);
     if (this.sel.anchor === this.sel.head) {
       this.stickyMarks = carry;
       // Not the user's pick: a delete back into the run types in it.
       this._handedOn = { marks: carry, attrs: null };
+      const step = this.editor.undoStep();
+      if (step !== typed) this._ruleUndo = { step, sel: this.sel, armed: this._handedOn };
     }
+  }
+
+  // Backspace right after an autoformat brings back what was typed, like
+  // ProseMirror's undoInputRule. Every edit, selection move and remote batch
+  // replaces `sel`, and picking a mark or colour drops `_handedOn` or arms
+  // `stickyAttrs`, so the same objects mean the rule was the last thing to
+  // happen. True when it undid one.
+  _undoInputRule() {
+    const r = this._ruleUndo;
+    this._ruleUndo = null;
+    if (!r || r.sel !== this.sel || r.armed !== this._handedOn || this.stickyAttrs) return false;
+    return r.step === this.editor.undoStep() && this.undo();
   }
 
   // --- composition and foreign DOM changes

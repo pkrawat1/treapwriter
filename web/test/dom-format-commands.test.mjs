@@ -52,7 +52,7 @@ for (const { name, WgEditor } of backends) {
     assert.ok(toggleChecked(s.ctx, s.at(1, 1)));
     assert.equal(s.attrs(1).checked, undefined);
     toggleChecked(s.ctx, s.at(1));
-    assert.ok(toggleList(s.ctx, s.at(0), s.at(2), TASK), 'all tasks: toggles off');
+    assert.ok(toggleList(s.ctx, s.at(0), s.at(2, 1), TASK), 'all tasks: toggles off');
     assert.deepEqual(s.leaves().map((r) => r.kind), [0, 0, 0]);
     assert.equal(s.attrs(1).checked, undefined);
     assert.equal(toggleChecked(s.ctx, s.at(0)), false, 'not a task');
@@ -60,8 +60,10 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: indent clamps, Tab touches list items only, Enter and Backspace walk out a level`, () => {
     const s = setup(WgEditor, 'para\nitem\n');
-    toggleList(s.ctx, s.at(1), s.at(2), ORDERED);
-    assert.ok(changeIndent(s.ctx, s.at(0), s.at(2), 1, true));
+    toggleList(s.ctx, s.at(1), s.at(1), ORDERED);
+    toggleList(s.ctx, s.at(2), s.at(2), ORDERED);
+    assert.ok(changeIndent(s.ctx, s.at(0), s.at(1, 1), 1, true));
+    assert.ok(changeIndent(s.ctx, s.at(2), s.at(2), 1, true));
     assert.equal(s.attrs(0).indent, undefined, 'the paragraph is not a list item');
     assert.equal(s.attrs(1).indent, '1');
     assert.equal(s.attrs(2).indent, '1');
