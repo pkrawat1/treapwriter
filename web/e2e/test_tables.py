@@ -731,6 +731,57 @@ def the_menu_adds_paragraphs_beside_the_table(ed):
     eq(ed.texts(), ['above', 'a1', 'b1', 'a2', 'b2', 'below'])
 
 
+def host_types_above(ed):
+    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[0].start, wg.view.leaves[0].start, 'H'.repeat(40), 9, Date.now(), 0))")
+
+
+@test
+def the_menu_acts_on_its_table_after_someone_else_edited(ed):
+    for label, want in (
+        ('Insert paragraph above', ['above', '', 'a1', 'b1', 'a2', 'b2', 'below']),
+        ('Insert paragraph below', ['above', 'a1', 'b1', 'a2', 'b2', '', 'below']),
+        ('Delete row', ['above', 'a1', 'b1', 'below']),
+    ):
+        lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
+        ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
+        ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+        host_types_above(ed)
+        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        eq([t.replace('H', '') for t in ed.texts()], want, label)
+
+
+@test(backends=['wasm'])
+def the_menu_does_nothing_once_its_table_is_gone(ed):
+    lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
+    ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
+    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.js("wg.view.applyUntracked((e) => e.tableDelete(wg.view.leaves[1].start, 9, Date.now()))")
+    if ed.page.is_visible('.wg-table-menu'):
+        ed.page.click('.wg-table-menu button:text-is("Insert paragraph below")')
+    eq(ed.texts(), ['above', 'below'])
+
+
+@test
+def a_column_drag_lands_after_someone_else_edited(ed):
+    ed.open()
+    before = col_widths(ed)
+    edge = ed.js("""(() => {
+      const td = document.querySelector('#editor > table td').getBoundingClientRect();
+      return [td.right, td.top + td.height / 2];
+    })()""")
+    m = ed.page.mouse
+    m.move(edge[0] - 1, edge[1])
+    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    m.down()
+    m.move(edge[0] + 40, edge[1], steps=3)
+    host_types_above(ed)
+    m.move(edge[0] + 80, edge[1], steps=3)
+    m.up()
+    ws = [int(w) for w in table_attrs(ed).get('colwidths', '0').split(',')]
+    eq(len(ws), 3, 'the widths are stored')
+    assert abs(ws[0] - before[0] - 80) < 3, (before, ws)
+
+
 # --- collaboration (dom-collab.html, in-page hub) ---
 
 def open_collab(ed):

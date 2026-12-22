@@ -3,11 +3,27 @@
 // menu and column resizing agree with the core on which slot a merged cell
 // covers. The core lays spans out as HTML does; the mock keeps a full grid
 // with every span 1, so the same code serves both.
+import { blockModelOf } from './model.js';
 
 // The cell of `grid` whose tokens hold `pos`, or null.
 export function cellHolding(grid, pos) {
   for (const c of grid.cells) if (pos >= c.open && pos <= c.close) return c;
   return null;
+}
+
+// Keeps track of tables or cells while other people edit: given where they
+// open now, returns a function that says where they open whenever it is
+// called, null for those that are gone. The mock has no tokens, so there a
+// cell is only as good as its place.
+export function follow(editor, opens) {
+  const seq = editor.changeSeq();
+  const tokens = blockModelOf(editor) === 'sentinel';
+  return () => {
+    const at = editor.mapPositions(opens, seq);
+    const past = editor.mapPositions(opens.map((p) => p + 1), seq, -1);
+    if (!at || !past) return opens.map(() => null);
+    return opens.map((_, i) => (tokens && past[i] !== at[i] + 1 ? null : at[i]));
+  };
 }
 
 // The cell covering slot (r, c), or null outside the grid.

@@ -4,7 +4,7 @@
 // colwidths attribute: one core call, so one undo step, and a block
 // attribute, so it reaches peers like any other edit. The outer borders do
 // not drag: the table always fills the text column.
-import { resizeColumns, columnPercents } from './table-grid.js';
+import { resizeColumns, columnPercents, follow } from './table-grid.js';
 import { setColumnWidths, runTableEdit } from './table-commands.js';
 
 const EDGE_PX = 5;
@@ -93,7 +93,8 @@ export class ColumnResizer {
     const widths = cols.map((c) => c.getBoundingClientRect().width);
     const move = (ev) => this._move(ev);
     const up = (ev) => this._end(ev);
-    this.drag = { table, i, grid, cols, widths, x: e.clientX, next: widths, move, up };
+    const where = follow(this.host.view.editor, [grid.open]);
+    this.drag = { table, i, where, cols, widths, x: e.clientX, next: widths, move, up };
     this.doc.addEventListener('mousemove', move, true);
     this.doc.addEventListener('mouseup', up, true);
     this.handle.classList.add('wg-dragging');
@@ -129,15 +130,26 @@ export class ColumnResizer {
     this._hide();
   }
 
+  // The grid of the dragged table wherever a peer's edits have moved it, or
+  // null when it is gone or has other columns now.
+  _dragged(d) {
+    const [open] = d.where();
+    if (open === null) return null;
+    const { editor } = this.host.view;
+    const grid = [open, open + 1].map((p) => editor.tableAt(p)).find((g) => g?.open === open);
+    return grid?.width === d.widths.length ? grid : null;
+  }
+
   _end(e) {
     const d = this._stopDrag();
     e.preventDefault();
     const view = this.host.view;
+    const grid = this._dragged(d);
     const widths = d.next.map((w) => Math.max(1, Math.round(w)));
     const same = widths.every((w, k) => Math.abs(w - d.widths[k]) < 1);
     // The render keyed the <col>s on the stored attribute, so a drop that
     // stores nothing has to undo the preview itself.
-    if (same || !runTableEdit(view, (ctx) => setColumnWidths(ctx, d.grid, widths), true)) d.table.wgColKey = null;
+    if (same || !grid || !runTableEdit(view, (ctx) => setColumnWidths(ctx, grid, widths), true)) d.table.wgColKey = null;
     view._sync();
     view.focus();
     this._hide();

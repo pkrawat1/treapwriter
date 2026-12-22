@@ -3,6 +3,7 @@
 // selection first puts the caret in the clicked cell, so the menu acts on
 // the cell under the pointer, as in Google Docs and Word.
 import { tableMenuActions } from './table-actions.js';
+import { follow, tableHere } from './table-grid.js';
 import { t } from './phrases.js';
 
 export class TableMenu {
@@ -107,6 +108,9 @@ export class TableMenu {
     if (!keyboard && !(view.cells.active && view.cells.covers(td))) this._caretInto(view, td, e);
     const actions = tableMenuActions(view);
     if (!actions) return;
+    const st = view.cells.state();
+    const cells = st ? [st.a, st.h] : [tableHere(view.editor, view.sel.head).cell];
+    const where = follow(view.editor, cells.map((c) => c.open));
     const doc = this.el.ownerDocument;
     this.el.textContent = '';
     for (const a of actions) {
@@ -127,7 +131,11 @@ export class TableMenu {
       b.addEventListener('click', () => {
         if (b.getAttribute('aria-disabled') === 'true') return;
         this.close();
-        a.run();
+        // A peer may have edited since, so the action is made again for where
+        // the selection is now, unless its cells went and it is elsewhere.
+        view.getSelection();
+        const now = where().includes(null) ? null : tableMenuActions(view)?.find((x) => x.id === a.id);
+        if (now && !now.disabled) now.run();
         view.focus();
         this.host.update();
       });
