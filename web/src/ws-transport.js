@@ -14,6 +14,16 @@
 // covers a submit that was accepted but whose ack was lost with the socket.
 // Whatever is still unconfirmed after the catch-up is resent.
 //
+// Reload. A server that refuses this client's steps, or no longer has the
+// history they build on (restarted without --data), sends a seed instead.
+// Loading it drops what only this editor had, so the document as it was goes
+// out first in a `reset` event, `{snapshot, lostChanges, reason}`, for the
+// page to offer back. `snapshot` is null when the load replaced nothing.
+//
+// Comments. `sendComment(op)` queues a CommentStore op until the server
+// repeats it, through reconnects. Every op comes back in one order for all,
+// own ones included, so applying them as they come ends the same everywhere.
+//
 // Presence mapping. A peer's selection travels in the coordinates of the
 // confirmed document at a stated version, never in the sender's local
 // coordinates (which include its unconfirmed steps, unknown to everyone else):
@@ -107,11 +117,25 @@ function randomId() {
   return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 }
 
+const hasContent = (editor) => editor.blockCount() > 1 || editor.textContent(0, editor.len()).trim() !== '';
+
+function snapshotOf(editor) {
+  try {
+    return editor.toJSON();
+  } catch {
+    // It waits for a peer's repair to be a well-formed document again. That
+    // may never come now, and its text is worth more than nothing.
+    const paragraph = (text) => ({ kind: 0, depth: 0, runs: text ? [{ text, author: 0 }] : [] });
+    return { v: 1, blocks: editor.textContent(0, editor.len()).split('\n').map(paragraph) };
+  }
+}
+
 export class WsTransport {
   // `getPositions()` returns the local [anchor, head] so remote batches map
   // the local caret, as with Hub. `onReset()` fires after the editor was
   // reloaded from a seed (first join, or the server lost this document's
-  // epoch); views must rebuild from the editor then.
+  // epoch); views must rebuild from the editor then. `onComments(ops, reset)`
+  // gets comment ops to apply in order, to an emptied store when `reset`.
   constructor({
     url,
     doc,
@@ -125,6 +149,7 @@ export class WsTransport {
     onRemote = null,
     onReset = null,
     onPresence = null,
+    onComments = null,
     minBackoffMs = 250,
     maxBackoffMs = 5000,
   }) {
@@ -133,11 +158,18 @@ export class WsTransport {
     this.onRemote = onRemote;
     this.onReset = onReset;
     this.onPresence = onPresence;
+    this.onComments = onComments;
     this.onEvent = () => {};
     this.minBackoffMs = minBackoffMs;
     this.maxBackoffMs = maxBackoffMs;
 
     this.epoch = null;
+    this.reloadReason = null; // set while the next join must ask for a seed
+    this.kept = null; // what a reload under way replaces: {snapshot, lostChanges, reason}
+    this.commentSeq = 0; // last comment op seen
+    this.unsentComments = []; // own ones the server has not repeated yet: {n, op}
+    // Goes on rising across page loads, for a host that keeps its clientId.
+    this.commentCount = Date.now();
     this.ws = null;
     this.status = 'idle'; // idle | connecting | online | offline | closed
     this.joined = false;
@@ -190,9 +222,10 @@ export class WsTransport {
         name: this.name,
         color: this.color,
       };
-      if (this.epoch) {
+      if (this.epoch && !this.reloadReason) {
         join.epoch = this.epoch;
         join.version = this.editor.collabVersion();
+        join.comments = this.commentSeq;
       }
       this._send(join);
       this._startPing();
@@ -280,8 +313,19 @@ export class WsTransport {
     this._send({ type: 'submit', version, steps: part });
   }
 
+  sendComment(op) {
+    const comment = { n: ++this.commentCount, op };
+    this.unsentComments.push(comment);
+    if (this.joined) this._send({ type: 'comment', ...comment });
+  }
+
+  // Whether closing the page now would lose anything.
+  hasUnsent() {
+    return this.unsentComments.length > 0 || Boolean(this.editor.collabSendable());
+  }
+
   isQuiescent() {
-    return this.joined && !this.inFlight && !this.editor.collabSendable();
+    return this.joined && !this.inFlight && !this.hasUnsent();
   }
 
   // Record the local selection (local coordinates) and send it, throttled.
@@ -296,6 +340,9 @@ export class WsTransport {
 
   // Peer selections in this client's local coordinates, ready to draw.
   remotePresence() {
+    // Pages ask on every keystroke, and offline the unconfirmed steps below
+    // are every key typed so far.
+    if (!this.peers.size) return [];
     const version = this.editor.collabVersion();
     const pending = this.editor.collabSendable()?.batch.changes ?? [];
     const len = this.editor.len();
@@ -405,6 +452,8 @@ export class WsTransport {
         this._emit('rejected', { message: msg.message });
         this._hardReset(msg.message);
         return;
+      case 'comment':
+        return this._onComments([msg]);
       case 'presence':
         return this._onPresence(msg);
       case 'leave':
@@ -419,25 +468,50 @@ export class WsTransport {
   }
 
   _onWelcome(msg) {
+    const ws = this.ws;
+    const lostDoc = this.epoch !== null && msg.epoch !== this.epoch;
     if (msg.seed) {
-      // Fresh load: either the first join or a server that does not know our
-      // epoch (restarted without a log). Local unconfirmed edits cannot be
-      // rebased onto a different history, so they are dropped.
-      const lost = this.editor.collabSendable()?.batch.changes.length ?? 0;
-      this.editor.load(msg.seed.text, msg.seed.author);
+      // Set aside until a load has gone through, so that one that breaks off
+      // halfway does not leave half a document as the copy.
+      this.kept ??= {
+        snapshot: hasContent(this.editor) ? snapshotOf(this.editor) : null,
+        lostChanges: this.editor.collabSendable()?.batch.changes.length ?? 0,
+        reason: this.reloadReason ?? (lostDoc ? 'the server does not have the history of this document' : 'first join'),
+      };
+      const { text, author, checkpoint } = msg.seed;
+      if (checkpoint) {
+        this.editor.fromJSON(checkpoint.snapshot);
+        this.editor.collabJoin(checkpoint.version);
+      } else {
+        this.editor.load(text, author);
+      }
       this.history = [];
       this.lastSent = null;
-      this._emit('reset', { lostChanges: lost });
     }
     this.epoch = msg.epoch;
+    this.reloadReason = null;
+    // After a reload the view is rebuilt once from the caught-up editor
+    // instead of replaying every catch-up batch into a view of another doc.
+    const reloaded = this.kept !== null;
+    for (const b of msg.batches || []) {
+      this._applyBatch(b, reloaded);
+      if (this.ws !== ws) return; // it did not apply, and a new socket is on its way
+    }
     this.joined = true;
     this.inFlight = false;
     this.backoff = this.minBackoffMs;
-    // After a reload the view is rebuilt once from the caught-up editor
-    // instead of replaying every catch-up batch into a view of another doc.
-    const quiet = Boolean(msg.seed);
-    for (const b of msg.batches || []) this._applyBatch(b, quiet);
-    if (quiet) this.onReset?.();
+    if (reloaded) {
+      const kept = this.kept;
+      this.kept = null;
+      const same = kept.snapshot && JSON.stringify(kept.snapshot) === JSON.stringify(snapshotOf(this.editor));
+      this._emit('reset', { ...kept, snapshot: same ? null : kept.snapshot });
+      this.onReset?.();
+      // Comments on a document the server does not have go with it.
+      if (lostDoc) this.unsentComments = [];
+      this.commentSeq = 0;
+    }
+    this._onComments(msg.comments || [], reloaded);
+    for (const c of this.unsentComments) this._send({ type: 'comment', ...c });
     this.peers.clear();
     for (const p of msg.peers || []) if (p.client !== this.clientId) this._storePeer(p);
     this._setStatus('online');
@@ -449,9 +523,22 @@ export class WsTransport {
     if (this.localSel) this._sendPresence();
   }
 
+  _onComments(msgs, reset = false) {
+    const ops = [];
+    for (const m of msgs) {
+      if (m.seq <= this.commentSeq) continue;
+      this.commentSeq = m.seq;
+      if (m.client === this.clientId) this.unsentComments = this.unsentComments.filter((c) => c.n > m.n);
+      ops.push(m.op);
+    }
+    // An emptied store has lost the own ones still on their way as well.
+    if (reset) ops.push(...this.unsentComments.map((c) => c.op));
+    if (reset || ops.length) this.onComments?.(ops, reset);
+  }
+
   _hardReset(reason) {
     this._emit('reset-request', { reason });
-    this.epoch = null; // the next welcome carries a seed and reloads
+    this.reloadReason = reason; // the next welcome carries a seed and reloads
     this._restart();
   }
 
@@ -463,7 +550,18 @@ export class WsTransport {
       this._restart();
       return;
     }
-    const mapped = this.editor.collabReceive(b.batch, b.own, quiet ? [] : this.getPositions());
+    let mapped;
+    try {
+      // `own` means the editor has the text already, which one that was just
+      // reloaded does not.
+      mapped = this.editor.collabReceive(b.batch, b.own && !quiet, quiet ? [] : this.getPositions());
+    } catch (err) {
+      // The server took a batch this build refuses. Nothing after it can
+      // apply either, so what this editor has now is all it will have.
+      this._emit('error', { message: String(err?.message ?? err) });
+      this._hardReset(`cannot apply version ${b.version}`);
+      return;
+    }
     const steps = b.batch.changes;
     for (const p of this.peers.values()) {
       if (p.version !== b.from) continue;

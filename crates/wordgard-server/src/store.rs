@@ -1,23 +1,36 @@
 //! Append-only JSON Lines log per document, for restart recovery.
 //!
 //! Line 1 is a header naming the epoch and seed; every later line is one
-//! accepted batch with the id of the client that submitted it. Replaying the
-//! file rebuilds the exact `CollabServer` log, so reconnecting clients that
-//! kept their epoch only catch up instead of reloading.
+//! accepted batch or comment op with the id of the client that sent it.
+//! Replaying the file rebuilds the exact `CollabServer` log, so reconnecting
+//! clients that kept their epoch only catch up instead of reloading.
 //!
-//! A crash mid-append leaves at most one torn last line. Loading stops at the
-//! first line that fails to parse and truncates the file there, which drops
-//! only that unacknowledged batch: the server broadcasts a batch after the
-//! append returns, so no client has seen it.
+//! A crash mid-append leaves at most one torn last line, which loading cuts
+//! off. That drops nothing anyone has seen: the server broadcasts a batch
+//! after the append returns. A damaged line with intact ones after it is not
+//! a torn write, and the file is refused rather than cut there.
+//!
+//! Beside the log, `<id>.checkpoint.json` holds the document at one version
+//! of it, so that opening a long log need not apply every keystroke again.
+//! The log stays whole and is the authority: a checkpoint that is missing,
+//! damaged or ahead of it costs time, not text.
 
-use crate::protocol::Seed;
+use crate::protocol::{Checkpoint, Seed};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use wordgard_core::Batch;
 
-const FORMAT: u32 = 1;
+/// A log of batches alone, which is how every log starts.
+const BATCHES: u32 = 1;
+/// A log that holds comment ops too. A build that knows only batches would
+/// take the first of them for a torn line and cut the log there, so the
+/// header says 2 from then on and such a build refuses the file.
+const BATCHES_AND_COMMENTS: u32 = 2;
+/// What the header starts with, up to the format digit.
+const FORMAT_PREFIX: &str = "{\"wordgardLog\":";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,27 +40,80 @@ struct Header {
     seed: Seed,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 pub struct Record {
     pub client: String,
     pub batch: Batch,
 }
 
+#[derive(Serialize)]
+pub struct CommentRecord {
+    pub client: String,
+    pub n: u64,
+    pub comment: Value,
+}
+
+/// Either kind of record. An untagged enum would say it better, but serde
+/// reads those through a buffer, which shows on a log of 100,000 batches.
+#[derive(Deserialize)]
+struct Line {
+    client: String,
+    batch: Option<Batch>,
+    #[serde(default)]
+    n: u64,
+    comment: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct CheckpointOut<'a> {
+    epoch: &'a str,
+    checkpoint: &'a Checkpoint,
+}
+
+#[derive(Deserialize)]
+struct CheckpointIn {
+    epoch: String,
+    checkpoint: Checkpoint,
+}
+
 pub struct Loaded {
     pub epoch: String,
     pub seed: Seed,
-    pub records: Vec<Record>,
+    /// Each batch and the bytes its line takes.
+    pub records: Vec<(Record, usize)>,
+    pub comments: Vec<CommentRecord>,
+    pub checkpoint: Option<Checkpoint>,
 }
 
 pub struct LogFile {
     file: File,
     path: PathBuf,
     sync: bool,
+    /// What the header says, and what the lines still to write need it to.
+    format: u32,
+    needs: u32,
+    /// Where the intact lines end, and whether part of one follows them.
+    end: u64,
+    torn: bool,
+    /// Lines not yet written. Those a failed write leaves here go in front of
+    /// the next, since the batches after them do not apply without them.
+    unwritten: Vec<u8>,
+}
+
+fn bad_data(path: &Path, why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: {why}", path.display()),
+    )
 }
 
 impl LogFile {
     pub fn path_for(dir: &Path, doc: &str) -> PathBuf {
         dir.join(format!("{doc}.jsonl"))
+    }
+
+    fn checkpoint_path(log: &Path) -> PathBuf {
+        log.with_extension("checkpoint.json")
     }
 
     /// Create a fresh log with its header. Fails if the file already exists,
@@ -56,9 +122,9 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let mut file = OpenOptions::new().append(true).create_new(true).open(path)?;
         let header = Header {
-            wordgard_log: FORMAT,
+            wordgard_log: BATCHES,
             epoch: epoch.to_string(),
             seed: seed.clone(),
         };
@@ -70,6 +136,11 @@ impl LogFile {
             file,
             path: path.to_path_buf(),
             sync,
+            format: BATCHES,
+            needs: BATCHES,
+            end: line.len() as u64,
+            torn: false,
+            unwritten: Vec::new(),
         })
     }
 
@@ -77,88 +148,274 @@ impl LogFile {
     pub fn open(path: &Path, sync: bool) -> io::Result<(LogFile, Loaded)> {
         let reader = BufReader::new(File::open(path)?);
         let mut offset: u64 = 0;
-        let mut good_end: u64 = 0;
+        let mut end: u64 = 0;
         let mut header: Option<Header> = None;
         let mut records = Vec::new();
-        for line in reader.split(b'\n') {
+        let mut comments = Vec::new();
+        let mut damaged: Option<usize> = None;
+        for (i, line) in reader.split(b'\n').enumerate() {
             let line = line?;
-            let line_end = offset + line.len() as u64 + 1;
-            offset = line_end;
+            offset += line.len() as u64 + 1;
             if line.iter().all(u8::is_ascii_whitespace) {
-                good_end = line_end;
                 continue;
+            }
+            if let Some(line) = damaged {
+                return Err(bad_data(path, format!("line {line} is damaged")));
             }
             if header.is_none() {
-                let h: Header = serde_json::from_slice(&line).map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("{}: bad header: {e}", path.display()),
-                    )
-                })?;
-                if h.wordgard_log != FORMAT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "{}: unsupported log format {}",
-                            path.display(),
-                            h.wordgard_log
-                        ),
-                    ));
+                let h: Header = serde_json::from_slice(&line)
+                    .map_err(|e| bad_data(path, format!("bad header: {e}")))?;
+                if !(BATCHES..=BATCHES_AND_COMMENTS).contains(&h.wordgard_log) {
+                    let why = format!("unsupported log format {}", h.wordgard_log);
+                    return Err(bad_data(path, why));
                 }
                 header = Some(h);
-                good_end = line_end;
-                continue;
-            }
-            match serde_json::from_slice::<Record>(&line) {
-                Ok(r) => {
-                    records.push(r);
-                    good_end = line_end;
+            } else {
+                match serde_json::from_slice(&line) {
+                    Ok(Line {
+                        client,
+                        batch: Some(batch),
+                        ..
+                    }) => records.push((Record { client, batch }, line.len())),
+                    Ok(Line {
+                        client,
+                        n,
+                        comment: Some(comment),
+                        ..
+                    }) => comments.push(CommentRecord { client, n, comment }),
+                    _ => {
+                        damaged = Some(i + 1);
+                        continue;
+                    }
                 }
-                Err(_) => break,
             }
+            end = offset;
         }
-        let header = header.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}: empty log", path.display()),
-            )
-        })?;
-        let file = OpenOptions::new().append(true).open(path)?;
+        let header = header.ok_or_else(|| bad_data(path, "empty log"))?;
+        let mut file = OpenOptions::new().append(true).open(path)?;
         let len = file.metadata()?.len();
-        if good_end < len {
+        if end < len && damaged.is_some() {
             eprintln!(
                 "wordgard-server: {} has {} torn trailing bytes; truncating",
                 path.display(),
-                len - good_end
+                len - end
             );
-            file.set_len(good_end)?;
+            file.set_len(end)?;
+        } else if end > len {
+            // Only the line break of the last record is missing.
+            file.write_all(b"\n")?;
         }
+        let end = file.metadata()?.len();
+        let checkpoint = Self::read_checkpoint(path, &header.epoch);
         Ok((
             LogFile {
                 file,
                 path: path.to_path_buf(),
                 sync,
+                format: header.wordgard_log,
+                needs: header.wordgard_log,
+                end,
+                torn: false,
+                unwritten: Vec::new(),
             },
             Loaded {
                 epoch: header.epoch,
                 seed: header.seed,
                 records,
+                comments,
+                checkpoint,
             },
         ))
     }
 
-    pub fn append(&mut self, record: &Record) -> io::Result<()> {
-        let mut line = serde_json::to_string(record).map_err(io::Error::other)?;
-        line.push('\n');
-        // One write per record keeps a torn write confined to the last line.
-        self.file.write_all(line.as_bytes())?;
+    /// Append one batch, given as the JSON of its [`Record`].
+    pub fn append(&mut self, line: &[u8]) -> io::Result<()> {
+        self.unwritten.extend_from_slice(line);
+        self.unwritten.push(b'\n');
+        self.flush()
+    }
+
+    pub fn append_comment(&mut self, record: &CommentRecord) -> io::Result<()> {
+        self.needs = BATCHES_AND_COMMENTS;
+        self.append(&serde_json::to_vec(record)?)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.format < self.needs {
+            self.set_format(self.needs)?;
+        }
+        if self.torn {
+            self.file.set_len(self.end)?;
+        }
+        // One write for all of it keeps a crash to one torn line at the end.
+        self.torn = true;
+        self.file.write_all(&self.unwritten)?;
+        self.torn = false;
+        self.end += self.unwritten.len() as u64;
+        self.unwritten.clear();
         if self.sync {
             self.file.sync_data()?;
         }
         Ok(())
     }
 
+    /// Rewrites the one digit in place, so there is no moment at which a
+    /// crash leaves the header torn.
+    fn set_format(&mut self, format: u32) -> io::Result<()> {
+        // An append handle writes at the end wherever it was sought to.
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        let mut start = vec![0; FORMAT_PREFIX.len()];
+        io::Read::read_exact(&mut file, &mut start)?;
+        if start != FORMAT_PREFIX.as_bytes() {
+            return Err(bad_data(&self.path, "header is not one this server wrote"));
+        }
+        file.seek(SeekFrom::Start(FORMAT_PREFIX.len() as u64))?;
+        file.write_all(format.to_string().as_bytes())?;
+        file.sync_all()?;
+        self.format = format;
+        Ok(())
+    }
+
+    /// Put `checkpoint` in place of the last one. The log is synced first, so
+    /// that a power cut cannot leave a checkpoint ahead of it.
+    pub fn write_checkpoint(&mut self, epoch: &str, checkpoint: &Checkpoint) -> io::Result<()> {
+        if !self.unwritten.is_empty() {
+            return Err(io::Error::other("the log is behind"));
+        }
+        self.file.sync_data()?;
+        let path = Self::checkpoint_path(&self.path);
+        let tmp = path.with_extension("json.tmp");
+        let json = serde_json::to_vec(&CheckpointOut { epoch, checkpoint })?;
+        let mut out = File::create(&tmp)?;
+        out.write_all(&json)?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    }
+
+    fn read_checkpoint(log: &Path, epoch: &str) -> Option<Checkpoint> {
+        let path = Self::checkpoint_path(log);
+        let json = std::fs::read(&path).ok()?;
+        match serde_json::from_slice::<CheckpointIn>(&json) {
+            Ok(f) if f.epoch == epoch => Some(f.checkpoint),
+            Ok(_) => None,
+            Err(e) => {
+                eprintln!(
+                    "wordgard-server: {} is unreadable, replaying the whole log: {e}",
+                    path.display()
+                );
+                None
+            }
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed() -> Seed {
+        Seed {
+            text: "seed".into(),
+            author: 0,
+            checkpoint: None,
+        }
+    }
+
+    fn batch(author: u16) -> Vec<u8> {
+        let batch = Batch {
+            author,
+            changes: Vec::new(),
+        };
+        let client = "c".to_string();
+        serde_json::to_vec(&Record { client, batch }).unwrap()
+    }
+
+    fn comment(n: u64) -> CommentRecord {
+        CommentRecord {
+            client: "c".into(),
+            n,
+            comment: serde_json::json!({ "op": "delete", "id": "t", "value": true }),
+        }
+    }
+
+    fn temp_log(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wordgard-store-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        LogFile::path_for(&dir, "d")
+    }
+
+    fn authors(loaded: &Loaded) -> Vec<u16> {
+        loaded.records.iter().map(|(r, _)| r.batch.author).collect()
+    }
+
+    #[test]
+    fn a_failed_write_goes_in_front_of_the_next_one() {
+        let path = temp_log("retry");
+        let mut log = LogFile::create(&path, "e", &seed(), false).unwrap();
+        log.append(&batch(1)).unwrap();
+        // A handle that cannot write stands in for a full disk, and half a
+        // line for what such a disk leaves behind.
+        let good = std::mem::replace(&mut log.file, File::open(&path).unwrap());
+        assert!(log.append(&batch(2)).is_err());
+        assert!(log.append_comment(&comment(1)).is_err());
+        log.file = good;
+        log.file.write_all(b"{\"client\":\"c\",\"ba").unwrap();
+        log.append(&batch(3)).unwrap();
+        log.append(&batch(4)).unwrap();
+        let (_, loaded) = LogFile::open(&path, false).unwrap();
+        assert_eq!(authors(&loaded), [1, 2, 3, 4]);
+        assert_eq!(loaded.comments.len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_torn_line_is_cut_and_a_damaged_one_is_not() {
+        let path = temp_log("torn");
+        let mut log = LogFile::create(&path, "e", &seed(), false).unwrap();
+        log.append(&batch(1)).unwrap();
+        log.append(&batch(2)).unwrap();
+        drop(log);
+        let whole = std::fs::read(&path).unwrap();
+        for cut in 1..batch(2).len() + 2 {
+            std::fs::write(&path, &whole[..whole.len() - cut]).unwrap();
+            let (mut log, loaded) = LogFile::open(&path, false).unwrap();
+            // Losing only the line break loses nothing.
+            let kept: &[u16] = if cut == 1 { &[1, 2] } else { &[1] };
+            assert_eq!(authors(&loaded), kept, "cut {cut}");
+            log.append(&batch(3)).unwrap();
+            let (_, loaded) = LogFile::open(&path, false).unwrap();
+            assert_eq!(authors(&loaded), [kept, &[3]].concat(), "cut {cut}");
+        }
+
+        let mut lines: Vec<&[u8]> = whole.split_inclusive(|b| *b == b'\n').collect();
+        lines[1] = b"{\"client\":\n";
+        let damaged = lines.concat();
+        std::fs::write(&path, &damaged).unwrap();
+        let err = LogFile::open(&path, false).err().expect("refused");
+        assert!(err.to_string().contains("line 2 is damaged"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), damaged, "left as it was");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_header_says_so_once_a_log_holds_comments() {
+        let path = temp_log("format");
+        let mut log = LogFile::create(&path, "e", &seed(), false).unwrap();
+        log.append(&batch(1)).unwrap();
+        let start = |path: &Path| std::fs::read_to_string(path).unwrap()[..17].to_string();
+        assert_eq!(start(&path), "{\"wordgardLog\":1,");
+        log.append_comment(&comment(1)).unwrap();
+        assert_eq!(start(&path), "{\"wordgardLog\":2,");
+        let (mut log, _) = LogFile::open(&path, false).unwrap();
+        log.append_comment(&comment(2)).unwrap();
+        let (_, loaded) = LogFile::open(&path, false).unwrap();
+        assert_eq!((loaded.epoch.as_str(), &loaded.seed), ("e", &seed()));
+        assert_eq!(authors(&loaded), [1]);
+        assert_eq!(loaded.comments.iter().map(|c| c.n).collect::<Vec<_>>(), [1, 2]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

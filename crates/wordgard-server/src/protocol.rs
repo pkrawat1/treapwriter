@@ -6,30 +6,43 @@
 //! a `collabSendable().batch.changes` array from the browser parses directly.
 //!
 //! Client to server:
-//! - `join {doc, client, author, name?, color?, epoch?, version?}`: `client`
-//!   is a per-page id that survives reconnects; `epoch` + `version` describe
-//!   the state the client already holds, so a reconnect only catches up.
+//! - `join {doc, client, author, name?, color?, epoch?, version?, comments?}`:
+//!   `client` is a per-page id that survives reconnects; `epoch` + `version`
+//!   describe the state the client already holds, and `comments` the last
+//!   comment `seq` it saw, so a reconnect only catches up.
 //! - `submit {version, steps, more?}`: the client's unconfirmed steps over
 //!   `version`. Steps that would not fit one frame come in parts, each but the
 //!   last with `more: true`; the server takes or refuses them as one batch,
 //!   since the steps in between can leave a table half built.
 //! - `presence {version, anchor, head}`: a selection in the coordinates of the
 //!   confirmed document at `version` (no unconfirmed local steps included).
+//! - `comment {n, op}`: one comment thread op, which the server keeps and
+//!   relays without reading. `n` counts the client's own ops, so it can tell
+//!   which of them arrived.
 //! - `ping`.
 //!
 //! Server to client:
-//! - `welcome {epoch, version, seed?, batches, peers}`: `seed` is present when
-//!   the client must load from scratch (first join, or its epoch is unknown).
+//! - `welcome {epoch, version, seed?, batches, comments, peers}`: `seed` is
+//!   present when the client must load from scratch (first join, or its epoch
+//!   is unknown). A seed with a `checkpoint` loads that instead of its text,
+//!   and `batches` go on from the checkpoint's version.
 //! - `batch {from, version, own, batch}`: one accepted batch, in log order.
 //! - `stale {version, batches}`: the submit lost the race; `batches` are the
 //!   ones since the client's version (it may already have them in flight, so
-//!   clients skip any batch whose `version` they already reached).
+//!   clients skip any batch whose `version` they already reached). A client
+//!   that keeps losing it, or whose submit is large, gets the next turn: other
+//!   submits wait unanswered until its own arrives or its time runs out.
+//! - `comment {seq, client, n, op}`: one comment op, to its sender as well.
+//!   Everyone applies them in `seq` order, so two people who set the same
+//!   thread's state at once end up with the same one.
 //! - `presence {client, author, name, color, version, anchor, head}`.
-//! - `rejected {message}`: the submit can never apply; the client reloads.
+//! - `rejected {message}`: the submit can never apply; the client keeps a
+//!   copy of what it has and reloads.
 //! - `leave {client}`, `pong`, `error {message}`.
 
 use serde::{Deserialize, Serialize};
-use wordgard_core::{AuthorId, Batch, Step};
+use serde_json::Value;
+use wordgard_core::{AuthorId, Batch, Snapshot, Step};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -46,6 +59,8 @@ pub enum ClientMsg {
         epoch: Option<String>,
         #[serde(default)]
         version: Option<u64>,
+        #[serde(default)]
+        comments: u64,
     },
     Submit {
         version: u64,
@@ -58,24 +73,64 @@ pub enum ClientMsg {
         anchor: u64,
         head: u64,
     },
+    Comment {
+        n: u64,
+        op: Value,
+    },
     Ping,
 }
 
-/// Parse one text frame. Never panics: any malformed input becomes `Err`.
-pub fn parse_client_msg(text: &str) -> Result<ClientMsg, String> {
-    serde_json::from_str(text).map_err(|e| format!("bad message: {e}"))
+/// Parse one text frame. Never panics: any malformed input becomes the reply
+/// to it. A submit is owed `rejected`, since its sender waits for an answer
+/// to it before it sends anything else.
+pub fn parse_client_msg(text: &str) -> Result<ClientMsg, ServerMsg> {
+    #[derive(Deserialize)]
+    struct Kind {
+        r#type: String,
+    }
+    serde_json::from_str(text).map_err(|e| {
+        let message = format!("bad message: {e}");
+        match serde_json::from_str::<Kind>(text) {
+            Ok(k) if k.r#type == "submit" => ServerMsg::Rejected { message },
+            _ => ServerMsg::Error { message },
+        }
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seed {
     pub text: String,
     pub author: AuthorId,
+    /// A later state of the document, so that a joining client need not
+    /// replay every keystroke since `text`. The server sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
+}
+
+/// The whole document at one version of the log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub version: u64,
+    /// `Editor::doc_hash` of the document, to check a stored one by.
+    pub hash: String,
+    pub snapshot: Snapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommentMsg {
+    /// Position in the document's comment log, from 1.
+    pub seq: u64,
+    pub client: String,
+    pub n: u64,
+    pub op: Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BatchMsg {
     pub from: u64,
     pub version: u64,
+    /// The receiver sent it, so its editor holds these steps and only has to
+    /// count them as confirmed.
     pub own: bool,
     pub batch: Batch,
 }
@@ -100,9 +155,12 @@ pub enum ServerMsg {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         seed: Option<Seed>,
         batches: Vec<BatchMsg>,
+        #[serde(default)]
+        comments: Vec<CommentMsg>,
         peers: Vec<PeerPresence>,
     },
     Batch(BatchMsg),
+    Comment(CommentMsg),
     Stale {
         version: u64,
         batches: Vec<BatchMsg>,
@@ -113,7 +171,8 @@ pub enum ServerMsg {
     },
     Pong,
     /// The submit cannot apply to the document. The client's unconfirmed
-    /// steps will never be accepted, so it must reload from the server.
+    /// steps will never be accepted, so it must reload from the server, and
+    /// owes its user a copy of what it had.
     Rejected {
         message: String,
     },
