@@ -260,7 +260,10 @@ def print_of_a_huge_document_shows_a_notice_instead(ed):
     assert ed.js("!!wg.view._heights"), 'the huge document stays virtualized'
     ed.js("window.dispatchEvent(new Event('afterprint'))")
     ed.page.emulate_media(media='screen')
-    eq(ed.js("document.querySelectorAll('.wg-print-notice').length"), 0)
+    # The browser reports both emulated media changes at its next frames, so
+    # the one for print can arrive after afterprint and bring the notice back
+    # until the one for screen lands.
+    ed.page.wait_for_function("!document.querySelector('.wg-print-notice')", timeout=3000)
 
 
 if __name__ == '__main__':
