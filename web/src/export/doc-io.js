@@ -8,6 +8,7 @@ import { deleteRange } from '../dom/commands.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
 import { markdownToHtml } from './md-import.js';
+import { docxToIR, DocxError, MAX_DOCX_BYTES } from './docx-import.js';
 
 // The whole document as clipboard IR, the shape every exporter reads. The
 // clipboard reader keeps an image only when its address is safe to paste
@@ -27,7 +28,7 @@ export function documentIR(index) {
   return ir;
 }
 
-export const IMPORT_EXTENSIONS = ['md', 'markdown', 'html', 'htm', 'txt'];
+export const IMPORT_EXTENSIONS = ['md', 'markdown', 'html', 'htm', 'txt', 'docx'];
 
 export function extensionOf(name) {
   const m = /\.([A-Za-z0-9]+)$/.exec(name ?? '');
@@ -42,6 +43,15 @@ export function importTextToIR(name, text, parse) {
   if (ext === 'html' || ext === 'htm') return parseClipboardHtml(text, parse);
   if (ext === 'txt') return plainTextToIR(text);
   throw new Error(`Unsupported file type: .${ext || '?'}`);
+}
+
+// A File to { ir, skipped }: any type above, `skipped` as docxToIR gives it.
+// `uploadImage` is for the pictures stored in a .docx; the other types only
+// ever name an address.
+export async function importFileToIR(file, { parse, uploadImage } = {}) {
+  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, await file.text(), parse), skipped: new Map() };
+  if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
+  return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage });
 }
 
 // Start of the first leaf to end of the last: what Select All selects.
@@ -68,12 +78,30 @@ function clearDocument(ctx) {
   if (to > from) deleteRange(ctx, from, to);
 }
 
+function isBlankDocument(index) {
+  const first = index.firstLeaf();
+  return Boolean(first) && first.idx === index.lastLeaf().idx && first.depth === 0 && first.len === 0;
+}
+
 // Pastes `ir` as one undo step: over the selection, or over the whole
 // document when `replace` is set. Replacing deletes first, because a paste
 // whose range starts inside a table cell would flatten into that cell.
+//
+// On a page nobody has written on, opening a file is where the document
+// starts, so there is nothing for Undo to go back to.
 export function importIR(view, ir, { replace = false } = {}) {
-  if (!ir.length) return false;
+  if (!ir.length || view.readOnly) return false;
   const editor = view.editor;
+  if (replace && view.applyUntracked && !editor.canUndo() && isBlankDocument(view.index)) {
+    let caret = null;
+    view.applyUntracked(() => {
+      const ctx = view._ctx();
+      const at = textBounds(ctx.index).from;
+      caret = pasteIR(ctx, at, at, ir);
+    });
+    if (caret) view.setSelection(caret.anchor, caret.head);
+    return Boolean(caret);
+  }
   const { from, to } = replace ? { from: 0, to: 0 } : view._range();
   return view._run((ctx) => withUndoGroup(editor, () => {
     let at = from;

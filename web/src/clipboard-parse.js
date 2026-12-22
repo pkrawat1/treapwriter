@@ -534,7 +534,9 @@ class Walker {
     const ariaChecked = attr(node, 'role') === 'checkbox' ? attr(node, 'aria-checked') : null;
     if (attr(node, 'data-type') === 'taskItem' || dataChecked !== null || ariaChecked !== null) {
       kind = TASK;
-      checked = (dataChecked ?? ariaChecked) === 'true';
+      // An item that does not say whether it is ticked stays one that does not.
+      const state = dataChecked ?? ariaChecked;
+      if (state !== null) checked = state === 'true';
     } else {
       const box = findCheckbox(node);
       if (box) {
@@ -550,7 +552,7 @@ class Walker {
     level = Math.min(MAX_INDENT, level);
     const attrs = { ...this.blockAttrsOf(node, { blockAttrs: null }, false) };
     if (level) attrs.indent = String(level);
-    if (kind === TASK) attrs.checked = String(checked === true);
+    if (checked !== null) attrs.checked = String(checked);
     const item = this.open(kind, attrs);
     const inner = this.inlineCtx(node, 'li', { ...ctx, kind, blockAttrs: attrs, item });
     for (const c of childrenOf(node)) this.walk(c, inner);

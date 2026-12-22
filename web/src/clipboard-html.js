@@ -153,8 +153,11 @@ function listOpen(kind) {
 function itemOpen(block) {
   const style = blockStyle(block.attrs, false);
   if (block.kind !== TASK) return `<li${style}>`;
-  const checked = block.attrs?.checked === 'true';
-  return `<li data-type="taskItem" data-checked="${checked}"${style}>`;
+  // An item nobody has ticked has no `checked`, and one unticked again has
+  // it false. The paste keeps the two apart.
+  const { checked } = block.attrs ?? {};
+  const state = checked === undefined ? '' : ` data-checked="${checked === 'true'}"`;
+  return `<li data-type="taskItem"${state}${style}>`;
 }
 
 // A run of list blocks becomes properly nested lists: each block's indent

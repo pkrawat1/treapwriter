@@ -3,9 +3,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { parseHtml } from './html-parse.mjs';
 import { backends } from './dom-backends.mjs';
 import { crc32, zipStore, unzipStore } from '../src/export/zip.js';
@@ -13,7 +14,12 @@ import { irToMarkdown } from '../src/export/markdown.js';
 import { irToHtmlDocument } from '../src/export/html.js';
 import { irToDocx, imageInfo, cssColorToHex } from '../src/export/docx.js';
 import { markdownToHtml } from '../src/export/md-import.js';
-import { documentIR, importTextToIR, importIR } from '../src/export/doc-io.js';
+import { documentIR, importTextToIR, importFileToIR, importIR } from '../src/export/doc-io.js';
+import { docxToIR, DocxError } from '../src/export/docx-import.js';
+import { ZipReader } from '../src/export/unzip.js';
+import { parseXml } from '../src/export/docx-xml.js';
+import { seed } from '../src/dom/demo-seed.js';
+import { seedFormatting } from '../src/dom/format-seed.js';
 import { parseClipboardHtml } from '../src/clipboard-parse.js';
 import { ModelIndex } from '../src/dom/model.js';
 
@@ -67,6 +73,76 @@ describe('zip', () => {
     const zip = zipStore([{ name: 'a', data: 'payload' }]);
     zip[30 + 1 + 2] ^= 1;
     assert.throws(() => unzipStore(zip), /crc/);
+  });
+});
+
+// An archive of deflated entries. `lie` replaces the size an entry declares.
+function zipDeflate(entries, lie) {
+  const plain = zipStore(entries.map(({ name, data }) => ({ name, data: deflateRawSync(typeof data === 'string' ? Buffer.from(data) : data) })));
+  const v = new DataView(plain.buffer);
+  let p = v.getUint32(plain.length - 6, true);
+  for (const { data } of entries) {
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+    v.setUint16(p + 10, 8, true);
+    v.setUint32(p + 16, crc32(bytes), true);
+    v.setUint32(p + 24, lie ?? bytes.length, true);
+    p += 46 + v.getUint16(p + 28, true);
+  }
+  return plain;
+}
+
+describe('unzip', () => {
+  test('stored and deflated entries read back', async () => {
+    const data = 'word '.repeat(5000);
+    for (const zip of [zipStore([{ name: 'a/B.xml', data }]), zipDeflate([{ name: 'a/B.xml', data }])]) {
+      const z = new ZipReader(zip);
+      assert.equal(dec.decode(await z.read('a/B.xml')), data);
+      assert.equal(dec.decode(await z.read('/A/b.XML')), data, 'part names compare without case');
+      assert.equal(await z.read('nope'), null);
+    }
+  });
+
+  test('an entry stops inflating at the limit, whatever size it declares', async () => {
+    const zip = zipDeflate([{ name: 'bomb', data: new Uint8Array(20e6) }, { name: 'ok', data: 'fine' }], 10);
+    assert.ok(zip.length < 50000);
+    const z = new ZipReader(zip);
+    assert.equal(await z.read('bomb', 1e6), null);
+    assert.equal(dec.decode(await z.read('ok')), 'fine');
+    await assert.rejects(new ZipReader(zip, { total: 1e6 }).read('bomb'), /too much/);
+  });
+
+  test('all reads together stay under the total', async () => {
+    const z = new ZipReader(zipDeflate([{ name: 'a', data: new Uint8Array(600) }, { name: 'b', data: new Uint8Array(600) }]), { total: 1000 });
+    await z.read('a');
+    await assert.rejects(z.read('b'), /too much/);
+  });
+
+  test('damaged archives are refused', async () => {
+    const zip = zipStore([{ name: 'a', data: 'payload' }]);
+    assert.throws(() => new ZipReader(new TextEncoder().encode('PK')), /not a zip/);
+    assert.throws(() => new ZipReader(zip, { entries: 0 }), /entries/);
+    const flipped = zip.slice();
+    flipped[33] ^= 1;
+    await assert.rejects(new ZipReader(flipped).read('a'), /crc/);
+    const wild = zip.slice();
+    new DataView(wild.buffer).setUint32(wild.length - 6, 0xfffffff0, true);
+    assert.throws(() => new ZipReader(wild), /cut short/);
+  });
+});
+
+describe('docx xml', () => {
+  test('elements, attributes, entities and CDATA', () => {
+    const [a] = parseXml('<?xml version="1.0"?><!-- c --><w:a w:val="1 &gt; &quot;0&quot;" r:id=\'x>y\'>t &#x1F600;&amp;<b/><![CDATA[<raw>]]></w:a>').kids;
+    assert.equal(a.name, 'a');
+    assert.deepEqual([a.attrs.val, a.attrs.id, a.attrs['r:id']], ['1 > "0"', 'x>y', 'x>y']);
+    assert.deepEqual(a.kids.map((k) => k.name ?? k), ['t \u{1F600}&', 'b', '<raw>']);
+  });
+
+  test('a document type, bad nesting and endless depth are refused', () => {
+    assert.throws(() => parseXml('<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'), /document type/);
+    assert.throws(() => parseXml('<a><b></a></b>'), /unexpected/);
+    assert.throws(() => parseXml('<a>'), /unclosed/);
+    assert.throws(() => parseXml('<a>'.repeat(5000)), /too deep/);
   });
 });
 
@@ -263,6 +339,57 @@ describe('markdown reader', () => {
     assert.equal(ir.at(-1).inlines.map((r) => r.text).join(''), '*not em* a_b_c');
   });
 
+  test('emphasis inside a word: * makes it, _ does not', () => {
+    const runs = (md) => parse(md)[0].inlines.map((r) => [r.text, r.marks]);
+    assert.deepEqual(runs('foo*bar*baz'), [['foo', 0], ['bar', ITALIC], ['baz', 0]]);
+    assert.deepEqual(runs('un*frigging*believable'), [['un', 0], ['frigging', ITALIC], ['believable', 0]]);
+    assert.deepEqual(runs('snake_case_name and foo__bar__baz'), [['snake_case_name and foo__bar__baz', 0]]);
+    assert.deepEqual(runs('_a_ __b__ ___c___'), [['a', ITALIC], [' ', 0], ['b', BOLD], [' ', 0], ['c', BOLD | ITALIC]]);
+    assert.deepEqual(runs('2 * 3 * 4 and a* b*'), [['2 * 3 * 4 and a* b*', 0]]);
+    assert.deepEqual(runs('a*"foo"* \u{1F600}*x*'), [['a*"foo"* \u{1F600}', 0], ['x', ITALIC]]);
+    assert.deepEqual(runs('***a** b* *foo**bar*'), [['a', BOLD | ITALIC], [' b', ITALIC], [' ', 0], ['foo**bar', ITALIC]]);
+  });
+
+  test('an escaped backtick opens no code span, and code shows entities as written', () => {
+    const [b] = parse('\\`a\\` `&amp; \\` x\n\n```\n&lt;\n```');
+    assert.deepEqual(b.inlines.map((r) => [r.text, r.marks]), [['`a` ', 0], ['&amp; \\', CODEM], [' x', 0]]);
+    assert.equal(parse('```\n&lt;\n```')[0].inlines[0].text, '&lt;');
+  });
+
+  test('a file cannot name the placeholders the reader works with', () => {
+    assert.equal(parse('`secret` \u00000\u0000')[0].inlines.map((r) => r.text).join(''), 'secret \ufffd0\ufffd');
+  });
+
+  test('a long line of stray asterisks reads quickly', () => {
+    const from = performance.now();
+    for (const s of ['*a ', 'a**b', '*a _b ', 'a*']) markdownToHtml(s.repeat(40000));
+    assert.ok(performance.now() - from < 5000);
+  });
+
+  test('marks inside words survive export and import, whatever stands beside them', () => {
+    let seed = 7;
+    const rnd = (n) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
+    };
+    const WORDS = ['a', 'bar', "it's", 'x.', '(y)', '*', '_z_', '\u{1F600}', ' ', ' sp ', '\u00e9', '"q"', '`c`', '\u05d0', '~~', '&amp;', '<b>'];
+    const MARKS = [0, 0, BOLD, ITALIC, BOLD | ITALIC, BOLD, ITALIC, UNDERLINE, BOLD | UNDERLINE, STRIKE, ITALIC | STRIKE, CODEM, BOLD | CODEM];
+    // Spaces keep no marks in Markdown.
+    const flat = (runs) => runs.flatMap((r) => [...r.text].filter((c) => /\S/.test(c)).map((c) => `${c}${r.marks}${r.attrs?.link ?? ''}`)).join(' ');
+    for (let i = 0; i < 3000; i++) {
+      const runs = Array.from({ length: 1 + rnd(5) }, () => run(
+        Array.from({ length: 1 + rnd(2) }, () => WORDS[rnd(WORDS.length)]).join(''),
+        MARKS[rnd(MARKS.length)],
+        [undefined, undefined, { link: 'https://e.com/x' }, { color: '#ff0000' }][rnd(4)],
+      ));
+      const line = [run('S '), ...runs, run(' E')];
+      const md = irToMarkdown([{ kind: P, inlines: line }]);
+      assert.equal(parse(md).map((b) => flat(b.inlines)).join('|'), flat(line), md);
+    }
+  });
+
   test('writer and reader agree on a round trip', () => {
     const keep = RICH.filter((b) => b.kind !== TABLE && !b.image && !(b.kind === P && b.inlines.length === 0));
     const again = parse(irToMarkdown(keep));
@@ -270,6 +397,125 @@ describe('markdown reader', () => {
     const want = flat(keep).map((r) => r);
     // Adjacent quote and code blocks stay separate blocks on the way back.
     assert.deepEqual(flat(again), want);
+  });
+});
+
+const fixture = (name) => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+const words = (b) => b.inlines.map((r) => r.text).join('');
+
+// A .docx around `body`, with the parts a test names.
+function docxOf(body, { rels = '', parts = [] } = {}) {
+  const NS = 'xmlns:w="w" xmlns:r="r" xmlns:a="a" xmlns:wp="wp" xmlns:m="m"';
+  return zipStore([
+    { name: 'word/document.xml', data: `<w:document ${NS}><w:body>${body}</w:body></w:document>` },
+    { name: 'word/_rels/document.xml.rels', data: `<Relationships>${rels}</Relationships>` },
+    ...parts,
+  ]);
+}
+const para = (text, ppr = '') => `<w:p><w:pPr>${ppr}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const pictureOf = (attrs) => `<w:r><w:drawing><wp:docPr descr="pic"/><a:blip ${attrs}/></w:drawing></w:r>`;
+
+describe('docx reader', () => {
+  test('a file as Word writes it: styles by name, lists, a merged table, links and an image', async () => {
+    const { ir, skipped } = await docxToIR(fixture('word-lists-table.docx'));
+    assert.deepEqual([ir[0].kind, words(ir[0]), ir[0].inlines[0].marks], [H1, '\u00dcberschrift', 0], 'a localised style id, and no bold from the style');
+    assert.deepEqual(ir[1].inlines, [
+      run('Plain '), run('strong', BOLD),
+      run(' styled', ITALIC, { color: '#c00000', highlight: '#ffff00', font: 'Georgia', size: '14pt' }),
+      run('\ttab\u2028\u{1F600} line'),
+    ]);
+    assert.deepEqual(ir.slice(2, 10).map((b) => [b.kind, words(b), b.attrs ?? null]), [
+      [ORDERED, 'First', null], [ORDERED, 'Nested', { indent: '1' }], [ORDERED, 'Second', null],
+      [P, 'A note between', { indent: '1' }],
+      [ORDERED, 'Third', { start: 'continue' }],
+      [BULLET, 'Bullet', null],
+      [ORDERED, 'From five', { start: '5' }], [ORDERED, 'Six', null],
+    ]);
+    const { table } = ir[10];
+    assert.equal(table.headerrow, true);
+    assert.equal(table.colwidths, '100,200,100');
+    assert.deepEqual(table.rows.map((row) => row.map((c) => (c.covered ? '-' : c.blocks.map((b) => `${b.kind}:${words(b)}`).join('|')))), [
+      ['0:Wide', '-', '0:Tall'], ['0:a', '0:b|9:one', '-'], ['0:c', '', '-'],
+    ]);
+    assert.deepEqual([table.rows[0][0].attrs, table.rows[0][2].attrs], [{ colspan: '2' }, { rowspan: '3' }]);
+    const warning = ir.find((b) => words(b) === 'Watch out');
+    assert.deepEqual([warning.attrs, warning.inlines[0]], [{ align: 'center' }, run('Watch out', BOLD, { color: '#c00000' })]);
+    const links = ir.find((b) => words(b).startsWith('See '));
+    assert.equal(words(links), 'See site or script on 7 field');
+    assert.deepEqual(links.inlines.filter((r) => r.attrs).map((r) => [r.text, r.marks, r.attrs]), [
+      ['site', 0, { link: 'https://example.com/a' }], ['field', 0, { link: 'https://example.com/f' }],
+    ], 'a javascript: address is dropped');
+    const image = ir.find((b) => b.image);
+    assert.deepEqual([image.image, image.attrs], [{ src: PNG, alt: 'A dot', width: 100 }, { align: 'right' }]);
+    assert.ok(!JSON.stringify(ir).includes('tracker.example'), 'a linked picture leaves no address to load');
+    assert.deepEqual(Object.fromEntries(skipped), { fields: 1, linked: 1, textBoxes: 1, footnotes: 1 });
+  });
+
+  test('tracked changes: insertions stay, deletions go, a deleted paragraph mark joins', async () => {
+    const { ir, skipped } = await docxToIR(fixture('word-tracked-changes.docx'));
+    assert.deepEqual(ir.map((b) => (b.table ? b.table.rows.map((r) => r.map((c) => c.blocks.map(words))) : words(b))), [
+      'Kept added end.', 'Joined to this.', 'Restyled', [[['stays']]], 'Last',
+    ]);
+    assert.equal(ir[2].inlines[0].marks, ITALIC, 'the run as it is now, not as it was');
+    assert.deepEqual([...skipped.keys()], ['changes']);
+  });
+
+  test('text that reads as an image pattern loads nothing', async () => {
+    const { ir, skipped } = await docxToIR(docxOf(`${para('![x](https://tracker.example/a.png)')}<w:tbl><w:tr><w:tc>${para('![](http://t.example/b)')}</w:tc></w:tr></w:tbl>`));
+    assert.ok(!/tracker|t\.example/.test(JSON.stringify(ir)));
+    assert.equal(skipped.get('linked'), 2);
+  });
+
+  test('pictures over the limit or of another type leave their alt text', async () => {
+    const big = new Uint8Array(5 * 1024 * 1024 + 1);
+    big.set(Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)));
+    const zip = docxOf(`<w:p>${pictureOf('r:embed="big"')}</w:p><w:p>${pictureOf('r:embed="svg"')}${pictureOf('r:embed="gone"')}</w:p>`, {
+      rels: '<Relationship Id="big" Target="media/a.png"/><Relationship Id="svg" Target="media/a.svg"/><Relationship Id="gone" Target="../../x.png"/>',
+      parts: [{ name: 'word/media/a.png', data: big }, { name: 'word/media/a.svg', data: '<svg onload="x()"/>' }],
+    });
+    const { ir, skipped } = await docxToIR(zip);
+    assert.deepEqual(ir.map(words), Array(3).fill('[image: pic]'));
+    assert.equal(skipped.get('images'), 3);
+  });
+
+  test('an uploader gets each stored picture once and its address goes through the paste check', async () => {
+    const zip = docxOf(`${para('t')}<w:p>${pictureOf('r:embed="a"')}${pictureOf('r:embed="a"')}${pictureOf('r:embed="b"')}</w:p>`, {
+      rels: '<Relationship Id="a" Target="media/a.png"/><Relationship Id="b" Target="media/b.png"/>',
+      parts: ['a', 'b'].map((n) => ({ name: `word/media/${n}.png`, data: Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)) })),
+    });
+    const seen = [];
+    const uploadImage = async (file) => {
+      seen.push([file.name, file.type]);
+      return file.name === 'a.png' ? 'https://cdn.example/a.png' : 'javascript:alert(1)';
+    };
+    const { ir, skipped } = await docxToIR(zip, { uploadImage });
+    assert.deepEqual(seen, [['a.png', 'image/png'], ['b.png', 'image/png']]);
+    assert.deepEqual(ir.filter((b) => b.image).map((b) => b.image.src), Array(2).fill('https://cdn.example/a.png'));
+    assert.equal(skipped.get('images'), 1);
+  });
+
+  test('right-to-left paragraphs, content controls, equations and an unclosed field', async () => {
+    const { ir, skipped } = await docxToIR(docxOf([
+      para('\u05e9\u05dc\u05d5\u05dd', '<w:bidi/><w:jc w:val="right"/>'),
+      `<w:sdt><w:sdtPr/><w:sdtContent>${para('\u2612 Done')}${para('\u2610 Yes \u2610 No')}</w:sdtContent></w:sdt>`,
+      '<w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p>',
+      '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p>',
+      para('still here'),
+    ].join('')));
+    assert.deepEqual(ir.map((b) => [b.kind, words(b), b.attrs ?? null]), [
+      [P, '\u05e9\u05dc\u05d5\u05dd', { align: 'left', dir: 'rtl' }], [TASK, 'Done', { checked: 'true' }], [P, '\u2610 Yes \u2610 No', null],
+      [P, '', null], [P, '', null], [P, 'still here', null],
+    ]);
+    assert.equal(skipped.get('equations'), 1);
+  });
+
+  test('a file that is no .docx, a bomb and an empty one', async () => {
+    await assert.rejects(docxToIR(new TextEncoder().encode('PK')), DocxError);
+    await assert.rejects(docxToIR(zipStore([{ name: 'a.txt', data: 'x' }])), DocxError);
+    await assert.rejects(docxToIR(docxOf('<w:p>')), DocxError);
+    const bomb = zipDeflate([{ name: 'word/document.xml', data: `<w:document><w:body>${' '.repeat(52e6)}</w:body></w:document>` }], 100);
+    await assert.rejects(docxToIR(bomb), DocxError);
+    assert.deepEqual((await docxToIR(docxOf('<w:p/>'))).ir, []);
   });
 });
 
@@ -326,6 +572,79 @@ for (const { name, WgEditor } of backends) {
       assert.ok(!all.some((b) => b.kind === TABLE), 'old table gone');
       assert.equal(all[0].kind, H2);
       assert.equal(all[0].text, 'Second');
+    });
+
+    // The demo's document, its sample picture swapped for one Word can show.
+    const demoIR = () => {
+      const ed = new WgEditor();
+      seed(ed);
+      seedFormatting(ed);
+      const ir = documentIR(new ModelIndex(ed));
+      for (const b of ir) if (b.image) b.image = { src: PNG, alt: 'sample', width: 200 };
+      return ir;
+    };
+    const cellShape = (c) => (c.covered ? 'covered' : [c.attrs ?? null, c.blocks.map(blockShape)]);
+    const blockShape = (b) => {
+      if (b.image) return ['image', b.image, b.attrs ?? null];
+      if (b.table) return ['table', b.table.headerrow ?? false, b.table.colwidths ?? null, b.table.rows.map((r) => r.map(cellShape))];
+      // Word has no place for a code block's language.
+      const { lang, ...attrs } = b.attrs ?? {};
+      return [b.kind, attrs, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
+    };
+
+    test('the demo document comes back from .docx as it was', async () => {
+      const ir = demoIR();
+      const table = ir.find((b) => b.table).table;
+      table.headerrow = true;
+      const file = new File([irToDocx(ir)], 'demo.docx');
+      const { ir: back, skipped } = await importFileToIR(file);
+      assert.equal(skipped.size, 0);
+      assert.deepEqual(back.map(blockShape), ir.map(blockShape));
+      // And through the model.
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), back, { replace: true });
+      assert.deepEqual(documentIR(new ModelIndex(ed)).map(blockShape), ir.map(blockShape));
+    });
+
+    test('merged cells, lists in cells and a header row come back from .docx', async () => {
+      if (name === 'mock') return; // its cells are one line and never merge
+      const cell = (...blocks) => ({ blocks });
+      const covered = { blocks: [], covered: true };
+      const doc = [
+        blk(P, 'before'),
+        { kind: TABLE, inlines: [], table: {
+          headerrow: true,
+          colwidths: '100,200,100',
+          rows: [
+            [{ ...cell(blk(P, 'wide \u{1F600}')), attrs: { colspan: '2' } }, covered, { ...cell(blk(P, 'tall')), attrs: { rowspan: '2' } }],
+            [cell(blk(BULLET, 'one'), blk(BULLET, 'deeper', { indent: '1' }), blk(ORDERED, 'n')), cell(blk(TASK, 'done', { checked: 'true' }), blk(TASK, 'todo')), covered],
+          ],
+        } },
+        blk(P, ''),
+        blk(P, 'after', { align: 'right', indent: '2' }),
+      ];
+      const { ir } = await docxToIR(irToDocx(doc));
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), ir, { replace: true });
+      assert.deepEqual(documentIR(new ModelIndex(ed)).map(blockShape), doc.map(blockShape));
+    });
+
+    test('an HTML round trip leaves block attributes as they were', () => {
+      const ed = new WgEditor();
+      ed.load('new\nticked\nunticked\nplain', 0);
+      const index = new ModelIndex(ed);
+      const starts = () => ed.blocks(0, ed.blockCount()).map((_, i) => index.rowAt(i)).filter((r) => r.leaf).map((r) => r.start);
+      for (let i = 0; i < 3; i++) ed.setBlockKind(starts()[i], starts()[i], TASK, 1, 1);
+      ed.setBlockAttr(starts()[1], starts()[1], 'checked', 'true', 1, 1);
+      ed.setBlockAttr(starts()[2], starts()[2], 'checked', 'false', 1, 1);
+      const attrs = (e) => JSON.stringify(e.blocks(0, e.blockCount()).map((b) => b.attrs ?? {}));
+      const html = irToHtmlDocument(documentIR(index));
+      const again = new WgEditor();
+      again.load('x', 0);
+      importIR(viewFor(again), importTextToIR('a.html', html, parseHtml), { replace: true });
+      assert.equal(attrs(again), attrs(ed));
     });
 
     test('unsupported extensions are refused', () => {

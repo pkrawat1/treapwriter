@@ -291,7 +291,7 @@ function tableXml(table, pkg, availTwips) {
   let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   for (let r = 0; r < rows.length; r++) {
-    out += '<w:tr>';
+    out += r === 0 && table.headerrow ? '<w:tr><w:trPr><w:tblHeader/></w:trPr>' : '<w:tr>';
     for (let c = 0; c < cols; c++) {
       const o = owner[r][c];
       if (!o) {

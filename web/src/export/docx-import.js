@@ -1,0 +1,942 @@
+// A .docx to clipboard IR, the shape an HTML import hands to pasteIR. The
+// file comes from outside, so every address, colour, font and attribute
+// passes the same checks a pasted one does (clipboard-ir.js), and nothing
+// the document points at is fetched: a linked picture is reported, not
+// loaded.
+//
+// Word keeps a list's numbers, a paragraph's look and a link's address in
+// other parts than the text; this file resolves those and leaves the rest
+// of Word's formatting behind, as the HTML paste does.
+import {
+  MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
+  PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
+  parseImageText, blockText, indentOf,
+} from '../clipboard-ir.js';
+import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
+import { imageInfo } from './docx.js';
+import { ZipReader, ZipError } from './unzip.js';
+import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
+
+export const MAX_DOCX_BYTES = 100 * 1024 * 1024;
+const MAX_PART_BYTES = 48 * 1024 * 1024;
+// Bytes of pictures one import may put into the document as data URLs. A
+// file can show one stored picture any number of times.
+const MAX_INLINED_BYTES = 48 * 1024 * 1024;
+// What the HTML paste keeps of a table.
+const MAX_TABLE_ROWS = 500;
+const MAX_TABLE_COLS = 64;
+
+const TWIPS_PER_PX = 15;
+const EMU_PER_PX = 9525;
+const INDENT_TWIPS = 720;
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp']);
+
+// Attributes an imported paragraph can have beyond those a paste carries.
+const PARA_ATTRS = [...new Set([...FLOW_BLOCK_ATTRS, 'start', 'dir'])];
+
+const HIGHLIGHTS = {
+  yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
+  darkBlue: '#000080', darkCyan: '#008080', darkGreen: '#008000', darkMagenta: '#800080', darkRed: '#800000',
+  darkYellow: '#808000', darkGray: '#808080', lightGray: '#c0c0c0', black: '#000000', white: '#ffffff',
+};
+
+// Symbol fonts keep their glyphs in the private use area, where another font
+// has nothing to show. These are the ones people type.
+const SYMBOLS = {
+  symbol: { b7: '\u2022', ae: '\u2192', ac: '\u2190', b0: '\u00b0', b1: '\u00b1', b4: '\u00d7', a3: '\u2264', b3: '\u2265', b9: '\u2260' },
+  wingdings: { fc: '\u2713', fb: '\u2717', fe: '\u2611', fd: '\u2612', a8: '\u2610', '6f': '\u2610', e0: '\u2192', df: '\u2190', a7: '\u25aa', '4a': '\u263a', '4c': '\u2639' },
+};
+
+export class DocxError extends Error {}
+
+const isOn = (node, name) => {
+  const el = child(node, name);
+  return el ? !['0', 'false', 'off', 'none'].includes(el.attrs.val) : null;
+};
+
+const twips = (v) => (/^-?\d+(\.\d+)?$/.test(v ?? '') ? Number(v) : null);
+const hexColor = (v) => (/^[0-9a-f]{6}$/i.test(v ?? '') ? `#${v.toLowerCase()}` : null);
+
+// The run properties an element sets, and only those. false turns off what a
+// style turned on.
+function readRunProps(rPr) {
+  const out = {};
+  if (!rPr) return out;
+  const bold = isOn(rPr, 'b');
+  if (bold !== null) out.bold = bold;
+  const italic = isOn(rPr, 'i');
+  if (italic !== null) out.italic = italic;
+  const strikes = [isOn(rPr, 'strike'), isOn(rPr, 'dstrike')].filter((x) => x !== null);
+  if (strikes.length) out.strike = strikes.includes(true);
+  const under = isOn(rPr, 'u');
+  if (under !== null) out.underline = under;
+  const hidden = isOn(rPr, 'vanish');
+  if (hidden !== null) out.hidden = hidden;
+  const va = valOf(rPr, 'vertAlign');
+  if (va) out.script = va === 'subscript' ? MARK_SUB : va === 'superscript' ? MARK_SUP : 0;
+  const color = child(rPr, 'color');
+  if (color) out.color = hexColor(color.attrs.val);
+  const shade = child(rPr, 'shd');
+  if (shade) out.shade = hexColor(shade.attrs.fill);
+  const hl = valOf(rPr, 'highlight');
+  if (hl) out.highlight = HIGHLIGHTS[hl] ?? null;
+  const fonts = child(rPr, 'rFonts');
+  // A theme font is the document's own text or heading font.
+  if (fonts?.attrs.asciiTheme) out.font = null;
+  else if (fonts?.attrs.ascii ?? fonts?.attrs.hAnsi) out.font = fonts.attrs.ascii ?? fonts.attrs.hAnsi;
+  const size = twips(valOf(rPr, 'sz'));
+  if (size > 0) out.size = `${size / 2}pt`;
+  return out;
+}
+
+const TOGGLES = ['bold', 'italic', 'strike', 'hidden'];
+
+// Between styles a toggle flips: a bold character style on a paragraph whose
+// style is bold gives plain text.
+function overStyle(base, props) {
+  const out = { ...base, ...props };
+  for (const key of TOGGLES) if (base[key] && props[key]) out[key] = false;
+  return out;
+}
+
+function readParaProps(pPr) {
+  const out = {};
+  if (!pPr) return out;
+  const jc = valOf(pPr, 'jc');
+  if (jc) out.jc = jc;
+  const bidi = isOn(pPr, 'bidi');
+  if (bidi !== null) out.bidi = bidi;
+  const ind = child(pPr, 'ind');
+  const left = twips(ind?.attrs.start ?? ind?.attrs.left);
+  if (left !== null) out.left = left;
+  const num = child(pPr, 'numPr');
+  if (num) {
+    const id = valOf(num, 'numId');
+    if (id !== null) out.numId = id;
+    const level = valOf(num, 'ilvl');
+    if (level !== null) out.level = Number(level) || 0;
+  }
+  return out;
+}
+
+function kindOfStyle(name) {
+  const n = name.toLowerCase();
+  const h = /^heading ?([1-9])$/.exec(n);
+  if (h) return Math.min(H6, Number(h[1]));
+  if (n === 'title') return 1;
+  if (n === 'subtitle') return 2;
+  if (/^(intense )?quote$|^block text$/.test(n)) return QUOTE;
+  if (/^(code|source code|html preformatted)$/.test(n)) return CODE;
+  return null;
+}
+
+class Styles {
+  constructor(root) {
+    this.byId = new Map();
+    this.cache = new Map();
+    const styles = child(root, 'styles');
+    for (const s of children(styles, 'style')) {
+      if (!s.attrs.styleId || this.byId.has(s.attrs.styleId)) continue;
+      this.byId.set(s.attrs.styleId, s);
+      if (s.attrs.type === 'paragraph' && ['1', 'true', 'on'].includes(s.attrs.default)) this.defaultId = s.attrs.styleId;
+    }
+    const docDefaults = child(styles, 'docDefaults');
+    this.basePara = readParaProps(child(child(docDefaults, 'pPrDefault'), 'pPr'));
+    this.plain = {
+      ...readRunProps(child(child(docDefaults, 'rPrDefault'), 'rPr')),
+      ...readRunProps(child(this.byId.get(this.defaultId), 'rPr')),
+    };
+  }
+
+  // The style and those it is based on, the base first.
+  chain(id) {
+    const out = [];
+    const seen = new Set();
+    for (let s = this.byId.get(id); s && !seen.has(s) && out.length < 32; s = this.byId.get(valOf(s, 'basedOn'))) {
+      seen.add(s);
+      out.unshift(s);
+    }
+    return out;
+  }
+
+  para(id = this.defaultId) {
+    const key = `p:${id}`;
+    let info = this.cache.get(key);
+    if (info) return info;
+    info = { kind: null, para: { ...this.basePara }, run: {} };
+    const chain = this.chain(id);
+    if (!chain.length && id) info.kind = kindOfStyle(id);
+    for (const s of chain) {
+      const own = s.attrs.styleId;
+      info.kind = kindOfStyle(valOf(s, 'name') ?? own) ?? info.kind;
+      const props = readParaProps(child(s, 'pPr'));
+      if (props.numId !== undefined) props.numStyle = own;
+      Object.assign(info.para, props);
+      // What the default style sets is how the whole document looks, and the
+      // editor has a look of its own.
+      if (own !== this.defaultId) Object.assign(info.run, readRunProps(child(s, 'rPr')));
+    }
+    this.cache.set(key, info);
+    return info;
+  }
+
+  // Run properties of a character style. A link looks like one already.
+  char(id) {
+    const key = `c:${id}`;
+    let props = this.cache.get(key);
+    if (props) return props;
+    props = {};
+    for (const s of this.chain(id)) {
+      const name = (valOf(s, 'name') ?? '').toLowerCase();
+      if (/^(followed)?hyperlink$/.test(name)) continue;
+      Object.assign(props, readRunProps(child(s, 'rPr')));
+      if (/^(html code|verbatim char|inline code|code char)$/.test(name)) props.code = true;
+    }
+    this.cache.set(key, props);
+    return props;
+  }
+}
+
+class Numbering {
+  constructor(root, styles) {
+    this.styles = styles;
+    const numbering = child(root, 'numbering');
+    this.abstracts = new Map(children(numbering, 'abstractNum').map((n) => [n.attrs.abstractNumId, n]));
+    this.nums = new Map(children(numbering, 'num').map((n) => [n.attrs.numId, n]));
+    this.counters = new Map();
+    this.used = new Set();
+  }
+
+  // Where a numbering lives, following the one hop a list style adds.
+  abstractOf(numId, hop = true) {
+    const num = this.nums.get(numId);
+    const id = valOf(num, 'abstractNumId');
+    const abs = this.abstracts.get(id);
+    const link = hop && valOf(abs, 'numStyleLink');
+    const linked = link ? this.styles.para(link).para.numId : undefined;
+    return linked !== undefined ? this.abstractOf(linked, false) : { num, id, abs };
+  }
+
+  // The level a style numbers its paragraphs at, when it only names the list.
+  levelOfStyle(numId, styleId) {
+    const { abs } = this.abstractOf(numId);
+    const lvl = children(abs, 'lvl').find((l) => valOf(l, 'pStyle') === styleId);
+    return Number(lvl?.attrs.ilvl) || 0;
+  }
+
+  // Counts one paragraph and returns { kind, level, number }, or null when
+  // the paragraph shows no marker.
+  next(numId, level) {
+    const { num, id, abs } = this.abstractOf(numId);
+    if (!abs) return null;
+    level = Math.max(0, Math.min(MAX_INDENT, level));
+    const levelEl = (n) => {
+      const over = children(num, 'lvlOverride').find((o) => Number(o.attrs.ilvl) === n);
+      return { over, lvl: child(over, 'lvl') ?? children(abs, 'lvl').find((l) => Number(l.attrs.ilvl) === n) };
+    };
+    const { over, lvl } = levelEl(level);
+    let counts = this.counters.get(id);
+    if (!counts) this.counters.set(id, (counts = []));
+    // Lists of one definition count on from each other until one restarts.
+    const key = `${numId}:${level}`;
+    const restart = this.used.has(key) ? null : valOf(over, 'startOverride');
+    this.used.add(key);
+    const start = Number(valOf(lvl, 'start') ?? 1);
+    if (restart !== null) counts[level] = Number(restart);
+    else counts[level] = counts[level] === undefined ? start : counts[level] + 1;
+    for (let n = level + 1; n < counts.length; n++) {
+      if (valOf(levelEl(n).lvl, 'lvlRestart') !== '0') counts[n] = undefined;
+    }
+    const format = valOf(lvl, 'numFmt') ?? 'decimal';
+    if (format === 'none') return null;
+    if (format !== 'bullet') return { kind: ORDERED, level, number: counts[level] };
+    const glyph = valOf(lvl, 'lvlText') ?? '';
+    return { kind: /^[\u2610-\u2612]$/.test(glyph) ? TASK : BULLET, level, checked: /[\u2611\u2612]/.test(glyph) };
+  }
+}
+
+// Resolves a relationship target against the folder its part is in.
+function partPath(folder, target) {
+  const path = target.startsWith('/') ? [] : folder.split('/').filter(Boolean);
+  for (const step of target.split('/')) {
+    if (step === '..') path.pop();
+    else if (step && step !== '.') path.push(step);
+  }
+  return path.join('/');
+}
+
+function readRels(root, folder) {
+  const byId = new Map();
+  for (const r of children(child(root, 'Relationships'), 'Relationship')) {
+    const external = r.attrs.TargetMode === 'External';
+    const target = r.attrs.Target ?? '';
+    byId.set(r.attrs.Id, { type: (r.attrs.Type ?? '').split('/').pop(), external, target: external ? target : partPath(folder, target) });
+  }
+  return byId;
+}
+
+const targetOf = (rels, type) => [...rels.values()].find((r) => r.type === type && !r.external)?.target;
+
+const hasText = (inlines) => inlines.some((r) => /\S/.test(r.text));
+
+// Containers whose content reads as if they were not there. An insertion is
+// a change someone suggested and Word shows, so it counts as text; what a
+// deletion holds does not.
+const TRANSPARENT = new Set(['smartTag', 'customXml', 'dir', 'bdo', 'ins', 'moveTo']);
+const DELETED = new Set(['del', 'moveFrom']);
+
+const NO_PARAGRAPH = { name: 'p', attrs: {}, kids: [] };
+
+// Fields opened less fields closed in the text that is read. A field with
+// no end would swallow everything after it.
+function fieldBalance(node) {
+  let n = 0;
+  for (const el of node.kids) {
+    if (el.name === 'fldChar') n += { begin: 1, end: -1 }[el.attrs.fldCharType] ?? 0;
+    else if (el.kids && !DELETED.has(el.name) && !['Fallback', 'drawing', 'pict'].includes(el.name)) n += fieldBalance(el);
+  }
+  return n;
+}
+
+class Importer {
+  constructor(doc, { styles, numbering, rels, own }) {
+    this.styles = styles;
+    this.numbering = numbering;
+    this.rels = rels;
+    // Written by our own exporter: what it put on a run, someone chose.
+    this.own = own;
+    this.skipped = new Map();
+    this.pictures = [];
+    this.fields = [];
+    this.fieldsPaired = fieldBalance(doc) === 0;
+    this.textWidth = this._textWidth(doc);
+  }
+
+  skip(what, n = 1) {
+    this.skipped.set(what, (this.skipped.get(what) ?? 0) + n);
+  }
+
+  _textWidth(doc) {
+    const sect = descendants(doc, 'sectPr').pop();
+    const size = twips(child(sect, 'pgSz')?.attrs.w);
+    const margin = child(sect, 'pgMar')?.attrs;
+    const width = size - (twips(margin?.left) ?? 0) - (twips(margin?.right) ?? 0);
+    return width > 0 ? width : null;
+  }
+
+  // --- blocks
+
+  // The blocks of a body or a cell.
+  blocks(container) {
+    const flow = { out: [], carry: null };
+    this._flow(container, flow);
+    if (flow.carry) this._paragraph(NO_PARAGRAPH, flow);
+    this._numberLists(flow.out);
+    return flow.out;
+  }
+
+  _flow(container, flow) {
+    for (const el of container.kids) {
+      if (typeof el === 'string') continue;
+      if (el.name === 'p') this._paragraph(el, flow);
+      else if (el.name === 'tbl') {
+        if (flow.carry) this._paragraph(NO_PARAGRAPH, flow);
+        this._table(el, flow);
+      } else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
+      else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
+      else if (el.name === 'altChunk') this.skip('embedded');
+      else if (el.name === 'oMathPara' || el.name === 'oMath') this.skip('equations');
+      else if (TRANSPARENT.has(el.name)) this._flow(el, flow);
+    }
+  }
+
+  _paragraph(p, flow) {
+    const pPr = child(p, 'pPr');
+    const direct = readParaProps(pPr);
+    const styleId = valOf(pPr, 'pStyle') ?? undefined;
+    const style = this.styles.para(styleId);
+    const para = { ...style.para, ...direct };
+    const ownList = direct.numId !== undefined;
+
+    // A deleted paragraph mark joins the paragraph to the next one.
+    const joins = Boolean(child(child(pPr, 'rPr'), 'del') ?? child(child(pPr, 'rPr'), 'moveFrom'));
+    if (joins) this.skip('changes');
+    const isText = style.kind === null;
+    const at = {
+      base: isText ? style.run : {},
+      parts: flow.carry ?? [{ inlines: [] }],
+    };
+    flow.carry = null;
+    this._inline(p, at);
+    if (joins) {
+      flow.carry = at.parts;
+      return;
+    }
+
+    let list = null;
+    if (para.numId !== undefined && para.numId !== '0') {
+      const level = para.level ?? (ownList ? 0 : this.numbering.levelOfStyle(para.numId, para.numStyle));
+      list = this.numbering.next(para.numId, level);
+    }
+    let kind = style.kind ?? list?.kind ?? PARAGRAPH;
+    if (isHeadingKind(kind)) list = null;
+    else if (list) kind = list.kind;
+
+    const attrs = {};
+    const align = alignOf(para);
+    if (align) attrs.align = align;
+    if (para.bidi) attrs.dir = 'rtl';
+    if (list) attrs.indent = list.level ? String(list.level) : undefined;
+    // Quotes and code are set in by their style, which ours are as well.
+    else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
+
+    if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
+    const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
+    let first = true;
+    for (const part of parts) {
+      if (part.picture) {
+        const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
+        const clean = cleanBlockAttrs(attrs, ['align', 'indent']);
+        if (clean) block.attrs = clean;
+        flow.out.push(block);
+        continue;
+      }
+      const block = { kind, inlines: part.inlines };
+      const own = { ...attrs };
+      if (list && first) {
+        if (kind === ORDERED) block.number = list.number;
+        if (kind === TASK && list.checked) own.checked = 'true';
+      } else if (list) {
+        // The rest of an item an image has split is no item of its own.
+        block.kind = PARAGRAPH;
+        own.indent = String(Math.min(MAX_INDENT, list.level + 1));
+      }
+      first = false;
+      if (block.kind === BULLET || (block.kind === PARAGRAPH && !list)) takeCheckbox(block, own);
+      const clean = cleanBlockAttrs(own, PARA_ATTRS);
+      if (clean) block.attrs = clean;
+      this._keepAsText(block);
+      flow.out.push(block);
+    }
+  }
+
+  // Text that reads as our image pattern would load its address.
+  _keepAsText(block) {
+    const img = block.kind === PARAGRAPH ? parseImageText(blockText(block)) : null;
+    if (!img || !/^https?:/i.test(img.src)) return;
+    this.skip('linked');
+    block.inlines = img.alt ? [{ text: img.alt, marks: 0 }] : [];
+  }
+
+  // Says on each numbered item whose number the editor would not count to by
+  // itself where its counting starts. The editor counts per level over
+  // neighbouring items and starts at 1 after anything else (render.js).
+  _numberLists(blocks) {
+    let open = [];
+    const last = [];
+    for (const b of blocks) {
+      if (!isListKind(b.kind)) {
+        open = [];
+        continue;
+      }
+      const level = indentOf(b);
+      const was = open[level];
+      open.length = level;
+      last.length = level + (b.kind === ORDERED ? 1 : 0);
+      let count = was?.[0] === b.kind ? was[1] + 1 : 1;
+      if (b.kind === ORDERED) {
+        const n = b.number;
+        delete b.number;
+        if (n > 0 && n <= 99999 && n !== count) {
+          b.attrs = { ...b.attrs, start: count === 1 && last[level] === n - 1 ? 'continue' : String(n) };
+          count = n;
+        }
+        last[level] = count;
+      }
+      open[level] = [b.kind, count];
+    }
+  }
+
+  _table(tbl, flow) {
+    const rows = [];
+    const gather = (node) => {
+      for (const el of node.kids) {
+        if (el.name === 'tr') {
+          if (child(child(el, 'trPr'), 'del')) this.skip('changes');
+          else rows.push(el);
+        } else if (el.name === 'sdt') gather(child(el, 'sdtContent') ?? { kids: [] });
+        else if (TRANSPARENT.has(el.name)) gather(el);
+      }
+    };
+    gather(tbl);
+    if (rows.length > MAX_TABLE_ROWS) this.skip('tableRows', rows.length - MAX_TABLE_ROWS);
+    rows.length = Math.min(rows.length, MAX_TABLE_ROWS);
+
+    const grid = rows.map(() => []);
+    // By column, the merged cell that still reaches down: { cell, c, cs, rs }.
+    let above = [];
+    rows.forEach((tr, r) => {
+      const now = [];
+      let c = Math.min(MAX_TABLE_COLS, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
+      for (const tc of cellsOf(tr)) {
+        if (c >= MAX_TABLE_COLS) {
+          this.skip('tableColumns');
+          break;
+        }
+        const tcPr = child(tc, 'tcPr');
+        const cs = Math.max(1, Math.min(MAX_TABLE_COLS - c, twips(valOf(tcPr, 'gridSpan')) ?? 1));
+        const merge = child(tcPr, 'vMerge');
+        const over = merge && merge.attrs.val !== 'restart' ? above[c] : null;
+        if (over && over.cs === cs) {
+          over.rs++;
+          for (let k = 0; k < cs; k++) grid[r][c + k] = { blocks: [], covered: true };
+          now[c] = over;
+        } else {
+          const cell = { blocks: this._cell(tc) };
+          grid[r][c] = cell;
+          for (let k = 1; k < cs; k++) grid[r][c + k] = { blocks: [], covered: true };
+          const span = { cell, cs, rs: 1 };
+          if (merge) now[c] = span;
+          if (cs > 1) cell.attrs = { colspan: String(cs) };
+        }
+        c += cs;
+      }
+      for (const span of above) if (span && !now.includes(span)) closeSpan(span);
+      above = now;
+    });
+    for (const span of above) if (span) closeSpan(span);
+
+    const cols = Math.max(0, ...grid.map((row) => row.length));
+    if (!cols) return;
+    const table = { rows: grid.map((row) => Array.from({ length: cols }, (_, c) => row[c] ?? { blocks: [] })) };
+    if (isOn(child(rows[0], 'trPr'), 'tblHeader')) table.headerrow = true;
+    const widths = this._colWidths(tbl, cols);
+    if (widths) table.colwidths = widths;
+    flow.out.push({ kind: TABLE, inlines: [], table });
+  }
+
+  _cell(tc) {
+    const blocks = this.blocks(tc);
+    // Word ends a cell with a paragraph even after a nested table.
+    if (blocks.length > 1 && blocks.at(-2).table && isBlank(blocks.at(-1))) blocks.pop();
+    if (blocks.some((b) => b.table)) this.skip('nestedTables', blocks.filter((b) => b.table).length);
+    return blocks.length === 1 && isBlank(blocks[0]) ? [] : blocks;
+  }
+
+  // Null for equal columns across the page, which is how a table without
+  // widths of its own is drawn.
+  _colWidths(tbl, cols) {
+    const widths = children(child(tbl, 'tblGrid'), 'gridCol').map((g) => twips(g.attrs.w));
+    if (widths.length !== cols || widths.some((w) => !(w >= TWIPS_PER_PX))) return null;
+    const total = widths.reduce((a, b) => a + b, 0);
+    const equal = Math.max(...widths) - Math.min(...widths) <= TWIPS_PER_PX;
+    if (equal && this.textWidth && Math.abs(total - this.textWidth) <= this.textWidth * 0.03) return null;
+    return widths.map((w) => Math.min(99999, Math.round(w / TWIPS_PER_PX))).join(',');
+  }
+
+  // --- inline content
+
+  // `at` is where text goes: { base, link, parts }, parts being the runs of
+  // the paragraph and the pictures between them.
+  _inline(node, at) {
+    for (const el of node.kids) {
+      if (typeof el === 'string') continue;
+      if (el.name === 'r') this._run(el, at);
+      else if (el.name === 'hyperlink') this._inline(el, { ...at, link: this._linkOf(el) ?? at.link });
+      else if (el.name === 'fldSimple') {
+        const link = fieldLink(el.attrs.instr ?? '');
+        if (!link) this.skip('fields');
+        this._inline(el, { ...at, link: safeLink(link) ?? at.link });
+      } else if (el.name === 'sdt') this._inline(child(el, 'sdtContent') ?? { kids: [] }, at);
+      else if (el.name === 'AlternateContent') this._inline(choiceOf(el), at);
+      else if (el.name === 'oMath' || el.name === 'oMathPara') this.skip('equations');
+      else if (DELETED.has(el.name)) this.skip('changes');
+      else if (TRANSPARENT.has(el.name)) {
+        if (el.name === 'ins' || el.name === 'moveTo') this.skip('changes');
+        this._inline(el, at);
+      }
+    }
+  }
+
+  _linkOf(el) {
+    const rel = this.rels.get(el.attrs.id);
+    if (!rel?.external) return null;
+    // A fragment beside a relationship is the place on that page.
+    const anchor = el.attrs.anchor && !rel.target.includes('#') ? `#${el.attrs.anchor}` : '';
+    return safeLink(rel.target + anchor);
+  }
+
+  _run(r, at) {
+    const props = this._runProps(child(r, 'rPr'), at.base);
+    this._runContent(r, at, props);
+  }
+
+  _runProps(rPr, base) {
+    const style = valOf(rPr, 'rStyle');
+    const styled = style ? overStyle(base, this.styles.char(style)) : base;
+    return { ...styled, ...readRunProps(rPr) };
+  }
+
+  _runContent(r, at, props) {
+    const say = (text) => this._text(text, at, props);
+    for (const el of r.kids) {
+      switch (el.name) {
+        case 't': {
+          const text = el.kids.filter((k) => typeof k === 'string').join('').replace(/[\r\n]+/g, ' ');
+          say(el.attrs.space === 'preserve' ? text : text.replace(/^[ \t]+|[ \t]+$/g, ''));
+          break;
+        }
+        case 'tab':
+        case 'ptab':
+          say('\t');
+          break;
+        case 'br':
+          // A page or column break has no counterpart here.
+          if (!el.attrs.type || el.attrs.type === 'textWrapping') say(SOFT_BREAK);
+          break;
+        case 'cr':
+          say(SOFT_BREAK);
+          break;
+        case 'noBreakHyphen':
+          say('\u2011');
+          break;
+        case 'softHyphen':
+          say('\u00ad');
+          break;
+        case 'sym':
+          this._symbol(el, say);
+          break;
+        case 'instrText': {
+          const field = this.fields.at(-1);
+          if (field && !field.shown) field.code += el.kids.join('');
+          break;
+        }
+        case 'fldChar':
+          this._field(el.attrs.fldCharType);
+          break;
+        case 'footnoteReference':
+        case 'endnoteReference':
+          this.skip('footnotes');
+          break;
+        case 'commentReference':
+          this.skip('comments');
+          break;
+        case 'drawing':
+        case 'pict':
+          if (!props.hidden && !this._inFieldCode()) this._drawing(el, at);
+          break;
+        case 'object':
+          this.skip('embedded');
+          break;
+        case 'AlternateContent':
+          this._runContent(choiceOf(el), at, props);
+          break;
+        case 'ruby':
+          this._inline(child(el, 'rubyBase') ?? { kids: [] }, at);
+          break;
+        default:
+      }
+    }
+  }
+
+  _symbol(el, say) {
+    const code = /^[0-9a-f]{1,4}$/i.test(el.attrs.char ?? '') ? parseInt(el.attrs.char, 16) : 0;
+    if (code >= 0x20 && (code < 0xd800 || code > 0xf8ff)) {
+      say(String.fromCharCode(code));
+      return;
+    }
+    const known = SYMBOLS[(el.attrs.font ?? '').toLowerCase()]?.[(code & 0xff).toString(16)];
+    if (known) say(known);
+    else this.skip('symbols');
+  }
+
+  // A complex field is a begin mark, its code, a separator, the text it last
+  // showed and an end mark. The text stays, as it is what the reader saw.
+  _field(type) {
+    if (!this.fieldsPaired) return;
+    if (type === 'begin') this.fields.push({ code: '', shown: false, link: null });
+    const field = this.fields.at(-1);
+    if (!field) return;
+    if (type === 'separate') {
+      field.shown = true;
+      field.link = safeLink(fieldLink(field.code));
+    } else if (type === 'end') {
+      this.fields.pop();
+      // Index and contents entries are marks that show nothing.
+      if (!fieldLink(field.code) && !/^\s*(XE|TC|TA|RD)\b/i.test(field.code)) this.skip('fields');
+    }
+  }
+
+  _inFieldCode() {
+    return this.fields.some((f) => !f.shown);
+  }
+
+  _text(text, at, props) {
+    if (!text || props.hidden || this._inFieldCode()) return;
+    const link = at.link ?? this.fields.findLast((f) => f.link)?.link ?? null;
+    const { plain } = this.styles;
+    let { font, color, underline } = props;
+    let highlight = props.highlight ?? props.shade;
+    let code = props.code;
+    if (this.own) {
+      // The exporter's shape for inline code.
+      if (font === 'Courier New' && highlight) {
+        code = true;
+        font = null;
+        if (highlight === '#f2f2f2') highlight = null;
+      }
+    } else {
+      if (color === '#000000' || color === plain.color) color = null;
+      if (highlight === '#ffffff') highlight = null;
+      if (link) {
+        color = null;
+        underline = false;
+      }
+    }
+    // Text that repeats the document's own font and size sets nothing apart.
+    const keep = (key, value) => (this.own || value !== plain[key] ? value : null);
+    let marks = props.script ?? 0;
+    if (props.bold) marks |= MARK_BOLD;
+    if (props.italic) marks |= MARK_ITALIC;
+    if (props.strike) marks |= MARK_STRIKE;
+    if (underline) marks |= MARK_UNDERLINE;
+    if (code) marks |= MARK_CODE;
+    const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size) });
+    let last = at.parts.at(-1);
+    if (last.picture) at.parts.push((last = { inlines: [] }));
+    pushInline(last.inlines, text, marks, attrs);
+  }
+
+  // --- pictures
+
+  _drawing(el, at) {
+    if (descendants(el, 'txbxContent').length) {
+      this.skip('textBoxes');
+      return;
+    }
+    const pics = [...descendants(el, 'blip'), ...descendants(el, 'imagedata')];
+    if (!pics.length) {
+      this.skip('drawings');
+      return;
+    }
+    const doc = descendants(el, 'docPr')[0] ?? descendants(el, 'cNvPr')[0];
+    const shape = descendants(el, 'shape')[0];
+    const alt = doc?.attrs.descr ?? shape?.attrs.alt ?? '';
+    const extent = pics.length === 1 ? descendants(el, 'extent')[0] : null;
+    let width = twips(extent?.attrs.cx) / EMU_PER_PX;
+    const styled = /(?:^|;)\s*width\s*:\s*([\d.]+)pt/i.exec(shape?.attrs.style ?? '');
+    if (!width && styled) width = Number(styled[1]) / 0.75;
+    for (const pic of pics) {
+      const rel = this.rels.get(pic.attrs.embed ?? pic.attrs.id);
+      const linked = !rel || rel.external;
+      if (linked) this.skip('linked');
+      const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)) };
+      this.pictures.push(picture);
+      at.parts.push({ picture });
+    }
+  }
+}
+
+function choiceOf(el) {
+  return child(el, 'Choice') ?? child(el, 'Fallback') ?? { kids: [] };
+}
+
+function* cellsOf(node) {
+  for (const el of node.kids) {
+    if (el.name === 'tc') yield el;
+    else if (el.name === 'sdt') yield* cellsOf(child(el, 'sdtContent') ?? { kids: [] });
+    else if (TRANSPARENT.has(el.name)) yield* cellsOf(el);
+  }
+}
+
+// Line breaks next to a picture, which gets a line of its own anyway.
+function trimBreaks(inlines) {
+  while (inlines.length && /^[\s]*\u2028/.test(inlines[0].text)) {
+    inlines[0].text = inlines[0].text.replace(/^\s+/, '');
+    if (!inlines[0].text) inlines.shift();
+  }
+  while (inlines.length && /\u2028\s*$/.test(inlines.at(-1).text)) {
+    inlines.at(-1).text = inlines.at(-1).text.replace(/\s+$/, '');
+    if (!inlines.at(-1).text) inlines.pop();
+  }
+}
+
+function closeSpan({ cell, rs }) {
+  if (rs > 1) cell.attrs = { ...cell.attrs, rowspan: String(rs) };
+}
+
+const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs;
+
+// Word's left and right are the start and end of the line, so they swap in a
+// right-to-left paragraph.
+function alignOf({ jc, bidi }) {
+  switch (jc) {
+    case 'center':
+      return 'center';
+    case 'both':
+    case 'distribute':
+      return 'justify';
+    case 'right':
+    case 'end':
+      return bidi ? 'left' : 'right';
+    default:
+      return null;
+  }
+}
+
+function indentLevel(left) {
+  if (!(left >= INDENT_TWIPS / 2)) return undefined;
+  return String(Math.min(MAX_INDENT, Math.max(1, Math.round(left / INDENT_TWIPS))));
+}
+
+// A line that starts with a ballot box is a checklist item: our export
+// writes one so, and so does Word's checkbox control. A line with more boxes
+// is a form's choice of answers.
+function takeCheckbox(block, attrs) {
+  const text = blockText(block);
+  const m = /^([\u2610-\u2612])(?:[ \u00a0]|$)/.exec(text);
+  if (!m || (block.kind === PARAGRAPH && /[\u2610-\u2612]/.test(text.slice(1)))) return;
+  let drop = m[0].length;
+  const inlines = [];
+  for (const run of block.inlines) {
+    const cut = Math.min(drop, run.text.length);
+    drop -= cut;
+    if (cut < run.text.length) inlines.push({ ...run, text: run.text.slice(cut) });
+  }
+  block.kind = TASK;
+  block.inlines = inlines;
+  if (m[1] !== '\u2610') attrs.checked = 'true';
+}
+
+function fieldLink(code) {
+  const m = /^\s*HYPERLINK\s+(?:"([^"]*)"|([^\s"\\]\S*))/i.exec(code);
+  return m ? m[1] ?? m[2] : /^\s*HYPERLINK\b/i.test(code) ? '#' : null;
+}
+
+// --- the package
+
+async function readPart(zip, name) {
+  if (!name || !zip.has(name)) return null;
+  const bytes = await zip.read(name, MAX_PART_BYTES);
+  if (!bytes) throw new DocxError(`${name} is too large`);
+  return parseXml(decodeXml(bytes));
+}
+
+const base64 = (bytes) => {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+
+// Reads the stored pictures and gives each block that shows one its address.
+// Returns how many could not be had. The parts are read one by one, so the
+// archive's limits hold; uploads run side by side.
+async function loadPictures(zip, pictures, uploadImage) {
+  const loaded = new Map();
+  let room = MAX_INLINED_BYTES;
+  const load = async (part) => {
+    const bytes = await zip.read(part, MAX_IMAGE_BYTES);
+    const info = bytes && imageInfo(bytes);
+    if (!info || !IMAGE_TYPES.has(info.type)) return null;
+    if (uploadImage) {
+      const file = new File([bytes], part.split('/').pop(), { type: info.type });
+      return { info, cost: 0, src: Promise.resolve(uploadImage(file)).catch(() => null) };
+    }
+    if (bytes.length > room) return null;
+    return { info, cost: bytes.length, src: `data:${info.type};base64,${base64(bytes)}` };
+  };
+  const shown = [];
+  let failed = 0;
+  for (const picture of pictures) {
+    if (!picture.part) continue;
+    if (!loaded.has(picture.part)) loaded.set(picture.part, await load(picture.part).catch(() => null));
+    const got = loaded.get(picture.part);
+    if (got && got.cost <= room) {
+      room -= got.cost;
+      shown.push([picture, got]);
+    } else failed++;
+  }
+  for (const [picture, got] of shown) {
+    const src = safeImageUrl(await got.src);
+    if (!src) {
+      failed++;
+      continue;
+    }
+    picture.image = { src, alt: picture.alt };
+    // A width only where the author resized the picture.
+    if (picture.width >= 1 && Math.abs(picture.width - got.info.w) > 1) picture.image.width = picture.width;
+  }
+  return failed;
+}
+
+// Puts the loaded pictures in place, or their alt text where there is none.
+function placePictures(blocks) {
+  for (const b of blocks) {
+    if (b.table) for (const row of b.table.rows) for (const cell of row) placePictures(cell.blocks);
+    const { picture } = b;
+    if (!picture) continue;
+    delete b.picture;
+    if (picture.image) b.image = picture.image;
+    else if (picture.alt) b.inlines = [{ text: `[image: ${picture.alt}]`, marks: MARK_ITALIC }];
+  }
+}
+
+// How many headers and footers say something. Word adds empty ones freely.
+async function countMargins(zip, doc, rels) {
+  const parts = new Set();
+  for (const sect of descendants(doc, 'sectPr')) {
+    for (const ref of [...children(sect, 'headerReference'), ...children(sect, 'footerReference')]) {
+      const rel = rels.get(ref.attrs.id);
+      if (rel && !rel.external) parts.add(rel.target);
+    }
+  }
+  let n = 0;
+  for (const part of parts) {
+    const root = await readPart(zip, part).catch(() => null);
+    if (descendants(root, 't').some((x) => x.kids.length)) n++;
+  }
+  return n;
+}
+
+const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
+
+async function readDocx(bytes, { uploadImage }) {
+  const zip = new ZipReader(bytes);
+  const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
+  const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
+  const root = await readPart(zip, main);
+  const body = child(child(root, 'document'), 'body');
+  if (!body) throw new DocxError('no document in the file');
+  const folder = main.slice(0, main.lastIndexOf('/') + 1);
+  const rels = readRels(await readPart(zip, `${folder}_rels/${main.slice(folder.length)}.rels`), folder);
+  const styles = new Styles(await readPart(zip, targetOf(rels, 'styles') ?? `${folder}styles.xml`));
+  const numbering = new Numbering(await readPart(zip, targetOf(rels, 'numbering') ?? `${folder}numbering.xml`), styles);
+  const core = await readPart(zip, targetOf(packageRels, 'core-properties') ?? 'docProps/core.xml').catch(() => null);
+  const own = descendants(core, 'creator')[0]?.kids.join('') === 'Wordgard';
+
+  const importer = new Importer(body, { styles, numbering, rels, own });
+  let blocks = importer.blocks(body);
+  // The paragraph our exporter puts after a table keeps two from merging.
+  if (own) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
+  const failed = await loadPictures(zip, importer.pictures, uploadImage);
+  if (failed) importer.skip('images', failed);
+  placePictures(blocks);
+  const margins = await countMargins(zip, body, rels);
+  if (margins) importer.skip('margins', margins);
+  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped };
+}
+
+// The bytes of a .docx to { ir, skipped }, `skipped` being a Map from what
+// was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
+// promise of the address to show a picture from; without one, pictures go
+// into the document as data URLs. Throws a DocxError for a file it cannot read.
+export async function docxToIR(bytes, { uploadImage = null } = {}) {
+  if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
+  try {
+    return await readDocx(bytes, { uploadImage });
+  } catch (err) {
+    if (err instanceof ZipError || err instanceof XmlError) throw new DocxError(err.message, { cause: err });
+    throw err;
+  }
+}
