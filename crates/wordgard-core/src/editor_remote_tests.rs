@@ -154,7 +154,7 @@ fn a_later_local_change_retires_the_splice() {
 fn split_by_table() -> (Editor, Editor) {
     let mut local = Editor::new();
     local.load("hello", 1);
-    local.insert_table(3, 1, 2, 1, 0.0);
+    local.insert_table_nested(3, 1, 2, 1, 0.0);
     let mut peer = Editor::new();
     peer.load("hello", 1);
     let mine = local.collab_sendable().unwrap().batch;

@@ -8,19 +8,27 @@
 //! the document it was built for and refuses it whole on the first bad step,
 //! so a rejected batch leaves the editor exactly as it was.
 //!
-//! What it does not prove is block nesting. Honest steps can unbalance
-//! block tokens on their own (a structure repair adds a lone close; two
+//! What it does not prove is that block tokens balance. Honest steps can
+//! unbalance them on their own (a structure repair adds a lone close; two
 //! rebased deletes can each take half a pair), so a token count per step
 //! says nothing, and clients with unconfirmed steps repair whatever
 //! nesting a batch leaves (see `Editor::repair_structure`).
+//!
+//! Two things no repair undoes are checked on the document the whole batch
+//! leaves, since an honest batch may pass through them on the way to its
+//! own repair: blocks nested past [`MAX_DEPTH`], and a block the batch
+//! tags ROW or CELL outside the TABLE or ROW that kind needs.
 
 use std::fmt;
 
-use crate::block::MAX_KIND;
+use crate::block::{BlockKind, CELL, MAX_KIND, PARAGRAPH, ROW, TABLE};
+use crate::block_tree::BlockTree;
 use crate::change::{ChangeSet, Section};
+use crate::editor::MAX_DEPTH;
 use crate::marks::Marks;
 use crate::step::Step;
-use crate::text::{Doc, SENTINEL_OPEN};
+use crate::structure::scan_sentinels;
+use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
 /// Longest attribute key a peer may send, in bytes.
 const MAX_KEY: usize = 64;
@@ -47,105 +55,329 @@ impl std::error::Error for StepError {}
 /// Check `steps`, in order, against `base`, the document they were built
 /// for. `Ok` means every step applies without splitting a character, reads
 /// past the end or carrying a kind, mark or attribute the core would refuse
-/// to make itself.
+/// to make itself, and the batch does not nest blocks past [`MAX_DEPTH`].
 pub fn validate_batch(base: &Doc, steps: &[Step]) -> Result<(), StepError> {
     validate_batch_doc(base, steps).map(|_| ())
+}
+
+/// [`validate_batch`] for a caller that also holds `kinds`, the block kinds
+/// of `base`: every block the batch tags ROW or CELL must end up directly
+/// in a TABLE or ROW. A ROW anywhere else is drawn by no view.
+pub fn validate_batch_in(base: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), StepError> {
+    let doc = validate_batch_doc(base, steps)?;
+    check_parents(&doc, kinds, steps)
+}
+
+/// The checks of [`validate_batch`] that need no document: well-formed
+/// fields, known kinds and marks, and no single insert that nests blocks
+/// past [`MAX_DEPTH`] on its own. For an authority that only keeps the log.
+pub fn validate_shape(steps: &[Step]) -> Result<(), StepError> {
+    for (i, step) in steps.iter().enumerate() {
+        check_shape(step).map_err(|reason| StepError { step: i, reason })?;
+    }
+    Ok(())
+}
+
+fn check_shape(step: &Step) -> Result<(), String> {
+    match step {
+        Step::Replace(cs) => {
+            for s in &cs.sections {
+                let Section::Replace {
+                    insert,
+                    ins_len_u16,
+                    deleted,
+                    del_len_u16,
+                    insert_spans,
+                    ..
+                } = s
+                else {
+                    continue;
+                };
+                if insert.encode_utf16().count() != *ins_len_u16
+                    || deleted.encode_utf16().count() != *del_len_u16
+                {
+                    return Err("section lengths disagree with its text".into());
+                }
+                if insert.contains('\n') {
+                    return Err("insert carries a raw newline".into());
+                }
+                if let Some(spans) = insert_spans {
+                    if spans.iter().any(|&(n, _)| n == 0) {
+                        return Err("empty authorship run".into());
+                    }
+                    check_runs(spans.iter().map(|r| r.0), *ins_len_u16)?;
+                }
+                let deep = nesting(insert);
+                if deep > MAX_DEPTH {
+                    return Err(format!(
+                        "insert nests blocks {deep} deep, past the limit of {MAX_DEPTH}"
+                    ));
+                }
+            }
+        }
+        Step::Mark {
+            from,
+            to,
+            mark,
+            prev,
+            ..
+        } => {
+            if from > to {
+                return Err(format!("range {from}..{to} is reversed"));
+            }
+            if mark.count_ones() != 1 || mark & !Marks::ALL != 0 {
+                return Err(format!("mark {mark} is not one known bit"));
+            }
+            check_runs(prev.iter().map(|r| r.0), to - from)?;
+        }
+        Step::MarkAttr {
+            from,
+            to,
+            key,
+            value,
+            prev,
+        } => {
+            if from > to {
+                return Err(format!("range {from}..{to} is reversed"));
+            }
+            check_attr(key, value.as_deref(), &crate::marks::attr::KEYS, |k, v| {
+                crate::marks::attr::valid(k, v)
+            })?;
+            check_runs(prev.iter().map(|r| r.0), to - from)?;
+            if prev.iter().flat_map(|r| &r.1).any(|v| v.len() > MAX_VALUE) {
+                return Err("previous value too long".into());
+            }
+        }
+        Step::Block { kind, prev, .. } => {
+            if *kind > MAX_KIND || *prev > MAX_KIND {
+                return Err(format!("block kind {kind} or {prev} unknown"));
+            }
+        }
+        Step::BlockAttr {
+            key, value, prev, ..
+        } => {
+            check_attr(key, value.as_deref(), &crate::block::attr::KEYS, |k, v| {
+                crate::block::attr::valid(k, v)
+            })?;
+            if prev.as_ref().is_some_and(|v| v.len() > MAX_VALUE) {
+                return Err("previous value too long".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many blocks deep `text` nests on its own.
+fn nesting(text: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for ch in text.chars() {
+        if ch == SENTINEL_OPEN {
+            depth += 1;
+            deepest = deepest.max(depth);
+        } else if ch == SENTINEL_CLOSE {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    deepest
+}
+
+/// How many blocks deep `doc` nests, counting as the structure repair
+/// does: a close that matches nothing closes nothing.
+fn max_depth(doc: &Doc) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut base = 0usize;
+    for chunk in doc.chunks() {
+        base = scan_sentinels(chunk, base, |_, is_open| {
+            if is_open {
+                depth += 1;
+                deepest = deepest.max(depth);
+            } else {
+                depth = depth.saturating_sub(1);
+            }
+            true
+        })
+        .unwrap_or(base);
+    }
+    deepest
+}
+
+/// Whether `cs` can put anything deeper than it was: only a new open or a
+/// lost close does.
+fn can_deepen(cs: &ChangeSet) -> bool {
+    cs.sections.iter().any(|s| match s {
+        Section::Retain(_) => false,
+        Section::Replace {
+            insert, deleted, ..
+        } => insert.contains(SENTINEL_OPEN) || deleted.contains(SENTINEL_CLOSE),
+    })
 }
 
 /// [`validate_batch`] that also returns the text the batch leaves, for a
 /// caller that must check more than each step alone can show.
 pub(crate) fn validate_batch_doc(base: &Doc, steps: &[Step]) -> Result<Doc, StepError> {
     let mut doc = base.clone();
+    let mut deepened = None;
     for (i, step) in steps.iter().enumerate() {
         let fail = |reason: String| StepError { step: i, reason };
+        check_shape(step).map_err(fail)?;
         match step {
             Step::Replace(cs) => {
                 check_replace(&doc, cs).map_err(fail)?;
                 apply_text(&mut doc, cs);
+                if can_deepen(cs) {
+                    deepened = Some(i);
+                }
             }
-            Step::Mark {
-                from,
-                to,
-                mark,
-                prev,
-                ..
-            } => {
+            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
                 check_range(&doc, *from, *to).map_err(fail)?;
-                if mark.count_ones() != 1 || mark & !Marks::ALL != 0 {
-                    return Err(fail(format!("mark {mark} is not one known bit")));
-                }
-                check_runs(prev.iter().map(|r| r.0), to - from).map_err(fail)?;
             }
-            Step::MarkAttr {
-                from,
-                to,
-                key,
-                value,
-                prev,
-            } => {
-                check_range(&doc, *from, *to).map_err(fail)?;
-                check_attr(key, value.as_deref(), &crate::marks::attr::KEYS, |k, v| {
-                    crate::marks::attr::valid(k, v)
-                })
-                .map_err(fail)?;
-                check_runs(prev.iter().map(|r| r.0), to - from).map_err(fail)?;
-                if prev.iter().flat_map(|r| &r.1).any(|v| v.len() > MAX_VALUE) {
-                    return Err(fail("previous value too long".into()));
-                }
-            }
-            Step::Block {
-                open_pos,
-                kind,
-                prev,
-            } => {
+            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
                 check_open(&doc, *open_pos).map_err(fail)?;
-                if *kind > MAX_KIND || *prev > MAX_KIND {
-                    return Err(fail(format!("block kind {kind} or {prev} unknown")));
-                }
             }
-            Step::BlockAttr {
-                open_pos,
-                key,
-                value,
-                prev,
-            } => {
-                check_open(&doc, *open_pos).map_err(fail)?;
-                check_attr(key, value.as_deref(), &crate::block::attr::KEYS, |k, v| {
-                    crate::block::attr::valid(k, v)
-                })
-                .map_err(fail)?;
-                if prev.as_ref().is_some_and(|v| v.len() > MAX_VALUE) {
-                    return Err(fail("previous value too long".into()));
-                }
-            }
+        }
+    }
+    // On the doc the whole batch leaves: a table that lands in a paragraph
+    // a peer joined is one level too deep until its sender's own repair,
+    // later in the same batch, lifts it out. A doc already past the limit
+    // is not held to it, or nothing could ever fix it.
+    if let Some(step) = deepened {
+        let deep = max_depth(&doc);
+        if deep > MAX_DEPTH && deep > max_depth(base) {
+            return Err(StepError {
+                step,
+                reason: format!("nests blocks {deep} deep, past the limit of {MAX_DEPTH}"),
+            });
         }
     }
     Ok(doc)
 }
 
-/// True when `[from, to)` of `doc` (all of it for `None`) is a run of whole,
-/// balanced blocks with no text outside them, and the doc is not empty: what
-/// `Editor::structure_repair_in` would leave alone. `from` must sit at depth 0.
-pub(crate) fn balanced_in(doc: &Doc, window: Option<(usize, usize)>) -> bool {
-    if doc.is_empty() {
-        return false;
-    }
-    let (from, to) = window.unwrap_or((0, doc.len()));
-    if from > to || to > doc.len() {
-        return false;
-    }
-    let mut depth = 0usize;
-    for ch in doc.raw(from, to).chars() {
-        if ch == crate::text::SENTINEL_OPEN {
-            depth += 1;
-        } else if ch == crate::text::SENTINEL_CLOSE {
-            let Some(d) = depth.checked_sub(1) else { return false };
-            depth = d;
-        } else if depth == 0 {
-            return false;
+/// Where the open token at `pos` sits once `cs` applied, `None` if `cs`
+/// deletes it.
+fn map_open(pos: usize, cs: &ChangeSet) -> Option<usize> {
+    let (mut old, mut new) = (0usize, 0usize);
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => {
+                if pos < old + n {
+                    return Some(new + (pos - old));
+                }
+                old += n;
+                new += n;
+            }
+            Section::Replace {
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                if pos < old + del_len_u16 {
+                    return None;
+                }
+                old += del_len_u16;
+                new += ins_len_u16;
+            }
         }
     }
-    depth == 0
+    None
+}
+
+/// Every block `steps` tag ROW or CELL, and that is still one in `doc`,
+/// the text they leave, sits directly in a TABLE or ROW. `kinds` are the
+/// kinds of the doc the steps were built for.
+fn check_parents(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), StepError> {
+    let tags_container = |s: &Step| matches!(s, Step::Block { kind: ROW | CELL, .. });
+    if !steps.iter().any(tags_container) {
+        return Ok(());
+    }
+    // Replay kinds as `Editor::apply_change` keeps them: a deleted open
+    // loses its entry and an inserted one starts as a paragraph.
+    let mut kinds = kinds.clone();
+    // `(step, open)` of each tag, moved along with the later steps.
+    let mut tagged: Vec<(usize, usize)> = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        match step {
+            Step::Replace(cs) => {
+                let mut at = 0usize;
+                for s in &cs.sections {
+                    match s {
+                        Section::Retain(n) => at += n,
+                        Section::Replace {
+                            insert,
+                            ins_len_u16,
+                            del_len_u16,
+                            ..
+                        } => {
+                            kinds.rebase_replace(at, *del_len_u16, *ins_len_u16);
+                            let mut unit = at;
+                            for ch in insert.chars() {
+                                if ch == SENTINEL_OPEN {
+                                    kinds.insert(unit, PARAGRAPH);
+                                }
+                                unit += ch.len_utf16();
+                            }
+                            at += ins_len_u16;
+                        }
+                    }
+                }
+                tagged = tagged
+                    .into_iter()
+                    .filter_map(|(step, open)| Some((step, map_open(open, cs)?)))
+                    .collect();
+            }
+            Step::Block { open_pos, kind, .. } => {
+                kinds.set_kind(*open_pos, *kind);
+                if matches!(*kind, ROW | CELL) {
+                    tagged.push((i, *open_pos));
+                }
+            }
+            _ => {}
+        }
+    }
+    tagged.retain(|&(_, open)| matches!(kinds.kind_at(open), Some(ROW | CELL)));
+    if tagged.is_empty() {
+        return Ok(());
+    }
+    tagged.sort_by_key(|t| t.1);
+    tagged.dedup_by_key(|t| t.1);
+    // One pass over the text up to the last tagged block finds each one's
+    // parent; a backward search per block would rescan a big table per row.
+    let last = tagged.last().map_or(0, |t| t.1);
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next = 0usize;
+    let mut bad: Option<StepError> = None;
+    let mut visit = |unit: usize, is_open: bool| {
+        if !is_open {
+            stack.pop();
+            return true;
+        }
+        if tagged.get(next).is_some_and(|t| t.1 == unit) {
+            let kind = kinds.kind_at(unit).unwrap_or(PARAGRAPH);
+            let parent: Option<BlockKind> = stack.last().and_then(|&p| kinds.kind_at(p));
+            let wanted = if kind == ROW { TABLE } else { ROW };
+            if parent != Some(wanted) && bad.is_none() {
+                let name = crate::block::block_name;
+                bad = Some(StepError {
+                    step: tagged[next].0,
+                    reason: format!(
+                        "{} at {unit} is not directly in a {}",
+                        name(kind),
+                        name(wanted)
+                    ),
+                });
+            }
+            next += 1;
+        }
+        stack.push(unit);
+        unit < last
+    };
+    let mut base = 0usize;
+    for chunk in doc.chunks() {
+        match scan_sentinels(chunk, base, &mut visit) {
+            Some(end) => base = end,
+            None => break,
+        }
+    }
+    bad.map_or(Ok(()), Err)
 }
 
 fn aligned(doc: &Doc, pos: usize) -> bool {
@@ -215,27 +447,10 @@ fn check_replace(doc: &Doc, cs: &ChangeSet) -> Result<(), String> {
                 }
             }
             Section::Replace {
-                insert,
-                ins_len_u16,
                 deleted,
                 del_len_u16,
-                insert_spans,
                 ..
             } => {
-                if insert.encode_utf16().count() != *ins_len_u16
-                    || deleted.encode_utf16().count() != *del_len_u16
-                {
-                    return Err("section lengths disagree with its text".into());
-                }
-                if insert.contains('\n') {
-                    return Err("insert carries a raw newline".into());
-                }
-                if let Some(spans) = insert_spans {
-                    if spans.iter().any(|&(n, _)| n == 0) {
-                        return Err("empty authorship run".into());
-                    }
-                    check_runs(spans.iter().map(|r| r.0), *ins_len_u16)?;
-                }
                 let end = pos.checked_add(*del_len_u16).ok_or("length overflow")?;
                 if end > len {
                     return Err(format!("deletes past the end ({end} > {len})"));

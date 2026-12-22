@@ -704,15 +704,16 @@ fn a_sync_that_strands_a_row_at_top_level_stays_schema_valid() {
 }
 
 /// The reviewer's post-sync shape, `O C O C O C O C O ébc C O C` with the
-/// last two blocks still ROW: the repair retags both, as `Block` steps a
-/// peer receives, and leaves no undo entry behind.
+/// last two blocks still ROW: the repair makes the one holding text a
+/// paragraph, as a `Block` step a peer receives, takes the empty shell out,
+/// and leaves no undo entry behind.
 #[test]
-fn repair_retags_rows_left_at_top_level() {
+fn repair_retags_a_row_left_at_top_level_and_drops_an_empty_one() {
     let mut e = Editor::new();
     e.load("\n\n\n\n\u{e9}bc\n", 0);
     let loaded = e.doc.to_string();
-    // With an entry already in history, an undo that reached the repair's
-    // retags would show up as ROW kinds coming back.
+    // With an entry already in history, an undo that reached the repair
+    // would show up as a ROW kind or the dropped block coming back.
     e.apply_edit(1, 1, "z", 1, 1.0, None);
     let opens = {
         let mut p = e.blocks.positions();
@@ -726,27 +727,30 @@ fn repair_retags_rows_left_at_top_level() {
     assert!(!e.validate());
     let steps = e.repair_structure(None);
     assert!(e.validate(), "kinds {:?}", kinds(&e));
-    assert_eq!(kinds(&e), vec![PARAGRAPH; 6]);
+    assert_eq!(kinds(&e), vec![PARAGRAPH; 5]);
     assert_eq!(steps.len(), 2);
-    assert!(steps.iter().all(|s| matches!(
-        s,
+    assert!(matches!(steps[0], Step::Replace(_)));
+    assert!(matches!(
+        steps[1],
         Step::Block {
             kind: PARAGRAPH,
             prev: ROW,
             ..
         }
-    )));
+    ));
     assert!(e.collab.unconfirmed.ends_with(&steps));
     assert!(e.undo().is_some());
-    assert_eq!(e.doc.to_string(), loaded);
-    assert_eq!(kinds(&e), vec![PARAGRAPH; 6]);
+    let shell = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
+    assert_eq!(e.doc.to_string(), loaded.strip_suffix(shell.as_str()).unwrap());
+    assert_eq!(kinds(&e), vec![PARAGRAPH; 5]);
     assert_eq!(e.undo(), None);
 }
 
-/// The schema accepts a TABLE with no ROW, and `set_block_kind` makes one
-/// from any paragraph, so the repair must not undo a peer's choice.
+/// A TABLE holding no row lays nothing out, and as a TABLE nothing draws
+/// what else it holds, so the repair leaves a paragraph in its place. Two
+/// peers each deleting one of a table's last two rows leave one.
 #[test]
-fn repair_keeps_a_table_left_with_no_rows() {
+fn repair_makes_a_table_left_with_no_rows_a_paragraph() {
     let mut e = Editor::new();
     e.load("x\ny", 0);
     e.insert_table(3, 1, 1, 0, 0.0);
@@ -765,18 +769,45 @@ fn repair_keeps_a_table_left_with_no_rows() {
             e.blocks.set_kind(p, PARAGRAPH);
         }
     }
-    assert!(e.validate());
+    assert!(e.validate() && !e.tables_valid());
     let steps = e.repair_structure(None);
-    assert_eq!(steps, vec![]);
-    assert_eq!(e.blocks.kind_at(tables[0]), Some(TABLE));
-    assert_eq!(e.blocks.kind_at(tables[1]), Some(TABLE));
-    assert!(e.validate());
+    assert!(!steps.is_empty());
+    let p = PARAGRAPH;
+    assert_eq!(kinds(&e), vec![p, p, TABLE, ROW, CELL, p, p]);
+    assert!(e.validate() && e.tables_valid());
+
+    // With every row gone, tokens and all, a retag is enough.
+    let (mut server, mut a, mut b) = pair("x");
+    a.insert_table(a.len(), 2, 1, 1, 1.0);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    let t = a.blocks.in_range(0, a.len())[1].0;
+    a.table_delete_row(t, 0, 1, 2.0);
+    b.table_delete_row(t, 1, 2, 2.0);
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, 1);
+    assert_eq!(a.doc.to_string(), b.doc.to_string());
+    assert_eq!(kinds(&a), vec![p, p]);
+    assert!(a.validate() && a.tables_valid());
+    // Each undo puts its row back, and the first makes the block a table again.
+    a.undo();
+    sync(&mut a, &mut server, 1);
+    sync(&mut b, &mut server, 2);
+    assert_eq!(kinds(&b), vec![p, TABLE, ROW, CELL, p]);
+    b.undo();
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, 1);
+    assert_eq!(a.doc.to_string(), b.doc.to_string());
+    assert_eq!(kinds(&a), vec![p, TABLE, ROW, CELL, p, ROW, CELL, p]);
+    assert!(a.validate() && a.tables_valid());
 }
 
-/// A window that holds both a stranded ROW and a rowless TABLE retags only
-/// the ROW.
+/// The kind repair of a window: a stranded ROW that holds text and a TABLE
+/// that holds no block both become paragraphs, and a text block whose
+/// first content is a ROW becomes the TABLE it was.
 #[test]
-fn kind_repair_leaves_a_rowless_table_in_its_window_alone() {
+fn kind_repair_retags_stranded_rows_and_blockless_tables() {
     let mut e = Editor::new();
     e.load("x\ny\nz", 0);
     let opens = {
@@ -785,23 +816,28 @@ fn kind_repair_leaves_a_rowless_table_in_its_window_alone() {
         p
     };
     assert_eq!(opens.len(), 3);
+    // `set_block_kind` no longer makes a table of a text block.
     e.set_block_kind(opens[1] + 1, opens[1] + 1, TABLE, 1, 1.0);
-    assert_eq!(e.blocks.kind_at(opens[1]), Some(TABLE));
+    assert_eq!(e.blocks.kind_at(opens[1]), Some(PARAGRAPH));
+    e.blocks.set_kind(opens[1], TABLE);
     e.blocks.set_kind(opens[2], ROW);
     assert!(!e.validate());
-    let row_retag = vec![(opens[2], PARAGRAPH, ROW)];
-    assert_eq!(e.kind_repair_in(Some((0, e.len()))), row_retag);
+    let retags = vec![(opens[1], PARAGRAPH, TABLE), (opens[2], PARAGRAPH, ROW)];
+    assert_eq!(e.kind_repair_in(Some((0, e.len()))), retags);
     let steps = e.repair_structure(None);
-    assert_eq!(
-        steps,
-        vec![Step::Block {
-            open_pos: opens[2],
-            kind: PARAGRAPH,
-            prev: ROW
-        }]
-    );
-    assert_eq!(e.blocks.kind_at(opens[1]), Some(TABLE));
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|s| matches!(s, Step::Block { kind: PARAGRAPH, .. })));
+    assert_eq!(kinds(&e), vec![PARAGRAPH; 3]);
     assert!(e.validate());
+
+    let mut e = Editor::new();
+    e.load("x", 0);
+    e.insert_table(e.len(), 1, 1, 1, 1.0);
+    let t = e.blocks.in_range(0, e.len())[1].0;
+    e.blocks.set_kind(t, crate::block::QUOTE);
+    assert!(!e.validate());
+    assert_eq!(e.kind_repair_in(None), vec![(t, TABLE, crate::block::QUOTE)]);
+    assert_eq!(e.structure_repair(), None, "the row stays a row");
 }
 
 proptest! {
@@ -999,35 +1035,260 @@ fn a_table_nested_past_max_depth_is_refused_in_a_run() {
     run("abababababxyzabab", 1, ops);
 }
 
-/// Each 1x1 table lands in the previous one's cell paragraph, four levels
-/// further down, until one would put its paragraph past MAX_DEPTH. That one
-/// changes nothing, while a cell one level shallower still takes a table.
+/// Each 1x1 table lands in the previous one's cell, before the paragraph
+/// the caret is in, three levels further down, until one would put its
+/// paragraph past MAX_DEPTH. That one changes nothing, while a cell one
+/// table shallower still takes a table.
 #[test]
 fn insert_table_refuses_to_nest_past_max_depth() {
     let mut e = Editor::new();
     e.load("x", 0);
     let mut at = 1;
-    while e.depth_at(at) + TABLE_DEPTH <= MAX_DEPTH {
+    let mut tables = 0;
+    loop {
+        let before = e.doc.to_string();
+        let sent = e.collab.unconfirmed.len();
         e.insert_table(at, 1, 1, 1, 1.0);
-        assert!(e.validate());
-        // TABLE, ROW, CELL and PARAGRAPH open at `at..at + 4`.
-        at += TABLE_DEPTH;
+        assert!(e.validate() && e.tables_valid());
+        if e.doc.to_string() == before {
+            assert_eq!(e.collab.unconfirmed.len(), sent);
+            break;
+        }
+        tables += 1;
+        // TABLE, ROW, CELL and PARAGRAPH open at `at - 1..at + 3`.
+        at += 3;
     }
-    assert_eq!(e.depth_at(at), 13);
+    // Cell paragraphs 4, 7, 10, 13 and 16 blocks deep.
+    assert_eq!(tables, 5);
+    assert_eq!(e.depth_at(at), MAX_DEPTH);
     let before = e.doc.to_string();
-    let sent = e.collab.unconfirmed.len();
-    e.insert_table(at, 1, 1, 1, 2.0);
-    assert_eq!(e.doc.to_string(), before);
-    assert_eq!(e.collab.unconfirmed.len(), sent);
-    assert!(e.validate());
 
-    // Just past the deepest paragraph's close, inside its cell.
-    let in_cell = at + 1;
-    assert_eq!(e.depth_at(in_cell), 12);
-    e.insert_table(in_cell, 1, 1, 1, 3.0);
+    // The paragraph next to the deepest table, in the cell that holds it.
+    let shallower = e
+        .blocks(0, e.block_count())
+        .into_iter()
+        .find(|b| b.kind == PARAGRAPH && b.depth + 1 == MAX_DEPTH - 3)
+        .unwrap();
+    e.insert_table(shallower.pos, 1, 1, 1, 3.0);
     assert_ne!(e.doc.to_string(), before);
     assert!(e.validate());
     assert!(e.tables_valid());
     assert!(e.undo().is_some());
     assert_eq!(e.doc.to_string(), before);
+}
+
+/// Position of `needle` in the raw doc, plus `off`.
+fn at(e: &Editor, needle: &str, off: usize) -> usize {
+    let raw = e.doc.to_string();
+    let byte = raw.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {raw:?}"));
+    raw[..byte].encode_utf16().count() + off
+}
+
+/// "abc" + a 1x2 table + "def" in one paragraph, as editors from before
+/// tables were kept out of text blocks built it. The last open before a
+/// caret in "def" is the last cell's paragraph.
+#[test]
+fn a_caret_in_text_after_a_nested_table_acts_on_the_block_around_both() {
+    let mut e = Editor::new();
+    e.load("abcdef", 1);
+    e.insert_table_nested(4, 1, 2, 1, 1.0);
+    let p = PARAGRAPH;
+    assert_eq!(kinds(&e), vec![p, TABLE, ROW, CELL, p, CELL, p]);
+    let d = at(&e, "def", 0);
+    // `block_at` stays the last open before the caret, which the views
+    // bisect over, so here it still names the last cell's paragraph.
+    assert_eq!(e.block_at(d + 1), 6);
+
+    e.set_block_kind(d + 1, d + 1, crate::block::H1, 1, 2.0);
+    assert_eq!(kinds(&e), vec![crate::block::H1, TABLE, ROW, CELL, p, CELL, p]);
+    e.set_block_attr(d + 1, d + 1, "align", Some("center"), 1, 3.0);
+    assert_eq!(e.block_attrs(0).get("align").map(String::as_str), Some("center"));
+    for i in 1..e.block_count() {
+        assert!(e.block_attrs(i).is_empty(), "block {i}");
+    }
+    // One press each, back to the plain paragraph.
+    e.undo().unwrap();
+    e.undo().unwrap();
+    assert_eq!(kinds(&e), vec![p, TABLE, ROW, CELL, p, CELL, p]);
+    assert!(e.block_attrs(0).is_empty());
+
+    // A range from "abc" into "def" still reaches the cells' paragraphs.
+    e.set_block_kind(2, d + 1, crate::block::QUOTE, 1, 4.0);
+    let q = crate::block::QUOTE;
+    assert_eq!(kinds(&e), vec![q, TABLE, ROW, CELL, q, CELL, q]);
+}
+
+fn nested(depth: usize) -> String {
+    format!(
+        "{}{}",
+        SENTINEL_OPEN.to_string().repeat(depth),
+        SENTINEL_CLOSE.to_string().repeat(depth)
+    )
+}
+
+fn deepest(e: &Editor) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for ch in e.doc.to_string().chars() {
+        match ch {
+            SENTINEL_OPEN => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            SENTINEL_CLOSE => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+#[test]
+fn a_batch_that_nests_blocks_past_the_limit_is_refused_whole() {
+    use crate::collab::Batch;
+    let insert = |len: usize, at: usize, text: &str| {
+        Step::Replace(ChangeSet::replace(len, at, at, text).with_insert_author(2))
+    };
+    let batch = |changes| Batch { author: 2, changes };
+    let mut e = Editor::new();
+    e.load("abc", 1);
+    e.collab_join(0);
+    let before = e.doc_hash();
+
+    // 40 levels in one insert is wrong whatever the document.
+    let crafted = vec![insert(e.len(), 3, &nested(40))];
+    assert!(crate::validate::validate_shape(&crafted).is_err());
+    let err = e.try_collab_receive(batch(crafted), false, &[]).unwrap_err();
+    assert!(err.reason.contains("deep"), "{err}");
+    assert_eq!((e.doc_hash(), e.collab_version()), (before, 0));
+
+    // Three inserts of 6 levels, each inside the one before, pass alone and
+    // only nest too deep in the document.
+    let stacked: Vec<Step> = (0..3)
+        .map(|i| insert(e.len() + 12 * i, 3 + 6 * i, &nested(6)))
+        .collect();
+    assert!(crate::validate::validate_shape(&stacked).is_ok());
+    let err = e.try_collab_receive(batch(stacked.clone()), false, &[]).unwrap_err();
+    assert_eq!(err.step, 2, "{err}");
+    assert_eq!((e.doc_hash(), e.collab_version()), (before, 0));
+    // Pending local text does not change what the batch is checked against.
+    e.apply_edit(1, 1, "zz", 1, 1.0, None);
+    assert!(e.try_collab_receive(batch(stacked), false, &[]).is_err());
+    assert_eq!(e.text_content(0, e.len()), "zzabc");
+
+    // Exactly the limit is fine.
+    let mut e = Editor::new();
+    e.load("abc", 1);
+    let at_limit = vec![insert(e.len(), 3, &nested(MAX_DEPTH - 1))];
+    e.try_collab_receive(batch(at_limit), false, &[]).unwrap();
+    assert_eq!(deepest(&e), MAX_DEPTH);
+}
+
+#[test]
+fn a_batch_that_tags_a_row_or_cell_outside_its_container_is_refused() {
+    use crate::collab::Batch;
+    let batch = |changes| Batch { author: 2, changes };
+    let tag = |open_pos, kind| Step::Block {
+        open_pos,
+        kind,
+        prev: PARAGRAPH,
+    };
+    let mut e = Editor::new();
+    e.load("abc\ndef", 1);
+    e.collab_join(0);
+    let before = e.doc_hash();
+    let second = at(&e, "def", 0) - 1;
+    for kind in [ROW, CELL] {
+        let err = e
+            .try_collab_receive(batch(vec![tag(second, kind)]), false, &[])
+            .unwrap_err();
+        assert!(err.reason.contains("not directly in"), "{err}");
+        assert_eq!((e.doc_hash(), e.collab_version()), (before, 0));
+    }
+    // A tag the same batch takes back, as a sender's own repair does, is fine.
+    let repaired = vec![tag(second, ROW), tag(second, PARAGRAPH)];
+    e.try_collab_receive(batch(repaired), false, &[]).unwrap();
+    assert_eq!(e.doc_hash(), before);
+
+    // So is every batch the table ops make, on the authority's own replica.
+    let mut peer = Editor::new();
+    peer.load("abc\ndef", 1);
+    peer.collab_join(2);
+    let ship = |peer: &mut Editor, e: &mut Editor| {
+        let s = peer.collab_sendable().unwrap();
+        e.try_collab_receive(s.batch.clone(), false, &[]).unwrap();
+        peer.collab_receive(s.batch, true, &[]);
+    };
+    peer.insert_table(second, 2, 2, 2, 1.0);
+    ship(&mut peer, &mut e);
+    let t = second;
+    peer.table_insert_row(t, 0, true, 2, 2.0).unwrap();
+    ship(&mut peer, &mut e);
+    peer.table_insert_column(t, 1, true, 2, 3.0).unwrap();
+    ship(&mut peer, &mut e);
+    peer.table_merge_cells(t, 0, 0, 1, 1, 2, 4.0).unwrap();
+    ship(&mut peer, &mut e);
+    peer.table_split_cell(t, 0, 0, 2, 5.0).unwrap();
+    ship(&mut peer, &mut e);
+    peer.undo().unwrap();
+    ship(&mut peer, &mut e);
+    peer.table_delete_row(t, 1, 2, 6.0).unwrap();
+    ship(&mut peer, &mut e);
+    assert_eq!(e.doc_hash(), peer.doc_hash());
+    assert!(e.validate() && e.tables_valid());
+}
+
+/// A join and a table insert between the joined paragraphs would leave the
+/// table inside the paragraph, one level deeper. At the depth limit that is
+/// one level too deep, until the rebasing side's repair lifts it out, and
+/// the authority must take both batches.
+#[test]
+fn a_join_around_a_table_at_the_depth_limit_stays_within_it() {
+    for joiner_first in [false, true] {
+        let (mut server, mut a, mut b) = pair("abc\ndef");
+        // Every accepted batch, checked as the authority checks it.
+        let mut authority = Editor::new();
+        authority.load("abc\ndef", 0);
+        let mut seen = 0u64;
+        let mut check = |server: &CollabServer| {
+            for batch in server.changes_since(seen) {
+                seen += batch.changes.len() as u64;
+                authority.try_collab_receive(batch, false, &[]).unwrap();
+            }
+        };
+        // Four tables, each in the last one's cell, then "q" and "r" in the
+        // deepest cell: a table between them reaches the limit exactly.
+        let mut slot = at(&a, "def", 0) - 1;
+        for _ in 0..4 {
+            a.insert_table(slot, 1, 1, 1, 1.0);
+            slot += 3;
+        }
+        a.apply_edit(slot + 1, slot + 1, "q\nr", 1, 2.0, None);
+        sync(&mut a, &mut server, 1);
+        sync(&mut b, &mut server, 2);
+        check(&server);
+        let r = at(&a, "r", 0);
+        assert_eq!(a.depth_at(r), MAX_DEPTH - 3);
+
+        b.insert_table(r - 1, 1, 1, 2, 3.0);
+        assert_eq!(deepest(&b), MAX_DEPTH);
+        a.apply_edit(r - 2, r, "", 1, 3.0, None);
+        assert!(a.text_content(0, a.len()).contains("qr"));
+        let (first, second) = if joiner_first { (&mut a, &mut b) } else { (&mut b, &mut a) };
+        let ids = if joiner_first { (1, 2) } else { (2, 1) };
+        sync(first, &mut server, ids.0);
+        check(&server);
+        sync(second, &mut server, ids.1);
+        check(&server);
+        sync(first, &mut server, ids.0);
+        assert_eq!(a.doc.to_string(), b.doc.to_string());
+        assert_eq!(a.doc_hash(), authority.doc_hash());
+        assert!(a.validate() && a.tables_valid(), "{:?}", a.doc.to_string());
+        assert_eq!(deepest(&a), MAX_DEPTH);
+        let texts: Vec<String> = a
+            .blocks(0, a.block_count())
+            .into_iter()
+            .filter(|b| b.depth + 1 == MAX_DEPTH - 3 && b.kind == PARAGRAPH)
+            .map(|b| b.text)
+            .collect();
+        assert_eq!(texts, vec!["q", "r"], "the table sits between them again");
+    }
 }

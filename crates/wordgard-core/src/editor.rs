@@ -261,42 +261,169 @@ thread_local! {
         const { std::cell::Cell::new((0, 0)) };
 }
 
+/// A block open at the scan position of `structure_repair_in`.
+struct RepairFrame {
+    /// The kind the repair leaves it with.
+    kind: BlockKind,
+    /// The parent its children see: its own kind, or for a shell the repair
+    /// drops, the kind of whatever holds the shell.
+    child_parent: Option<BlockKind>,
+    /// A ROW or CELL shell whose tokens go, so its close goes when met.
+    dropped: bool,
+    /// Whether anything, text or block, came before the scan position.
+    has_content: bool,
+    /// Just past the last ROW a TABLE holds, or the last CELL a ROW holds.
+    fit_end: Option<usize>,
+    /// Runs of text sitting directly in a TABLE or ROW past `fit_end`.
+    late_text: Vec<(usize, usize)>,
+    /// Text blocks directly in this one that the scan closed early: as
+    /// many closes still to come are theirs, not this block's.
+    closed_early: usize,
+}
+
+impl RepairFrame {
+    fn is_text(&self) -> bool {
+        !self.dropped && !matches!(self.kind, TABLE | ROW | CELL)
+    }
+}
+
 /// Running state of `structure_repair_in`.
 #[derive(Default)]
 struct RepairScan {
-    /// Ascending, coalesced where one ends where the next starts.
+    /// In the order found; `finish` sorts and coalesces them.
     edits: Vec<(usize, usize, String)>,
+    stack: Vec<RepairFrame>,
+    /// How many blocks of `stack` the repair keeps.
     depth: usize,
     /// Just past the previous sentinel: at depth 0, any gap between it and
     /// the next sentinel is text outside every block.
     prev_end: usize,
+    /// Sentinels still to pass over, which an edit already took.
+    skip: usize,
+    /// Just past a close that matched nothing.
+    after_stray_close: Option<usize>,
+    /// Where the outermost open block opens, when it directly followed such
+    /// a close: the two halves of an Enter whose block a peer deleted.
+    stray_open: Option<usize>,
+    /// Top-level blocks the scan closed early, whose own close, if it was
+    /// not the one lost, is still to come and will match nothing.
+    closed_early: usize,
 }
 
 impl RepairScan {
     fn push(&mut self, from: usize, to: usize, insert: &str) {
-        match self.edits.last_mut() {
-            Some(last) if last.1 == from => {
-                last.1 = to;
-                last.2.push_str(insert);
+        self.edits.push((from, to, insert.to_string()));
+    }
+
+    /// The text between the previous sentinel and `unit`, if any.
+    fn gap(&mut self, unit: usize) {
+        if unit <= self.prev_end {
+            return;
+        }
+        let from = self.prev_end;
+        if self.depth == 0 {
+            self.push(from, from, &SENTINEL_OPEN.to_string());
+            self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+        } else if let Some(f) = self.stack.iter_mut().rev().find(|f| !f.dropped) {
+            f.has_content = true;
+            if matches!(f.kind, TABLE | ROW) {
+                f.late_text.push((from, unit));
             }
-            _ => self.edits.push((from, to, insert.to_string())),
         }
     }
 
-    fn visit(&mut self, unit: usize, is_open: bool) {
-        if self.depth == 0 && unit > self.prev_end {
-            let prev_end = self.prev_end;
-            self.push(prev_end, prev_end, &SENTINEL_OPEN.to_string());
-            self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+    /// A text block ends where the next block opens at `unit`, instead of
+    /// holding that block. Either its close was lost, and the close it
+    /// would take instead is its container's, or it holds a block that no
+    /// text block should, and its own text would be drawn by nothing. Its
+    /// own close, when it does come, is then one too many where it lands.
+    fn close_text_before_block(&mut self, unit: usize) {
+        let Some((f, below)) = self.stack.split_last_mut() else {
+            return;
+        };
+        if !f.is_text() {
+            return;
         }
-        if is_open {
-            self.depth += 1;
-        } else if self.depth == 0 {
-            self.push(unit, unit + 1, "");
-        } else {
-            self.depth -= 1;
+        match below.iter_mut().rev().find(|p| !p.dropped) {
+            None => match self.stray_open.take() {
+                // The open half of a stray Enter with nothing typed after it.
+                Some(at) if !f.has_content => self.edits.push((at, at + 1, String::new())),
+                _ => {
+                    self.edits.push((unit, unit, SENTINEL_CLOSE.to_string()));
+                    self.closed_early += 1;
+                }
+            },
+            Some(p) => {
+                self.edits.push((unit, unit, SENTINEL_CLOSE.to_string()));
+                p.closed_early += 1;
+            }
         }
-        self.prev_end = unit + 1;
+        self.stack.pop();
+        self.depth -= 1;
+    }
+
+    /// The edits, ascending and merged where they touch, once the scan
+    /// reached `end` of a doc `len` long.
+    fn finish(mut self, end: usize, len: usize) -> Vec<(usize, usize, String)> {
+        self.gap(end);
+        let (open, close) = (SENTINEL_OPEN.to_string(), SENTINEL_CLOSE.to_string());
+        if let (Some(at), Some(f)) = (self.stray_open, self.stack.last()) {
+            if self.depth == 1 && f.is_text() && !f.has_content {
+                self.push(at, at + 1, "");
+                self.stack.pop();
+            }
+        }
+        // Innermost first. A TABLE or ROW ends after its last row or cell
+        // and lets go of whatever followed; anything else ends with the doc,
+        // as does a block around one that does.
+        let mut floor = 0usize;
+        let mut let_go: Vec<(usize, usize)> = Vec::new();
+        while let Some(f) = self.stack.pop() {
+            if f.dropped {
+                continue;
+            }
+            let natural = match f.kind {
+                TABLE | ROW => f.fit_end.unwrap_or(len),
+                _ => len,
+            };
+            floor = floor.max(natural);
+            self.push(floor, floor, &close);
+            let_go.extend(f.late_text);
+        }
+        // Text let go of by every block is outside them all.
+        for (a, b) in let_go {
+            if a >= floor {
+                self.push(a, a, &open);
+                self.push(b, b, &close);
+            }
+        }
+        // Stable, so edits at one position keep the order they were found in.
+        self.edits.sort_by_key(|e| e.0);
+        let mut out: Vec<(usize, usize, String)> = Vec::with_capacity(self.edits.len());
+        let (mut removed, mut added) = (0usize, 0usize);
+        for (from, to, insert) in self.edits {
+            added += insert.encode_utf16().count();
+            match out.last_mut() {
+                Some(last) if from <= last.1 => {
+                    removed += to.max(last.1) - last.1;
+                    last.1 = to.max(last.1);
+                    last.2.push_str(&insert);
+                }
+                _ => {
+                    removed += to - from;
+                    out.push((from, to, insert));
+                }
+            }
+        }
+        // Every block may have been an empty shell.
+        if len + added == removed {
+            let para = format!("{open}{close}");
+            match out.last_mut() {
+                Some(last) if last.1 == len => last.2.push_str(&para),
+                _ => out.push((len, len, para)),
+            }
+        }
+        out
     }
 }
 
@@ -863,6 +990,92 @@ impl Editor {
             .map_or(0, |e| e.depth + 1)
     }
 
+    /// `(open, close)` of the innermost block that holds content position
+    /// `pos`: opened before it and closed at or after it. `None` between
+    /// top-level blocks. Unlike the last open before `pos`, this is right
+    /// for text that follows a nested block ("hel" + table + "lo").
+    fn block_holding(&self, pos: usize) -> Option<(usize, usize)> {
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        index
+            .owner_from(pos.saturating_sub(1), pos)
+            .and_then(|i| index.get(i))
+            // `owner_from` falls back to a top-level block that may miss `pos`.
+            .filter(|e| e.pos < pos && pos <= e.close)
+            .map(|e| (e.pos, e.close))
+    }
+
+    /// Open position of the block a caret at `pos` is in: the one opening
+    /// at `pos`, else the innermost one holding it, else the top-level
+    /// block before it.
+    fn block_open_at(&self, pos: usize) -> Option<usize> {
+        let pos = pos.min(self.doc.len());
+        if self.blocks.kind_at(pos).is_some() {
+            return Some(pos);
+        }
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        index
+            .owner_from(pos.saturating_sub(1), pos)
+            .and_then(|i| index.get(i))
+            .map(|e| e.pos)
+    }
+
+    /// Opens of the blocks content range `[from, to)` touches, table
+    /// containers left out: the blocks its two ends are in and every block
+    /// that opens between them. Not everything from the last open before
+    /// `from` on: for a caret in text after a nested table that is the
+    /// table's last cell, not the block the caret is in.
+    fn text_blocks_touched(&self, from: usize, to: usize) -> Vec<usize> {
+        let sf = self.doc.snap(from);
+        let st = self.doc.snap(to).max(sf);
+        let last_pos = if st > sf { st - 1 } else { sf };
+        let mut opens: Vec<usize> = self.block_open_at(sf).into_iter().collect();
+        opens.extend(self.blocks.in_range(sf, st).into_iter().map(|(p, _)| p));
+        opens.extend(self.block_open_at(last_pos));
+        opens.sort_unstable();
+        opens.dedup();
+        opens.retain(|&p| !matches!(self.blocks.kind_at(p), Some(TABLE | ROW | CELL) | None));
+        opens
+    }
+
+    /// Where a caret at `pos` types, and whether that is past the end of
+    /// the table it was in. Directly in a TABLE, ROW or CELL (before a row,
+    /// between two cells, after a cell's last block) text would sit where no
+    /// view draws it, so the caret moves into the block that opens there,
+    /// else to the end of the one that just closed. After a table's last
+    /// row it moves out behind the table: a line typed at the end of a doc
+    /// that ends in a table goes below it, not into its last cell.
+    fn leaf_caret(&self, pos: usize) -> (usize, bool) {
+        let holder = self
+            .block_holding(pos)
+            .and_then(|(open, close)| Some((self.blocks.kind_at(open)?, close)));
+        let mut p = match holder {
+            Some((TABLE, close)) if pos == close => {
+                let after = close + 1;
+                let inside = self
+                    .block_holding(after)
+                    .and_then(|(open, _)| self.blocks.kind_at(open));
+                if !matches!(inside, Some(TABLE | ROW)) {
+                    return (after, true);
+                }
+                after
+            }
+            Some((TABLE | ROW | CELL, _)) => pos,
+            _ => return (pos, false),
+        };
+        if self.blocks.kind_at(p).is_some() {
+            while self.blocks.kind_at(p).is_some() {
+                p += 1;
+            }
+            return (p, false);
+        }
+        while p > 0 && self.char_at(p - 1) == Some(SENTINEL_CLOSE) {
+            p -= 1;
+        }
+        (p, false)
+    }
+
     /// Undo-direction steps that put back what deleting `[from, to)` destroys
     /// beyond its text: the kind and attributes of every block whose open
     /// token is in the range, and every mark bit and valued mark set on it. The `Replace`
@@ -935,6 +1148,26 @@ impl Editor {
     /// already are: an unmatched close goes, text outside every block gets a
     /// paragraph of its own, opens still unmatched at the end are closed
     /// there, and an empty doc gets one empty paragraph.
+    ///
+    /// It also deals with the tokens that concurrent edits leave in the
+    /// wrong place, since balancing or retagging around them would cost a
+    /// table its rows or bury blocks where no view draws them:
+    ///
+    /// - The two halves of an Enter survive a peer's delete of their block
+    ///   as a bare `close+open`. Inside a table they pair up with the
+    ///   container's own tokens: the close ends the TABLE, ROW or CELL early
+    ///   and the open starts a block that swallows the rest of it. Outside
+    ///   every block the open swallows the rest of the doc. Both halves go.
+    /// - A ROW outside a TABLE or a CELL outside a ROW that still wraps
+    ///   blocks is a shell a peer's delete left behind. Its tokens go and
+    ///   what it holds moves up a level; a blank cell goes whole. One that
+    ///   holds only text stays for `kind_repair_in` to retag.
+    /// - A text block ends where the next block opens, instead of holding
+    ///   it. A block whose close was lost would otherwise hold every block
+    ///   after it, and a table that landed in a paragraph a peer joined
+    ///   would hide the paragraph's text.
+    /// - A TABLE or ROW whose close was lost ends after its last row or
+    ///   cell, for the same reason.
     fn structure_repair(&self) -> Option<ChangeSet> {
         self.structure_repair_in(None)
     }
@@ -942,9 +1175,10 @@ impl Editor {
     /// `structure_repair` reading only `window` of the doc, or all of it for
     /// `None`. Equal to the full scan when the window is a `RepairScope`'s:
     /// the blocks before it are balanced and end at depth 0, and those after
-    /// it are balanced on their own, so past the window the full scan only
-    /// closes what the window left open, at the doc end, or wraps a trailing
-    /// gap up to the next open, which sits at the window end.
+    /// it are balanced on their own. A block the window leaves open is
+    /// closed at the doc end and so holds every block after the window,
+    /// which the scan then reads on until nothing is open, as the full scan
+    /// would see them.
     fn structure_repair_in(&self, window: Option<(usize, usize)>) -> Option<ChangeSet> {
         let len = self.doc.len();
         let mut scan = RepairScan::default();
@@ -953,7 +1187,7 @@ impl Editor {
                 let mut base = 0usize;
                 for chunk in self.doc.chunks() {
                     base = scan_sentinels(chunk, base, |unit, is_open| {
-                        scan.visit(unit, is_open);
+                        self.repair_visit(&mut scan, unit, is_open);
                         true
                     })
                     .unwrap_or(base);
@@ -962,25 +1196,56 @@ impl Editor {
             }
             Some((from, to)) => {
                 scan.prev_end = from;
+                // The full scan judges a table's close before the window
+                // with the window's first open, across any empty blocks
+                // between them (see `is_stray_split`), so that table may
+                // be the one the window's first block belongs in.
+                let is = |at: usize, ch: char| self.char_at(at) == Some(ch);
+                let mut first = from;
+                while first >= 2 && is(first - 1, SENTINEL_CLOSE) && is(first - 2, SENTINEL_OPEN) {
+                    first -= 2;
+                }
+                if first > 0 && is(first - 1, SENTINEL_CLOSE) && is(from, SENTINEL_OPEN) {
+                    let before = self.enclosing_opens(first - 1, 1).first().copied();
+                    let is_table = before.and_then(|p| self.blocks.kind_at(p)) == Some(TABLE);
+                    if is_table && self.is_stray_split(TABLE, first) {
+                        scan.push(first - 1, from + 1, "");
+                        scan.skip = 1;
+                        scan.depth = 1;
+                        scan.stack.push(RepairFrame {
+                            kind: TABLE,
+                            child_parent: Some(TABLE),
+                            dropped: false,
+                            has_content: true,
+                            fit_end: Some(first - 1),
+                            late_text: Vec::new(),
+                            closed_early: 0,
+                        });
+                    }
+                }
                 scan_sentinels(&self.doc.raw(from, to), from, |unit, is_open| {
-                    scan.visit(unit, is_open);
+                    self.repair_visit(&mut scan, unit, is_open);
                     true
                 });
-                to
+                const STEP: usize = 1 << 16;
+                let mut at = to;
+                let mut end = to;
+                while at < len && (!scan.stack.is_empty() || scan.skip > 0) {
+                    let next = self.doc.snap((at + STEP).min(len)).max(at + 1).min(len);
+                    let done = scan_sentinels(&self.doc.raw(at, next), at, |unit, is_open| {
+                        self.repair_visit(&mut scan, unit, is_open);
+                        end = unit + 1;
+                        !scan.stack.is_empty() || scan.skip > 0
+                    });
+                    if done.is_some() {
+                        end = next;
+                    }
+                    at = next;
+                }
+                end
             }
         };
-        let (open, close) = (SENTINEL_OPEN.to_string(), SENTINEL_CLOSE.to_string());
-        if scan.depth == 0 && end > scan.prev_end {
-            scan.push(scan.prev_end, scan.prev_end, &open);
-            scan.push(end, end, &close);
-        }
-        if scan.depth > 0 {
-            scan.push(len, len, &close.repeat(scan.depth));
-        }
-        if len == 0 {
-            scan.push(0, 0, &format!("{open}{close}"));
-        }
-        let edits = scan.edits;
+        let edits = scan.finish(end, len);
         if edits.is_empty() {
             return None;
         }
@@ -1006,30 +1271,300 @@ impl Editor {
         Some(ChangeSet { sections })
     }
 
+    /// One sentinel of the `structure_repair_in` scan. See `structure_repair`.
+    fn repair_visit(&self, s: &mut RepairScan, unit: usize, is_open: bool) {
+        if s.skip > 0 {
+            s.skip -= 1;
+            s.prev_end = unit + 1;
+            return;
+        }
+        s.gap(unit);
+        s.prev_end = unit + 1;
+        if !is_open {
+            let Some(top) = s.stack.last() else {
+                s.push(unit, unit + 1, "");
+                if s.closed_early > 0 {
+                    s.closed_early -= 1;
+                } else {
+                    s.after_stray_close = Some(unit + 1);
+                }
+                return;
+            };
+            if top.dropped {
+                s.stack.pop();
+                s.push(unit, unit + 1, "");
+                return;
+            }
+            if top.closed_early > 0 {
+                if let Some(top) = s.stack.last_mut() {
+                    top.closed_early -= 1;
+                }
+                s.push(unit, unit + 1, "");
+                return;
+            }
+            if matches!(top.kind, TABLE | ROW | CELL)
+                && self.char_at(unit + 1) == Some(SENTINEL_OPEN)
+                && self.is_stray_split(top.kind, unit + 1)
+            {
+                // The container stays open and takes back what the stray
+                // open would have swallowed.
+                s.push(unit, unit + 2, "");
+                s.skip = 1;
+                return;
+            }
+            let closed = s.stack.pop().map(|f| f.kind);
+            s.depth -= 1;
+            if s.depth == 0 {
+                s.stray_open = None;
+            }
+            if let Some(parent) = s.stack.iter_mut().rev().find(|f| !f.dropped) {
+                let fits = matches!(
+                    (parent.kind, closed),
+                    (TABLE, Some(ROW)) | (ROW, Some(CELL))
+                );
+                if fits {
+                    parent.fit_end = Some(unit + 1);
+                    parent.late_text.clear();
+                }
+            }
+            return;
+        }
+        let tagged = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
+        // A text block holding nothing yet whose first block is a ROW is a
+        // table: `kind_repair_in` retags it, so the row is in place.
+        let adopts = tagged == ROW && s.stack.last().is_some_and(|f| f.is_text() && !f.has_content);
+        if adopts {
+            if let Some(f) = s.stack.last_mut() {
+                f.kind = TABLE;
+                f.child_parent = Some(TABLE);
+            }
+        } else {
+            s.close_text_before_block(unit);
+        }
+        let parent = s.stack.last().and_then(|f| f.child_parent);
+        let mut kind = tagged;
+        if !schema::allowed_parent(tagged, parent) {
+            match self.next_sentinel(unit + 1) {
+                Some((close, false)) if close == unit + 1 => {
+                    s.push(unit, unit + 2, "");
+                    s.skip = 1;
+                    return;
+                }
+                Some((_, true)) => {
+                    if tagged == CELL && self.is_blank_cell(unit) {
+                        s.push(unit, unit + 4, "");
+                        s.skip = 3;
+                        return;
+                    }
+                    s.push(unit, unit + 1, "");
+                    s.stack.push(RepairFrame {
+                        kind: tagged,
+                        child_parent: parent,
+                        dropped: true,
+                        has_content: false,
+                        fit_end: None,
+                        late_text: Vec::new(),
+                        closed_early: 0,
+                    });
+                    return;
+                }
+                // Only text in it: `kind_repair_in` makes it a paragraph.
+                _ => kind = PARAGRAPH,
+            }
+        }
+        if let Some(f) = s.stack.iter_mut().rev().find(|f| !f.dropped) {
+            f.has_content = true;
+        }
+        if s.depth == 0 && s.after_stray_close == Some(unit) {
+            s.stray_open = Some(unit);
+        }
+        s.stack.push(RepairFrame {
+            kind,
+            child_parent: Some(kind),
+            dropped: false,
+            has_content: false,
+            fit_end: None,
+            late_text: Vec::new(),
+            closed_early: 0,
+        });
+        s.depth += 1;
+    }
+
+    /// The first sentinel at or after `from`, and whether it is an open.
+    fn next_sentinel(&self, from: usize) -> Option<(usize, bool)> {
+        const STEP: usize = 1024;
+        let len = self.doc.len();
+        let mut at = self.doc.snap(from);
+        while at < len {
+            let end = self.doc.snap((at + STEP).min(len)).max(at + 1).min(len);
+            let mut unit = at;
+            for ch in self.doc.raw(at, end).chars() {
+                match ch {
+                    SENTINEL_OPEN => return Some((unit, true)),
+                    SENTINEL_CLOSE => return Some((unit, false)),
+                    _ => unit += ch.len_utf16(),
+                }
+            }
+            at = end;
+        }
+        None
+    }
+
+    /// Whether the CELL opening at `open` holds just one empty, plain paragraph.
+    fn is_blank_cell(&self, open: usize) -> bool {
+        open + 4 <= self.doc.len()
+            && self.doc.raw(open + 1, open + 4)
+                == format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}{SENTINEL_CLOSE}")
+            && self.blocks.kind_at(open + 1) == Some(PARAGRAPH)
+            && self.blocks.attrs_at(open + 1).map_or(true, |a| a.is_empty())
+    }
+
+    /// Whether the close of a `closed` container and the open right after
+    /// it, at `open`, are the halves of an Enter rather than the end of one
+    /// block and the start of the next. A CELL is only ever followed by a
+    /// CELL. After a ROW or a TABLE anything may follow, so there the stray
+    /// open shows by what it swallowed: the cells or rows its container
+    /// lost. Two Enters in one deleted block leave an empty block between
+    /// the stray halves, so an empty block counts when the one right after
+    /// it does.
+    fn is_stray_split(&self, closed: BlockKind, mut open: usize) -> bool {
+        const STEP: usize = 1024;
+        let want = match closed {
+            CELL => return self.blocks.kind_at(open) != Some(CELL),
+            ROW => CELL,
+            TABLE => ROW,
+            _ => return false,
+        };
+        let len = self.doc.len();
+        loop {
+            // A block of the container's own kind is its next sibling.
+            if self.blocks.kind_at(open).unwrap_or(PARAGRAPH) == closed {
+                return false;
+            }
+            let mut depth = 0usize;
+            let mut close = None;
+            let mut at = open + 1;
+            'scan: while at < len {
+                let end = self.doc.snap((at + STEP).min(len)).max(at + 1).min(len);
+                let mut unit = at;
+                for ch in self.doc.raw(at, end).chars() {
+                    match ch {
+                        SENTINEL_OPEN => {
+                            if depth == 0 && self.blocks.kind_at(unit) == Some(want) {
+                                return true;
+                            }
+                            depth += 1;
+                        }
+                        SENTINEL_CLOSE if depth == 0 => {
+                            close = Some(unit);
+                            break 'scan;
+                        }
+                        SENTINEL_CLOSE => depth -= 1,
+                        _ => {}
+                    }
+                    unit += ch.len_utf16();
+                }
+                at = end;
+            }
+            match close {
+                Some(c) if c == open + 1 && self.char_at(c + 1) == Some(SENTINEL_OPEN) => {
+                    open = c + 1;
+                }
+                _ => return false,
+            }
+        }
+    }
+
     /// The `(open_pos, kind, prev)` retags, ascending, that make every block
     /// inside `window` (all of the doc for `None`) fit the schema once the
-    /// sentinels balance: a ROW or CELL whose parent changed becomes a
-    /// PARAGRAPH. A balancing repair that drops a close re-parents everything
-    /// after it, which no peer's own coercion saw. A TABLE left with no ROW
-    /// stays, since the schema accepts it and `set_block_kind` makes one.
+    /// sentinels balance. A balancing repair that drops a close re-parents
+    /// everything after it, which no peer's own coercion saw.
     ///
-    /// The window starts at depth 0, so each block in it sees the parents the
-    /// full scan would.
+    /// - A ROW or CELL under the wrong parent becomes a PARAGRAPH.
+    /// - A text block whose first content is a ROW becomes a TABLE: it is a
+    ///   table the next rule emptied, getting a row back from an undo.
+    /// - A TABLE holding no block becomes a PARAGRAPH. Two peers each
+    ///   deleting one of its last two rows leave it with none, and as a
+    ///   TABLE nothing draws the text typed into it meanwhile.
+    ///
+    /// Each block in the window sees the parents the full scan would: the
+    /// window starts at depth 0 or, failing that, with the blocks that hold
+    /// its start already open.
     fn kind_repair_in(&self, window: Option<(usize, usize)>) -> Vec<(usize, BlockKind, BlockKind)> {
-        // Kinds once coerced, so a retagged block is the parent its children see.
-        let mut stack: Vec<BlockKind> = Vec::new();
-        let mut retags = Vec::new();
+        struct Frame {
+            open: usize,
+            /// Once coerced, so a retagged block is the parent its children see.
+            kind: BlockKind,
+            has_content: bool,
+            has_block: bool,
+        }
+        let mut stack: Vec<Frame> = Vec::new();
+        // A window whose first block the balancing repair gave back to the
+        // table before it starts inside that table.
+        if let Some((from, _)) = window {
+            let cache = self.structure_cache();
+            let index = &cache.index;
+            let mut at = index
+                .owner_from(from.saturating_sub(1), from)
+                .filter(|&i| index.get(i).is_some_and(|e| e.pos < from && from <= e.close));
+            while let Some(i) = at {
+                let Some(e) = index.get(i) else { break };
+                stack.push(Frame {
+                    open: e.pos,
+                    kind: self.blocks.kind_at(e.pos).unwrap_or(PARAGRAPH),
+                    has_content: true,
+                    has_block: true,
+                });
+                at = (e.up > 0).then(|| i - e.up);
+            }
+            stack.reverse();
+        }
+        let mut retags: Vec<(usize, BlockKind, BlockKind)> = Vec::new();
+        let mut prev_end = window.map_or(0, |w| w.0);
         let mut visit = |unit: usize, is_open: bool| {
+            if unit > prev_end {
+                if let Some(f) = stack.last_mut() {
+                    f.has_content = true;
+                }
+            }
+            prev_end = unit + 1;
             if !is_open {
-                stack.pop();
+                if let Some(f) = stack.pop() {
+                    if f.kind == TABLE && !f.has_block {
+                        retags.push((f.open, PARAGRAPH, TABLE));
+                    }
+                }
                 return true;
             }
             let prev = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-            let kind = schema::coerce(prev, stack.last().copied());
+            let mut kind = prev;
+            if !schema::allowed_parent(prev, stack.last().map(|f| f.kind)) {
+                match stack.last_mut() {
+                    Some(p)
+                        if prev == ROW
+                            && !p.has_content
+                            && !matches!(p.kind, TABLE | ROW | CELL) =>
+                    {
+                        let was = self.blocks.kind_at(p.open).unwrap_or(PARAGRAPH);
+                        retags.push((p.open, TABLE, was));
+                        p.kind = TABLE;
+                    }
+                    _ => kind = PARAGRAPH,
+                }
+            }
+            if let Some(p) = stack.last_mut() {
+                p.has_content = true;
+                p.has_block = true;
+            }
             if kind != prev {
                 retags.push((unit, kind, prev));
             }
-            stack.push(kind);
+            stack.push(Frame {
+                open: unit,
+                kind,
+                has_content: false,
+                has_block: false,
+            });
             true
         };
         match window {
@@ -1043,7 +1578,27 @@ impl Editor {
                 scan_sentinels(&self.doc.raw(from, to), from, &mut visit);
             }
         }
-        retags
+        // A block coerced and then made a table has two entries; the tree
+        // still holds the first one's `prev`.
+        retags.sort_by_key(|r| r.0);
+        let mut out: Vec<(usize, BlockKind, BlockKind)> = Vec::with_capacity(retags.len());
+        for (open, kind, prev) in retags {
+            match out.last_mut() {
+                Some(last) if last.0 == open => last.1 = kind,
+                _ => out.push((open, kind, prev)),
+            }
+        }
+        out.retain(|r| r.1 != r.2);
+        out
+    }
+
+    /// Whether `window` of the doc (all of it for `None`) needs
+    /// `structure_repair_in`. A window that does not fit the doc does.
+    fn needs_structure_repair(&self, window: Option<(usize, usize)>) -> bool {
+        match window {
+            Some((from, to)) if from > to || to > self.doc.len() => true,
+            _ => self.structure_repair_in(window).is_some(),
+        }
     }
 
     /// Rebalance the doc after a change that no local edit normalized: a
@@ -1427,6 +1982,7 @@ impl Editor {
         // Plain content can never go there (invariant 2: every inline unit
         // lies inside >=1 block), so nudge forward into the nearest block's
         // content.
+        let mut past_table = false;
         let (from, to) = if from == to {
             let p = if self.blocks.kind_at(from).is_some() {
                 from + 1
@@ -1439,6 +1995,8 @@ impl Editor {
             } else {
                 from
             };
+            let (p, left) = self.leaf_caret(p);
+            past_table = left;
             (p, p)
         } else {
             (from, to)
@@ -1452,25 +2010,29 @@ impl Editor {
         // to some unrelated neighbour, give the surviving content its own
         // fresh block — always safe, and it only ever fires on this
         // pathological "deleted my own container out from under me" case.
-        // O(log n) equivalent of "count(OPEN) - count(CLOSE) over [0, from) is
-        // > 0": is `from` strictly inside some block's content? (see
-        // `BlockTree::open_after` — avoids an O(doc length) text scan here,
-        // which every `apply_edit` call would otherwise pay for.)
-        let inside_a_block = match self.blocks.open_at_or_before(from) {
-            Some(p) if p < from => {
-                let close = self
-                    .blocks
-                    .open_after(p)
-                    .map(|q| q - 1)
-                    .unwrap_or_else(|| self.doc.len().saturating_sub(1));
-                from <= close
+        // Directly in a TABLE, ROW or CELL, which a range that took a whole
+        // row, cell or paragraph leaves `from` in, the text needs a block as
+        // much: bare, it would be drawn by nothing, and the `close+open` of
+        // a line break in it would end the container early. The table repair
+        // then moves a block left in a TABLE or ROW out. The structure index
+        // answers in O(log n), where a text scan would cost every
+        // `apply_edit` call the doc's length.
+        let inside_a_block = built.is_empty()
+            || self
+                .block_holding(from)
+                .and_then(|(open, _)| self.blocks.kind_at(open))
+                .is_some_and(|k| !matches!(k, TABLE | ROW | CELL));
+        let line_break = format!("{SENTINEL_CLOSE}{SENTINEL_OPEN}");
+        let built = match built.strip_prefix(line_break.as_str()) {
+            // Behind the table the text starts a block anyway, so a leading
+            // line break is spent: "\nabc" adds one block there, not two.
+            Some(rest) if past_table && !inside_a_block => {
+                format!("{SENTINEL_OPEN}{rest}{SENTINEL_CLOSE}")
             }
-            _ => false,
-        };
-        let built = if !built.is_empty() && !built.starts_with(SENTINEL_OPEN) && !inside_a_block {
-            format!("{SENTINEL_OPEN}{built}{SENTINEL_CLOSE}")
-        } else {
-            built
+            _ if !built.is_empty() && !built.starts_with(SENTINEL_OPEN) && !inside_a_block => {
+                format!("{SENTINEL_OPEN}{built}{SENTINEL_CLOSE}")
+            }
+            _ => built,
         };
         let ins_len = built.encode_utf16().count();
         // Resolve insert marks against the *pre-edit* doc.
@@ -1759,32 +2321,17 @@ impl Editor {
     }
 
     /// The kind of the block immediately enclosing the block whose open
-    /// sentinel is at `open_pos` (`None` if `open_pos` is top-level). Scans
-    /// the rope's sentinel nesting once — same technique `validate` uses —
-    /// rather than tracking parent pointers in `BlockTree`, since this is
-    /// only needed off the `set_block_kind` normalization path, not the hot
-    /// edit path.
+    /// sentinel is at `open_pos` (`None` if `open_pos` is top-level).
     fn parent_kind_at(&self, open_pos: usize) -> Option<BlockKind> {
-        let text = self.doc.to_string();
-        let mut unit = 0usize;
-        let mut kind_stack: Vec<BlockKind> = Vec::new();
-        for ch in text.chars() {
-            if unit == open_pos {
-                return kind_stack.last().copied();
-            }
-            match ch {
-                SENTINEL_OPEN => {
-                    let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-                    kind_stack.push(kind);
-                }
-                SENTINEL_CLOSE => {
-                    kind_stack.pop();
-                }
-                _ => {}
-            }
-            unit += ch.len_utf16();
+        let cache = self.structure_cache();
+        let index = &cache.index;
+        let i = index.index_of(open_pos)?;
+        let up = index.get(i)?.up;
+        if up == 0 {
+            return None;
         }
-        None
+        let parent = index.get(i - up)?.pos;
+        self.blocks.kind_at(parent)
     }
 
     /// Set the block `kind` for every block touched by content range
@@ -1793,13 +2340,11 @@ impl Editor {
     /// independently through concurrent splits/edits, all in one undo group
     /// so a multi-block set is still one `undo()` press.
     ///
-    /// The requested `kind` is normalized against the block's actual parent
-    /// via [`schema::coerce`] before being applied — relabeling a block to
-    /// `ROW`/`CELL` when its actual parent isn't the required `TABLE`/`ROW`
-    /// falls back to `PARAGRAPH` instead of producing a schema-invalid doc.
-    /// This is the L6 lane contract's "invalid edits normalize, never
-    /// reject mid-collab": the call always succeeds and always leaves the
-    /// doc schema-valid, just possibly not at the literal kind requested.
+    /// TABLE, ROW and CELL are not kinds a block can be relabeled to: only
+    /// `insert_table` and the table ops build them, with the tokens a table
+    /// needs. Asking for one sets PARAGRAPH, so the call always leaves the
+    /// doc schema-valid, just possibly not at the literal kind requested. A
+    /// kind past [`crate::block::MAX_KIND`] is ignored.
     pub fn set_block_kind(
         &mut self,
         from: usize,
@@ -1809,22 +2354,10 @@ impl Editor {
         time_ms: f64,
     ) {
         self.begin_undo_group();
-        let first_open = self.set_block_kind_inner(from, to, kind, author, time_ms);
-        if matches!(kind, ROW | CELL) {
-            // A block made a row or cell can leave its table ragged. The
-            // repair starts at the first block relabeled, which can sit
-            // before `from` in a table that does not hold `from`: a caret
-            // in a block's text after a nested table resolves to the last
-            // block that table holds.
-            let (from, to) = (self.doc.snap(from), self.doc.snap(to).max(self.doc.snap(from)));
-            let from = first_open.map_or(from, |o| o.min(from));
-            self.repair_tables_local(from, to, author, time_ms);
-        }
+        self.set_block_kind_inner(from, to, kind, author, time_ms);
         self.end_undo_group();
     }
 
-    /// Returns the open of the first block the range resolved to, whether
-    /// or not its kind changed.
     fn set_block_kind_inner(
         &mut self,
         from: usize,
@@ -1832,36 +2365,33 @@ impl Editor {
         kind: BlockKind,
         author: AuthorId,
         time_ms: f64,
-    ) -> Option<usize> {
+    ) {
+        // Every peer refuses a kind it does not know (`validate_batch`), so
+        // storing one would leave this editor alone with it.
+        if kind > crate::block::MAX_KIND {
+            return;
+        }
+        // TABLE, ROW and CELL come from `insert_table` and the table ops,
+        // with the tokens they need. A text block relabeled as one keeps its
+        // text where no table draws it, so the request falls back to
+        // PARAGRAPH, as a ROW or CELL under the wrong parent always did.
+        let kind = if matches!(kind, TABLE | ROW | CELL) {
+            PARAGRAPH
+        } else {
+            kind
+        };
         let sf = self.doc.snap(from);
-        let st = self.doc.snap(to).max(sf);
-        let first_open = self.blocks.open_at_or_before(sf)?;
-        let last_pos = if st > sf { st - 1 } else { sf };
-        let last_open = self
-            .blocks
-            .open_at_or_before(last_pos)
-            .unwrap_or(first_open)
-            .max(first_open);
-
         // Table containers are skipped: relabeling a TABLE or ROW orphans the
         // ROW/CELL children whose schema rule names that parent, and a range
         // that covers only part of a table would leave it schema-invalid. The
         // paragraphs inside cells are still relabeled.
-        let touched: Vec<usize> = self
-            .blocks
-            .in_range(first_open, last_open + 1)
-            .into_iter()
-            .filter(|&(_, k)| !matches!(k, TABLE | ROW | CELL))
-            .map(|(p, _)| p)
-            .collect();
+        let touched = self.text_blocks_touched(from, to);
 
         let mut changed = false;
         for open_pos in touched {
             let prev = self.blocks.kind_at(open_pos).unwrap_or(PARAGRAPH);
-            let parent = self.parent_kind_at(open_pos);
-            let kind = schema::coerce(kind, parent);
             if prev == kind {
-                continue; // no-op guard: skip a step whose prev == kind (post-coercion)
+                continue; // no-op guard: skip a step whose prev == kind
             }
             if !changed {
                 self.history.clear_redo();
@@ -1884,7 +2414,6 @@ impl Editor {
             self.last_time = time_ms;
             self.push_log_block(sf, kind, author, time_ms);
         }
-        Some(first_open)
     }
 
     /// Set (`Some`) or remove (`None`) block attribute `key` (see
@@ -1905,24 +2434,7 @@ impl Editor {
         if !block_attr_allowed(key, value) {
             return;
         }
-        let sf = self.doc.snap(from);
-        let st = self.doc.snap(to).max(sf);
-        let Some(first_open) = self.blocks.open_at_or_before(sf) else {
-            return;
-        };
-        let last_pos = if st > sf { st - 1 } else { sf };
-        let last_open = self
-            .blocks
-            .open_at_or_before(last_pos)
-            .unwrap_or(first_open)
-            .max(first_open);
-        let touched: Vec<usize> = self
-            .blocks
-            .in_range(first_open, last_open + 1)
-            .into_iter()
-            .filter(|&(_, k)| !matches!(k, TABLE | ROW | CELL))
-            .map(|(p, _)| p)
-            .collect();
+        let touched = self.text_blocks_touched(from, to);
         self.begin_undo_group();
         for open_pos in touched {
             self.set_block_attr_inner(open_pos, key, value, author, time_ms);
@@ -2000,6 +2512,12 @@ impl Editor {
     /// `end_undo_group`) so a single `undo()` removes the whole table, not
     /// one press per block. A table whose cell paragraphs would nest past
     /// [`MAX_DEPTH`] is not inserted.
+    ///
+    /// The table always lands between blocks, at top level or in a cell: a
+    /// table inside a paragraph hides that paragraph's text from every view
+    /// and export. At the start or end of a block's text it goes before or
+    /// after the block; in the middle the block is split around it, as Enter
+    /// would; among a table's rows or cells it goes after that table.
     pub fn insert_table(
         &mut self,
         pos: usize,
@@ -2014,7 +2532,84 @@ impl Editor {
         result
     }
 
+    /// The block boundary a table asked for at `pos` goes to (see
+    /// [`Editor::insert_table`]), splitting the text block around `pos` when
+    /// it has to. `None` when the table would nest too deep, before
+    /// anything changed.
+    fn table_slot(&mut self, mut pos: usize, author: AuthorId, time_ms: f64) -> Option<usize> {
+        let mut split = false;
+        while let Some((open, close)) = self.block_holding(pos) {
+            match self.blocks.kind_at(open) {
+                Some(CELL) => break,
+                // Between rows or cells: out of the row, then out of the table.
+                Some(TABLE | ROW) => pos = close + 1,
+                // A text block nested in another, or holding a block at
+                // `pos`, is a shape only docs from before tables kept out
+                // of text blocks have. A break there would leave the table
+                // in the outer block or split the nested one, so step out.
+                _ if self.in_text_block(open) || self.blocks.kind_at(pos).is_some() => {
+                    pos = close + 1
+                }
+                _ if pos == open + 1 => pos = open,
+                _ if pos == close => pos = close + 1,
+                _ => {
+                    split = true;
+                    break;
+                }
+            }
+        }
+        // A table in a deep enough cell would put its paragraphs past
+        // MAX_DEPTH, and no repair flattens nesting, so the doc would stay
+        // invalid. Refuse it the way an empty change is refused: no step, no
+        // history entry. A split leaves the table beside the block `pos` is
+        // in, one level up.
+        let depth = self.depth_at(pos) - split as usize;
+        if depth + TABLE_DEPTH > MAX_DEPTH {
+            return None;
+        }
+        if split {
+            self.apply_edit_inner(pos, pos, "\n", author, time_ms, None, None)?;
+            // Between the close and the open the break put at `pos`.
+            pos += 1;
+        }
+        Some(pos)
+    }
+
     fn insert_table_inner(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        let Some(pos) = self.table_slot(self.doc.snap(pos), author, time_ms) else {
+            return self.doc.len();
+        };
+        self.insert_table_at(pos, rows, cols, author, time_ms)
+    }
+
+    /// A table nested wherever `pos` is, as `insert_table` built them before
+    /// it kept tables out of text blocks. Peers on that version, and logs
+    /// written by it, still produce the shape.
+    #[cfg(test)]
+    pub(crate) fn insert_table_nested(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
+        self.begin_undo_group();
+        let pos = self.doc.snap(pos);
+        let result = self.insert_table_at(pos, rows, cols, author, time_ms);
+        self.end_undo_group();
+        result
+    }
+
+    /// The skeleton and kinds of a `rows` x `cols` table, exactly at `pos`.
+    fn insert_table_at(
         &mut self,
         pos: usize,
         rows: usize,
@@ -2024,14 +2619,6 @@ impl Editor {
     ) -> usize {
         let rows = rows.max(1);
         let cols = cols.max(1);
-        let pos = self.doc.snap(pos);
-        // A table in a deep enough cell would put its paragraphs past
-        // MAX_DEPTH, and no repair flattens nesting (it only rebalances
-        // sentinels and retags kinds), so the doc would stay invalid. Refuse
-        // it the way an empty change is refused: no step, no history entry.
-        if self.depth_at(pos) + TABLE_DEPTH > MAX_DEPTH {
-            return self.doc.len();
-        }
 
         let mut built = String::new();
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
@@ -2524,7 +3111,10 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Index of the block containing content position `pos`.
+    /// Index of the last block that opens at or before content position
+    /// `pos`, which is the block holding it unless `pos` is in a block's
+    /// text after a block nested in it. Never decreases as `pos` grows:
+    /// the views find a block's start by bisecting over it.
     pub fn block_at(&self, pos: usize) -> usize {
         let cache = self.structure_cache();
         let open = self.blocks.open_at_or_before(pos.min(self.doc.len()));
@@ -2828,7 +3418,13 @@ impl Editor {
         positions: &[usize],
     ) -> Result<Vec<usize>, crate::validate::StepError> {
         if !own && !batch.changes.is_empty() {
-            crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+            if self.collab.unconfirmed.is_empty() {
+                // The doc is the batch's base, so its kinds are the base's
+                // too. The authority always checks here.
+                crate::validate::validate_batch_in(&self.doc, &self.blocks, &batch.changes)?;
+            } else {
+                crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+            }
         }
         // With nothing unconfirmed the batch lands with no repair, so its
         // own scope says whether it left the doc unbalanced. The doc is the
@@ -2841,9 +3437,9 @@ impl Editor {
             .map(|s| s.map(|s| (s.from, (s.to as isize + s.delta) as usize)));
         let mapped = self.collab_receive_checked(batch, own, positions);
         if let Some(window) = window {
-            self.remote_unbalanced = !crate::validate::balanced_in(&self.doc, window);
+            self.remote_unbalanced = self.needs_structure_repair(window);
         } else if self.remote_unbalanced {
-            self.remote_unbalanced = !crate::validate::balanced_in(&self.doc, None);
+            self.remote_unbalanced = self.needs_structure_repair(None);
         }
         Ok(mapped)
     }
@@ -2902,6 +3498,14 @@ impl Editor {
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
         let mut splice: Option<BlockSplice> = None;
         for step in r_applied {
+            // A retag to or from a table part can strand a ROW or CELL
+            // without moving a token. No editor sends one on its own, but a
+            // peer's batch is not checked for it while steps are pending.
+            if let Step::Block { open_pos, kind, .. } = &step {
+                let was = self.blocks.kind_at(*open_pos);
+                may_unbalance |= matches!(*kind, TABLE | ROW | CELL)
+                    || matches!(was, Some(TABLE | ROW | CELL));
+            }
             let (filled, step_splice) = self.apply_step_remote_spliced(step, batch.author);
             if let Some(s) = step_splice {
                 splice = Some(compose_splice(splice, s));
@@ -3451,7 +4055,7 @@ mod tests {
         let mut e = Editor::new();
         e.load("hello", 1);
         e.set_block_kind(1, 1, kind, 1, 1.0);
-        e.insert_table(3, 1, 1, 1, 2.0);
+        e.insert_table_nested(3, 1, 1, 1, 2.0);
         let cell_par = e.blocks.nth(4).unwrap();
         e.set_block_kind(cell_par + 1, cell_par + 1, crate::block::ORDERED, 1, 3.0);
         let o = crate::block::ORDERED;
@@ -3492,7 +4096,10 @@ mod tests {
         e.apply_edit(cell_par + 2, cell_par + 2, "\n", 1, 5.0, None);
         assert!(e.check_invariants());
         let o = crate::block::ORDERED;
-        assert_eq!(kinds(&e), vec![QUOTE, TABLE, ROW, CELL, o, o]);
+        // The edit's table repair also moved the table out of the quote,
+        // which keeps "hel" and gives "lo" a block of its own.
+        assert_eq!(kinds(&e), vec![QUOTE, TABLE, ROW, CELL, o, o, QUOTE]);
+        assert!(e.tables_valid());
     }
 
     #[test]
@@ -3678,7 +4285,7 @@ mod tests {
         // Insert the table right after the existing content's open token, so
         // it sits inside the doc's own paragraph — exercising the "deleted
         // container mid-content" path, not just a clean top-level table.
-        e.insert_table(1, 2, 2, 1, 1.0);
+        e.insert_table_nested(1, 2, 2, 1, 1.0);
         assert!(e.check_invariants());
 
         // Locate the table's balanced OPEN..CLOSE span by scanning the raw
@@ -4281,10 +4888,12 @@ mod tests {
         let mut e = Editor::new();
         e.load("x", 1);
         let before = e.len();
+        // At the start of the paragraph's text the table goes before it.
         e.insert_table(1, 1, 1, 1, 1.0);
+        assert_eq!(kinds(&e), vec![TABLE, ROW, CELL, PARAGRAPH, PARAGRAPH]);
         let table_len = e.len() - before;
         e.undo().unwrap();
-        assert_eq!(e.redo(), Some(1 + table_len));
+        assert_eq!(e.redo(), Some(table_len));
     }
 
     #[test]

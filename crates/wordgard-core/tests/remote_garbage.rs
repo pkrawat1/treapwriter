@@ -217,3 +217,39 @@ fn a_batch_is_checked_against_the_authority_doc_under_local_edits() {
     a.try_collab_receive(batch, false, &[]).unwrap();
     assert_eq!(a.text_content(0, a.len()), "😀😀y");
 }
+
+/// Found by the proptest above at 3000 cases. A peer's batch that tags a
+/// block ROW outside any table is refused by an editor with nothing
+/// pending, which holds the kinds the batch was built on. One with pending
+/// steps cannot check that, so it takes the batch and must repair the
+/// stranded row at once: left in place, the next scoped repair elsewhere
+/// would disagree with a full scan.
+#[test]
+fn a_row_tag_outside_a_table_is_refused_or_repaired_on_arrival() {
+    let fresh = || {
+        let mut e = Editor::new();
+        e.load("", 9);
+        e.insert_table(1, 2, 2, 9, 0.0);
+        e.collab_join(0);
+        e
+    };
+    // The paragraph after the 22 units of the table.
+    let stray = Batch {
+        author: 2,
+        changes: vec![Step::Block { open_pos: 22, kind: 12, prev: 0 }],
+    };
+    let mut idle = fresh();
+    let before = snapshot(&idle);
+    assert!(idle.try_collab_receive(stray.clone(), false, &[]).is_err());
+    assert_eq!(snapshot(&idle), before);
+
+    let mut busy = fresh();
+    busy.apply_edit(0, 0, "a", 1, 0.0, None);
+    busy.try_collab_receive(stray, false, &[]).unwrap();
+    assert!(busy.check_invariants() && busy.tables_valid());
+    let n = busy.len();
+    busy.apply_edit(n / 2, n / 2, "q", 1, 1.0, None);
+    busy.undo();
+    assert!(busy.check_invariants() && busy.tables_valid());
+    assert_eq!(busy.text_content(0, busy.len()), "a");
+}

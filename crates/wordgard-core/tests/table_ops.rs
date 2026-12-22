@@ -396,7 +396,9 @@ fn concurrent_row_delete_and_typing_in_it_keep_the_typing() {
     assert_eq!(a.doc_hash(), b.doc_hash());
     assert!(a.tables_valid() && a.check_invariants());
     assert!(a.text_content(0, a.len()).contains("typed"));
-    assert_eq!(grid(&a, t).rows.len(), 1);
+    // The typed text keeps a row of its own where the deleted one was.
+    assert_eq!(texts(&a, t)[0], vec![Some("typed".into()), Some(String::new())]);
+    assert_eq!(grid(&a, t).rows.len(), 2);
 }
 
 #[test]
@@ -411,29 +413,348 @@ fn concurrent_merge_and_column_delete_converge_on_a_valid_table() {
     assert!(a.tables_valid() && a.check_invariants());
 }
 
-/// Found by `clients_converge_with_undo_redo_and_open_groups` at 3000 cases.
-/// A table inserted mid-paragraph leaves that paragraph's text after it, and
-/// a caret there resolves to the last block the table holds. Here that is a
-/// paragraph sitting directly in the TABLE, which the schema lets become a
-/// ROW, so the table must be repaired even though the caret is outside it.
-#[test]
-fn row_kind_set_from_text_after_a_nested_table_leaves_it_valid() {
-    let mut e = Editor::new();
-    e.load("ab", 7);
-    let b_at = |e: &Editor| e.text(0, e.len()).encode_utf16().position(|u| u == 'b' as u16);
-    let at = b_at(&e).unwrap();
-    e.insert_table(at, 2, 2, A, 0.0);
-    let g = grid(&e, at);
-    // Typing over the whole second row leaves its text straight in the TABLE.
-    let row = &g.rows[1];
-    e.apply_edit(row.open, row.close + 1, "z", A, 1.0, None);
-    let g = grid(&e, at);
-    assert_eq!(g.rows.len(), 1);
-    assert!(e.tables_valid() && e.check_invariants());
+/// The doc with `(kind:` for each open token and `)` for each close.
+fn dump(e: &Editor) -> String {
+    let mut out = String::new();
+    let mut block = 0;
+    for ch in e.text(0, e.len()).chars() {
+        match ch {
+            '\u{fdd0}' => {
+                out.push_str(&format!("({}:", e.block_kind(block)));
+                block += 1;
+            }
+            '\u{fdd1}' => out.push(')'),
+            c => out.push(c),
+        }
+    }
+    out
+}
 
-    let after = g.close + 1;
-    assert_eq!(b_at(&e), Some(after));
-    e.set_block_kind(after, after, wordgard_core::block::ROW, A, 2.0);
-    assert!(e.check_invariants());
-    assert!(e.tables_valid(), "ragged table: {:?}", e.text(0, e.len()));
+/// Position of `needle` in the raw text, plus `off`.
+fn at(e: &Editor, needle: &str, off: usize) -> usize {
+    let raw = e.text(0, e.len());
+    let byte = raw.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {}", dump(e)));
+    raw[..byte].encode_utf16().count() + off
+}
+
+/// Two editors loaded with `text` and one server.
+fn peers(text: &str) -> (Editor, Editor, CollabServer) {
+    let (mut a, mut b) = (Editor::new(), Editor::new());
+    a.load(text, 7);
+    b.load(text, 7);
+    (a, b, CollabServer::new())
+}
+
+/// `a` reaches the server first, so `b` is the one that rebases and repairs.
+fn settle(a: &mut Editor, b: &mut Editor, server: &mut CollabServer) {
+    for _ in 0..3 {
+        sync(a, server, A);
+        sync(b, server, 2);
+    }
+    assert_eq!(dump(a), dump(b));
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    assert!(a.check_invariants() && a.tables_valid(), "{}", dump(a));
+}
+
+const TABLE_2X2: &str = "(11:(12:(13:(0:00))(13:(0:01)))(12:(13:(0:10))(13:(0:11))))";
+
+#[test]
+fn text_typed_into_a_row_a_peer_deleted_keeps_a_row_of_its_own() {
+    for typist_first in [false, true] {
+        let (mut a, mut b, mut server, t) = pair();
+        assert_eq!(dump(&a), format!("(0:x){TABLE_2X2}"));
+        a.table_delete_row(t, 0, A, 1.0).unwrap();
+        let p = at(&b, "01", 2);
+        b.apply_edit(p, p, "typed", 2, 1.0, None);
+        if typist_first {
+            sync(&mut b, &mut server, 2);
+        }
+        settle(&mut a, &mut b, &mut server);
+        // Straight in the TABLE nothing would draw it. A cell around it,
+        // where it is, keeps the typist's caret in it.
+        let typed = "(12:(13:(0:typed))(13:(0:)))";
+        assert_eq!(dump(&a), format!("(0:x)(11:{typed}(12:(13:(0:10))(13:(0:11))))"));
+        // More of the same typing lands in the same paragraph.
+        let p = at(&b, "typed", 5);
+        b.apply_edit(p, p, "!", 2, 2.0, None);
+        settle(&mut a, &mut b, &mut server);
+        assert!(dump(&a).contains("(0:typed!)"), "{}", dump(&a));
+        // The typist can still take all of it back.
+        b.undo().unwrap();
+        b.undo().unwrap();
+        settle(&mut a, &mut b, &mut server);
+        assert!(!a.text_content(0, a.len()).contains("typed"), "{}", dump(&a));
+    }
+}
+
+/// The deleter comes back online to the typing one keystroke at a time and
+/// rebases over each: the word must stay one word, in order.
+#[test]
+fn typing_that_reaches_a_row_deleter_in_several_batches_stays_together() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete_row(t, 0, A, 1.0).unwrap();
+    let mut p = at(&b, "00", 2);
+    for (i, ch) in ["t", "y", "p", "e", "d"].into_iter().enumerate() {
+        b.apply_edit(p, p, ch, 2, 1.0 + i as f64, None);
+        p += 1;
+        sync(&mut b, &mut server, 2);
+    }
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(
+        dump(&a),
+        "(0:x)(11:(12:(13:(0:typed))(13:(0:)))(12:(13:(0:10))(13:(0:11))))"
+    );
+}
+
+#[test]
+fn text_typed_into_a_column_a_peer_deleted_keeps_a_cell_of_its_own() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete_column(t, 0, A, 1.0).unwrap();
+    let p = at(&b, "10", 1);
+    b.apply_edit(p, p, "typed", 2, 1.0, None);
+    settle(&mut a, &mut b, &mut server);
+    // The other row gets an empty cell so the grid stays whole.
+    assert_eq!(
+        dump(&a),
+        "(0:x)(11:(12:(13:(0:01))(13:(0:)))(12:(13:(0:typed))(13:(0:11))))"
+    );
+}
+
+#[test]
+fn a_merge_into_a_cell_a_peer_deleted_keeps_the_merged_text_in_a_cell() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_merge_cells(t, 0, 0, 1, 1, A, 1.0).unwrap();
+    b.table_delete_row(t, 0, 2, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    // Row 0 took the anchor with it; the paragraphs the merge moved into
+    // it get a cell of their own in its place.
+    assert_eq!(
+        dump(&a),
+        "(0:x)(11:(12:(13:(0:01)(0:10)(0:11)))(12:(13:(0:))))"
+    );
+
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_merge_cells(t, 0, 0, 0, 1, A, 1.0).unwrap();
+    b.table_delete_column(t, 0, 2, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    assert!(a.text_content(0, a.len()).contains("01"), "{}", dump(&a));
+}
+
+#[test]
+fn a_table_inserted_where_a_peer_joined_two_paragraphs_lands_after_the_first() {
+    for joiner_first in [false, true] {
+        let (mut a, mut b, mut server) = peers("abc\n\ndef");
+        // On the empty paragraph: before its open token.
+        let empty = at(&a, "abc", 4);
+        a.insert_table(empty, 1, 2, A, 1.0);
+        // Backspace in the empty paragraph joins it to "abc".
+        b.apply_edit(empty - 1, empty + 1, "", 2, 1.0, None);
+        if joiner_first {
+            sync(&mut b, &mut server, 2);
+        }
+        settle(&mut a, &mut b, &mut server);
+        // Inside "abc" the table would hide the paragraph's text.
+        assert_eq!(dump(&a), "(0:abc)(11:(12:(13:(0:))(13:(0:))))(0:def)");
+        assert_eq!(a.blocks(0, 1)[0].text, "abc");
+    }
+
+    // Text on both sides: the paragraph ends before the table and the rest
+    // gets a block of its own.
+    let (mut a, mut b, mut server) = peers("abc\ndef");
+    let second = at(&a, "def", 0) - 1;
+    a.insert_table(second, 1, 1, A, 1.0);
+    b.apply_edit(second - 1, second + 1, "", 2, 1.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:abc)(11:(12:(13:(0:))))(0:def)");
+}
+
+#[test]
+fn enter_in_a_cell_whose_row_a_peer_deleted_keeps_the_other_rows() {
+    for enter_first in [false, true] {
+        let (mut a, mut b, mut server, t) = pair();
+        a.table_delete_row(t, 0, A, 1.0).unwrap();
+        let p = at(&b, "00", 1);
+        b.apply_edit(p, p, "\n", 2, 1.0, None);
+        if enter_first {
+            sync(&mut b, &mut server, 2);
+        }
+        settle(&mut a, &mut b, &mut server);
+        // The break's close and open must not end the TABLE early and
+        // swallow row 1.
+        assert_eq!(dump(&a), "(0:x)(11:(12:(13:(0:10))(13:(0:11))))");
+        b.undo();
+        a.undo();
+        settle(&mut a, &mut b, &mut server);
+        assert_eq!(dump(&a), format!("(0:x){TABLE_2X2}"));
+    }
+}
+
+#[test]
+fn enter_in_a_cell_whose_column_a_peer_deleted_keeps_the_rest_of_the_row() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete_column(t, 0, A, 1.0).unwrap();
+    let p = at(&b, "00", 1);
+    b.apply_edit(p, p, "\n", 2, 1.0, None);
+    // Twice, so an empty block sits between the stray halves.
+    b.apply_edit(p, p, "\n", 2, 2.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:x)(11:(12:(13:(0:01)))(12:(13:(0:11))))");
+}
+
+#[test]
+fn enter_in_a_paragraph_a_peer_deleted_does_not_swallow_the_blocks_after_it() {
+    let (mut a, mut b, mut server) = peers("one\ntwo\nthree");
+    let two = at(&a, "two", 0);
+    a.apply_edit(two - 1, two + 4, "", A, 1.0, None);
+    b.apply_edit(two + 1, two + 1, "\n", 2, 1.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:one)(0:three)");
+}
+
+#[test]
+fn undoing_a_row_insert_after_a_peer_added_a_column_leaves_no_junk() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_insert_row(t, 0, false, A, 1.0).unwrap();
+    b.table_insert_column(t, 0, true, 2, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(grid(&a, t).rows.len(), 3);
+    a.undo().unwrap();
+    settle(&mut a, &mut b, &mut server);
+    // The cell the repair added to the new row must go with the row.
+    let col = "(12:(13:(0:00))(13:(0:))(13:(0:01)))(12:(13:(0:10))(13:(0:))(13:(0:11)))";
+    assert_eq!(dump(&a), format!("(0:x)(11:{col})"));
+}
+
+#[test]
+fn two_peers_deleting_the_last_two_rows_leave_a_paragraph() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete_row(t, 0, A, 1.0).unwrap();
+    b.table_delete_row(t, 1, 2, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:x)(0:)");
+}
+
+#[test]
+fn a_row_inserted_into_a_table_a_peer_deleted_leaves_nothing_behind() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete(t, A, 1.0).unwrap();
+    b.table_insert_row(t, 0, true, 2, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:x)");
+
+    // Text typed into the new row is all that is kept of it.
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_delete(t, A, 1.0).unwrap();
+    let caret = b.table_insert_row(t, 0, true, 2, 1.0).unwrap();
+    b.apply_edit(caret, caret, "new", 2, 2.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(dump(&a), "(0:x)(0:new)");
+}
+
+#[test]
+fn insert_table_never_lands_inside_a_text_block_or_among_rows() {
+    let table = "(11:(12:(13:(0:))(13:(0:)))(12:(13:(0:))(13:(0:))))";
+    let fresh = || {
+        let mut e = Editor::new();
+        e.load("hello world", 7);
+        e
+    };
+    // Mid-text splits the paragraph around the table, as Enter would.
+    let mut e = fresh();
+    let h = e.doc_hash();
+    e.insert_table(4, 2, 2, A, 1.0);
+    assert_eq!(dump(&e), format!("(0:hel){table}(0:lo world)"));
+    assert_one_exact_step(&mut e, h);
+    // At either end of the text it goes before or after the block.
+    let mut e = fresh();
+    e.insert_table(1, 2, 2, A, 1.0);
+    assert_eq!(dump(&e), format!("{table}(0:hello world)"));
+    let mut e = fresh();
+    e.insert_table(12, 2, 2, A, 1.0);
+    assert_eq!(dump(&e), format!("(0:hello world){table}"));
+
+    // Between two rows it goes after the table; in a cell it nests.
+    let (mut e, t) = self::table(2, 1);
+    let row1 = grid(&e, t).rows[1].open;
+    e.insert_table(row1, 1, 1, A, 1.0);
+    let outer = "(11:(12:(13:(0:00)))(12:(13:(0:10))))";
+    assert_eq!(dump(&e), format!("(0:x){outer}(11:(12:(13:(0:))))"));
+    let (mut e, t) = self::table(1, 1);
+    let cell = grid(&e, t).cell_at(0, 0).unwrap().pos;
+    e.insert_table(cell + 1, 1, 1, A, 1.0);
+    assert_eq!(
+        dump(&e),
+        "(0:x)(11:(12:(13:(0:0)(11:(12:(13:(0:))))(0:0))))"
+    );
+    assert!(e.check_invariants() && e.tables_valid());
+}
+
+#[test]
+fn set_block_kind_refuses_unknown_kinds_and_never_makes_a_table_part() {
+    use wordgard_core::block::{CELL, H1, MAX_KIND, ROW};
+    let mut e = Editor::new();
+    e.load("hello", 7);
+    e.collab_join(0);
+    e.set_block_kind(1, 1, 42, A, 1.0);
+    e.set_block_kind(1, 1, MAX_KIND + 1, A, 1.0);
+    assert_eq!(dump(&e), "(0:hello)");
+    assert!(e.collab_sendable().is_none(), "nothing a peer would refuse is sent");
+    assert_eq!(e.undo(), None);
+
+    e.set_block_kind(1, 1, H1, A, 2.0);
+    assert_eq!(dump(&e), "(1:hello)");
+    // A paragraph relabeled TABLE would keep its text where no table draws it.
+    for kind in [TABLE, ROW, CELL] {
+        e.set_block_kind(1, 1, kind, A, 3.0);
+        assert_eq!(dump(&e), "(0:hello)", "kind {kind}");
+        assert!(e.check_invariants() && e.tables_valid());
+        e.set_block_kind(1, 1, H1, A, 4.0);
+    }
+    e.set_block_kind(1, 1, PARAGRAPH, A, 5.0);
+    assert_eq!(dump(&e), "(0:hello)");
+}
+
+#[test]
+fn local_edits_never_leave_text_straight_in_a_table() {
+    // Typing over a whole row leaves a row that holds the text.
+    let (mut e, t) = table(2, 2);
+    let h = e.doc_hash();
+    let row = grid(&e, t).rows[1].clone();
+    e.apply_edit(row.open, row.close + 1, "z", A, 1.0, None);
+    assert_eq!(
+        dump(&e),
+        "(0:x)(11:(12:(13:(0:00))(13:(0:01)))(12:(13:(0:z))(13:(0:))))"
+    );
+    assert_one_exact_step(&mut e, h);
+    // Two lines over a whole cell leave a cell that holds both.
+    let (mut e, t) = table(2, 2);
+    let cell = grid(&e, t).cell_at(0, 0).unwrap().clone();
+    e.apply_edit(cell.open, cell.close + 1, "p\nq", A, 1.0, None);
+    assert_eq!(
+        dump(&e),
+        "(0:x)(11:(12:(13:(0:p)(0:q))(13:(0:01)))(12:(13:(0:10))(13:(0:11))))"
+    );
+    assert!(e.check_invariants() && e.tables_valid());
+
+    // A caret between rows, between cells or after a cell's last block
+    // types into the nearest cell paragraph.
+    let (mut e, t) = table(2, 2);
+    let g = grid(&e, t);
+    let (row1, cell01, cell_end) = (g.rows[1].open, g.cells[1].open, g.cells[0].close);
+    // Last first, so each position still names the same token.
+    e.apply_edit(row1 + 1, row1 + 1, "a", A, 2.0, None);
+    e.apply_edit(cell01, cell01, "b", A, 3.0, None);
+    e.apply_edit(cell_end, cell_end, "c", A, 4.0, None);
+    e.apply_edit(t, t, "t", A, 5.0, None);
+    let typed = "(0:x)(11:(12:(13:(0:t00c))(13:(0:b01)))(12:(13:(0:a10))(13:(0:11))))";
+    assert_eq!(dump(&e), typed);
+    // After the last row, and so at the end of a doc that ends in a table,
+    // it types below the table. A leading line break adds no second block.
+    let end = e.len();
+    e.apply_edit(end, end, "e", A, 6.0, None);
+    assert_eq!(dump(&e), format!("{typed}(0:e)"));
+    let last_row_end = grid(&e, t).close;
+    e.apply_edit(last_row_end, last_row_end, "\nf\ng", A, 7.0, None);
+    assert_eq!(dump(&e), format!("{typed}(0:f)(0:g)(0:e)"));
+    assert!(e.check_invariants() && e.tables_valid());
 }

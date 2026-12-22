@@ -11,14 +11,25 @@
 //! text with its authors, marks, block kinds and attributes and puts them
 //! back exactly.
 //!
-//! Two peers' structural ops can still combine into a ragged table: a row
-//! one inserted lacks the column the other added. `Editor::repair_table`
-//! makes a table valid again by adding only: empty cells to short rows, a
-//! paragraph to a cell left with nothing, and span attributes clipped to
-//! what fits. It never deletes, so text typed into a row a peer deleted
-//! survives between the rows rather than vanishing as in Google Docs. It
-//! runs after every op and structural edit inside a table, and after every
-//! rebase that may have moved block tokens (see `Editor::repair_structure`).
+//! Two peers' structural ops can still combine into a broken table: a row
+//! one inserted lacks the column the other added, text one typed sits in a
+//! row the other deleted, a table one inserted lands inside a paragraph the
+//! other joined. `Editor::repair_table` makes a table whole again without
+//! losing what anyone wrote:
+//!
+//! - content left directly in the TABLE or a ROW, which no view draws,
+//!   gets a cell around it where it is, and in the TABLE a row around
+//!   that (an empty block just goes);
+//! - text left directly in a CELL gets a paragraph where it is;
+//! - short rows get empty cells, a cell left with nothing a paragraph, and
+//!   span attributes are clipped to what fits;
+//! - a table left with no cell becomes a paragraph;
+//! - a table inside a text block moves out, splitting that block around it.
+//!
+//! It runs after every op and structural edit inside a table, and after
+//! every rebase that may have moved block tokens (see
+//! `Editor::repair_structure`). A repair travels as ordinary steps from the
+//! one peer that made it, so every replica converges on it.
 
 use std::collections::BTreeMap;
 
@@ -71,10 +82,22 @@ pub struct TableGrid {
     pub attrs: BTreeMap<String, String>,
     /// `[row][col]` -> index into `cells`.
     slots: Vec<Vec<Option<usize>>>,
-    /// Content sitting directly in the TABLE or a ROW instead of a cell.
-    strays: Vec<(usize, usize)>,
+    /// Content sitting directly in the TABLE or a ROW instead of a cell:
+    /// each run of text and each whole block, in order.
+    strays: Vec<Stray>,
+    /// Runs of text sitting directly in a CELL instead of a block in it.
+    cell_text: Vec<(usize, usize)>,
     /// CELLs holding no block at all, which leave no place for a caret.
     empty_cells: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stray {
+    from: usize,
+    to: usize,
+    block: bool,
+    /// Directly in a ROW, not directly in the TABLE.
+    in_row: bool,
 }
 
 impl TableGrid {
@@ -84,34 +107,26 @@ impl TableGrid {
         self.cells.get(i)
     }
 
-    /// Every row has `width` covered slots and every span is as declared.
-    /// Content outside every cell (a block inserted between rows, text
-    /// typed into a row a peer deleted) does not count: the repair never
-    /// deletes what someone wrote. Nor does a cell left with nothing in it,
-    /// which a plain delete of a cell's bare text can leave; the repair
-    /// gives it a paragraph when it runs for another reason. A table with
-    /// no cells has nothing to lay out: one with no rows is a block a peer
-    /// turned into a table with `set_block_kind`, and one whose rows lost
-    /// every cell becomes a paragraph once a repair runs over it, unless it
-    /// holds other content.
+    /// The table has a cell, every row has `width` covered slots, every
+    /// span is as declared, and nothing sits outside the cells' blocks
+    /// where no view would draw it: text or a block directly in the TABLE
+    /// or a ROW, or text directly in a CELL. A cell left with nothing in it
+    /// does not count, which a plain delete of a cell's only block can
+    /// leave; the repair gives it a paragraph when it next runs.
     pub fn is_valid(&self) -> bool {
-        if self.width == 0 {
-            return true;
-        }
-        self.cells
-            .iter()
-            .all(|c| (c.rowspan, c.colspan) == c.declared)
+        self.width > 0
+            && self.strays.is_empty()
+            && self.cell_text.is_empty()
+            && self
+                .cells
+                .iter()
+                .all(|c| (c.rowspan, c.colspan) == c.declared)
             && self.slots.iter().all(|r| self.covered(r) == self.width)
     }
 
-    /// [`Self::is_valid`], with no cell left with nothing in it and no
-    /// table left with only empty rows.
+    /// [`Self::is_valid`], with no cell left with nothing in it.
     fn is_tidy(&self) -> bool {
-        self.is_valid() && self.empty_cells.is_empty() && !self.only_empty_rows()
-    }
-
-    fn only_empty_rows(&self) -> bool {
-        self.width == 0 && !self.rows.is_empty() && self.strays.is_empty()
+        self.is_valid() && self.empty_cells.is_empty()
     }
 
     fn covered(&self, row: &[Option<usize>]) -> usize {
@@ -191,13 +206,25 @@ impl Editor {
         Some(g)
     }
 
-    /// Whether every table in the doc is valid (see [`TableGrid::is_valid`]).
+    /// Whether every table in the doc is valid (see [`TableGrid::is_valid`])
+    /// and sits at top level or in a cell. Inside a text block a table
+    /// hides that block's own text.
     pub fn tables_valid(&self) -> bool {
         self.blocks
             .in_range(0, self.doc.len())
             .into_iter()
             .filter(|&(_, k)| k == TABLE)
-            .all(|(open, _)| self.table_grid(open).is_some_and(|g| g.is_valid()))
+            .all(|(open, _)| {
+                self.table_grid(open).is_some_and(|g| g.is_valid())
+                    && !self.in_text_block(open)
+            })
+    }
+
+    /// Whether the block opening at `open` sits directly in a text block:
+    /// not at top level and not in a table container.
+    pub(super) fn in_text_block(&self, open: usize) -> bool {
+        self.parent_kind_at(open)
+            .is_some_and(|k| !matches!(k, TABLE | ROW | CELL))
     }
 
     fn table_open_at(&self, pos: usize) -> Option<usize> {
@@ -266,11 +293,18 @@ impl Editor {
         let raw = self.doc.raw(open, close + 1);
         let mut rows: Vec<TableRow> = Vec::new();
         let mut cells: Vec<TableCell> = Vec::new();
-        let mut strays: Vec<(usize, usize)> = Vec::new();
-        let mut stray = |from: usize, to: usize| match strays.last_mut() {
-            Some(last) if last.1 == from => last.1 = to,
-            _ => strays.push((from, to)),
+        let mut strays: Vec<Stray> = Vec::new();
+        let mut stray = |from: usize, to: usize, block: bool, in_row: bool| match strays.last_mut()
+        {
+            Some(last) if !block && !last.block && last.to == from => last.to = to,
+            _ => strays.push(Stray {
+                from,
+                to,
+                block,
+                in_row,
+            }),
         };
+        let mut cell_text: Vec<(usize, usize)> = Vec::new();
         // (kind, open) of the blocks open inside the table; [0] is the TABLE.
         let mut stack: Vec<(BlockKind, usize)> = Vec::new();
         let in_row = |stack: &[(BlockKind, usize)]| stack.len() == 2 && stack[1].0 == ROW;
@@ -322,18 +356,23 @@ impl Editor {
                     if stack.len() == 1 {
                         match rows.last_mut() {
                             Some(r) if kind == ROW && r.open == o => r.close = unit,
-                            _ => stray(o, unit + 1),
+                            _ => stray(o, unit + 1, true, false),
                         }
                     } else if in_row(&stack) {
                         match cells.last_mut() {
                             Some(c) if kind == CELL && c.open == o => c.close = unit,
-                            _ => stray(o, unit + 1),
+                            _ => stray(o, unit + 1, true, true),
                         }
                     }
                 }
                 _ => {
                     if stack.len() == 1 || in_row(&stack) {
-                        stray(unit, unit + w);
+                        stray(unit, unit + w, false, stack.len() == 2);
+                    } else if stack.len() == 3 && cells.last().is_some_and(|c| c.open == stack[2].1) {
+                        match cell_text.last_mut() {
+                            Some(last) if last.1 == unit => last.1 = unit + w,
+                            _ => cell_text.push((unit, unit + w)),
+                        }
                     }
                 }
             }
@@ -393,6 +432,7 @@ impl Editor {
             attrs: self.blocks.attrs_at(open).cloned().unwrap_or_default(),
             slots,
             strays,
+            cell_text,
             empty_cells,
         })
     }
@@ -622,15 +662,16 @@ impl Editor {
 
     /// Make the table opening at `open` valid (see the module docs).
     pub(super) fn repair_table(&mut self, rec: &mut Rec, open: usize) {
+        let open = self.lift_table(rec, open);
+        self.house_strays(rec, open);
         let Some(g) = self.table_grid(open) else {
             return;
         };
         if g.is_tidy() {
             return;
         }
-        if g.only_empty_rows() {
-            // Every cell is gone and nothing else is left: leave an empty
-            // paragraph for the caret.
+        if g.width == 0 {
+            // No cell is left: an empty paragraph keeps a place for the caret.
             let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
             self.t_replace(rec, g.open, g.close + 1, &para, None);
             return;
@@ -643,25 +684,112 @@ impl Editor {
                 self.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan));
             }
         }
+        enum Fix {
+            Para,
+            Cells(usize),
+            Open,
+            Close,
+        }
         // Back to front, so each insert leaves the positions before it alone.
-        let mut inserts: Vec<(usize, &str, usize)> = Vec::new();
+        let mut inserts: Vec<(usize, Fix)> = Vec::new();
         for &i in &g.empty_cells {
-            inserts.push((g.cells[i].open + 1, "para", 0));
+            inserts.push((g.cells[i].open + 1, Fix::Para));
+        }
+        for &(from, to) in &g.cell_text {
+            inserts.push((from, Fix::Open));
+            inserts.push((to, Fix::Close));
         }
         for (r, row) in g.slots.iter().enumerate() {
             let missing = g.width - g.covered(row);
             if missing > 0 {
-                inserts.push((g.rows[r].close, "cells", missing));
+                inserts.push((g.rows[r].close, Fix::Cells(missing)));
             }
         }
         inserts.sort_by(|a, b| b.0.cmp(&a.0));
-        for (at, what, n) in inserts {
-            if what == "para" {
-                let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
-                self.t_replace(rec, at, at, &para, None);
-            } else {
-                self.t_cells(rec, at, n);
+        for (at, fix) in inserts {
+            match fix {
+                Fix::Para => {
+                    let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
+                    self.t_replace(rec, at, at, &para, None);
+                }
+                Fix::Cells(n) => self.t_cells(rec, at, n),
+                Fix::Open => drop(self.t_replace(rec, at, at, &SENTINEL_OPEN.to_string(), None)),
+                Fix::Close => drop(self.t_replace(rec, at, at, &SENTINEL_CLOSE.to_string(), None)),
             }
+        }
+    }
+
+    /// Move the table opening at `open` out of the text block it sits in,
+    /// if any, and return where it opens now. Two peers get it there: one
+    /// inserts the table between two paragraphs while the other joins them.
+    /// The block ends before the table, and its text after the table gets
+    /// a block of its own, as Enter there would give it.
+    fn lift_table(&mut self, rec: &mut Rec, mut open: usize) -> usize {
+        while self.in_text_block(open) {
+            let (Some((p_open, p_close)), Some(close)) =
+                (self.block_holding(open), self.close_of(open))
+            else {
+                break;
+            };
+            if close + 1 == p_close {
+                self.t_replace(rec, p_close, p_close + 1, "", None);
+            } else {
+                let at = close + 1;
+                let kind = self.blocks.kind_at(p_open).unwrap_or(PARAGRAPH);
+                let carried: Vec<(String, String)> = self
+                    .blocks
+                    .attrs_at(p_open)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| attr::carries_on_split(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                self.t_replace(rec, at, at, &SENTINEL_OPEN.to_string(), None);
+                self.t_kind(rec, at, kind_after_break(kind));
+                for (k, v) in carried {
+                    self.t_attr(rec, at, &k, Some(v));
+                }
+            }
+            self.t_replace(rec, open, open, &SENTINEL_CLOSE.to_string(), None);
+            open += 1;
+        }
+        open
+    }
+
+    /// Give what sits directly in the TABLE or a ROW of the table at `open`
+    /// a cell where it is: a CELL around a run left in a ROW, and a ROW and
+    /// CELL around one left in the TABLE. Text typed into a row or cell a
+    /// peer deleted ends up there, as do the paragraphs a merge put into a
+    /// cell a peer deleted. Wrapping it in place, and not moving it out,
+    /// keeps its author's caret in it and their undo able to take it back.
+    /// A run with no text is what is left of a row or cell and just goes.
+    /// Bare text in the new cell gets its paragraph from the caller.
+    fn house_strays(&mut self, rec: &mut Rec, open: usize) {
+        let Some(g) = self.table_grid(open) else {
+            return;
+        };
+        // Strays that touch, at one level, share a cell.
+        let mut runs: Vec<Stray> = Vec::new();
+        for &s in &g.strays {
+            match runs.last_mut() {
+                Some(last) if last.to == s.from && last.in_row == s.in_row => last.to = s.to,
+                _ => runs.push(s),
+            }
+        }
+        let (open_token, close_token) = (SENTINEL_OPEN.to_string(), SENTINEL_CLOSE.to_string());
+        // Back to front, so each change leaves the runs before it alone.
+        for run in runs.iter().rev() {
+            if self.doc.text_content(run.from, run.to).is_empty() {
+                self.t_replace(rec, run.from, run.to, "", None);
+                continue;
+            }
+            let levels = if run.in_row { 1 } else { 2 };
+            self.t_replace(rec, run.to, run.to, &close_token.repeat(levels), None);
+            self.t_replace(rec, run.from, run.from, &open_token.repeat(levels), None);
+            if !run.in_row {
+                self.t_kind(rec, run.from, ROW);
+            }
+            self.t_kind(rec, run.from + levels - 1, CELL);
         }
     }
 
