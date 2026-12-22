@@ -120,29 +120,10 @@
 //     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
 //     (and heading/list) kinds and `docHash()` round-trips (pinned by
 //     crates/wordgard-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
-//     reads `kinds`/`tables` either way (see next bullet for a SEPARATE
-//     reason it can still diverge on text/authorship it DOES read).
-//   - `docHash()` hashes `this.pieces` RAW, without the same "re-coalesce
-//     live-adjacent-but-tombstone-separated runs" step `_rows()` performs for
-//     rendering (see `_rows`'s own comment on this). A piece that was
-//     originally coalesced (e.g. a line loaded as one string, one author) but
-//     later gets SPLIT by an edit — any edit landing strictly inside it, not
-//     just a table-related one — stays split into smaller array entries even
-//     after that edit is undone, once a tombstone sits between the two
-//     halves: `coalesceAround` only ever merges pieces immediately adjacent
-//     in the array, and the tombstone blocks that. Net effect: `docHash()`
-//     can report two documents as different even though their text AND
-//     effective per-position authorship (what `blocks()`/`textContent()`
-//     would show) are identical — confirmed with a minimal, table-free
-//     repro (`load('ab'); insert 'X' of a different author at position 1;
-//     undo()` — 'a' and 'b' never re-merge into their original one-piece
-//     run). Undo-equality checks that need to be robust to this should
-//     compare `text()`/`blocks()` output, not raw `docHash()`, UNLESS the
-//     edit's boundary is known to land on an already-existing piece boundary
-//     (e.g. a doc-start island, where there's nothing before it to split) —
-//     see table-ops.test.mjs's case 1 vs 1b for both sides of this
-//     distinction. Flagged as a follow-up; not fixed here (general, not
-//     table-specific — out of Task 6's scope).
+//     reads `kinds`/`tables` either way.
+//   - `toJSON()`/`fromJSON()` use the core's snapshot format, but a document
+//     one line per block cannot hold (merged cells, several blocks in a
+//     cell, nesting outside a table) is refused, not flattened.
 //   - Because of the synthesized TABLE/ROW/PARAGRAPH-duplicate entries,
 //     `blocks()`/`blockCount()`/`blockAt()` operate in the same *flat entry
 //     index* space as the real wasm build (see `_flatEntries`), which no
@@ -171,7 +152,8 @@
 //     a known asymmetry between the two backends' fundamentally different
 //     position models, not something this mock papers over.
 
-import { markAttrAllowed, markAttrInclusive, blockAttrAllowed, carriesOnSplit } from './format-attrs.js';
+import { markAttrAllowed, markAttrInclusive, markAttrInherited, blockAttrAllowed, carriesOnSplit } from './format-attrs.js';
+import { toSnapshot, fromSnapshot } from './mock-snapshot.js';
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8, STRIKE: 16, SUB: 32, SUPERSCRIPT: 64 };
@@ -585,6 +567,47 @@ export class WgEditor {
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
   }
 
+  // toJSON() -> {v: 1, blocks: [...]}, fromJSON(object or JSON text) —
+  // mirror Editor::snapshot and Editor::load_snapshot. fromJSON throws
+  // before anything changes.
+  toJSON() {
+    return toSnapshot(this._walkEntries());
+  }
+
+  fromJSON(json) {
+    const s = fromSnapshot(json);
+    const canon = (attrs) => canonAttrs(Object.entries(attrs ?? {}));
+    this.load(s.text, 0);
+    this.pieces = [];
+    for (const r of s.runs) {
+      if (!r.len) continue;
+      this.pieces.push(piece(r.author, r.len, r.marks ?? 0, canon(r.attrs)));
+      coalesceAround(this.pieces, this.pieces.length - 2);
+    }
+    this.kinds = s.kinds;
+    this.lineAttrs = s.lineAttrs.map(canon);
+    this.tables = s.tables.map((t) => ({
+      ...t, attrs: canon(t.attrs), rowAttrs: t.rowAttrs.map(canon), cellAttrs: t.cellAttrs.map(canon),
+    }));
+  }
+
+  // Mirrors Editor::clear_history: undo and redo go, unconfirmed steps stay.
+  clearHistory() {
+    this.undoStack = [];
+    this.redoStack = [];
+    this._pendingGroup = null;
+    this._groupDepth = 0;
+    this._typing = null;
+  }
+
+  canUndo() {
+    return this.undoStack.length > 0 || !!this._pendingGroup?.length;
+  }
+
+  canRedo() {
+    return this.redoStack.length > 0;
+  }
+
   // Start a transaction: records pushed by applyEdit/toggleMark until the
   // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
   beginUndoGroup() {
@@ -818,15 +841,18 @@ export class WgEditor {
 
   // Valued marks an insert at [from, to) inherits (core: inherit_attrs):
   // the character left of `from` decides, or right of `to` at a line start;
-  // a link only carries when the characters on both sides share it. A
-  // newline is a block boundary, not a character, on either side.
+  // a link only carries when the characters on both sides share it, and a
+  // suggested deletion never does. A newline is a block boundary, not a
+  // character, on either side.
   _inheritAttrs(from, to) {
     const left = from > 0 && this.doc.charCodeAt(from - 1) !== 10;
     const right = to < this.doc.length && this.doc.charCodeAt(to) !== 10;
     if (!left && !right) return undefined;
     const main = left ? this._attrsAtUnit(from - 1) : this._attrsAtUnit(to);
     const other = left && right ? this._attrsAtUnit(to) : undefined;
-    const kept = Object.entries(main || {}).filter(([k, v]) => markAttrInclusive(k) || attrOf(other, k) === v);
+    const kept = Object.entries(main || {}).filter(
+      ([k, v]) => markAttrInherited(k) && (markAttrInclusive(k) || attrOf(other, k) === v),
+    );
     return canonAttrs(kept);
   }
 
@@ -1396,12 +1422,20 @@ export class WgEditor {
   }
 
   // Valued marks and block attributes only add to the hashed text when
-  // present, so documents without them hash as they always did.
+  // present, so documents without them hash as they always did. Neighbours
+  // of one style count as one run, as in the core: how edits happened to cut
+  // the piece list is not part of the document.
   docHash() {
     const liveSpans = [];
     let extra = '';
+    let last = null;
     for (const p of this.pieces) {
       if (p.dead) continue;
+      if (last && last.author === p.author && last.marks === p.marks && attrsEq(last.attrs, p.attrs)) {
+        liveSpans[liveSpans.length - 1] += p.len;
+        continue;
+      }
+      last = p;
       if (p.attrs) extra += ` ${liveSpans.length / 3}:${attrsKey(p.attrs)}`;
       liveSpans.push(p.author, p.marks | 0, p.len);
     }

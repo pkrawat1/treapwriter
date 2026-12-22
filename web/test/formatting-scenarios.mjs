@@ -336,4 +336,71 @@ export const scenarios = [
       sameHash: true,
     },
   },
+  {
+    name: 'every new key takes its well-formed values and refuses the rest',
+    run({ WgEditor }) {
+      const long = 'x'.repeat(256);
+      const marks = {
+        ins: [['a:0:0', 's1:4294967295:mb2k3j4f', 'q9:7:z'], ['a:1', 'A:1:0', 'a:4294967296:0', 'a:1:MB', '']],
+        del: [['a:0:0', 's1:4294967295:mb2k3j4f', 'q9:7:z'], ['a:1:2:3', 'a:-1:0', `${'a'.repeat(25)}:1:0`]],
+        'x-ref': [['', 'any; <text>', long], [`${long}x`, 'a\nb', '\u0085']],
+        'x-': [[], ['a']],
+        'X-ref': [[], ['a']],
+        [`x-${'k'.repeat(33)}`]: [[], ['a']],
+      };
+      const blocks = {
+        start: [['1', '99999', 'continue'], ['0', '100000', '1.5', '']],
+        lineheight: [['1', '1.15', '3.00'], ['0.9', '3.01', '1.155', '1.', '']],
+        spacebefore: [['0', '12', '96'], ['97', '-1', '6pt']],
+        spaceafter: [['0', '12', '96'], ['97', '1.5', '']],
+        dir: [['ltr', 'rtl', 'auto'], ['LTR', 'left', '']],
+        sug: [['ins:a:1:0', 'split:a:1:0', 'join:a:1:0', 'del:a:1:0'], ['merge:a:1:0', 'ins', 'ins:a:1', 'ins:a:1:0\n']],
+        'x-ref': [['', 'any; <text>', long], [`${long}x`, 'a\nb', '\u0085']],
+        'x_ref': [[], ['a']],
+      };
+      const ed = new WgEditor();
+      ed.load('ab', 1);
+      const wrong = [];
+      const probe = (set, read, cases) => {
+        for (const [key, [good, bad]] of Object.entries(cases)) {
+          for (const v of good) {
+            set(key, v);
+            if (read(key) !== v) wrong.push([key, v, 'refused']);
+            set(key, null);
+            if (read(key) !== null) wrong.push([key, v, 'not removed']);
+          }
+          for (const v of bad) {
+            set(key, v);
+            if (read(key) !== null) wrong.push([key, v, 'accepted']);
+          }
+        }
+      };
+      probe((k, v) => ed.setMarkAttr(at(ed, 0), at(ed, 0, 2), k, v, 1, 1), (k) => keyRuns(ed, 0, k)[0][1], marks);
+      probe((k, v) => ed.setBlockAttr(at(ed, 0), at(ed, 0), k, v, 1, 1), (k) => ed.blockAttrs(0)[k] ?? null, blocks);
+      return wrong;
+    },
+    expected: [],
+  },
+  {
+    name: 'suggestions and open keys stay on their text, and new text inside a suggested deletion is not deleted',
+    run({ WgEditor }) {
+      const out = {};
+      for (const [key, value] of [['ins', 'i:2:0'], ['del', 'd:2:0'], ['x-ref', 'r']]) {
+        const ed = new WgEditor();
+        ed.load('one two three', 1);
+        ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), key, value, 2, 1);
+        ed.applyEdit(at(ed, 0, 7), at(ed, 0, 7), '>', 1, 2);
+        ed.applyEdit(at(ed, 0, 4), at(ed, 0, 4), '<', 1, 3);
+        const inside = Object.keys(ed.markAttrsAt(at(ed, 0, 6)));
+        ed.applyEdit(at(ed, 0, 6), at(ed, 0, 6), 'NEW', 1, 4);
+        out[key] = { inside, runs: keyRuns(ed, 0, key), text: ed.blocks(0, 1)[0].text };
+      }
+      return out;
+    },
+    expected: {
+      ins: { inside: ['ins'], runs: [[5, null], [6, 'i:2:0'], [7, null]], text: 'one <tNEWwo> three' },
+      del: { inside: [], runs: [[5, null], [1, 'd:2:0'], [3, null], [2, 'd:2:0'], [7, null]], text: 'one <tNEWwo> three' },
+      'x-ref': { inside: ['x-ref'], runs: [[5, null], [6, 'r'], [7, null]], text: 'one <tNEWwo> three' },
+    },
+  },
 ];
