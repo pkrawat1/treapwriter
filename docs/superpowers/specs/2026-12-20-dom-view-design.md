@@ -45,16 +45,18 @@ The canvas view stays as an optional mode for very large documents.
    as one undo step and re-renders. Outside a composition, any
    MutationObserver record outside a view render is read back the same way
    at once.
-   - A selection that spans blocks is deleted through the model when the
-     composition starts, so the browser only ever composes inside one block.
-     Nothing is edited on the keyCode 229 keydown, which may start no
-     composition at all.
+   - A selection that spans blocks, or is an image or formula, is deleted
+     through the model when the composition starts, and a caret between two
+     blocks moves to where typed text would go, so the browser only ever
+     composes inside one block of text. Nothing is edited on the keyCode
+     229 keydown, which may start no composition at all.
    - The browser can drop a composition without `compositionend`. The view
      ends its tracking on a keydown or `beforeinput` that is not part of the
      composition, on a paragraph break, and when the composing block leaves
      the document.
-   - Text composed beside an image or formula gets a paragraph of its own,
-     like typed text.
+   - Composed text goes into the model the way typed text does: beside an
+     image or formula it gets a paragraph of its own, and over a word it
+     takes that word's format.
 3. Keyboard shortcuts go through the existing keymap plugin layer. Tab over
    a selection that spans several blocks runs before it and indents each
    block (code lines take a leading tab); it never replaces the selection.
@@ -68,6 +70,11 @@ text nodes. `posToDom(pos)` is the inverse. `selectionchange` maps the DOM
 selection to a model selection, and model updates map back through
 `posToDom`. Atoms count as their model length and map to the positions on
 either side.
+
+The view also keeps the selections before and after each undo step. The core
+decides what a step is (typing merges, a format the text already has makes
+none, a peer's delete can empty one), so each pair is stored under the id
+`undoStep()` returns.
 
 ## Rendering
 

@@ -56,6 +56,11 @@ or leaves the table copies the rows it touches as a table.
 - HTML wins over image files, because Word and web pages put a picture of
   the selection next to the real markup. Then image files, then text.
 - Mod-Shift-V and any paste into a code block read only the plain text.
+- A paste over a selection first deletes what typing over it would, so
+  tables the selection only reaches into keep their cells.
+- An image or formula lands in a paragraph of its own, since text beside it
+  would show its source. Paragraphs between two pasted tables join neither
+  half of the split line and keep their own kind.
 - A paste into a table cell keeps its blocks. Only a table in it is
   flattened, each row to a line of its cells joined by tabs. The mock's cells
   hold one line, so there the blocks join with line breaks.
@@ -100,7 +105,9 @@ Docs, the underline and blue that style the link are dropped too.
 
 Structural and allowlist-based. Script, style, iframe, object, svg, form
 controls and hidden elements are skipped whole. Links keep only http,
-https, mailto, tel and ftp. Images keep only http(s) and base64
+https, mailto, tel and ftp. A copy from this editor also keeps `#section`
+links and the default text and background colours, which any other source
+puts on ordinary text. Images keep only http(s) and base64
 `data:image/(png|jpeg|gif|webp|bmp|avif)`; SVG is excluded. Colours, fonts
 and sizes pass `format-attrs.js`'s checks, the same ones the core applies,
 and the HTML writer checks again on copy, since the model may hold values
@@ -112,5 +119,6 @@ Pasted or dropped image files become image paragraphs holding a data URL,
 so every peer gets the bytes through the collab channel. Files over 5 MB
 (`MAX_IMAGE_BYTES`) or of another type are refused, and the view fires a
 `wg-paste-rejected` event with the files and the cap for the page to show.
-Several large images pasted at once go out as one batch and can pass the
-collab server's 16 MB frame limit; that is not handled yet.
+The transport splits a large batch over several frames, but one paste is one
+step, and a step past the collab server's 16 MB frame limit is not handled
+yet.
