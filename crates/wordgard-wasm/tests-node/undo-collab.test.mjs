@@ -163,6 +163,24 @@ test('a join both peers made comes apart once', () => {
   assert.equal(n.sync(), '(0:abc)(0:def)');
 });
 
+test('a delete undone, or undone and redone, before a peer\'s delete of the same text arrives', () => {
+  for (const redo of [false, true]) {
+    const n = peers('hello world');
+    const [a, b] = n.es;
+    del(a, at(a, ' world'), at(a, ' world', 6), 1);
+    a.undo();
+    if (redo) a.redo();
+    del(b, at(b, ' world'), at(b, ' world', 6), 2);
+    n.push(1);
+    // B's delete stands either way: A's steps came to nothing between them.
+    assert.equal(n.sync(), '(0:hello)');
+    assert.equal(a.canRedo(), false);
+    assert.equal(a.undo(), -1);
+    b.undo();
+    assert.equal(n.sync(), '(0:hello world)');
+  }
+});
+
 test('a table row both peers deleted comes back once', () => {
   for (const row of [0, 1]) {
     const n = withTable();

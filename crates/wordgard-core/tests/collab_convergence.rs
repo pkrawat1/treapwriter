@@ -818,6 +818,114 @@ proptest! {
     }
 }
 
+#[test]
+fn a_delete_undone_before_a_peers_delete_of_the_same_text_arrives_does_not_keep_it() {
+    // A deletes and undoes, all unsent, while B deletes the same text. B's
+    // delete stands: A's two steps came to nothing. And the text has one
+    // owner again, B's undo.
+    let (mut a, mut b, mut server) = two("hello \u{1F600}world");
+    let from = at(&a, " \u{1F600}world", 0);
+    a.apply_edit(from, from + 8, "", 1, 1.0, None);
+    a.undo();
+    b.apply_edit(from, from + 8, "", 2, 1.0, None);
+    sync(&mut b, &mut server, 2);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello"]);
+    assert!(!a.can_redo(), "A's redo would delete text that is not there");
+    b.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello \u{1F600}world"]);
+
+    // Undone and redone before it arrives: A's delete is the one in place
+    // on A, and still only B's undo brings the text back.
+    let (mut a, mut b, mut server) = two("hello world");
+    let from = at(&a, " world", 0);
+    a.apply_edit(from, from + 6, "", 1, 1.0, None);
+    a.undo();
+    a.redo();
+    b.apply_edit(from, from + 6, "", 2, 1.0, None);
+    sync(&mut b, &mut server, 2);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello"]);
+    assert_eq!(a.undo(), None);
+    b.undo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["hello world"]);
+
+    // An overlap: A's undo keeps the part only A deleted.
+    let (mut a, mut b, mut server) = two("abcdefgh");
+    a.apply_edit(2, 6, "", 1, 1.0, None);
+    a.undo();
+    b.apply_edit(4, 8, "", 2, 1.0, None);
+    sync(&mut b, &mut server, 2);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["abch"]);
+    a.redo();
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(paragraphs(&a), ["ah"]);
+    b.undo();
+    a.undo();
+    settle(&mut a, &mut b, &mut server);
+    let mut got: Vec<char> = paragraphs(&a)[0].chars().collect();
+    got.sort_unstable();
+    assert_eq!(got.into_iter().collect::<String>(), "abcdefgh");
+}
+
+// The same with undo and redo anywhere: before a peer's delete arrives,
+// between syncs, over and over. However the deletes and their undos cross,
+// each character ends up with exactly one undo that brings it back.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn deletes_undone_and_redone_at_any_time_bring_each_character_back_once(
+        n in 2usize..=3,
+        ops in prop::collection::vec((0usize..3, 0u8..6, any::<u16>(), 0usize..9, any::<u8>()), 1..30),
+    ) {
+        let initial = "ab\u{1F600}cdef\nghi\u{1F680}jkl\nmnopq";
+        let mut server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..n)
+            .map(|_| {
+                let mut e = Editor::new();
+                e.load(initial, INIT_AUTHOR);
+                e
+            })
+            .collect();
+        for (t, (ci, kind, rf, span, mask)) in ops.into_iter().enumerate() {
+            let ci = ci % n;
+            let c = &mut clients[ci];
+            match kind {
+                0..=2 => {
+                    let from = rf as usize % (c.len() + 1);
+                    c.apply_edit(from, (from + span).min(c.len()), "", client_author(ci), t as f64, None);
+                }
+                3 | 4 => drop(c.undo()),
+                _ => drop(c.redo()),
+            }
+            assert_all_valid(&clients);
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    sync(c, &mut server, client_author(i));
+                }
+            }
+        }
+        prop_assert!(drain_and_check(&mut clients, &mut server, initial));
+        for round in 0..3 {
+            for c in clients.iter_mut() {
+                while c.undo().is_some() {}
+            }
+            prop_assert!(drain_and_check(&mut clients, &mut server, initial), "round {}", round);
+        }
+        let sorted = |s: &str| {
+            let mut v: Vec<char> = s.chars().collect();
+            v.sort_unstable();
+            v
+        };
+        let got = clients[0].text_content(0, clients[0].len());
+        prop_assert_eq!(sorted(&got), sorted(&initial.replace('\n', "")), "{:?}", got);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A redone table stays a table of its own.
 // ---------------------------------------------------------------------------

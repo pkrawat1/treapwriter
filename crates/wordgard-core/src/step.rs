@@ -439,30 +439,9 @@ pub fn rebase_list_over_single(
     over: &Step,
     list_before: bool,
 ) -> (Vec<Step>, Vec<Step>) {
-    rebase_single(list, over, list_before, &mut |_, _, _| {})
-}
-
-/// [`rebase_list_over_single`] that shows `pair` every `Replace` of `list`
-/// (counted from 0 among the list's `Replace` steps) beside the form of
-/// `over` it is about to map over, both over the same document.
-fn rebase_single(
-    list: &[Step],
-    over: &Step,
-    list_before: bool,
-    pair: &mut dyn FnMut(usize, &ChangeSet, &ChangeSet),
-) -> (Vec<Step>, Vec<Step>) {
     let mut over_cur = vec![over.clone()];
     let mut list_out = Vec::with_capacity(list.len());
-    let mut replace = 0usize;
     for l in list {
-        if let Step::Replace(l_cs) = l {
-            for o in &over_cur {
-                if let Step::Replace(o_cs) = o {
-                    pair(replace, l_cs, o_cs);
-                }
-            }
-            replace += 1;
-        }
         let l_mapped = map_over_list(l.clone(), &over_cur, list_before);
         let mut next_over = Vec::new();
         for o in &over_cur {
@@ -497,32 +476,84 @@ pub type DoubleDeletes = Vec<Vec<(usize, usize)>>;
 /// `Replace` only shows that it deletes less than it did; an undo entry
 /// that re-inserts the text needs to know which part a peer's undo now
 /// owns (see [`crate::history`]).
+///
+/// `inverses` pairs a `Replace` of `a` with the earlier one it undoes or
+/// redoes, both counted among `a`'s `Replace` steps: its inserted text is
+/// the earlier step's deleted text, put back. Where `b` deleted that text
+/// too, the pair is not the nothing it looks like. Mapped as plain steps
+/// the earlier one shrinks to what `b` left and the later one puts all of
+/// it back, as new text `b`'s author never deleted, and their undo then
+/// brings a second copy. So the later step puts back only what the earlier
+/// one still deletes, and `b`'s delete of the rest moves onto the copy this
+/// side already put back.
 pub fn rebase_lists_cuts(
     a: &[Step],
     b: &[Step],
     a_before: bool,
+    inverses: &[(usize, usize)],
 ) -> (Vec<Step>, Vec<Step>, DoubleDeletes) {
     let replaces = a.iter().filter(|s| matches!(s, Step::Replace(_))).count();
+    let mut undoes: Vec<Option<usize>> = vec![None; if inverses.is_empty() { 0 } else { replaces }];
+    for &(later, earlier) in inverses {
+        if earlier < later && later < replaces {
+            undoes[later] = Some(earlier);
+        }
+    }
     // Per `Replace` that lost any: the length of its deleted text and the
     // ranges of it the step still deletes, which laid end to end are the
     // deleted text of its current form.
     let mut kept: Vec<Option<(usize, Vec<(usize, usize)>)>> = vec![None; replaces];
+    // What the `b` step in hand deleted of each `Replace` it has passed.
+    let mut passed: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
     let mut a_cur = a.to_vec();
     let mut b_out = Vec::with_capacity(b.len());
     for b_step in b {
-        let (a_next, b_mapped) = rebase_single(&a_cur, b_step, a_before, &mut |i, l, o| {
-            let both = l.deleted_by_both(o);
-            if both.is_empty() {
-                return;
+        passed.clear();
+        // One source step stays one `Replace` or a set of `Mark`s as it
+        // passes the list, so no inner ladder is needed.
+        let mut over_cur = vec![b_step.clone()];
+        let mut a_next = Vec::with_capacity(a_cur.len());
+        let mut ordinal = 0usize;
+        for l in &a_cur {
+            if let (Step::Replace(l_cs), [Step::Replace(o_cs)]) = (l, over_cur.as_slice()) {
+                let cut = undoes
+                    .get(ordinal)
+                    .copied()
+                    .flatten()
+                    .and_then(|earlier| passed.iter().find(|(i, _)| *i == earlier))
+                    .map(|(_, cut)| cut.clone());
+                let both = l_cs.deleted_by_both(o_cs);
+                if !both.is_empty() {
+                    let (_, left) = kept[ordinal].get_or_insert_with(|| {
+                        let total = deleted_len(l_cs);
+                        (total, vec![(0, total)])
+                    });
+                    *left = without_ranges(left, &both);
+                    passed.push((ordinal, both));
+                }
+                ordinal += 1;
+                if let Some(cut) = cut {
+                    let (less, again) = l_cs.without_inserted(&cut);
+                    a_next.push(Step::Replace(less.map(o_cs, a_before)));
+                    // Over the document `l` left: the text it should not
+                    // have put back goes, then `b` as after the smaller `l`.
+                    let after = again.compose(&o_cs.map(&less, !a_before));
+                    over_cur = vec![Step::Replace(after)];
+                    continue;
+                }
+            } else if matches!(l, Step::Replace(_)) {
+                ordinal += 1;
             }
-            let (_, left) = kept[i].get_or_insert_with(|| {
-                let total = deleted_len(l);
-                (total, vec![(0, total)])
-            });
-            *left = without_ranges(left, &both);
-        });
+            let l_mapped = map_over_list(l.clone(), &over_cur, a_before);
+            let mut next_over = Vec::new();
+            for o in &over_cur {
+                next_over.extend(o.map(l, !a_before)); // l is authority for over
+            }
+            over_cur = next_over;
+            a_next.extend(l_mapped);
+        }
         a_cur = a_next;
-        b_out.extend(b_mapped);
+        b_out.extend(over_cur);
     }
     let cuts = kept
         .into_iter()

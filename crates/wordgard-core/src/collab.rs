@@ -53,6 +53,10 @@ pub struct CollabClient {
     /// keeps a serial O(1) per edit however long the list has grown.
     counted: usize,
     counted_replaces: u64,
+    /// `(later, earlier)` serials: the unconfirmed `Replace` `later` is an
+    /// undo or redo that put back what the unconfirmed `earlier` deleted
+    /// (see [`crate::step::rebase_lists_cuts`]).
+    inverses: Vec<(u64, u64)>,
 }
 
 impl CollabClient {
@@ -92,6 +96,9 @@ impl CollabClient {
         self.replaces_gone += replaces(&self.unconfirmed[..n]);
         self.unconfirmed.drain(..n);
         (self.counted, self.counted_replaces) = (0, 0);
+        // Every peer's later step already knows a confirmed delete.
+        let first = self.replaces_gone;
+        self.inverses.retain(|&(_, earlier)| earlier >= first);
     }
 
     /// Throw every unconfirmed step away.
@@ -99,6 +106,23 @@ impl CollabClient {
         self.replaces_gone += replaces(&self.unconfirmed);
         self.unconfirmed.clear();
         (self.counted, self.counted_replaces) = (0, 0);
+        self.inverses.clear();
+    }
+
+    /// Note that the `Replace` about to be pushed with serial `later` is an
+    /// undo or redo of the one with serial `earlier`.
+    pub fn note_inverse(&mut self, later: u64, earlier: u64) {
+        if earlier >= self.replaces_gone && earlier < later {
+            self.inverses.push((later, earlier));
+        }
+    }
+
+    /// The noted pairs, each serial as its place among the unconfirmed
+    /// `Replace` steps.
+    pub fn inverses(&self) -> Vec<(usize, usize)> {
+        let first = self.replaces_gone;
+        let place = |serial: u64| (serial - first) as usize;
+        self.inverses.iter().map(|&(l, e)| (place(l), place(e))).collect()
     }
 
     /// Put the rebased form of the unconfirmed steps in their place.

@@ -2970,7 +2970,7 @@ impl Editor {
 
     fn undo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_undo()?;
-        let mut group: Vec<Step> = group.into_iter().rev().collect();
+        let (mut group, undoes): (Vec<Step>, Vec<Option<u64>>) = group.into_iter().rev().unzip();
         if self.history_rebased {
             self.lift_table_out_of_rows(&mut group);
         }
@@ -2980,9 +2980,12 @@ impl Editor {
             .flatten();
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
-        for step in group {
+        for (step, undoes) in group.into_iter().zip(undoes) {
             let is_text = matches!(step, Step::Replace(_));
             let link = is_text.then(|| self.collab.next_replace_serial());
+            if let (Some(later), Some(earlier)) = (link, undoes) {
+                self.collab.note_inverse(later, earlier);
+            }
             let (c, redo_step) = self.apply_undo_step(step);
             caret.record(c, is_text);
             redo_steps.push((redo_step, link));
@@ -3007,7 +3010,8 @@ impl Editor {
     }
 
     fn redo_group(&mut self) -> Option<usize> {
-        let (id, mut group) = self.history.pop_redo()?;
+        let (id, group) = self.history.pop_redo()?;
+        let (mut group, redoes): (Vec<Step>, Vec<Option<u64>>) = group.into_iter().unzip();
         if self.history_rebased {
             self.lift_table_out_of_rows(&mut group);
         }
@@ -3017,9 +3021,12 @@ impl Editor {
             .flatten();
         let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
-        for step in group {
+        for (step, redoes) in group.into_iter().zip(redoes) {
             let is_text = matches!(step, Step::Replace(_));
             let link = is_text.then(|| self.collab.next_replace_serial());
+            if let (Some(later), Some(earlier)) = (link, redoes) {
+                self.collab.note_inverse(later, earlier);
+            }
             let (c, undo_step) = self.apply_redo_step(step);
             caret.record(c, is_text);
             undo_steps.push((undo_step, link));
@@ -3882,8 +3889,12 @@ impl Editor {
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
         let first_serial = self.collab.first_replace_serial();
-        let (u_new, r_applied, cuts) =
-            crate::step::rebase_lists_cuts(&self.collab.unconfirmed, &batch.changes, false);
+        let (u_new, r_applied, cuts) = crate::step::rebase_lists_cuts(
+            &self.collab.unconfirmed,
+            &batch.changes,
+            false,
+            &self.collab.inverses(),
+        );
         self.collab.set_rebased(u_new);
         let scope = if had_unconfirmed {
             self.repair_scope(&r_applied)

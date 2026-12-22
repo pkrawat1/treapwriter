@@ -288,19 +288,20 @@ impl History {
     }
 
     /// Pop the most recent undo group and its id, in push (forward-application)
-    /// order. The caller replays it back-to-front.
-    pub fn pop_undo(&mut self) -> Option<(u64, Vec<Step>)> {
+    /// order, each step with its link if it has one. The caller replays it
+    /// back-to-front.
+    pub fn pop_undo(&mut self) -> Option<(u64, Vec<(Step, Option<u64>)>)> {
         self.generation += 1;
         self.seal_pending();
-        self.undo.pop().map(|g| (g.id, steps(g.steps)))
+        self.undo.pop().map(|g| (g.id, linked(g.steps)))
     }
 
     /// Pop the most recent redo group and its id, in forward-application
     /// order. The caller replays it front-to-back.
-    pub fn pop_redo(&mut self) -> Option<(u64, Vec<Step>)> {
+    pub fn pop_redo(&mut self) -> Option<(u64, Vec<(Step, Option<u64>)>)> {
         self.generation += 1;
         self.seal_pending();
-        self.redo.pop().map(|g| (g.id, steps(g.steps)))
+        self.redo.pop().map(|g| (g.id, linked(g.steps)))
     }
 
     /// An open group's buffered steps sit above the top of `undo`, so an
@@ -348,8 +349,8 @@ fn items(steps: Vec<(Step, Option<u64>)>) -> Vec<Item> {
     steps.into_iter().map(item).collect()
 }
 
-fn steps(items: Vec<Item>) -> Vec<Step> {
-    items.into_iter().map(|i| i.step).collect()
+fn linked(items: Vec<Item>) -> Vec<(Step, Option<u64>)> {
+    items.into_iter().map(|i| (i.step, i.link)).collect()
 }
 
 /// Which end of a group is over the newest doc state: the entry its replay
