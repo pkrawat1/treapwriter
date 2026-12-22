@@ -33,8 +33,11 @@ use crate::step::Step;
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
+#[path = "snapshot.rs"]
+mod snapshot;
 #[path = "table_ops.rs"]
 mod table_ops;
+pub use self::snapshot::{Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
 pub use self::table_ops::{TableCell, TableGrid, TableRow};
 
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1
@@ -109,13 +112,13 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
 /// Whether the editor's own setters accept `value` for block attribute
 /// `key`: a known key, and either a removal or a well-formed value.
 fn block_attr_allowed(key: &str, value: Option<&str>) -> bool {
-    crate::block::attr::KEYS.contains(&key)
+    crate::block::attr::known(key)
         && value.map_or(true, |v| crate::block::attr::valid(key, v))
 }
 
 /// Whether the editor's own setters accept `value` for valued mark `key`.
 fn mark_attr_allowed(key: &str, value: Option<&str>) -> bool {
-    crate::marks::attr::KEYS.contains(&key)
+    crate::marks::attr::known(key)
         && value.map_or(true, |v| crate::marks::attr::valid(key, v))
 }
 
@@ -380,24 +383,57 @@ impl Editor {
             units += 1;
         }
 
-        self.doc = Doc::from_str(&content);
-        self.authors = AuthorTree::new(TREE_SEED);
-        self.authors.seed_initial(self.doc.len(), author);
-        self.blocks = BlockTree::from_sorted(spans.iter().map(|&(pos, _)| (pos, PARAGRAPH)));
-        self.history.clear();
-        self.typing = None;
-        self.history_rebased = false;
-        self.remote_unbalanced = false;
-        self.collab.reset(author);
-        self.log.clear();
-        self.local_author = author;
-        self.doc_revision += 1;
+        let doc = Doc::from_str(&content);
+        let mut authors = AuthorTree::new(TREE_SEED);
+        authors.seed_initial(doc.len(), author);
+        let blocks = BlockTree::from_sorted(spans.iter().map(|&(pos, _)| (pos, PARAGRAPH)));
+        self.replace_document(doc, authors, blocks, author);
         // The structure is flat paragraphs whose spans are already known, so
         // the first render after loading a big doc skips the full scan.
         *self.structure_cache.get_mut() = StructureCache {
             revision: self.doc_revision,
             index: StructureIndex::flat(&spans),
         };
+    }
+
+    /// Swap in a whole new document, forgetting everything recorded about
+    /// the old one: history, change log, unconfirmed steps and version.
+    fn replace_document(
+        &mut self,
+        doc: Doc,
+        authors: AuthorTree,
+        blocks: BlockTree,
+        author: AuthorId,
+    ) {
+        self.doc = doc;
+        self.authors = authors;
+        self.blocks = blocks;
+        self.clear_history();
+        self.history_rebased = false;
+        self.remote_unbalanced = false;
+        self.collab.reset(author);
+        self.log.clear();
+        self.local_author = author;
+        self.doc_revision += 1;
+    }
+
+    /// Forget every undo and redo entry, so a document built with ordinary
+    /// edits (a seed, an import) starts with nothing to undo. The edits
+    /// themselves stay unconfirmed and still sync. An open undo group ends:
+    /// what follows is recorded one entry per call.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.typing = None;
+    }
+
+    /// Whether [`Editor::undo`] has an entry to undo.
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    /// Whether [`Editor::redo`] has an entry to redo.
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
     }
 
     // -- core apply ---------------------------------------------------------
@@ -2412,8 +2448,9 @@ impl Editor {
 
     /// The valued marks text typed at `pos` takes on, as an insertion with
     /// no explicit attrs inherits them: an inclusive key from the character
-    /// left of `pos` (or right of it at a block start), a link only when
-    /// the characters on both sides carry the same one.
+    /// left of `pos` (or right of it at a block start), any other key only
+    /// when the characters on both sides carry the same value, and a
+    /// suggested deletion never ([`crate::marks::attr::inherited`]).
     pub fn mark_attrs_at(&self, pos: usize) -> BTreeMap<String, String> {
         let pos = self.doc.snap(pos).min(self.doc.len());
         self.inherit_attrs(pos, pos)
@@ -2435,8 +2472,9 @@ impl Editor {
         main.iter()
             .flat_map(|m| m.iter())
             .filter(|(k, v)| {
-                crate::marks::attr::inclusive(k)
-                    || other.as_ref().and_then(|o| o.get(*k)) == Some(*v)
+                crate::marks::attr::inherited(k)
+                    && (crate::marks::attr::inclusive(k)
+                        || other.as_ref().and_then(|o| o.get(*k)) == Some(*v))
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()

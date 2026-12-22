@@ -18,7 +18,7 @@ use std::fmt;
 
 use crate::block::MAX_KIND;
 use crate::change::{ChangeSet, Section};
-use crate::marks::Marks;
+use crate::marks::{attr::is_open, Marks};
 use crate::step::Step;
 use crate::text::{Doc, SENTINEL_OPEN};
 
@@ -184,7 +184,7 @@ fn check_runs(runs: impl Iterator<Item = usize>, len: usize) -> Result<(), Strin
 /// A key the editor knows must carry a value its own setter would accept,
 /// which is what keeps a `javascript:` link from a peer out of the doc. An
 /// unknown key may come from a newer client, so it only has to be small.
-fn check_attr(
+pub(crate) fn check_attr(
     key: &str,
     value: Option<&str>,
     known: &[&str],
@@ -196,7 +196,7 @@ fn check_attr(
     }
     match value {
         Some(v) if v.len() > MAX_VALUE => Err(format!("value for {key} too long")),
-        Some(v) if known.contains(&key) && !valid(key, v) => {
+        Some(v) if (known.contains(&key) || is_open(key)) && !valid(key, v) => {
             Err(format!("value {v:?} not allowed for {key}"))
         }
         _ => Ok(()),
@@ -332,6 +332,28 @@ mod tests {
             prev: vec![(2, None)],
         };
         assert!(validate_batch(&d, &[newer]).is_ok());
+    }
+
+    #[test]
+    fn a_malformed_open_value_from_a_peer_fails() {
+        let d = doc("\u{FDD0}ab\u{FDD1}");
+        for (value, ok) in [("a b", true), ("a\nb", false)] {
+            let mark = Step::MarkAttr {
+                from: 1,
+                to: 3,
+                key: "x-ref".into(),
+                value: Some(value.into()),
+                prev: vec![(2, None)],
+            };
+            let block = Step::BlockAttr {
+                open_pos: 0,
+                key: "x-ref".into(),
+                value: Some(value.into()),
+                prev: None,
+            };
+            assert_eq!(validate_batch(&d, &[mark]).is_ok(), ok);
+            assert_eq!(validate_batch(&d, &[block]).is_ok(), ok);
+        }
     }
 
     #[test]

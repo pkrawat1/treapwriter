@@ -66,22 +66,85 @@ pub mod attr {
     /// the same run at once resolve last-writer-wins and one id can be lost;
     /// the thread itself lives outside the document and survives that.
     pub const COMMENT: &str = "comment";
+    /// Suggested insertion: text a reviewer proposes to add. The value names
+    /// the suggestion, `<id>:<author>:<time36>` (see [`valid_suggestion`]).
+    pub const INS: &str = "ins";
+    /// Suggested deletion: text a reviewer proposes to remove, valued like
+    /// [`INS`].
+    pub const DEL: &str = "del";
 
     /// Longest id in a [`COMMENT`] list, and the most ids one run carries.
     const MAX_COMMENT_ID: usize = 32;
     const MAX_COMMENT_IDS: usize = 8;
 
-    /// Every key the editor's own setters accept. A peer's step with any
-    /// other key still applies.
-    pub const KEYS: [&str; 6] = [LINK, COLOR, HIGHLIGHT, FONT, SIZE, COMMENT];
+    /// Every named key the editor's own setters accept; they also take the
+    /// open namespace ([`is_open`]). A peer's step with any other key still
+    /// applies.
+    pub const KEYS: [&str; 8] = [LINK, COLOR, HIGHLIGHT, FONT, SIZE, COMMENT, INS, DEL];
+
+    /// Longest name after the `x-` of an open key, and longest open value.
+    const MAX_OPEN_NAME: usize = 32;
+    const MAX_OPEN_VALUE: usize = 256;
+
+    /// Whether `key` is in the open namespace, `x-` and a name: a host's own
+    /// attributes, on marks and blocks alike, which the core keeps and syncs
+    /// without giving them a meaning.
+    pub fn is_open(key: &str) -> bool {
+        key.strip_prefix("x-").is_some_and(|name| {
+            (1..=MAX_OPEN_NAME).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    }
+
+    /// Whether `value` may be stored under an open key.
+    pub fn valid_open(value: &str) -> bool {
+        value.len() <= MAX_OPEN_VALUE && !value.chars().any(char::is_control)
+    }
+
+    /// Whether the editor's own setters accept `key` at all.
+    pub fn known(key: &str) -> bool {
+        KEYS.contains(&key) || is_open(key)
+    }
+
+    /// Whether `value` names a suggestion: `<id>:<author>:<time36>`, with the
+    /// author a decimal author id and the time base-36 milliseconds. The
+    /// latest time a JS `Date` holds has 11 base-36 digits.
+    pub fn valid_suggestion(value: &str) -> bool {
+        let lower36 = |s: &str, max: usize| {
+            (1..=max).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        };
+        let mut parts = value.split(':');
+        let (Some(id), Some(author), Some(time), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        lower36(id, 24)
+            && (1..=10).contains(&author.len())
+            && author.bytes().all(|b| b.is_ascii_digit())
+            && author.parse::<u32>().is_ok()
+            && lower36(time, 11)
+    }
 
     /// Whether text typed at the edge of a run carrying `key` takes it on.
     /// A link is not inclusive (ProseMirror's `inclusive: false`): typing
     /// just after or before a link stays plain, typing inside it stays
-    /// linked. A comment anchors exactly the text it was made on, so it
-    /// behaves the same way. Colours and fonts extend like bold does.
+    /// linked. A comment or a suggestion covers exactly the text it was made
+    /// on, so it behaves the same way, and so does an open key, whose
+    /// meaning the core cannot know. Colours and fonts extend like bold does.
     pub fn inclusive(key: &str) -> bool {
-        key != LINK && key != COMMENT
+        !matches!(key, LINK | COMMENT | INS | DEL) && !is_open(key)
+    }
+
+    /// Whether inserted text may take `key` on from its neighbours at all.
+    /// Text typed strictly inside a suggested deletion is new, so accepting
+    /// the deletion must not remove it.
+    pub fn inherited(key: &str) -> bool {
+        key != DEL
     }
 
     /// Whether `value` is well formed for `key`. Values reach CSS and
@@ -138,7 +201,8 @@ pub mod attr {
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 })
             }
-            _ => false,
+            INS | DEL => valid_suggestion(value),
+            _ => is_open(key) && valid_open(value),
         }
     }
 }
@@ -345,5 +409,49 @@ mod tests {
         assert_eq!(Marks::excluded_by(Marks::SUB), Some(Marks::SUPERSCRIPT));
         assert_eq!(Marks::excluded_by(Marks::SUPERSCRIPT), Some(Marks::SUB));
         assert_eq!(Marks::excluded_by(Marks::BOLD), None);
+    }
+
+    #[test]
+    fn suggestion_marks_name_an_id_an_author_and_a_time() {
+        use attr::*;
+        for key in [INS, DEL] {
+            for ok in ["a:0:0", "s1x9:4294967295:mb2k3j4f", "abcdefghijklmnopqrstuvwx:7:2gosa7pa2gv"] {
+                assert!(valid(key, ok), "{key} {ok}");
+            }
+            for bad in [
+                "",
+                "a:1",
+                "a:1:2:3",
+                "A:1:mb2k3j4f",
+                "a:4294967296:mb2k3j4f",
+                "a:+1:mb2k3j4f",
+                "a::mb2k3j4f",
+                "a:1:MB2K",
+                "a:1:",
+                "abcdefghijklmnopqrstuvwxy:7:0",
+            ] {
+                assert!(!valid(key, bad), "{key} {bad}");
+            }
+            assert!(known(key) && !inclusive(key));
+        }
+        assert!(inherited(INS) && !inherited(DEL));
+    }
+
+    #[test]
+    fn open_keys_take_any_short_text() {
+        use attr::*;
+        let longest = format!("x-{}", "k".repeat(32));
+        for key in ["x-a", "x-host-ref-2", longest.as_str()] {
+            assert!(known(key) && !inclusive(key) && inherited(key), "{key}");
+            for ok in ["", "any text; <even> \"this\"", "\u{e9}".repeat(128).as_str()] {
+                assert!(valid(key, ok), "{key} {ok}");
+            }
+            for bad in ["a\nb", "\u{7f}", "\u{e9}".repeat(129).as_str()] {
+                assert!(!valid(key, bad), "{key} {bad:?}");
+            }
+        }
+        for key in ["x-", "x-A", "x_a", "X-a", "x-a b", "y-a", format!("{longest}k").as_str()] {
+            assert!(!known(key) && !valid(key, "v"), "{key}");
+        }
     }
 }
