@@ -12,7 +12,9 @@ import {
   activeMarksIn, insertTableAt, pasteBlocks, rangeToIR,
 } from './commands.js';
 import { SelectionHistory } from './history.js';
-import { formatKeymap, taskMouseDown, linkClick, rulesAllowed } from './formatting.js';
+import { formatKeymap, taskMouseDown, linkClick } from './formatting.js';
+import { findInputRule } from './input-rules.js';
+import { spansBlocks, tabIndent } from './tab-indent.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
@@ -488,6 +490,13 @@ export class DomView {
       return;
     }
     const combo = keyCombo(e);
+    // Over several blocks Tab is a block command for every kind of block.
+    // It runs before the keymaps, where formatKeymap would move only the
+    // list items among them.
+    if ((combo === 'Tab' || combo === 'Shift-Tab') && this._tabBlocks(combo === 'Shift-Tab')) {
+      e.preventDefault();
+      return;
+    }
     for (const plugin of this._plugins) {
       const handler = plugin.keymap?.[combo];
       if (handler) {
@@ -519,6 +528,18 @@ export class DomView {
     } else if (this._heights && NAV_KEY.test(combo)) {
       if (this._prepareNavigation(combo)) e.preventDefault();
     }
+  }
+
+  // Tab or Shift+Tab over a selection that spans several blocks: each one
+  // is indented or outdented and no text is replaced. False when the
+  // selection is not one, or ends in a table, where Tab moves between cells.
+  _tabBlocks(back) {
+    this._syncSelFromDom();
+    const { from, to } = this._range();
+    if (!spansBlocks(this.index, from, to) || this.tableAtSelection()) return false;
+    const { anchor, head } = this.sel;
+    this._run((ctx) => tabIndent(ctx, anchor, head, back ? -1 : 1), 'block');
+    return true;
   }
 
   // Chrome's triple click selects up to the start of the next block, so
@@ -696,24 +717,16 @@ export class DomView {
   _runInputRules() {
     if (this.sel.anchor !== this.sel.head) return;
     const leaf = this._leafRowAt(this.sel.head);
-    if (!leaf || !rulesAllowed(leaf)) return;
-    const textUpToCaret = leaf.text.slice(0, this.sel.head - leaf.start);
-    for (const plugin of this._plugins) {
-      for (const rule of plugin.inputRules ?? []) {
-        const match = rule.regex.exec(textUpToCaret);
-        if (match && match.index + match[0].length === textUpToCaret.length) {
-          const from = leaf.start + match.index;
-          // Text typed after a converted **bold** run is plain again, as in
-          // ProseMirror's and CKEditor's autoformat.
-          const carry = this.editor.marksAt(from);
-          this._ruleBefore = { ...this.sel };
-          this.history.breakRun();
-          rule.apply(this, match, from, from + match[0].length);
-          if (this.sel.anchor === this.sel.head) this.stickyMarks = carry;
-          return;
-        }
-      }
-    }
+    if (!leaf) return;
+    const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start);
+    if (!hit) return;
+    // Text typed after a converted **bold** run is plain again, as in
+    // ProseMirror's and CKEditor's autoformat.
+    const carry = this.editor.marksAt(hit.from);
+    this._ruleBefore = { ...this.sel };
+    this.history.breakRun();
+    hit.rule.apply(this, hit.match, hit.from, hit.to);
+    if (this.sel.anchor === this.sel.head) this.stickyMarks = carry;
   }
 
   // --- composition and foreign DOM changes

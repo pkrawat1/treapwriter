@@ -2,6 +2,43 @@
 from harness import test, eq, run
 
 QUOTE = "A quote line. Spellcheck, IME and find-in-page are the browser's own."
+CODE = 8
+
+
+def doc(ed, lines):
+    """Replaces the document with `lines` ([kind, text])."""
+    ed.open()
+    ed.js("""(lines) => {
+      const e = wg.editor;
+      e.load(lines.map((l) => l[1]).join('\\n'), 0);
+      const leaves = wg.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      lines.forEach(([kind], i) => {
+        if (kind) e.setBlockKind(leaves[i].start, leaves[i].start, kind, 0, 0);
+      });
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(leaves[0].start);
+    }""", lines)
+    return ed
+
+
+def runs(ed, n):
+    """[text, marks, valued marks] runs of leaf n."""
+    return ed.js("""(n) => {
+      const r = wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n];
+      const out = [];
+      let pos = 0;
+      for (const [len, , marks, a] of r.spans) {
+        if (pos >= r.text.length) break;
+        out.push([r.text.slice(pos, pos + len), marks, a || {}]);
+        pos += len;
+      }
+      return out;
+    }""", n)
+
+
+def indents(ed):
+    return ed.js("wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf).map((r) => r.attrs.indent ?? null)")
 
 
 @test
@@ -255,6 +292,92 @@ def markdown_input_rules(ed):
     ed.press('Mod+z')
     ed.press('Mod+z')
     assert ed.leaf('a ')['text'] in ('a **b**', 'a **b** c'), ed.leaf('a ')['text']
+
+
+@test
+def tab_over_several_paragraphs_indents_each_and_keeps_the_text(ed):
+    doc(ed, [[0, 'one'], [0, 'two'], [0, 'three'], [0, 'four']])
+    a = ed.leaf('one')['start'] + 1
+    b = ed.leaf('three')['start'] + 2
+    ed.select(a, b)
+    ed.press('Tab')
+    eq(ed.texts(), ['one', 'two', 'three', 'four'], 'no text is replaced by a tab character')
+    eq(indents(ed), ['1', '1', '1', None])
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    eq(ed.js('document.activeElement.id'), 'editor')
+    ed.press('Shift+Tab')
+    eq(indents(ed), [None] * 4)
+    eq(ed.texts(), ['one', 'two', 'three', 'four'])
+    ed.press('Tab')
+    eq(indents(ed), ['1', '1', '1', None])
+    ed.press('Mod+z')
+    eq(indents(ed), [None] * 4, 'one undo takes the indent off all three')
+    eq(ed.texts(), ['one', 'two', 'three', 'four'])
+
+
+@test
+def tab_over_several_code_lines_prefixes_each_with_a_tab(ed):
+    doc(ed, [[CODE, 'if (x) {'], [CODE, 'run();'], [0, 'after']])
+    a = ed.leaf('if')['start'] + 2
+    b = ed.leaf('run')['start'] + 3
+    ed.select(a, b)
+    ed.press('Tab')
+    eq(ed.texts(), ['\tif (x) {', '\trun();', 'after'])
+    eq(ed.sel(), {'anchor': a + 1, 'head': b + 2}, 'the selection moves with its text')
+    eq(ed.dom_sel(), ed.sel())
+    eq(ed.js("[...document.querySelectorAll('#editor pre')].map((p) => p.textContent)"), ['\tif (x) {', '\trun();'])
+    ed.press('Shift+Tab')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'])
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    ed.press('Shift+Tab')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'], 'with no leading tab left Shift+Tab changes nothing')
+    ed.press('Tab')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['if (x) {', 'run();', 'after'], 'one undo strips both tabs')
+    eq(ed.sel(), {'anchor': a, 'head': b})
+    # A selection inside one block is still replaced by a tab character.
+    ed.select(a, a + 2)
+    ed.press('Tab')
+    eq(ed.texts()[0], 'if\tx) {')
+
+
+@test
+def tab_over_mixed_blocks_handles_each_kind(ed):
+    doc(ed, [[0, 'para'], [CODE, 'code'], [9, 'item'], [0, 'last']])
+    ed.select(ed.leaf('para')['start'] + 2, ed.leaf('last')['start'])
+    ed.press('Tab')
+    eq(ed.texts(), ['para', '\tcode', 'item', 'last'])
+    eq(indents(ed), ['1', None, '1', None], 'the block the selection only reaches the start of stays put')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['para', 'code', 'item', 'last'])
+    eq(indents(ed), [None] * 4)
+
+
+@test
+def literal_asterisks_survive_typing(ed):
+    literal = ['5 * 3 * 2 = 30', 'call f(*args, **kwargs) and g(*a)', '4* hotel, 5* service', 'x**2 + y**2']
+    doc(ed, [[0, '']])
+    for i, text in enumerate(literal):
+        if i:
+            ed.press('Enter')
+        ed.type(text)
+    eq(ed.texts(), literal)
+    eq(ed.js("document.querySelectorAll('#editor em, #editor strong').length"), 0)
+
+
+@test
+def emphasis_rule_keeps_inner_marks_and_stays_out_of_inline_code(ed):
+    doc(ed, [[0, '']])
+    ed.type('a **b *c* d** e')
+    eq(runs(ed, 0), [['a ', 0, {}], ['b ', 1, {}], ['c', 3, {}], [' d', 1, {}], [' e', 0, {}]],
+       'bold completed around an italic word keeps the italic')
+    ed.press('Enter')
+    ed.type('see `code`')
+    eq(runs(ed, 1), [['see ', 0, {}], ['code', 8, {}]])
+    ed.select(ed.leaf('see')['start'] + 6, ed.leaf('see')['start'] + 6)
+    ed.type('**x** *y*')
+    eq(ed.texts()[1], 'see co**x** *y*de', 'asterisks typed inside inline code are content')
+    eq(runs(ed, 1), [['see ', 0, {}], ['co**x** *y*de', 8, {}]])
 
 
 if __name__ == '__main__':
