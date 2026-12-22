@@ -666,3 +666,54 @@ impl WgEditor {
         )
     }
 }
+
+#[wasm_bindgen]
+impl WgEditor {
+    /// The whole document as a plain object, `{v: 1, blocks: [...]}`, that
+    /// `fromJSON` restores exactly: text, block kinds, nesting, attributes,
+    /// marks and per-run authors, but no deleted text or undo history. Being
+    /// `toJSON`, it is also what `JSON.stringify(editor)` writes.
+    ///
+    /// Throws while a peer's edit has left the document waiting for that
+    /// peer's repair; a caller that saves on a timer tries again later.
+    #[wasm_bindgen(js_name = toJSON)]
+    pub fn to_json(&self) -> Result<JsValue, JsError> {
+        // Through JSON text, because `to_js_obj` took twice as long on a
+        // styled 20,000-block document.
+        let json = serde_json::to_string(&self.inner.snapshot()?)?;
+        js_sys::JSON::parse(&json).map_err(|_| JsError::new("snapshot is not JSON"))
+    }
+
+    /// Replace the document with one `toJSON` wrote, given as the object or
+    /// as its JSON text. Like `load`, this starts undo history, the change
+    /// log, unconfirmed steps and the collab version over, so `collabJoin`
+    /// can follow. Throws on anything that is not a well-formed document and
+    /// leaves the editor as it was.
+    #[wasm_bindgen(js_name = fromJSON)]
+    pub fn from_json(&mut self, json: JsValue) -> Result<(), JsError> {
+        let text = json
+            .as_string()
+            .or_else(|| js_sys::JSON::stringify(&json).ok()?.as_string())
+            .ok_or_else(|| JsError::new("fromJSON: expected a snapshot"))?;
+        Ok(self.inner.load_snapshot(&serde_json::from_str(&text)?)?)
+    }
+
+    /// Whether `undo()` has anything to undo.
+    #[wasm_bindgen(js_name = canUndo)]
+    pub fn can_undo(&self) -> bool {
+        self.inner.can_undo()
+    }
+
+    /// Whether `redo()` has anything to redo.
+    #[wasm_bindgen(js_name = canRedo)]
+    pub fn can_redo(&self) -> bool {
+        self.inner.can_redo()
+    }
+
+    /// Forget undo and redo, so content a host just built with ordinary
+    /// edits cannot be undone. The edits still sync to peers.
+    #[wasm_bindgen(js_name = clearHistory)]
+    pub fn clear_history(&mut self) {
+        self.inner.clear_history();
+    }
+}

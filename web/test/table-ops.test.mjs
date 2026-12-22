@@ -61,8 +61,8 @@ function cellCaret(ed, firstIdx, r, c) {
 // blocks() filtered down to real, line-backed entries only (drops the
 // synthesized TABLE/ROW wrappers and CELL's depth+1 PARAGRAPH duplicate) —
 // used to compare "same effective document" across an undo that may not
-// restore a table's own structural markup (see mock-editor.js's file header
-// and this file's docHash comment below): text AND per-position authorship
+// restore a table's own structural markup (see mock-editor.js's file
+// header): text AND per-position authorship
 // for every REAL line, independent of whether it currently renders as a
 // table.
 function realEntries(ed) {
@@ -96,6 +96,7 @@ describe('table-ops: insertRow', () => {
     const ed = buildFilledMidDocTable();
     const preDoc = ed.text(0, ed.len());
     const preReal = realEntries(ed);
+    const preHash = ed.docHash();
     const model = modelAt(ed, 1);
     assert.deepEqual(model.grid.map((r) => r.map((c) => c.text)), [
       ['a', 'b'],
@@ -123,23 +124,10 @@ describe('table-ops: insertRow', () => {
     ed.undo();
     assert.equal(ed.text(0, ed.len()), preDoc, 'undo restores the exact prior text');
     assert.deepEqual(realEntries(ed), preReal, 'undo restores per-position authorship too, not just text');
+    assert.equal(ed.docHash(), preHash, 'the undo leaves a tombstone between equal runs, which is not part of the document');
   });
 
-  // docHash() equality specifically: verified NOT to hold in general after
-  // undoing an edit that splits a previously-coalesced piece (a general,
-  // table-independent mock quirk — reproduces with a single plain
-  // load('ab')+insert-of-a-different-author+undo(), no tables involved: the
-  // kept remainder and its later neighbor end up as two separate array
-  // entries instead of one, once a tombstone sits between them, so
-  // docHash()'s raw pieces-walk sees more/smaller live runs than the
-  // original even though blocks()'s own live-adjacent-recoalescing makes
-  // them read identically — see mock-editor.js's file header). It DOES hold
-  // whenever the delete's leading edge lands on an ALREADY-existing piece
-  // boundary rather than splitting one mid-piece — trivially true for a
-  // doc-start table (firstIdx===0), since islandCharRange's `from` is 0
-  // there: nothing precedes it to split. Demonstrated here with the same
-  // op/shape as case 1 above, just doc-start instead of mid-doc.
-  test('1b. insertRow at doc start: docHash() DOES match after one undo() (no preceding content to fragment)', () => {
+  test('1b. insertRow at doc start: docHash() matches after one undo()', () => {
     const ed = new WgEditor();
     ed.insertTable(0, 2, 2, 1, 0);
     ed.applyEdit(ed.lineStarts[0], ed.lineStarts[0], 'a', 7, 0);

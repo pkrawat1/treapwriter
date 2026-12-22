@@ -2,25 +2,52 @@
 // the value rules, mirroring wordgard-core's marks::attr and block::attr so
 // the mock editor and any UI reject exactly what the core rejects.
 
-export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'comment'];
+export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'comment', 'ins', 'del'];
 
-export const BLOCK_ATTR_KEYS = ['indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow'];
+export const BLOCK_ATTR_KEYS = [
+  'indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow',
+  'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir', 'sug',
+];
 
 const utf8 = new TextEncoder();
 const byteLen = (s) => utf8.encode(s).length;
 const CONTROL = /\p{Cc}/u;
 
+// The open namespace: a host's own attributes, on marks and blocks alike,
+// which the editor keeps and syncs without giving them a meaning.
+export function isOpenAttr(key) {
+  return /^x-[a-z0-9-]{1,32}$/.test(key);
+}
+
+const openAttrValid = (value) => byteLen(value) <= 256 && !CONTROL.test(value);
+
+// `<id>:<author>:<time36>`, naming a suggestion: the author a decimal author
+// id, the time base-36 milliseconds.
+export function suggestionValid(value) {
+  const m = /^[a-z0-9]{1,24}:(\d{1,10}):[a-z0-9]{1,11}$/.exec(value);
+  return m !== null && Number(m[1]) <= 0xffffffff;
+}
+
 // A link is ProseMirror's `inclusive: false`: text typed at either edge of
-// it stays plain, and a comment anchors exactly the text it was made on.
-// Every other valued mark extends like bold.
+// it stays plain. A comment or a suggestion covers exactly the text it was
+// made on, and nobody but the host knows what an open key means. Every other
+// valued mark extends like bold.
 export function markAttrInclusive(key) {
-  return key !== 'link' && key !== 'comment';
+  return !['link', 'comment', 'ins', 'del'].includes(key) && !isOpenAttr(key);
+}
+
+// Text typed strictly inside a suggested deletion is new, so accepting the
+// deletion must not remove it.
+export function markAttrInherited(key) {
+  return key !== 'del';
 }
 
 // Values reach CSS and hrefs, so anything that could escape them is refused.
 // A renderer must still treat a peer's values as untrusted.
 export function markAttrValid(key, value) {
-  if (typeof value !== 'string' || value === '') return false;
+  if (typeof value !== 'string') return false;
+  if (isOpenAttr(key)) return openAttrValid(value);
+  if (value === '') return false;
   switch (key) {
     case 'link': {
       // Browsers ignore whitespace and control characters inside a scheme.
@@ -51,6 +78,9 @@ export function markAttrValid(key, value) {
       const ids = value.split(' ');
       return ids.length <= 8 && ids.every((id) => /^[A-Za-z0-9_-]{1,32}$/.test(id));
     }
+    case 'ins':
+    case 'del':
+      return suggestionValid(value);
     default:
       return false;
   }
@@ -59,7 +89,7 @@ export function markAttrValid(key, value) {
 // What the editor's own setters accept: a known key, and a removal (null)
 // or a well-formed value.
 export function markAttrAllowed(key, value) {
-  return MARK_ATTR_KEYS.includes(key) && (value === null || markAttrValid(key, value));
+  return (MARK_ATTR_KEYS.includes(key) || isOpenAttr(key)) && (value === null || markAttrValid(key, value));
 }
 
 // Indent, alignment and code language carry to the block Enter splits off;
@@ -70,6 +100,7 @@ export function carriesOnSplit(key) {
 
 export function blockAttrValid(key, value) {
   if (typeof value !== 'string') return false;
+  if (isOpenAttr(key)) return openAttrValid(value);
   const intIn = (lo, hi) => /^\d{1,4}$/.test(value) && Number(value) >= lo && Number(value) <= hi;
   switch (key) {
     case 'indent':
@@ -88,11 +119,25 @@ export function blockAttrValid(key, value) {
     case 'colspan':
     case 'rowspan':
       return intIn(1, 1000);
+    case 'start':
+      return value === 'continue' || (/^\d{1,5}$/.test(value) && Number(value) > 0);
+    case 'lineheight':
+      return /^([12](\.\d{1,2})?|3(\.0{1,2})?)$/.test(value);
+    case 'spacebefore':
+    case 'spaceafter':
+      return intIn(0, 96);
+    case 'dir':
+      return ['ltr', 'rtl', 'auto'].includes(value);
+    // A suggested change to the block itself: `<op>:<suggestion>`.
+    case 'sug': {
+      const m = /^(?:ins|del|split|join):(.*)$/s.exec(value);
+      return m !== null && suggestionValid(m[1]);
+    }
     default:
       return false;
   }
 }
 
 export function blockAttrAllowed(key, value) {
-  return BLOCK_ATTR_KEYS.includes(key) && (value === null || blockAttrValid(key, value));
+  return (BLOCK_ATTR_KEYS.includes(key) || isOpenAttr(key)) && (value === null || blockAttrValid(key, value));
 }

@@ -89,13 +89,48 @@ pub mod attr {
     /// (absent reads as false). A table attribute rather than a row kind,
     /// so inserting or deleting rows never has to move it.
     pub const HEADER_ROW: &str = "headerrow";
+    /// Where an ordered item's numbering starts, "1" to "99999", or
+    /// "continue" to go on from the list before it.
+    pub const START: &str = "start";
+    /// Line height as a multiple of the font's, "1" to "3" with at most two
+    /// decimals.
+    pub const LINE_HEIGHT: &str = "lineheight";
+    /// Space above the block in whole points, "0" to "96".
+    pub const SPACE_BEFORE: &str = "spacebefore";
+    /// Space below the block, like [`SPACE_BEFORE`].
+    pub const SPACE_AFTER: &str = "spaceafter";
+    /// Text direction: "ltr", "rtl" or "auto".
+    pub const DIR: &str = "dir";
+    /// A suggested change to the block itself, `<op>:<suggestion>`: the op is
+    /// "ins", "del", "split" or "join", the suggestion is named as the text
+    /// marks name theirs ([`crate::marks::attr::valid_suggestion`]).
+    pub const SUGGESTION: &str = "sug";
 
-    /// Every key the editor's own setters accept. A peer's step with any
-    /// other key still applies, so a newer client's keys survive a round
+    /// Every named key the editor's own setters accept; they also take the
+    /// open namespace ([`crate::marks::attr::is_open`]). A peer's step with
+    /// any other key still applies, so a newer client's keys survive a round
     /// trip through an older one.
-    pub const KEYS: [&str; 8] = [
-        INDENT, ALIGN, CHECKED, LANG, COLWIDTHS, COLSPAN, ROWSPAN, HEADER_ROW,
+    pub const KEYS: [&str; 14] = [
+        INDENT,
+        ALIGN,
+        CHECKED,
+        LANG,
+        COLWIDTHS,
+        COLSPAN,
+        ROWSPAN,
+        HEADER_ROW,
+        START,
+        LINE_HEIGHT,
+        SPACE_BEFORE,
+        SPACE_AFTER,
+        DIR,
+        SUGGESTION,
     ];
+
+    /// Whether the editor's own setters accept `key` at all.
+    pub fn known(key: &str) -> bool {
+        KEYS.contains(&key) || crate::marks::attr::is_open(key)
+    }
 
     /// Whether a block split by Enter or a multi-paragraph paste copies
     /// `key` to the new block. Indent, alignment and code language carry, as
@@ -132,7 +167,26 @@ pub mod attr {
                     })
             }
             COLSPAN | ROWSPAN => int_in(1, 1000),
-            _ => false,
+            START => {
+                value == "continue"
+                    || (value.len() <= 5
+                        && value.bytes().all(|b| b.is_ascii_digit())
+                        && value.parse::<u32>().is_ok_and(|n| n > 0))
+            }
+            LINE_HEIGHT => {
+                let (whole, frac) = value.split_once('.').unwrap_or((value, "0"));
+                (1..=2).contains(&frac.len())
+                    && frac.bytes().all(|b| b.is_ascii_digit())
+                    && (matches!(whole, "1" | "2")
+                        || (whole == "3" && frac.bytes().all(|b| b == b'0')))
+            }
+            SPACE_BEFORE | SPACE_AFTER => int_in(0, 96),
+            DIR => matches!(value, "ltr" | "rtl" | "auto"),
+            SUGGESTION => value.split_once(':').is_some_and(|(op, v)| {
+                matches!(op, "ins" | "del" | "split" | "join")
+                    && crate::marks::attr::valid_suggestion(v)
+            }),
+            _ => crate::marks::attr::is_open(key) && crate::marks::attr::valid_open(value),
         }
     }
 }
@@ -155,5 +209,37 @@ mod tests {
         assert!(attr::valid(attr::HEADER_ROW, "true") && !attr::valid(attr::HEADER_ROW, "1"));
         assert!(!attr::valid("font", "x"));
         assert_eq!(block_name(TASK), "task");
+    }
+
+    #[test]
+    fn paragraph_format_and_suggestion_values_are_validated() {
+        let cases: [(&str, &[&str], &[&str]); 7] = [
+            (attr::START, &["1", "99999", "continue"], &["0", "100000", "+3", "", "Continue"]),
+            (
+                attr::LINE_HEIGHT,
+                &["1", "1.15", "2.5", "3.00"],
+                &["0.9", "3.01", "1.155", "1.", ".5", "", "01.5", "1.5 "],
+            ),
+            (attr::SPACE_BEFORE, &["0", "12", "96"], &["97", "-1", "6.5", "6pt", ""]),
+            (attr::SPACE_AFTER, &["0", "8", "96"], &["97", "+1", "1e1", ""]),
+            (attr::DIR, &["ltr", "rtl", "auto"], &["LTR", "left", ""]),
+            (
+                attr::SUGGESTION,
+                &["ins:a1:7:mb2k3j4f", "split:q:0:0", "join:q:1:z", "del:q:1:z"],
+                &["merge:a1:7:mb2k3j4f", "ins", "ins:a1:7", "ins:A:7:0", ":a:1:0", ""],
+            ),
+            ("x-ref", &["", "a b", "7"], &["a\tb", "\u{0}", "\u{85}"]),
+        ];
+        for (key, good, bad) in cases {
+            assert!(attr::known(key), "{key}");
+            for v in good {
+                assert!(attr::valid(key, v), "{key} {v:?}");
+            }
+            for v in bad {
+                assert!(!attr::valid(key, v), "{key} {v:?}");
+            }
+        }
+        assert!(attr::valid("x-ref", &"v".repeat(256)) && !attr::valid("x-ref", &"v".repeat(257)));
+        assert!(!attr::known("x-") && !attr::known("ins"));
     }
 }

@@ -373,6 +373,44 @@ fn colour_and_highlight_extend_like_bold() {
 }
 
 #[test]
+fn text_typed_inside_a_suggested_deletion_is_not_deleted_with_it() {
+    use crate::marks::attr::{DEL, INS};
+    let mut e = Editor::new();
+    e.load("remove me now", 1);
+    let p = at(&e, 0);
+    e.set_mark_attr(p, p + 9, DEL, Some("d1:2:mb2k3j4f"), 2, 1.0);
+    e.set_mark_attr(p, p + 9, INS, Some("i1:3:mb2k3j4f"), 3, 1.0);
+    e.set_mark_attr(p, p + 9, COLOR, Some("red"), 3, 1.0);
+    let inside = e.mark_attrs_at(p + 4);
+    assert_eq!(inside.keys().collect::<Vec<_>>(), vec![COLOR, INS]);
+
+    e.apply_edit(p + 4, p + 4, "XY", 1, 2.0, None);
+    // Typing over a part of the run, and Enter inside it, insert text too.
+    e.apply_edit(p + 1, p + 2, "Z", 1, 3.0, None);
+    let del = || some("d1:2:mb2k3j4f");
+    assert_eq!(e.blocks(0, 1)[0].text, "rZmoXYve me now");
+    assert_eq!(
+        key_runs(&e, DEL),
+        vec![(1, del()), (1, None), (2, del()), (2, None), (5, del()), (4, None)]
+    );
+    assert_eq!(key_runs(&e, INS), vec![(11, some("i1:3:mb2k3j4f")), (4, None)]);
+}
+
+#[test]
+fn suggestions_and_open_keys_do_not_grow_at_their_edges() {
+    for (key, value) in [("ins", "i1:2:0"), ("del", "d1:2:0"), ("x-ref", "a b")] {
+        let mut e = Editor::new();
+        e.load("one two three", 1);
+        let p = at(&e, 0);
+        e.set_mark_attr(p + 4, p + 7, key, Some(value), 2, 1.0);
+        assert_eq!(key_runs(&e, key), vec![(4, None), (3, some(value)), (6, None)]);
+        e.apply_edit(p + 7, p + 7, ">", 1, 2.0, None);
+        e.apply_edit(p + 4, p + 4, "<", 1, 3.0, None);
+        assert_eq!(key_runs(&e, key), vec![(5, None), (3, some(value)), (7, None)]);
+    }
+}
+
+#[test]
 fn explicit_attrs_on_an_insert_replace_the_inherited_ones() {
     let mut e = Editor::new();
     e.load("ab", 1);

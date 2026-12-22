@@ -275,6 +275,16 @@ export class DomView {
     return true;
   }
 
+  // For a host's undo and redo buttons; onChange reports every edit that
+  // can change the answer.
+  canUndo() {
+    return this.editor.canUndo();
+  }
+
+  canRedo() {
+    return this.editor.canRedo();
+  }
+
   // Model position <-> DOM point, for tests and overlays.
   posToDom(pos) {
     const leaf = this._leafRowAt(pos);

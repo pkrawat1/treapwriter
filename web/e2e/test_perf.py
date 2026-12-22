@@ -79,5 +79,34 @@ def keystroke_includes_layout(ed):
     return {'with_layout_ms_median': round(res['median'], 3), 'with_layout_ms_p95': round(res['p95'], 3)}
 
 
+@test(backends=['wasm'])
+def snapshot_of_20000_blocks_loads_fast(ed):
+    """A styled document: three runs by two authors, a link and a mark in
+    every block. The mock's piece list is not built for this size."""
+    ed.open()
+    res = ed.js("""(() => {
+      const line = 'The quick brown fox jumps over the lazy dog, then does it again for good measure.';
+      const run = (text, author, marks = 0, attrs = {}) => ({ text, marks, attrs, author });
+      const blocks = Array.from({ length: 20000 }, (_, i) => ({
+        kind: 0, depth: 0, attrs: i % 3 ? {} : { align: 'center' },
+        runs: [run(line.slice(0, 20), 1), run(line.slice(20, 40), 2, 1), run(line.slice(40), 1, 0, { link: 'https://a.example/' + i })],
+      }));
+      const e = new wg.editor.constructor();
+      const times = [];
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        e.fromJSON({ v: 1, blocks });
+        times.push(performance.now() - t0);
+      }
+      const t0 = performance.now();
+      const back = e.toJSON();
+      return { load: times.sort((a, b) => a - b)[2], save: performance.now() - t0, count: e.blockCount(), same: JSON.stringify(back.blocks[3]) === JSON.stringify(blocks[3]) };
+    })()""")
+    eq(res['count'], 20000)
+    assert res['same'], 'the document reads back'
+    assert res['load'] < 300, res
+    return {'from_json_ms': round(res['load'], 1), 'to_json_ms': round(res['save'], 1)}
+
+
 if __name__ == '__main__':
     run()

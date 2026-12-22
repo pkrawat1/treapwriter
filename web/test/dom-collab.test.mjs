@@ -220,7 +220,10 @@ for (const { name, WgEditor } of backends) {
     const start = a.blockModel === 'newline' ? 0 : 1;
     a.applyEdit(start, start, 'X', 1, 0, -1);
     hub.submit('a');
-    await new Promise((r) => setTimeout(r, 10));
+    // The hub ignores a submit while the client's last one is unconfirmed,
+    // and nothing here would send Y again.
+    while (a.collabSendable()) await new Promise((r) => setTimeout(r, 1));
+    assert.deepEqual(seen, [], "b's delivery is still on its way");
     hub.setLatency('b', 0);
     a.applyEdit(start + 1, start + 1, 'Y', 1, 0, -1);
     hub.submit('a');
