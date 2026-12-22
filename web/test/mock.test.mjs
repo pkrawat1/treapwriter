@@ -952,7 +952,32 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
 
     ed.redo();
     assert.deepEqual(ed.text(0, ed.len()), postGroupText, 'redo reapplies the exact post-group text');
-    assert.deepEqual(ed.tables, [], 'redo does not resurrect a ghost either (same documented residual, symmetric)');
+    assert.deepEqual(ed.tables.map(({ startLine, rows, cols }) => ({ startLine, rows, cols })), [{ startLine: 1, rows: 3, cols: 3 }], 'redo puts the new table back');
+    assert.equal(ed.blocks(0, ed.blockCount()).filter((b) => b.kind === BLOCK_KINDS.CELL).length, 9);
+  });
+
+  test('deleting a table from its own first character leaves a paragraph, not a lone cell', () => {
+    const ed = new WgEditor();
+    ed.load('\nafter', 1);
+    ed.insertTable(0, 2, 2, 1, 0);
+    ed.applyEdit(0, ed.lineStarts[4], '', 1, 0);
+    assert.deepEqual(ed.toJSON().blocks.map((b) => b.kind), [BLOCK_KINDS.PARAGRAPH]);
+  });
+
+  test('undoing a table inserted on an empty line brings the line back as it was, and redo the table', () => {
+    const ed = new WgEditor();
+    ed.load('Top\n\nafter', 1);
+    ed.setBlockKind(4, 4, BLOCK_KINDS.BULLET, 1, 0);
+    ed.setBlockAttr(4, 4, 'indent', '2', 1, 0);
+    const before = JSON.stringify(ed.toJSON());
+    ed.insertTable(4, 2, 2, 1, 0);
+    const after = JSON.stringify(ed.toJSON());
+    for (let i = 0; i < 2; i++) {
+      ed.undo();
+      assert.equal(JSON.stringify(ed.toJSON()), before);
+      ed.redo();
+      assert.equal(JSON.stringify(ed.toJSON()), after);
+    }
   });
 });
 

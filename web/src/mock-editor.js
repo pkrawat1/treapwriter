@@ -106,15 +106,13 @@
 //     special case; `emptyCellInsertPos` is the first place that generalizes
 //     it into an explicit, named, reusable capability check instead of a
 //     one-off nudge.
-//   - Undoing a deletion that removed a table (or undoing the insertTable
-//     half of a Task 6 structural-op rebuild) restores the original TEXT and
+//   - Undoing a deletion that removed a table restores the original TEXT and
 //     per-author attribution exactly (plain `applyEdit`-undo, see
 //     `_applyUndoEntry`) but NOT the table's structural markup: the edit's
 //     undo entry restores the kinds of the lines it merged away, except
-//     CELL, and `this.tables` is never repopulated by edit undo/redo (only
-//     `insertTable()` pushes a registration, and only the native table ops'
-//     own undo entries put one back). A restored table
-//     therefore reads back as plain paragraphs, one per old line, not as a
+//     CELL, and `this.tables` is never repopulated by a plain edit's
+//     undo/redo (only `insertTable()` and the native table ops record the
+//     registration). A restored table therefore reads back as plain paragraphs, one per old line, not as a
 //     re-nested TABLE/ROW/CELL tree. This is a mock-only gap now: the real
 //     core records the kinds and marks a range delete destroys
 //     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
@@ -718,7 +716,12 @@ export class WgEditor {
     if (this.tables.length) {
       const kept = [];
       for (const { t, start, end } of tableRanges) {
-        if (to > from && from <= start && to >= end) continue; // fully consumed by an actual deletion — drop
+        if (to > from && from <= start && to >= end) {
+          // Fully consumed by an actual deletion: drop. A delete from the
+          // table's own start keeps its first line, now outside any table.
+          if (from === start) this.kinds[t.startLine] = BLOCK_KINDS.PARAGRAPH;
+          continue;
+        }
         const lifted = to === start && (dropsLines || undoesLift);
         if (lifted) liftedTable = true;
         if (lineDelta !== 0 && (t.startLine > endLine || lifted)) t.startLine += lineDelta; // entirely after: shift
@@ -1123,15 +1126,18 @@ export class WgEditor {
     cols = Math.max(1, cols | 0);
     pos = clamp(pos | 0, 0, this.doc.length);
     const n = rows * cols;
-    const text = new Array(n).fill('').join('\n');
-    this.applyEdit(pos, pos, text, author, timeMs);
-    this._typing = null;
     const startLine = lineIndexOf(this.lineStarts, pos);
-    for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
-    // The core builds a table's blocks without the Enter rule, so its new
-    // cells carry nothing over from the paragraph it was inserted into.
-    for (let l = startLine + 1; l < startLine + n; l++) this.lineAttrs[l] = undefined;
-    this.tables.push({ startLine, rows, cols });
+    const t = { startLine, rows, cols };
+    // The line at `pos` becomes the first cell, which undoing the edit alone
+    // would leave as a cell outside any table.
+    this._tableOp(t, () => {
+      this.applyEdit(pos, pos, '\n'.repeat(n - 1), author, timeMs);
+      for (let l = startLine; l < startLine + n; l++) this.kinds[l] = BLOCK_KINDS.CELL;
+      // The core builds a table's blocks without the Enter rule, so its new
+      // cells carry nothing over from the paragraph it was inserted into.
+      for (let l = startLine + 1; l < startLine + n; l++) this.lineAttrs[l] = undefined;
+      this.tables.push(t);
+    });
     return this.doc.length;
   }
 
