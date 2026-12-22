@@ -6,6 +6,7 @@
 import { withUndoGroup } from '../undo-group.js';
 import { BULLET, ORDERED, CODE, isListKind } from './model.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
+import { MARK_CODE } from '../canvas/layout.js';
 import {
   setBlockAttrIn, changeIndent, toggleList, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
@@ -217,7 +218,9 @@ export function linkClick(view, e) {
   return true;
 }
 
-// Autoformat never fires inside code, where "- " and "**" are content.
-export function rulesAllowed(leaf) {
-  return leaf.kind !== CODE;
+// Autoformat never fires inside code, where "- " and "**" are content:
+// not in a code block, and not when any of the matched text is inline code
+// (`marks` is the OR of the mark bits on it).
+export function rulesAllowed(leaf, marks = 0) {
+  return leaf.kind !== CODE && !(marks & MARK_CODE);
 }

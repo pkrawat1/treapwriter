@@ -62,6 +62,36 @@ describe('markdown-input-rules: matchRule (pure regex application)', () => {
   test('no match when there is no trailing delimiter at the caret', () => {
     assert.equal(matchRule('plain text', 0), null);
   });
+
+  test('literal asterisks never match, at any point while they are typed', () => {
+    for (const text of ['5 * 3 * 2 = 30', 'call f(*args, **kwargs) and g(*a)', '4* hotel, 5* service', 'x**2 + y**2']) {
+      for (let n = 1; n <= text.length; n++) {
+        assert.equal(matchRule(text.slice(0, n), 0), null, `matched "${text.slice(0, n)}"`);
+      }
+    }
+  });
+
+  test('emphasis opens only at the start, after whitespace or after an opening bracket', () => {
+    for (const text of ['**b**', 'a **b**', 'a\t*b*', '(**b**', '[*b*', '{*b*']) {
+      assert.ok(matchRule(text, 0), `should match "${text}"`);
+    }
+    for (const text of ['a**b**', 'a*b*', '4*b*', ')*b*', '"*b*']) {
+      assert.equal(matchRule(text, 0), null, `should not match "${text}"`);
+    }
+  });
+
+  test('a non-space character has to sit just inside both delimiters', () => {
+    for (const text of ['** b**', '**b **', '* b*', '*b *', 'a * b*']) {
+      assert.equal(matchRule(text, 0), null, `should not match "${text}"`);
+    }
+    assert.equal(matchRule('**a b**', 0).match[1], 'a b');
+  });
+
+  test('from is the opening delimiter, not the character the lookbehind saw', () => {
+    const hit = matchRule('(*i*', 10);
+    assert.equal(hit.from, 11);
+    assert.equal(hit.to, 14);
+  });
 });
 
 describe('markdown-input-rules: apply() mutates a fake view (DOM-free)', () => {
