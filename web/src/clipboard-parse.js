@@ -7,6 +7,7 @@
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  NBSP_ATTR,
   safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
 } from './clipboard-ir.js';
 
@@ -61,8 +62,10 @@ function attr(node, name) {
   return typeof node.getAttribute === 'function' ? node.getAttribute(name) : null;
 }
 
+// An array, because the browser's childNodes is a NodeList without find,
+// filter or map.
 function childrenOf(node) {
-  return node.childNodes ?? [];
+  return Array.from(node.childNodes ?? []);
 }
 
 // Inline style as a { property: value } map. Later declarations win, as in
@@ -159,6 +162,17 @@ function textOf(node) {
   return s;
 }
 
+// Text of our own copy (clipboard-html.js), which wrote every collapsible
+// space as a no-break one and marked the real no-break spaces. It never
+// writes a line break in text, so one here is a tool's formatting.
+function ownText(text, realNbsp) {
+  if (/[\n\r\f]/.test(text)) {
+    if (!/[^ \t\n\r\f]/.test(text)) return '';
+    text = text.replace(/[ \t]*[\n\r\f][ \t\n\r\f]*/g, ' ');
+  }
+  return realNbsp ? text : text.replace(/\u00a0/g, ' ');
+}
+
 function isOrderedMarker(marker) {
   return /^\(?([0-9]{1,3}|[a-zA-Z]|[ivxlcdmIVXLCDM]{1,6})[.)]/.test(marker);
 }
@@ -179,6 +193,9 @@ class Walker {
     this.out = [];
     this.cur = null;
     this.codeBreak = false;
+    // Whether the text last added had its whitespace collapsed, which leaves
+    // a space at the block's end that no one typed.
+    this.collapsed = true;
   }
 
   // --- block bookkeeping
@@ -203,12 +220,12 @@ class Walker {
     // A trailing <br> only gives an empty line its height.
     const last = b.inlines[b.inlines.length - 1];
     if (last) {
-      last.text = last.text.replace(/[ \t]+$/, '');
+      if (this.collapsed) last.text = last.text.replace(/[ \t]+$/, '');
       if (last.text.endsWith(SOFT_BREAK)) last.text = last.text.slice(0, -1);
       if (!last.text) b.inlines.pop();
     }
     // Word writes an empty paragraph as a lone &nbsp;.
-    if (b.inlines.length === 1 && b.inlines[0].text === '\u00a0') b.inlines = [];
+    if (this.foreign && b.inlines.length === 1 && b.inlines[0].text === '\u00a0') b.inlines = [];
     this.out.push(b);
   }
 
@@ -224,6 +241,7 @@ class Walker {
 
   text(raw, ctx) {
     let text = raw;
+    this.collapsed = this.foreign && !ctx.pre && !ctx.code;
     if (ctx.code) {
       // Inside <pre> every newline ends a code line; the next block opens
       // only when more text follows, so a trailing newline adds nothing.
@@ -245,6 +263,8 @@ class Walker {
     }
     if (ctx.pre) {
       text = text.replace(/\r\n?|\n/g, SOFT_BREAK);
+    } else if (!this.foreign) {
+      text = ownText(text, ctx.nbsp);
     } else {
       text = text.replace(/[ \t\n\r\f]+/g, ' ');
       const b = this.cur;
@@ -322,7 +342,9 @@ class Walker {
       if (c) set('color', c);
     }
     const bg = st['mso-highlight'] ?? st['background-color'] ?? st.background;
-    if (bg) {
+    // A cell's fill is not a highlight behind its text, and cells have no
+    // fill attribute to keep it in.
+    if (bg && tag !== 'td' && tag !== 'th') {
       const c = cleanColor(bg, DEFAULT_BACKGROUNDS);
       if (c) set('highlight', c);
     }
@@ -335,7 +357,15 @@ class Walker {
     const ws = st['white-space'];
     const pre = ctx.pre || (ws ? /^pre|break-spaces/.test(ws) : false);
     if (attrs !== ctx.attrs) attrs = cleanInlineAttrs(attrs);
-    return { ...ctx, marks, attrs, link, pre };
+    const nbsp = ctx.nbsp || (attr(node, NBSP_ATTR) ?? null) !== null;
+    return { ...ctx, marks, attrs, link, pre, nbsp };
+  }
+
+  // Context for a cell's content. Sheets sets marks, colour and alignment on
+  // the <td> itself; a <th>'s default bold and centring are only its look.
+  cellCtx(td, ctx) {
+    const align = alignOf(td);
+    return { ...this.inlineCtx(td, tagOf(td), ctx), kind: PARAGRAPH, blockAttrs: align ? { align } : null };
   }
 
   hidden(node, tag) {
@@ -477,6 +507,13 @@ class Walker {
 
   listItem(node, listKind, ctx) {
     this.flush();
+    // Editors that cannot nest a list directly in a list wrap it in an item
+    // of its own, which shows as an empty bullet no one wrote.
+    if (holdsOnlyLists(node)) {
+      const inner = this.inlineCtx(node, 'li', ctx);
+      for (const c of childrenOf(node)) if (c.nodeType !== TEXT_NODE) this.walk(c, inner);
+      return;
+    }
     let kind = listKind;
     const st = styleOf(node);
     const lst = (st['list-style-type'] ?? '').toLowerCase();
@@ -527,8 +564,13 @@ class Walker {
 
   table(node, ctx) {
     this.flush();
+    for (const c of childrenOf(node)) {
+      if (tagOf(c) !== 'caption' || this.hidden(c, 'caption')) continue;
+      this.block(c, 'caption', { ...ctx, kind: PARAGRAPH, blockAttrs: null, item: null });
+    }
     const trs = [];
-    collectRows(node, trs);
+    const heads = new Set();
+    collectRows(node, trs, heads);
     if (!trs.length) return;
     if (ctx.inCell) {
       // A table inside a table cell flattens to its cells' paragraphs.
@@ -537,7 +579,8 @@ class Walker {
           const t = tagOf(td);
           if (t !== 'td' && t !== 'th') continue;
           this.flush();
-          for (const c of childrenOf(td)) this.walk(c, { ...ctx, kind: PARAGRAPH, blockAttrs: null });
+          const inner = this.cellCtx(td, ctx);
+          for (const c of childrenOf(td)) this.walk(c, inner);
           this.flush();
         }
       }
@@ -575,6 +618,7 @@ class Walker {
       return full;
     });
     const table = { rows };
+    if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
     this.out.push({ kind: TABLE, inlines: [], table });
@@ -593,22 +637,47 @@ function findCheckbox(li) {
   return null;
 }
 
-function collectRows(node, out) {
+// Whether an <li> has a nested list and nothing else.
+function holdsOnlyLists(li) {
+  let list = false;
+  for (const c of childrenOf(li)) {
+    if (c.nodeType === TEXT_NODE) {
+      if (/\S/.test(textOf(c))) return false;
+    } else if (c.nodeType === ELEMENT_NODE || c.nodeType === undefined) {
+      const t = tagOf(c);
+      if (t !== 'ul' && t !== 'ol') return false;
+      list = true;
+    }
+  }
+  return list;
+}
+
+// Rows in order; those of a <thead> also go into `heads`.
+function collectRows(node, out, heads) {
   for (const c of childrenOf(node)) {
     const t = tagOf(c);
-    if (t === 'tr') out.push(c);
-    else if (t === 'thead' || t === 'tbody' || t === 'tfoot') collectRows(c, out);
+    if (t === 'tr') {
+      out.push(c);
+      if (tagOf(node) === 'thead') heads.add(c);
+    } else if (t === 'thead' || t === 'tbody' || t === 'tfoot') collectRows(c, out, heads);
   }
+}
+
+function isHeaderRow(tr) {
+  const cells = childrenOf(tr).map(tagOf).filter((t) => t === 'td' || t === 'th');
+  return cells.length > 0 && cells.every((t) => t === 'th');
 }
 
 function cellBlocks(td, source) {
   const w = new Walker(source);
-  const ctx = { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true };
+  const ctx = w.cellCtx(td, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true });
   for (const c of childrenOf(td)) w.walk(c, ctx);
   w.flush();
   const out = w.out.filter((b) => b.kind !== TABLE);
-  // A lone empty paragraph is how an empty cell is written.
-  return out.length === 1 && isEmptyPara(out[0]) ? [] : out;
+  // A lone empty paragraph is how an empty cell is written. Alignment only
+  // counts on one of our own; elsewhere it came from the cell.
+  const bare = out.length === 1 && (isEmptyPara(out[0]) || (w.foreign && isEmptyPara({ ...out[0], attrs: undefined })));
+  return bare ? [] : out;
 }
 
 export function isEmptyPara(b) {

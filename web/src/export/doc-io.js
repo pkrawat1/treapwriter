@@ -15,7 +15,7 @@ import { markdownToHtml } from './md-import.js';
 // still wants a picture there, so the exporters get the image block and
 // decide for themselves what to write when they cannot embed it.
 export function documentIR(index) {
-  const ir = rangeToClipIR(index, 0, index.editor.len());
+  const ir = rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true });
   for (const b of ir) {
     if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1) continue;
     const img = parseImageText(b.inlines[0].text);

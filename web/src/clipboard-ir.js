@@ -8,7 +8,8 @@
 //            which is how plain text pastes into a list or code block.
 //   Inline = { text, marks, attrs? }   attrs: link, color, highlight, font, size
 //   image  = { src, alt, width? }      an image paragraph, inlines empty
-//   table  = { rows: Cell[][], colwidths? } on a kind TABLE block
+//   table  = { rows: Cell[][], colwidths?, headerrow? } on a kind TABLE
+//            block; headerrow is true or absent
 //   Cell   = { blocks: Block[], attrs?, covered? }
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its
@@ -40,6 +41,11 @@ export const TASK = 14;
 
 export const SOFT_BREAK = '\u2028';
 export const MAX_INDENT = 8;
+
+// On a span around the no-break spaces the author typed. Copy writes
+// ordinary spaces that HTML would collapse as no-break ones too, and only
+// this tells them apart when our own HTML is pasted back.
+export const NBSP_ATTR = 'data-wg-nbsp';
 
 export const isListKind = (k) => k === BULLET || k === ORDERED || k === TASK;
 export const isHeadingKind = (k) => k >= H1 && k <= H6;
@@ -107,6 +113,22 @@ export function cleanBlockAttrs(attrs, keys = FLOW_BLOCK_ATTRS) {
     }
   }
   return any ? out : null;
+}
+
+export function indentOf(block) {
+  const n = Number(block.attrs?.indent ?? 0);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INDENT) : 0;
+}
+
+// `block` moved `by` indent steps; level 0 has no attribute.
+export function shiftIndent(block, by) {
+  const level = Math.max(0, Math.min(MAX_INDENT, indentOf(block) + by));
+  const { indent, ...attrs } = block.attrs ?? {};
+  if (level) attrs.indent = String(level);
+  const out = { ...block };
+  if (Object.keys(attrs).length) out.attrs = attrs;
+  else delete out.attrs;
+  return out;
 }
 
 export function sameAttrs(a, b) {

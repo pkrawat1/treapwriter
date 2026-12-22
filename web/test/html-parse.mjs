@@ -27,12 +27,34 @@ export function decodeEntities(s) {
   });
 }
 
+// The browser's childNodes is a NodeList: indexed and iterable, with none of
+// Array's find, filter or map. A plain array here would let a parser that
+// calls one pass in node and throw in the browser.
+class NodeListLike {
+  constructor(nodes) {
+    Object.assign(this, nodes);
+    this.length = nodes.length;
+  }
+  item(i) {
+    return this[i] ?? null;
+  }
+  forEach(fn) {
+    for (let i = 0; i < this.length; i++) fn(this[i], i, this);
+  }
+  *[Symbol.iterator]() {
+    for (let i = 0; i < this.length; i++) yield this[i];
+  }
+}
+
 class Element {
   constructor(tagName, attrs = {}) {
     this.nodeType = 1;
     this.tagName = tagName;
     this.attrs = attrs;
-    this.childNodes = [];
+    this.kids = [];
+  }
+  get childNodes() {
+    return new NodeListLike(this.kids);
   }
   getAttribute(name) {
     const v = this.attrs[name.toLowerCase()];
@@ -72,7 +94,7 @@ export function parseHtml(html) {
     if (html.startsWith('<!--', i)) {
       const end = html.indexOf('-->', i + 4);
       const stop = end < 0 ? html.length : end + 3;
-      top().childNodes.push({ nodeType: 8, textContent: html.slice(i + 4, end < 0 ? html.length : end) });
+      top().kids.push({ nodeType: 8, textContent: html.slice(i + 4, end < 0 ? html.length : end) });
       i = stop;
       continue;
     }
@@ -99,11 +121,11 @@ export function parseHtml(html) {
       if (name === 'li') closeTo(new Set(['li']));
       if (name === 'td' || name === 'th') closeTo(new Set(['td', 'th']));
       if (name === 'tr') closeTo(new Set(['tr']));
-      top().childNodes.push(el);
+      top().kids.push(el);
       if (RAW.has(name)) {
         const close = html.toLowerCase().indexOf(`</${name}`, i);
         const stop = close < 0 ? html.length : close;
-        el.childNodes.push({ nodeType: 3, textContent: html.slice(i, stop) });
+        el.kids.push({ nodeType: 3, textContent: html.slice(i, stop) });
         i = close < 0 ? html.length : html.indexOf('>', close) + 1;
         continue;
       }
@@ -112,7 +134,7 @@ export function parseHtml(html) {
     }
     const next = html.indexOf('<', i + 1);
     const stop = next < 0 ? html.length : next;
-    top().childNodes.push({ nodeType: 3, textContent: decodeEntities(html.slice(i, stop)) });
+    top().kids.push({ nodeType: 3, textContent: decodeEntities(html.slice(i, stop)) });
     i = stop;
   }
   return findBody(root) ?? root;

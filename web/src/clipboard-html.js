@@ -5,7 +5,7 @@
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
-  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, MAX_INDENT,
+  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, indentOf,
 } from './clipboard-ir.js';
 
 // Marks the HTML as ours, so a paste back in keeps fonts and sizes that a
@@ -44,9 +44,38 @@ function styleFor(attrs) {
   return parts.join(';');
 }
 
-function runHtml(run, pre) {
-  let html = escapeHtml(run.text);
-  html = pre ? html.replace(SOFT_BREAK_RE, '\n') : html.replace(SOFT_BREAK_RE, '<br>');
+// A block's text with every space HTML would collapse or trim (runs, and
+// spaces beside a line's edge) turned into a no-break one, alternating so
+// long runs can still wrap. One character stays one character.
+function protectSpaces(text) {
+  return text.replace(/ +/g, (run, at) => {
+    const end = at + run.length;
+    const lineStart = at === 0 || text[at - 1] === SOFT_BREAK;
+    const lineEnd = end === text.length || text[end] === SOFT_BREAK;
+    let out = '';
+    for (let k = 0; k < run.length; k++) {
+      const nbsp = (k % 2 === 0) === lineStart || (lineEnd && k === run.length - 1);
+      out += nbsp ? '\u00a0' : ' ';
+    }
+    return out;
+  });
+}
+
+// `shown` is `text` after protectSpaces. A tab has no character that HTML
+// leaves alone, so it gets the wrapper Google Docs uses.
+function spacedHtml(text, shown) {
+  let html = '';
+  for (const m of text.matchAll(/\t+|\u00a0+|[^\t\u00a0]+/g)) {
+    const part = shown.slice(m.index, m.index + m[0].length);
+    if (m[0][0] === '\t') html += `<span style="white-space:pre">${part}</span>`;
+    else if (m[0][0] === '\u00a0') html += `<span ${NBSP_ATTR}="">${part}</span>`;
+    else html += escapeHtml(part);
+  }
+  return html.replace(SOFT_BREAK_RE, '<br>');
+}
+
+function runHtml(run, pre, shown) {
+  let html = pre ? escapeHtml(run.text).replace(SOFT_BREAK_RE, '\n') : spacedHtml(run.text, shown);
   const m = run.marks | 0;
   for (let i = MARK_TAGS.length - 1; i >= 0; i--) {
     const [bit, tag] = MARK_TAGS[i];
@@ -65,17 +94,26 @@ function runHtml(run, pre) {
 export function inlinesToHtml(inlines, pre = false) {
   let out = '';
   let i = 0;
+  const text = inlines.map((r) => r.text).join('');
+  const shown = pre ? text : protectSpaces(text);
+  let at = 0;
+  const next = () => {
+    const run = inlines[i++];
+    at += run.text.length;
+    return runHtml(run, pre, shown.slice(at - run.text.length, at));
+  };
   while (i < inlines.length) {
     const href = safeLink(inlines[i].attrs?.link);
     if (!href) {
-      out += runHtml(inlines[i], pre);
-      i++;
+      out += next();
       continue;
     }
     let inner = '';
-    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) inner += runHtml(inlines[i++], pre);
+    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) inner += next();
     out += `<a href="${escapeAttr(href)}">${inner}</a>`;
   }
+  // The last <br> of a block draws nothing, in a browser and in our parser.
+  if (!pre && text.endsWith(SOFT_BREAK)) out += '<br>';
   return out;
 }
 
@@ -88,11 +126,6 @@ function blockStyle(attrs, withIndent) {
   let s = parts.length ? ` style="${parts.join(';')}"` : '';
   if (indent) s += ` data-indent="${indent}"`;
   return s;
-}
-
-function indentOf(block) {
-  const n = Number(block.attrs?.indent ?? 0);
-  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INDENT) : 0;
 }
 
 function bodyHtml(block) {
@@ -140,19 +173,19 @@ function listHtml(blocks, i) {
     while (stack.length > level + 1) closeTop();
     if (stack.length === level + 1 && stack[level].kind !== b.kind) closeTop();
     while (stack.length < level + 1) {
-      // A nested list lives inside the previous item; a jump of more than
-      // one level opens an empty item to hold it.
-      const parent = stack[stack.length - 1];
-      if (parent && !parent.liOpen) {
-        out += '<li>';
-        parent.liOpen = true;
-      }
+      // A nested list lives inside the previous item. With no item to
+      // hold it, it goes straight into the outer list, as Google Docs
+      // writes it: a wrapper item would show as an empty bullet.
       out += listOpen(b.kind);
       stack.push({ kind: b.kind, liOpen: false });
     }
     const top = stack[stack.length - 1];
     if (top.liOpen) out += '</li>';
-    out += itemOpen(b) + inlinesToHtml(b.inlines);
+    const after = blocks[i + 1];
+    const hasChild = after && isListKind(after.kind) && !after.image && indentOf(after) > level;
+    // An empty item needs a <br> before a nested list, or it reads as the
+    // wrapper item other editors write around one.
+    out += itemOpen(b) + (inlinesToHtml(b.inlines) || (hasChild ? '<br>' : ''));
     top.liOpen = true;
   }
   while (stack.length) closeTop();
@@ -165,6 +198,8 @@ function codeHtml(blocks, i) {
   for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image; i++) {
     lines.push(inlinesToHtml(blocks[i].inlines, true));
   }
+  // One line break at the end of a <pre> draws nothing.
+  if (lines.length > 1 && !lines[lines.length - 1]) lines.push('');
   const cls = lang ? ` class="language-${escapeAttr(lang)}"` : '';
   const data = lang ? ` data-lang="${escapeAttr(lang)}"` : '';
   return { html: `<pre${data}><code${cls}>${lines.join('\n')}</code></pre>`, next: i };
@@ -184,8 +219,13 @@ function tableHtml(table) {
   if (widths && widths.every((w) => w > 0)) {
     out += `<colgroup>${widths.map((w) => `<col style="width:${w}px" width="${w}">`).join('')}</colgroup>`;
   }
-  out += '<tbody>';
-  for (const row of table.rows) {
+  // A span cannot leave its row group, so a header cell that reaches into
+  // the body keeps the whole table in one.
+  const thead = table.headerrow === true && table.rows[0].every((c) => c.covered || !(Number(c.attrs?.rowspan ?? 1) > 1));
+  out += thead ? '<thead>' : '<tbody>';
+  table.rows.forEach((row, r) => {
+    const head = table.headerrow === true && r === 0;
+    if (thead && r === 1) out += '<tbody>';
     out += '<tr>';
     for (const cell of row) {
       if (cell.covered) continue;
@@ -195,11 +235,14 @@ function tableHtml(table) {
       if (cs > 1) span += ` colspan="${cs}"`;
       if (rs > 1) span += ` rowspan="${rs}"`;
       const inner = cell.blocks.length ? blocksHtml(cell.blocks) : '<p><br></p>';
-      out += `<td${span} style="border:1px solid #999;padding:4px 6px;vertical-align:top">${inner}</td>`;
+      const tag = head ? 'th scope="col"' : 'td';
+      const style = `border:1px solid #999;padding:4px 6px;vertical-align:top${head ? ';text-align:left' : ''}`;
+      out += `<${tag}${span} style="${style}">${inner}</${head ? 'th' : 'td'}>`;
     }
     out += '</tr>';
-  }
-  return `${out}</tbody></table>`;
+    if (thead && r === 0) out += '</thead>';
+  });
+  return `${out}${thead && table.rows.length === 1 ? '' : '</tbody>'}</table>`;
 }
 
 function blocksHtml(blocks) {
@@ -251,6 +294,12 @@ function inlineText(block) {
   return block.inlines.map((i) => i.text).join('').replace(SOFT_BREAK_RE, '\n');
 }
 
+// A cell on the one line it has in tab separated text, where a line break
+// or a tab of its own would start a new row or column.
+function cellText(cell) {
+  return cell.blocks.map((b) => (b.image ? safeAlt(b.image.alt) : inlineText(b))).join(' ').replace(/[\n\t]/g, ' ');
+}
+
 // Lists read like Markdown, which is what a plain-text editor, an email or
 // a chat box shows best: two spaces per level, "- ", "1. ", "[x] ".
 export function irToText(blocks) {
@@ -264,7 +313,7 @@ export function irToText(blocks) {
     }
     if (block.kind === TABLE && block.table) {
       for (const row of block.table.rows) {
-        lines.push(row.filter((c) => !c.covered).map((c) => c.blocks.map(inlineText).join(' ')).join('\t'));
+        lines.push(row.filter((c) => !c.covered).map(cellText).join('\t'));
       }
       counters.length = 0;
       continue;
