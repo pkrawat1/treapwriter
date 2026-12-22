@@ -710,6 +710,19 @@ impl WgEditor {
         self.inner.can_redo()
     }
 
+    /// Id of the entry `undo()` would take, 0 when there is none. An edit
+    /// that joined the last entry or changed nothing leaves it as it was.
+    #[wasm_bindgen(js_name = undoStep)]
+    pub fn undo_step(&self) -> f64 {
+        self.inner.undo_step() as f64
+    }
+
+    /// Id of the entry `redo()` would take, 0 when there is none.
+    #[wasm_bindgen(js_name = redoStep)]
+    pub fn redo_step(&self) -> f64 {
+        self.inner.redo_step() as f64
+    }
+
     /// Forget undo and redo, so content a host just built with ordinary
     /// edits cannot be undone. The edits still sync to peers.
     #[wasm_bindgen(js_name = clearHistory)]

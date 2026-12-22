@@ -277,6 +277,46 @@ fn clearing_history_ends_a_typing_run() {
 }
 
 #[test]
+fn an_undo_entry_keeps_its_id_and_an_edit_that_records_nothing_makes_none() {
+    let mut e = Editor::new();
+    e.load("hello world", 1);
+    e.set_undo_coalesce_ms(1000.0);
+    assert_eq!((e.undo_step(), e.redo_step()), (0, 0));
+    e.apply_edit(1, 1, "a", 1, 0.0, None);
+    let typed = e.undo_step();
+    assert_ne!(typed, 0);
+    e.apply_edit(2, 2, "b", 1, 1.0, None);
+    assert_eq!(e.undo_step(), typed, "typing that went on is one entry");
+    e.set_mark_attr(1, 3, "color", Some("#00aa00"), 1, 2.0);
+    let green = e.undo_step();
+    assert!(green > typed);
+    e.set_mark_attr(1, 3, "color", Some("#00aa00"), 1, 3.0);
+    assert_eq!(e.undo_step(), green, "green text made green");
+    e.begin_undo_group();
+    e.apply_edit(9, 14, "", 1, 4.0, None);
+    let open = e.undo_step();
+    e.end_undo_group();
+    assert_eq!(e.undo_step(), open);
+
+    e.undo().unwrap();
+    assert_eq!((e.undo_step(), e.redo_step()), (green, open));
+
+    // A peer deletes the green text, and its entry goes with it.
+    let mut peer = Editor::new();
+    peer.load("hello world", 1);
+    let own = e.collab_sendable().unwrap().batch;
+    peer.collab_receive(own.clone(), false, &[]);
+    e.collab_receive(own, true, &[]);
+    peer.apply_edit(1, 3, "", 2, 0.0, None);
+    let theirs = peer.collab_sendable().unwrap().batch;
+    e.collab_receive(theirs, false, &[]);
+    assert!(e.undo_step() < green);
+    assert_eq!(e.redo_step(), open);
+    e.redo().unwrap();
+    assert_eq!((e.undo_step(), e.redo_step()), (open, 0));
+}
+
+#[test]
 fn clearing_history_inside_an_undo_group_leaves_a_working_editor() {
     let mut e = Editor::new();
     e.load("x", 1);

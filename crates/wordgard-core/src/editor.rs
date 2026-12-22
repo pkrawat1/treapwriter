@@ -631,6 +631,20 @@ impl Editor {
         self.history.can_redo()
     }
 
+    /// Id of the entry [`Editor::undo`] would take, 0 when there is none. A
+    /// view that keeps a selection per undo entry compares it before and
+    /// after an edit: a new id is a new entry, the same id means the edit
+    /// joined the last entry or changed nothing. An entry keeps its id when
+    /// it is undone, redone or rebased, and later entries have greater ids.
+    pub fn undo_step(&self) -> u64 {
+        self.history.undo_id()
+    }
+
+    /// Id of the entry [`Editor::redo`] would take, 0 when there is none.
+    pub fn redo_step(&self) -> u64 {
+        self.history.redo_id()
+    }
+
     // -- core apply ---------------------------------------------------------
 
     /// Apply a change to the doc + author tree + block tree, returning the
@@ -2874,7 +2888,7 @@ impl Editor {
     /// unwinds in the correct order. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
-        let group = self.history.pop_undo()?;
+        let (id, group) = self.history.pop_undo()?;
         let scope = self
             .history_rebased
             .then(|| self.repair_scope(group.iter().rev()))
@@ -2892,7 +2906,7 @@ impl Editor {
         // first); reverse it back to forward-application order so a later
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
-        self.history.push_redo_group(redo_steps);
+        self.history.push_redo_group(id, redo_steps);
         Some(self.repair_structure_after(caret, scope))
     }
 
@@ -2900,7 +2914,7 @@ impl Editor {
     /// front-to-back (the order they were originally applied). Returns the
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
-        let group = self.history.pop_redo()?;
+        let (id, group) = self.history.pop_redo()?;
         let scope = self
             .history_rebased
             .then(|| self.repair_scope(&group))
@@ -2913,7 +2927,7 @@ impl Editor {
             caret.record(c, is_text);
             undo_steps.push(undo_step);
         }
-        self.history.push_undo_group(undo_steps);
+        self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
         Some(self.repair_structure_after(caret, scope))
     }

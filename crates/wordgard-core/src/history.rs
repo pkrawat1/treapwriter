@@ -29,10 +29,19 @@ use crate::step::{rebase_list_over_single, Step};
 /// well past a typical editing session's useful history.
 pub const DEFAULT_UNDO_LIMIT: usize = 500;
 
+/// One entry of a stack. The id is new for every recorded entry and goes with
+/// it through undo, redo and rebasing, and the later of two is the greater.
+struct Group {
+    id: u64,
+    steps: Vec<Step>,
+}
+
 /// Undo/redo state. Each stack is a chain of groups (see module docs).
 pub struct History {
-    undo: Vec<Vec<Step>>,
-    redo: Vec<Vec<Step>>,
+    undo: Vec<Group>,
+    redo: Vec<Group>,
+    /// Id of the next recorded entry.
+    next_id: u64,
     /// Steps pushed since the last unmatched `begin_group()`, buffered here
     /// instead of going straight onto `undo`. `None` when not grouping.
     pending: Option<Vec<Step>>,
@@ -53,6 +62,7 @@ impl Default for History {
         History {
             undo: Vec::new(),
             redo: Vec::new(),
+            next_id: 1,
             pending: None,
             depth: 0,
             generation: 0,
@@ -108,7 +118,7 @@ impl History {
         }
         self.generation += 1;
         let top = self.undo.pop().unwrap();
-        self.undo.last_mut().unwrap().extend(top);
+        self.undo.last_mut().unwrap().steps.extend(top.steps);
     }
 
     pub fn clear_redo(&mut self) {
@@ -121,6 +131,27 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// Id of the entry the next undo takes, 0 when there is none.
+    pub fn undo_id(&self) -> u64 {
+        match &self.pending {
+            Some(p) if !p.is_empty() => self.next_id,
+            _ => self.undo.last().map_or(0, |g| g.id),
+        }
+    }
+
+    /// Id of the entry the next redo takes, 0 when there is none.
+    pub fn redo_id(&self) -> u64 {
+        self.redo.last().map_or(0, |g| g.id)
+    }
+
+    /// Record `steps` as a new undo entry.
+    fn push_new(&mut self, steps: Vec<Step>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.undo.push(Group { id, steps });
+        self.trim();
     }
 
     /// Start (or extend, if already grouping) a transaction: steps pushed via
@@ -145,8 +176,7 @@ impl History {
         if self.depth == 0 {
             if let Some(g) = self.pending.take() {
                 if !g.is_empty() {
-                    self.undo.push(g);
-                    self.trim();
+                    self.push_new(g);
                 }
             }
         }
@@ -162,55 +192,43 @@ impl History {
         self.generation += 1;
         match &mut self.pending {
             Some(buf) => buf.push(s),
-            None => {
-                self.undo.push(vec![s]);
-                self.trim();
-            }
-        }
-    }
-
-    /// Push one step directly as its own top-level redo entry (used by
-    /// `Editor::undo`/`redo` for single ungrouped steps).
-    pub fn push_redo(&mut self, s: Step) {
-        self.generation += 1;
-        if !s.is_empty() {
-            self.redo.push(vec![s]);
+            None => self.push_new(vec![s]),
         }
     }
 
     /// Push an already-assembled group of steps as one top-level undo entry
     /// (used by `Editor::redo` when replaying a whole batched group forward).
-    pub fn push_undo_group(&mut self, steps: Vec<Step>) {
+    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Step>) {
         self.generation += 1;
         if !steps.is_empty() {
-            self.undo.push(steps);
+            self.undo.push(Group { id, steps });
             self.trim();
         }
     }
 
     /// Push an already-assembled group of steps as one top-level redo entry
     /// (used by `Editor::undo` when unwinding a whole batched group).
-    pub fn push_redo_group(&mut self, steps: Vec<Step>) {
+    pub fn push_redo_group(&mut self, id: u64, steps: Vec<Step>) {
         self.generation += 1;
         if !steps.is_empty() {
-            self.redo.push(steps);
+            self.redo.push(Group { id, steps });
         }
     }
 
-    /// Pop the most recent undo group, in push (forward-application) order —
-    /// the caller replays it back-to-front.
-    pub fn pop_undo(&mut self) -> Option<Vec<Step>> {
+    /// Pop the most recent undo group and its id, in push (forward-application)
+    /// order. The caller replays it back-to-front.
+    pub fn pop_undo(&mut self) -> Option<(u64, Vec<Step>)> {
         self.generation += 1;
         self.seal_pending();
-        self.undo.pop()
+        self.undo.pop().map(|g| (g.id, g.steps))
     }
 
-    /// Pop the most recent redo group, in forward-application order — the
-    /// caller replays it front-to-back.
-    pub fn pop_redo(&mut self) -> Option<Vec<Step>> {
+    /// Pop the most recent redo group and its id, in forward-application
+    /// order. The caller replays it front-to-back.
+    pub fn pop_redo(&mut self) -> Option<(u64, Vec<Step>)> {
         self.generation += 1;
         self.seal_pending();
-        self.redo.pop()
+        self.redo.pop().map(|g| (g.id, g.steps))
     }
 
     /// An open group's buffered steps sit above the top of `undo`, so an
@@ -220,11 +238,9 @@ impl History {
     /// this, an undo mid-group (or after a `begin_group` whose `end_group`
     /// never came) pops an older entry that is not over the current doc.
     fn seal_pending(&mut self) {
-        if let Some(buf) = &mut self.pending {
-            if !buf.is_empty() {
-                self.undo.push(std::mem::take(buf));
-                self.trim();
-            }
+        if let Some(buf) = self.pending.as_mut().filter(|b| !b.is_empty()) {
+            let steps = std::mem::take(buf);
+            self.push_new(steps);
         }
     }
 
@@ -283,17 +299,17 @@ fn rebase_group(group: Vec<Step>, mut r: Vec<Step>, replay: Replay) -> (Vec<Step
     (rebuilt_group, r)
 }
 
-fn rebase_topdown(stack: &mut Vec<Vec<Step>>, remote: Vec<Step>, replay: Replay) {
+fn rebase_topdown(stack: &mut Vec<Group>, remote: Vec<Step>, replay: Replay) {
     let old = std::mem::take(stack);
     let mut r = remote;
-    let mut rebuilt: Vec<Vec<Step>> = Vec::with_capacity(old.len());
+    let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `r`
     // carries down past everything already unwound above each group.
-    for group in old.into_iter().rev() {
-        let (rebuilt_group, r_down) = rebase_group(group, r, replay);
+    for Group { id, steps } in old.into_iter().rev() {
+        let (steps, r_down) = rebase_group(steps, r, replay);
         r = r_down;
-        if !rebuilt_group.is_empty() {
-            rebuilt.push(rebuilt_group);
+        if !steps.is_empty() {
+            rebuilt.push(Group { id, steps });
         }
     }
     rebuilt.reverse();
