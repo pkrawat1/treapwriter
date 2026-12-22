@@ -390,6 +390,41 @@ def context_menu_offers_the_table_ops(ed):
 
 
 @test
+def the_toolbar_follows_a_caret_the_menu_moved(ed):
+    ed.open()
+    fill(ed)
+    ed.caret('b1', None)
+    ed.press('Shift+ArrowDown')
+    ed.press('Mod+b')
+    pressed = "document.querySelector('[data-cmd=bold]').getAttribute('aria-pressed')"
+    eq(ed.js(pressed), 'true')
+    ed.page.mouse.click(*cell_center(ed, 'b3'), button='right')
+    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.page.wait_for_timeout(50)
+    eq(ed.js(pressed), 'false')
+
+
+@test
+def reading_the_selection_early_does_not_hide_the_move(ed):
+    ed.open()
+    ed.caret('Wordgard DOM view', 3)
+    ed.press('Mod+b')
+    out = ed.js("""(async () => {
+      const { view } = wg;
+      const seen = [];
+      const orig = view.onSelectionChange;
+      view.onSelectionChange = (s) => { seen.push(s.head); return orig.call(view, s); };
+      const to = view.leaves[1].start + 2;
+      const p = view.posToDom(to);
+      document.getSelection().setBaseAndExtent(p.node, p.offset, p.node, p.offset);
+      const early = view.getSelection().head;
+      await new Promise((r) => setTimeout(r, 50));
+      return { early: early === to, seen: seen.length > 0 && seen.every((h) => h === to), held: view.stickyMarks };
+    })()""")
+    eq(out, {'early': True, 'seen': True, 'held': None})
+
+
+@test
 def dragging_a_column_border_resizes_columns(ed):
     ed.open()
     before = col_widths(ed)

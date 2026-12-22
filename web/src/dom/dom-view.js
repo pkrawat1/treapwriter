@@ -197,7 +197,8 @@ export class DomView {
   getSelection() {
     // selectionchange arrives as a later task, so a caller right after a
     // native caret move would otherwise read the previous selection.
-    if (!this.composing && !this._rendering && !this._destroyed) this._syncSelFromDom();
+    // The event then finds nothing new, so it has to be told.
+    if (!this.composing && !this._rendering && !this._destroyed && this._syncSelFromDom()) this._movedEarly = true;
     return { ...this.sel };
   }
 
@@ -247,6 +248,8 @@ export class DomView {
   set stickyMarks(v) {
     this._stickyMarks = v;
     this._handedOn = null;
+    // Whoever sets these has acted on the caret where it is now.
+    this._movedEarly = false;
     if (v === null) this.stickyAttrs = null;
   }
 
@@ -1336,7 +1339,7 @@ export class DomView {
 
   _onSelectionChange() {
     if (this.composing) return;
-    if (this._syncSelFromDom()) {
+    if (this._syncSelFromDom() || this._movedEarly) {
       this.cells.selectionMoved();
       this.stickyMarks = null;
       this.onSelectionChange(this.getSelection());
