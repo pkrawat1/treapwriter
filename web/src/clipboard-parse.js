@@ -8,7 +8,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
+  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline,
 } from './clipboard-ir.js';
 
 const ELEMENT_NODE = 1;
@@ -29,6 +29,9 @@ const BLOCK_TAGS = new Set([
   'address', 'dl', 'dt', 'dd', 'center', 'form', 'fieldset', 'legend', 'details', 'summary', 'caption',
   'hgroup', 'body', 'html',
 ]);
+
+// Elements whose data-x- attributes are their block's, not their text's.
+const NOT_INLINE = new Set([...BLOCK_TAGS, ...Object.keys(HEADING_TAGS), 'li', 'pre', 'blockquote', 'td', 'th', 'caption']);
 
 const TAG_MARKS = {
   strong: MARK_BOLD, b: MARK_BOLD,
@@ -325,6 +328,7 @@ class Walker {
       const c = this.color(attr(node, 'color'), DEFAULT_COLORS);
       if (c) set('color', c);
     }
+    if (!NOT_INLINE.has(tag)) for (const [key, value] of Object.entries(openAttrsOf(node))) set(key, value);
     const st = styleOf(node);
     const weight = st['font-weight'];
     if (weight) {
@@ -431,6 +435,9 @@ class Walker {
 
   blockAttrsOf(node, ctx, withIndent) {
     const attrs = { ...(ctx.blockAttrs ?? {}) };
+    // The host's attributes are this element's own, never an outer one's.
+    for (const key of openKeys(attrs)) delete attrs[key];
+    Object.assign(attrs, openAttrsOf(node));
     const align = alignOf(node);
     if (align) attrs.align = align;
     if (withIndent) {
@@ -563,7 +570,7 @@ class Walker {
     const cls = `${attr(node, 'class') ?? ''} ${code ? attr(code, 'class') ?? '' : ''}`;
     const m = /(?:^|\s)(?:language|lang)-([A-Za-z0-9+\-#._]+)/.exec(cls);
     const lang = attr(node, 'data-lang') ?? attr(node, 'data-language') ?? (m ? m[1] : null);
-    const blockAttrs = lang ? { lang } : null;
+    const blockAttrs = { ...(lang && { lang }), ...openAttrsOf(node) };
     this.open(CODE, blockAttrs);
     this.codeBreak = false;
     const inner = { ...this.inlineCtx(node, 'pre', ctx), kind: CODE, blockAttrs, code: true, pre: true };
@@ -612,7 +619,8 @@ class Walker {
         const attrs = {};
         if (cs > 1) attrs.colspan = String(cs);
         if (rs > 1) attrs.rowspan = String(rs);
-        if (cs > 1 || rs > 1) cell.attrs = attrs;
+        Object.assign(attrs, openAttrsOf(td));
+        if (Object.keys(attrs).length) cell.attrs = attrs;
         for (let dr = 0; dr < rs; dr++) {
           grid[r + dr] = grid[r + dr] ?? [];
           for (let dc = 0; dc < cs; dc++) grid[r + dr][c + dc] = dr || dc ? { blocks: [], covered: true } : cell;
@@ -628,6 +636,8 @@ class Walker {
       return full;
     });
     const table = { rows };
+    const own = openAttrsOf(node);
+    if (Object.keys(own).length) table.attrs = own;
     if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;

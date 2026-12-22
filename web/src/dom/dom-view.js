@@ -7,7 +7,7 @@
 import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
-import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
+import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
@@ -1839,6 +1839,7 @@ export class DomView {
           }
         } else {
           r.el = slot && !slot.leaf && !slot.spacer && slot.kind === r.kind && slot.el ? slot.el : createContainer(this.doc, r);
+          applyOpenAttrs(r.el, r.attrs);
         }
       }
       for (const r of next) {

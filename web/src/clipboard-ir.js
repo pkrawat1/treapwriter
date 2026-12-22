@@ -7,14 +7,15 @@
 //            kind undefined means "whatever the block it lands in is",
 //            which is how plain text pastes into a list or code block.
 //   Inline = { text, marks, attrs? }   attrs: link, color, highlight, font, size
+//            A host's own attributes (`x-...`) go in either `attrs` too.
 //   image  = { src, alt, width? }      an image paragraph, inlines empty
-//   table  = { rows: Cell[][], colwidths?, headerrow? } on a kind TABLE
-//            block; headerrow is true or absent
+//   table  = { rows: Cell[][], colwidths?, headerrow?, attrs? } on a kind
+//            TABLE block; headerrow is true or absent, attrs the host's own
 //   Cell   = { blocks: Block[], attrs?, covered? }
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its
 // merged cells, so the core's balanced insertTable can build it.
-import { markAttrValid, blockAttrValid } from './format-attrs.js';
+import { markAttrValid, blockAttrValid, isOpenAttr } from './format-attrs.js';
 
 // Duplicated from mock-editor.js and canvas/layout.js on purpose: this file
 // must run against both backends and in node without either.
@@ -55,6 +56,20 @@ export const isHeadingKind = (k) => k >= H1 && k <= H6;
 export const FLOW_BLOCK_ATTRS = ['indent', 'align', 'checked', 'lang'];
 export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
 
+// A host's own attributes, in HTML as data-x-<name>. Any page's are taken:
+// a host may well load HTML some other program wrote. That also means a
+// value can come from whatever page the user copied from.
+export const openKeys = (attrs) => (attrs ? Object.keys(attrs).filter(isOpenAttr) : []);
+
+export function openAttrsOf(node) {
+  const out = {};
+  for (const { name, value } of node.attributes ?? []) {
+    const key = name.startsWith('data-x-') ? name.slice(5) : '';
+    if (isOpenAttr(key) && markAttrValid(key, value)) out[key] = value;
+  }
+  return out;
+}
+
 // Links keep only schemes a reader can follow safely. markAttrValid already
 // refuses javascript:, vbscript: and data:; an allowlist also drops the
 // relative and fragment hrefs Word fills its clipboard with (#_Toc12),
@@ -89,11 +104,11 @@ export function cleanInlineAttrs(attrs) {
   if (!attrs) return null;
   const out = {};
   let any = false;
-  for (const key of INLINE_ATTRS) {
+  for (const key of [...INLINE_ATTRS, ...openKeys(attrs)]) {
     const v = attrs[key];
     if (v == null) continue;
     const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;
-    if (ok) {
+    if (ok !== null) {
       out[key] = ok;
       any = true;
     }
@@ -105,7 +120,7 @@ export function cleanBlockAttrs(attrs, keys = FLOW_BLOCK_ATTRS) {
   if (!attrs) return null;
   const out = {};
   let any = false;
-  for (const key of keys) {
+  for (const key of [...keys, ...openKeys(attrs)]) {
     const v = attrs[key];
     if (v == null) continue;
     if (blockAttrValid(key, String(v))) {

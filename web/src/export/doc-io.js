@@ -73,16 +73,14 @@ function clearDocument(ctx) {
 // whose range starts inside a table cell would flatten into that cell.
 export function importIR(view, ir, { replace = false } = {}) {
   if (!ir.length) return false;
-  const editor = view.editor;
-  const { from, to } = replace ? { from: 0, to: 0 } : view._range();
-  return view._run((ctx) => withUndoGroup(editor, () => {
+  return view.command((ctx, from, to) => withUndoGroup(ctx.editor, () => {
     let at = from;
     if (replace) {
       clearDocument(ctx);
       at = textBounds(ctx.index).from;
     } else if (to > from) {
       deleteRange(ctx, from, to);
-      at = Math.min(from, editor.len());
+      at = Math.min(from, ctx.editor.len());
     }
     return pasteIR(ctx, at, at, ir);
   }), 'paste');

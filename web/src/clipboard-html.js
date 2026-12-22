@@ -5,7 +5,7 @@
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
-  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, indentOf,
+  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf,
 } from './clipboard-ir.js';
 
 // Marks the HTML as ours, so a paste back in keeps fonts and sizes that a
@@ -74,6 +74,14 @@ function spacedHtml(text, shown) {
   return html.replace(SOFT_BREAK_RE, '<br>');
 }
 
+// ` data-x-name="value"` for each of the host's attributes in `clean`,
+// which has been through cleanInlineAttrs or cleanBlockAttrs.
+function openHtml(clean) {
+  return openKeys(clean).sort().map((key) => ` data-${key}="${escapeAttr(clean[key])}"`).join('');
+}
+
+const blockOpenHtml = (attrs) => openHtml(cleanBlockAttrs(attrs, []));
+
 function runHtml(run, pre, shown) {
   let html = pre ? escapeHtml(run.text).replace(SOFT_BREAK_RE, '\n') : spacedHtml(run.text, shown);
   const m = run.marks | 0;
@@ -84,8 +92,10 @@ function runHtml(run, pre, shown) {
   }
   // Values are re-checked here as well as on paste: the model may hold
   // whatever a peer sent.
-  const style = styleFor(cleanInlineAttrs(run.attrs));
-  if (style) html = `<span style="${escapeAttr(style)}">${html}</span>`;
+  const clean = cleanInlineAttrs(run.attrs);
+  const style = styleFor(clean);
+  const own = openHtml(clean);
+  if (style || own) html = `<span${style ? ` style="${escapeAttr(style)}"` : ''}${own}>${html}</span>`;
   return html;
 }
 
@@ -125,7 +135,7 @@ function blockStyle(attrs, withIndent) {
   if (indent) parts.push(`margin-left:${indent * 40}px`);
   let s = parts.length ? ` style="${parts.join(';')}"` : '';
   if (indent) s += ` data-indent="${indent}"`;
-  return s;
+  return s + blockOpenHtml(attrs);
 }
 
 function bodyHtml(block) {
@@ -194,15 +204,16 @@ function listHtml(blocks, i) {
 
 function codeHtml(blocks, i) {
   const lang = blocks[i].attrs?.lang;
+  const own = blockOpenHtml(blocks[i].attrs);
   const lines = [];
-  for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image; i++) {
+  for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image && blockOpenHtml(blocks[i].attrs) === own; i++) {
     lines.push(inlinesToHtml(blocks[i].inlines, true));
   }
   // One line break at the end of a <pre> draws nothing.
   if (lines.length > 1 && !lines[lines.length - 1]) lines.push('');
   const cls = lang ? ` class="language-${escapeAttr(lang)}"` : '';
   const data = lang ? ` data-lang="${escapeAttr(lang)}"` : '';
-  return { html: `<pre${data}><code${cls}>${lines.join('\n')}</code></pre>`, next: i };
+  return { html: `<pre${data}${own}><code${cls}>${lines.join('\n')}</code></pre>`, next: i };
 }
 
 function quoteHtml(blocks, i) {
@@ -215,7 +226,7 @@ function quoteHtml(blocks, i) {
 
 function tableHtml(table) {
   const widths = typeof table.colwidths === 'string' ? table.colwidths.split(',').map(Number) : null;
-  let out = '<table style="border-collapse:collapse">';
+  let out = `<table style="border-collapse:collapse"${blockOpenHtml(table.attrs)}>`;
   if (widths && widths.every((w) => w > 0)) {
     out += `<colgroup>${widths.map((w) => `<col style="width:${w}px" width="${w}">`).join('')}</colgroup>`;
   }
@@ -237,7 +248,7 @@ function tableHtml(table) {
       const inner = cell.blocks.length ? blocksHtml(cell.blocks) : '<p><br></p>';
       const tag = head ? 'th scope="col"' : 'td';
       const style = `border:1px solid #999;padding:4px 6px;vertical-align:top${head ? ';text-align:left' : ''}`;
-      out += `<${tag}${span} style="${style}">${inner}</${head ? 'th' : 'td'}>`;
+      out += `<${tag}${span} style="${style}"${blockOpenHtml(cell.attrs)}>${inner}</${head ? 'th' : 'td'}>`;
     }
     out += '</tr>';
     if (thead && r === 0) out += '</thead>';

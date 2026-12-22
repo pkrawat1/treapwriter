@@ -11,6 +11,7 @@ import {
 } from './format.js';
 import { columnPercents, spanWidth } from './table-grid.js';
 import { commentIds } from './comments-core.js';
+import { openKeys } from '../clipboard-ir.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -42,6 +43,12 @@ function wrapMarks(doc, node, marks, attrs) {
   if (styles.length) {
     const span = doc.createElement('span');
     for (const [prop, value] of styles) span.style[prop] = value;
+    span.appendChild(node);
+    node = span;
+  }
+  if (openKeys(attrs).length) {
+    const span = doc.createElement('span');
+    applyOpenAttrs(span, attrs);
     span.appendChild(node);
     node = span;
   }
@@ -88,6 +95,17 @@ function appendRuns(doc, host, runs) {
   }
 }
 
+// A host's own attributes (`x-mention`) as data-x-mention, for its CSS and
+// click handlers. The values can come from a peer or a pasted page, so a
+// host must check them like any input. Clears what an earlier render of a
+// reused element left.
+export function applyOpenAttrs(el, attrs) {
+  const keys = openKeys(attrs);
+  for (const key of el.wgOpen ?? []) if (!keys.includes(key)) el.removeAttribute(`data-${key}`);
+  for (const key of keys) el.setAttribute(`data-${key}`, attrs[key]);
+  if (keys.length || el.wgOpen) el.wgOpen = keys;
+}
+
 // Block attributes the element shows. Every one is set or cleared, since a
 // reused element keeps whatever the previous render left on it.
 function applyBlockAttrs(el, row) {
@@ -112,6 +130,7 @@ function applyBlockAttrs(el, row) {
   const lang = row.kind === CODE ? safeLang(attrs.lang) : null;
   if (lang) el.dataset.lang = lang;
   else delete el.dataset.lang;
+  applyOpenAttrs(el, attrs);
 }
 
 // Moves the selected look from the atom in `was` (what the last call returned)

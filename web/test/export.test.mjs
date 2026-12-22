@@ -280,9 +280,8 @@ for (const { name, WgEditor } of backends) {
       editor,
       index: new ModelIndex(editor),
       focus() {},
-      _range: () => ({ from: 0, to: 0 }),
-      _run(fn) {
-        return !!fn({ editor, index: this.index, author: 1, time: 7, now: () => 7 });
+      command(fn) {
+        return !!fn({ editor, index: this.index, author: 1, time: 7, now: () => 7 }, 0, 0);
       },
     });
     const kinds = (editor) => editor.blocks(0, editor.blockCount()).map((b) => [b.kind, b.depth, b.text]);

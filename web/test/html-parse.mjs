@@ -56,6 +56,9 @@ class Element {
   get childNodes() {
     return new NodeListLike(this.kids);
   }
+  get attributes() {
+    return Object.entries(this.attrs).map(([name, value]) => ({ name, value }));
+  }
   getAttribute(name) {
     const v = this.attrs[name.toLowerCase()];
     return v === undefined ? null : v;

@@ -10,7 +10,7 @@ import { clearRange } from './dom/commands.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
-  cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
+  cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
   isListKind, indentOf, shiftIndent,
 } from './clipboard-ir.js';
 
@@ -144,6 +144,8 @@ function readTable(index, tableIdx) {
   const own = cleanBlockAttrs(rows[0].attrs, ['colwidths', 'headerrow']);
   if (own?.colwidths) table.colwidths = own.colwidths;
   if (own?.headerrow === 'true') table.headerrow = true;
+  const host = cleanBlockAttrs(rows[0].attrs, []);
+  if (host) table.attrs = host;
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
 }
 
@@ -268,7 +270,7 @@ export function setKindAndAttrs(ctx, pos, kind, attrs) {
   if (kind !== undefined && cur.kind !== kind) editor.setBlockKind(pos, pos, kind, ctx.author, ctx.now());
   if (typeof editor.setBlockAttr !== 'function') return;
   const have = cur.attrs ?? {};
-  for (const key of FLOW_BLOCK_ATTRS) {
+  for (const key of new Set([...FLOW_BLOCK_ATTRS, ...openKeys(have), ...openKeys(attrs)])) {
     const want = attrs?.[key] ?? null;
     if ((have[key] ?? null) !== want) editor.setBlockAttr(pos, pos, key, want, ctx.author, ctx.now());
   }
@@ -284,8 +286,8 @@ function applyRuns(ctx, pos, inlines) {
       for (const bit of ALL_MARK_BITS) if (m & bit) editor.toggleMark(pos, end, bit, true, ctx.author, ctx.now());
     }
     if (canAttr && run.attrs && end > pos) {
-      for (const key of INLINE_ATTRS) {
-        if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
+      for (const key of [...INLINE_ATTRS, ...openKeys(run.attrs)]) {
+        if (run.attrs[key] != null) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
     }
     pos = end;
@@ -324,6 +326,9 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;
   const hostAttrs = { ...(hostEntry.attrs ?? {}) };
   if (hostKind === TASK) hostAttrs.checked = 'false';
+  // Like Enter, a new line beside the host does not take these on: they can
+  // say which one block this is.
+  for (const key of openKeys(hostAttrs)) delete hostAttrs[key];
   const hostEmpty = host.len === 0;
   // Pasted into a list, items nest from the level of the item they land in.
   const firstItem = isListKind(hostKind) ? blocks.find((b) => isListKind(b.kind)) : null;
@@ -381,7 +386,8 @@ function applyBlockShapes(ctx, rows, starts, texts, wants) {
     (a, b, kind) => editor.setBlockKind(a, b, kind, ctx.author, ctx.now()),
   );
   if (!canAttr) return;
-  for (const key of FLOW_BLOCK_ATTRS) {
+  const own = wants.flatMap((w, i) => (w ? [...openKeys(w.attrs), ...openKeys(rows[i].attrs)] : []));
+  for (const key of new Set([...FLOW_BLOCK_ATTRS, ...own])) {
     const want = (i) => wants[i].attrs?.[key] ?? null;
     batch(
       (i) => wants[i] && !isContainer(rows[i].kind) && (rows[i].attrs?.[key] ?? null) !== want(i),
@@ -414,6 +420,10 @@ function insertTableBefore(ctx, before, table) {
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
   if (canAttrAt && table.headerrow) editor.setBlockAttrAt(tableIdx, 'headerrow', 'true', ctx.author, ctx.now());
   if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
+  const setOwn = (idx, attrs) => {
+    if (canAttrAt) for (const key of openKeys(attrs)) editor.setBlockAttrAt(idx, key, attrs[key], ctx.author, ctx.now());
+  };
+  setOwn(tableIdx, table.attrs);
   const cells = [];
   const spans = [];
   for (let r = 0; r < rows; r++) {
@@ -425,6 +435,7 @@ function insertTableBefore(ctx, before, table) {
       const rs = Math.max(1, parseInt(src.attrs?.rowspan, 10) || 1);
       const cs = Math.max(1, parseInt(src.attrs?.colspan, 10) || 1);
       if (!src.covered && (rs > 1 || cs > 1)) spans.push({ abs, r, c, rs, cs });
+      if (!src.covered) setOwn(abs, src.attrs);
       if (!src.covered && src.blocks.length) cells.push({ abs, blocks: src.blocks });
     }
   }
