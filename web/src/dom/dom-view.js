@@ -228,6 +228,7 @@ export class DomView {
 
   destroy() {
     this._observer.disconnect();
+    this._sizes.disconnect();
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
   }
 
@@ -365,6 +366,16 @@ export class DomView {
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
     // Captured at the document, so whichever ancestor scrolls is heard.
     on(this.doc, 'scroll', this._onScroll, { passive: true, capture: true });
+    this._sizes = new ResizeObserver(() => this._onResize());
+    this._sizes.observe(this.root);
+  }
+
+  // The text got narrower, or an image above the window loaded. Frames run
+  // their scroll handlers before this, so `_place` is where the user is.
+  _onResize() {
+    if (!this._heights || !this._place) return;
+    this._keepInView(this._place);
+    this._scheduleWindow();
   }
 
   // --- focus
@@ -1388,7 +1399,8 @@ export class DomView {
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
     this._reconcile(rows);
-    if (place) this._keepInView(place);
+    if (place) this._keepInView(place, this._idxNow);
+    if (hm) this._place = this._topOfView();
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
@@ -1612,9 +1624,9 @@ export class DomView {
 
   // Scrolls so that what _topOfView found is where it was, whatever the
   // blocks above it turned out to measure.
-  _keepInView({ blocks }) {
+  _keepInView({ blocks }, idxNow = (idx) => idx) {
     for (const { idx, y } of blocks) {
-      const now = this._idxNow(idx);
+      const now = idxNow(idx);
       const row = this.rows.find((r) => !r.spacer && !r.loose && r.idx === now);
       if (!row) continue;
       const dy = row.el.getBoundingClientRect().top - y;
@@ -1663,7 +1675,9 @@ export class DomView {
     this._windowQueued = true;
     requestAnimationFrame(() => {
       this._windowQueued = false;
-      if (!this._heights || this.composing || !this.root.isConnected || this._windowCovered()) return;
+      if (!this._heights || !this.root.isConnected) return;
+      this._place = this._topOfView();
+      if (this.composing || this._windowCovered()) return;
       const count = this.editor.blockCount();
       const same = count === this._heights.count;
       if (same && JSON.stringify(this._virtualRanges(count)) === JSON.stringify(this._ranges)) return;
