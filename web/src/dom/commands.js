@@ -5,11 +5,11 @@
 // CKEditor 5 agree on; where they differ the comment says which one won.
 import { withUndoGroup } from '../undo-group.js';
 import {
-  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, isHeading, isListKind, blockModelOf,
+  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, isHeading, isListKind, blockModelOf,
 } from './model.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
-import { MARK_STRIKE, MARK_SUB, MARK_SUP, indentOf } from './format.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, indentOf, attrsKey, uniformAttr } from './format.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -38,7 +38,8 @@ export function nextGrapheme(text, off) {
 }
 
 // Replace [from, to) and report where the caret lands: the core may grow a
-// '\n' into two sentinels, so the inserted width comes from the length.
+// '\n' into two sentinels, so the inserted width comes from the length. Only
+// right for a range the core deletes whole; planDelete splits up the others.
 function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
   const before = ctx.editor.len();
   if (attrs) ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks, attrs);
@@ -71,10 +72,232 @@ function blockRange(index, row) {
   return [row.start - 1, endOf(row) + 1];
 }
 
+// The edit that removes leaf `a` and everything up to its sibling `b`, which
+// keeps its kind and attributes.
+function dropUpTo(index, a, b) {
+  if (index.model !== 'newline' || a.start > 0) return { from: a.start - 1, to: b.start - 1 };
+  // The mock's first line has no newline to carry its kind, so deleting it
+  // leaves `a`'s style on what was `b`.
+  return { from: 0, to: b.start, restyle: { was: a, as: b } };
+}
+
+function applyEdits(ctx, edits) {
+  const { editor, author } = ctx;
+  for (let i = edits.length - 1; i >= 0; i--) {
+    const { from, to, restyle } = edits[i];
+    replace(ctx, from, to, '');
+    if (!restyle) continue;
+    const { was, as } = restyle;
+    if (was.kind !== as.kind) editor.setBlockKind(from, from, as.kind, author, ctx.now());
+    for (const key of new Set([...Object.keys(was.attrs), ...Object.keys(as.attrs)])) {
+      editor.setBlockAttr(from, from, key, as.attrs[key] ?? null, author, ctx.now());
+    }
+  }
+}
+
+const SCAN = 64;
+
+// Flat entries [lo, hi) of the top-level block holding entry `idx`.
+function topBlockSpan(editor, idx) {
+  const count = editor.blockCount();
+  let lo = idx;
+  for (let found = false; !found && lo >= 0; ) {
+    const from = Math.max(0, lo + 1 - SCAN);
+    const rows = editor.blocks(from, lo + 1);
+    let i = rows.length - 1;
+    while (i >= 0 && rows[i].depth > 0) i--;
+    found = i >= 0 || from === 0;
+    lo = from + Math.max(i, found ? 0 : -1);
+  }
+  let hi = idx + 1;
+  for (let found = false; !found && hi < count; ) {
+    const rows = editor.blocks(hi, Math.min(count, hi + SCAN));
+    const i = rows.findIndex((r) => r.depth === 0);
+    found = i >= 0;
+    hi += found ? i : rows.length;
+  }
+  return [lo, hi];
+}
+
+// The first top-level leaf in entries [lo, hi), or with `last` the last one.
+function topLeaf(index, lo, hi, last = false) {
+  while (lo < hi) {
+    const from = last ? Math.max(lo, hi - SCAN) : lo;
+    const to = last ? hi : Math.min(hi, lo + SCAN);
+    const leaves = index.rowsBetween(from, to).filter((r) => r.leaf && r.depth === 0);
+    if (leaves.length) return leaves[last ? leaves.length - 1 : 0];
+    if (last) hi = from;
+    else lo = to;
+  }
+  return null;
+}
+
+// [first leaf, last leaf] of each cell with leaves in entries [lo, hi). A
+// cell's text either side of a table nested in it counts as two runs.
+function cellRuns(index, lo, hi) {
+  const runs = [];
+  const open = [];
+  let runCell;
+  for (const r of index.rowsBetween(lo, hi)) {
+    while (open.length && open[open.length - 1].depth >= r.depth) open.pop();
+    if (!r.leaf) {
+      if (r.kind === CELL) open.push(r);
+      continue;
+    }
+    const cell = open.length ? open[open.length - 1].idx : -1;
+    if (runs.length && cell === runCell) runs[runs.length - 1][1] = r;
+    else runs.push([r, r]);
+    runCell = cell;
+  }
+  return runs;
+}
+
+// Deleting from leaf `a` to leaf `b` of one container. `typing` says text
+// goes in at the caret afterwards.
+function planBlocks(index, a, b, from, to, typing) {
+  if (a.idx === b.idx) return { edits: [{ from, to }], caret: from };
+  // Whole blocks between the two, without the boundaries of either.
+  const gap = index.model === 'newline'
+    ? { from: endOf(a), to: b.start - 1 }
+    : { from: endOf(a) + 1, to: b.start - 1 };
+  // Joining a block with an atom turns the atom back into its source text,
+  // so the atom's own boundary stays and only the other side's text goes.
+  if (a.atom && from === endOf(a)) {
+    const caret = b.atom && to === b.start ? from : b.start - (gap.to - gap.from);
+    return { edits: [gap, { from: b.start, to }], caret };
+  }
+  if (b.atom && to === b.start && (typing || from !== a.start)) {
+    return { edits: [{ from, to: endOf(a) }, gap], caret: from };
+  }
+  // Nothing of the upper block is left, so the lower one keeps its kind and
+  // attributes (ProseMirror's joinMaybeClear, and Word's paragraph marks).
+  if (from === a.start && (to === b.start || (a.len === 0 && to < endOf(b)))) {
+    return { edits: [dropUpTo(index, a, b), { from: b.start, to }], caret: from };
+  }
+  return { edits: [{ from, to }], caret: from };
+}
+
+// A range with its ends in different containers empties the cells it
+// reaches and keeps the table around them, and deletes what lies outside as
+// usual (Word, Docs).
+function planCells(index, a, b, from, to, typing) {
+  const { editor } = index;
+  const plans = [];
+  const blocks = (first, last) => plans.push(
+    planBlocks(index, first, last, Math.max(from, first.start), Math.min(to, endOf(last)), typing),
+  );
+  const cells = (lo, hi) => cellRuns(index, lo, hi).forEach(([first, last]) => blocks(first, last));
+  const above = a.depth > 0 ? topBlockSpan(editor, a.idx) : null;
+  const below = b.depth > 0 ? topBlockSpan(editor, b.idx) : null;
+  if (above && below && above[0] === below[0]) {
+    cells(a.idx, b.idx + 1);
+  } else {
+    const lo = above ? above[1] : a.idx;
+    const hi = below ? below[0] : b.idx + 1;
+    if (above) cells(a.idx, lo);
+    const first = above ? topLeaf(index, lo, hi) : a;
+    const last = below ? topLeaf(index, lo, hi, true) : b;
+    if (first && last) {
+      cells(lo, first.idx);
+      blocks(first, last);
+      cells(last.idx + 1, hi);
+    } else {
+      cells(lo, hi);
+    }
+    if (below) cells(hi, b.idx + 1);
+  }
+  return { edits: plans.flatMap((p) => p.edits), caret: plans[0].caret };
+}
+
+// The core edits that delete [from, to), in document order, and where the
+// caret goes; null when the plain edit does it.
+function planDelete(index, from, to, typing = false) {
+  const a = index.leafAt(from);
+  const b = index.leafAt(to);
+  if (!a || !b || a.idx === b.idx) return null;
+  const plan = (index.cellOf(a) === index.cellOf(b) ? planBlocks : planCells)(index, a, b, from, to, typing);
+  const edits = plan.edits.filter((e) => e.to > e.from);
+  const [only] = edits;
+  if (edits.length === 1 && only.from === from && only.to === to && !only.restyle) return null;
+  return { edits, caret: plan.caret };
+}
+
+// --- formatting of the next typed text
+
+// A link or comment marks particular text; colours, fonts and marks carry on.
+function lasting(attrs) {
+  const { link, comment, ...rest } = attrs ?? {};
+  return rest;
+}
+
+function charFormat(leaf, off) {
+  let end = 0;
+  for (const [len, , marks, attrs] of leaf.spans) {
+    end += len;
+    if (off < end) return { marks: marks | 0, attrs: attrs ?? {} };
+  }
+  return { marks: 0, attrs: {} };
+}
+
+// The format of the text a caret continues. Read from the block rather than
+// marksAt, which in the mock sees the previous line's '\n'.
+function caretFormat(leaf, pos) {
+  return leaf.len === 0 ? { marks: 0, attrs: {} } : charFormat(leaf, Math.max(0, pos - leaf.start - 1));
+}
+
+// The format of the first character of [from, to), for text typed over it.
+// Null where the text should inherit as at a caret. The link stays when the
+// whole range is inside one. A comment stays only strictly inside its text,
+// as for text typed at a caret there, so replacing commented text whole
+// never moves the comment to the new text.
+function replacedFormat(index, from, to) {
+  let leaf = index.leafAt(from);
+  if (leaf && !leaf.atom && leaf.len && from >= endOf(leaf)) return null;
+  while (leaf && leaf.start < to && (leaf.len === 0 || endOf(leaf) <= from)) leaf = index.nextLeaf(leaf);
+  if (!leaf || leaf.atom || leaf.start >= to) return null;
+  const { text, spans } = leaf;
+  const a = Math.max(from, leaf.start) - leaf.start;
+  const b = to - leaf.start;
+  const { marks, attrs: first } = charFormat(leaf, a);
+  const attrs = lasting(first);
+  if (first.link && b <= leaf.len && uniformAttr(text, spans, a, b, 'link')) attrs.link = first.link;
+  if (first.comment && a > 0 && b < leaf.len && uniformAttr(text, spans, a - 1, b + 1, 'comment')) attrs.comment = first.comment;
+  return { marks, attrs };
+}
+
+// What a command that takes away the text the next typing would have copied
+// hands to it: what the user armed, else `base`. `ctx.armed` that a previous
+// command handed over (not `explicit`) only counts with `handedOn`, for
+// commands that stay in the same run of text.
+function nextFormat(ctx, base, handedOn = false) {
+  const armed = ctx.armed && (ctx.armed.explicit || handedOn) ? ctx.armed : null;
+  const marks = armed?.marks ?? base?.marks ?? null;
+  const attrs = armed?.attrs ?? base?.attrs ?? null;
+  if (marks === null && !attrs) return undefined;
+  return { marks, attrs: attrs && lasting(attrs), explicit: Boolean(armed?.explicit) };
+}
+
+// `format` as marks and attrs to arm at `pos`, or null when typing there
+// inherits the same anyway. A link or comment around `pos` is kept, since
+// armed attrs replace the inherited ones.
+export function pendingFormat(editor, pos, format) {
+  const marks = editor.marksAt(pos);
+  const attrs = { ...editor.markAttrsAt(pos) };
+  const want = { marks: format.marks ?? marks, attrs: format.attrs ? { ...format.attrs } : attrs };
+  for (const key of ['link', 'comment']) if (!(key in want.attrs) && attrs[key]) want.attrs[key] = attrs[key];
+  if (!format.explicit && want.marks === marks && attrsKey(want.attrs) === attrsKey(attrs)) return null;
+  return want;
+}
+
+// --- typing and deleting
+
 // `attrs`, when given, are the exact valued marks for the new text (a colour
-// picked at a caret); otherwise the core inherits them as typing would.
+// picked at a caret). Without them, or without `marks`, text typed over a
+// range looks like the start of what it replaces, and at a caret the core
+// inherits as typing would.
 export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
   const { index } = ctx;
+  if (!text) return deleteRange(ctx, from, to);
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(index, from, to);
   if (from === to) {
@@ -82,30 +305,63 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
     // Text typed beside an atom would stop it matching its pattern, so it
     // goes into a fresh paragraph on that side instead.
     if (leaf?.atom) {
-      if (from >= endOf(leaf)) return caretAt(replace(ctx, endOf(leaf), endOf(leaf), `\n${text}`, marks));
-      replace(ctx, leaf.start, leaf.start, `${text}\n`, marks);
+      if (from >= endOf(leaf)) return caretAt(replace(ctx, endOf(leaf), endOf(leaf), `\n${text}`, marks, attrs));
+      replace(ctx, leaf.start, leaf.start, `${text}\n`, marks, attrs);
       return caretAt(leaf.start + text.length);
     }
+  } else {
+    const replaced = replacedFormat(index, from, to);
+    if (replaced && marks === -1) marks = replaced.marks;
+    if (replaced && attrs === undefined) attrs = replaced.attrs;
+  }
+  // The core drops a link at its end, so text typed over a whole link would
+  // keep it on the first letter only unless the rest is handed it.
+  const format = attrs?.link ? { marks: marks === -1 ? null : marks, attrs } : undefined;
+  const plan = from < to ? planDelete(index, from, to, true) : null;
+  if (plan) {
+    return withUndoGroup(ctx.editor, () => {
+      applyEdits(ctx, plan.edits);
+      const { head } = insertText(ctx, plan.caret, plan.caret, text, marks, attrs);
+      return { ...caretAt(head), shape: { from, to, insLen: text.length, structural: true }, format };
+    });
   }
   // `shape` tells the view's undo history this was one plain core edit
   // the core may fold into the previous typing entry.
   const structural = text.includes('\n') || crossesBlocks(ctx, from, to);
   const head = replace(ctx, from, to, text, marks, attrs);
-  return { anchor: head, head, shape: { from, to, insLen: head - from, structural } };
+  return { ...caretAt(head), shape: { from, to, insLen: head - from, structural }, format };
 }
 
 export function deleteRange(ctx, from, to) {
+  const { index } = ctx;
   if (from > to) [from, to] = [to, from];
-  [from, to] = expandAtoms(ctx.index, from, to);
+  [from, to] = expandAtoms(index, from, to);
   if (from === to) return null;
+  const format = nextFormat(ctx, replacedFormat(index, from, to));
+  const plan = planDelete(index, from, to);
+  if (plan) {
+    // Nothing but a boundary that has to stay, such as the one between two
+    // images.
+    if (!plan.edits.length) return { ...caretAt(plan.caret), selectOnly: true };
+    withUndoGroup(ctx.editor, () => applyEdits(ctx, plan.edits));
+    return { ...caretAt(plan.caret), shape: { from, to, insLen: 0, structural: true }, format };
+  }
   const structural = crossesBlocks(ctx, from, to);
   replace(ctx, from, to, '');
-  return { anchor: from, head: from, shape: { from, to, insLen: 0, structural } };
+  return { ...caretAt(from), shape: { from, to, insLen: 0, structural }, format };
+}
+
+// Backspace or Delete within `leaf`, with the caret at `pos` before it.
+function deleteText(ctx, leaf, from, to, pos) {
+  replace(ctx, from, to, '');
+  const shape = { from, to, insLen: 0, structural: false };
+  return { ...caretAt(from), shape, format: nextFormat(ctx, caretFormat(leaf, pos)) };
 }
 
 // Backspace with a collapsed caret. `hint` is the browser's own target
 // range in model positions, when it gave one, which already knows grapheme
-// clusters, words and visual lines.
+// clusters, words and visual lines. A line's range can run into the next
+// block, so it is cut to this one.
 export function deleteBackward(ctx, pos, hint = null) {
   const { index, editor } = ctx;
   const leaf = index.leafAt(pos);
@@ -113,23 +369,28 @@ export function deleteBackward(ctx, pos, hint = null) {
   pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
   if (pos > leaf.start) {
     if (leaf.atom) return deleteRange(ctx, leaf.start, endOf(leaf));
-    let a = hint && hint[1] === pos && hint[0] >= leaf.start && hint[0] < pos ? hint[0] : -1;
-    if (a < 0) a = leaf.start + prevGrapheme(leaf.text, pos - leaf.start);
-    return deleteRange(ctx, a, pos);
+    const a = hint && hint[1] === pos && hint[0] < pos
+      ? Math.max(hint[0], leaf.start)
+      : leaf.start + prevGrapheme(leaf.text, pos - leaf.start);
+    return deleteText(ctx, leaf, a, pos, pos);
   }
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
   const sameContainer = prev && index.cellOf(prev) === cell;
+  // The caret stays at the same text, so whatever was armed there still is.
+  const format = nextFormat(ctx, null, true);
   // Lists lift out first (Docs, CKEditor, ProseMirror), a nested item one
   // level at a time; quote and code lines join a line of their own kind
-  // and lift out otherwise.
+  // and lift out otherwise. Code below an empty line stays code and the
+  // line goes (ProseMirror, CKEditor).
   if (isListKind(leaf.kind) && indentOf(leaf.attrs)) {
     outdentLeaf(ctx, leaf);
-    return caretAt(pos);
+    return { ...caretAt(pos), format };
   }
-  if (isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !(sameContainer && prev.kind === leaf.kind))) {
+  const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
+  if (isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
     editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
-    return caretAt(pos);
+    return { ...caretAt(pos), format };
   }
   if (!prev) return null;
   if (!sameContainer) {
@@ -140,7 +401,7 @@ export function deleteBackward(ctx, pos, hint = null) {
       replace(ctx, a, b, '');
       return caretAt(endOf(prev));
     }
-    return cell === -1 ? caretAt(endOf(prev)) : null;
+    return cell === -1 ? { ...caretAt(endOf(prev)), selectOnly: true } : null;
   }
   if (prev.atom) {
     if (leaf.len === 0) {
@@ -152,8 +413,12 @@ export function deleteBackward(ctx, pos, hint = null) {
     // user can see is selected (ProseMirror's node selection).
     return { anchor: endOf(prev), head: prev.start, selectOnly: true };
   }
+  if (prev.len === 0) {
+    withUndoGroup(editor, () => applyEdits(ctx, [dropUpTo(index, prev, leaf)]));
+    return { ...caretAt(prev.start), format };
+  }
   replace(ctx, endOf(prev), leaf.start, '');
-  return caretAt(endOf(prev));
+  return { ...caretAt(endOf(prev)), format: nextFormat(ctx, null) };
 }
 
 export function deleteForward(ctx, pos, hint = null) {
@@ -163,60 +428,126 @@ export function deleteForward(ctx, pos, hint = null) {
   pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
   if (pos < endOf(leaf)) {
     if (leaf.atom) return deleteRange(ctx, leaf.start, endOf(leaf));
-    let b = hint && hint[0] === pos && hint[1] <= endOf(leaf) && hint[1] > pos ? hint[1] : -1;
-    if (b < 0) b = leaf.start + nextGrapheme(leaf.text, pos - leaf.start);
-    return deleteRange(ctx, pos, b);
+    const b = hint && hint[0] === pos && hint[1] > pos
+      ? Math.min(hint[1], endOf(leaf))
+      : leaf.start + nextGrapheme(leaf.text, pos - leaf.start);
+    return deleteText(ctx, leaf, pos, b, pos);
   }
   const next = index.nextLeaf(leaf);
   if (!next) return null;
   const cell = index.cellOf(leaf);
   const sameContainer = index.cellOf(next) === cell;
-  if (!sameContainer || next.atom) {
-    if (cell === -1 && leaf.len === 0) {
-      const [a, b] = blockRange(index, leaf);
-      replace(ctx, a, b, '');
-      return caretAt(next.start - (b - a));
-    }
-    if (next.atom && sameContainer) return { anchor: next.start, head: endOf(next), selectOnly: true };
-    return null;
+  if (sameContainer && leaf.len === 0) {
+    withUndoGroup(ctx.editor, () => applyEdits(ctx, [dropUpTo(index, leaf, next)]));
+    return { ...caretAt(leaf.start), format: nextFormat(ctx, null, true) };
   }
+  if (!sameContainer) {
+    if (cell !== -1 || leaf.len > 0) return null;
+    const [a, b] = blockRange(index, leaf);
+    replace(ctx, a, b, '');
+    return caretAt(next.start - (b - a));
+  }
+  if (next.atom) return { anchor: next.start, head: endOf(next), selectOnly: true };
   replace(ctx, endOf(leaf), next.start, '');
-  return caretAt(endOf(leaf));
+  return { ...caretAt(endOf(leaf)), format: nextFormat(ctx, null, true) };
 }
 
 // Enter. The new block keeps the caret block's kind, except that a heading
-// split at its end continues as a paragraph and an empty list, quote or
-// code line turns into a paragraph instead of splitting (all four editors).
+// split at its end continues as a paragraph and an empty list or quote line
+// turns into a paragraph instead of splitting (all four editors). Code only
+// ends at a second blank line, since listings have blank lines of their own.
 export function splitBlock(ctx, from, to) {
   const { editor, index } = ctx;
+  if (from > to) [from, to] = [to, from];
+  [from, to] = expandAtoms(index, from, to);
   return withUndoGroup(editor, () => {
-    if (from > to) [from, to] = [to, from];
     let pos = from;
-    if (from !== to) pos = deleteRange(ctx, from, to)?.head ?? from;
+    let format;
+    const picked = index.leafAt(from);
+    // A selected image or formula stays, and the paragraph goes after it
+    // (ProseMirror's createParagraphNear).
+    if (from < to && picked?.atom && from === picked.start && to === endOf(picked)) pos = to;
+    else if (from < to) ({ head: pos, format } = deleteRange(ctx, from, to));
     const leaf = index.leafAt(pos);
     if (!leaf) return null;
+    format ??= nextFormat(ctx, caretFormat(leaf, pos), true);
     // The mock models a table as one line per cell, so a second paragraph
     // in a cell would break it; a soft break keeps the caret in the cell.
-    if (index.model === 'newline' && index.cellOf(leaf) !== -1) return insertText(ctx, pos, pos, SOFT_BREAK);
+    if (index.model === 'newline' && index.cellOf(leaf) !== -1) {
+      if (leaf.atom) return { ...caretAt(pos), selectOnly: true };
+      return { ...caretAt(insertText(ctx, pos, pos, SOFT_BREAK).head), format };
+    }
     if (leaf.atom) {
-      if (pos >= endOf(leaf)) return caretAt(replace(ctx, endOf(leaf), endOf(leaf), '\n'));
-      return caretAt(replace(ctx, leaf.start, leaf.start, '\n'));
+      const at = pos >= endOf(leaf) ? endOf(leaf) : leaf.start;
+      return { ...caretAt(replace(ctx, at, at, '\n')), format };
     }
     if (leaf.len === 0 && isListKind(leaf.kind) && indentOf(leaf.attrs)) {
       outdentLeaf(ctx, leaf);
-      return caretAt(pos);
+      return { ...caretAt(pos), format };
     }
-    if (leaf.len === 0 && (isListKind(leaf.kind) || leaf.kind === QUOTE || leaf.kind === CODE)) {
+    if (leaf.len === 0 && (isListKind(leaf.kind) || leaf.kind === QUOTE)) {
       editor.setBlockKind(leaf.start, leaf.start, PARAGRAPH, ctx.author, ctx.now());
-      return caretAt(pos);
+      return { ...caretAt(pos), format };
     }
-    const atEnd = pos === endOf(leaf);
+    if (from === to && leaf.len === 0 && leaf.kind === CODE) {
+      const spare = spareCodeLine(index, leaf);
+      if (spare) {
+        applyEdits(ctx, [dropUpTo(index, spare, leaf)]);
+        toParagraph(ctx, spare.start);
+        return caretAt(spare.start);
+      }
+    }
+    const demote = isHeading(leaf.kind) && pos === endOf(leaf);
     const newStart = replace(ctx, pos, pos, '\n');
-    const desired = isHeading(leaf.kind) && atEnd ? PARAGRAPH : leaf.kind;
+    const desired = demote ? PARAGRAPH : leaf.kind;
     if (editor.blockKind(editor.blockAt(newStart)) !== desired) {
       editor.setBlockKind(newStart, newStart, desired, ctx.author, ctx.now());
     }
-    return caretAt(newStart);
+    // A heading's own formatting is not the body text's, as in Docs.
+    if (demote) format = nextFormat(ctx, { marks: 0, attrs: {} });
+    return { ...caretAt(newStart), format };
+  });
+}
+
+// The topmost of the blank code lines right above the empty code line
+// `leaf`, when no code follows it; null when Enter should stay in the code.
+function spareCodeLine(index, leaf) {
+  const cell = index.cellOf(leaf);
+  const inRun = (r) => r && r.kind === CODE && index.cellOf(r) === cell;
+  if (inRun(index.nextLeaf(leaf))) return null;
+  let top = null;
+  for (let r = index.prevLeaf(leaf); inRun(r) && r.len === 0; r = index.prevLeaf(r)) top = r;
+  return top;
+}
+
+// An empty code line as plain text. Its language goes too, or it would come
+// back if the paragraph became code again.
+function toParagraph(ctx, pos) {
+  const { editor, index, author } = ctx;
+  editor.setBlockKind(pos, pos, PARAGRAPH, author, ctx.now());
+  if (index.leafAt(pos).attrs.lang != null) editor.setBlockAttr(pos, pos, 'lang', null, author, ctx.now());
+}
+
+// Mod-Enter in code: a paragraph after the whole listing, wherever in it the
+// caret is (ProseMirror's exitCode).
+export function exitCode(ctx, pos) {
+  const { editor, index } = ctx;
+  let last = index.leafAt(pos);
+  if (last?.kind !== CODE) return null;
+  const cell = index.cellOf(last);
+  if (index.model === 'newline' && cell !== -1) return null;
+  const count = editor.blockCount();
+  const { depth } = last;
+  for (let more = true; more && last.idx + 1 < count; ) {
+    const rows = index.rowsBetween(last.idx + 1, Math.min(count, last.idx + 1 + SCAN));
+    const end = rows.findIndex((r) => !r.leaf || r.kind !== CODE || r.depth !== depth);
+    more = end === -1;
+    last = rows[more ? rows.length - 1 : end - 1] ?? last;
+  }
+  return withUndoGroup(editor, () => {
+    const at = replace(ctx, endOf(last), endOf(last), '\n', 0);
+    toParagraph(ctx, at);
+    return caretAt(at);
   });
 }
 
@@ -227,9 +558,12 @@ function outdentLeaf(ctx, leaf) {
 }
 
 export function softBreak(ctx, from, to) {
-  const leaf = ctx.index.leafAt(Math.min(from, to));
-  if (leaf?.atom) return splitBlock(ctx, from, to);
-  return insertText(ctx, from, to, SOFT_BREAK);
+  if (from > to) [from, to] = [to, from];
+  const { index } = ctx;
+  const leaf = index.leafAt(from);
+  if (leaf?.atom && to <= endOf(leaf)) return splitBlock(ctx, from, to);
+  const base = from < to ? replacedFormat(index, from, to) : leaf && caretFormat(leaf, from);
+  return { ...insertText(ctx, from, to, SOFT_BREAK), format: nextFormat(ctx, base, true) };
 }
 
 // Every leaf the range touches gets `kind`; containers keep theirs, since

@@ -657,11 +657,16 @@ export class WgEditor {
     return [from, to];
   }
 
-  _spliceDocAndPieces(from, to, text, insertRuns) {
+  // `undoesLift` puts back whole lines whose deletion moved a table up
+  // (reported as `liftedTable`): without it, lines inserted at a table's
+  // start become its cells.
+  _spliceDocAndPieces(from, to, text, insertRuns, undoesLift = false) {
     const deletedText = this.doc.slice(from, to);
     const { deletedSpans } = spliceRuns(this.pieces, from, to, deletedText, insertRuns);
     // Must run before spliceLineStarts mutates this.lineStarts — see spliceKinds.
     const endLine = lineIndexOf(this.lineStarts, to);
+    const dropsLines = to > from && text === '' && from === this.lineStarts[lineIndexOf(this.lineStarts, from)];
+    let liftedTable = false;
     const linesBefore = this.lineStarts.length;
     const docLenBefore = this.doc.length;
     // Snapshot each table's own CHARACTER range — [start, end], both
@@ -714,12 +719,14 @@ export class WgEditor {
       const kept = [];
       for (const { t, start, end } of tableRanges) {
         if (to > from && from <= start && to >= end) continue; // fully consumed by an actual deletion — drop
-        if (lineDelta !== 0 && t.startLine > endLine) t.startLine += lineDelta; // entirely after — shift
+        const lifted = to === start && (dropsLines || undoesLift);
+        if (lifted) liftedTable = true;
+        if (lineDelta !== 0 && (t.startLine > endLine || lifted)) t.startLine += lineDelta; // entirely after: shift
         kept.push(t);
       }
       this.tables = kept;
     }
-    return { deletedSpans, deletedText };
+    return { deletedSpans, deletedText, liftedTable };
   }
 
   _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview, insAttrs) {
@@ -884,7 +891,7 @@ export class WgEditor {
     const lastLine = lineIndexOf(this.lineStarts, to);
     const deletedKinds = this.kinds.slice(firstLine + 1, lastLine + 1);
     const deletedLineAttrs = this.lineAttrs.slice(firstLine + 1, lastLine + 1);
-    const { deletedSpans, deletedText } = this._spliceDocAndPieces(from, to, text, insertRuns);
+    const { deletedSpans, deletedText, liftedTable } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
       from,
@@ -895,6 +902,7 @@ export class WgEditor {
       deletedSpans,
       deletedKinds,
       deletedLineAttrs,
+      liftedTable,
       author: authorId,
       timeMs,
     });
@@ -1021,7 +1029,7 @@ export class WgEditor {
       return entry.to;
     }
     const to = entry.from + entry.insertedText.length;
-    this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans);
+    this._spliceDocAndPieces(entry.from, to, entry.deletedText, entry.deletedSpans, entry.liftedTable);
     // CELL stays a paragraph: undo never re-registers the table in
     // `this.tables`, and a CELL line outside one has no ROW to sit in.
     const head = lineIndexOf(this.lineStarts, entry.from);

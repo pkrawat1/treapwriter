@@ -9,6 +9,7 @@ import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './
 import {
   setBlockAttrIn, changeIndent, toggleList, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
+import { exitCode } from './commands.js';
 
 const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
 
@@ -90,6 +91,10 @@ export function toggleTaskAtCaret(view) {
   return true;
 }
 
+export function leaveCode(view) {
+  return view.command((ctx, from, to, sel) => exitCode(ctx, sel.head), 'block');
+}
+
 // Tab and Shift-Tab in a list nest and un-nest its items (all four
 // editors). Outside lists they fall through to the table and tab handling.
 // At level 0 Shift-Tab does nothing, as in Word and Docs, but still keeps
@@ -141,7 +146,7 @@ export const formatKeymap = {
     'Mod-[': (view) => indent(view, -1),
     Tab: (view) => listTab(view, 1),
     'Shift-Tab': (view) => listTab(view, -1),
-    'Mod-Enter': (view) => toggleTaskAtCaret(view),
+    'Mod-Enter': (view) => toggleTaskAtCaret(view) || leaveCode(view),
     Enter: (view) => autolinkOnBreak(view),
     'Shift-Enter': (view) => autolinkOnBreak(view),
   },

@@ -5,11 +5,11 @@
 // model. Composition and any DOM change the view did not make are read back
 // from the DOM, diffed against the model and applied as an edit.
 import { ModelIndex, fetchRows, bisectLeaf, SOFT_BREAK, TABLE, ROW, CELL, PARAGRAPH } from './model.js';
-import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows } from './render.js';
+import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
-  activeMarksIn, insertTableAt, pasteBlocks, rangeToIR,
+  activeMarksIn, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
 } from './commands.js';
 import { SelectionHistory } from './history.js';
 import { formatKeymap, taskMouseDown, linkClick, rulesAllowed } from './formatting.js';
@@ -374,7 +374,7 @@ export class DomView {
   // edit the core may merge into the previous undo entry.
   _run(fn, kind = 'edit') {
     const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
-    const ctx = this._ctx();
+    const ctx = { ...this._ctx(), armed: this._armedFormat() };
     if (this._heights) this._spliceHint = this._blockSpan(before);
     const result = fn(ctx);
     if (!result) return false;
@@ -384,12 +384,33 @@ export class DomView {
     if (!result.selectOnly) {
       this.history.record({ before, after: { ...this.sel }, shape: result.shape ?? null, author: ctx.author, time: ctx.time });
       this.stickyMarks = null;
+      if (result.format) this._handOnFormat(result.format);
     }
     this._restoreSelection(true);
     this._scrollSelectionIntoView();
     if (!result.selectOnly) this.onChange({ kind });
     this.onSelectionChange(this.getSelection());
     return true;
+  }
+
+  // The format waiting for the next typed text, or null. `explicit` when the
+  // user picked it: that lasts through Backspace, while a format handed on by
+  // _handOnFormat gives way to the text the next delete removes.
+  _armedFormat() {
+    const { stickyMarks: marks, stickyAttrs: attrs } = this;
+    if (marks === null && !attrs) return null;
+    const h = this._handedOn;
+    return { marks, attrs, explicit: !(h && h.marks === marks && h.attrs === attrs) };
+  }
+
+  // Arms what a delete, Enter or line break took from the text around the
+  // caret, so typing goes on as if that text were still there.
+  _handOnFormat(format) {
+    const next = pendingFormat(this.editor, this.sel.head, format);
+    this._handedOn = format.explicit ? null : next;
+    if (!next) return;
+    this.stickyMarks = next.marks;
+    this.stickyAttrs = next.attrs;
   }
 
   _blockSpan(sel) {
@@ -432,7 +453,11 @@ export class DomView {
       // target range; the selection is often just a caret beside it.
       const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
       const [a, b] = this._targetRange(e) ?? [from, to];
-      this._run((ctx) => insertText(ctx, a, b, text));
+      // The word is finished, so nothing typed after it belongs to its link.
+      this._run((ctx) => {
+        const res = insertText(ctx, a, b, text);
+        return res && { ...res, format: undefined };
+      });
     } else if (type === 'insertParagraph') {
       this._run((ctx) => splitBlock(ctx, from, to), 'block');
     } else if (type === 'insertLineBreak') {
@@ -531,16 +556,29 @@ export class DomView {
     }
   }
 
+  // A press on an image or formula selects it whole, as ProseMirror's node
+  // selection does; the browser would leave the caret where it was.
+  // Shift+click still extends the selection natively.
+  //
   // Chrome's triple click selects up to the start of the next block, so
   // typing over it would join the two. Select just the block's text, as
   // ProseMirror and CKEditor do.
   _onMouseDown(e) {
     if (this.cells.mouseDown(e)) return;
     if (taskMouseDown(this, e)) return;
-    if (e.detail !== 3 || e.button !== 0) return;
-    const el = this._leafElFor(e.target);
-    const row = el?.wgRow;
-    if (!row || row.atom) return;
+    if (e.button !== 0) return;
+    const row = this._leafElFor(e.target)?.wgRow;
+    if (!row) return;
+    if (row.atom) {
+      if (e.shiftKey || !e.target.closest('[data-wg-atom]')) return;
+      e.preventDefault();
+      this.root.focus({ preventScroll: true });
+      this.stickyMarks = null;
+      // Not setSelection: its scroll would jump to the foot of a tall image.
+      this.cells.collapse(row.start, row.start + row.len);
+      return;
+    }
+    if (e.detail !== 3) return;
     e.preventDefault();
     this.setSelection(row.start, row.start + row.len);
   }
@@ -740,7 +778,11 @@ export class DomView {
           this._ruleBefore = { ...this.sel };
           this.history.breakRun();
           rule.apply(this, match, from, from + match[0].length);
-          if (this.sel.anchor === this.sel.head) this.stickyMarks = carry;
+          if (this.sel.anchor === this.sel.head) {
+            this.stickyMarks = carry;
+            // Not the user's pick: a delete back into the run types in it.
+            this._handedOn = { marks: carry, attrs: null };
+          }
           return;
         }
       }
@@ -929,10 +971,21 @@ export class DomView {
     if (anchor === null || head === null) return false;
     if (anchor === this.sel.anchor && head === this.sel.head) return false;
     this.sel = { anchor, head };
+    this._paintAtom();
     return true;
   }
 
+  // Outlines the image or formula that is exactly what is selected. Its
+  // native selection is invisible (see dom.css).
+  _paintAtom() {
+    const { from, to } = this._range();
+    const leaf = from < to ? this._leafRowAt(from) : null;
+    const exact = leaf?.atom && leaf.start === from && leaf.start + leaf.len === to;
+    this._selectedAtom = moveAtomSelection(this._selectedAtom, exact ? leaf.el : null);
+  }
+
   _restoreSelection(force) {
+    this._paintAtom();
     if (this.composing) return;
     const ds = this.doc.getSelection();
     if (!ds) return;

@@ -1,5 +1,10 @@
 """Requirement 2: beforeinput editing goes through the model."""
+import sys
+
 from harness import test, eq, run
+
+CODE = 8
+MAC = sys.platform == 'darwin'
 
 QUOTE = "A quote line. Spellcheck, IME and find-in-page are the browser's own."
 
@@ -255,6 +260,248 @@ def markdown_input_rules(ed):
     ed.press('Mod+z')
     ed.press('Mod+z')
     assert ed.leaf('a ')['text'] in ('a **b**', 'a **b** c'), ed.leaf('a ')['text']
+
+
+def fresh(ed, lines, table_after=None):
+    """Replaces the document with `lines` ([kind, text, attrs]); `table_after`
+    puts a 2x2 table a1 b1 / a2 b2 after that line."""
+    ed.open()
+    ed.js("""async ({ lines, after }) => {
+      const e = wg.editor;
+      const v = wg.view;
+      const { insertTableAt, insertText } = await import('./src/dom/commands.js');
+      const { SAMPLE_IMAGE_LINE } = await import('./src/plugins/image-widget.js');
+      const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
+      const leaves = () => v.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      e.load(lines.map((l) => (l[1] === 'IMAGE' ? SAMPLE_IMAGE_LINE : l[1])).join('\\n'), 0);
+      lines.forEach(([kind, , attrs], i) => {
+        const at = leaves()[i].start;
+        if (kind) e.setBlockKind(at, at, kind, 0, 0);
+        for (const [k, val] of Object.entries(attrs || {})) e.setBlockAttr(at, at, k, val, 0, 0);
+      });
+      if (after !== null) {
+        const l = leaves()[after];
+        insertTableAt(ctx, l.start + l.len, 2, 2);
+        ['a1', 'b1', 'a2', 'b2'].forEach((t, i) => {
+          const at = leaves()[after + 1 + i].start;
+          insertText(ctx, at, at, t);
+        });
+      }
+      v.refresh();
+      v.focus();
+      v.setCaret(leaves()[0].start);
+    }""", {'lines': [[l[0], l[1], l[2] if len(l) > 2 else {}] for l in lines], 'after': table_after})
+    return ed
+
+
+def doc(ed):
+    """Every entry with its attributes and formatting: what undo must restore."""
+    return ed.js("""wg.view.index.rowsBetween(0, wg.editor.blockCount())
+      .map((r) => [r.kind, r.depth, r.text, r.attrs, r.spans])""")
+
+
+def short(ed):
+    """Leaf texts with the image's source cut down."""
+    return ['IMAGE' if t.startswith('![') else t for t in ed.texts()]
+
+
+def undoes(ed, before, presses=1):
+    for _ in range(presses):
+        ed.press('Mod+z')
+    eq(doc(ed), before, 'undo restores the document')
+
+
+def click_select(ed, a, a_off, b, b_off):
+    """Selects with a click and a Shift+click at two text positions."""
+    def click(text, off, **kw):
+        x, y = ed.js("""([text, off]) => {
+          const r = wg.view.leaves.find((x) => x.text.startsWith(text));
+          const p = wg.view.posToDom(r.start + off);
+          const range = document.createRange();
+          range.setStart(p.node, p.offset);
+          range.collapse(true);
+          const b = range.getClientRects()[0];
+          return [b.x, b.y + b.height / 2];
+        }""", [text, off])
+        ed.page.mouse.click(x, y, **kw)
+
+    click(a, a_off)
+    ed.kb.down('Shift')
+    click(b, b_off)
+    ed.kb.up('Shift')
+
+
+@test
+def editing_across_an_image_edge_keeps_the_image(ed):
+    fresh(ed, [[0, 'top'], [0, 'IMAGE'], [2, 'after'], [0, '$$x^2$$'], [0, 'end']])
+    before = doc(ed)
+    img = ed.leaf('![')
+    after = ed.leaf('after')
+    # From just right of the image into the next paragraph, by keyboard.
+    ed.select(img['start'] + img['len'], img['start'] + img['len'])
+    for _ in range(3):
+        ed.press('Shift+ArrowRight')
+    eq(ed.sel(), {'anchor': img['start'] + img['len'], 'head': after['start'] + 2})
+    ed.press('Backspace')
+    eq(short(ed), ['top', 'IMAGE', 'ter', '$$x^2$$', 'end'])
+    eq(ed.leaf('ter')['kind'], 2)
+    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1, 'the image still renders')
+    eq(ed.sel()['head'], ed.leaf('ter')['start'])
+    undoes(ed, before)
+    ed.select(img['start'] + img['len'], after['start'] + 2)
+    ed.type('XY')
+    eq(short(ed), ['top', 'IMAGE', 'XYter', '$$x^2$$', 'end'])
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(doc(ed), before)
+    # From a paragraph up to a formula's edge, then from a formula to an image.
+    f = ed.leaf('$$')
+    ed.select(after['start'] + 2, f['start'])
+    ed.type('Z')
+    eq(short(ed), ['top', 'IMAGE', 'afZ', '$$x^2$$', 'end'])
+    fresh(ed, [[0, 'top'], [0, '$$x^2$$'], [0, 'mid'], [0, 'IMAGE'], [0, 'end']])
+    before = doc(ed)
+    f = ed.leaf('$$')
+    ed.select(f['start'] + f['len'], ed.leaf('![')['start'])
+    ed.type('T')
+    eq(short(ed), ['top', '$$x^2$$', 'T', 'IMAGE', 'end'])
+    undoes(ed, before)
+    ed.press('Backspace')
+    eq(short(ed), ['top', '$$x^2$$', 'IMAGE', 'end'])
+    undoes(ed, before)
+
+
+@test
+def enter_with_an_image_selected_keeps_it(ed):
+    fresh(ed, [[0, 'top'], [0, 'IMAGE'], [0, 'end']])
+    before = doc(ed)
+    ed.page.click('#editor img.wg-image')
+    ed.press('Enter')
+    eq(short(ed), ['top', 'IMAGE', '', 'end'])
+    ed.type('caption')
+    eq(short(ed), ['top', 'IMAGE', 'caption', 'end'])
+    undoes(ed, before, 2)
+
+
+@test
+def enter_in_code_keeps_blank_lines(ed):
+    fresh(ed, [[CODE, ''], [0, 'end']])
+    ed.type('a')
+    ed.press('Enter')
+    ed.press('Enter')
+    ed.type('b')
+    eq([r[:2] for r in ed.leaves()], [[CODE, 'a'], [CODE, ''], [CODE, 'b'], [0, 'end']])
+    # On the blank line between the two: one more blank line.
+    ed.press('ArrowUp')
+    before = doc(ed)
+    ed.press('Enter')
+    eq([r[:2] for r in ed.leaves()], [[CODE, 'a'], [CODE, ''], [CODE, ''], [CODE, 'b'], [0, 'end']])
+    undoes(ed, before)
+    # A second blank line at the end leaves the code, without the blanks.
+    ed.caret('b', 1)
+    for _ in range(3):
+        ed.press('Enter')
+    eq([r[:2] for r in ed.leaves()], [[CODE, 'a'], [CODE, ''], [CODE, 'b'], [0, ''], [0, 'end']])
+    ed.type('text')
+    eq(ed.leaf('text')['kind'], 0)
+
+
+@test
+def mod_enter_leaves_code_from_anywhere(ed):
+    fresh(ed, [[CODE, 'one'], [CODE, 'two'], [0, 'end']])
+    ed.caret('one', 1)
+    ed.press('Mod+Enter')
+    ed.type('text')
+    eq([r[:2] for r in ed.leaves()], [[CODE, 'one'], [CODE, 'two'], [0, 'text'], [0, 'end']])
+
+
+def cut(ed):
+    """Cuts with the keyboard and returns the text the page put on the clipboard."""
+    ed.js("document.addEventListener('cut', (e) => { window.cutText = e.clipboardData.getData('text/plain'); }, { once: true })")
+    ed.press('Mod+x')
+    return ed.js('window.cutText')
+
+
+@test
+def selection_out_of_a_table_deletes_all_of_it(ed):
+    lines = [[0, 'top'], [0, 'below one'], [0, 'below two']]
+    fresh(ed, lines, 0)
+    before = doc(ed)
+    click_select(ed, 'b1', 1, 'below two', 6)
+    eq(ed.sel(), {'anchor': ed.leaf('b1')['start'] + 1, 'head': ed.leaf('below two')['start'] + 6})
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', 'a1', 'b', '', '', 'two'])
+    undoes(ed, before)
+    ed.type('Xyz')
+    eq(ed.texts(), ['top', 'a1', 'bXyz', '', '', 'two'])
+    undoes(ed, before, 2)
+    text = cut(ed)
+    assert text.endswith('below one\nbelow '), text
+    eq(ed.texts(), ['top', 'a1', 'b', '', '', 'two'])
+    undoes(ed, before)
+    eq(ed.js("document.querySelectorAll('#editor table td').length"), 4)
+
+
+@test
+def selection_into_a_table_deletes_all_of_it(ed):
+    fresh(ed, [[0, 'first'], [0, 'top'], [0, 'below']], 1)
+    before = doc(ed)
+    click_select(ed, 'first', 2, 'a2', 1)
+    ed.type('Xyz')
+    eq(ed.texts(), ['fiXyz', '', '', '2', 'b2', '', 'below'])
+    undoes(ed, before, 2)
+    text = cut(ed)
+    assert text.startswith('rst\ntop\n'), text
+    eq(ed.texts(), ['fi', '', '', '2', 'b2', '', 'below'])
+    undoes(ed, before)
+
+
+@test
+def removing_a_blank_line_keeps_the_style_below(ed):
+    centred = {'align': 'center'}
+    lines = [[0, 'top'], [0, ''], [1, 'Title', centred], [0, ''], [9, 'item'], [0, 'one'], [1, 'Next', centred]]
+
+    def block(text):
+        n = ed.texts().index(text)
+        rows = [r for r in doc(ed) if r[2] == text]
+        return [n, rows[0][0], rows[0][3]]
+
+    fresh(ed, lines)
+    before = doc(ed)
+    ed.caret('Title', 0)
+    ed.press('Backspace')
+    eq(block('Title'), [1, 1, centred])
+    eq(ed.js("getComputedStyle(document.querySelector('#editor h1')).textAlign"), 'center')
+    undoes(ed, before)
+    ed.caret('top', None)
+    ed.press('ArrowRight')
+    ed.press('Delete')
+    eq(block('Title'), [1, 1, centred])
+    undoes(ed, before)
+    ed.caret('Title', None)
+    ed.press('ArrowRight')
+    ed.press('Delete')
+    eq(block('item'), [3, 9, {}])
+    undoes(ed, before)
+    ed.caret('one', 0)
+    ed.press('Shift+ArrowDown')
+    eq(ed.sel(), {'anchor': ed.leaf('one')['start'], 'head': ed.leaf('Next')['start']})
+    ed.press('Backspace')
+    eq(block('Next'), [5, 1, centred])
+    eq(ed.sel()['head'], ed.leaf('Next')['start'])
+    undoes(ed, before)
+
+
+@test
+def ctrl_k_deletes_to_the_end_of_the_line(ed):
+    if not MAC:
+        return 'macOS only'
+    fresh(ed, [[0, 'one two three'], [0, 'next']])
+    before = doc(ed)
+    ed.caret('one', 3)
+    ed.press('Control+k')
+    eq(ed.texts(), ['one', 'next'])
+    undoes(ed, before)
 
 
 if __name__ == '__main__':

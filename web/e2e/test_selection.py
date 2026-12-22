@@ -165,5 +165,48 @@ def select_all_and_delete(ed):
     eq(ed.texts()[0], 'fresh')
 
 
+@test
+def clicking_an_image_or_formula_selects_it(ed):
+    ed.open()
+    # These run after the view's own handlers and see what those wrote.
+    ed.js("""['copy', 'cut'].forEach((t) => document.addEventListener(t, (e) => {
+      window.clip = { text: e.clipboardData.getData('text/plain') };
+    }))""")
+    selected = "[...document.querySelectorAll('.wg-atom-selected')].map((n) => n.dataset.wgAtom)"
+    original = ed.texts()
+    for kind, prefix in [('image', '!['), ('math', '$$')]:
+        ed.caret('This page', 5)
+        ed.page.click(f'#editor [data-wg-atom="{kind}"]')
+        atom = ed.leaf(prefix)
+        whole = {'anchor': atom['start'], 'head': atom['start'] + atom['len']}
+        eq(ed.sel(), whole)
+        eq(ed.js(selected), [kind])
+        eq(ed.js('document.activeElement.id'), 'editor')
+        ed.press('Mod+c')
+        eq(ed.js('window.clip.text'), atom['text'])
+        # A click in the text drops it again.
+        ed.page.click('#editor h1')
+        ed.page.wait_for_function("!document.querySelector('.wg-atom-selected')", timeout=2000)
+        for key in ('Backspace', 'Delete', 'Mod+x'):
+            ed.page.click(f'#editor [data-wg-atom="{kind}"]')
+            ed.press(key)
+            expected = ['' if t == atom['text'] else t for t in original]
+            eq(ed.texts(), expected, key)
+            eq(ed.js(selected), [], 'nothing left to outline')
+            ed.press('Mod+z')
+            eq(ed.texts(), original)
+            eq(ed.sel(), whole, 'undo selects it again')
+            eq(ed.js(selected), [kind])
+        # An arrow key lets go of it.
+        ed.press('ArrowLeft')
+        ed.page.wait_for_function("!document.querySelector('.wg-atom-selected')", timeout=2000)
+    # Shift+click extends the selection up to it, as for text.
+    top = ed.leaf('This page')['start']
+    ed.caret('This page', 0)
+    ed.page.click('#editor [data-wg-atom="image"]', modifiers=['Shift'])
+    eq(ed.sel()['anchor'], top)
+    eq(ed.js(selected), [])
+
+
 if __name__ == '__main__':
     run()

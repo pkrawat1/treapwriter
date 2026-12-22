@@ -271,6 +271,11 @@ body {
   background: transparent;
 }
 
+.wg-dom .wg-atom-selected {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+
 .wg-spacer {
   pointer-events: none;
 }
