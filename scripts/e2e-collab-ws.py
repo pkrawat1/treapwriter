@@ -353,6 +353,45 @@ def an_emptied_server_offers_the_copies(ctx, server, shots):
     ben.page.close()
 
 
+def a_comment_only_one_page_has_survives_the_restore(ctx, server, _shots):
+    """Everybody has the same text, so one restore settles every bar, and what
+    a page still had to say in the comments goes along."""
+    doc = f"reply{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    thread = "[...c.comments.store.threads.keys()][0]"
+    replies = f"c.comments.store.get({thread})?.replies.map((r) => r.text)"
+    ann.type_at_start("Wow \U0001F389 ")
+    ann.js("c.comments.addComment('is this right?', 1, 7).id")
+    wait_until(lambda: ben.cards() == 1, "Ann's comment at Ben")
+    wait_until(same(server, doc, ann, ben), "both pages in step")
+    server.stop()
+    ben.js(f"c.comments.reply({thread}, 'not sent')")
+    server.start()
+    wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a bar on both pages")
+    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    wait_until(lambda: ben.bars() == 0, "Ben's bar to go")
+    wait_until(lambda: ann.js(replies) == ben.js(replies) == ["not sent"], "Ben's reply on both pages")
+
+    # Ben comes back after the restore, to the very document he had. What he
+    # has besides it is a reply everybody saw, and Ann's copy lacks.
+    ann.page.click(".offline-btn")
+    ben.js(f"c.comments.reply({thread}, 'sent')")
+    wait_until(ben.quiet, "the reply to be sent")
+    ben.page.click(".offline-btn")
+    server.stop()
+    server.start()
+    ann.page.click(".offline-btn")
+    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    wait_until(same(server, doc, ann), "Ann's copy at the server")
+    ben.page.click(".offline-btn")
+    wait_until(lambda: ann.js(replies) == ben.js(replies) == ["not sent", "sent"], "the sent one on both pages")
+    assert ben.bars() == 0
+    wait_until(same(server, doc, ann, ben), "both pages in step again")
+    assert ann.closes_silently() and ben.closes_silently()
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+
+
 def the_canvas_page_offers_its_copy_too(ctx, server, _shots):
     doc = f"canvas{int(time.time())}"
     page = ctx.new_page()
@@ -401,6 +440,7 @@ def main():
         (comments_are_shared_and_kept, data),
         (closing_with_unsent_work_asks_first, data),
         (an_emptied_server_offers_the_copies, None),
+        (a_comment_only_one_page_has_survives_the_restore, None),
         (the_canvas_page_offers_its_copy_too, None),
     ]
     try:

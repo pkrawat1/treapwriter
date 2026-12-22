@@ -127,6 +127,10 @@ pub struct Client {
     pub doc: String,
     pub editor: Editor,
     pub epoch: Option<String>,
+    /// The last one the server sent.
+    pub digest: Option<String>,
+    /// The `n` of the last comment op the server refused.
+    pub refused_comment: Option<u64>,
     pub errors: Vec<String>,
     pub presences: Vec<PeerPresence>,
     pub comments: Vec<CommentMsg>,
@@ -148,6 +152,8 @@ impl Client {
             doc: doc.into(),
             editor: Editor::new(),
             epoch: None,
+            digest: None,
+            refused_comment: None,
             errors: Vec::new(),
             presences: Vec::new(),
             comments: Vec::new(),
@@ -184,6 +190,7 @@ impl Client {
             join["epoch"] = json!(e);
             join["version"] = json!(self.editor.collab_version());
             join["comments"] = json!(self.comments.last().map_or(0, |c| c.seq));
+            join["digest"] = json!(self.digest);
         }
         self.send(join).await;
         loop {
@@ -226,9 +233,16 @@ impl Client {
                     return None;
                 }
                 Ok(Some(Ok(Message::Text(t)))) => {
+                    let frame: Value = serde_json::from_str(&t).unwrap();
+                    if let Some(digest) = frame["digest"].as_str() {
+                        self.digest = Some(digest.into());
+                    }
+                    if let Some(n) = frame["comment"].as_u64() {
+                        self.refused_comment = Some(n);
+                    }
                     return Some(
                         serde_json::from_str(&t).unwrap_or_else(|e| panic!("bad frame {t}: {e}")),
-                    )
+                    );
                 }
                 Ok(Some(Ok(_))) => continue,
             }

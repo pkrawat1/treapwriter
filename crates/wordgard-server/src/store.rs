@@ -76,9 +76,21 @@ struct CheckpointIn {
     checkpoint: Checkpoint,
 }
 
+/// The digest of a log one line longer than the one `prev` is of. FNV-1a: it
+/// tells two histories of one document apart, not an attacker from a client.
+pub fn digest(prev: u64, line: &[u8]) -> u64 {
+    line.iter()
+        .fold(prev, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The digest of a log that has only its header.
+pub const EMPTY_DIGEST: u64 = 0xcbf2_9ce4_8422_2325;
+
 pub struct Loaded {
     pub epoch: String,
     pub seed: Seed,
+    /// The digest after each line, batches and comments alike.
+    pub digests: Vec<u64>,
     /// Each batch and the bytes its line takes.
     pub records: Vec<(Record, usize)>,
     pub comments: Vec<CommentRecord>,
@@ -155,6 +167,7 @@ impl LogFile {
         let mut header: Option<Header> = None;
         let mut records = Vec::new();
         let mut comments = Vec::new();
+        let mut digests = Vec::new();
         let mut damaged: Option<usize> = None;
         for (i, line) in reader.split(b'\n').enumerate() {
             let line = line?;
@@ -191,6 +204,8 @@ impl LogFile {
                         continue;
                     }
                 }
+                let last = digests.last().copied().unwrap_or(EMPTY_DIGEST);
+                digests.push(digest(last, &line));
             }
             end = offset;
         }
@@ -224,6 +239,7 @@ impl LogFile {
             Loaded {
                 epoch: header.epoch,
                 seed: header.seed,
+                digests,
                 records,
                 comments,
                 checkpoint,

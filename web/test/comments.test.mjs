@@ -6,6 +6,7 @@ import {
   CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, isThreadId,
   AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
+import { restoreComments } from '../src/dom/ws-recovery.js';
 import { markAttrValid, markAttrInclusive } from '../src/format-attrs.js';
 import { rangeToClipIR } from '../src/clipboard-paste.js';
 import { irToClipboardHtml, irToText } from '../src/clipboard-html.js';
@@ -89,6 +90,121 @@ describe('CommentStore', () => {
     a.dropDeleted();
     assert.equal(a.threads.size, 0);
     assert.ok(!a.apply({ op: 'delete', id: 'c1', value: false, thread: { id: 'c1', text: '' } }), 'a bad thread is refused');
+  });
+
+  // Stores on a relay that hands every op to all of them, its sender's too, in
+  // the order they reached it. Those of someone offline wait in `held`.
+  function relayed(n) {
+    const log = [];
+    const stores = Array.from({ length: n }, () => Object.assign(new CommentStore(), { held: [], seen: 0 }));
+    for (const s of stores) s.subscribe((op) => s.held.push(JSON.parse(JSON.stringify(op))));
+    const sync = (...order) => {
+      for (const s of order.length ? order : stores) log.push(...s.held.splice(0));
+      for (const s of stores) while (s.seen < log.length) s.apply(log[s.seen++]);
+    };
+    // Someone who joins now, or loads the page again.
+    const joined = () => {
+      const s = new CommentStore();
+      for (const op of log) s.apply(op);
+      return s;
+    };
+    return { stores, sync, joined, log };
+  }
+  const texts = (s, id = 'c1') => s.snapshot().threads.find((t) => t.id === id)?.replies.map((r) => r.text);
+
+  test('a deleted thread comes back with the replies others wrote meanwhile', () => {
+    const { stores: [a, b, c], sync, joined } = relayed(3);
+    a.addThread({ id: 'c1', author: me, text: 'question', time: 1 });
+    sync();
+    // Before the delete is there, between it and the undo, and after that.
+    a.setDeleted('c1', true);
+    assert.ok(b.reply('c1', { author: me, text: 'before', time: 2 }));
+    sync(b, a);
+    assert.equal(texts(b), undefined, 'deleted for everyone');
+    assert.equal(b.get('c1'), null);
+    a.setDeleted('c1', false);
+    sync();
+    for (const s of [a, b, c, joined()]) assert.deepEqual(texts(s), ['before']);
+
+    // Written before the delete was there, whichever reached the relay first.
+    for (const [i, order] of [[b, a], [a, b]].entries()) {
+      a.setDeleted('c1', true);
+      b.reply('c1', { author: me, text: `crossing ${i}`, time: 3 });
+      b.setResolved('c1', i === 0);
+      a.setDeleted('c1', false);
+      sync(...order);
+      for (const s of [a, b, c, joined()]) {
+        assert.deepEqual(texts(s), ['before', 'crossing 0', 'crossing 1'].slice(0, i + 2));
+        assert.equal(s.get('c1').resolved, i === 0);
+      }
+    }
+  });
+
+  test('a long thread comes back in ops a server takes', () => {
+    for (const [replies, text] of [[70, 'x'.repeat(900)], [6, '\u6f22'.repeat(4000)], [40, '\u0001'.repeat(4000)]]) {
+      const { stores: [a, b], sync, joined, log } = relayed(2);
+      a.addThread({ id: 'c1', author: me, text: 'question', time: 1 });
+      for (let i = 0; i < replies; i++) a.reply('c1', { author: me, text: `${i} ${text}`, time: i });
+      sync();
+      const before = a.snapshot();
+      a.setDeleted('c1', true);
+      sync();
+      a.setDeleted('c1', false);
+      // Loaded from what was saved in between, so it never had the thread.
+      const late = new CommentStore();
+      late.load({ v: 1, threads: [] });
+      for (const op of a.held) late.apply(op);
+      sync();
+      for (const s of [a, b, joined(), late]) assert.deepEqual(s.snapshot(), before);
+      for (const op of log) assert.ok(Buffer.byteLength(JSON.stringify(op)) < 64 << 10);
+    }
+  });
+
+  test('replies written at the same moment read in one order for everyone', () => {
+    const { stores: [a, b], sync, joined } = relayed(2);
+    a.addThread({ id: 'c1', author: me, text: 'q', time: 1 });
+    sync();
+    for (const [s, text] of [[a, 'a1'], [b, 'b1'], [a, 'a2'], [b, 'b2']]) s.reply('c1', { author: me, text, time: 2 });
+    sync(b, a);
+    for (const s of [a, b, joined()]) assert.deepEqual(texts(s), ['b1', 'b2', 'a1', 'a2']);
+  });
+
+  test('deletes and undos that cross end the same for everyone', () => {
+    const { stores: [a, b], sync, joined } = relayed(2);
+    a.addThread({ id: 'c1', author: me, text: 'q', time: 1 });
+    sync();
+    a.setDeleted('c1', true);
+    a.setDeleted('c1', false);
+    b.setDeleted('c1', true);
+    sync();
+    for (const s of [a, b, joined()]) assert.equal(texts(s), undefined);
+    assert.ok(b.get('c1')?.deleted && !a.get('c1'), 'and is there for the undo of the one who deleted it last');
+    b.setDeleted('c1', false);
+    sync();
+    for (const s of [a, b, joined()]) assert.deepEqual(texts(s), []);
+    // Deleted, undone and deleted again before any of it came back.
+    for (const on of [true, false, true]) a.setDeleted('c1', on);
+    sync();
+    assert.ok(a.get('c1').deleted, 'an undo can still bring it back');
+    assert.equal(b.get('c1'), null);
+  });
+
+  test('a restored copy brings back what the store lacks, and what was not sent', () => {
+    const { stores: [a, b], sync } = relayed(2);
+    for (const id of ['c1', 'c2', 'c3']) a.addThread({ id, author: me, text: id, time: 1 });
+    a.reply('c1', { author: me, text: 'known', time: 2 });
+    a.reply('c1', { author: me, text: 'last', time: 3 });
+    sync();
+    const copy = { comments: b.snapshot(), lostComments: [{ op: 'resolve', id: 'c2', value: true }] };
+    copy.comments.threads[0].replies.push({ id: 'r9', author: me, text: 'only here', time: 4 });
+    b.setDeleted('c3', true);
+    sync();
+    const sent = [];
+    restoreComments(copy, a, (op) => sent.push(op));
+    assert.deepEqual(sent.map((op) => [op.op, op.id ?? op.thread.id]), [['reply', 'c1'], ['add', 'c3'], ['resolve', 'c2']]);
+    for (const op of sent) b.apply(op);
+    assert.deepEqual(texts(b), ['known', 'last', 'only here']);
+    for (const s of [a, b]) assert.deepEqual([s.get('c2').resolved, s.get('c3').deleted], [true, false]);
   });
 
   test('applying an op twice, or one for an unknown thread, changes nothing', () => {

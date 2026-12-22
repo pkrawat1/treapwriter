@@ -7,7 +7,7 @@
 //! server a document hash and text to compare clients against.
 
 use crate::protocol::{BatchMsg, Checkpoint, CommentMsg, PeerPresence, Seed};
-use crate::store::{CommentRecord, Loaded, LogFile, Record};
+use crate::store::{digest, CommentRecord, Loaded, LogFile, Record, EMPTY_DIGEST};
 use serde_json::Value;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -50,6 +50,8 @@ pub struct DocCore {
     /// it, so catch-up can tell a reconnecting client which batches are its own.
     entries: Vec<Entry>,
     comments: Vec<CommentMsg>,
+    /// The digest after each line of the log, batches and comments alike.
+    digests: Vec<u64>,
     /// Bytes of batches since the checkpoint, and how many make the next due.
     tail: usize,
     tail_limit: usize,
@@ -93,6 +95,7 @@ impl DocCore {
             editor,
             entries: Vec::new(),
             comments: Vec::new(),
+            digests: Vec::new(),
             tail: 0,
             store: None,
         }
@@ -119,6 +122,7 @@ impl DocCore {
             None => DocCore::replay(&loaded, None),
         }
         .map_err(|why| bad(format!("{}: {why}", path.display())))?;
+        doc.digests = std::mem::take(&mut loaded.digests);
         for c in loaded.comments {
             doc.push_comment(c);
         }
@@ -206,6 +210,34 @@ impl DocCore {
                 .is_ok()
     }
 
+    /// Stands for everything in the log, so that a client can say what it has
+    /// seen of it in a few bytes.
+    pub fn digest(&self) -> String {
+        format!("{:016x}", self.digests.last().unwrap_or(&EMPTY_DIGEST))
+    }
+
+    /// Whether this log starts with what a client holds that has `version`,
+    /// `comments` comment ops and `digest`. After a crash that cost the log
+    /// its last lines, the numbers alone soon fit again, on other text. A
+    /// client that gives no digest is held to the numbers.
+    pub fn continues(&self, version: u64, comments: u64, digest: Option<&str>) -> bool {
+        if version > self.version() || !self.is_boundary(version) {
+            return false;
+        }
+        let Some(digest) = digest else { return true };
+        let lines = self.entries.partition_point(|e| e.from < version) + clamp_usize(comments);
+        let held = match lines {
+            0 => Some(&EMPTY_DIGEST),
+            n => self.digests.get(n - 1),
+        };
+        held.is_some_and(|d| format!("{d:016x}") == digest)
+    }
+
+    fn note(&mut self, line: &[u8]) {
+        let last = self.digests.last().copied().unwrap_or(EMPTY_DIGEST);
+        self.digests.push(digest(last, line));
+    }
+
     /// Batches at or after `version`, with `own` set for those `client` sent.
     pub fn batches_since(&self, version: u64, client: &str) -> Vec<BatchMsg> {
         let start = self.entries.partition_point(|e| e.from < version);
@@ -260,6 +292,7 @@ impl DocCore {
             // Steps are plain data, so they always encode.
             let line = line.unwrap_or_default();
             self.tail += line.len();
+            self.note(&line);
             // On failure the batch is live in memory and will be broadcast:
             // stalling the editing would be worse. The store keeps the line
             // and tries again with the next one.
@@ -317,6 +350,7 @@ impl DocCore {
             n,
             comment: op,
         };
+        self.note(&serde_json::to_vec(&record).unwrap_or_default());
         self.persist("append to", |store| store.append_comment(&record));
         Ok(self.push_comment(record))
     }

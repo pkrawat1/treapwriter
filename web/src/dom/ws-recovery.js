@@ -14,16 +14,22 @@ function download(name, json) {
 
 export class KeptCopies {
   // Bars go into `host`, in front of `before`. `restore(copy)` puts a copy
-  // back into the editor and throws when it cannot.
-  constructor({ host, before = null, fileName, restore }) {
-    Object.assign(this, { host, before, fileName, restore });
+  // back into the editor and throws when it cannot. `restoreComments(copy)`
+  // puts back the comments alone, for a document that has the text already.
+  constructor({ host, before = null, fileName, restore, restoreComments = () => {} }) {
+    Object.assign(this, { host, before, fileName, restore, restoreComments });
     this.copies = new Map(); // copy -> {bar, saved}
   }
 
-  // `copy` is a reset event with a snapshot, and `comments`, the threads
-  // of a CommentStore at that moment, if the page has one. Each gets a bar
-  // of its own: a second reload must not push out the first one's copy.
+  // `copy` is a reset event with a snapshot or `same`, and `comments`, the
+  // threads of a CommentStore at that moment, if the page has one. Each with a
+  // snapshot gets a bar of its own: a second reload must not push out the
+  // first one's copy.
   add(copy) {
+    if (!copy.snapshot) {
+      if (copy.same && copy.comments?.threads.length) this.copies.set(copy, { bar: null, saved: false });
+      return;
+    }
     const bar = document.createElement('div');
     bar.className = 'wg-kept-copy';
     bar.setAttribute('role', 'alert');
@@ -59,7 +65,8 @@ export class KeptCopies {
     this.host.insertBefore(bar, this.before);
   }
 
-  // A peer who restored the same text has made a copy pointless.
+  // A peer who restored the same text has made a copy pointless, but for the
+  // comments that only this page has.
   settle(editor) {
     if (!this.copies.size) return;
     let now;
@@ -68,7 +75,11 @@ export class KeptCopies {
     } catch {
       return; // waiting for a peer's repair
     }
-    for (const copy of [...this.copies.keys()]) if (JSON.stringify(copy.snapshot) === now) this._drop(copy);
+    for (const copy of [...this.copies.keys()]) {
+      if (copy.snapshot && JSON.stringify(copy.snapshot) !== now) continue;
+      this.restoreComments(copy);
+      this._drop(copy);
+    }
   }
 
   hasUnsaved() {
@@ -76,7 +87,7 @@ export class KeptCopies {
   }
 
   _drop(copy) {
-    this.copies.get(copy)?.bar.remove();
+    this.copies.get(copy)?.bar?.remove();
     this.copies.delete(copy);
   }
 }
@@ -91,8 +102,15 @@ export function guardUnload(wouldLose) {
   });
 }
 
-// The ops that bring back the threads of `comments` the store of a reloaded
-// document lacks. Replies go one by one, as the server bounds an op's size.
+// Puts back what `copy` has of comments and `store` lacks: its threads and
+// replies, and then what its owner did to threads just before the reload.
+export function restoreComments({ comments, lostComments = [] }, store, send) {
+  for (const op of threadOps(comments)) if (store.lacks(op) && store.apply(op)) send(op);
+  for (const op of lostComments) if ((op.op === 'resolve' || op.op === 'delete') && store.apply(op)) send(op);
+}
+
+// The ops that make up the threads of `comments`. Replies go one by one, as
+// the server bounds an op's size.
 export function* threadOps(comments) {
   for (const { replies, ...thread } of comments?.threads ?? []) {
     yield { op: 'add', thread };

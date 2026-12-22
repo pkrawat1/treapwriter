@@ -86,13 +86,19 @@ struct PeerInfo {
     color: String,
 }
 
+/// What a client that comes back has of the document.
+struct Holds {
+    epoch: String,
+    version: u64,
+    comments: u64,
+    digest: Option<String>,
+}
+
 enum DocCmd {
     Join {
         conn: u64,
         info: PeerInfo,
-        epoch: Option<String>,
-        version: Option<u64>,
-        comments: u64,
+        holds: Option<Holds>,
         out: Outbox,
     },
     Submit(Submit),
@@ -258,11 +264,9 @@ impl Room {
             DocCmd::Join {
                 conn,
                 info,
-                epoch,
-                version,
-                comments,
+                holds,
                 out,
-            } => self.join(conn, info, epoch.as_deref().zip(version), comments, out),
+            } => self.join(conn, info, holds, out),
             DocCmd::Submit(submit) => {
                 if self.turn.as_ref().is_some_and(|t| t.conn != submit.conn) {
                     self.held.push_back(submit);
@@ -287,8 +291,15 @@ impl Room {
                     return;
                 };
                 match self.core.comment(&peer.info.client, n, op) {
-                    Ok(msg) => self.broadcast(ServerMsg::Comment(msg).to_json(), None),
-                    Err(message) => self.reply(conn, ServerMsg::Error { message }),
+                    Ok(msg) => {
+                        let frame = self.logged(&ServerMsg::Comment(msg));
+                        self.broadcast(frame, None);
+                    }
+                    Err(message) => {
+                        let about = serde_json::json!({ "comment": n });
+                        let frame = ServerMsg::Error { message }.to_json_with(&about);
+                        self.reply_frame(conn, frame);
+                    }
                 }
             }
             DocCmd::Leave { conn } => self.drop_peers(vec![conn]),
@@ -309,18 +320,22 @@ impl Room {
         &mut self,
         conn: u64,
         info: PeerInfo,
-        holds: Option<(&str, u64)>,
-        comments: u64,
+        holds: Option<Holds>,
         out: Outbox,
     ) {
         // A page that reconnects before its old socket timed out would
         // otherwise leave a ghost caret behind.
         self.peers.retain(|_, p| p.info.client != info.client);
         let core = &self.core;
-        let resume = holds
-            .filter(|(e, v)| *e == core.epoch() && *v <= core.version() && core.is_boundary(*v));
+        let resume = holds.filter(|h| {
+            h.epoch == core.epoch() && core.continues(h.version, h.comments, h.digest.as_deref())
+        });
         let (seed, batches, seen) = match resume {
-            Some((_, version)) => (None, core.batches_since(version, &info.client), comments),
+            Some(h) => (
+                None,
+                core.batches_since(h.version, &info.client),
+                h.comments,
+            ),
             None => {
                 let seed = core.seed().clone();
                 let version = seed.checkpoint.as_ref().map_or(0, |cp| cp.version);
@@ -341,7 +356,7 @@ impl Room {
                 .filter_map(|p| p.presence.clone())
                 .collect(),
         };
-        if send(&out, welcome.to_json()) {
+        if send(&out, self.logged(&welcome)) {
             self.peers.insert(
                 conn,
                 Peer {
@@ -462,9 +477,18 @@ impl Room {
         self.broadcast(frame, Some(conn));
     }
 
+    /// `msg` as JSON, with what its receiver answers to when it comes back.
+    fn logged(&self, msg: &ServerMsg) -> String {
+        msg.to_json_with(&serde_json::json!({ "digest": self.core.digest() }))
+    }
+
     fn reply(&mut self, conn: u64, msg: ServerMsg) {
+        self.reply_frame(conn, msg.to_json());
+    }
+
+    fn reply_frame(&mut self, conn: u64, frame: String) {
         if let Some(peer) = self.peers.get(&conn) {
-            if !send(&peer.out, msg.to_json()) {
+            if !send(&peer.out, frame) {
                 self.drop_peers(vec![conn]);
             }
         }
@@ -482,9 +506,9 @@ impl Room {
 
     fn broadcast_batch(&mut self, mut msg: BatchMsg, sender: &str) {
         msg.own = true;
-        let own = ServerMsg::Batch(msg.clone()).to_json();
+        let own = self.logged(&ServerMsg::Batch(msg.clone()));
         msg.own = false;
-        let other = ServerMsg::Batch(msg).to_json();
+        let other = self.logged(&ServerMsg::Batch(msg));
         let dead = self
             .peers
             .iter()
@@ -589,6 +613,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     epoch,
                     version,
                     comments,
+                    digest,
                 },
                 None,
             ) => {
@@ -616,9 +641,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     .send(DocCmd::Join {
                         conn,
                         info,
-                        epoch,
-                        version,
-                        comments,
+                        holds: epoch.zip(version).map(|(epoch, version)| Holds {
+                            epoch,
+                            version,
+                            comments,
+                            digest,
+                        }),
                         out,
                     })
                     .is_err()

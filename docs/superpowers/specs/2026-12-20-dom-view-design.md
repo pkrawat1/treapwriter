@@ -114,6 +114,18 @@ delete reached the server second keeps an undo entry only for what its own
 delete still removed, also when it had undone or redone that delete before
 the other one arrived.
 
+Text an op moves (the cells of a merge, a tall cell whose first row is deleted)
+is one insert and one delete to the core, which remembers that they belong
+together. When a peer has moved or deleted the same text first, the later move
+takes that over instead of putting in a second copy. Two people who restore
+the same copy of a lost document at once end up with it once; different copies
+come one after the other.
+
+A client that comes back to wordgard-server says how much of the log it has,
+and the digest of that much. A server whose log lost its end in a crash soon
+has the same version numbers again for other text; the digest tells the two
+apart, and the client reloads and offers its copy.
+
 ## Shortcuts, read-only and teardown
 
 A keymap names keys as `Mod-Shift-x`. The view tries what the key types and
@@ -153,7 +165,7 @@ Comments, suggestion mode, docx export, mobile-specific toolbars.
 
 A thread's anchor is the `comment` valued mark: a space-separated list of up to eight thread ids (`[A-Za-z0-9_-]{1,32}` each), so overlapping comments share a run. The mark is not inclusive, so typing at either edge stays outside the comment. Two peers commenting the same run at once resolve last-writer-wins and one id can be lost; the thread survives in the store and shows again only if an anchor does.
 
-Thread content (author, text, replies, resolved, deleted) lives in a `CommentStore` outside the document and travels as its own idempotent op stream. The in-page collab demo relays the ops with the same latency and offline state as the edits; the WebSocket demo keeps comments local. Delete removes the anchor in one undo step and flags the thread; a local undo that brings the anchor back clears the flag. Only the store that deleted a thread keeps it, since only its undo can restore it: snapshots leave it out, peers drop it, and the op that restores it carries the thread. Copy and paste drop the mark because the clipboard's inline attribute allow-list (`INLINE_ATTRS`) does not name it.
+Thread content (author, text, replies, resolved, deleted) lives in a `CommentStore` outside the document and travels as its own op stream. The relay (the hub of the in-page demo, or wordgard-server) hands every op to every store in one order, its sender's included, so the last one to set a field wins everywhere and replies read in the same order for all. Delete removes the anchor in one undo step and flags the thread; a local undo that brings the anchor back clears the flag. Every store keeps a deleted thread out of sight, because replies may still be on their way when that undo comes. Snapshots leave it out, so the op that restores it carries the thread for a store loaded since, with the replies of a long one in ops of their own. Copy and paste drop the mark because the clipboard's inline attribute allow-list (`INLINE_ATTRS`) does not name it.
 
 The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport. When the scroller is narrower than 900 px the panel lies over the page and shows only the card of the comment in use, so the text keeps its width.
 

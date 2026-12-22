@@ -13,6 +13,9 @@ export const COMMENT_KEY = 'comment';
 const MAX_IDS = 8;
 const TEXT_MAX = 4000;
 const NAME_MAX = 80;
+// UTF-16 units of JSON in one op. wordgard-server refuses one of over 64 KiB,
+// and a unit takes at most 3 bytes.
+const OP_MAX = 20000;
 const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 export const isThreadId = (id) => typeof id === 'string' && ID_RE.test(id);
@@ -81,13 +84,18 @@ function cleanThread(t) {
 }
 
 // Thread content for one document. Every mutation applies locally and is
-// handed to `subscribe` listeners as an op; `apply` takes a peer's op.
-// Ops are idempotent and last-writer-wins per field, so a relay that keeps
-// each sender's order converges. Everything arriving from outside is
-// re-validated, since a peer's data is untrusted.
+// handed to `subscribe` listeners as an op; `apply` takes the ops as they
+// come back. A relay has to hand every op to every store in one order, its
+// sender's included: the last one to set a field wins, and a reply sits where
+// its op came last, so all of them end up the same. Everything arriving from
+// outside is re-validated, since a peer's data is untrusted.
 export class CommentStore {
   constructor() {
     this.threads = new Map();
+    // Threads that are deleted and that no undo here can bring back. One at a
+    // peer may, and what others wrote in them until then has to be there.
+    this._gone = new Map();
+    this._mine = new Set(); // ids deleted here, which an undo here can bring back
     this._ops = new Set();
     this._changes = new Set();
   }
@@ -139,60 +147,101 @@ export class CommentStore {
     return this._flag(id, 'resolved', resolved, 'resolve');
   }
 
-  // Only the store that deleted a thread keeps it, because only its user can
-  // undo the delete, which brings the anchor back. Peers drop it, so the op
-  // that restores it carries the thread.
+  // Only the store that deleted a thread still has it in `threads`, because
+  // only its user can undo the delete, which brings the anchor back.
   setDeleted(id, deleted) {
+    if (deleted && this.threads.has(id)) this._mine.add(id);
+    else if (!deleted) this._mine.delete(id);
     return this._flag(id, 'deleted', deleted, 'delete');
   }
 
-  // For when no undo can bring a deleted thread back any more.
+  // For when no undo here can bring a deleted thread back any more.
   dropDeleted() {
-    for (const [id, t] of this.threads) if (t.deleted) this.threads.delete(id);
+    this._mine.clear();
+    for (const t of [...this.threads.values()]) if (t.deleted) this._putAway(t);
+  }
+
+  _putAway(t) {
+    t.deleted = true;
+    this.threads.delete(t.id);
+    this._gone.set(t.id, t);
+  }
+
+  // Whether a deleted thread was there to bring back.
+  _bringBack(id) {
+    const t = this._any(id);
+    if (!t?.deleted) return false;
+    t.deleted = false;
+    this._gone.delete(id);
+    this.threads.set(id, t);
+    return true;
+  }
+
+  _any(id) {
+    return this.threads.get(id) ?? this._gone.get(id);
   }
 
   _flag(id, key, value, op) {
     const t = this.threads.get(id);
     if (!t || t[key] === Boolean(value)) return false;
     t[key] = Boolean(value);
-    const restored = op === 'delete' && !t.deleted;
-    this._emit({ op, id, value: t[key], ...(restored && { thread: { ...t, replies: t.replies.slice() } }) }, false);
+    if (op !== 'delete' || t.deleted) {
+      this._emit({ op, id, value: t[key] }, false);
+      return true;
+    }
+    // A store that was loaded from a snapshot() since has no such thread, so
+    // the thread goes along, its replies one by one if it is long.
+    const thread = { ...t, replies: t.replies.slice() };
+    const long = JSON.stringify(thread).length > OP_MAX;
+    this._emit({ op, id, value: false, thread: long ? { ...thread, replies: [] } : thread }, false);
+    if (long) for (const reply of thread.replies) this._emit({ op: 'reply', id, reply }, false);
     return true;
   }
 
-  // A peer's op, or a replay of one: unknown or malformed ops change nothing.
+  // Whether this op of threadOps() would add something people can see.
+  lacks(op) {
+    if (op.op === 'add') return !this.threads.has(op.thread.id) || this.threads.get(op.thread.id).deleted;
+    return !this._any(op.id)?.replies.some((r) => r.id === op.reply.id);
+  }
+
+  // An op from the relay, own ones too: unknown or malformed ones change
+  // nothing.
   apply(op) {
     if (!op || typeof op !== 'object') return false;
     let changed = false;
     if (op.op === 'add') {
       const thread = cleanThread(op.thread);
-      if (thread && !this.threads.has(thread.id)) {
+      // One that was deleted comes back with a copy of the document somebody
+      // restored.
+      if (thread && this._any(thread.id)) changed = this._bringBack(thread.id);
+      else if (thread) {
         this.threads.set(thread.id, thread);
         changed = true;
       }
     } else if (op.op === 'reply') {
-      const t = this.threads.get(op.id);
+      const t = this._any(op.id);
       const reply = cleanReply(op.reply);
-      if (t && reply && !t.replies.some((r) => r.id === reply.id)) {
-        t.replies.push(reply);
+      const at = t && reply ? t.replies.findIndex((r) => r.id === reply.id) : -1;
+      if (t && reply && (at < 0 || at < t.replies.length - 1)) {
+        // One written here was put in at once, before what others had sent.
+        t.replies.push(at < 0 ? reply : t.replies.splice(at, 1)[0]);
         changed = true;
       }
     } else if (op.op === 'resolve') {
-      const t = this.threads.get(op.id);
+      const t = this._any(op.id);
       if (t && typeof op.value === 'boolean' && t.resolved !== op.value) {
         t.resolved = op.value;
         changed = true;
       }
     } else if (op.op === 'delete') {
       const t = this.threads.get(op.id);
-      if (op.value === true) changed = Boolean(t) && !t.deleted && this.threads.delete(op.id);
-      else if (op.value === false) {
-        if (t?.deleted) {
-          t.deleted = false;
-          changed = true;
-        }
-        const back = op.thread?.id === op.id ? [{ ...op.thread, deleted: false }] : [];
-        changed = this.merge(back) || changed;
+      if (op.value === true && t && !t.deleted) {
+        if (this._mine.has(op.id)) t.deleted = true;
+        else this._putAway(t);
+        changed = true;
+      } else if (op.value === false && (!op.thread || cleanThread(op.thread)?.id === op.id)) {
+        changed = this._bringBack(op.id);
+        if (op.thread) changed = this.merge([{ ...op.thread, deleted: false }]) || changed;
       }
     } else if (op.op === 'snapshot') {
       changed = this.merge(op.threads);
@@ -213,7 +262,8 @@ export class CommentStore {
     for (const raw of Array.isArray(threads) ? threads : []) {
       const incoming = cleanThread(raw);
       if (!incoming) continue;
-      const mine = this.threads.get(incoming.id);
+      if (this._gone.has(incoming.id) && !incoming.deleted) changed = this._bringBack(incoming.id);
+      const mine = this._any(incoming.id);
       if (!mine) {
         if (incoming.deleted) continue;
         this.threads.set(incoming.id, incoming);
@@ -232,6 +282,7 @@ export class CommentStore {
 
   load(snapshot) {
     this.threads.clear();
+    this._gone.clear();
     this.merge(snapshot?.threads);
     for (const fn of [...this._changes]) fn({ op: 'load' }, true);
   }

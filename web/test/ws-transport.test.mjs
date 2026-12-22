@@ -274,6 +274,75 @@ test('a server without the history raises reset, unless it has the same document
   t.close();
 });
 
+test('the digest of what was last taken goes into a rejoin', async () => {
+  const { t, ws } = await watched();
+  const digestSent = async () => {
+    FakeSocket.last.close();
+    await wait(20);
+    return FakeSocket.last.sent[0].digest;
+  };
+  ws.deliver({ type: 'batch', ...batch(0, 1), digest: 'd1' });
+  ws.deliver({ type: 'comment', seq: 1, client: 'x', n: 1, op: {}, digest: 'd2' });
+  ws.deliver({ type: 'pong' });
+  assert.equal(await digestSent(), 'd2');
+  FakeSocket.last.deliver({ type: 'welcome', epoch: 'e1', version: 2, batches: [batch(1, 1)], peers: [], digest: 'd3' });
+  // A gap: this batch is not part of what the editor has.
+  FakeSocket.last.deliver({ type: 'batch', ...batch(5, 1), digest: 'd6' });
+  await wait(20);
+  assert.deepEqual([FakeSocket.last.sent[0].version, FakeSocket.last.sent[0].digest], [2, 'd3']);
+  t.close();
+});
+
+test('a seed for the same epoch means the server lost the end of its log', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'mine';
+  t.sendComment({ op: 'resolve', id: 't1', value: true });
+  ws.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('theirs'));
+  assert.match(resets[0].reason, /lost the latest changes/);
+  assert.deepEqual([resets[0].same, resets[0].lostComments], [false, []]);
+  assert.equal(FakeSocket.last.sent.filter((m) => m.type === 'comment').length, 1, 'the document is still there, so it is sent');
+  t.close();
+});
+
+test('unsent comments go with a lost document, unless the server has it again', async () => {
+  const { editor, t, ws, resets } = await watched();
+  const op = { op: 'resolve', id: 't1', value: true };
+  const comments = () => FakeSocket.last.sent.filter((m) => m.type === 'comment').map((m) => m.op);
+  editor.content = 'mine';
+  t.sendComment(op);
+  ws.close();
+  await wait(20);
+  t.sendComment(op);
+  FakeSocket.last.deliver(seeded('mine', { epoch: 'e2' }));
+  assert.deepEqual([resets[0].same, resets[0].snapshot, resets[0].lostComments], [true, null, []]);
+  assert.deepEqual(comments(), [op, op]);
+  FakeSocket.last.close();
+  await wait(20);
+  FakeSocket.last.deliver(seeded('seed', { epoch: 'e3' }));
+  assert.deepEqual([resets[1].same, resets[1].lostComments], [false, [op, op]]);
+  assert.deepEqual(comments(), []);
+  assert.ok(!t.hasUnsent());
+  t.close();
+});
+
+test('a comment op the server refuses is not sent again', async () => {
+  const { t, ws } = await watched();
+  const errors = [];
+  t.onEvent = (e) => e.type === 'error' && errors.push(e.message);
+  t.sendComment({ op: 'reply', id: 't1' });
+  t.sendComment({ op: 'resolve', id: 't1', value: true });
+  const [first] = ws.sent.filter((m) => m.type === 'comment');
+  ws.deliver({ type: 'error', message: 'too long', comment: first.n });
+  assert.deepEqual(errors, ['too long']);
+  ws.close();
+  await wait(20);
+  FakeSocket.last.deliver({ type: 'welcome', epoch: 'e1', version: 0, batches: [], peers: [] });
+  assert.deepEqual(FakeSocket.last.sent.filter((m) => m.type === 'comment').map((m) => m.op.op), ['resolve']);
+  t.close();
+});
+
 test('a document that cannot be saved as it is keeps its text', async () => {
   const { editor, t, ws, resets } = await watched();
   editor.content = 'one\n\ntwo 🎉';

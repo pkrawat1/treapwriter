@@ -6,10 +6,11 @@
 //! a `collabSendable().batch.changes` array from the browser parses directly.
 //!
 //! Client to server:
-//! - `join {doc, client, author, name?, color?, epoch?, version?, comments?}`:
-//!   `client` is a per-page id that survives reconnects; `epoch` + `version`
-//!   describe the state the client already holds, and `comments` the last
-//!   comment `seq` it saw, so a reconnect only catches up.
+//! - `join {doc, client, author, name?, color?, epoch?, version?, comments?,
+//!   digest?}`: `client` is a per-page id that survives reconnects; `epoch` +
+//!   `version` describe the state the client already holds, and `comments` the
+//!   last comment `seq` it saw, so a reconnect only catches up. `digest` is
+//!   the last one the server sent it (see below).
 //! - `submit {version, steps, more?}`: the client's unconfirmed steps over
 //!   `version`. Steps that would not fit one frame come in parts, each but the
 //!   last with `more: true`; the server takes or refuses them as one batch,
@@ -38,7 +39,13 @@
 //! - `presence {client, author, name, color, version, anchor, head}`.
 //! - `rejected {message}`: the submit can never apply; the client keeps a
 //!   copy of what it has and reloads.
-//! - `leave {client}`, `pong`, `error {message}`.
+//! - `leave {client}`, `pong`, `error {message, comment?}`: `comment` is the
+//!   `n` of a comment op the server does not take, now or later.
+//!
+//! `welcome`, `batch` and `comment` also carry `digest`, which stands for the
+//! whole log up to there. A server that lost the end of its log in a crash
+//! keeps its epoch and soon has the same versions again, for other text. The
+//! digest in a `join` tells it so, and that client gets a seed.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,6 +68,8 @@ pub enum ClientMsg {
         version: Option<u64>,
         #[serde(default)]
         comments: u64,
+        #[serde(default)]
+        digest: Option<String>,
     },
     Submit {
         version: u64,
@@ -186,5 +195,17 @@ impl ServerMsg {
         // Every field is a plain string/number/bool tree, so this cannot fail.
         serde_json::to_string(self)
             .unwrap_or_else(|_| r#"{"type":"error","message":"encode failed"}"#.into())
+    }
+
+    /// The same with the fields of `extra` added.
+    pub fn to_json_with(&self, extra: &Value) -> String {
+        #[derive(Serialize)]
+        struct With<'a> {
+            #[serde(flatten)]
+            msg: &'a ServerMsg,
+            #[serde(flatten)]
+            extra: &'a Value,
+        }
+        serde_json::to_string(&With { msg: self, extra }).unwrap_or_else(|_| self.to_json())
     }
 }

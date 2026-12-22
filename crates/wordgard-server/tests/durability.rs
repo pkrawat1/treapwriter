@@ -423,6 +423,7 @@ async fn comments_reach_peers_in_one_order_and_outlive_the_server() {
             matches!(answer, Some(ServerMsg::Error { .. })),
             "{answer:?}"
         );
+        assert_eq!(a.refused_comment.take(), Some(3), "it says which");
     }
 
     let heard = a.comments.clone();
@@ -443,6 +444,79 @@ async fn comments_reach_peers_in_one_order_and_outlive_the_server() {
     assert_eq!(a.comments.len(), 4);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The end of a log that a crash kept off the disk is lost, and by the time
+/// some clients are back it has grown past what they hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_of_a_log_that_lost_its_end_reloads() {
+    let soon = Duration::from_millis(150);
+    let comment = |n: u64| json!({"type": "comment", "n": n, "op": {"op": "resolve", "id": "t", "value": n % 2 == 1}});
+    // What is lost: a batch, a comment, or a comment and the batch after it.
+    for (round, lost) in ["b", "c", "cb"].into_iter().enumerate() {
+        let dir = temp_dir(&format!("lost-end-{round}"));
+        let server = TestServer::start(with_data(&dir));
+        let mut a = Client::new("a", 1, "d");
+        let mut early = Client::new("early", 2, "d");
+        let mut other = Client::new("other", 3, "d");
+        for c in [&mut a, &mut early, &mut other] {
+            c.connect(&server.url()).await;
+        }
+        a.editor.apply_edit(1, 1, "kept 🎉", 1, 1.0, None);
+        a.submit().await;
+        a.pump(soon).await;
+        a.send(comment(1)).await;
+        a.pump(soon).await;
+        early.pump(soon).await;
+        early.disconnect();
+        for (i, kind) in lost.chars().enumerate() {
+            if kind == 'c' {
+                a.send(comment(2)).await;
+            } else {
+                a.editor.apply_edit(1, 1, "lost", 1, 2.0 + i as f64, None);
+                a.submit().await;
+            }
+            a.pump(soon).await;
+        }
+        a.disconnect();
+        server.stop();
+        let path = dir.join("d.jsonl");
+        let log = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = log.split_inclusive('\n').collect();
+        std::fs::write(&path, lines[..lines.len() - lost.len()].concat()).unwrap();
+
+        // The same numbers again, for something else.
+        let server = TestServer::start(with_data(&dir));
+        other.disconnect();
+        other.epoch = None;
+        other.connect(&server.url()).await;
+        for kind in lost.chars() {
+            if kind == 'c' {
+                other.send(comment(3)).await;
+            } else {
+                other.editor.apply_edit(1, 1, "else", 3, 9.0, None);
+                other.submit().await;
+            }
+            other.pump(soon).await;
+        }
+        let version = a.editor.collab_version();
+        assert_eq!(other.editor.collab_version(), version);
+        assert_eq!(other.comments.len(), a.comments.len());
+
+        a.connect(&server.url()).await;
+        assert_eq!(a.hash(), other.hash(), "round {round}");
+        assert_eq!(a.comments, other.comments, "round {round}");
+        // Who holds only what the log still has catches up as ever.
+        early.editor.apply_edit(1, 1, "typed offline ", 2, 3.0, None);
+        early.connect(&server.url()).await;
+        assert!(early.editor.collab_sendable().is_some(), "no reload took it");
+        early.submit().await;
+        early.pump(soon).await;
+        assert_eq!(early.comments, other.comments);
+        assert_eq!(server.snapshot("d").await["hash"], json!(early.hash()));
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

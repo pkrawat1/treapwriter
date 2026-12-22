@@ -21,7 +21,7 @@ import { addHook } from './view-hooks.js';
 import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
-import { KeptCopies, guardUnload, threadOps } from './ws-recovery.js';
+import { KeptCopies, guardUnload, restoreComments } from './ws-recovery.js';
 import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
@@ -299,7 +299,13 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
   // them with the document (see setupWs).
   const commentOutbox = new Map(); // sender id -> ops held while it is offline
   const commentInbox = new Map(); // receiver id -> ops held while it is offline
-  const commentLastAt = new Map();
+  const commentLastAt = new Map(); // `>id` and `id>` -> when its last op gets there
+  const later = (key, latency, fn) => {
+    const at = Math.max(Date.now() + latency, (commentLastAt.get(key) ?? 0) + 1);
+    commentLastAt.set(key, at);
+    setTimeout(fn, at - Date.now());
+  };
+  // In the order they reach the hub, to the sender as well.
   const relayComment = (fromId, op) => {
     const from = hub.clients.get(fromId);
     if (from.offline) {
@@ -307,18 +313,16 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
       commentOutbox.get(fromId).push(op);
       return;
     }
-    for (const [toId, to] of hub.clients) {
-      if (toId === fromId) continue;
-      const key = `${fromId}>${toId}`;
-      const at = Math.max(Date.now() + from.latency + to.latency, (commentLastAt.get(key) ?? 0) + 1);
-      commentLastAt.set(key, at);
-      setTimeout(() => {
-        if (to.offline) {
-          if (!commentInbox.has(toId)) commentInbox.set(toId, []);
-          commentInbox.get(toId).push(op);
-        } else clients.get(toId).comments.store.apply(op);
-      }, at - Date.now());
-    }
+    later(`${fromId}>`, from.latency, () => {
+      for (const [toId, to] of hub.clients) {
+        later(`>${toId}`, to.latency, () => {
+          if (to.offline) {
+            if (!commentInbox.has(toId)) commentInbox.set(toId, []);
+            commentInbox.get(toId).push(op);
+          } else clients.get(toId).comments.store.apply(op);
+        });
+      }
+    });
   };
 
   for (let i = 0; i < clientCount; i++) {
@@ -432,15 +436,17 @@ function setupWs({ WgEditor, clients, api }) {
     const editor = new WgEditor();
     // `id` names a column of this page; the user is someone in the document.
     const client = { id, userId: `u${author}`, name, author, color, editor, offline: false, ui: column(id, name, color, { latency: false }) };
+    const putCommentsBack = (copy) => restoreComments(copy, client.comments.store, (op) => client.transport.sendComment(op));
     client.copies = new KeptCopies({
       host: client.ui.section,
       before: client.ui.scroller,
       fileName: `${docId}-copy.json`,
-      restore: ({ snapshot, comments }) => {
+      restore: (copy) => {
         const start = { anchor: 1, head: 1 };
-        client.view.command((ctx) => (ctx.editor.restoreJSON(snapshot, ctx.author, ctx.now()), start), 'restore');
-        for (const op of threadOps(comments)) if (client.comments.store.apply(op)) client.transport.sendComment(op);
+        client.view.command((ctx) => (ctx.editor.restoreJSON(copy.snapshot, ctx.author, ctx.now()), start), 'restore');
+        putCommentsBack(copy);
       },
+      restoreComments: putCommentsBack,
     });
     const seen = new Map(); // peer client id -> {obj, active}
     client.redraw = () => {
@@ -495,8 +501,8 @@ function setupWs({ WgEditor, clients, api }) {
       if (ev.type === 'status') log(`${name}: ${ev.status}`);
       else if (ev.type === 'stale') log(`${name} raced another edit; rebasing`);
       else if (ev.type === 'error') log(`${name}: ${ev.message}`);
-      else if (ev.type === 'reset' && ev.snapshot) {
-        log(`${name} reloaded from the server: ${ev.reason}`);
+      else if (ev.type === 'reset') {
+        if (ev.snapshot) log(`${name} reloaded from the server: ${ev.reason}`);
         // The store still holds the threads of the document it was about.
         client.copies.add({ ...ev, comments: client.comments?.store.snapshot() });
       }

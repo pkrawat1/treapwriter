@@ -15,10 +15,13 @@
 // Whatever is still unconfirmed after the catch-up is resent.
 //
 // Reload. A server that refuses this client's steps, or no longer has the
-// history they build on (restarted without --data), sends a seed instead.
-// Loading it drops what only this editor had, so the document as it was goes
-// out first in a `reset` event, `{snapshot, lostChanges, reason}`, for the
-// page to offer back. `snapshot` is null when the load replaced nothing.
+// history they build on (restarted without --data, or with a log that lost
+// its end), sends a seed instead. Loading it drops what only this editor had,
+// so the document as it was goes out first in a `reset` event, `{snapshot,
+// lostChanges, lostComments, same, reason}`, for the page to offer back.
+// `snapshot` is null when the load replaced nothing, and `same` says that this
+// is because the server has that very document. `lostComments` are the unsent
+// comment ops that are dropped, as their threads went with the document.
 //
 // Comments. `sendComment(op)` queues a CommentStore op until the server
 // repeats it, through reconnects. Every op comes back in one order for all,
@@ -167,6 +170,7 @@ export class WsTransport {
     this.maxBackoffMs = maxBackoffMs;
 
     this.epoch = null;
+    this.digest = null; // of the server's log, up to the last message taken
     this.reloadReason = null; // set while the next join must ask for a seed
     this.kept = null; // what a reload under way replaces: {snapshot, lostChanges, reason}
     this.commentSeq = 0; // last comment op seen
@@ -229,6 +233,7 @@ export class WsTransport {
         join.epoch = this.epoch;
         join.version = this.editor.collabVersion();
         join.comments = this.commentSeq;
+        join.digest = this.digest ?? undefined;
       }
       this._send(join);
       this._startPing();
@@ -437,6 +442,14 @@ export class WsTransport {
   }
 
   _handle(msg) {
+    const { ws } = this;
+    this._take(msg);
+    // A message that did not apply has ended the socket, and is not part of
+    // what this client has.
+    if (msg.digest && ws === this.ws) this.digest = msg.digest;
+  }
+
+  _take(msg) {
     switch (msg.type) {
       case 'welcome':
         return this._onWelcome(msg);
@@ -469,6 +482,8 @@ export class WsTransport {
         if (this.peers.delete(msg.client)) this.onPresence?.();
         return;
       case 'error':
+        // A comment op refused once would be refused after every reconnect.
+        if (msg.comment !== undefined) this.unsentComments = this.unsentComments.filter((c) => c.n !== msg.comment);
         this._emit('error', { message: msg.message });
         return;
       default:
@@ -479,13 +494,16 @@ export class WsTransport {
   _onWelcome(msg) {
     const ws = this.ws;
     const lostDoc = this.epoch !== null && msg.epoch !== this.epoch;
+    const lostEnd = this.epoch !== null && !this.reloadReason;
     if (msg.seed) {
       // Set aside until a load has gone through, so that one that breaks off
       // halfway does not leave half a document as the copy.
       this.kept ??= {
         snapshot: hasContent(this.editor) ? snapshotOf(this.editor) : null,
         lostChanges: this.editor.collabSendable()?.batch.changes.length ?? 0,
-        reason: this.reloadReason ?? (lostDoc ? 'the server lost the history of this document' : 'first join'),
+        reason:
+          this.reloadReason ??
+          (lostDoc ? 'the server lost the history of this document' : lostEnd ? 'the server lost the latest changes to this document' : 'first join'),
       };
       const { text, author, checkpoint } = msg.seed;
       if (checkpoint) {
@@ -512,11 +530,11 @@ export class WsTransport {
     if (reloaded) {
       const kept = this.kept;
       this.kept = null;
-      const same = kept.snapshot && JSON.stringify(kept.snapshot) === JSON.stringify(snapshotOf(this.editor));
-      this._emit('reset', { ...kept, snapshot: same ? null : kept.snapshot });
+      const same = Boolean(kept.snapshot) && JSON.stringify(kept.snapshot) === JSON.stringify(snapshotOf(this.editor));
+      const dropped = lostDoc && !same ? this.unsentComments : [];
+      this._emit('reset', { ...kept, snapshot: same ? null : kept.snapshot, same, lostComments: dropped.map((c) => c.op) });
       this.onReset?.();
-      // Comments on a document the server does not have go with it.
-      if (lostDoc) this.unsentComments = [];
+      if (dropped.length) this.unsentComments = [];
       this.commentSeq = 0;
     }
     this._onComments(msg.comments || [], reloaded);
