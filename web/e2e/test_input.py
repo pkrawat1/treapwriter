@@ -354,6 +354,17 @@ def tab_over_mixed_blocks_handles_each_kind(ed):
 
 
 @test
+def tab_with_the_selection_ending_in_a_table_cell_still_moves_between_cells(ed):
+    ed.open()
+    before = ed.texts()
+    ed.select(ed.leaf('A quote line')['start'] + 2, ed.leaf('Role')['start'] + 2)
+    ed.press('Tab')
+    eq(ed.texts(), before, 'nothing is replaced or indented')
+    r = ed.leaf('Notes')
+    eq(ed.sel(), {'anchor': r['start'], 'head': r['start'] + r['len']})
+
+
+@test
 def literal_asterisks_survive_typing(ed):
     literal = ['5 * 3 * 2 = 30', 'call f(*args, **kwargs) and g(*a)', '4* hotel, 5* service', 'x**2 + y**2']
     doc(ed, [[0, '']])

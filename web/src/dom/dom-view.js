@@ -553,11 +553,13 @@ export class DomView {
 
   // Tab or Shift+Tab over a selection that spans several blocks: each one
   // is indented or outdented and no text is replaced. False when the
-  // selection is not one, or ends in a table, where Tab moves between cells.
+  // selection is not one, or ends in a table cell, where Tab moves between
+  // cells (the same test _tabInTable makes, so one of the two always takes
+  // such a selection and it never reaches the tab character below).
   _tabBlocks(back) {
     this._syncSelFromDom();
     const { from, to } = this._range();
-    if (!spansBlocks(this.index, from, to) || this.tableAtSelection()) return false;
+    if (!spansBlocks(this.index, from, to) || this.tableAtSelection()?.here) return false;
     const { anchor, head } = this.sel;
     this._run((ctx) => tabIndent(ctx, anchor, head, back ? -1 : 1), 'block');
     return true;
