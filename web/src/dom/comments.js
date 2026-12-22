@@ -387,7 +387,11 @@ export class Comments {
     // With no threads there is nothing to place, and a document nobody
     // comments on is never read.
     if (!this.store.threads.size) this.index.track();
-    else if (!this.index.update() && this.cards.size && !this.pending) return; // what shows stays until the scan is done
+    else if (!this.index.update() && !this.pending) {
+      // A change across a long document takes a scan of many slices. The
+      // cards it has not got back to yet stay as they are.
+      for (const id of this.cards.keys()) if (!this.anchors.has(id)) return;
+    }
     if (this._revive && this.index.ready) {
       this._revive = false;
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);

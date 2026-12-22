@@ -144,5 +144,5 @@ test('touchedSince names the text that changed since it was last asked', () => {
   const [now, ...splice] = e.touchedSince(seq);
   assert.deepEqual(splice, [2, 1, 3]);
   e.undo();
-  assert.deepEqual(e.touchedSince(now).slice(1), [4, 1, 1]);
+  assert.deepEqual([...e.touchedSince(now)].slice(1), [4, 1, 1]);
 });
