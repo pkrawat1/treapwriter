@@ -247,6 +247,26 @@ def compose_through(p, s, remote):
 
 
 @test
+def a_colour_picked_before_composing_survives_a_remote_edit(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    place(p, 'bob', PARA2, 5)
+    p.evaluate("async () => (await import('/src/dom/formatting.js')).setStyle(wgc.clients.get('bob').view, 'color', '#00aa00')")
+    s = cdp(p)
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    p.evaluate("(at) => wgc.edit('alice', at, at, 'AA ')", leaf(p, 'alice', PARA3)['start'])
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('AA '))", timeout=5000)
+    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    s.send('Input.insertText', {'text': '日本'})
+    wait_converged(p)
+    for who in ('alice', 'bob'):
+        eq(p.evaluate("""(who) => {
+          const r = wgc.clients.get(who).view.leaves.find((r) => r.text.includes('日本'));
+          let at = 0;
+          return r.spans.map(([n, , , attrs]) => [r.text.slice(at, at += n), attrs?.color]).filter((x) => x[1]);
+        }""", who), [['日本', '#00aa00']], who)
+
+
+@test
 def ime_composition_survives_a_remote_split_of_its_block(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     s = cdp(p)

@@ -80,7 +80,7 @@ export class DomView {
     this.leaves = [];
     this.sel = { anchor: 0, head: 0 };
     this.stickyMarks = null;
-    this.history = new SelectionHistory({ coalesceMs: UNDO_COALESCE_MS });
+    this.history = new SelectionHistory(editor);
     this._plugins = [formattingKeymap, formatKeymap];
     this.composing = null;
     this._lastDomSel = null;
@@ -162,6 +162,7 @@ export class DomView {
 
   set stickyMarks(v) {
     this._stickyMarks = v;
+    this._handedOn = null;
     if (v === null) this.stickyAttrs = null;
   }
 
@@ -262,18 +263,18 @@ export class DomView {
 
   undo() {
     this._flushComposition();
+    const r = this.history.undo();
     const pos = this.editor.undo();
     if (pos === -1) return false;
-    const r = this.history.undo();
     this._afterHistory(r ? r.before : { anchor: pos, head: pos }, 'undo');
     return true;
   }
 
   redo() {
     this._flushComposition();
+    const r = this.history.redo();
     const pos = this.editor.redo();
     if (pos === -1) return false;
-    const r = this.history.redo();
     this._afterHistory(r ? r.after : { anchor: pos, head: pos }, 'redo');
     return true;
   }
@@ -373,8 +374,7 @@ export class DomView {
   }
 
   // Runs a command, re-renders, restores the selection and records the
-  // before/after selections for undo. `result.shape` marks a lone plain
-  // edit the core may merge into the previous undo entry.
+  // before/after selections for undo.
   _run(fn, kind = 'edit') {
     const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
@@ -385,7 +385,7 @@ export class DomView {
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     if (!result.selectOnly) {
-      this.history.record({ before, after: { ...this.sel }, shape: result.shape ?? null, author: ctx.author, time: ctx.time });
+      this.history.record({ before, after: { ...this.sel } });
       this.stickyMarks = null;
       if (result.format) this._handOnFormat(result.format);
     }
@@ -397,23 +397,22 @@ export class DomView {
   }
 
   // The format waiting for the next typed text, or null. `explicit` when the
-  // user picked it: that lasts through Backspace, while a format handed on by
-  // _handOnFormat gives way to the text the next delete removes.
+  // user picked it: that lasts through Backspace, while one the view armed
+  // (`_handedOn`) gives way to the text the next delete removes.
   _armedFormat() {
     const { stickyMarks: marks, stickyAttrs: attrs } = this;
     if (marks === null && !attrs) return null;
-    const h = this._handedOn;
-    return { marks, attrs, explicit: !(h && h.marks === marks && h.attrs === attrs) };
+    return { marks, attrs, explicit: !(this._handedOn && this._handedOn.attrs === attrs) };
   }
 
   // Arms what a delete, Enter or line break took from the text around the
   // caret, so typing goes on as if that text were still there.
   _handOnFormat(format) {
     const next = pendingFormat(this.editor, this.sel.head, format);
-    this._handedOn = format.explicit ? null : next;
     if (!next) return;
     this.stickyMarks = next.marks;
     this.stickyAttrs = next.attrs;
+    if (!format.explicit) this._handedOn = next;
   }
 
   _blockSpan(sel) {
@@ -807,7 +806,6 @@ export class DomView {
     // ProseMirror's and CKEditor's autoformat.
     const carry = this.editor.marksAt(hit.from);
     this._ruleBefore = { ...this.sel };
-    this.history.breakRun();
     hit.rule.apply(this, hit.match, hit.from, hit.to);
     if (this.sel.anchor === this.sel.head) {
       this.stickyMarks = carry;
@@ -831,8 +829,16 @@ export class DomView {
     // deletes it instead and Chrome composes at the caret that leaves.
     // This happens here and not on the keyCode 229 keydown, which may
     // start no composition at all. A selection inside one block is left
-    // for the browser to replace; the read-back diff covers that.
-    if (spansBlocks(this.index, from, to)) this._run((ctx) => deleteRange(ctx, from, to));
+    // for the browser to replace; the read-back diff covers that. Not so an
+    // image or formula: Chrome would compose inside it or move on to the
+    // next block, and send no more events.
+    if (from < to && (this.index.leafAt(from)?.atom || spansBlocks(this.index, from, to))) {
+      this._run((ctx) => deleteRange(ctx, from, to));
+    }
+    // Arrow keys can leave the DOM caret between two blocks, where composed
+    // text would be in none. It goes where typed text would.
+    const ds = this.doc.getSelection();
+    if (ds?.rangeCount && !(this._leafElFor(ds.anchorNode) && this._leafElFor(ds.focusNode))) this._restoreSelection(true);
     const leaf = this._leafRowAt(this.sel.head);
     // `touched` and `structural` collect what the composition changes
     // outside its own block (see _onMutations).
@@ -865,7 +871,7 @@ export class DomView {
     if (!row?.leaf || !c.el.isConnected) return;
     const probes = new Array(row.len + 1);
     for (let k = 0; k <= row.len; k++) probes[k] = row.start + k;
-    const delta = textDelta(row.text, readLeafText(c.el, SOFT_BREAK));
+    const delta = this._delta(c.el, row.text);
     c.base = { text: row.text, probes, at: delta ? delta.from : 0 };
   }
 
@@ -875,36 +881,59 @@ export class DomView {
   _commitRebasedComposition(c) {
     const { text, probes } = c.base;
     const el = c.el;
-    const delta = el?.isConnected ? textDelta(text, readLeafText(el, SOFT_BREAK)) : null;
+    const delta = el?.isConnected ? this._delta(el, text) : null;
     if (el?.wgRow) el.wgRow.sig = '';
-    if (!delta) {
+    let before = null;
+    let done = null;
+    if (delta) {
+      const from = probes[delta.from];
+      // The end of a replaced range sticks to the text before it, so a
+      // peer's insert right after the range is not swallowed.
+      const to = delta.to > delta.from ? Math.max(from, Math.min(probes[delta.to - 1] + 1, probes[delta.to])) : from;
+      before = { anchor: from, head: to };
+      done = this._insertComposed(from, to, delta.insert);
+    }
+    // Null too when a peer already deleted what the composition did.
+    if (!done) {
       this._sync();
       this.sel = this._normalizeSel(this.sel);
       this._restoreSelection(true);
       return false;
     }
-    const from = probes[delta.from];
-    // The end of a replaced range sticks to the text before it, so a peer's
-    // insert right after the range is not swallowed.
-    const to = delta.to > delta.from ? Math.max(from, Math.min(probes[delta.to - 1] + 1, probes[delta.to])) : from;
-    const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
-    const before = { anchor: from, head: to };
-    const ctx = this._ctx();
-    // Beside an image or formula the text goes in through insertText, as
-    // in _readBack.
-    const beside = this.index.leafAt(from)?.atom ? insertText(ctx, from, to, insert, this._marksArg(), this._attrsArg()) : null;
-    if (!beside) ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg());
-    const head = beside ? beside.head : from + insert.length;
-    this.sel = { anchor: head, head };
+    this.sel = { anchor: done.head, head: done.head };
     this._sync();
     this.sel = this._normalizeSel(this.sel);
-    const shape = beside ? beside.shape ?? null : { from, to, insLen: insert.length, structural: false };
-    this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
+    this.history.record({ before, after: { ...this.sel } });
     this.stickyMarks = null;
+    if (done.format) this._handOnFormat(done.format);
     this._restoreSelection(true);
     this.onChange({ kind: 'dom' });
     this.onSelectionChange(this.getSelection());
     return true;
+  }
+
+  // How the DOM of `el` differs from `text`. Beside a letter equal to the
+  // one put in, the change fits on either side, and the two can differ in
+  // format; the browser leaves the caret right behind the change.
+  _delta(el, text) {
+    const now = readLeafText(el, SOFT_BREAK);
+    const delta = textDelta(text, now);
+    const ds = this.doc.getSelection();
+    if (!delta || !ds?.rangeCount || !el.contains(ds.focusNode)) return delta;
+    const caret = offsetInLeaf(el, ds.focusNode, ds.focusOffset);
+    const end = now.length - (text.length - delta.to);
+    const back = end - caret;
+    if (back <= 0 || back > delta.from || now.slice(caret, end) !== text.slice(delta.to - back, delta.to)) return delta;
+    const from = delta.from - back;
+    return { from, to: delta.to - back, insert: now.slice(from, caret) };
+  }
+
+  // Puts text the browser already shows into the model the way typed text
+  // goes in: over a word it takes the word's format, beside an image or
+  // formula it gets a paragraph of its own.
+  _insertComposed(from, to, text) {
+    const ctx = { ...this._ctx(), armed: this._armedFormat() };
+    return insertText(ctx, from, to, text.replace(/\n/g, SOFT_BREAK), this._marksArg(), this._attrsArg());
   }
 
   // The row that keeps the composing element once remote batches moved
@@ -966,8 +995,8 @@ export class DomView {
       const row = el.wgRow;
       if (!row || !row.leaf || !el.isConnected || read.has(el)) continue;
       read.add(el);
-      const delta = textDelta(row.text, readLeafText(el, SOFT_BREAK));
-      if (delta) edits.push({ row, delta, grow: 0, head: null, shape: null });
+      const delta = this._delta(el, row.text);
+      if (delta) edits.push({ row, delta, grow: 0, head: null, done: null });
     }
     if (!edits.length && !structural && !els.length) return false;
     // A DOM point as a leaf row and an offset into the text the DOM shows
@@ -981,34 +1010,21 @@ export class DomView {
     const focus = ds && ds.rangeCount ? point(ds.focusNode, ds.focusOffset) : null;
     const anchor = focus && adoptSel ? point(ds.anchorNode, ds.anchorOffset) : null;
     const before = { ...this.sel };
-    const ctx = this._ctx();
     // Last first, so earlier rows' starts stay valid.
     edits.sort((a, b) => b.row.start - a.row.start);
     const apply = () => {
       for (const ed of edits) {
         const { row, delta } = ed;
-        const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
-        const from = row.start + delta.from;
-        const to = row.start + delta.to;
-        const len = ctx.editor.len();
-        if (row.atom) {
-          // Text the browser put beside an image or formula goes in the way
-          // typed text does, into a paragraph of its own. Appended to the
-          // atom's paragraph it would stop the text matching the atom's
-          // pattern and the image would turn into its source.
-          const res = insertText(ctx, from, to, insert, this._marksArg(), this._attrsArg());
-          ed.head = res.head;
-          ed.shape = res.shape ?? null;
-        } else {
-          ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg(), this._attrsArg());
-          ed.shape = { from, to, insLen: insert.length, structural: false };
-        }
-        ed.grow = ctx.editor.len() - len;
+        const len = this.editor.len();
+        const res = this._insertComposed(row.start + delta.from, row.start + delta.to, delta.insert);
+        if (row.atom) ed.head = res.head;
+        ed.done = res;
+        ed.grow = this.editor.len() - len;
       }
     };
     // Edits to several blocks are one change to the user, so they are one
     // undo step in the core, like the single history record below.
-    if (edits.length > 1) withUndoGroup(ctx.editor, apply);
+    if (edits.length > 1) withUndoGroup(this.editor, apply);
     else apply();
     const posOf = (pt) => {
       const own = edits.find((ed) => ed.row === pt.row);
@@ -1027,9 +1043,11 @@ export class DomView {
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     if (edits.length) {
-      const shape = edits.length === 1 ? edits[0].shape : null;
-      this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
+      this.history.record({ before, after: { ...this.sel } });
       this.stickyMarks = null;
+      // Not after a change some script made away from the caret.
+      const { done } = edits[0];
+      if (edits.length === 1 && done.format && done.head === this.sel.head) this._handOnFormat(done.format);
     }
     this._restoreSelection(true);
     if (edits.length) this.onChange({ kind: 'dom' });

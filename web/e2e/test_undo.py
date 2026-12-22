@@ -78,6 +78,47 @@ def undo_coalesces_typing_like_the_core(ed):
     eq(ed.sel()['head'], ed.leaf('Numbered')['start'])
 
 
+@test
+def an_edit_that_changes_nothing_does_not_shift_the_undo_selections(ed):
+    """One selection is kept per undo step of the core, which makes none for
+    a colour the text already has, a link rule that matches again or a redo
+    with nothing to redo, though each can end a typing run."""
+    def green():
+        ed.js("async () => (await import('/src/dom/formatting.js')).setStyle(wg.view, 'color', '#00aa00')")
+
+    def same_colour():
+        r = ed.leaf('Bullets')
+        ed.select(r['start'], r['start'] + 5)
+        green()
+        green()
+
+    def link_rule_again():
+        ed.caret('Bullets', None)
+        ed.type(' www.example.com ')
+        ed.press('Backspace')
+        ed.type(' yes')
+
+    def empty_redo():
+        ed.caret('Bullets', None)
+        ed.type('b')
+        ed.press('Mod+Shift+z')
+        ed.type('c')
+
+    for act in (same_colour, link_rule_again, empty_redo):
+        ed.open('sample=formatting')
+        at = ed.leaf('Numbered')['start']
+        ed.caret('Numbered', 0)
+        ed.type('a')
+        act()
+        records = ed.js('wg.view.history.done.length')
+        presses = 0
+        while ed.js('wg.view.canUndo()'):
+            ed.press('Mod+z')
+            presses += 1
+        eq(records, presses, act.__name__)
+        eq(ed.sel(), {'anchor': at, 'head': at}, act.__name__)
+
+
 def buttons(ed):
     """[undo, redo] as the page shows them: True when they can be pressed."""
     return ed.js("['undo-btn', 'redo-btn'].map((id) => !document.getElementById(id).disabled)")

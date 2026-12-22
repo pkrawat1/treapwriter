@@ -116,6 +116,19 @@ def foreign_text_mutation_is_read_back(ed):
 
 
 @test
+def a_foreign_change_elsewhere_does_not_format_the_next_typed_text(ed):
+    fresh(ed, 'a bold word', 'plain')
+    r = ed.leaf('a bold')
+    ed.select(r['start'] + 2, r['start'] + 6)
+    ed.press('Mod+b')
+    ed.caret('plain', None)
+    ed.js("document.querySelector('#editor strong').firstChild.data = ''")
+    ed.page.wait_for_function("wg.view.leaves[0].text === 'a  word'", timeout=2000)
+    ed.type('x')
+    eq(ed.js("document.querySelectorAll('#editor > p')[1].innerHTML"), 'plainx')
+
+
+@test
 def foreign_markup_is_replaced_by_model(ed):
     """Markup a browser invents (execCommand, spellcheck widgets) is dropped on the re-render."""
     ed.open()
@@ -387,6 +400,115 @@ def composition_beside_an_image_gets_its_own_paragraph(ed):
     ed.press('Mod+z')
     eq(len(ed.texts()), n)
     eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1)
+
+
+@test
+def composition_over_a_clicked_atom_replaces_it(ed):
+    """The browser cannot compose over an element that is not editable: it
+    moved on to another block and overwrote that one."""
+    for kind in ('math', 'image'):
+        ed.open()
+        before = ed.texts()
+        i = before.index(atom(ed, kind)['text'])
+        ed.page.locator(f'[data-wg-atom={kind}]').click()
+        s = cdp(ed)
+        comp(s, 'に')
+        commit(s, '日')
+        ed.type('xy')
+        eq(composing(ed), False)
+        eq(ed.texts(), before[:i] + ['日xy'] + before[i + 1:])
+        eq(ed.js('wg.view.root.textContent').count('日xy'), 1)
+        for _ in range(3):
+            if ed.texts() == before:
+                break
+            ed.press('Mod+z')
+        eq(ed.texts(), before)
+        # Cancelled: only the selected atom is gone, and the caret is still
+        # where it was.
+        ed.page.locator(f'[data-wg-atom={kind}]').click()
+        comp(s, 'に')
+        comp(s, '')
+        ed.type('z')
+        eq(ed.texts(), before[:i] + ['z'] + before[i + 1:])
+        eq(ed.js("wg.view.leaves.filter((r) => !r.atom && r.el.textContent !== r.text).map((r) => r.text)"), [])
+
+
+@test
+def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
+    """Arrow keys reach such carets: left from a table's first cell, right
+    from the end of the paragraph above it."""
+    def spots():
+        first = ed.leaf('Name')
+        above = ed.js('(at) => wg.view.leaves.filter((r) => r.start < at).at(-1).start', first['start'])
+        return [(first['start'], ['ArrowLeft']), (above, ['ArrowRight']),
+                (atom(ed, 'image')['start'], ['ArrowLeft'] * 3)]
+    ed.open()
+    between = 0
+    for k in range(len(spots())):
+        got = []
+        for how in ('typed', 'composed'):
+            ed.open()
+            pos, keys = spots()[k]
+            ed.select(pos, pos)
+            for key in keys:
+                ed.press(key)
+                ed.page.wait_for_timeout(30)
+            between += ed.js("document.getSelection().focusNode === document.getElementById('editor')")
+            if how == 'typed':
+                ed.type('日')
+            else:
+                s = cdp(ed)
+                comp(s, 'に')
+                commit(s, '日')
+            got.append((ed.texts(), ed.sel()))
+        assert '日' in ''.join(got[0][0])
+        eq(got[1], got[0])
+    assert between >= 4, f'the caret was between blocks only {between} times'
+
+
+def runs(ed, needle):
+    """[text, marks, attrs] of each run of the block holding `needle`."""
+    return ed.js("""(needle) => {
+      const r = wg.view.leaves.find((r) => r.text.includes(needle));
+      let at = 0;
+      return r.spans.map(([n, , marks, attrs]) => [r.text.slice(at, at += n), marks, attrs ?? {}]);
+    }""", needle)
+
+
+@test
+def composition_over_a_formatted_word_keeps_its_format(ed):
+    for block, word in (('This page', 'bold'), ('Strike', 'a link'), ('Strike', 'red text')):
+        got = []
+        for how in ('typed', 'composed'):
+            ed.open('sample=formatting')
+            r = ed.leaf(block)
+            a = r['start'] + r['text'].index(word)
+            ed.select(a, a + len(word))
+            if how == 'typed':
+                ed.type('日本')
+            else:
+                s = cdp(ed)
+                comp(s, 'に')
+                commit(s, '日本')
+            ed.type('x')
+            got.append(runs(ed, '日本'))
+        own = [r for r in got[0] if '日本' in r[0]][0]
+        assert own[1] or own[2], f'{word}: {got[0]}'
+        eq(got[1], got[0], word)
+
+
+@test
+def composing_the_letter_after_the_caret_formats_the_new_one(ed):
+    """"g" put before "group": the text alone does not say which g is new."""
+    fresh(ed, 'a group')
+    ed.caret('a group', 2)
+    ed.press('Mod+b')
+    s = cdp(ed)
+    comp(s, 'g')
+    commit(s, 'g')
+    eq(runs(ed, 'ggroup')[1][:2], ['g', 1])
+    eq(runs(ed, 'ggroup')[2][:2], ['group', 0])
+    eq(ed.sel()['head'], ed.leaf('a ggroup')['start'] + 3)
 
 
 @test

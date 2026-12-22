@@ -101,8 +101,8 @@ export class CellSelection {
   // Marks the history entry just recorded as ending in this cell selection,
   // so redo restores the cells and not the caret the command left.
   _rememberAfter() {
-    const top = this.view.history.done[this.view.history.done.length - 1];
-    if (top) top.after = { ...this.view.sel, cells: true };
+    const { last } = this.view.history;
+    if (last) last.after = { ...this.view.sel, cells: true };
   }
 
   // Undo and redo hand back the text range a cell selection mirrors,
@@ -290,13 +290,13 @@ export class CellSelection {
     const v = this.view;
     const first = st.grid.cells[0].pos;
     const slots = [st.a.row, st.a.col, st.h.row, st.h.col];
-    v._run((ctx) => {
+    const cleared = v._run((ctx) => {
       const at = clearCells(ctx, st.cells);
       return at === null ? null : { anchor: at, head: at };
     });
     const a = cellAfter(v.editor, first, slots[0], slots[1]);
     const h = cellAfter(v.editor, first, slots[2], slots[3]);
-    if (a && h) this.select(a.pos, h.pos, true);
+    if (a && h) this.select(a.pos, h.pos, cleared);
     return true;
   }
 

@@ -13,12 +13,12 @@ for (const { name, WgEditor } of backends) {
     const e = new WgEditor();
     e.load('', 0);
     e.setUndoCoalesceMs(500);
-    const h = new SelectionHistory({ coalesceMs: 500 });
+    const h = new SelectionHistory(e);
     const start = e.blockModel === 'newline' ? 0 : 1;
     let t = 1000;
     const type = (pos, text, author = 1) => {
       e.applyEdit(pos, pos, text, author, t, -1);
-      h.record({ before: sel(pos), after: sel(pos + text.length), shape: { from: pos, to: pos, insLen: text.length, structural: false }, author, time: t });
+      h.record({ before: sel(pos), after: sel(pos + text.length) });
     };
     type(start, 'a');
     t += 100;
@@ -30,20 +30,20 @@ for (const { name, WgEditor } of backends) {
     t += 100;
     // Select "bc" and type over it: starts a run, never extends one.
     e.applyEdit(start + 1, start + 3, 'X', 1, t, -1);
-    h.record({ before: sel(start + 1, start + 3), after: sel(start + 2), shape: { from: start + 1, to: start + 3, insLen: 1, structural: false }, author: 1, time: t });
+    h.record({ before: sel(start + 1, start + 3), after: sel(start + 2) });
     t += 100;
     // Backspace twice.
     e.applyEdit(start + 2, start + 3, '', 1, t, -1);
-    h.record({ before: sel(start + 3), after: sel(start + 2), shape: { from: start + 2, to: start + 3, insLen: 0, structural: false }, author: 1, time: t });
+    h.record({ before: sel(start + 3), after: sel(start + 2) });
     t += 100;
     e.applyEdit(start + 1, start + 2, '', 1, t, -1);
-    h.record({ before: sel(start + 2), after: sel(start + 1), shape: { from: start + 1, to: start + 2, insLen: 0, structural: false }, author: 1, time: t });
+    h.record({ before: sel(start + 2), after: sel(start + 1) });
     assert.equal(e.textContent(0, e.len()), 'a');
 
     const restored = [];
     for (;;) {
-      const pos = e.undo();
       const r = h.undo();
+      const pos = e.undo();
       if (pos === -1) {
         assert.equal(r, null, 'history ran out with the core');
         break;
@@ -64,13 +64,52 @@ for (const { name, WgEditor } of backends) {
   });
 }
 
-test('a new record clears redo and a null shape ends the run', () => {
-  const h = new SelectionHistory();
-  h.record({ before: sel(0), after: sel(1), shape: { from: 0, to: 0, insLen: 1 }, author: 1, time: 0 });
-  h.record({ before: sel(1), after: sel(1, 0), author: 1, time: 1 });
-  h.record({ before: sel(1), after: sel(2), shape: { from: 1, to: 1, insLen: 1 }, author: 1, time: 2 });
-  assert.equal(h.done.length, 3);
-  h.undo();
-  h.record({ before: sel(1), after: sel(2), shape: null });
-  assert.equal(h.undone.length, 0);
-});
+for (const { name, WgEditor } of backends) {
+  const setup = () => {
+    const e = new WgEditor();
+    e.load('hello', 0);
+    e.setUndoCoalesceMs(500);
+    const h = new SelectionHistory(e);
+    const start = e.blockModel === 'newline' ? 0 : 1;
+    const type = (off, text, t) => {
+      const p = start + off;
+      e.applyEdit(p, p, text, 1, t, -1);
+      h.record({ before: sel(p), after: sel(p + text.length) });
+    };
+    return { e, h, start, type };
+  };
+
+  test(`${name}: a new record clears redo and a mark ends the typing run`, () => {
+    const { e, h, start, type } = setup();
+    type(0, 'a', 0);
+    e.toggleMark(start, start + 1, 1, true, 1, 1);
+    h.record({ before: sel(start, start + 1), after: sel(start, start + 1) });
+    type(1, 'b', 2);
+    assert.equal(h.done.length, 3);
+    h.undo();
+    e.undo();
+    assert.equal(h.undone.length, 1);
+    type(1, 'c', 3);
+    assert.equal(h.undone.length, 0);
+    assert.equal(h.done.length, 3);
+  });
+
+  test(`${name}: what changed nothing makes no record, and what the view did not see costs none of the others`, () => {
+    const { e, h, start, type } = setup();
+    type(0, 'a', 0);
+    const all = { before: sel(start, start + 3), after: sel(start, start + 3) };
+    for (let i = 0; i < 2; i++) {
+      e.setMarkAttr(start, start + 3, 'color', '#00aa00', 1, 1);
+      h.record(all);
+      assert.equal(h.last !== null, i === 0);
+    }
+    assert.equal(e.redo(), -1);
+    assert.equal(h.done.length, 2);
+    e.applyEdit(e.len(), e.len(), 'z', 1, 9000, -1); // past the view
+    assert.equal(h.undo(), null);
+    e.undo();
+    assert.deepEqual([h.undo().before, e.undo() !== -1], [all.before, true]);
+    assert.deepEqual([h.undo().before, e.undo() !== -1], [sel(start), true]);
+    assert.deepEqual([h.redo().after, e.redo() !== -1], [sel(start + 1), true]);
+  });
+}

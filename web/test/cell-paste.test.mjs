@@ -206,7 +206,7 @@ test('[wasm] an empty source cell empties a formatted target cell', merged, () =
 });
 
 test('a remote change keeps the cell-selection flag on history records', () => {
-  const h = new SelectionHistory();
+  const h = new SelectionHistory({ undoStep: () => 1 });
   h.record({ before: { anchor: 1, head: 9, cells: true }, after: { anchor: 2, head: 2 } });
   h.done[0].after = { anchor: 1, head: 9, cells: true };
   h.remap(h.positions().map((p) => p + 3));

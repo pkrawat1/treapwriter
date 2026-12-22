@@ -31,11 +31,11 @@ for (const { name, WgEditor } of backends) {
   for (const c of cases) {
     test(`${name}: typing run vs remote insert: ${c.what}`, () => {
       const { mine, peer, start } = pair(WgEditor, 'hello world');
-      const h = new SelectionHistory({ coalesceMs: 500 });
+      const h = new SelectionHistory(mine);
       let t = 1000;
       const type = (pos, text) => {
         mine.applyEdit(pos, pos, text, 1, t, -1);
-        h.record({ before: sel(pos), after: sel(pos + text.length), shape: { from: pos, to: pos, insLen: text.length, structural: false }, author: 1, time: t });
+        h.record({ before: sel(pos), after: sel(pos + text.length) });
         t += 50;
         return pos + text.length;
       };
@@ -61,11 +61,11 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: backspace run survives a remote insert elsewhere`, () => {
     const { mine, peer, start } = pair(WgEditor, 'hello world');
-    const h = new SelectionHistory({ coalesceMs: 500 });
+    const h = new SelectionHistory(mine);
     let t = 1000;
     const del = (from) => {
       mine.applyEdit(from, from + 1, '', 1, t, -1);
-      h.record({ before: sel(from + 1), after: sel(from), shape: { from, to: from + 1, insLen: 0, structural: false }, author: 1, time: t });
+      h.record({ before: sel(from + 1), after: sel(from) });
       t += 50;
       return from;
     };
@@ -81,12 +81,14 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: remapped history records follow a remote insert`, () => {
     const { mine, peer, start } = pair(WgEditor, 'hello world');
-    const h = new SelectionHistory({ coalesceMs: 0 });
-    h.record({ before: sel(start + 6, start + 11), after: sel(start + 6), shape: null, author: 1, time: 0 });
+    const h = new SelectionHistory(mine);
+    mine.toggleMark(start + 6, start + 11, 1, true, 1, 0);
+    h.record({ before: sel(start + 6, start + 11), after: sel(start + 6) });
     peer.applyEdit(start, start, 'XY', 2, 0, -1);
     const mapped = mine.collabReceive(peer.collabSendable().batch, false, h.positions());
     h.remap(Array.from(mapped));
-    assert.deepEqual(h.done[0], { before: sel(start + 8, start + 13), after: sel(start + 8) });
+    const { before, after } = h.done[0];
+    assert.deepEqual({ before, after }, { before: sel(start + 8, start + 13), after: sel(start + 8) });
   });
 }
 

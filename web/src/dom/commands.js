@@ -47,12 +47,6 @@ function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
   return from + (ctx.editor.len() - before) + (to - from);
 }
 
-// True when [from, to) holds block sentinels (or the mock's newlines): the
-// core never merges such an edit into a typing run.
-function crossesBlocks(ctx, from, to) {
-  return to > from && ctx.editor.textContent(from, to).length !== to - from;
-}
-
 // A selection edge inside an atom's text moves to the atom's edge, so an
 // image or formula is deleted whole or not at all.
 function expandAtoms(index, from, to) {
@@ -310,14 +304,10 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
     return withUndoGroup(ctx.editor, () => {
       applyEdits(ctx, plan.edits);
       const { head } = insertText(ctx, plan.caret, plan.caret, text, marks, attrs);
-      return { ...caretAt(head), shape: { from, to, insLen: text.length, structural: true }, format };
+      return { ...caretAt(head), format };
     });
   }
-  // `shape` tells the view's undo history this was one plain core edit
-  // the core may fold into the previous typing entry.
-  const structural = text.includes('\n') || crossesBlocks(ctx, from, to);
-  const head = replace(ctx, from, to, text, marks, attrs);
-  return { ...caretAt(head), shape: { from, to, insLen: head - from, structural }, format };
+  return { ...caretAt(replace(ctx, from, to, text, marks, attrs)), format };
 }
 
 export function deleteRange(ctx, from, to) {
@@ -332,18 +322,16 @@ export function deleteRange(ctx, from, to) {
     // images.
     if (!plan.edits.length) return { ...caretAt(plan.caret), selectOnly: true };
     withUndoGroup(ctx.editor, () => applyEdits(ctx, plan.edits));
-    return { ...caretAt(plan.caret), shape: { from, to, insLen: 0, structural: true }, format };
+    return { ...caretAt(plan.caret), format };
   }
-  const structural = crossesBlocks(ctx, from, to);
   replace(ctx, from, to, '');
-  return { ...caretAt(from), shape: { from, to, insLen: 0, structural }, format };
+  return { ...caretAt(from), format };
 }
 
 // Backspace or Delete within `leaf`, with the caret at `pos` before it.
 function deleteText(ctx, leaf, from, to, pos) {
   replace(ctx, from, to, '');
-  const shape = { from, to, insLen: 0, structural: false };
-  return { ...caretAt(from), shape, format: nextFormat(ctx, caretFormat(leaf, pos)) };
+  return { ...caretAt(from), format: nextFormat(ctx, caretFormat(leaf, pos)) };
 }
 
 // Backspace with a collapsed caret. `hint` is the browser's own target

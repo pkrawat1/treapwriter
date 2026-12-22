@@ -484,6 +484,27 @@ def tab_outside_lists_inserts_a_tab_and_keeps_focus(ed):
     eq(ed.js('document.activeElement.id'), 'editor')
 
 
+@test
+def a_mark_turned_off_after_an_autoformat_stays_off_through_backspace(ed):
+    """What the user picks lasts through Backspace; what autoformat arms
+    does not, and it must not be taken for the pick that comes later."""
+    for autoformat in (False, True):
+        fresh(ed, [[0, 'one', {}], [0, 'two bold', {}]])
+        r = ed.leaf('two')
+        ed.select(r['start'] + 4, r['start'] + 8)
+        ed.press('Mod+b')
+        if autoformat:
+            ed.caret('one', None)
+            ed.type(' **q**')
+        r = ed.leaf('two')
+        ed.select(r['start'] + 8, r['start'] + 8)
+        ed.page.wait_for_timeout(30)
+        ed.press('Mod+b')
+        ed.press('Backspace')
+        ed.type('Z')
+        eq(ed.js("document.querySelectorAll('#editor > p')[1].innerHTML"), 'two <strong>bol</strong>Z', str(autoformat))
+
+
 @test(backends=['wasm'])
 def undo_right_after_autoformat_restores_the_typed_prefix(ed):
     # The mock does not record kind changes in its undo history.

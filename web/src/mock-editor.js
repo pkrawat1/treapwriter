@@ -468,6 +468,7 @@ export class WgEditor {
     this.blockModel = 'newline';
     // Both survive load(), as in the core.
     this._coalesceMs = 0;
+    this._nextStep = 1;
     this._undoLimit = DEFAULT_UNDO_LIMIT;
     this.load('', 0);
   }
@@ -606,6 +607,15 @@ export class WgEditor {
     return this.redoStack.length > 0;
   }
 
+  undoStep() {
+    if (this._pendingGroup?.length) return this._nextStep;
+    return this.undoStack[this.undoStack.length - 1]?.id ?? 0;
+  }
+
+  redoStep() {
+    return this.redoStack[this.redoStack.length - 1]?.id ?? 0;
+  }
+
   // Start a transaction: records pushed by applyEdit/toggleMark until the
   // matching endUndoGroup() coalesce into one undo/redo group. Nestable.
   beginUndoGroup() {
@@ -619,8 +629,7 @@ export class WgEditor {
     if (this._groupDepth > 0) this._groupDepth--;
     if (this._groupDepth === 0) {
       if (this._pendingGroup && this._pendingGroup.length) {
-        this.undoStack.push(this._pendingGroup);
-        this._trimUndo();
+        this._pushGroup(this._pendingGroup);
       }
       this._pendingGroup = null;
     }
@@ -630,10 +639,15 @@ export class WgEditor {
   // group, ungrouped).
   _pushUndo(entry) {
     if (this._pendingGroup) this._pendingGroup.push(entry);
-    else {
-      this.undoStack.push([entry]);
-      this._trimUndo();
-    }
+    else this._pushGroup([entry]);
+  }
+
+  // Ids mirror wordgard-core's History: one per recorded group, kept through
+  // undo and redo.
+  _pushGroup(group) {
+    group.id = this._nextStep++;
+    this.undoStack.push(group);
+    this._trimUndo();
   }
 
   // An open group's entries sit above the top of undoStack, so an undo/redo
@@ -642,8 +656,7 @@ export class WgEditor {
   // History::seal_pending).
   _sealPendingGroup() {
     if (this._pendingGroup && this._pendingGroup.length) {
-      this.undoStack.push(this._pendingGroup);
-      this._trimUndo();
+      this._pushGroup(this._pendingGroup);
       this._pendingGroup = [];
     }
   }
