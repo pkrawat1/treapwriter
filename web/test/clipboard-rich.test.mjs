@@ -12,7 +12,7 @@ import { parseHtml } from './html-parse.mjs';
 import { backends } from './dom-backends.mjs';
 import { parseClipboardHtml, htmlToIR, detectSource } from '../src/clipboard-parse.js';
 import { irToClipboardHtml, irToHtml, irToText } from '../src/clipboard-html.js';
-import { pasteIR, rangeToClipIR, flattenToBlock } from '../src/clipboard-paste.js';
+import { pasteIR, rangeToClipIR, tableRectToClipIR, flattenToBlock, urlToLink } from '../src/clipboard-paste.js';
 import { plainTextToIR } from '../src/clipboard-transfer.js';
 import { applyIR } from '../src/clipboard.js';
 import { ModelIndex } from '../src/dom/model.js';
@@ -232,6 +232,118 @@ describe('copy HTML round trip', () => {
   });
 });
 
+describe('whitespace survives our own copy and paste', () => {
+  const para = (...inlines) => [{ kind: P, inlines }];
+  const run = (text, marks = 0) => ({ text, marks });
+  const cases = {
+    'edges, runs and a tab': para(run('  lead  two   three\ttabbed ')),
+    'one space': para(run(' ')),
+    'only spaces': para(run('    ')),
+    'a run of spaces split between marks': para(run('a ', BOLD), run('  b '), run(' c', ITALIC)),
+    'spaces around line breaks': para(run(`a ${SB}  b${SB} `)),
+    'trailing line breaks': para(run(`a${SB}${SB}`)),
+    'only a line break': para(run(SB)),
+    'tabs at both ends': para(run('\t a \t')),
+    'a real no-break space stays one': para(run('10\u00a0km  \u00a0 x')),
+    'a lone no-break space': para(run('\u00a0')),
+    'a list item': [{ kind: BULLET, inlines: [run('  x  ')] }],
+    'code keeps trailing spaces and blank lines': ['  a  ', '', '\tb', ''].map((t) => ({ kind: CODE, inlines: t ? [run(t)] : [] })),
+  };
+  for (const [name, ir] of Object.entries(cases)) {
+    test(name, () => assert.deepEqual(parse(irToClipboardHtml(ir)), ir));
+  }
+  test('other apps get no-break spaces and a preserved tab', () => {
+    assert.equal(
+      irToHtml(para(run(' a   b\tc '))),
+      '<p>\u00a0a \u00a0 b<span style="white-space:pre">\t</span>c\u00a0</p>',
+    );
+  });
+  test('a web page still collapses', () => {
+    assert.deepEqual(parse('<p>  a \n  b  </p>'), para(run('a b')));
+  });
+  test('line breaks a tool added around our markup are not content', () => {
+    const html = irToClipboardHtml(para(run('a'))).replace('<p>', '\n  <p>').replace('</p>', '</p>\n');
+    assert.deepEqual(parse(html), para(run('a')));
+  });
+});
+
+describe('code blocks', () => {
+  test('<pre><code class="language-js"> keeps its language', () => {
+    assert.deepEqual(shape(parse("<pre><code class='language-js'>let a;\n  b()</code></pre>")), [
+      [CODE, { lang: 'js' }, [['let a;', 0, null]]], [CODE, { lang: 'js' }, [['  b()', 0, null]]],
+    ]);
+  });
+});
+
+describe('header rows and captions', () => {
+  const grid = (...rows) => rows.map((r) => r.map((t) => ({ blocks: t ? [{ kind: P, inlines: [{ text: t, marks: 0 }] }] : [] })));
+  test('a header row copies as <thead><th scope=col> and comes back', () => {
+    const ir = [{ kind: TABLE, inlines: [], table: { headerrow: true, rows: grid(['N', ''], ['1', '2']) } }];
+    const html = irToClipboardHtml(ir);
+    assert.match(html, /<thead><tr><th scope="col"[^>]*><p>N<\/p><\/th>.*<\/thead><tbody><tr><td/);
+    assert.deepEqual(parse(html), ir);
+  });
+  test('a header cell that spans into the body stays in one row group', () => {
+    const rows = grid(['tall', 'b'], ['', 'd']);
+    rows[0][0].attrs = { rowspan: '2' };
+    rows[1][0].covered = true;
+    const ir = [{ kind: TABLE, inlines: [], table: { headerrow: true, rows } }];
+    const html = irToClipboardHtml(ir);
+    assert.ok(!html.includes('<thead>') && html.includes('<th scope="col" rowspan="2"'), html);
+    assert.deepEqual(parse(html), ir);
+  });
+  test('a first row of <th>, or a <thead> of <td>, is a header row; a header column is not', () => {
+    const head = (html) => parse(html)[0].table.headerrow;
+    assert.equal(head('<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>'), true);
+    assert.equal(head('<table><thead><tr><td>a</td></tr></thead><tbody><tr><td>1</td></tr></tbody></table>'), true);
+    assert.equal(head('<table><tr><th>a</th><td>b</td></tr><tr><th>1</th><td>2</td></tr></table>'), undefined);
+  });
+  test('a <th> is not bold by itself', () => {
+    assert.equal(parse('<table><tr><th>a</th></tr></table>')[0].table.rows[0][0].blocks[0].inlines[0].marks, 0);
+  });
+  test('the caption becomes a paragraph before the table', () => {
+    assert.deepEqual(shape(parse('<table><caption>Table 1. <b>Sales</b></caption><tr><td>a</td></tr></table>')), [
+      [P, null, [['Table 1. ', 0, null], ['Sales', BOLD, null]]], ['table', [['a']]],
+    ]);
+  });
+});
+
+describe('spreadsheet cells', () => {
+  test('marks, colour and alignment set on the <td> reach its text; the fill does not', () => {
+    const [t] = parse('<google-sheets-html-origin><table><tr>'
+      + '<td style="font-weight:bold;font-style:italic;color:#ff0000;background-color:#ffff00;text-align:right">12</td>'
+      + '<td style="text-align:center;text-decoration:line-through">x<br>y</td><td style="text-align:right"></td></tr></table>');
+    const cells = t.table.rows[0].map((c) => c.blocks);
+    assert.deepEqual(cells[0], [{ kind: P, attrs: { align: 'right' }, inlines: [{ text: '12', marks: BOLD | ITALIC, attrs: { color: '#ff0000' } }] }]);
+    assert.deepEqual(cells[1], [{ kind: P, attrs: { align: 'center' }, inlines: [{ text: `x${SB}y`, marks: STRIKE }] }]);
+    assert.deepEqual(cells[2], []);
+  });
+});
+
+describe('nested lists', () => {
+  const item = (text, indent, kind = BULLET) => ({ kind, inlines: text ? [{ text, marks: 0 }] : [], ...(indent ? { attrs: { indent: String(indent) } } : {}) });
+  test('a list that starts nested is written without an empty wrapper item', () => {
+    const ir = [item('a', 2), item('b', 0)];
+    assert.equal(irToHtml(ir), '<ul><ul><ul><li>a</li></ul></ul><li>b</li></ul>');
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+  test('an <li> holding only a nested list adds no item', () => {
+    assert.deepEqual(parse('<ul><li>\n<ul><li>x</li></ul></li><li>y</li></ul>'), [item('x', 1), item('y', 0)]);
+  });
+  test('an empty item with children stays an item', () => {
+    const ir = [item('', 0), item('x', 1)];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+});
+
+describe('text/plain of a table', () => {
+  test('line breaks and tabs inside a cell do not add rows or columns', () => {
+    const cell = (...texts) => ({ blocks: texts.map((text) => ({ kind: P, inlines: [{ text, marks: 0 }] })) });
+    const ir = [{ kind: TABLE, inlines: [], table: { rows: [[cell(`a${SB}b`), cell('c\td', 'e')], [cell('f'), cell('g')]] } }];
+    assert.equal(irToText(ir), 'a b\tc d e\nf\tg');
+  });
+});
+
 // --- pasting into both backends
 
 const ctxFor = (editor) => ({ editor, index: new ModelIndex(editor), author: 1, now: () => 7 });
@@ -377,18 +489,137 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(ed.blocks(0, ed.blockCount()).filter((b) => b.kind === CELL).map((c) => c.text), ['a', 'b']);
     });
 
-    test('pasting into a table cell pastes inline content only', () => {
+    const oneCell = () => {
       const ed = new WgEditor();
       ed.load('', 0);
       ed.insertTable(0, 1, 2, 0, 0);
-      const cells = () => ed.blocks(0, ed.blockCount()).filter((b) => b.kind === CELL);
-      const cellLeaf = ed.blocks(0, ed.blockCount()).findIndex((b) => b.kind === CELL) + 1;
-      const pos = at(ed, cellLeaf);
-      const before = ed.blockCount();
-      pasteIR(ctxFor(ed), pos, pos, parse('<h1>Big</h1><ul><li>x</li></ul><table><tr><td>t1</td><td>t2</td></tr></table>'));
-      assert.equal(ed.blockCount(), before, 'no blocks added inside or around the table');
-      assert.equal(cells()[0].text, `Big${SB}x${SB}t1\tt2`);
-      assert.equal(ed.blocks(cellLeaf, cellLeaf + 1)[0].kind, P);
+      const cellIdx = ed.blocks(0, ed.blockCount()).findIndex((b) => b.kind === CELL);
+      const cellLeaves = () => {
+        const all = ed.blocks(cellIdx + 1, ed.blockCount());
+        return all.slice(0, all.findIndex((b) => b.kind === CELL)).map((b) => [b.kind, b.text]);
+      };
+      return { ed, pos: at(ed, cellIdx + 1), cellLeaves };
+    };
+
+    test('pasting into a table cell keeps its blocks; only a nested table is flattened', () => {
+      const { ed, pos, cellLeaves } = oneCell();
+      const sel = pasteIR(ctxFor(ed), pos, pos, parse('<h1>Big</h1><ul><li>x</li></ul><table><tr><td>t1</td><td>t2</td></tr><tr><td>t3</td><td></td></tr></table><p>end</p>'));
+      // The mock holds one line per cell, so there the blocks join.
+      assert.deepEqual(cellLeaves(), isCore
+        ? [[H1, 'Big'], [BULLET, 'x'], [P, 't1\tt2'], [P, 't3\t'], [P, 'end']]
+        : [[P, `Big${SB}x${SB}t1\tt2${SB}t3\t${SB}end`]]);
+      assert.equal(ed.blocks(0, ed.blockCount()).filter((b) => b.kind === TABLE).length, 1);
+      const idx = new ModelIndex(ed);
+      assert.equal(sel.head, idx.leafAt(sel.head).start + idx.leafAt(sel.head).len);
+      if (isCore) assert.ok(ed.tablesValid());
+      ed.undo();
+      assert.deepEqual(cellLeaves(), [[P, '']]);
+    });
+
+    test('a one-cell table pasted into a cell is that cell\'s content', () => {
+      const { ed, pos, cellLeaves } = oneCell();
+      pasteIR(ctxFor(ed), pos, pos, parse('<table><tr><td><b>v</b></td></tr></table>'));
+      assert.deepEqual(cellLeaves(), [[P, 'v']]);
+    });
+
+    test('an image pasted into an empty cell is an image there', () => {
+      const { ed, pos, cellLeaves } = oneCell();
+      pasteIR(ctxFor(ed), pos, pos, parse('<img src="https://i.example/p.png" alt="p">'));
+      assert.deepEqual(cellLeaves(), [[P, '![p](https://i.example/p.png)']]);
+    });
+
+    test('an image pasted beside text in a cell', () => {
+      const { ed, pos, cellLeaves } = oneCell();
+      ed.applyEdit(pos, pos, 'ab', 1, 1);
+      pasteIR(ctxFor(ed), pos + 1, pos + 1, parse('<img src="https://i.example/p.png" alt="p">'));
+      // One line cannot hold both, so the mock keeps the picture's name.
+      assert.deepEqual(cellLeaves(), isCore ? [[P, 'a'], [P, '![p](https://i.example/p.png)'], [P, 'b']] : [[P, 'apb']]);
+    });
+
+    test('a paste at the end of a very long cell stays in the cell', { skip: !isCore && 'the mock keeps one line per cell' }, () => {
+      const { ed, pos, cellLeaves } = oneCell();
+      const many = Array.from({ length: 200 }, (_, i) => ({ kind: P, inlines: [{ text: `l${i}`, marks: 0 }] }));
+      const sel = pasteIR(ctxFor(ed), pos, pos, many);
+      pasteIR(ctxFor(ed), sel.head, sel.head, parse('<table><tr><td>t1</td><td>t2</td></tr></table>'));
+      assert.equal(ed.blocks(0, ed.blockCount()).filter((b) => b.kind === TABLE).length, 1);
+      assert.equal(cellLeaves().at(-1)[1], 'l199t1\tt2');
+    });
+
+    const listDoc = (indent) => {
+      const ed = new WgEditor();
+      ed.load('p\nhost\nafter', 0);
+      ed.setBlockKind(at(ed, 1), at(ed, 1), BULLET, 0, 0);
+      if (indent) ed.setBlockAttr(at(ed, 1), at(ed, 1), 'indent', String(indent), 0, 0);
+      return ed;
+    };
+    const nested = '<ul><li>x1</li><li>x2<ul><li>x3</li></ul></li></ul>';
+
+    test('list items pasted into a nested item nest from its level', () => {
+      const ed = listDoc(1);
+      pasteIR(ctxFor(ed), at(ed, 1, 4), at(ed, 1, 4), parse(nested));
+      assert.deepEqual(leaves(ed), [
+        [P, 'p', null], [BULLET, 'hostx1', { indent: '1' }], [BULLET, 'x2', { indent: '1' }], [BULLET, 'x3', { indent: '2' }], [P, 'after', null],
+      ]);
+    });
+
+    test('items copied from a nested level land at the level of the item pasted into', () => {
+      const ed = listDoc(0);
+      pasteIR(ctxFor(ed), at(ed, 1, 4), at(ed, 1, 4), parse('<ul><ul><li>a</li><li>b</li></ul><li>c</li></ul>'));
+      assert.deepEqual(leaves(ed).slice(1, 4), [[BULLET, 'hosta', null], [BULLET, 'b', null], [BULLET, 'c', null]]);
+    });
+
+    test('copied list items start at level 0 and keep their nesting', () => {
+      const ed = new WgEditor();
+      ed.load('a\nb\nc', 0);
+      ed.setBlockKind(at(ed, 0), at(ed, 2), BULLET, 0, 0);
+      ed.setBlockAttr(at(ed, 1), at(ed, 1), 'indent', '1', 0, 0);
+      ed.setBlockAttr(at(ed, 2), at(ed, 2), 'indent', '2', 0, 0);
+      const idx = new ModelIndex(ed);
+      const levels = (ir) => ir.map((b) => b.attrs?.indent ?? '0');
+      assert.deepEqual(levels(rangeToClipIR(idx, at(ed, 1), at(ed, 2, 1))), ['0', '1']);
+      assert.deepEqual(levels(rangeToClipIR(idx, at(ed, 0), at(ed, 2, 1))), ['0', '1', '2']);
+      assert.deepEqual(levels(rangeToClipIR(idx, at(ed, 1), at(ed, 2, 1), { keepIndent: true })), ['1', '2'], 'an export keeps the levels');
+    });
+
+    test('a header row survives paste and copy; its body rows alone carry none', () => {
+      const ed = new WgEditor();
+      ed.load('', 0);
+      pasteIR(ctxFor(ed), at(ed, 0), at(ed, 0), parse('<table><thead><tr><th>h1</th><th>h2</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>'));
+      const t = ed.blocks(0, ed.blockCount()).findIndex((b) => b.kind === TABLE);
+      assert.equal(ed.blocks(t, t + 1)[0].attrs.headerrow, 'true');
+      const idx = new ModelIndex(ed);
+      const leafOf = (text) => idx.rowsBetween(0, ed.blockCount()).find((r) => r.leaf && r.text === text);
+      const cut = (a, b) => rangeToClipIR(idx, leafOf(a).start, leafOf(b).start + 1)[0].table;
+      assert.equal(cut('h1', 'b').headerrow, true);
+      assert.equal(cut('a', 'b').headerrow, undefined);
+      assert.equal(tableRectToClipIR(idx, t, { top: 0, left: 0, bottom: 1, right: 0 })[0].table.headerrow, true);
+      assert.equal(tableRectToClipIR(idx, t, { top: 1, left: 0, bottom: 1, right: 1 })[0].table.headerrow, undefined);
+    });
+
+    test('blank paragraphs around pasted tables stay', () => {
+      const t = (x) => `<table><tr><td>${x}</td></tr></table>`;
+      const top = (html) => {
+        const ed = new WgEditor();
+        ed.load('top\n\nbottom', 0);
+        pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), parse(html));
+        return ed.blocks(0, ed.blockCount()).filter((b) => b.depth === 0).map((b) => (b.kind === TABLE ? 'T' : b.text));
+      };
+      assert.deepEqual(top(`${t(1)}<p><br></p>${t(2)}`), ['top', 'T', '', 'T', '', 'bottom']);
+      assert.deepEqual(top(`${t(1)}${t(2)}`), ['top', 'T', 'T', '', 'bottom']);
+      assert.deepEqual(top(`<p>x</p><p><br></p>${t(1)}<p>mid</p>${t(2)}<p><br></p>`), ['top', 'x', '', 'T', 'mid', 'T', '', 'bottom']);
+    });
+
+    test('a URL is a link only over plain text of one block', () => {
+      const ed = new WgEditor();
+      ed.load('see here\nhttps://old.example\nx', 0);
+      const idx = new ModelIndex(ed);
+      const ask = (a, b, text) => urlToLink(idx, a, b, plainTextToIR(text));
+      assert.equal(ask(at(ed, 0, 4), at(ed, 0, 8), ' https://a.example/x?y=1 '), 'https://a.example/x?y=1');
+      assert.equal(ask(at(ed, 0, 4), at(ed, 0, 4), 'https://a.example'), null, 'nothing is selected');
+      assert.equal(ask(at(ed, 0, 4), at(ed, 0, 8), 'https://a.example and more'), null);
+      assert.equal(ask(at(ed, 0, 4), at(ed, 0, 8), 'javascript:alert(1)'), null);
+      assert.equal(ask(at(ed, 1), at(ed, 1, 19), 'https://new.example'), null, 'a selected URL is replaced');
+      assert.equal(ask(at(ed, 0, 4), at(ed, 2, 1), 'https://a.example'), null, 'several blocks are replaced');
     });
 
     test('the whole Docs fixture pastes and copies back the same', { skip: !isCore && 'the mock keeps one line per cell' }, () => {
@@ -439,13 +670,16 @@ for (const { name, WgEditor } of backends) {
 }
 
 describe('flattenToBlock', () => {
-  test('blocks join with line breaks, cells with tabs, images drop', () => {
+  test('blocks join with line breaks, cells with tabs, an image leaves its name', () => {
     const b = flattenToBlock([
       { kind: H1, inlines: [{ text: 'a', marks: BOLD }] },
       { kind: P, inlines: [], image: { src: 'https://x/y.png', alt: '' } },
+      { kind: P, inlines: [], image: { src: 'https://x/z.png', alt: 'pic' } },
       { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [{ kind: P, inlines: [{ text: 'c', marks: 0 }] }] }, { blocks: [], covered: true }, { blocks: [{ kind: P, inlines: [{ text: 'd', marks: 0 }] }] }]] } },
     ]);
-    assert.deepEqual(b, { kind: undefined, inlines: [{ text: 'a', marks: BOLD }, { text: `${SB}c\td`, marks: 0 }] });
+    assert.deepEqual(b, { kind: undefined, inlines: [
+      { text: 'a', marks: BOLD }, { text: SB, marks: 0 }, { text: 'pic', marks: 0, attrs: { link: 'https://x/z.png' } }, { text: `${SB}c\td`, marks: 0 },
+    ] });
   });
 });
 

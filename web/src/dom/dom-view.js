@@ -18,7 +18,7 @@ import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
 import { CellSelection } from './cell-selection.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
-import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
+import { pasteIR, rangeToClipIR, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { computeIslandCharRange } from '../view.js';
@@ -628,7 +628,16 @@ export class DomView {
 
   _insertDataTransfer(dt, from, to, fallbackText, plain = false) {
     const asPlain = plain || pastesAsPlain(this.index, from);
-    const { ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText });
+    let ir;
+    let files = [];
+    try {
+      ({ ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
+    } catch (err) {
+      // The browser's own paste is already prevented, so a parser bug must
+      // not also lose the text.
+      console.error('Paste: could not read the HTML, using the plain text', err);
+      ir = plainTextToIR(dt?.getData('text/plain') || fallbackText);
+    }
     if (files.length) {
       this.cells.beforePaste();
       this._insertImageFiles(files);
@@ -636,7 +645,19 @@ export class DomView {
     }
     if (!ir.length) return;
     if (pasteIntoCells(this, ir)) return;
-    if (this.cells.beforePaste()) ({ from, to } = this._range());
+    if (this.cells.beforePaste()) {
+      ({ from, to } = this._range());
+    } else {
+      // Mod-Shift-V replaces the text instead.
+      const link = asPlain ? null : urlToLink(this.index, from, to, ir);
+      if (link) {
+        this._run((ctx) => {
+          ctx.editor.setMarkAttr(from, to, 'link', link, ctx.author, ctx.now());
+          return { anchor: from, head: to };
+        }, 'paste');
+        return;
+      }
+    }
     this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
   }
 

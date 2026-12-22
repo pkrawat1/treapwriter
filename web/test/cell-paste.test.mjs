@@ -23,6 +23,11 @@ test('clipMatrix splits tab and newline separated text', () => {
   assert.deepEqual(text(m), [['a', 'b'], ['c', '', 'd']]);
 });
 
+test('clipMatrix takes a tab in rich text as text', () => {
+  const m = clipMatrix([{ kind: 0, inlines: [{ text: 'a\tb', marks: 0 }] }]);
+  assert.deepEqual(text(m), [['a\tb']]);
+});
+
 test('clipMatrix reads an HTML table and rejects mixed content', () => {
   const t = clipMatrix(parseClipboardHtml('<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>'));
   assert.equal(t.fromTable, true);
@@ -96,6 +101,109 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(texts()[0], ['A1', 'A2', 'A3']);
   });
 }
+
+const T = (rows) => parseClipboardHtml(`<table>${rows.map((r) => `<tr>${r.map((c) => (c.startsWith('<') ? c : `<td>${c}</td>`)).join('')}</tr>`).join('')}</table>`);
+
+function selectRect(ed, view, top, left, bottom, right) {
+  const g = ed.tableAt(tablePos(ed));
+  const [a, h] = [cellAtSlot(g, top, left), cellAtSlot(g, bottom, right)];
+  const rect = cellRect(g, a, h);
+  view.cells.state = () => ({ grid: g, rect, cells: cellsInRect(g, rect), a, h });
+}
+
+function caretIn(ed, view, r, c) {
+  const p = cellAtSlot(ed.tableAt(tablePos(ed)), r, c).pos;
+  view.sel = { anchor: p, head: p };
+}
+
+// Text and spans of every cell, by row.
+function layout({ ed, index }) {
+  const t = ed.tableAt(tablePos(ed));
+  return t.rows.map((r, ri) => t.cells.filter((c) => c.row === ri).map((c) => {
+    const { from, to } = cellContent(index, c);
+    const s = ed.text(from, to);
+    return c.rowspan > 1 || c.colspan > 1 ? `${s}:${c.rowspan}x${c.colspan}` : s;
+  }));
+}
+
+for (const { name, WgEditor } of backends) {
+  test(`[${name}] a clip repeats over a larger selection`, () => {
+    const s = setup(WgEditor);
+    selectRect(s.ed, s.view, 0, 0, 2, 2);
+    pasteIntoCells(s.view, plainTextToIR('1\t2\n3\t4'));
+    assert.deepEqual(s.texts(), [['1', '2', '1'], ['3', '4', '3'], ['1', '2', '1']]);
+    s.ed.undo();
+    assert.deepEqual(s.texts()[0], ['A1', 'A2', 'A3'], 'one undo step');
+  });
+
+  test(`[${name}] a clip larger than the selection one way repeats the other way`, () => {
+    const s = setup(WgEditor);
+    selectRect(s.ed, s.view, 0, 0, 1, 0);
+    pasteIntoCells(s.view, plainTextToIR('1\t2'));
+    assert.deepEqual(s.texts(), [['1', '2', 'A3'], ['1', '2', 'B3'], ['C1', 'C2', 'C3']]);
+  });
+
+  test(`[${name}] rich text over a cell selection fills each cell with all of it`, () => {
+    const s = setup(WgEditor);
+    selectRect(s.ed, s.view, 0, 0, 0, 1);
+    pasteIntoCells(s.view, parseClipboardHtml('<h2>h</h2><p>p</p>'));
+    const g = s.ed.tableAt(tablePos(s.ed));
+    for (const c of [0, 1]) {
+      const { from, to } = cellContent(s.index, cellAtSlot(g, 0, c));
+      const got = s.index.leavesIn(from, to).map((r) => [r.kind, r.text]);
+      assert.deepEqual(got, name === 'wasm' ? [[2, 'h'], [0, 'p']] : [[0, 'h\u2028p']]);
+    }
+    assert.equal(s.texts()[0][2], 'A3');
+  });
+}
+
+const core = backends.find((b) => b.name === 'wasm');
+const merged = { skip: !core && 'wasm build missing' };
+
+test('[wasm] merged cells under a pasted grid split, so no value is lost', merged, () => {
+  const s = setup(core.WgEditor);
+  s.ed.tableMergeCells(tablePos(s.ed), 0, 0, 0, 1, 1, 0);
+  caretIn(s.ed, s.view, 0, 0);
+  pasteIntoCells(s.view, T([['p', 'q', 'r'], ['s', 't', 'u']]));
+  assert.deepEqual(layout(s), [['p', 'q', 'r'], ['s', 't', 'u'], ['C1', 'C2', 'C3']]);
+  assert.ok(s.ed.tablesValid());
+  s.ed.undo();
+  assert.match(layout(s)[0][0], /:1x2$/, 'undo brings the merge back');
+});
+
+test('[wasm] a merged cell crossing the edge of the paste splits and keeps its text', merged, () => {
+  const s = setup(core.WgEditor);
+  s.ed.tableMergeCells(tablePos(s.ed), 0, 1, 2, 1, 1, 0);
+  caretIn(s.ed, s.view, 1, 0);
+  pasteIntoCells(s.view, T([['p', 'q']]));
+  const got = layout(s);
+  assert.deepEqual(got[1], ['p', 'q', 'B3']);
+  assert.match(got[0][1], /^A2/);
+  assert.deepEqual(got[2], ['C1', '', 'C3']);
+});
+
+test('[wasm] source spans are kept, clipped at the edge of the selection', merged, () => {
+  const s = setup(core.WgEditor);
+  caretIn(s.ed, s.view, 0, 0);
+  const clip = T([['<td colspan="2">wide</td>'], ['a', '<td rowspan="2">tall</td>'], ['b']]);
+  pasteIntoCells(s.view, clip);
+  assert.deepEqual(layout(s), [['wide:1x2', 'A3'], ['a', 'tall:2x1', 'B3'], ['b', 'C3']]);
+  assert.ok(s.ed.tablesValid());
+
+  const r = setup(core.WgEditor);
+  selectRect(r.ed, r.view, 0, 0, 1, 2);
+  pasteIntoCells(r.view, T([['<td colspan="2">w</td>']]));
+  assert.deepEqual(layout(r), [['w:1x2', 'w'], ['w:1x2', 'w'], ['C1', 'C2', 'C3']]);
+});
+
+test('[wasm] an empty source cell empties a formatted target cell', merged, () => {
+  const s = setup(core.WgEditor);
+  const c = cellAtSlot(s.ed.tableAt(tablePos(s.ed)), 0, 1);
+  s.ed.setBlockKind(c.pos, c.pos, 9, 1, 0);
+  caretIn(s.ed, s.view, 0, 0);
+  pasteIntoCells(s.view, T([['<td colspan="2">w</td>'], ['x', '']]));
+  assert.deepEqual(layout(s).slice(0, 2), [['w:1x2', 'A3'], ['x', '', 'B3']], 'no stray bullet joined the merge');
+});
 
 test('a remote change keeps the cell-selection flag on history records', () => {
   const h = new SelectionHistory();

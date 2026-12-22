@@ -250,10 +250,13 @@ export class ModelIndex {
   // Index of the CELL entry holding `row`, or -1 at top level.
   cellOf(row) {
     if (row.depth === 0) return -1;
-    const blocks = this.editor.blocks(Math.max(0, row.idx - 64), row.idx);
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      const b = blocks[i];
-      if (b.depth < row.depth) return b.kind === CELL ? row.idx - (blocks.length - i) : -1;
+    for (let hi = row.idx; hi > 0;) {
+      const lo = Math.max(0, hi - 64);
+      const blocks = this.editor.blocks(lo, hi);
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        if (blocks[i].depth < row.depth) return blocks[i].kind === CELL ? lo + i : -1;
+      }
+      hi = lo;
     }
     return -1;
   }

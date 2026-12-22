@@ -8,7 +8,8 @@ import { findFreshTable } from './plugins/table-ops.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
-  cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl,
+  cleanBlockAttrs, cleanInlineAttrs, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
+  isListKind, indentOf, shiftIndent,
 } from './clipboard-ir.js';
 
 const endOf = (row) => row.start + row.len;
@@ -148,8 +149,9 @@ function readTable(index, tableIdx) {
     }
   }
   const table = { rows: grid };
-  const cw = cleanBlockAttrs(attrs[0], ['colwidths']);
-  if (cw) table.colwidths = cw.colwidths;
+  const own = cleanBlockAttrs(attrs[0], ['colwidths', 'headerrow']);
+  if (own?.colwidths) table.colwidths = own.colwidths;
+  if (own?.headerrow === 'true') table.headerrow = true;
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
 }
 
@@ -160,6 +162,7 @@ function readTable(index, tableIdx) {
 export function tableRectToClipIR(index, tableIdx, rect) {
   const { block } = readTable(index, tableIdx);
   const t = block.table;
+  if (rect.top > 0) delete t.headerrow;
   t.rows = t.rows.slice(rect.top, rect.bottom + 1).map((row) => row.slice(rect.left, rect.right + 1));
   if (t.colwidths) {
     const ws = t.colwidths.split(',');
@@ -188,8 +191,10 @@ function tableIdxOf(index, row) {
 // Clipboard IR for [from, to). Text outside tables copies block by block,
 // clipped at the ends. A selection inside one cell copies as that text; one
 // that reaches across cells or out of a table copies the rows it touches,
-// whole, as a table.
-export function rangeToClipIR(index, from, to) {
+// whole, as a table. List levels come out relative to the least nested item
+// copied, so items taken from deep in a list paste as a list of their own;
+// `keepIndent` is for a reader that wants the document as it is.
+export function rangeToClipIR(index, from, to, { keepIndent = false } = {}) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
   const editor = index.editor;
@@ -219,6 +224,7 @@ export function rangeToClipIR(index, from, to) {
           lastRow = rowOf.get(leaves[k].idx) ?? lastRow;
         }
         block.table.rows = block.table.rows.slice(first, lastRow + 1);
+        if (first > 0) delete block.table.headerrow;
         out.push(block);
         continue;
       }
@@ -237,12 +243,14 @@ export function rangeToClipIR(index, from, to) {
       delete out[0].attrs;
     }
   }
-  return out;
+  const levels = keepIndent ? [] : out.filter((b) => isListKind(b.kind)).map(indentOf);
+  const base = levels.length ? Math.min(...levels) : 0;
+  return base ? out.map((b) => (isListKind(b.kind) ? shiftIndent(b, -base) : b)) : out;
 }
 
 // --- paste
 
-function setKindAndAttrs(ctx, pos, kind, attrs) {
+export function setKindAndAttrs(ctx, pos, kind, attrs) {
   const { editor } = ctx;
   const idx = editor.blockAt(pos);
   const [cur] = editor.blocks(idx, idx + 1);
@@ -304,6 +312,10 @@ function pasteFlow(ctx, from, to, blocks) {
   const hostAttrs = { ...(hostEntry.attrs ?? {}) };
   if (hostKind === TASK) hostAttrs.checked = 'false';
   const hostEmpty = from === host.start && to >= endOf(host) && !host.atom;
+  // Pasted into a list, items nest from the level of the item they land in.
+  const firstItem = isListKind(hostKind) ? blocks.find((b) => isListKind(b.kind)) : null;
+  const shift = firstItem ? indentOf(hostEntry) - indentOf(firstItem) : 0;
+  if (shift) blocks = blocks.map((b) => (isListKind(b.kind) ? shiftIndent(b, shift) : b));
   const n = blocks.length;
   const texts = blocks.map(blockText);
   editor.applyEdit(from, to, texts.join('\n'), ctx.author, ctx.now(), 0, {});
@@ -387,6 +399,7 @@ function insertTableBefore(ctx, before, table) {
   editor.insertTable(at, rows, cols, ctx.author, ctx.now());
   const { tableIdx, model } = findFreshTable(editor, at, rows, cols, 'paste');
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
+  if (canAttrAt && table.headerrow) editor.setBlockAttrAt(tableIdx, 'headerrow', 'true', ctx.author, ctx.now());
   if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
   const cells = [];
   const spans = [];
@@ -406,8 +419,7 @@ function insertTableBefore(ctx, before, table) {
   for (let k = cells.length - 1; k >= 0; k--) {
     const { abs, blocks } = cells[k];
     const [leaf] = editor.blocks(abs + 1, abs + 2);
-    const content = index.model === 'newline' ? [flattenToBlock(blocks)] : blocks.filter((b) => !b.table);
-    pasteFlow(ctx, leaf.pos, leaf.pos, content);
+    pasteFlow(ctx, leaf.pos, leaf.pos, blocksForCell(index, blocks, true));
   }
   // A core with native merges lays spans out as HTML does, with no cell in a
   // covered slot, so the covered placeholders are merged away. Spans are set
@@ -466,14 +478,20 @@ function pasteTable(ctx, pos, table) {
 }
 
 // Everything as one run of inline content: blocks joined by line breaks,
-// table cells by tabs. What a paste into a table cell gets.
+// table cells by tabs. An image leaves its name, linked where it can be.
 export function flattenToBlock(ir) {
   const inlines = [];
   const lineBreak = () => {
     if (inlines.length) pushInline(inlines, SOFT_BREAK, 0, null);
   };
   for (const b of ir) {
-    if (b.image) continue;
+    if (b.image) {
+      const link = safeLink(b.image.src);
+      const name = safeAlt(b.image.alt);
+      if (name) lineBreak();
+      pushInline(inlines, name, 0, link ? { link } : null);
+      continue;
+    }
     if (b.table) {
       for (const row of b.table.rows) {
         lineBreak();
@@ -491,6 +509,49 @@ export function flattenToBlock(ir) {
   return { kind: undefined, inlines };
 }
 
+// `ir` as blocks a table cell can hold. The core's cells hold any flow
+// block, so only a nested table changes: each row becomes a line of its
+// cells joined by tabs, and a row of one cell that cell's own blocks. A mock
+// cell is one line: `whole` says the paste is all it will hold, the one case
+// where that line can be an image.
+function blocksForCell(index, ir, whole) {
+  if (index.model === 'newline') return whole && ir.length === 1 && ir[0].image ? ir : [flattenToBlock(ir)];
+  const out = [];
+  for (const b of ir) {
+    if (!b.table) {
+      out.push(b);
+      continue;
+    }
+    for (const row of b.table.rows) {
+      const cells = row.filter((c) => !c.covered);
+      if (cells.length === 1) {
+        out.push(...blocksForCell(index, cells[0].blocks, whole));
+        continue;
+      }
+      const isText = (x) => !x.image;
+      const line = { ...b, table: { rows: [cells.map((c) => ({ ...c, blocks: c.blocks.filter(isText) }))] } };
+      out.push({ kind: PARAGRAPH, inlines: flattenToBlock([line]).inlines });
+      for (const c of cells) out.push(...c.blocks.filter((x) => x.image));
+    }
+  }
+  return out;
+}
+
+// The URL a paste over selected text should link that text to, or null when
+// the paste should replace it: the clipboard holds more than one URL, or the
+// selection is itself a URL, code, an image, or more than one block.
+export function urlToLink(index, from, to, ir) {
+  if (from > to) [from, to] = [to, from];
+  if (from === to || ir.length !== 1 || !ir[0].inlines || ir[0].image || ir[0].table) return null;
+  if (typeof index.editor.setMarkAttr !== 'function') return null;
+  const url = safeLink(blockText(ir[0]));
+  if (!url || /\s/.test(url)) return null;
+  const leaf = index.leafAt(from);
+  if (!leaf || leaf.atom || leaf.kind === CODE || from < leaf.start || to > endOf(leaf)) return null;
+  const selected = leaf.text.slice(from - leaf.start, to - leaf.start);
+  return !selected.trim() || safeLink(selected) ? null : url;
+}
+
 // Pastes IR over [from, to) as one undo step and returns the caret after
 // it, for DomView._run. `ctx` is the view's command context.
 export function pasteIR(ctx, from, to, ir) {
@@ -501,30 +562,40 @@ export function pasteIR(ctx, from, to, ir) {
     [from, to] = expandAtoms(index, from, to);
     const host = index.leafAt(from);
     if (!host) return null;
-    // Inside a table cell only inline content goes in: block structure
-    // and tables there would reshape the table.
-    if (host.depth > 0 && index.cellOf(host) !== -1) {
-      const block = flattenToBlock(ir);
-      if (!block.inlines.length && from === to) return null;
-      return caretAt(pasteFlow(ctx, from, to, [block]));
+    const cell = host.depth > 0 ? index.cellOf(host) : -1;
+    if (cell !== -1) {
+      const blocks = blocksForCell(index, ir, from === host.start && to >= endOf(host));
+      if (!blocks.length || (blocks.length === 1 && !blockText(blocks[0]) && from === to)) return null;
+      // Over a selection that leaves the cell, line breaks in the new text
+      // would fall between cells.
+      const end = to > endOf(host) ? index.leafAt(to) : host;
+      if (index.cellOf(end) !== cell) {
+        editor.applyEdit(from, to, '', ctx.author, ctx.now(), 0);
+        to = from;
+      }
+      return caretAt(pasteFlow(ctx, from, to, blocks));
     }
     if (!ir.some((b) => b.table)) return caretAt(pasteFlow(ctx, from, to, ir.filter((b) => b.inlines || b.image)));
     let pos = from;
     if (to > from) editor.applyEdit(from, to, '', ctx.author, ctx.now(), 0);
     let flow = [];
-    const flushFlow = () => {
+    const flushFlow = (beforeTable) => {
+      // A table takes the place of the empty paragraph the caret is in, so
+      // a pasted blank line before it needs another one to give up.
+      const last = flow[flow.length - 1];
+      if (beforeTable && last && !blockText(last)) flow.push(EMPTY());
       if (flow.length) pos = pasteFlow(ctx, pos, pos, flow);
       flow = [];
     };
     for (const b of ir) {
       if (b.table && b.table.rows.length && b.table.rows[0].length) {
-        flushFlow();
+        flushFlow(true);
         pos = pasteTable(ctx, pos, b.table);
       } else if (!b.table) {
         flow.push(b);
       }
     }
-    flushFlow();
+    flushFlow(false);
     return caretAt(pos);
   });
 }

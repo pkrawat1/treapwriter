@@ -119,6 +119,55 @@ def html_table_paste_fills_from_the_caret_cell(ed):
 
 
 @test
+def clip_repeats_over_a_larger_selection(ed):
+    ed.open()
+    fill(ed)
+    ed.js("""(() => {
+      const e = wg.editor, at = wg.view.leaves.find((r) => r.text === 'Name').start;
+      e.tableInsertRow(at, 2, true, 1, 0);
+      e.tableInsertColumn(at, 2, true, 1, 0);
+      const g = e.tableAt(at);
+      const last = g.cells.find((c) => c.row === 3 && c.col === 3);
+      e.applyEdit(last.pos, last.pos, 'end', 1, 0);
+      wg.view.refresh();
+    })()""")
+    select_cells(ed, 'Name', 'end')
+    eq(len(selected(ed)), 16)
+    paste(ed, html=html_table([['1', '2'], ['3', '4']]), text='1\t2\n3\t4')
+    eq(grid(ed), [['1', '2', '1', '2'], ['3', '4', '3', '4'], ['1', '2', '1', '2'], ['3', '4', '3', '4']])
+    eq(len(selected(ed)), 16, 'the pasted cells stay selected')
+    ed.press('Mod+z')
+    eq(grid(ed)[1], ['b1', 'b2', 'b3', ''], 'one undo step')
+
+
+@test(backends=['wasm'])
+def grid_over_merged_cells_loses_nothing(ed):
+    """Merges are a core feature; the mock has none."""
+    ed.open()
+    fill(ed)
+    ed.js("""(() => {
+      wg.editor.tableMergeCells(wg.view.leaves.find((r) => r.text === 'b1').start, 1, 0, 1, 1, 1, 0);
+      wg.view.refresh();
+    })()""")
+    eq(grid(ed)[1], ['b1|b2', 'b3'])
+    ed.caret('b1', 0)
+    paste(ed, html=html_table([['p', 'q', 'r'], ['s', 't', 'u']]), text='p\tq\tr\ns\tt\tu')
+    eq(grid(ed), [['Name', 'Role', 'Notes'], ['p', 'q', 'r'], ['s', 't', 'u']])
+    ed.press('Mod+z')
+    eq(grid(ed)[1], ['b1|b2', 'b3'], 'undo brings the merge back')
+
+
+@test(backends=['wasm'])
+def pasted_spans_are_kept(ed):
+    ed.open()
+    fill(ed)
+    ed.caret('b1', 0)
+    paste(ed, html='<table><tr><td colspan="2">wide</td></tr><tr><td>x</td><td>y</td></tr></table>', text='wide\t\nx\ty')
+    eq(grid(ed), [['Name', 'Role', 'Notes'], ['wide', 'b3'], ['x', 'y', 'c3']])
+    eq(ed.js("[...document.querySelectorAll('#editor td')].find((td) => td.textContent === 'wide').colSpan"), 2)
+
+
+@test
 def plain_text_without_tabs_stays_in_the_caret_cell(ed):
     ed.open()
     fill(ed)

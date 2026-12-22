@@ -26,6 +26,8 @@ COPY = """() => {
   return { html: dt.getData('text/html'), text: dt.getData('text/plain') };
 }"""
 
+CUT = COPY.replace("'copy'", "'cut'")
+
 # A 1x1 PNG.
 PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -147,15 +149,205 @@ def paste_in_code_block_is_plain(ed):
     eq(ed.js("document.querySelectorAll('#editor pre em').length"), 0)
 
 
+def cell_leaves(ed, text):
+    """[kind, text] of every block in the cell holding the leaf `text`."""
+    return ed.js("""(t) => {
+      const e = wg.editor;
+      const g = e.tableAt(wg.view.leaves.find((r) => r.text.startsWith(t)).start);
+      const all = e.blocks(0, e.blockCount());
+      const at = wg.view.leaves.find((r) => r.text.startsWith(t)).idx;
+      const c = g.cells.filter((c) => c.index < at).pop();
+      const out = [];
+      for (let i = c.index + 1; i < all.length && all[i].depth > all[c.index].depth; i++) out.push([all[i].kind, all[i].text]);
+      return out;
+    }""", text)
+
+
 @test
-def paste_into_table_cell_is_inline_only(ed):
+def paste_into_table_cell_keeps_blocks(ed):
+    ed.open()
+    tables = ed.js("document.querySelectorAll('#editor table').length")
+    ed.caret('Role', None)
+    paste(ed, '<p>T</p><h2>head</h2><ul><li>a</li></ul><table><tr><td>c1</td><td>c2</td></tr></table>', 'T\na')
+    if ed.backend == 'mock':
+        # A mock cell is one line.
+        eq(ed.leaf('Role')['text'], 'RoleT\u2028head\u2028a\u2028c1\tc2')
+    else:
+        eq(cell_leaves(ed, 'Role'), [[0, 'RoleT'], [2, 'head'], [9, 'a'], [0, 'c1\tc2']])
+        eq(ed.js("['h2', 'li'].map((t) => document.querySelectorAll(`#editor td ${t}`).length)"), [1, 1])
+    eq(ed.js("document.querySelectorAll('#editor table').length"), tables, 'the pasted table is flattened')
+    ed.press('Mod+z')
+    eq(ed.leaf('Role')['text'], 'Role', 'one undo step')
+
+
+@test
+def image_pasted_into_a_table_cell_shows_there(ed):
+    ed.open()
+    cell = ed.js("""(() => {
+      const g = wg.editor.tableAt(wg.view.leaves.find((r) => r.text === 'Name').start);
+      return g.cells.filter((c) => c.row === 1).map((c) => c.pos);
+    })()""")
+    ed.select(cell[1], cell[1])
+    n = ed.js("document.querySelectorAll('#editor td img').length")
+    ed.js("""(a) => {
+      const dt = (%s)(a);
+      document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""" % MAKE_FILE, {'b64': PIXEL, 'name': 'pixel.png'})
+    ed.page.wait_for_function("document.querySelectorAll('#editor td img').length === %d" % (n + 1), timeout=5000)
+    ed.press('Mod+z')
+    eq(ed.js("document.querySelectorAll('#editor td img').length"), n)
+    ed.select(cell[0], cell[0])
+    paste(ed, f'<img src="data:image/png;base64,{PIXEL}" alt="inline">')
+    eq(ed.js("document.querySelectorAll('#editor td img').length"), n + 1, 'an <img> in HTML too')
+
+
+@test
+def code_block_survives_select_all_cut_and_paste(ed):
+    ed.open()
+    end_paragraph(ed)
+    paste(ed, "<p>above</p><pre><code class='language-js'>const a = 1;\n  if (a) b();\n\n}</code></pre><p>below</p>", 'plain')
+    want = [[0, 'above', None], [8, 'const a = 1;', 'js'], [8, '  if (a) b();', 'js'], [8, '', 'js'], [8, '}', 'js'], [0, 'below', None]]
+    tail = """(n) => {
+      const e = wg.editor;
+      return e.blocks(e.blockCount() - n, e.blockCount()).map((b) => [b.kind, b.text, b.attrs?.lang ?? null]);
+    }"""
+    eq(ed.js(tail, len(want)), want, 'pasted from a page')
+    ed.press('Mod+a')
+    data = ed.js(CUT)
+    eq(ed.texts(), [''], 'cut empties the document')
+    paste(ed, data['html'], data['text'])
+    eq(ed.js(tail, len(want)), want, 'and back from our own clipboard')
+
+
+@test
+def code_only_document_keeps_its_language_through_cut_and_paste(ed):
+    ed.open()
+    ed.press('Mod+a')
+    ed.js('wg.view.focus()')
+    ed.press('Mod+a')
+    ed.press('Backspace')
+    ed.js("wg.editor.setBlockKind(wg.view.leaves[0].start, wg.view.leaves[0].start, 0, 1, 0); wg.view.refresh()")
+    paste(ed, "<pre><code class='language-js'>let x;\nlet y;</code></pre>", 'plain')
+    ed.press('Mod+a')
+    data = ed.js(CUT)
+    paste(ed, data['html'], data['text'])
+    got = ed.js("wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.text, b.attrs?.lang ?? null])")
+    eq(got, [[8, 'let x;', 'js'], [8, 'let y;', 'js']])
+
+
+@test
+def paste_falls_back_to_text_when_the_html_reader_throws(ed):
+    ed.open()
+    end_paragraph(ed)
+    ed.js("() => { DOMParser.prototype.parseFromString = () => { throw new Error('test: parser bug'); }; }")
+    paste(ed, '<p>rich</p>', 'one\ntwo')
+    eq(ed.texts()[-2:], ['one', 'two'])
+
+
+@test
+def own_copy_keeps_every_space_and_tab(ed):
+    ed.open()
+    start = end_paragraph(ed)
+    text = '  lead  two   three\ttabbed '
+    ed.js("(a) => { wg.editor.applyEdit(a.pos, a.pos, a.text, 1, 0); wg.view.refresh(); }", {'pos': start, 'text': text})
+    ed.select(start, start + len(text))
+    data = ed.js(COPY)
+    eq(data['text'], text)
+    assert '\u00a0' in data['html'] and '<span style="white-space:pre">\t</span>' in data['html'], data['html']
+    ed.select(start + len(text), start + len(text))
+    ed.press('Enter')
+    paste(ed, data['html'], data['text'])
+    eq(ed.texts()[-2:], [text, text])
+
+
+@test
+def header_row_and_caption_survive(ed):
+    ed.open()
+    end_paragraph(ed)
+    paste(ed, '<table><caption>Table 1</caption><thead><tr><th>h1</th><th>h2</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>')
+    texts = ed.texts()
+    eq(texts[-6:], ['Table 1', 'h1', 'h2', 'a', 'b', ''])
+    last = "[...document.querySelectorAll('#editor table')].pop()"
+    eq(ed.js(f"{last}.dataset.headerRow"), 'true')
+    a, b = ed.leaf('h1'), ed.leaf('b')
+    ed.select(a['start'], b['start'] + b['len'])
+    data = ed.js(COPY)
+    assert '<thead><tr><th scope="col"' in data['html'], data['html']
+    n = ed.js("document.querySelectorAll('#editor table').length")
+    ed.js("(() => { const l = wg.view.leaves; const r = l[l.length - 1]; wg.view.setSelection(r.start, r.start); })()")
+    paste(ed, data['html'], data['text'])
+    eq(ed.js("document.querySelectorAll('#editor table').length"), n + 1)
+    eq(ed.js(f"{last}.dataset.headerRow"), 'true', 'our own header row comes back')
+
+
+@test
+def sheets_cell_formatting_reaches_the_text(ed):
+    ed.open()
+    end_paragraph(ed)
+    paste(ed, '<google-sheets-html-origin><table><tbody><tr>'
+              '<td style="font-weight:bold;font-style:italic;color:#ff0000;background-color:#ffff00;text-align:right">s1</td>'
+              '<td>s2</td></tr></tbody></table>', 's1\ts2')
+    row = ed.js("(i) => { const b = wg.editor.blocks(i, i + 1)[0]; return [b.spans[0][2], b.spans[0][3] ?? null, b.attrs?.align ?? null]; }", ed.leaf('s1')['idx'])
+    # A mock cell holds inline content only, so it has no alignment.
+    eq(row, [3, {'color': '#ff0000'}, 'right' if ed.backend == 'wasm' else None])
+    eq(ed.js("(i) => wg.editor.blocks(i, i + 1)[0].spans[0][2]", ed.leaf('s2')['idx']), 0)
+
+
+@test
+def pasted_list_nests_from_the_item_it_lands_in(ed):
+    ed.open()
+    r = ed.leaf('Bullets group')
+    ed.js("(p) => { wg.editor.setBlockAttr(p, p, 'indent', '1', 1, 0); wg.view.refresh(); }", r['start'])
+    ed.caret('Bullets group', None)
+    paste(ed, '<ul><li>x1</li><li>x2<ul><li>x3</li></ul></li></ul>', 'x')
+    level = lambda t: ed.js("(i) => wg.editor.blocks(i, i + 1)[0].attrs?.indent ?? '0'", ed.leaf(t)['idx'])
+    eq([level('Bullets group'), level('x2'), level('x3')], ['1', '1', '2'])
+    # Copying the two nested items brings no empty wrapper bullet.
+    a, b = ed.leaf('x2'), ed.leaf('x3')
+    ed.select(a['start'], b['start'] + b['len'])
+    data = ed.js(COPY)
+    eq(data['html'].split('>', 1)[1], '<ul><li>x2<ul><li>x3</li></ul></li></ul>')
+    eq(data['text'], '- x2\n  - x3')
+    n = len(ed.leaves())
+    end_paragraph(ed)
+    paste(ed, data['html'], data['text'])
+    eq([(k, t) for k, t, _ in ed.leaves()[n:]], [(9, 'x2'), (9, 'x3')])
+
+
+@test
+def url_over_selected_text_links_it(ed):
+    ed.open()
+    r = ed.leaf('Numbered items')
+    ed.select(r['start'], r['start'] + 8)
+    paste(ed, text='https://example.com/a')
+    eq(ed.leaf('Numbered items')['text'], r['text'], 'the text stays')
+    link = "[...document.querySelectorAll('#editor li a')].map((a) => [a.textContent, a.getAttribute('href')])"
+    eq(ed.js(link), [['Numbered', 'https://example.com/a']])
+    ed.press('Mod+z')
+    eq(ed.js(link), [], 'one undo step')
+    ed.select(r['start'], r['start'] + 8)
+    paste(ed, text='not a link')
+    assert ed.leaf('not a link items')
+
+
+@test
+def blank_paragraph_between_pasted_tables_stays(ed):
     ed.open()
     n = len(ed.leaves())
+    end_paragraph(ed)
+    paste(ed, '<table><tr><td>t1</td></tr></table><p><br></p><table><tr><td>t2</td></tr></table>')
+    eq(ed.leaves()[n:], [[0, 't1', 3], [0, '', 0], [0, 't2', 3], [0, '', 0]])
+
+
+@test
+def line_break_in_a_cell_keeps_the_text_copy_a_grid(ed):
+    ed.open()
     ed.caret('Role', None)
-    paste(ed, '<h1>T</h1><ul><li>a</li></ul><table><tr><td>c1</td><td>c2</td></tr></table>', 'T\na')
-    eq(len(ed.leaves()), n, 'no block was added')
-    eq(ed.leaf('Role')['text'], 'RoleT\u2028a\u2028c1\tc2')
-    eq(ed.js("document.querySelectorAll('#editor td h1, #editor td ul, #editor td table').length"), 0)
+    ed.press('Shift+Enter')
+    ed.type('x')
+    a, b = ed.leaf('Name'), ed.leaf('Notes')
+    ed.select(a['start'], b['start'] + b['len'])
+    eq(ed.js(COPY)['text'], 'Name\tRole x\tNotes')
 
 
 @test

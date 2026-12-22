@@ -1,14 +1,15 @@
 // Paste that spreads over table cells like Google Docs and Sheets: a block
 // of tab/newline separated text or an HTML table fills cells from a top-left
-// cell, growing the table through the native row and column ops, and one
-// value pasted over a multi-cell selection fills every selected cell. The
+// cell, growing the table through the native row and column ops, and repeats
+// over a larger cell selection; one value fills every selected cell. The
 // whole thing is one undo step, and undo brings the cell selection back.
 import { cellContent, cellAtSlot, tableHere, cellHolding } from './table-grid.js';
+import { canMerge } from './table-commands.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
-import { pasteIR } from '../clipboard-paste.js';
+import { pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { withUndoGroup } from '../undo-group.js';
-import { pushInline } from '../clipboard-ir.js';
+import { PARAGRAPH, pushInline } from '../clipboard-ir.js';
 
 // Pasting a million-row sheet would spend minutes in table ops; the rest
 // is dropped, as the clipboard already holds far more than a table can show.
@@ -18,9 +19,10 @@ const MAX_COLS = 50;
 const hasContent = (blocks) => blocks.some((b) => b.image || (b.inlines && b.inlines.some((r) => r.text)));
 
 // IR to rows of cells. Each cell is a list of IR blocks, or null for a slot
-// a merged cell covers (left alone). `fromTable` tells an HTML table from
-// text that happens to contain tabs. Null when the IR is not a grid: a table
-// mixed with other content, or several tables.
+// a merged cell covers. `spans` lists the merged cells. `fromTable` tells an
+// HTML table from tab separated text; rich text is one value however many
+// blocks or tabs it has. Null when the IR is neither: a table mixed with
+// other content, several tables, or an image.
 export function clipMatrix(ir) {
   const blocks = ir.slice();
   const empty = (b) => !b.table && !b.image && !hasContent([b]);
@@ -28,10 +30,18 @@ export function clipMatrix(ir) {
   const tables = blocks.filter((b) => b.table);
   if (tables.length) {
     if (blocks.length !== 1 || !tables[0].table.rows.length) return null;
-    const rows = tables[0].table.rows.map((row) => row.map((c) => (c.covered ? null : c.blocks.filter((b) => !b.table))));
-    return { rows, fromTable: true };
+    const spans = [];
+    const rows = tables[0].table.rows.map((row, r) => row.map((c, col) => {
+      if (c.covered) return null;
+      const rowspan = Math.max(1, Number(c.attrs?.rowspan ?? 1) | 0);
+      const colspan = Math.max(1, Number(c.attrs?.colspan ?? 1) | 0);
+      if (rowspan > 1 || colspan > 1) spans.push({ row: r, col, rowspan, colspan });
+      return c.blocks.filter((b) => !b.table);
+    }));
+    return { rows, spans, fromTable: true };
   }
   if (blocks.some((b) => b.image || !b.inlines)) return null;
+  if (blocks.some((b) => b.kind !== undefined)) return { rows: [[blocks]], spans: [], fromTable: false };
   const rows = blocks.map((b) => {
     const cells = [[]];
     for (const run of b.inlines) {
@@ -42,7 +52,40 @@ export function clipMatrix(ir) {
     }
     return cells.map((inlines) => (inlines.length ? [{ kind: undefined, inlines }] : []));
   });
-  return { rows, fromTable: false };
+  return { rows, spans: [], fromTable: false };
+}
+
+const lastRow = (c) => c.row + c.rowspan - 1;
+const lastCol = (c) => c.col + c.colspan - 1;
+
+// Splits every merged cell touching `rect`. One left merged would take only
+// the first of the values meant for its slots, or stick out of the paste.
+function splitTouching(ctx, grid, rect) {
+  if (!canMerge(ctx.editor)) return grid;
+  let g = grid;
+  for (;;) {
+    const c = g.cells.find((x) => (x.rowspan > 1 || x.colspan > 1)
+      && x.row <= rect.bottom && lastRow(x) >= rect.top && x.col <= rect.right && lastCol(x) >= rect.left);
+    if (!c || ctx.editor.tableSplitCell(c.pos, c.row, c.col, ctx.author, ctx.now()) < 0) return g;
+    g = ctx.editor.tableAt(grid.open);
+  }
+}
+
+// Merges the clip's own merged cells in every repeat of it, cut off where a
+// repeat meets the edge of `rect`.
+function mergeSpans(ctx, open, rect, clip, height, width) {
+  if (!canMerge(ctx.editor)) return;
+  for (let top = rect.top; top <= rect.bottom; top += height) {
+    for (let left = rect.left; left <= rect.right; left += width) {
+      for (const s of clip.spans) {
+        const [r, c] = [top + s.row, left + s.col];
+        const bottom = Math.min(r + s.rowspan, top + height, rect.bottom + 1) - 1;
+        const right = Math.min(c + s.colspan, left + width, rect.right + 1) - 1;
+        if (bottom < r || right < c || (bottom === r && right === c)) continue;
+        ctx.editor.tableMergeCells(open, r, c, bottom, right, ctx.author, ctx.now());
+      }
+    }
+  }
 }
 
 function growTable(ctx, grid, needRows, needCols) {
@@ -58,10 +101,16 @@ function growTable(ctx, grid, needRows, needCols) {
   return g;
 }
 
-function writeCell(ctx, cell, blocks) {
+function writeCell(ctx, cell, blocks, fromTable) {
   const r = cellContent(ctx.index, cell);
-  if (hasContent(blocks)) pasteIR(ctx, r.from, r.to, blocks);
-  else if (r.to > r.from) deleteRange(ctx, r.from, r.to);
+  if (hasContent(blocks)) {
+    pasteIR(ctx, r.from, r.to, blocks);
+    return;
+  }
+  if (r.to > r.from) deleteRange(ctx, r.from, r.to);
+  // An empty cell of a table is a plain one. A bullet left behind would also
+  // count as content when the cell is merged into its neighbour.
+  if (fromTable) setKindAndAttrs(ctx, r.from, PARAGRAPH, null);
 }
 
 // Handles a paste of `ir` when it should spread over cells; true when it
@@ -90,29 +139,32 @@ export function pasteIntoCells(view, ir) {
   const nCols = Math.min(Math.max(...m.rows.map((r) => r.length)), MAX_COLS);
   const single = nRows === 1 && nCols === 1;
   // At a caret only a grid spreads: a single value, or lines with no tabs,
-  // go into the cell as inline text, as before.
+  // go into the cell itself.
   if (!st && (single || (!m.fromTable && nCols === 1))) return false;
   const fill = st && single;
-  const target = fill ? rect : { top: rect.top, left: rect.left, bottom: rect.top + nRows - 1, right: rect.left + nCols - 1 };
+  const height = Math.max(nRows, st ? rect.bottom - rect.top + 1 : 0);
+  const width = Math.max(nCols, st ? rect.right - rect.left + 1 : 0);
+  const target = fill ? rect : { top: rect.top, left: rect.left, bottom: rect.top + height - 1, right: rect.left + width - 1 };
 
   const selected = fill ? st.cells : null;
   const done = v._run((ctx) => withUndoGroup(editor, () => {
-    const g = fill ? grid : growTable(ctx, grid, target.bottom + 1, target.right + 1);
-    const writes = new Map();
+    const writes = [];
     if (fill) {
-      for (const c of selected) writes.set(c.index, { cell: c, blocks: m.rows[0][0] ?? [] });
+      for (const c of selected) writes.push({ cell: c, blocks: m.rows[0][0] ?? [] });
     } else {
-      for (let i = 0; i < nRows; i++) {
-        for (let j = 0; j < nCols; j++) {
-          const blocks = m.rows[i][j];
-          if (blocks == null) continue;
-          const cell = cellAtSlot(g, rect.top + i, rect.left + j);
-          if (cell && !writes.has(cell.index)) writes.set(cell.index, { cell, blocks });
-        }
+      const g = splitTouching(ctx, growTable(ctx, grid, target.bottom + 1, target.right + 1), target);
+      target.bottom = Math.min(target.bottom, g.rows.length - 1);
+      target.right = Math.min(target.right, g.width - 1);
+      for (const cell of g.cells) {
+        if (cell.row < target.top || cell.row > target.bottom || cell.col < target.left || cell.col > target.right) continue;
+        const blocks = m.rows[(cell.row - target.top) % nRows][(cell.col - target.left) % nCols];
+        // A line of text shorter than the others leaves its last cells alone.
+        if (blocks !== undefined) writes.push({ cell, blocks: blocks ?? [] });
       }
     }
     // Last cell first, so a write never moves the cells still to fill.
-    for (const w of [...writes.values()].sort((a, b) => b.cell.open - a.cell.open)) writeCell(ctx, w.cell, w.blocks);
+    for (const w of writes.sort((a, b) => b.cell.open - a.cell.open)) writeCell(ctx, w.cell, w.blocks, m.fromTable);
+    if (!fill) mergeSpans(ctx, grid.open, target, m, nRows, nCols);
     const first = cellAtSlot(editor.tableAt(grid.open), target.top, target.left);
     return first ? { anchor: first.pos, head: first.pos } : null;
   }), 'paste');
