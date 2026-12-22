@@ -82,6 +82,7 @@ function column(id, name, color, { latency }) {
         <input type="range" min="0" max="2000" step="50" aria-label="Latency" />
         <span class="latency-val"></span></label>
       <button type="button" class="offline-btn">Go offline</button>
+      <span class="collab-mode"></span>
       <span class="client-status"></span>
     </header>
     <div class="toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
@@ -102,6 +103,7 @@ function column(id, name, color, { latency }) {
     latencyVal: section.querySelector('.latency-val'),
     fmtHost: section.querySelector('.collab-fmt'),
     offlineBtn: section.querySelector('.offline-btn'),
+    modeHost: section.querySelector('.collab-mode'),
     status: section.querySelector('.client-status'),
   };
 }
@@ -158,7 +160,7 @@ function mountView(client, extra = {}) {
     client.comments.bindButton(btn);
   }
   client.comments.attach(view);
-  client.suggestions = attachSuggestions(view, { toolbar: client.fmt });
+  client.suggestions = attachSuggestions(view, { modeHost: client.ui.modeHost });
   // The table bar, right-click menu and column resizer, and a find bar, per
   // column, so this page edits tables and searches as dom.html does.
   if (client.tableBar) client.tableBar.attach(view);

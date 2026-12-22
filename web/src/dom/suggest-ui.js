@@ -1,11 +1,11 @@
 // Suggestion mode for the DOM view as the user sees it, in the style of
-// Docs: a mode menu in the toolbar (Editing, Suggesting, Viewing) with Docs'
-// keys (Mod-Shift-Alt-X suggesting on and off, -Z editing, -C viewing), and a card in the margin for
+// Docs: a mode select (Editing, Suggesting, Viewing) with Docs' keys
+// (Mod-Shift-Alt-X suggesting on and off, -Z editing, -C viewing), and a card in the margin for
 // every suggestion, aligned to its text, that says who suggested what and
 // accepts or rejects it. The suggestions themselves are attributes in the
 // document (see suggest.js); this file only finds and shows them.
 //
-//   const suggestions = attachSuggestions(view, { toolbar: formatBar });
+//   const suggestions = attachSuggestions(view, { modeHost: element });
 //   suggestions.accept(id); suggestions.rejectAll(); suggestions.next();
 //
 // The panel lives in the page next to the contentEditable root, never inside
@@ -23,6 +23,10 @@ const CARD_ESTIMATE = 96;
 // Cards further than this from the viewport are not built.
 const BAND = 900;
 const MODES = [['edit', 'suggest.modeEdit'], ['suggest', 'suggest.modeSuggest'], ['view', 'suggest.modeView']];
+// Methods of Suggestions the mode select offers.
+const ACTIONS = [
+  ['next', 'suggest.next'], ['previous', 'suggest.previous'], ['acceptAll', 'suggest.acceptAll'], ['rejectAll', 'suggest.rejectAll'],
+];
 const ADDED = { table: 'suggest.addTable', image: 'suggest.addImage', math: 'suggest.addFormula' };
 const REMOVED = { table: 'suggest.removeTable', image: 'suggest.removeImage', math: 'suggest.removeFormula' };
 const SOFT_BREAKS = new RegExp(SOFT_BREAK, 'g');
@@ -71,9 +75,11 @@ function stackAround(items, taken) {
 }
 
 export class Suggestions {
-  // `authors.name(id)` and `authors.color(id)` say how an author id shows.
-  constructor({ toolbar = null, authors = { name: authorName, color: authorColor } } = {}) {
-    this.toolbar = toolbar;
+  // `modeHost` is the element the mode select goes into; without one the
+  // host switches modes itself (view.setMode). `authors.name(id)` and
+  // `authors.color(id)` say how an author id shows.
+  constructor({ modeHost = null, authors = { name: authorName, color: authorColor } } = {}) {
+    this.modeHost = modeHost;
     this.authors = authors;
     this.view = null;
     this.index = null;
@@ -128,13 +134,10 @@ export class Suggestions {
       this._unhooks.push(() => ro.disconnect());
     }
     // The comment cards move without telling anyone, and these make room.
-    if (win.MutationObserver) {
-      const mo = new win.MutationObserver((records) => {
-        if (records.some((r) => r.target.closest?.('.wg-comments'))) this._schedule();
-      });
-      mo.observe(this.page, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'hidden'] });
-      this._unhooks.push(() => mo.disconnect());
-    }
+    // Their panel is watched once it is there (see _watchComments).
+    this._comments = null;
+    this._commentsWatch = win.MutationObserver ? new win.MutationObserver(again) : null;
+    this._unhooks.push(() => this._commentsWatch?.disconnect());
 
     this._mountMode();
     this._remove = view.use({
@@ -190,40 +193,55 @@ export class Suggestions {
     this.view?.setMode(mode);
   }
 
-  // The toolbar's mode menu, which also holds what acts on every suggestion
-  // at once, since the cards scroll away with the text. It stays usable in
-  // a read-only view, where it is the way back out.
+  // The mode select, which also holds what acts on every suggestion at once,
+  // since the cards scroll away with the text. It is no part of the
+  // formatting toolbar: that one is off in a read-only view, where this is
+  // the way back out.
   _mountMode() {
-    const { toolbar } = this;
-    if (!toolbar) return;
-    const busy = (v) => !v.readOnly && this.count() > 0;
-    const act = (id, key, run, isEnabled) => ({ id, label: t(key), run: () => run.call(this), isEnabled });
-    const remove = toolbar.addItem({
-      id: 'mode',
-      group: 'style',
-      label: t('suggest.mode'),
-      whenReadOnly: true,
-      menu: () => [
-        ...MODES.map(([mode, key]) => ({ id: mode, label: t(key), run: (v) => v.setMode(mode), isActive: (v) => v.mode === mode })),
-        act('next', 'suggest.next', this.next, () => this.count() > 0),
-        act('previous', 'suggest.previous', this.previous, () => this.count() > 0),
-        act('acceptAll', 'suggest.acceptAll', this.acceptAll, busy),
-        act('rejectAll', 'suggest.rejectAll', this.rejectAll, busy),
-      ],
+    const host = this.modeHost;
+    if (!host) return;
+    const doc = this.doc;
+    const select = el(doc, 'select', 'wg-mode-select');
+    select.dataset.cmd = 'mode';
+    select.setAttribute('aria-label', t('suggest.mode'));
+    select.title = `${t('suggest.mode')} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '\u2325\u21e7\u2318X' : 'Ctrl+Alt+Shift+X'})`;
+    const option = (parent, value, key) => {
+      const o = el(doc, 'option', null, t(key));
+      o.value = value;
+      parent.appendChild(o);
+      return o;
+    };
+    for (const [mode, key] of MODES) option(select, mode, key);
+    const group = el(doc, 'optgroup');
+    group.label = t('suggest.label');
+    this._actions = ACTIONS.map(([name, key]) => option(group, name, key));
+    select.appendChild(group);
+    select.addEventListener('change', () => {
+      const { value } = select;
+      const view = this.view;
+      if (!view) return;
+      if (MODES.some(([mode]) => mode === value)) view.setMode(value);
+      else this[value]();
+      this._syncMode();
+      view.focus();
     });
-    this._unhooks.push(remove);
-    this._modeBtn = toolbar.buttons.mode;
+    // The choices that need a suggestion are off while there is none.
+    select.addEventListener('pointerdown', () => this._syncMode());
+    select.addEventListener('focus', () => this._syncMode());
+    host.appendChild(select);
+    this._unhooks.push(() => select.remove());
+    this._modeSelect = select;
     this._syncMode();
   }
 
   _syncMode() {
-    const btn = this._modeBtn;
-    if (!btn || !this.view) return;
-    const [, key] = MODES.find(([mode]) => mode === this.view.mode);
-    btn.textContent = t(key);
-    btn.dataset.mode = this.view.mode;
-    btn.title = `${t('suggest.mode')} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '\u2325\u21e7\u2318X' : 'Ctrl+Alt+Shift+X'})`;
-    this.toolbar.layoutOverflow();
+    const select = this._modeSelect;
+    if (!select || !this.view) return;
+    const { mode, readOnly } = this.view;
+    select.value = mode;
+    select.dataset.mode = mode;
+    const any = this.count() > 0;
+    for (const o of this._actions) o.disabled = !any || (readOnly && /All$/.test(o.value));
   }
 
   // --- the suggestions
@@ -402,6 +420,7 @@ export class Suggestions {
     if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
     if (this.active && !all.has(this.active)) this.active = null;
     this._paintActive();
+    this._syncMode();
     this.panel.hidden = all.size === 0;
     this.scroller?.classList.toggle('wg-has-suggestions', !this.panel.hidden);
     if (this.panel.hidden) {
@@ -435,7 +454,8 @@ export class Suggestions {
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
     if (over) items = items.filter((it) => it.id === this.active);
-    const taken = over ? [] : [...this.page.querySelectorAll('.wg-comments:not([hidden]) .wg-comment-card')]
+    const comments = this._watchComments();
+    const taken = over || !comments || comments.hidden ? [] : [...comments.querySelectorAll('.wg-comment-card')]
       .map((c) => c.getBoundingClientRect())
       .map((r) => ({ top: r.top - pageTop, bottom: r.bottom - pageTop }))
       .sort((a, b) => a.top - b.top);
@@ -484,6 +504,17 @@ export class Suggestions {
     }
   }
 
+  // The comment panel of this page, if it has one, watched for its cards
+  // moving. Only that panel: the page's subtree holds the whole document.
+  _watchComments() {
+    if (this._comments?.isConnected) return this._comments;
+    const panel = [...this.page.children].find((c) => c.classList.contains('wg-comments')) ?? null;
+    this._commentsWatch?.disconnect();
+    this._comments = panel;
+    if (panel) this._commentsWatch?.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'hidden'] });
+    return panel;
+  }
+
   _card(s) {
     const view = this.view;
     const name = this.authors.name(s.author);
@@ -530,8 +561,8 @@ export class Suggestions {
   }
 }
 
-// A Suggestions bound to `view` for as long as the view lives: its toolbar
-// item, panel and listeners go when the view is destroyed.
+// A Suggestions bound to `view` for as long as the view lives: its mode
+// select, panel and listeners go when the view is destroyed.
 export function attachSuggestions(view, opts) {
   return new Suggestions(opts).attach(view);
 }

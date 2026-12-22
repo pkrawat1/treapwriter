@@ -52,18 +52,19 @@ def cards(ed):
       .map((c) => [c.querySelector('.wg-sug-author').textContent, c.querySelector('.wg-sug-what').textContent])""")
 
 
-def pick_mode(ed, mode):
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    ed.page.click(f'#format-toolbar [data-choice="{mode}"]')
+def pick_mode(ed, choice):
+    """Picks a mode, or one of the actions, in the mode select."""
+    ed.page.select_option('[data-cmd="mode"]', choice)
 
 
 @test
 def the_toolbar_switches_the_mode_and_typing_becomes_a_suggestion(ed):
     fresh(ed, 'hello world', 'second line', mode='edit')
-    btn = ed.page.locator('#format-toolbar [data-cmd="mode"]')
-    eq(btn.text_content(), 'Editing')
+    sel = ed.page.locator('[data-cmd="mode"]')
+    eq([sel.input_value(), sel.get_attribute('aria-label')], ['edit', 'Editing mode'])
+    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] > option')].map((o) => o.textContent)"), ['Editing', 'Suggesting', 'Viewing'])
     pick_mode(ed, 'suggest')
-    eq([ed.js('wg.view.mode'), btn.text_content(), btn.get_attribute('data-mode')], ['suggest', 'Suggesting', 'suggest'])
+    eq([ed.js('wg.view.mode'), sel.input_value(), sel.get_attribute('data-mode')], ['suggest', 'suggest', 'suggest'])
     assert ed.js('document.activeElement === wg.view.root'), 'the text has the focus again'
     ed.caret('hello', 5)
     ed.type(' big')
@@ -77,10 +78,6 @@ def the_toolbar_switches_the_mode_and_typing_becomes_a_suggestion(ed):
     })()""")
     eq(look, [' big', 'underline', True, True])
     eq(cards(ed), [['Alice', 'Add \u201c big\u201d']])
-    # The menu marks the mode that is on.
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    eq(ed.js("[...document.querySelectorAll('#format-toolbar [data-choice]')].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.choice)"), ['suggest'])
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
     pick_mode(ed, 'edit')
     ed.caret('second', 6)
     ed.type('!')
@@ -183,24 +180,26 @@ def accept_all_reject_all_and_next_are_in_the_mode_menu(ed):
     # The struck paragraph mark is drawn at the start of the block that would merge.
     eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-join'), '::before').content"), '"\u00b6"')
     ed.caret('one', 0)
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    ed.page.click('#format-toolbar [data-choice="next"]')
+    pick_mode(ed, 'next')
     eq(ed.js('wg.suggestions.active !== null && wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!')
+    eq(ed.page.locator('[data-cmd="mode"]').input_value(), 'suggest', 'the select shows the mode again')
+    assert ed.js('document.activeElement === wg.view.root')
     ed.js('wg.suggestions.next()')
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
     ed.js('wg.suggestions.next()')
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!', 'round the end')
     ed.js('wg.suggestions.previous()')
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    ed.page.click('#format-toolbar [data-choice="rejectAll"]')
+    actions = "[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js(actions), [False, False, False, False])
+    pick_mode(ed, 'rejectAll')
     eq(ed.js(BLOCKS), [[0, 0, '', 'one'], [0, 0, '', 'two'], [0, 0, '', 'three']])
     ed.press('Mod+z')
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    ed.page.click('#format-toolbar [data-choice="acceptAll"]')
+    pick_mode(ed, 'acceptAll')
     eq(ed.js(BLOCKS), [[0, 0, '', 'one!'], [0, 0, '', 'twothree']])
-    ed.page.click('#format-toolbar [data-cmd="mode"]')
-    eq(ed.js("['next', 'acceptAll'].map((c) => document.querySelector(`#format-toolbar [data-choice=${c}]`).disabled)"), [True, True])
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js(actions), [True, True, True, True], 'nothing to act on')
 
 
 @test
@@ -223,8 +222,10 @@ def the_shortcut_toggles_suggesting_and_viewing_locks_the_document(ed):
     eq(cards(ed), [['Alice', 'Add \u201c!\u201d']])
     eq(ed.js("document.querySelectorAll('.wg-sug-card button').length"), 0)
     eq(ed.js('wg.suggestions.acceptAll()'), False)
-    btn = ed.page.locator('#format-toolbar [data-cmd="mode"]')
-    eq([btn.is_disabled(), btn.text_content()], [False, 'Viewing'])
+    sel = ed.page.locator('[data-cmd="mode"]')
+    eq([sel.is_disabled(), sel.input_value()], [False, 'view'])
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"), [False, False, True, True], 'a reader can still step through them')
     eq(ed.js("document.querySelector('#format-toolbar [data-cmd=bold]').disabled"), True)
     pick_mode(ed, 'suggest')
     eq([ed.js('wg.view.mode'), ed.js('wg.view.readOnly')], ['suggest', False])
@@ -232,7 +233,7 @@ def the_shortcut_toggles_suggesting_and_viewing_locks_the_document(ed):
     ed.js('wg.view.setReadOnly(true)')
     eq(ed.js('wg.view.mode'), 'view')
     ed.js('wg.view.setReadOnly(false)')
-    eq([ed.js('wg.view.mode'), btn.text_content()], ['suggest', 'Suggesting'])
+    eq([ed.js('wg.view.mode'), sel.input_value()], ['suggest', 'suggest'])
 
 
 @test
@@ -418,6 +419,27 @@ def lists_in_table_cells_and_merged_cells_keep_their_shape(ed):
     eq(cards(ed), [])
 
 
+@test
+def suggestion_cards_keep_clear_of_comment_cards(ed):
+    fresh(ed, 'hello world', 'second')
+    r = ed.leaf('hello')
+    ed.js("(a) => wg.comments.addComment('a note', a, a + 5)", r['start'])
+    ed.caret('hello', 11)
+    ed.type('!')
+    eq(runs(ed, 'hello'), [['hello world'], ['!', 'ins:1']])
+    boxes = ed.js("""(() => {
+      wg.comments.refresh();
+      wg.suggestions.refresh();
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const c = box('.wg-comment-card'), g = box('.wg-sug-card');
+      return { comment: [c.top, c.bottom], card: [g.top, g.bottom], sameColumn: Math.abs(c.left - g.left) < 2 };
+    })()""")
+    assert boxes['sameColumn'], boxes
+    assert boxes['card'][0] >= boxes['comment'][1] or boxes['card'][1] <= boxes['comment'][0], boxes
+    # The comment's own mark was no suggestion.
+    eq(ed.js('wg.suggestions.count()'), 1)
+
+
 COPY = """() => {
   const dt = new DataTransfer();
   document.getElementById('editor').dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
@@ -455,6 +477,8 @@ def exports_say_what_is_suggested_and_a_copy_does_not(ed):
 @test
 def the_word_count_leaves_struck_text_out(ed):
     fresh(ed, 'one two three four', mode='edit')
+    # The text was loaded behind the view's back, which no counter hears of.
+    ed.js('wg.wordCount.updateDoc()')
     ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '4'")
     ed.js("wg.view.setMode('suggest')")
     r = ed.leaf('one')

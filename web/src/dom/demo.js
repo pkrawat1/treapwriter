@@ -76,7 +76,7 @@ async function main() {
     comments.attach(view);
     if (tableBar) tableBar.attach(view);
     else tableBar = new TableToolbar(view, $('page'));
-    const suggestions = attachSuggestions(view, { toolbar: formatBar });
+    const suggestions = attachSuggestions(view, { modeHost: $('mode-host') });
     window.wg = { formatBar, view, editor: ed, backend: name, ready: true, find, wordCount, comments, suggestions };
     syncToolbar();
   };

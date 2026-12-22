@@ -158,8 +158,6 @@ export class FormatToolbar {
   //              run moved it somewhere else, such as into a dialog.
   //   isActive(view, state)   makes the button a toggle (aria-pressed)
   //   isEnabled(view, state)  a read-only view disables the button anyway
-  //   whenReadOnly   true keeps it usable in a read-only view, for what
-  //              changes no text (the editing mode)
   //   menu       instead of run: the choices the button opens, as an array
   //              of { id, label, icon, run, isActive, isEnabled } or a
   //              function (view) => array, called each time it opens
@@ -202,7 +200,7 @@ export class FormatToolbar {
 
   // `fill(el)` draws what the button opens, for a button that opens
   // something.
-  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled, whenReadOnly }, fill) {
+  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled }, fill) {
     if (this.buttons[id]) throw new Error(`The toolbar already has an item "${id}"`);
     const btn = this.doc.createElement('button');
     btn.type = 'button';
@@ -212,7 +210,7 @@ export class FormatToolbar {
     btn.setAttribute('aria-label', label);
     btn.title = title;
     if (isActive) btn.setAttribute('aria-pressed', 'false');
-    const item = { id, btn, el: btn, isActive, isEnabled, whenReadOnly };
+    const item = { id, btn, el: btn, isActive, isEnabled };
     const popup = fill ? this._popup(item, label, fill) : null;
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', (e) => {
@@ -468,7 +466,7 @@ export class FormatToolbar {
     item.btn.setAttribute('aria-expanded', 'false');
     wrap.append(item.btn, menu);
     item.el = wrap;
-    return { wrap, btn: item.btn, menu, fill, item };
+    return { wrap, btn: item.btn, menu, fill };
   }
 
   // Up, Down, Home and End walk the choices.
@@ -569,14 +567,14 @@ export class FormatToolbar {
     const st = this._state();
     const locked = view.readOnly;
     if (locked && !this.more.menu.hidden) this._toggleMore(false);
-    else if (locked && !this.openPalette?.item.whenReadOnly) this._closePalette();
-    for (const { btn, isActive, isEnabled, whenReadOnly } of this.items) {
+    else if (locked) this._closePalette();
+    for (const { btn, isActive, isEnabled } of this.items) {
       if (isActive) {
         const on = Boolean(isActive(view, st));
         btn.setAttribute('aria-pressed', String(on));
         btn.classList.toggle('active', on);
       }
-      btn.disabled = (locked && !whenReadOnly) || (isEnabled ? !isEnabled(view, st) : false);
+      btn.disabled = locked || (isEnabled ? !isEnabled(view, st) : false);
     }
     for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect, this.more.btn]) c.disabled = locked;
     if (this.doc.activeElement !== this.styleSelect) {

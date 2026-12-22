@@ -80,21 +80,27 @@
   outline-offset: 2px;
 }
 
-/* The mode menu in the toolbar says which mode is on. */
-.wg-fmt-toolbar button[data-cmd='mode'] {
-  width: auto;
-  padding: 0 8px;
-  white-space: nowrap;
+/* The mode select says which mode is on. */
+.wg-mode-select {
+  height: 28px;
+  max-width: 9.5em;
 }
 
-.wg-fmt-toolbar button[data-cmd='mode'][data-mode='suggest'] {
+.wg-mode-select[data-mode='suggest'] {
   color: #137333;
-  background: #e6f4ea;
+  border-color: #137333;
 }
 
-.wg-fmt-toolbar button[data-cmd='mode'][data-mode='view'] {
+.wg-mode-select[data-mode='view'] {
   color: #5f6368;
-  background: #f1f3f4;
+}
+
+/* The demo page's top row has no room for it below this width; the keys
+   still switch the mode there. */
+@media (max-width: 759.98px) {
+  .wg-app-row .wg-mode-select {
+    display: none;
+  }
 }
 
 @media screen {
