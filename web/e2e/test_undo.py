@@ -1,5 +1,5 @@
 """Requirement 8: undo and redo put the selection back where it makes sense."""
-from harness import test, eq, run
+from harness import test, eq, run, BASE
 
 
 @test
@@ -76,6 +76,72 @@ def undo_coalesces_typing_like_the_core(ed):
     ed.press('Mod+z')
     eq(ed.leaf('Numbered')['text'], 'Numbered items count themselves', 'one undo removes the typed run')
     eq(ed.sel()['head'], ed.leaf('Numbered')['start'])
+
+
+def buttons(ed):
+    """[undo, redo] as the page shows them: True when they can be pressed."""
+    return ed.js("['undo-btn', 'redo-btn'].map((id) => !document.getElementById(id).disabled)")
+
+
+@test
+def a_fresh_page_has_nothing_to_undo(ed):
+    ed.open()
+    eq(buttons(ed), [False, False])
+    eq(ed.js('[wg.view.canUndo(), wg.view.canRedo()]'), [False, False])
+    before = ed.leaves()
+    ed.caret('Type anywhere', 4)
+    for _ in range(3):
+        ed.press('Mod+z')
+    eq(ed.leaves(), before, 'Cmd+Z on a fresh page leaves the seed alone')
+    ed.type('a')
+    eq(buttons(ed), [True, False])
+    ed.press('Mod+z')
+    eq(ed.leaves(), before)
+    eq(buttons(ed), [False, True])
+    ed.page.click('#redo-btn')
+    eq(ed.leaf('Typea')['text'][:6], 'Typea ')
+    eq(buttons(ed), [True, False])
+    ed.page.click('#undo-btn')
+    eq(ed.leaves(), before)
+    eq(buttons(ed), [False, True])
+    # A new edit drops the redo.
+    ed.press('Mod+a')
+    ed.press('Mod+b')
+    eq(buttons(ed), [True, False])
+
+
+@test
+def pressing_a_disabled_button_keeps_the_caret_in_the_text(ed):
+    ed.open()
+    pos = ed.caret('Type anywhere', 4)
+    for button in ('#undo-btn', '#redo-btn', '[data-cmd=outdent]'):
+        assert ed.js("(s) => document.querySelector(s).disabled", button), button
+        box = ed.page.locator(button).bounding_box()
+        ed.page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        eq(ed.js('document.activeElement.id'), 'editor', button)
+        eq(ed.sel(), {'anchor': pos, 'head': pos}, button)
+    ed.type('b')
+    eq(ed.leaf('Type')['text'][:6], 'Typeb ')
+
+
+@test
+def nobody_can_undo_the_collab_pages_seed(ed):
+    q = '?backend=mock' if ed.backend == 'mock' else ''
+    ed.page.goto(f'{BASE}/dom-collab.html{q}')
+    ed.page.wait_for_function('window.wgc && window.wgc.ready && wgc.converged()', timeout=15000)
+    read = """() => [...wgc.clients.values()].map((c) => {
+      const e = c.editor;
+      return e.blocks(0, e.blockCount()).map((b) => [b.kind, b.text, b.spans]);
+    })"""
+    before = ed.js(read)
+    assert any(m for _, _, spans in before[0] for _, _, m, *_ in spans), 'the seed has a bold run'
+    for client in ('alice', 'bob'):
+        ed.js("(id) => { const v = wgc.clients.get(id).view; v.focus(); v.setSelection(v.leaves[0].start, v.leaves[0].start); }", client)
+        for _ in range(4):
+            ed.press('Mod+z')
+    ed.page.wait_for_timeout(400)
+    eq(ed.js(read), before)
+    eq(ed.js("wgc.converged()"), True)
 
 
 if __name__ == '__main__':

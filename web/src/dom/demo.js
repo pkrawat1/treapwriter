@@ -35,7 +35,7 @@ async function main() {
   let view;
   let tableBar;
   const linkUi = new LinkUi($('page'));
-  const formatBar = new FormatToolbar($('format-toolbar'), { linkUi });
+  const formatBar = new FormatToolbar($('format-toolbar'), { linkUi, undo: $('undo-btn'), redo: $('redo-btn') });
   const find = new FindBar({ highlightApi: !new URLSearchParams(location.search).has('findOverlay') });
   const wordCount = new WordCount($('wordcount'));
   const comments = new Comments({ user: { id: 'you', name: 'You' } });

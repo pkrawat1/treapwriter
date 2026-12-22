@@ -39,6 +39,15 @@ body {
   border-color: #5b8def;
 }
 
+/* A press on a disabled button reaches no listener at all, and the browser
+   then takes focus from the text. Letting it through to the row gives
+   FormatToolbar the chance to stop that. */
+.toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+}
+
 .toolbar .sep {
   width: 1px;
   height: 20px;
@@ -596,11 +605,6 @@ body {
 .wg-fmt-toolbar button[aria-pressed='true'] {
   background: #dbe9ff;
   border-color: #b6cdf7;
-}
-
-.wg-fmt-toolbar button:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 .wg-fmt-toolbar select {

@@ -393,6 +393,8 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     const p = rows[1];
     const at = p.text.indexOf('concurrent edits');
     if (at >= 0) ed.toggleMark(p.start + at, p.start + at + 16, MARK_BOLD, true, alice.author, Date.now());
+    // Alice's undo would take it away from everyone.
+    ed.clearHistory();
     alice.view.refresh();
     hub.submit(alice.id);
   };

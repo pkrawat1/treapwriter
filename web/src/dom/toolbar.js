@@ -71,10 +71,14 @@ const ALIGNS = [['left', 'Align left', 'L'], ['center', 'Center', 'E'], ['right'
 const LISTS = [['bullet', BULLET, 'Bulleted list', '8'], ['ordered', ORDERED, 'Numbered list', '7'], ['task', TASK, 'Checklist', '9']];
 
 export class FormatToolbar {
-  constructor(host, { linkUi = null } = {}) {
+  // `undo` and `redo` are the host's own buttons, which sit outside this
+  // toolbar: the host wires their clicks, and update() disables whichever has
+  // nothing to do.
+  constructor(host, { linkUi = null, undo = null, redo = null } = {}) {
     this.host = host;
     this.view = null;
     this.linkUi = linkUi;
+    this.historyButtons = { undo, redo };
     this.doc = host.ownerDocument;
     this.buttons = {};
     host.classList.add('wg-fmt-toolbar');
@@ -82,6 +86,11 @@ export class FormatToolbar {
     host.setAttribute('aria-label', 'Text formatting');
     this._build();
     host.addEventListener('keydown', (e) => this._onKeyDown(e));
+    // A press on the row itself, or on a disabled button (see dom.css), must
+    // not take focus from the text.
+    (host.closest('.toolbar') ?? host).addEventListener('mousedown', (e) => {
+      if (!e.target.closest('button, select, input, a')) e.preventDefault();
+    });
     // A palette closes when the user presses anywhere else.
     this.doc.addEventListener('mousedown', (e) => {
       if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
@@ -441,6 +450,9 @@ export class FormatToolbar {
       this.styleSelect.value = STYLES.some(([k]) => String(k) === v) ? v : '0';
     }
     this.buttons.outdent.disabled = st.indent === 0;
+    const { undo, redo } = this.historyButtons;
+    if (undo) undo.disabled = !view.canUndo();
+    if (redo) redo.disabled = !view.canRedo();
     this._showValue(this.fontSelect, st.font);
     this._showValue(this.sizeSelect, st.size);
     this._bar('color', safeColor(st.color) ?? '#000000');
