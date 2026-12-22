@@ -14,10 +14,11 @@
 //! says nothing, and clients with unconfirmed steps repair whatever
 //! nesting a batch leaves (see `Editor::repair_structure`).
 //!
-//! Two things no repair undoes are checked on the document the whole batch
-//! leaves, since an honest batch may pass through them on the way to its
-//! own repair: blocks nested past [`MAX_DEPTH`], and a block the batch
-//! tags ROW or CELL outside the TABLE or ROW that kind needs.
+//! Two things are checked on the document the whole batch leaves, since an
+//! honest batch may pass through them on the way to its own repair, and a
+//! client with nothing unconfirmed repairs nothing: blocks nested past
+//! [`MAX_DEPTH`], and a block the batch tags ROW or CELL outside the TABLE
+//! or ROW that kind needs.
 
 use std::fmt;
 
@@ -254,7 +255,7 @@ pub(crate) fn validate_batch_doc(base: &Doc, steps: &[Step]) -> Result<Doc, Step
 
 /// Where the open token at `pos` sits once `cs` applied, `None` if `cs`
 /// deletes it.
-fn map_open(pos: usize, cs: &ChangeSet) -> Option<usize> {
+pub(crate) fn map_open(pos: usize, cs: &ChangeSet) -> Option<usize> {
     let (mut old, mut new) = (0usize, 0usize);
     for s in &cs.sections {
         match s {

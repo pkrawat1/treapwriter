@@ -827,6 +827,7 @@ impl Editor {
         time: f64,
     ) {
         let mut rec = Rec::Local { author, time };
+        let sent = self.collab.unconfirmed.len();
         let window = self.structure_cache().index.top_level_span(from, to);
         if window.is_some() {
             for (open, kind, _) in self.kind_repair_in(window) {
@@ -834,6 +835,13 @@ impl Editor {
             }
         }
         self.repair_tables_over(&mut rec, from, to);
+        if self.collab.unconfirmed.len() > sent {
+            // The edit itself may have changed nothing, and peers credit the
+            // tokens the repair inserts to the batch's author.
+            self.collab.author = author;
+            self.local_author = author;
+            self.last_time = time;
+        }
     }
 
     /// [`Self::repair_tables_over`] over `window` (all of the doc for

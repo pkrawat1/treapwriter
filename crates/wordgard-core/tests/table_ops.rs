@@ -1,9 +1,9 @@
 //! Native table ops: shape, content and marks kept, one exact undo step,
 //! and valid tables under concurrent structural ops.
 
-use wordgard_core::block::{PARAGRAPH, TABLE};
+use wordgard_core::block::{BlockKind, PARAGRAPH, TABLE};
 use wordgard_core::marks::Marks;
-use wordgard_core::{AuthorId, CollabServer, Editor, TableGrid};
+use wordgard_core::{AuthorId, BlockData, CollabServer, Editor, TableGrid};
 
 const A: AuthorId = 1;
 
@@ -757,4 +757,155 @@ fn local_edits_never_leave_text_straight_in_a_table() {
     e.apply_edit(last_row_end, last_row_end, "\nf\ng", A, 7.0, None);
     assert_eq!(dump(&e), format!("{typed}(0:f)(0:g)(0:e)"));
     assert!(e.check_invariants() && e.tables_valid());
+}
+
+/// `n` editors on the doc `seed` builds from "x", with its batch confirmed.
+fn group(n: usize, seed: impl FnOnce(&mut Editor)) -> (Vec<Editor>, CollabServer) {
+    let mut first = Editor::new();
+    first.load("x", 7);
+    seed(&mut first);
+    let batch = first.collab_sendable().unwrap().batch;
+    let mut server = CollabServer::new();
+    server.try_receive(0, batch.clone()).unwrap();
+    let editors = (0..n)
+        .map(|_| {
+            let mut e = Editor::new();
+            e.load("x", 7);
+            e.try_collab_receive(batch.clone(), false, &[]).unwrap();
+            e
+        })
+        .collect();
+    (editors, server)
+}
+
+/// Editor `i` writes as author `i + 1`. They reach the server in `order`.
+fn settle_all(editors: &mut [Editor], server: &mut CollabServer, order: &[usize]) {
+    for _ in 0..3 {
+        for &i in order {
+            sync(&mut editors[i], server, i as AuthorId + 1);
+        }
+    }
+    for e in editors.iter() {
+        assert_eq!(e.doc_hash(), editors[0].doc_hash());
+        assert!(e.check_invariants() && e.tables_valid(), "{}", dump(e));
+    }
+}
+
+fn depth(e: &Editor) -> usize {
+    e.blocks(0, e.block_count()).iter().map(|b| b.depth + 1).max().unwrap()
+}
+
+#[test]
+fn a_row_inserted_where_a_peer_houses_recovered_text_stays_a_row() {
+    let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    for below in [false, true] {
+        for order in orders {
+            let (mut e, mut server) = group(3, |e| {
+                e.insert_table(1, 3, 2, 7, 0.0);
+                for (row, text) in [(2, "c"), (1, "b"), (0, "a")] {
+                    let p = grid(e, 2).cell_at(row, 0).unwrap().pos;
+                    e.apply_edit(p, p, text, 7, 0.0, None);
+                }
+            });
+            // Enter and "N" in row 0, while one peer deletes the row and
+            // another inserts one beside it.
+            let p = at(&e[0], "a", 1);
+            e[0].apply_edit(p, p, "\nN", 1, 1.0, None);
+            let t = at(&e[1], "a", 0);
+            e[1].table_delete_row(t, 0, 2, 1.0).unwrap();
+            e[2].table_insert_row(t, 0, below, 3, 1.0).unwrap();
+            settle_all(&mut e, &mut server, &order);
+            let blank = "(12:(13:(0:))(13:(0:)))";
+            let n = "(12:(13:(0:N))(13:(0:)))";
+            let rest = "(12:(13:(0:b))(13:(0:)))(12:(13:(0:c))(13:(0:)))";
+            let flat = [blank.to_owned() + n, n.to_owned() + blank]
+                .map(|rows| format!("(11:{rows}{rest})"));
+            let got = dump(&e[0]);
+            let table = got.replace("(0:x)", "");
+            assert!(flat.contains(&table), "{order:?} {below}: {got}");
+        }
+    }
+}
+
+/// Tables nested five deep, which is as deep as the core lets them go.
+fn five_deep(e: &mut Editor) {
+    for _ in 0..5 {
+        let p = innermost(e, PARAGRAPH);
+        e.insert_table(p, 2, 2, 7, 0.0);
+    }
+    assert_eq!(depth(e), 16);
+}
+
+/// Content start of the first of the deepest blocks of `kind`.
+fn innermost(e: &Editor, kind: BlockKind) -> usize {
+    let blocks = e.blocks(0, e.block_count());
+    let deepest = blocks.iter().filter(|b| b.kind == kind).map(|b| b.depth).max();
+    let found = |b: &&BlockData| b.kind == kind && Some(b.depth) == deepest;
+    blocks.iter().find(found).unwrap().pos
+}
+
+#[test]
+fn a_row_inserted_under_a_delete_across_cells_nests_no_deeper() {
+    for order in [[0, 1], [1, 0]] {
+        let (mut e, mut server) = group(2, five_deep);
+        let t = innermost(&e[0], TABLE);
+        // From the innermost table's first cell to its last.
+        let g = grid(&e[0], t);
+        let (from, to) = (g.cell_at(0, 0).unwrap().pos, g.cell_at(1, 1).unwrap().pos);
+        e[0].apply_edit(from, to, "", 1, 1.0, None);
+        e[1].table_insert_row(t, 1, false, 2, 1.0).unwrap();
+        // `sync` panics when a peer refuses a batch.
+        settle_all(&mut e, &mut server, &order);
+        assert!(depth(&e[0]) <= 16, "{}", dump(&e[0]));
+    }
+}
+
+#[test]
+fn a_deep_table_an_undo_brings_back_into_a_cell_stays_within_the_limit() {
+    let (mut e, mut server) = group(3, |e| {
+        e.apply_edit(2, 2, "\ny", 7, 0.0, None);
+        e.insert_table(2, 2, 2, 7, 0.0);
+        for _ in 0..4 {
+            let p = innermost(e, PARAGRAPH);
+            e.insert_table(p, 2, 2, 7, 0.0);
+        }
+        let p = innermost(e, PARAGRAPH);
+        e.apply_edit(p, p, "deep", 7, 0.0, None);
+        assert_eq!(depth(e), 16);
+    });
+    // One peer deletes the outer row that holds the other tables, another
+    // the whole table with the breaks around it, which joins "x" and "y".
+    let top = e[0].blocks(1, 2)[0].pos;
+    e[0].table_delete_row(top, 0, 1, 1.0).unwrap();
+    let y = at(&e[1], "y", 0);
+    e[1].apply_edit(2, y, "", 2, 1.0, None);
+    e[2].table_insert_row(top, 0, false, 3, 1.0).unwrap();
+    settle_all(&mut e, &mut server, &[0, 1, 2]);
+    for editor in &mut e {
+        while editor.undo().is_some() {}
+    }
+    // `sync` panics when a peer refuses a batch.
+    settle_all(&mut e, &mut server, &[0, 1, 2]);
+    assert!(dump(&e[0]).contains("deep"), "{}", dump(&e[0]));
+    assert!(depth(&e[0]) <= 16, "{}", dump(&e[0]));
+}
+
+#[test]
+fn undo_gives_a_nested_table_its_rows_back() {
+    let (mut e, mut server) = group(2, |e| {
+        e.insert_table(1, 1, 1, 7, 0.0);
+        let p = innermost(e, PARAGRAPH);
+        e.insert_table(p, 2, 1, 7, 0.0);
+    });
+    let nested = dump(&e[0]);
+    let t = innermost(&e[0], TABLE);
+    e[0].table_delete_row(t, 0, 1, 1.0).unwrap();
+    e[1].table_delete_row(t, 1, 2, 1.0).unwrap();
+    settle_all(&mut e, &mut server, &[0, 1]);
+    assert_eq!(depth(&e[0]), 4, "{}", dump(&e[0]));
+    e[0].undo();
+    settle_all(&mut e, &mut server, &[0, 1]);
+    e[1].undo();
+    settle_all(&mut e, &mut server, &[0, 1]);
+    assert_eq!(dump(&e[0]), nested);
 }

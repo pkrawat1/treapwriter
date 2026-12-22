@@ -177,3 +177,40 @@ fn text_after_a_nested_child_reports_the_block_that_owns_it() {
     assert_eq!(splice.0, 0, "{splice:?}");
     assert_outside_unchanged(splice, &before, &snapshot(&e));
 }
+
+/// A peer's own repair can take the first block's tokens before its next
+/// step takes the text they held, so a step can start before any block.
+#[test]
+fn a_step_that_starts_before_the_first_block_still_adds_up() {
+    let mk = || {
+        let mut e = Editor::new();
+        e.load("x\ny", 100);
+        e
+    };
+    let mut server = crate::collab::CollabServer::new();
+    let mut a = mk();
+    a.insert_table(0, 1, 1, 1, 0.0);
+    a.insert_table(0, 1, 1, 1, 0.0);
+    let tables = a.collab_sendable().unwrap().batch;
+    server.try_receive(0, tables.clone()).unwrap();
+    a.collab_receive(tables.clone(), true, &[]);
+    let (mut b, mut c) = (mk(), mk());
+    b.collab_receive(tables.clone(), false, &[]);
+    c.collab_receive(tables, false, &[]);
+
+    a.table_delete_row(0, 0, 1, 1.0);
+    // From the first table's cell into the second's.
+    b.apply_edit(4, 12, "", 2, 1.0, None);
+    let sent = a.collab_sendable().unwrap();
+    server.try_receive(sent.version, sent.batch.clone()).unwrap();
+    b.collab_receive(sent.batch, false, &[]);
+    let sent = b.collab_sendable().unwrap();
+    server.try_receive(sent.version, sent.batch).unwrap();
+
+    for batch in server.changes_since(c.collab_version()) {
+        let before = snapshot(&c);
+        c.collab_receive(batch, false, &[]);
+        assert_outside_unchanged(c.last_block_splice().unwrap(), &before, &snapshot(&c));
+    }
+    assert_eq!(c.text_content(0, c.len()), "xy");
+}

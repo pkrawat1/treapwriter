@@ -166,6 +166,8 @@ pub struct Editor {
     /// twice), so the scoped repair is right to miss it, and the debug check
     /// that it matches the full scan does not hold meanwhile.
     remote_unbalanced: bool,
+    /// Set for the length of one `repair_structure`.
+    emptied_tables: EmptiedTables,
     /// The last `collab_receive`'s splice, stamped with the `doc_revision`
     /// and history generation it left, so a later local change retires it.
     block_splice: Option<(u64, u64, BlockSplice)>,
@@ -264,8 +266,35 @@ thread_local! {
         const { std::cell::Cell::new((0, 0)) };
 }
 
+/// Which text blocks in a cell are tables that lost their last row, and so
+/// become one again around a ROW that lands in them. Any other paragraph in
+/// a cell belongs to the row a peer's change left around the new one.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum EmptiedTables {
+    #[default]
+    None,
+    /// The blocks opening here, which the batch just applied retagged.
+    At(Vec<usize>),
+    /// Undo and redo: a row goes back to where its table was, and nothing
+    /// records which paragraph that is.
+    Any,
+}
+
+/// Whose row a ROW that landed in a text block is.
+enum RowInText {
+    /// The block's own: it is a table that lost its last row.
+    OfBlock,
+    /// One of the table whose cell holds the block.
+    OfTableAround,
+    Neither,
+}
+
 /// A block open at the scan position of `structure_repair_in`.
 struct RepairFrame {
+    /// Its open token.
+    open: usize,
+    /// Whether the block around it held nothing before it.
+    first: bool,
     /// The kind the repair leaves it with.
     kind: BlockKind,
     /// The parent its children see: its own kind, or for a shell the repair
@@ -363,6 +392,44 @@ impl RepairScan {
         }
         self.stack.pop();
         self.depth -= 1;
+    }
+
+    /// Take the ROW opening at `unit` back among the rows of the table
+    /// around the cell whose text block it landed in. A peer's repair or
+    /// join took over the place between two rows where its author put it.
+    /// The blocks in between end before the row, or go if they hold nothing
+    /// yet; what follows the row in them is then loose in the table, and
+    /// `repair_tables_in` gives it a row.
+    fn lift_row(&mut self, unit: usize) {
+        let mut closes = 0usize;
+        let mut row_end = None;
+        // Whether the block popped last goes, and was all its parent held.
+        let mut only_child_gone = false;
+        while self.stack.last().is_some_and(|f| f.dropped || f.kind != TABLE) {
+            let Some(f) = self.stack.pop() else { break };
+            closes += 1 + f.closed_early;
+            if f.dropped {
+                continue;
+            }
+            self.depth -= 1;
+            let goes = !f.has_content || only_child_gone;
+            if goes {
+                self.push(f.open, f.open + 1, "");
+            } else {
+                self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+                if f.kind == ROW {
+                    row_end = Some(unit);
+                }
+            }
+            only_child_gone = goes && f.first;
+        }
+        if let Some(table) = self.stack.last_mut() {
+            table.closed_early += closes;
+            if row_end.is_some() {
+                table.fit_end = row_end;
+                table.late_text.clear();
+            }
+        }
     }
 
     /// The edits, ascending and merged where they touch, once the scan
@@ -484,6 +551,7 @@ impl Editor {
             typing: None,
             history_rebased: false,
             remote_unbalanced: false,
+            emptied_tables: EmptiedTables::None,
             block_splice: None,
         }
     }
@@ -1202,6 +1270,13 @@ impl Editor {
     ///   would hide the paragraph's text.
     /// - A TABLE or ROW whose close was lost ends after its last row or
     ///   cell, for the same reason.
+    /// - A ROW at either end of a text block in a cell goes back among the
+    ///   rows of the table around it (see `RepairScan::lift_row`), unless
+    ///   the block is a table that lost its last row (see `EmptiedTables`).
+    /// - A TABLE too deep for [`MAX_DEPTH`] goes, and what its cells hold
+    ///   moves up into the cell around it. An undo can bring a table back
+    ///   where a repair has put a cell meanwhile, and peers refuse a batch
+    ///   that nests past the limit.
     fn structure_repair(&self) -> Option<ChangeSet> {
         self.structure_repair_in(None)
     }
@@ -1241,12 +1316,14 @@ impl Editor {
                 }
                 if first > 0 && is(first - 1, SENTINEL_CLOSE) && is(from, SENTINEL_OPEN) {
                     let before = self.enclosing_opens(first - 1, 1).first().copied();
-                    let is_table = before.and_then(|p| self.blocks.kind_at(p)) == Some(TABLE);
-                    if is_table && self.is_stray_split(TABLE, first) {
+                    let table = before.filter(|&p| self.blocks.kind_at(p) == Some(TABLE));
+                    if let Some(open) = table.filter(|_| self.is_stray_split(TABLE, first)) {
                         scan.push(first - 1, from + 1, "");
                         scan.skip = 1;
                         scan.depth = 1;
                         scan.stack.push(RepairFrame {
+                            open,
+                            first: false,
                             kind: TABLE,
                             child_parent: Some(TABLE),
                             dropped: false,
@@ -1364,20 +1441,21 @@ impl Editor {
             return;
         }
         let tagged = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-        // A text block holding nothing yet whose first block is a ROW is a
-        // table: `kind_repair_in` retags it, so the row is in place.
-        let adopts = tagged == ROW && s.stack.last().is_some_and(|f| f.is_text() && !f.has_content);
-        if adopts {
-            if let Some(f) = s.stack.last_mut() {
-                f.kind = TABLE;
-                f.child_parent = Some(TABLE);
+        match self.row_in_text(s, unit, tagged) {
+            // `kind_repair_in` retags the block, so the row is in place.
+            RowInText::OfBlock => {
+                if let Some(f) = s.stack.last_mut() {
+                    f.kind = TABLE;
+                    f.child_parent = Some(TABLE);
+                }
             }
-        } else {
-            s.close_text_before_block(unit);
+            RowInText::OfTableAround => s.lift_row(unit),
+            RowInText::Neither => s.close_text_before_block(unit),
         }
         let parent = s.stack.last().and_then(|f| f.child_parent);
         let mut kind = tagged;
-        if !schema::allowed_parent(tagged, parent) {
+        let too_deep = tagged == TABLE && s.depth + TABLE_DEPTH > MAX_DEPTH;
+        if too_deep || !schema::allowed_parent(tagged, parent) {
             match self.next_sentinel(unit + 1) {
                 Some((close, false)) if close == unit + 1 => {
                     s.push(unit, unit + 2, "");
@@ -1392,6 +1470,8 @@ impl Editor {
                     }
                     s.push(unit, unit + 1, "");
                     s.stack.push(RepairFrame {
+                        open: unit,
+                        first: false,
                         kind: tagged,
                         child_parent: parent,
                         dropped: true,
@@ -1406,13 +1486,14 @@ impl Editor {
                 _ => kind = PARAGRAPH,
             }
         }
-        if let Some(f) = s.stack.iter_mut().rev().find(|f| !f.dropped) {
-            f.has_content = true;
-        }
+        let holder = s.stack.iter_mut().rev().find(|f| !f.dropped);
+        let first = holder.map_or(true, |f| !std::mem::replace(&mut f.has_content, true));
         if s.depth == 0 && s.after_stray_close == Some(unit) {
             s.stray_open = Some(unit);
         }
         s.stack.push(RepairFrame {
+            open: unit,
+            first,
             kind,
             child_parent: Some(kind),
             dropped: false,
@@ -1422,6 +1503,70 @@ impl Editor {
             closed_early: 0,
         });
         s.depth += 1;
+    }
+
+    /// Whose row the block opening at `unit` is, when it is a ROW that
+    /// landed in the text block on top of `s`.
+    fn row_in_text(&self, s: &RepairScan, unit: usize, tagged: BlockKind) -> RowInText {
+        if tagged != ROW || !s.stack.last().is_some_and(RepairFrame::is_text) {
+            return RowInText::Neither;
+        }
+        let mut kept = s.stack.iter().rev().filter(|f| !f.dropped);
+        let (block, holder) = (kept.next(), kept.next().map(|f| f.kind));
+        let Some(block) = block else {
+            return RowInText::Neither;
+        };
+        let rows_to_the_end = self.rows_only_depth(unit);
+        if block.has_content {
+            // At the end of the block it can still go after the row around
+            // it; among text it is what is left of a table deleted there.
+            return match (holder, rows_to_the_end) {
+                (Some(_), Some(_)) => RowInText::OfTableAround,
+                _ => RowInText::Neither,
+            };
+        }
+        let emptied = match (&self.emptied_tables, holder) {
+            // The row has no other table to go to.
+            (_, None) => return RowInText::OfBlock,
+            (EmptiedTables::At(opens), Some(CELL)) => opens.contains(&block.open),
+            (EmptiedTables::Any, Some(CELL)) => true,
+            _ => false,
+        };
+        match rows_to_the_end {
+            Some(deep) if emptied && s.depth + deep <= MAX_DEPTH => RowInText::OfBlock,
+            _ => RowInText::OfTableAround,
+        }
+    }
+
+    /// How deep the blocks from the ROW opening at `unit` to the close of
+    /// the block around it nest, if they are all ROWs with nothing between.
+    fn rows_only_depth(&self, unit: usize) -> Option<usize> {
+        const STEP: usize = 1024;
+        let len = self.doc.len();
+        let (mut depth, mut deepest) = (0usize, 0usize);
+        let mut at = unit;
+        while at < len {
+            let end = self.doc.snap((at + STEP).min(len)).max(at + 1).min(len);
+            let mut pos = at;
+            for ch in self.doc.raw(at, end).chars() {
+                match ch {
+                    SENTINEL_OPEN => {
+                        if depth == 0 && self.blocks.kind_at(pos) != Some(ROW) {
+                            return None;
+                        }
+                        depth += 1;
+                        deepest = deepest.max(depth);
+                    }
+                    SENTINEL_CLOSE if depth == 0 => return Some(deepest),
+                    SENTINEL_CLOSE => depth -= 1,
+                    _ if depth == 0 => return None,
+                    _ => {}
+                }
+                pos += ch.len_utf16();
+            }
+            at = end;
+        }
+        None
     }
 
     /// The first sentinel at or after `from`, and whether it is an open.
@@ -1516,7 +1661,8 @@ impl Editor {
     ///
     /// - A ROW or CELL under the wrong parent becomes a PARAGRAPH.
     /// - A text block whose first content is a ROW becomes a TABLE: it is a
-    ///   table the next rule emptied, getting a row back from an undo.
+    ///   table the next rule emptied, getting a row back from an undo. The
+    ///   balancing repair already moved any row that belongs elsewhere.
     /// - A TABLE holding no block becomes a PARAGRAPH. Two peers each
     ///   deleting one of its last two rows leave it with none, and as a
     ///   TABLE nothing draws the text typed into it meanwhile.
@@ -1710,7 +1856,10 @@ impl Editor {
         if !self.history_rebased {
             return caret;
         }
-        self.repair_structure(scope)
+        self.emptied_tables = EmptiedTables::Any;
+        let steps = self.repair_structure(scope);
+        self.emptied_tables = EmptiedTables::None;
+        steps
             .iter()
             .fold(caret, |p, step| match step {
                 Step::Replace(cs) => cs.map_pos(p, Assoc::After),
@@ -2593,10 +2742,9 @@ impl Editor {
             }
         }
         // A table in a deep enough cell would put its paragraphs past
-        // MAX_DEPTH, and no repair flattens nesting, so the doc would stay
-        // invalid. Refuse it the way an empty change is refused: no step, no
-        // history entry. A split leaves the table beside the block `pos` is
-        // in, one level up.
+        // MAX_DEPTH, and the next repair would take it apart. Refuse it the
+        // way an empty change is refused: no step, no history entry. A split
+        // leaves the table beside the block `pos` is in, one level up.
         let depth = self.depth_at(pos) - split as usize;
         if depth + TABLE_DEPTH > MAX_DEPTH {
             return None;
@@ -3533,6 +3681,7 @@ impl Editor {
         // Apply the rebased remote steps, in order, to the current document.
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
         let mut splice: Option<BlockSplice> = None;
+        let mut emptied: Vec<usize> = Vec::new();
         for step in r_applied {
             // A retag to or from a table part can strand a ROW or CELL
             // without moving a token. No editor sends one on its own, but a
@@ -3541,6 +3690,15 @@ impl Editor {
                 let was = self.blocks.kind_at(*open_pos);
                 may_unbalance |= matches!(*kind, TABLE | ROW | CELL)
                     || matches!(was, Some(TABLE | ROW | CELL));
+                if was == Some(TABLE) && *kind != TABLE {
+                    emptied.push(*open_pos);
+                }
+            } else if let Step::Replace(cs) = &step {
+                emptied.retain_mut(|open| {
+                    let moved = crate::validate::map_open(*open, cs);
+                    *open = moved.unwrap_or(*open);
+                    moved.is_some()
+                });
             }
             let (filled, step_splice) = self.apply_step_remote_spliced(step, batch.author);
             if let Some(s) = step_splice {
@@ -3554,7 +3712,9 @@ impl Editor {
         let mut repaired = false;
         if had_unconfirmed && may_unbalance {
             // The caller's positions move with the repair like with any step.
+            self.emptied_tables = EmptiedTables::At(emptied);
             let repair = self.repair_structure(scope);
+            self.emptied_tables = EmptiedTables::None;
             repaired = !repair.is_empty();
             applied.extend(repair);
         }
@@ -3673,12 +3833,15 @@ impl Editor {
                 // The block holding the char before `from` keeps its open
                 // token, so its index anchors both sides of the splice.
                 let first = self.splice_first(from, to_old);
-                let last_old = self.block_index_at(to_old);
+                // Counts, not the index of the last block: an earlier step
+                // of the batch can leave stray closes before the first
+                // block, and a span ending there has no block to index.
+                let old_end = self.blocks.rank(to_old + 1);
                 let filled = self.apply_step_remote(step, author);
-                let last_new = self.block_index_at(to_new);
+                let new_end = self.blocks.rank(to_new + 1);
                 let splice = match first {
-                    Some(first) if last_old >= first && last_new >= first => {
-                        (first, last_old - first + 1, last_new - first + 1)
+                    Some(first) if old_end >= first && new_end >= first => {
+                        (first, old_end - first, new_end - first)
                     }
                     _ => (0, count_before, self.blocks.len()),
                 };

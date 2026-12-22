@@ -1306,3 +1306,24 @@ fn a_join_around_a_table_at_the_depth_limit_stays_within_it() {
         assert_eq!(texts, vec!["q", "r"], "the table sits between them again");
     }
 }
+
+/// A span that is already clear changes nothing itself, but the table is
+/// repaired on the way, and peers credit what the repair inserts to the
+/// batch's author.
+#[test]
+fn a_first_edit_that_only_repairs_is_sent_as_its_author() {
+    let (mut server, mut a, mut b) = pair("ab");
+    a.insert_table_nested(2, 1, 1, 9, 0.0);
+    let sent = a.collab_sendable().unwrap();
+    server.try_receive(sent.version, sent.batch.clone()).unwrap();
+    b.collab_receive(sent.batch.clone(), false, &[]);
+    let mut c = Editor::new();
+    c.load("ab", 0);
+    c.collab_receive(sent.batch, false, &[]);
+
+    b.set_block_attr_at(3, crate::block::attr::COLSPAN, None, 7, 1.0);
+    let sent = b.collab_sendable().unwrap().batch;
+    assert_eq!(sent.author, 7);
+    c.collab_receive(sent, false, &[]);
+    assert_eq!(b.doc_hash(), c.doc_hash());
+}
