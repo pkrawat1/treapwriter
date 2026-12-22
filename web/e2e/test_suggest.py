@@ -418,5 +418,142 @@ def lists_in_table_cells_and_merged_cells_keep_their_shape(ed):
     eq(cards(ed), [])
 
 
+COPY = """() => {
+  const dt = new DataTransfer();
+  document.getElementById('editor').dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+  return { html: dt.getData('text/html'), text: dt.getData('text/plain') };
+}"""
+
+
+@test
+def exports_say_what_is_suggested_and_a_copy_does_not(ed):
+    fresh(ed, 'hello world', 'second', 'third')
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + 11)
+    ed.type('you')
+    ed.caret('third', 0)
+    ed.press('Backspace')
+    html = ed.js('wgExport.toHtml()')
+    assert '<del data-wg-sug=' in html and '>world</del>' in html, html
+    assert '<ins data-wg-sug=' in html and '>you</ins>' in html, html
+    assert 'data-wg-block="join"' in html, html
+    eq(ed.js('wgExport.toMarkdown()').strip(), 'hello world\n\nsecond\n\nthird')
+    xml = ed.js("wgExport.toDocx().then((zip) => new TextDecoder().decode(zip))")
+    assert '<w:delText xml:space="preserve">world</w:delText>' in xml and '<w:ins w:id=' in xml and 'w:author="Alice"' in xml, xml[:400]
+    # Opening the exported file brings the suggestions back, and replaces the
+    # document for good even in suggest mode.
+    ed.js("(html) => wgExport.importFile(new File([html], 'doc.html', { type: 'text/html' }), { replace: true })", html)
+    eq(runs(ed, 'hello'), [['hello '], ['world', 'del:1'], ['you', 'ins:1']])
+    eq(cards(ed), [['Alice', 'Replace \u201cworld\u201d with \u201cyou\u201d'], ['Alice', 'Merge paragraphs']])
+    eq(ed.texts(), ['hello worldyou', 'second', 'third'])
+    ed.js('wg.view.selectAll()')
+    copied = ed.js(COPY)
+    assert '<ins' not in copied['html'] and '<del' not in copied['html'] and 'data-wg-sug' not in copied['html'], copied['html']
+    eq(copied['text'], 'hello worldyou\nsecond\nthird')
+
+
+@test
+def the_word_count_leaves_struck_text_out(ed):
+    fresh(ed, 'one two three four', mode='edit')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '4'")
+    ed.js("wg.view.setMode('suggest')")
+    r = ed.leaf('one')
+    ed.select(r['start'] + 4, r['start'] + 14)
+    ed.press('Delete')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '2'")
+    ed.type('2 3 4 5 ')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '6'")
+    # A selection counts what is not struck in it.
+    ed.js('wg.view.selectAll()')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.selWords === '6'")
+    ed.js('wg.suggestions.rejectAll()')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '4'")
+
+
+@test
+def a_suggestion_far_outside_the_window_of_a_long_document(ed):
+    ed.open()
+    ed.js("""(() => {
+      const text = Array.from({ length: 3000 }, (_, i) => 'paragraph number ' + i).join('\\n');
+      wg.editor.load(text, 0);
+      wg.view.refresh();
+      wg.view.setMode('suggest');
+      wg.view.focus();
+    })()""")
+    assert ed.js("document.querySelectorAll('#editor > .wg-spacer').length") >= 1, 'the document is virtualized'
+    ed.page.wait_for_function('wg.suggestions.ready', timeout=20000)
+    # Someone else's suggestions, far below what is drawn: struck text, and a merge on a block of its own.
+    far = ed.js("""(() => {
+      const e = wg.editor, ix = wg.view.index;
+      const a = ix.rowAt(2500), b = ix.rowAt(2800);
+      wg.view.applyUntracked(() => {
+        e.setMarkAttr(a.start + 10, a.start + 16, 'del', 'far1:2:' + Date.now().toString(36), 2, Date.now());
+        e.setBlockAttr(b.start, b.start, 'sug', 'join:far2:2:' + Date.now().toString(36), 2, Date.now());
+      });
+      return [a.start, b.start];
+    })()""")
+    ed.page.wait_for_function('wg.suggestions.ready && wg.suggestions.count() === 2', timeout=20000)
+    eq(ed.js('!!wg.view.posToDom(%d)' % far[0]), False, 'nothing of it is drawn')
+    ed.js('wg.suggestions.next()')
+    eq(ed.sel(), {'anchor': far[0] + 10, 'head': far[0] + 16})
+    ed.page.wait_for_function("document.querySelector('#editor del.wg-sug-del') !== null")
+    eq(cards(ed), [['Bob', 'Delete \u201cnumber\u201d']])
+    ed.js('wg.suggestions.next()')
+    ed.page.wait_for_function("document.querySelector('#editor .wg-sug-join') !== null")
+    assert ['Bob', 'Merge paragraphs'] in cards(ed)
+    # Typing here, far from them, leaves both where they are.
+    ed.caret(ed.js('wg.view.leaves[2].text'), 3)
+    ed.type('xy')
+    eq(ed.js('wg.suggestions.count()'), 3)
+    # Everything is resolved from wherever the window is.
+    ed.js('wg.view.setCaret(wg.view.index.firstLeaf().start)')
+    ed.page.wait_for_function("document.querySelector('#editor .wg-sug-join') === null")
+    ed.js('wg.suggestions.acceptAll()')
+    eq(ed.js('wg.suggestions.count()'), 0)
+    eq(ed.js('wg.editor.blockCount()'), 2999)
+    eq(ed.js('wg.view.index.rowAt(2500).text'), 'paragraph  2500')
+    eq(ed.js('wg.view.index.rowAt(2799).text'), 'paragraph number 2799paragraph number 2800')
+
+
+@test
+def a_peer_sees_a_suggestion_and_accepts_it(ed):
+    page = open_collab(ed.page, ed.backend)
+    row = page.evaluate("""() => {
+      const c = wgc.clients.get('alice');
+      c.view.setMode('suggest');
+      const r = c.view.leaves.find((x) => x.len > 12 && x.depth === 0 && !x.atom);
+      c.view.focus();
+      c.view.setSelection(r.start + 2, r.start + 6);
+      return { start: r.start, text: r.text };
+    }""")
+    page.keyboard.type('NEW')
+    wait_converged(page)
+    seen = page.evaluate("""() => {
+      const c = wgc.clients.get('bob');
+      c.suggestions.refresh();
+      const el = c.view.root.querySelector('ins.wg-sug-ins');
+      return { ins: el && el.textContent, del: c.view.root.querySelector('del.wg-sug-del')?.textContent, n: c.suggestions.count(),
+        mode: c.view.mode, who: [...c.suggestions.suggestions.values()].map((s) => s.author) };
+    }""")
+    eq([seen['ins'], seen['del'], seen['n'], seen['mode']], ['NEW', row['text'][2:6], 1, 'edit'])
+    eq(seen['who'], [page.evaluate("wgc.clients.get('alice').author")])
+    # The peer types beside it at the same moment as it accepts.
+    page.evaluate("""() => {
+      const b = wgc.clients.get('bob');
+      b.suggestions.acceptAll();
+    }""")
+    wait_converged(page)
+    eq(page.evaluate("[...wgc.clients.values()].map((c) => (c.suggestions.refresh(), c.suggestions.count()))")[:2], [0, 0])
+    want = row['text'][:2] + 'NEW' + row['text'][6:]
+    eq(page.evaluate("(p) => wgc.clients.get('alice').view.index.leafAt(p).text", row['start']), want)
+    # The accept was the peer's one undo step. The mock sends a peer the text
+    # an undo puts back without its marks, whatever the marks are.
+    if ed.backend == 'mock':
+        return
+    page.evaluate("wgc.clients.get('bob').view.undo()")
+    wait_converged(page)
+    eq(page.evaluate("wgc.clients.get('alice').suggestions.ready && wgc.clients.get('alice').suggestions.count()"), 1)
+
+
 if __name__ == '__main__':
     run()

@@ -95,6 +95,8 @@ export function importIR(view, ir, { replace = false } = {}) {
   const { from, to } = replace ? { from: 0, to: 0 } : view._range();
   return view._run((ctx) => withUndoGroup(editor, () => {
     let at = from;
+    // Opening a file is no suggestion, whatever mode the view is in.
+    if (replace) ctx = { ...ctx, suggest: null };
     if (replace) {
       clearDocument(ctx);
       at = textBounds(ctx.index).from;

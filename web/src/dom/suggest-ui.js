@@ -228,9 +228,10 @@ export class Suggestions {
 
   // --- the suggestions
 
-  // id -> what it is and where (see summarize in suggest.js). Current only
-  // once the index has read what changed; see `ready`.
+  // id -> what it is and where (see summarize in suggest.js). Complete once
+  // the index has read the whole of a long document; see `ready`.
   get suggestions() {
+    this.index?.update();
     return this.index?.suggestions ?? new Map();
   }
 
