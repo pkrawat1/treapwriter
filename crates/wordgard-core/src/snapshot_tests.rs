@@ -114,8 +114,12 @@ fn text_after_a_nested_table_keeps_its_place() {
     let mut e = Editor::new();
     e.load_snapshot(&serde_json::from_str(json).unwrap()).unwrap();
     assert_eq!(e.text_content(0, e.len()), "beforecellafter");
-    assert!(e.check_invariants());
-    assert_same(&e, &reload(&e));
+    // A table inside a paragraph is no longer valid, but older documents hold
+    // some, so the snapshot has to carry one unchanged.
+    assert!(e.check_invariants() && !e.tables_valid());
+    let again = reload(&e);
+    assert_eq!(e.blocks(0, e.block_count()), again.blocks(0, again.block_count()));
+    assert_eq!(e.doc_hash(), again.doc_hash());
     let back = e.snapshot().unwrap();
     assert_eq!(back.blocks[1].tail[0].text, "after");
 }

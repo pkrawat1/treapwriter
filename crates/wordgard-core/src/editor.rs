@@ -964,12 +964,10 @@ impl Editor {
 
     /// Whether `[pos, pos + n)` holds nothing but close tokens.
     fn only_closes(&self, pos: usize, n: usize) -> bool {
-        pos + n <= self.doc.len()
-            && self
-                .doc
-                .raw(pos, pos + n)
-                .chars()
-                .all(|c| c == SENTINEL_CLOSE)
+        // Counted, because a slice that ends inside a surrogate pair drops
+        // the character instead of returning one that would not match.
+        let raw = self.doc.raw(pos, pos + n);
+        raw.chars().filter(|&c| c == SENTINEL_CLOSE).count() == n
     }
 
     /// Kinds of the `n` innermost blocks that contain position `pos`,

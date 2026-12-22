@@ -585,6 +585,20 @@ fn typing_at_every_position_around_a_table_stays_exact() {
 /// in the only paragraph the last open in range is a cell's paragraph, whose
 /// ancestors' closes lie after it.
 #[test]
+fn deleting_a_tables_edge_leaves_an_emoji_below_it_outside() {
+    for below in ["abc", "🦀bc"] {
+        let mut e = Editor::new();
+        e.load(&format!("q\n{below}"), 0);
+        e.insert_table(3, 1, 1, 1, 0.0);
+        let before = e.doc_hash();
+        // q's block is 0..3, then four opens and four closes: 10 is the TABLE's.
+        assert_eq!(e.blocks.kind_at(3), Some(TABLE));
+        e.apply_edit(10, 11, "", 1, 0.0, None);
+        assert_eq!(e.doc_hash(), before, "{below}");
+    }
+}
+
+#[test]
 fn deleting_every_block_around_a_nested_table_stays_balanced() {
     let mut e = Editor::new();
     e.load("xyzab", 0);
