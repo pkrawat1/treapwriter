@@ -7,20 +7,23 @@
 import { tableActions } from './table-actions.js';
 import { TableMenu } from './table-menu.js';
 import { ColumnResizer } from './table-resize.js';
+import { t } from './phrases.js';
 
 export class TableToolbar {
   constructor(view, page) {
-    this.view = view;
     this.page = page;
+    // Aborting it takes off the bar's, the menu's and the resizer's listeners.
+    this._abort = new AbortController();
+    this.signal = this._abort.signal;
     const doc = page.ownerDocument;
     this.el = doc.createElement('div');
     this.el.className = 'wg-table-toolbar';
     this.el.setAttribute('contenteditable', 'false');
     this.el.setAttribute('role', 'toolbar');
-    this.el.setAttribute('aria-label', 'Table');
+    this.el.setAttribute('aria-label', t('table.label'));
     this.el.hidden = true;
     this.buttons = new Map();
-    for (const a of tableActions.ids) {
+    for (const a of tableActions.labels()) {
       const b = doc.createElement('button');
       b.type = 'button';
       b.textContent = a.short;
@@ -29,6 +32,7 @@ export class TableToolbar {
       // Keep focus and the selection in the document.
       b.addEventListener('mousedown', (e) => e.preventDefault());
       b.addEventListener('click', () => {
+        if (!this.live) return;
         this.view.getSelection();
         const act = tableActions(this.view)?.find((x) => x.id === a.id);
         if (!act || act.disabled) return;
@@ -42,11 +46,52 @@ export class TableToolbar {
     page.appendChild(this.el);
     this.menu = new TableMenu(this);
     this.resizer = new ColumnResizer(this);
+    this.attach(view);
+  }
+
+  attach(view) {
+    this.detach();
+    this.view = view;
+    this._remove = view.use({
+      name: 'table-toolbar',
+      readOnlyChanged: () => {
+        this._close();
+        this.update();
+      },
+      destroy: () => {
+        this._close();
+        this.view = null;
+        this.update();
+      },
+    });
+  }
+
+  detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+    this._abort.abort();
+    for (const el of [this.el, this.menu.el, this.resizer.handle]) el.remove();
+  }
+
+  _close() {
+    this.menu.close();
+    this.resizer.cancel();
+  }
+
+  // Whether there is a document to change: the menu and the column handles
+  // stay away from a read-only view.
+  get live() {
+    return Boolean(this.view) && !this.view.readOnly;
   }
 
   update() {
-    const t = this.view.tableAtSelection();
-    const actions = t?.table.el?.isConnected ? tableActions(this.view) : null;
+    const at = this.live ? this.view.tableAtSelection() : null;
+    const actions = at?.table.el?.isConnected ? tableActions(this.view) : null;
     if (!actions) {
       this.el.hidden = true;
       return;
@@ -59,7 +104,7 @@ export class TableToolbar {
       b.disabled = Boolean(a.disabled);
       if ('checked' in a) b.setAttribute('aria-pressed', String(a.checked));
     }
-    const table = t.table.el;
+    const table = at.table.el;
     const pageBox = this.page.getBoundingClientRect();
     const box = table.getBoundingClientRect();
     this.el.hidden = false;

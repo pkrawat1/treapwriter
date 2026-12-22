@@ -117,6 +117,9 @@ def run():
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='chrome', headless=True)
         for fn, only in _tests:
+            # A file may import helpers from another test file, not its tests.
+            if fn.__module__ != '__main__':
+                continue
             for backend in (only or BACKENDS):
                 if backend not in BACKENDS:
                     continue

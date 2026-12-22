@@ -48,6 +48,7 @@ async function main() {
 
   const syncToolbar = () => {
     formatBar.update();
+    $('table-btn').disabled = view.readOnly;
     linkUi.update();
     const s = view.stats;
     $('stats').textContent = `key ${s.lastInputMs.toFixed(2)} ms | render ${s.lastRenderMs.toFixed(2)} ms | ${editor.blockCount().toLocaleString()} blocks`;
@@ -72,9 +73,9 @@ async function main() {
     find.attach(view);
     wordCount.attach(view);
     comments.attach(view);
-    if (!tableBar) tableBar = new TableToolbar(view, $('page'));
-    tableBar.view = view;
-    window.wg = { view, editor: ed, backend: name, ready: true, find, wordCount, comments };
+    if (tableBar) tableBar.attach(view);
+    else tableBar = new TableToolbar(view, $('page'));
+    window.wg = { formatBar, view, editor: ed, backend: name, ready: true, find, wordCount, comments };
     syncToolbar();
   };
   mount(editor);

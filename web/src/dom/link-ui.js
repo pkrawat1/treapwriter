@@ -5,6 +5,7 @@
 // the editor, never inside the contentEditable root.
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
+import { t } from './phrases.js';
 
 export class LinkUi {
   constructor(host) {
@@ -18,24 +19,27 @@ export class LinkUi {
       for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
       return n;
     };
-    this.el = el('div', 'wg-link-pop', { contenteditable: 'false', role: 'dialog', 'aria-label': 'Link' });
+    this.el = el('div', 'wg-link-pop', { contenteditable: 'false', role: 'dialog', 'aria-label': t('link.label') });
     this.el.hidden = true;
 
     this.form = el('form', 'wg-link-form');
-    this.textInput = el('input', 'wg-link-text', { type: 'text', placeholder: 'Text', 'aria-label': 'Text to display' });
+    this.textInput = el('input', 'wg-link-text', { type: 'text', placeholder: t('link.text'), 'aria-label': t('link.textLabel') });
     this.urlInput = el('input', 'wg-link-url', {
-      type: 'text', inputmode: 'url', placeholder: 'Paste or type a link', 'aria-label': 'Link address', spellcheck: 'false',
+      type: 'text', inputmode: 'url', placeholder: t('link.url'), 'aria-label': t('link.urlLabel'), spellcheck: 'false',
     });
     const apply = el('button', 'wg-link-apply', { type: 'submit' });
-    apply.textContent = 'Apply';
+    apply.textContent = t('link.apply');
     this.form.append(this.textInput, this.urlInput, apply);
 
     this.chip = el('div', 'wg-link-chip');
     this.chipLink = el('a', 'wg-link-open', { target: '_blank', rel: 'noopener noreferrer' });
+    // What changes the document; a read-only view hides it.
+    this.editButtons = [];
     const edit = el('button', 'wg-link-edit', { type: 'button' });
-    edit.textContent = 'Edit';
+    edit.textContent = t('link.edit');
     const remove = el('button', 'wg-link-remove', { type: 'button' });
-    remove.textContent = 'Remove';
+    remove.textContent = t('link.remove');
+    this.editButtons.push(edit, remove);
     this.chip.append(this.chipLink, edit, remove);
     this.el.append(this.form, this.chip);
     host.appendChild(this.el);
@@ -63,9 +67,31 @@ export class LinkUi {
 
   // Binds to a (new) view and registers Mod-K on it.
   attach(view) {
+    this.detach();
     this.view = view;
-    this.close();
-    view.use({ name: 'link-ui', keymap: { 'Mod-k': () => this.open() } });
+    this._remove = view.use({
+      name: 'link-ui',
+      keymap: { 'Mod-k': () => this.open() },
+      readOnlyChanged: () => {
+        if (this.mode === 'form') this.close();
+        this.update();
+      },
+      destroy: () => {
+        this.close();
+        this.view = null;
+      },
+    });
+  }
+
+  detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+    this.el.remove();
   }
 
   // What the form edits: the link around a caret, the selected range, or a
@@ -82,17 +108,17 @@ export class LinkUi {
   }
 
   open() {
-    if (!this.view) return false;
-    const t = this._target();
+    if (!this.view || this.view.readOnly) return false;
+    const at = this._target();
     this.mode = 'form';
     this.el.hidden = false;
     this.form.hidden = false;
     this.chip.hidden = true;
-    this.textInput.hidden = !t.insert;
+    this.textInput.hidden = !at.insert;
     this.textInput.value = '';
-    this.urlInput.value = t.href;
+    this.urlInput.value = at.href;
     this.urlInput.removeAttribute('aria-invalid');
-    this._place(t.from, t.to);
+    this._place(at.from, at.to);
     this.urlInput.focus();
     this.urlInput.select();
     return true;
@@ -114,17 +140,17 @@ export class LinkUi {
     }
     // Recomputed now rather than when the form opened, so an edit that
     // arrived from a peer meanwhile has already moved the positions.
-    const t = this._target();
+    const at = this._target();
     const text = this.textInput.value || raw;
     this.mode = null;
     view.focus();
-    if (t.insert) {
+    if (at.insert) {
       view.command((ctx) => {
-        const end = insertLinkedText(ctx, t.from, text, href, view.stickyMarks ?? -1);
+        const end = insertLinkedText(ctx, at.from, text, href, view.stickyMarks ?? -1);
         return { anchor: end, head: end };
       }, 'edit');
     } else {
-      view.command((ctx, from, to, sel) => (setMarkAttrIn(ctx, t.from, t.to, 'link', href) ? sel : null), 'format');
+      view.command((ctx, from, to, sel) => (setMarkAttrIn(ctx, at.from, at.to, 'link', href) ? sel : null), 'format');
     }
     this.close();
   }
@@ -157,6 +183,7 @@ export class LinkUi {
     this.el.hidden = false;
     this.form.hidden = true;
     this.chip.hidden = false;
+    for (const b of this.editButtons) b.hidden = this.view.readOnly;
     this.chipLink.textContent = link.href;
     if (href) this.chipLink.href = href;
     else this.chipLink.removeAttribute('href');

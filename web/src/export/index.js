@@ -1,11 +1,13 @@
 // The File menu: export to Markdown, HTML and Word, open or insert a
 // Markdown/HTML file, print. `attachExport(getView, button, fileInput)` takes
 // a getter because the demo replaces its view when it loads the big document.
+// The returned api's destroy() takes the menu and its listeners off the page.
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
 import { documentIR, importTextToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { PrintPrep } from './print.js';
+import { t } from '../dom/phrases.js';
 
 const MIME = {
   md: 'text/markdown;charset=utf-8',
@@ -70,14 +72,15 @@ export function attachExport(getView, button, fileInput) {
     // Reads a File and pastes it as one undo step; `replace` makes it the
     // whole document, which Undo brings back.
     async importFile(file, { replace = true } = {}) {
+      if (view().readOnly) return false;
       const ext = extensionOf(file.name);
       if (!IMPORT_EXTENSIONS.includes(ext)) {
-        notify(ext === 'docx' ? 'Importing .docx is not supported yet. Save it as HTML or Markdown first.' : `Cannot open .${ext || 'unknown'} files.`);
+        notify(ext === 'docx' ? t('export.docxImport') : t('export.cannotOpen', ext || t('export.unknownType')));
         return false;
       }
       const ir = importTextToIR(file.name, await file.text());
       if (!importIR(view(), ir, { replace })) {
-        notify('The file has nothing to import.');
+        notify(t('export.empty'));
         return false;
       }
       view().focus();
@@ -85,6 +88,9 @@ export function attachExport(getView, button, fileInput) {
     },
     print: () => window.print(),
   };
+
+  const abort = new AbortController();
+  const { signal } = abort;
 
   const toast = document.createElement('div');
   toast.className = 'wg-toast';
@@ -103,14 +109,14 @@ export function attachExport(getView, button, fileInput) {
   // --- menu
 
   const items = [
-    ['Export as Markdown (.md)', () => api.exportAs('md')],
-    ['Export as HTML (.html)', () => api.exportAs('html')],
-    ['Export as Word (.docx)', () => api.exportAs('docx')],
+    [t('export.markdown'), () => api.exportAs('md')],
+    [t('export.html'), () => api.exportAs('html')],
+    [t('export.docx'), () => api.exportAs('docx')],
     null,
-    ['Open file (replace document)...', () => pick(true)],
-    ['Insert file at cursor...', () => pick(false)],
+    [t('export.open'), () => pick(true), true],
+    [t('export.insert'), () => pick(false), true],
     null,
-    ['Print...', () => api.print()],
+    [t('export.print'), () => api.print()],
   ];
   let replaceNext = true;
   function pick(replace) {
@@ -122,14 +128,16 @@ export function attachExport(getView, button, fileInput) {
   fileInput.addEventListener('change', () => {
     const file = fileInput.files?.[0];
     if (file) api.importFile(file, { replace: replaceNext }).catch((e) => notify(String(e.message ?? e)));
-  });
+  }, { signal });
 
   const menu = document.createElement('div');
   menu.className = 'wg-file-menu';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'File');
+  menu.setAttribute('aria-label', t('export.label'));
   menu.hidden = true;
   const buttons = [];
+  // The items that change the document.
+  const imports = [];
   for (const item of items) {
     if (!item) {
       const sep = document.createElement('div');
@@ -149,10 +157,12 @@ export function attachExport(getView, button, fileInput) {
     });
     menu.appendChild(b);
     buttons.push(b);
+    if (item[2]) imports.push(b);
   }
   document.body.appendChild(menu);
 
   function open() {
+    for (const b of imports) b.disabled = view().readOnly;
     const r = button.getBoundingClientRect();
     menu.style.left = `${Math.max(4, r.left)}px`;
     menu.style.top = `${r.bottom + 2}px`;
@@ -169,29 +179,39 @@ export function attachExport(getView, button, fileInput) {
   button.setAttribute('aria-haspopup', 'menu');
   button.setAttribute('aria-expanded', 'false');
   // The editor keeps its selection when the button is pressed, as with the toolbar's.
-  button.addEventListener('mousedown', (e) => e.preventDefault());
-  button.addEventListener('click', () => (menu.hidden ? open() : close(true)));
+  button.addEventListener('mousedown', (e) => e.preventDefault(), { signal });
+  button.addEventListener('click', () => (menu.hidden ? open() : close(true)), { signal });
   menu.addEventListener('keydown', (e) => {
-    const i = buttons.indexOf(document.activeElement);
+    const list = buttons.filter((b) => !b.disabled);
+    const i = list.indexOf(document.activeElement);
     if (e.key === 'Escape') {
       e.preventDefault();
       close(true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      buttons[(i + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length].focus();
+      list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].focus();
     } else if (e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
-      buttons[e.key === 'Home' ? 0 : buttons.length - 1].focus();
+      list[e.key === 'Home' ? 0 : list.length - 1].focus();
     } else if (e.key === 'Tab') {
       close(false);
     }
   });
   document.addEventListener('mousedown', (e) => {
     if (!menu.hidden && !menu.contains(e.target) && e.target !== button) close(false);
-  });
+  }, { signal });
 
   const printPrep = new PrintPrep(getView);
   api.printPrep = printPrep;
+  api.destroy = () => {
+    abort.abort();
+    clearTimeout(toastTimer);
+    printPrep.destroy();
+    toast.remove();
+    menu.remove();
+    button.removeAttribute('aria-haspopup');
+    button.removeAttribute('aria-expanded');
+  };
   window.wgExport = api;
   return api;
 }

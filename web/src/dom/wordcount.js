@@ -5,6 +5,7 @@
 import { NEVER, Pacer, runSliced, drain } from './sliced.js';
 import { isAtomText } from './find-core.js';
 import { addHook } from './view-hooks.js';
+import { t, formatNumber } from './phrases.js';
 
 const DOC_DEBOUNCE_MS = 150;
 const BIG_DOC_DEBOUNCE_MS = 500;
@@ -107,13 +108,12 @@ export function countText(raw) {
   return drain(countGen(raw));
 }
 
-const fmt = (n) => n.toLocaleString('en-US');
-
 export function formatCounts(doc, sel) {
   if (!doc) return '';
-  const w = sel ? `${fmt(sel.words)} of ${fmt(doc.words)}` : fmt(doc.words);
-  const c = sel ? `${fmt(sel.chars)} of ${fmt(doc.chars)}` : fmt(doc.chars);
-  return `${w} ${doc.words === 1 && !sel ? 'word' : 'words'} \u00b7 ${c} ${doc.chars === 1 && !sel ? 'character' : 'characters'}`;
+  const part = (key) => (sel ? t('wordcount.partOf', sel[key], doc[key]) : formatNumber(doc[key]));
+  const words = t(doc.words === 1 && !sel ? 'wordcount.word' : 'wordcount.words', part('words'));
+  const chars = t(doc.chars === 1 && !sel ? 'wordcount.character' : 'wordcount.characters', part('chars'));
+  return `${words} \u00b7 ${chars}`;
 }
 
 const STYLE = `
@@ -154,6 +154,7 @@ export class WordCount {
       addHook(view, 'applyRemote', () => this._scheduleDoc()),
       addHook(view, 'onSelectionChange', () => this._scheduleSel()),
     ];
+    this._remove = view.use({ name: 'word-count', destroy: () => this._unbind() });
     this.doc = null;
     this.sel = null;
     this._render();
@@ -162,6 +163,18 @@ export class WordCount {
   }
 
   detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+    this.el.classList.remove('wg-wordcount', 'pending');
+    this.el.textContent = '';
+  }
+
+  _unbind() {
     for (const remove of this._restore) remove();
     this._restore = [];
     this._cancel();
@@ -237,7 +250,7 @@ export class WordCount {
   _render() {
     this.el.textContent = formatCounts(this.doc, this.sel);
     if (this.doc) {
-      this.el.title = `${fmt(this.doc.charsNoSpace)} characters excluding spaces`;
+      this.el.title = t('wordcount.noSpaces', this.doc.charsNoSpace);
       this.el.dataset.words = String(this.doc.words);
       this.el.dataset.chars = String(this.doc.chars);
     }

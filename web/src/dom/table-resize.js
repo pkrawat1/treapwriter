@@ -12,7 +12,7 @@ const EDGE_PX = 5;
 export class ColumnResizer {
   constructor(host) {
     this.host = host;
-    const page = host.page;
+    const { page, signal } = host;
     const doc = page.ownerDocument;
     this.doc = doc;
     this.handle = doc.createElement('div');
@@ -23,10 +23,10 @@ export class ColumnResizer {
     page.appendChild(this.handle);
     this.hit = null;
     this.drag = null;
-    page.addEventListener('mousemove', (e) => this._hover(e));
+    page.addEventListener('mousemove', (e) => this._hover(e), { signal });
     page.addEventListener('mouseleave', () => {
       if (!this.drag) this._hide();
-    });
+    }, { signal });
     this.handle.addEventListener('mousedown', (e) => this._start(e));
   }
 
@@ -44,7 +44,7 @@ export class ColumnResizer {
   }
 
   _hover(e) {
-    if (this.drag) return;
+    if (this.drag || !this.host.live) return;
     if (e.buttons) {
       this._hide();
       return;
@@ -110,12 +110,27 @@ export class ColumnResizer {
     this._place(d.table, d.cols[d.i].getBoundingClientRect().right);
   }
 
-  _end(e) {
+  _stopDrag() {
     const d = this.drag;
     this.drag = null;
     this.doc.removeEventListener('mousemove', d.move, true);
     this.doc.removeEventListener('mouseup', d.up, true);
     this.handle.classList.remove('wg-dragging');
+    return d;
+  }
+
+  // Drops a drag in progress without storing it and puts the widths back.
+  cancel() {
+    if (this.drag) {
+      const d = this._stopDrag();
+      d.table.wgColKey = null;
+      this.host.view._sync();
+    }
+    this._hide();
+  }
+
+  _end(e) {
+    const d = this._stopDrag();
     e.preventDefault();
     const view = this.host.view;
     const widths = d.next.map((w) => Math.max(1, Math.round(w)));

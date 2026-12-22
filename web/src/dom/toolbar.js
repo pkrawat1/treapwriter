@@ -10,6 +10,8 @@ import { formatState } from './format-commands.js';
 import {
   toggleMark, setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
 } from './formatting.js';
+import { isMac } from './keymap.js';
+import { t } from './phrases.js';
 
 const BULLET = 9;
 const ORDERED = 10;
@@ -32,43 +34,49 @@ const ICONS = {
   highlight: lines('M9.5 2.5l3 3-5.5 5.5H4v-3zM2.5 13.5h5'),
 };
 
-const mod = () => (typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '') ? '\u2318' : 'Ctrl+');
+// A control's tooltip with its shortcut: withShortcut('Bold', 'B').
+export const withShortcut = (label, key) => `${label} (${isMac() ? '\u2318' : 'Ctrl+'}${key})`;
 
 const MARK_BUTTONS = [
-  ['bold', MARK_BOLD, 'Bold', '<b>B</b>', 'B'],
-  ['italic', MARK_ITALIC, 'Italic', '<i>I</i>', 'I'],
-  ['underline', MARK_UNDERLINE, 'Underline', '<u>U</u>', 'U'],
-  ['strike', MARK_STRIKE, 'Strikethrough', '<s>S</s>', 'Shift+X'],
-  ['sub', MARK_SUB, 'Subscript', '<span>x<sub>2</sub></span>', ','],
-  ['sup', MARK_SUP, 'Superscript', '<span>x<sup>2</sup></span>', '.'],
-  ['code', MARK_CODE, 'Inline code', '&lt;/&gt;', null],
+  ['bold', MARK_BOLD, 'toolbar.bold', '<b>B</b>', 'B'],
+  ['italic', MARK_ITALIC, 'toolbar.italic', '<i>I</i>', 'I'],
+  ['underline', MARK_UNDERLINE, 'toolbar.underline', '<u>U</u>', 'U'],
+  ['strike', MARK_STRIKE, 'toolbar.strike', '<s>S</s>', 'Shift+X'],
+  ['sub', MARK_SUB, 'toolbar.sub', '<span>x<sub>2</sub></span>', ','],
+  ['sup', MARK_SUP, 'toolbar.sup', '<span>x<sup>2</sup></span>', '.'],
+  ['code', MARK_CODE, 'toolbar.code', '&lt;/&gt;', null],
 ];
 
-// The styles the select offers; the hidden ones only label a block that
+// The styles the select offers, and ones that only label a block that
 // already has that kind.
 const STYLES = [
-  [0, 'Normal text'], [1, 'Heading 1'], [2, 'Heading 2'], [3, 'Heading 3'], [7, 'Quote'], [8, 'Code'],
-  [4, 'Heading 4', true], [5, 'Heading 5', true], [6, 'Heading 6', true],
-  [BULLET, 'Bulleted list', true], [ORDERED, 'Numbered list', true], [TASK, 'Checklist', true],
+  [0, 'style.normal'], [1, 'style.heading', 1], [2, 'style.heading', 2], [3, 'style.heading', 3], [7, 'style.quote'], [8, 'style.code'],
+];
+const LABEL_ONLY_STYLES = [
+  [4, 'style.heading', 4], [5, 'style.heading', 5], [6, 'style.heading', 6],
+  [BULLET, 'style.bullet'], [ORDERED, 'style.ordered'], [TASK, 'style.task'],
 ];
 
+// [value, phrase key]
 export const TEXT_COLORS = [
-  ['#000000', 'Black'], ['#434343', 'Dark grey'], ['#999999', 'Grey'], ['#cc0000', 'Red'], ['#e69138', 'Orange'],
-  ['#bf9000', 'Dark yellow'], ['#38761d', 'Green'], ['#134f5c', 'Teal'], ['#1155cc', 'Blue'], ['#674ea7', 'Purple'],
-  ['#a64d79', 'Magenta'], ['#ffffff', 'White'],
+  ['#000000', 'color.black'], ['#434343', 'color.darkGrey'], ['#999999', 'color.grey'], ['#cc0000', 'color.red'],
+  ['#e69138', 'color.orange'], ['#bf9000', 'color.darkYellow'], ['#38761d', 'color.green'], ['#134f5c', 'color.teal'],
+  ['#1155cc', 'color.blue'], ['#674ea7', 'color.purple'], ['#a64d79', 'color.magenta'], ['#ffffff', 'color.white'],
 ];
 
 export const HIGHLIGHT_COLORS = [
-  ['#ffff00', 'Yellow'], ['#fce5cd', 'Light orange'], ['#fff2cc', 'Light yellow'], ['#d9ead3', 'Light green'],
-  ['#d0e0e3', 'Light teal'], ['#c9daf8', 'Light blue'], ['#d9d2e9', 'Light purple'], ['#f4cccc', 'Light red'],
-  ['#00ffff', 'Cyan'], ['#ff00ff', 'Pink'],
+  ['#ffff00', 'color.yellow'], ['#fce5cd', 'color.lightOrange'], ['#fff2cc', 'color.lightYellow'], ['#d9ead3', 'color.lightGreen'],
+  ['#d0e0e3', 'color.lightTeal'], ['#c9daf8', 'color.lightBlue'], ['#d9d2e9', 'color.lightPurple'], ['#f4cccc', 'color.lightRed'],
+  ['#00ffff', 'color.cyan'], ['#ff00ff', 'color.pink'],
 ];
 
 export const FONTS = ['Arial', 'Georgia', 'Times New Roman', 'Courier New', 'Verdana', 'Trebuchet MS'];
 export const SIZES = ['8pt', '9pt', '10pt', '11pt', '12pt', '14pt', '18pt', '24pt', '30pt', '36pt'];
 
-const ALIGNS = [['left', 'Align left', 'L'], ['center', 'Center', 'E'], ['right', 'Align right', 'R'], ['justify', 'Justify', 'J']];
-const LISTS = [['bullet', BULLET, 'Bulleted list', '8'], ['ordered', ORDERED, 'Numbered list', '7'], ['task', TASK, 'Checklist', '9']];
+const ALIGNS = [
+  ['left', 'toolbar.alignLeft', 'L'], ['center', 'toolbar.alignCenter', 'E'], ['right', 'toolbar.alignRight', 'R'], ['justify', 'toolbar.alignJustify', 'J'],
+];
+const LISTS = [['bullet', BULLET, 'style.bullet', '8'], ['ordered', ORDERED, 'style.ordered', '7'], ['task', TASK, 'style.task', '9']];
 
 export class FormatToolbar {
   // `undo` and `redo` are the host's own buttons, which sit outside this
@@ -81,32 +89,83 @@ export class FormatToolbar {
     this.historyButtons = { undo, redo };
     this.doc = host.ownerDocument;
     this.buttons = {};
+    this.items = [];
+    this.addedGroups = new Set();
+    // Aborting it takes off every listener outside the toolbar's own elements.
+    this._abort = new AbortController();
+    const { signal } = this._abort;
     host.classList.add('wg-fmt-toolbar');
     host.setAttribute('role', 'group');
-    host.setAttribute('aria-label', 'Text formatting');
+    host.setAttribute('aria-label', t('toolbar.label'));
     this._build();
-    host.addEventListener('keydown', (e) => this._onKeyDown(e));
+    host.addEventListener('keydown', (e) => this._onKeyDown(e), { signal });
     // A press on the row itself, or on a disabled button (see dom.css), must
     // not take focus from the text.
     (host.closest('.toolbar') ?? host).addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, select, input, a')) e.preventDefault();
-    });
+    }, { signal });
     // A palette closes when the user presses anywhere else.
     this.doc.addEventListener('mousedown', (e) => {
       if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
       if (!this.more.menu.hidden && !this.more.wrap.contains(e.target)) this._toggleMore(false);
-    });
+    }, { signal });
     // Fonts load after the first layout and change the controls' widths.
     this.doc.fonts?.ready?.then(() => this.layoutOverflow());
     this.layoutOverflow();
   }
 
   attach(view) {
+    this.detach();
     this.view = view;
     // Tab belongs to the document, so the toolbar is reached the way
     // CKEditor 5 does it.
-    view.use({ name: 'format-toolbar', keymap: { 'Alt-F10': () => this.focus() } });
+    this._remove = view.use({
+      name: 'format-toolbar',
+      keymap: { 'Alt-F10': () => this.focus() },
+      readOnlyChanged: () => this.update(),
+      destroy: () => {
+        this.view = null;
+      },
+    });
     this.update();
+  }
+
+  detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+    this._abort.abort();
+    this._resize?.disconnect();
+    for (const el of [...this.groups, this.more.wrap]) el.remove();
+    this.host.classList.remove('wg-fmt-toolbar');
+    this.host.removeAttribute('role');
+    this.host.removeAttribute('aria-label');
+  }
+
+  // Adds a button and returns a function that takes it out again.
+  //
+  //   id         unique; the button's data-cmd
+  //   group      an existing group (style, font, marks, insert, align, lists,
+  //              clear) or a new one, which goes after them
+  //   label      accessible name, already translated
+  //   title      tooltip, the label by default (see withShortcut)
+  //   icon       trusted HTML for the button's face; the label by default
+  //   run(view)  the click. Focus goes back to the text afterwards, unless
+  //              run moved it somewhere else, such as into a dialog.
+  //   isActive(view, state)   makes the button a toggle (aria-pressed)
+  //   isEnabled(view, state)  a read-only view disables the button anyway
+  //   menu       instead of run: the choices the button opens, as an array
+  //              of { id, label, icon, run, isActive, isEnabled } or a
+  //              function (view) => array, called each time it opens
+  //
+  // `state` is formatState() for the selection plus `marks`, computed once
+  // per update for all items.
+  addItem(spec) {
+    return this._addItem(spec, spec.menu && ((el) => this._fillMenu(el, spec.menu)));
   }
 
   focus() {
@@ -139,21 +198,61 @@ export class FormatToolbar {
     list[(i + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length].focus();
   }
 
-  _button(cmd, label, html, shortcut, run) {
-    const b = this.doc.createElement('button');
-    b.type = 'button';
-    b.dataset.cmd = cmd;
-    b.innerHTML = html;
-    b.setAttribute('aria-label', label);
-    b.title = shortcut ? `${label} (${mod()}${shortcut})` : label;
-    b.addEventListener('mousedown', (e) => e.preventDefault());
-    b.addEventListener('click', () => {
+  // `fill(el)` draws what the button opens, for a button that opens
+  // something.
+  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled }, fill) {
+    if (this.buttons[id]) throw new Error(`The toolbar already has an item "${id}"`);
+    const btn = this.doc.createElement('button');
+    btn.type = 'button';
+    btn.dataset.cmd = id;
+    if (face) btn.innerHTML = face;
+    else btn.textContent = label;
+    btn.setAttribute('aria-label', label);
+    btn.title = title;
+    if (isActive) btn.setAttribute('aria-pressed', 'false');
+    const item = { id, btn, el: btn, isActive, isEnabled };
+    const popup = fill ? this._popup(item, label, fill) : null;
+    btn.addEventListener('mousedown', (e) => e.preventDefault());
+    btn.addEventListener('click', (e) => {
       if (!this.view) return;
-      run();
-      this._after();
+      const focused = this.doc.activeElement;
+      // A click without a pointer came from the keyboard.
+      if (popup) this._togglePalette(popup, e.detail === 0);
+      else run(this.view);
+      this._after(focused);
     });
-    this.buttons[cmd] = b;
-    return b;
+    this.buttons[id] = btn;
+    this.items.push(item);
+    let g = this.groups.find((x) => x.dataset.group === group);
+    if (!g) {
+      g = this._group(group ?? id);
+      if (this.more) {
+        this.addedGroups.add(g);
+        this.host.insertBefore(g, this.more.wrap);
+      }
+    }
+    g.appendChild(item.el);
+    this._itemsChanged();
+    return () => {
+      const at = this.items.indexOf(item);
+      if (at < 0) return;
+      this.items.splice(at, 1);
+      delete this.buttons[id];
+      if (popup && this.openPalette === popup) this._closePalette();
+      item.el.remove();
+      if (!g.childElementCount && this.addedGroups.delete(g)) {
+        this.groups.splice(this.groups.indexOf(g), 1);
+        g.remove();
+      }
+      this._itemsChanged();
+    };
+  }
+
+  // While the constructor is still building there is nothing to lay out.
+  _itemsChanged() {
+    if (!this.more) return;
+    this.layoutOverflow();
+    this.update();
   }
 
   // Controls live in groups so the overflow menu moves a whole group at
@@ -166,11 +265,15 @@ export class FormatToolbar {
     return g;
   }
 
-  _after() {
-    // A palette opened from inside the menu lives in it, so keep both.
-    if (!this.openPalette) this._toggleMore(false);
-    if (this.linkUi?.mode === 'form') return;
-    this.view.focus();
+  // `focused` is what had focus before the command ran.
+  _after(focused = null) {
+    // What is open in the menu lives in it, so keep both.
+    if (this.openPalette) return;
+    this._toggleMore(false);
+    const at = this.doc.activeElement;
+    const moved = at !== focused && at !== this.doc.body && !this.host.contains(at) && !this.view?.root.contains(at);
+    if (at && focused && moved) return;
+    this.view?.focus();
     this.update();
   }
 
@@ -179,13 +282,13 @@ export class FormatToolbar {
     this.groups = [];
     const select = doc.createElement('select');
     select.dataset.cmd = 'style';
-    select.setAttribute('aria-label', 'Paragraph style');
-    select.title = 'Paragraph style';
-    for (const [kind, label, hidden] of STYLES) {
+    select.setAttribute('aria-label', t('toolbar.style'));
+    select.title = t('toolbar.style');
+    for (const [kind, key, level] of [...STYLES, ...LABEL_ONLY_STYLES]) {
       const o = doc.createElement('option');
       o.value = String(kind);
-      o.textContent = label;
-      if (hidden) o.hidden = true;
+      o.textContent = t(key, level);
+      o.hidden = !STYLES.some(([k]) => k === kind);
       select.appendChild(o);
     }
     select.addEventListener('change', () => {
@@ -194,44 +297,35 @@ export class FormatToolbar {
       this._after();
     });
     this.styleSelect = select;
-    this.fontSelect = this._valueSelect('font', 'Font', FONTS.map((f) => [f, f]), 'Default font');
-    this.sizeSelect = this._valueSelect('size', 'Font size', SIZES.map((v) => [v, v.replace('pt', '')]), 'Size');
+    this.fontSelect = this._valueSelect('font', t('toolbar.font'), FONTS.map((f) => [f, f]), t('toolbar.fontDefault'));
+    this.sizeSelect = this._valueSelect('size', t('toolbar.size'), SIZES.map((v) => [v, v.replace('pt', '')]), t('toolbar.sizeDefault'));
     this._group('style').appendChild(select);
     this._group('font').append(this.fontSelect, this.sizeSelect);
 
-    const marks = this._group('marks');
-    for (const [cmd, bit, label, html, key] of MARK_BUTTONS) {
-      const b = this._button(cmd, label, html, key, () => toggleMark(this.view, bit));
-      b.dataset.bit = String(bit);
-      b.setAttribute('aria-pressed', 'false');
-      marks.appendChild(b);
+    const add = (id, group, key, face, shortcut, rest) => {
+      const label = t(key);
+      this.addItem({ id, group, label, title: shortcut ? withShortcut(label, shortcut) : label, icon: face, ...rest });
+    };
+    for (const [id, bit, key, face, shortcut] of MARK_BUTTONS) {
+      add(id, 'marks', key, face, shortcut, { run: (view) => toggleMark(view, bit), isActive: (view, st) => Boolean(st.marks & bit) });
+      this.buttons[id].dataset.bit = String(bit);
     }
-
-    const link = this._button('link', 'Insert link', ICONS.link, 'K', () => this.linkUi?.open());
-    link.setAttribute('aria-pressed', 'false');
-    this._group('insert').append(
-      link,
-      this._palette('color', 'Text colour', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'Automatic'),
-      this._palette('highlight', 'Highlight colour', ICONS.highlight, HIGHLIGHT_COLORS, 'None'),
-    );
-
-    const aligns = this._group('align');
-    for (const [align, label, key] of ALIGNS) {
-      const b = this._button(`align-${align}`, label, ICONS[align], `Shift+${key}`, () => setAlign(this.view, align));
-      b.setAttribute('aria-pressed', 'false');
-      aligns.appendChild(b);
+    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link) });
+    this._colorItem('color', 'toolbar.color', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
+    this._colorItem('highlight', 'toolbar.highlight', ICONS.highlight, HIGHLIGHT_COLORS, 'toolbar.highlightNone');
+    for (const [align, key, shortcut] of ALIGNS) {
+      add(`align-${align}`, 'align', key, ICONS[align], `Shift+${shortcut}`, {
+        run: (view) => setAlign(view, align), isActive: (view, st) => st.align === align,
+      });
     }
-    const lists = this._group('lists');
-    for (const [name, kind, label, key] of LISTS) {
-      const b = this._button(`list-${name}`, label, ICONS[name], `Shift+${key}`, () => toggleListKind(this.view, kind));
-      b.setAttribute('aria-pressed', 'false');
-      lists.appendChild(b);
+    for (const [name, kind, key, shortcut] of LISTS) {
+      add(`list-${name}`, 'lists', key, ICONS[name], `Shift+${shortcut}`, {
+        run: (view) => toggleListKind(view, kind), isActive: (view, st) => st.kind === kind,
+      });
     }
-    lists.append(
-      this._button('outdent', 'Decrease indent', ICONS.outdent, '[', () => indent(this.view, -1)),
-      this._button('indent', 'Increase indent', ICONS.indent, ']', () => indent(this.view, 1)),
-    );
-    this._group('clear').appendChild(this._button('clear', 'Clear formatting', ICONS.clear, '\\', () => clearFormatting(this.view)));
+    add('outdent', 'lists', 'toolbar.outdent', ICONS.outdent, '[', { run: (view) => indent(view, -1), isEnabled: (view, st) => st.indent > 0 });
+    add('indent', 'lists', 'toolbar.indent', ICONS.indent, ']', { run: (view) => indent(view, 1) });
+    add('clear', 'clear', 'toolbar.clear', ICONS.clear, '\\', { run: (view) => clearFormatting(view) });
 
     this._buildOverflow();
   }
@@ -249,8 +343,8 @@ export class FormatToolbar {
     btn.type = 'button';
     btn.dataset.cmd = 'more';
     btn.className = 'wg-tb-more-btn';
-    btn.setAttribute('aria-label', 'More formatting options');
-    btn.title = 'More';
+    btn.setAttribute('aria-label', t('toolbar.moreLabel'));
+    btn.title = t('toolbar.more');
     btn.setAttribute('aria-haspopup', 'true');
     btn.setAttribute('aria-expanded', 'false');
     btn.innerHTML = icon('<circle cx="3" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="13" cy="8" r="1.1" fill="currentColor"/>');
@@ -259,7 +353,7 @@ export class FormatToolbar {
     const menu = doc.createElement('div');
     menu.className = 'wg-tb-more-menu';
     menu.setAttribute('role', 'group');
-    menu.setAttribute('aria-label', 'More formatting options');
+    menu.setAttribute('aria-label', t('toolbar.moreLabel'));
     menu.hidden = true;
     wrap.append(btn, menu);
     this.more = { wrap, btn, menu };
@@ -288,7 +382,7 @@ export class FormatToolbar {
   layoutOverflow() {
     const { wrap, menu } = this.more;
     const avail = this.host.clientWidth;
-    if (!avail) return;
+    if (!avail || this._abort.signal.aborted) return;
     const open = !menu.hidden;
     this.host.insertBefore(wrap, null);
     for (const g of this.groups) this.host.insertBefore(g, wrap);
@@ -358,67 +452,98 @@ export class FormatToolbar {
     select.value = v;
   }
 
-  // A swatch button with a fixed palette under it.
-  _palette(key, label, glyph, colors, noneLabel) {
-    const doc = this.doc;
-    const wrap = doc.createElement('span');
+  // Wraps an item's button with what it opens.
+  _popup(item, label, fill) {
+    const wrap = this.doc.createElement('span');
     wrap.className = 'wg-tb-picker';
-    const btn = this._button(key, label, `${glyph}<span class="wg-tb-bar"></span>`, null, () => this._togglePalette(pal));
-    btn.setAttribute('aria-haspopup', 'true');
-    btn.setAttribute('aria-expanded', 'false');
-    const menu = doc.createElement('div');
+    const menu = this.doc.createElement('div');
     menu.className = 'wg-tb-palette';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', label);
     menu.hidden = true;
-    const choose = (value) => {
-      this._closePalette();
-      this._toggleMore(false);
-      if (!this.view) return;
-      setStyle(this.view, key, value);
-      this.view.focus();
-      this.update();
-    };
-    const none = doc.createElement('button');
-    none.type = 'button';
-    none.className = 'wg-swatch-none';
-    none.textContent = noneLabel;
-    none.dataset.value = '';
-    none.setAttribute('role', 'menuitem');
-    none.addEventListener('mousedown', (e) => e.preventDefault());
-    none.addEventListener('click', () => choose(null));
-    menu.appendChild(none);
-    for (const [value, name] of colors) {
-      const s = doc.createElement('button');
-      s.type = 'button';
-      s.className = 'wg-swatch';
-      s.dataset.value = value;
-      s.style.backgroundColor = value;
-      s.title = name;
-      s.setAttribute('aria-label', name);
-      s.setAttribute('role', 'menuitem');
-      s.addEventListener('mousedown', (e) => e.preventDefault());
-      s.addEventListener('click', () => choose(value));
-      menu.appendChild(s);
-    }
-    menu.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        this._closePalette();
-        this.view?.focus();
-      }
-    });
-    wrap.append(btn, menu);
-    const pal = { wrap, btn, menu };
-    return wrap;
+    menu.addEventListener('keydown', (e) => this._onPaletteKey(e, menu));
+    item.btn.setAttribute('aria-haspopup', 'true');
+    item.btn.setAttribute('aria-expanded', 'false');
+    wrap.append(item.btn, menu);
+    item.el = wrap;
+    return { wrap, btn: item.btn, menu, fill };
   }
 
-  _togglePalette(pal) {
+  // Up, Down, Home and End walk the choices.
+  _onPaletteKey(e, menu) {
+    if (e.key === 'Escape') {
+      this._closePalette();
+      this.view?.focus();
+      return;
+    }
+    const list = [...menu.querySelectorAll('button:not(:disabled)')];
+    const at = list.indexOf(e.target);
+    const to = { ArrowDown: (at + 1) % list.length, ArrowUp: (at <= 0 ? list.length : at) - 1, Home: 0, End: list.length - 1 }[e.key];
+    if (to === undefined || !list.length) return;
+    e.preventDefault();
+    list[to].focus();
+  }
+
+  // One entry of an open popup. `run` acts with the popup already closed.
+  _choice(menu, className, label, run) {
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = className;
+    b.setAttribute('role', 'menuitem');
+    b.setAttribute('aria-label', label);
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', () => {
+      this._closePalette();
+      const focused = this.doc.activeElement;
+      if (this.view) run(this.view);
+      this._after(focused);
+    });
+    menu.appendChild(b);
+    return b;
+  }
+
+  _fillMenu(menu, spec) {
+    menu.classList.add('wg-tb-menu');
+    const { view } = this;
+    const state = this._state();
+    for (const c of typeof spec === 'function' ? spec(view) : spec) {
+      const b = this._choice(menu, 'wg-tb-choice', c.label, (v) => c.run(v));
+      b.dataset.choice = c.id;
+      if (c.icon) b.innerHTML = c.icon;
+      b.append(c.label);
+      if (c.isActive) {
+        b.setAttribute('role', 'menuitemcheckbox');
+        b.setAttribute('aria-checked', String(Boolean(c.isActive(view, state))));
+      }
+      b.disabled = c.isEnabled ? !c.isEnabled(view, state) : false;
+    }
+  }
+
+  // A swatch button with a fixed palette under it.
+  _colorItem(key, labelKey, glyph, colors, noneKey) {
+    this._addItem({ id: key, group: 'insert', label: t(labelKey), icon: `${glyph}<span class="wg-tb-bar"></span>` }, (menu) => {
+      const none = this._choice(menu, 'wg-swatch-none', t(noneKey), (view) => setStyle(view, key, null));
+      none.textContent = t(noneKey);
+      none.dataset.value = '';
+      for (const [value, nameKey] of colors) {
+        const s = this._choice(menu, 'wg-swatch', t(nameKey), (view) => setStyle(view, key, value));
+        s.dataset.value = value;
+        s.style.backgroundColor = value;
+        s.title = t(nameKey);
+      }
+    });
+  }
+
+  _togglePalette(pal, focusFirst) {
     const open = this.openPalette === pal;
     this._closePalette();
     if (open) return;
+    pal.menu.textContent = '';
+    pal.fill(pal.menu);
     pal.menu.hidden = false;
     pal.btn.setAttribute('aria-expanded', 'true');
     this.openPalette = pal;
+    if (focusFirst) pal.menu.querySelector('button:not(:disabled)')?.focus();
   }
 
   _closePalette() {
@@ -429,27 +554,33 @@ export class FormatToolbar {
     this.openPalette = null;
   }
 
+  _state() {
+    const { view } = this;
+    return { marks: view.activeMarks(), ...formatState(view.index, view.editor, view.getSelection(), view.stickyAttrs) };
+  }
+
   // Reflects the selection. Cheap enough to call on every selection change:
   // a few O(log n) core lookups.
   update() {
     const view = this.view;
     if (!view) return;
-    const marks = view.activeMarks();
-    const st = formatState(view.index, view.editor, view.getSelection(), view.stickyAttrs);
-    const press = (b, on) => {
-      if (!b) return;
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      b.classList.toggle('active', on);
-    };
-    for (const [cmd, bit] of MARK_BUTTONS) press(this.buttons[cmd], !!(marks & bit));
-    for (const [align] of ALIGNS) press(this.buttons[`align-${align}`], st.align === align);
-    for (const [name, kind] of LISTS) press(this.buttons[`list-${name}`], st.kind === kind);
-    press(this.buttons.link, !!st.link);
+    const st = this._state();
+    const locked = view.readOnly;
+    if (locked && !this.more.menu.hidden) this._toggleMore(false);
+    else if (locked) this._closePalette();
+    for (const { btn, isActive, isEnabled } of this.items) {
+      if (isActive) {
+        const on = Boolean(isActive(view, st));
+        btn.setAttribute('aria-pressed', String(on));
+        btn.classList.toggle('active', on);
+      }
+      btn.disabled = locked || (isEnabled ? !isEnabled(view, st) : false);
+    }
+    for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect, this.more.btn]) c.disabled = locked;
     if (this.doc.activeElement !== this.styleSelect) {
       const v = String(st.kind);
-      this.styleSelect.value = STYLES.some(([k]) => String(k) === v) ? v : '0';
+      this.styleSelect.value = [...this.styleSelect.options].some((o) => o.value === v) ? v : '0';
     }
-    this.buttons.outdent.disabled = st.indent === 0;
     const { undo, redo } = this.historyButtons;
     if (undo) undo.disabled = !view.canUndo();
     if (redo) redo.disabled = !view.canRedo();

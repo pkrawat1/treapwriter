@@ -27,34 +27,17 @@ import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
+import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
+
+export { isMac };
 
 const UNDO_COALESCE_MS = 500;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
-export function isMac() {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
-}
-
-function keyCombo(e) {
-  const parts = [];
-  if (isMac() ? e.metaKey : e.ctrlKey) parts.push('Mod');
-  if (e.shiftKey) parts.push('Shift');
-  if (e.altKey) parts.push('Alt');
-  parts.push(e.key.length === 1 ? e.key.toLowerCase() : e.key);
-  return parts.join('-');
-}
-
-// Mod-B/I/U through the same keymap surface plugins use, like view.js.
-const formattingKeymap = {
-  name: 'formatting-keymap',
-  keymap: {
-    'Mod-b': (view) => view.toggleMark(MARK_BOLD),
-    'Mod-i': (view) => view.toggleMark(MARK_ITALIC),
-    'Mod-u': (view) => view.toggleMark(MARK_UNDERLINE),
-  },
-};
+const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap];
+const PLAIN_PASTE = new Set(['Mod-Shift-v', 'Mod-Shift-Alt-v']);
 
 const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
 const FORWARD_DELETES = new Set(['deleteContentForward', 'deleteWordForward', 'deleteSoftLineForward', 'deleteHardLineForward']);
@@ -64,6 +47,9 @@ const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatU
 const NAV_KEY = /^(Shift-)?(Mod-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
 
 export class DomView {
+  // `opts.readOnly` starts the view read-only (see setReadOnly). `opts.keymap`
+  // false leaves the built-in shortcuts out; a list of names leaves out those
+  // ('base-keymap', 'formatting-keymap', 'format-keymap').
   constructor(root, editor, opts = {}) {
     this.root = root;
     this.doc = root.ownerDocument;
@@ -81,7 +67,12 @@ export class DomView {
     this.sel = { anchor: 0, head: 0 };
     this.stickyMarks = null;
     this.history = new SelectionHistory(editor);
-    this._plugins = [formattingKeymap, formatKeymap];
+    this._destroyed = false;
+    this._readOnly = Boolean(opts.readOnly);
+    this._entries = [];
+    this._plugins = [];
+    const leftOut = opts.keymap === false ? BUILT_IN_KEYMAPS.map((p) => p.name) : Array.isArray(opts.keymap) ? opts.keymap : [];
+    for (const plugin of BUILT_IN_KEYMAPS) if (!leftOut.includes(plugin.name)) this._addPlugin(plugin, 1);
     this.composing = null;
     this._lastDomSel = null;
     this._heights = null;
@@ -90,11 +81,13 @@ export class DomView {
     this.stats = { lastInputMs: 0, inputMs: [], lastRenderMs: 0, renders: 0, rebuiltLeaves: 0 };
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
 
-    root.setAttribute('contenteditable', 'true');
+    // What the host had on the root, for destroy to put back.
+    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex'].map((name) => [name, root.getAttribute(name)]);
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.spellcheck = true;
     root.classList.add('wg-dom');
+    this._applyReadOnly();
 
     this.cells = new CellSelection(this);
     this._observer = new MutationObserver((records) => this._onMutations(records));
@@ -111,12 +104,82 @@ export class DomView {
     return this._author();
   }
 
-  use(plugin) {
-    this._plugins.push(plugin);
-    return this;
+  // Adds a plugin and returns a function that takes it out again. All parts
+  // are optional: { name, keymap, inputRules, init(view), destroy(view),
+  // readOnlyChanged(view, on) }. Keymaps run in the order they were added,
+  // after the built-in ones, or before them (and before the keys the view
+  // handles for tables and lists) with { priority: 'high' }. A handler
+  // returns true when it took the key. destroy runs once, on removal or
+  // when the view goes.
+  use(plugin, { priority } = {}) {
+    if (this._destroyed) return () => {};
+    const entry = this._addPlugin(plugin, priority === 'high' ? 0 : 2);
+    plugin.init?.(this);
+    return () => this._removePlugin(entry);
+  }
+
+  _addPlugin(plugin, rank) {
+    const keys = new Map();
+    for (const [name, handler] of Object.entries(plugin.keymap ?? {})) keys.set(normalizeCombo(name), handler);
+    const entry = { plugin, rank, keys };
+    const at = this._entries.findIndex((x) => x.rank > rank);
+    this._entries.splice(at < 0 ? this._entries.length : at, 0, entry);
+    this._plugins = this._entries.map((x) => x.plugin);
+    return entry;
+  }
+
+  _removePlugin(entry) {
+    const at = this._entries.indexOf(entry);
+    if (at < 0) return;
+    this._entries.splice(at, 1);
+    this._plugins = this._entries.map((x) => x.plugin);
+    try {
+      entry.plugin.destroy?.(this);
+    } catch (err) {
+      // One broken plugin must not keep the others' listeners alive.
+      console.error(`Plugin ${entry.plugin.name ?? ''}: destroy failed`, err);
+    }
+  }
+
+  get readOnly() {
+    return this._readOnly;
+  }
+
+  // Read-only turns off every way the user or a command can change the
+  // document. Selecting, copying, finding, following links and applying
+  // peers' edits go on. A composition in progress is committed first.
+  setReadOnly(on) {
+    on = Boolean(on);
+    if (this._destroyed || on === this._readOnly) return;
+    this._flushComposition();
+    this._readOnly = on;
+    this.stickyMarks = null;
+    this._applyReadOnly();
+    for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
+    this.onSelectionChange(this.getSelection());
+  }
+
+  _applyReadOnly() {
+    const { root } = this;
+    const on = this._readOnly;
+    // A root that is not editable needs a tabindex to take focus, which
+    // Mod+A and copying from the keyboard depend on. Set before
+    // contenteditable goes, so a focused root stays focused.
+    const [, hostTabindex] = this._rootAttrs.find(([name]) => name === 'tabindex');
+    if (on && hostTabindex === null) root.setAttribute('tabindex', '0');
+    root.setAttribute('contenteditable', on ? 'false' : 'true');
+    if (on) root.setAttribute('aria-readonly', 'true');
+    else root.removeAttribute('aria-readonly');
+    if (!on && hostTabindex === null) root.removeAttribute('tabindex');
+  }
+
+  // Every path that changes the document asks this first.
+  _canEdit() {
+    return !this._readOnly && !this._destroyed;
   }
 
   focus() {
+    if (this._destroyed) return;
     this.root.focus({ preventScroll: true });
     this._restoreSelection(true);
   }
@@ -124,11 +187,12 @@ export class DomView {
   getSelection() {
     // selectionchange arrives as a later task, so a caller right after a
     // native caret move would otherwise read the previous selection.
-    if (!this.composing && !this._rendering) this._syncSelFromDom();
+    if (!this.composing && !this._rendering && !this._destroyed) this._syncSelFromDom();
     return { ...this.sel };
   }
 
   setSelection(anchor, head = anchor) {
+    if (this._destroyed) return;
     this.cells.drop();
     this.sel = { anchor, head };
     this._ensureRendered();
@@ -143,10 +207,20 @@ export class DomView {
     this.setSelection(pos, pos);
   }
 
+  selectAll() {
+    if (this._destroyed) return false;
+    const first = this.index.firstLeaf();
+    const last = this.index.lastLeaf();
+    if (first && last) this.setSelection(first.start, last.start + last.len);
+    return true;
+  }
+
   // Runs `fn(ctx, from, to, sel)` over the current selection as one
   // undoable step; it returns the selection to show, or null when it
-  // changed nothing. For formatting modules outside this file.
+  // changed nothing. For formatting modules outside this file. False when
+  // nothing changed, which includes a read-only view.
   command(fn, kind = 'format') {
+    if (!this._canEdit()) return false;
     this._syncSelFromDom();
     const { from, to } = this._range();
     const sel = { ...this.sel };
@@ -169,12 +243,14 @@ export class DomView {
   // Re-reads the rendered window from the core. Plugins call this after
   // changing the editor directly.
   refresh() {
+    if (this._destroyed) return;
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(false);
   }
 
   notifyChange(kind = 'edit') {
+    if (this._destroyed) return;
     if (this._ruleBefore) {
       this.history.record({ before: this._ruleBefore, after: { ...this.sel } });
       this._ruleBefore = null;
@@ -190,6 +266,7 @@ export class DomView {
   // A block under an IME composition keeps its DOM until compositionend,
   // which rebases the composed text onto whatever peers did to it meanwhile.
   applyRemote(batch, own = false, extra = []) {
+    if (this._destroyed) return Array.from(extra);
     if (own) return Array.from(this.editor.collabReceive(batch, true, extra));
     const c = this.composing;
     if (!c) this._syncSelFromDom();
@@ -220,18 +297,41 @@ export class DomView {
     return computeIslandCharRange(this.editor, { firstIdx }, { length: span });
   }
 
+  // Takes the view off its root: listeners, plugins, attributes and content
+  // go, and every public method does nothing from here on. The editor is
+  // the host's and stays as it is.
   destroy() {
+    if (this._destroyed) return;
+    this._flushComposition();
+    for (const entry of [...this._entries].reverse()) this._removePlugin(entry);
+    this._destroyed = true;
     this._observer.disconnect();
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
+    this.cells.drop();
+    this.cells._endDrag();
+    cancelAnimationFrame(this._windowFrame);
+    this._heights = null;
+    const { root } = this;
+    root.removeAttribute('contenteditable');
+    for (const [name, value] of this._rootAttrs) {
+      if (value === null) root.removeAttribute(name);
+      else root.setAttribute(name, value);
+    }
+    root.classList.remove('wg-dom', 'wg-cellsel');
+    root.textContent = '';
+    this.rows = [];
+    this.leaves = [];
   }
 
   activeMarks() {
+    if (this._destroyed) return 0;
     const { from, to } = this._range();
     if (from === to) return this.stickyMarks ?? this.editor.marksAt(from);
     return activeMarksIn(this.index, from, to);
   }
 
   activeBlockKind() {
+    if (this._destroyed) return PARAGRAPH;
     const leaf = this._leafRowAt(this.sel.head) ?? this.index.leafAt(this.sel.head);
     return leaf ? leaf.kind : PARAGRAPH;
   }
@@ -239,6 +339,7 @@ export class DomView {
   // Empty selection arms or disarms the mark for the next typed text, as
   // in every word processor; a range toggles it over the whole range.
   toggleMark(bit) {
+    if (!this._canEdit()) return false;
     this._syncSelFromDom();
     if (this.cells.active && this.cells.toggleMark(bit)) return true;
     const { from, to } = this._range();
@@ -253,15 +354,18 @@ export class DomView {
   }
 
   setBlockKind(kind) {
+    if (!this._canEdit()) return;
     const { from, to } = this._range();
     this._run((ctx) => setKind(ctx, from, to, kind), 'block');
   }
 
   insertTable(rows, cols) {
+    if (!this._canEdit()) return;
     this._run((ctx) => insertTableAt(ctx, this.sel.head, rows, cols), 'block');
   }
 
   undo() {
+    if (!this._canEdit()) return false;
     this._flushComposition();
     const r = this.history.undo();
     const pos = this.editor.undo();
@@ -271,6 +375,7 @@ export class DomView {
   }
 
   redo() {
+    if (!this._canEdit()) return false;
     this._flushComposition();
     const r = this.history.redo();
     const pos = this.editor.redo();
@@ -282,11 +387,11 @@ export class DomView {
   // For a host's undo and redo buttons; onChange reports every edit that
   // can change the answer.
   canUndo() {
-    return this.editor.canUndo();
+    return this._canEdit() && this.editor.canUndo();
   }
 
   canRedo() {
-    return this.editor.canRedo();
+    return this._canEdit() && this.editor.canRedo();
   }
 
   // Model position <-> DOM point, for tests and overlays.
@@ -310,6 +415,7 @@ export class DomView {
   // one, which keeps marks and attributes; otherwise through table-ops.js,
   // whose rebuild splits each cell's '\n'-joined text back into paragraphs.
   tableOp(op, at, cross) {
+    if (!this._canEdit()) return null;
     this._syncSelFromDom();
     const t = this.tableAtSelection();
     if (!t) return null;
@@ -376,6 +482,7 @@ export class DomView {
   // Runs a command, re-renders, restores the selection and records the
   // before/after selections for undo.
   _run(fn, kind = 'edit') {
+    if (!this._canEdit()) return false;
     const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
     if (this._heights) this._spliceHint = this._blockSpan(before);
@@ -436,6 +543,10 @@ export class DomView {
   }
 
   _onBeforeInput(e) {
+    if (!this._canEdit()) {
+      e.preventDefault();
+      return;
+    }
     const type = e.inputType;
     if (this.composing) {
       // The composition's own input runs natively. Any other input means
@@ -534,6 +645,8 @@ export class DomView {
     // committed before the key is handled.
     if (this.composing && e.isComposing === false) this._flushComposition();
     if (e.isComposing) return;
+    const combos = keyCombos(e);
+    if (e.keyCode !== 229 && this._runKeymaps(combos, e, true)) return;
     if (this.cells.keyDown(e)) {
       e.preventDefault();
       return;
@@ -544,7 +657,13 @@ export class DomView {
     // selection the composition would replace is dealt with when the
     // composition starts.
     if (e.keyCode === 229) return;
-    const combo = keyCombo(e);
+    const [combo] = combos;
+    // Tab moves on from a document nobody can type in.
+    if (this._readOnly) {
+      this._runKeymaps(combos, e, false);
+      if (!e.defaultPrevented && this._heights && NAV_KEY.test(combo) && this._prepareNavigation(combo)) e.preventDefault();
+      return;
+    }
     // Over several blocks Tab is a block command for every kind of block.
     // It runs before the keymaps, where formatKeymap would move only the
     // list items among them.
@@ -552,22 +671,9 @@ export class DomView {
       e.preventDefault();
       return;
     }
-    for (const plugin of this._plugins) {
-      const handler = plugin.keymap?.[combo];
-      if (handler) {
-        this._syncSelFromDom();
-        if (handler(this, e)) {
-          e.preventDefault();
-          return;
-        }
-      }
-    }
-    if (combo === 'Mod-z') {
+    if (this._runKeymaps(combos, e, false)) return;
+    if (combos.some((c) => NATIVE_COMMANDS.has(c))) {
       e.preventDefault();
-      this.undo();
-    } else if (combo === 'Mod-Shift-z' || combo === 'Mod-y') {
-      e.preventDefault();
-      this.redo();
     } else if (combo === 'Tab' || combo === 'Shift-Tab') {
       e.preventDefault();
       this._syncSelFromDom();
@@ -575,14 +681,28 @@ export class DomView {
         const { from, to } = this._range();
         this._run((ctx) => insertText(ctx, from, to, '\t', this._marksArg(), this._attrsArg()));
       }
-    } else if (combo === 'Mod-a') {
-      e.preventDefault();
-      const first = this.index.firstLeaf();
-      const last = this.index.lastLeaf();
-      if (first && last) this.setSelection(first.start, last.start + last.len);
     } else if (this._heights && NAV_KEY.test(combo)) {
       if (this._prepareNavigation(combo)) e.preventDefault();
     }
+  }
+
+  // Offers the key to the plugins' keymaps, either the ones added with high
+  // priority or the rest, built-in ones first. True when one took it.
+  _runKeymaps(combos, e, high) {
+    for (const { plugin, rank, keys } of [...this._entries]) {
+      if ((rank === 0) !== high) continue;
+      if (this._readOnly && rank === 1 && plugin !== baseKeymap) continue;
+      for (const combo of combos) {
+        const handler = keys.get(combo);
+        if (!handler) continue;
+        this._syncSelFromDom();
+        if (handler(this, e)) {
+          e.preventDefault();
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // Tab or Shift+Tab over a selection that spans several blocks: each one
@@ -669,6 +789,7 @@ export class DomView {
   _onPaste(e) {
     e.preventDefault();
     this._pasteSeen = true;
+    if (!this._canEdit()) return;
     this._syncSelFromDom();
     const { from, to } = this._range();
     this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
@@ -678,8 +799,7 @@ export class DomView {
   // started it, so the keydown just before it arms the flag (ProseMirror
   // does the same with its shift-key tracking).
   _onClipboardKey(e) {
-    const combo = keyCombo(e);
-    const plain = combo === 'Mod-Shift-v' || combo === 'Mod-Shift-Alt-v';
+    const plain = this._canEdit() && keyCombos(e).some((c) => PLAIN_PASTE.has(c));
     this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
     if (!plain) return;
     this._pasteSeen = false;
@@ -688,7 +808,7 @@ export class DomView {
     // async clipboard API reads the text instead; the browser asks the
     // user once.
     setTimeout(() => {
-      if (this._pasteSeen || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+      if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
       navigator.clipboard.readText().then((text) => {
         const ir = plainTextToIR(text);
         if (!ir.length || this._pasteSeen) return;
@@ -741,7 +861,7 @@ export class DomView {
     if (rejected.length) {
       this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
     }
-    if (!ir.length) return;
+    if (!ir.length || !this._canEdit()) return;
     const { from, to } = this._range();
     this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
   }
@@ -755,7 +875,10 @@ export class DomView {
   _onDrop(e) {
     const files = imageFilesOf(e.dataTransfer);
     if (!files.length) return;
+    // In a read-only view too, or the browser would open the file instead of
+    // the page.
     e.preventDefault();
+    if (!this._canEdit()) return;
     const doc = this.doc;
     let node = null;
     let offset = 0;
@@ -788,6 +911,10 @@ export class DomView {
   }
 
   _onCut(e) {
+    if (!this._canEdit()) {
+      this._onCopy(e);
+      return;
+    }
     if (this.cells.clipboard(e, true)) return;
     if (!this._writeClipboard(e)) return;
     const { from, to } = this._range();
@@ -817,6 +944,7 @@ export class DomView {
   // --- composition and foreign DOM changes
 
   _onCompositionStart() {
+    if (!this._canEdit()) return;
     // Still tracking an older composition: the browser dropped that one.
     this._flushComposition();
     this._syncSelFromDom();
@@ -881,7 +1009,7 @@ export class DomView {
   _commitRebasedComposition(c) {
     const { text, probes } = c.base;
     const el = c.el;
-    const delta = el?.isConnected ? this._delta(el, text) : null;
+    const delta = el?.isConnected && this._canEdit() ? this._delta(el, text) : null;
     if (el?.wgRow) el.wgRow.sig = '';
     let before = null;
     let done = null;
@@ -996,7 +1124,8 @@ export class DomView {
       if (!row || !row.leaf || !el.isConnected || read.has(el)) continue;
       read.add(el);
       const delta = this._delta(el, row.text);
-      if (delta) edits.push({ row, delta, grow: 0, head: null, done: null });
+      // Read-only: the re-render below puts the model's text back.
+      if (delta && this._canEdit()) edits.push({ row, delta, grow: 0, head: null, done: null });
     }
     if (!edits.length && !structural && !els.length) return false;
     // A DOM point as a leaf row and an offset into the text the DOM shows
@@ -1226,6 +1355,8 @@ export class DomView {
   // --- rendering
 
   _sync() {
+    // Callers that hold a view across time (printing, a timer) may be late.
+    if (this._destroyed) return;
     const t0 = performance.now();
     const count = this.editor.blockCount();
     this._ranges = count <= this.virtualizeAbove ? [[0, count]] : this._virtualRanges(count);
@@ -1399,7 +1530,7 @@ export class DomView {
   _scheduleWindow() {
     if (this._windowQueued) return;
     this._windowQueued = true;
-    requestAnimationFrame(() => {
+    this._windowFrame = requestAnimationFrame(() => {
       this._windowQueued = false;
       if (!this._heights || this.composing) return;
       const next = this._virtualRanges(this._heights.count);

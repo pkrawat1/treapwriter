@@ -683,6 +683,25 @@ body {
   font-size: 12px;
 }
 
+/* A plain list of choices, from an item added with a menu. */
+.wg-tb-palette.wg-tb-menu {
+  grid-template-columns: auto;
+  gap: 0;
+  min-width: 140px;
+  padding: 4px;
+}
+
+.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice {
+  gap: 6px;
+  justify-content: flex-start;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice[aria-checked='true'] {
+  background: #dbe9ff;
+}
+
 /* --- link popover --------------------------------------------------------- */
 
 .wg-link-pop {

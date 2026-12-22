@@ -1,0 +1,75 @@
+// Key names for DOM view keymaps: 'Mod-Shift-x', 'Mod-Alt-1', 'Ctrl-m',
+// 'Shift-Tab'. Mod is Cmd on a Mac and Ctrl elsewhere. Ctrl on its own only
+// differs from Mod on a Mac; other systems read 'Ctrl-m' as 'Mod-m'.
+import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
+
+export function isMac() {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
+}
+
+const ORDER = ['Mod', 'Ctrl', 'Shift', 'Alt'];
+const MODIFIER = /^(Mod|Ctrl|Shift|Alt)-(?=.)/;
+
+function comboName(mods, key) {
+  const k = key === 'Space' ? ' ' : key;
+  return [...ORDER.filter((m) => mods.has(m)), k.length === 1 ? k.toLowerCase() : k].join('-');
+}
+
+// A binding's name with its modifiers in the order keyCombos writes them.
+export function normalizeCombo(name, mac = isMac()) {
+  const mods = new Set();
+  let rest = name;
+  for (let m = MODIFIER.exec(rest); m; m = MODIFIER.exec(rest)) {
+    mods.add(m[1] === 'Ctrl' && !mac ? 'Mod' : m[1]);
+    rest = rest.slice(m[0].length);
+  }
+  return comboName(mods, rest);
+}
+
+// The names a keydown answers to, best first: what the key types, and what
+// is printed on it on a US keyboard. The second finds Mod-Shift-x on a
+// Cyrillic layout and Mod-Alt-1 on a Mac, where Option changes the
+// character. It is left out where the layout types Latin letters of its own:
+// on Dvorak, Mod+C sits on the KeyI key and must not mean Mod+I.
+export function keyCombos(e, mac = isMac()) {
+  const mods = new Set();
+  if (mac ? e.metaKey : e.ctrlKey) mods.add('Mod');
+  if (mac && e.ctrlKey) mods.add('Ctrl');
+  if (e.shiftKey) mods.add('Shift');
+  if (e.altKey) mods.add('Alt');
+  const byKey = comboName(mods, e.key);
+  // AltGr reports as Ctrl+Alt on Windows, and there it types a character.
+  // Macs have no AltGr, but Firefox calls Option that.
+  if (!mac && e.getModifierState?.('AltGraph')) return [byKey];
+  const [, letter, digit] = /^(?:Key([A-Z])|Digit(\d))$/.exec(e.code ?? '') ?? [];
+  const latin = e.key !== 'Dead' && e.key <= '\x7f';
+  if (!digit && (!letter || latin)) return [byKey];
+  const byCode = comboName(mods, digit ?? letter);
+  if (byCode === byKey) return [byKey];
+  // Shift+8 types '*', '(' or '_' depending on the layout, and '(' is
+  // Shift+9 on another, so with Shift the digit on the key comes first.
+  return digit && e.shiftKey ? [byCode, byKey] : [byKey, byCode];
+}
+
+export const baseKeymap = {
+  name: 'base-keymap',
+  keymap: {
+    'Mod-z': (view) => (view.undo(), true),
+    'Mod-Shift-z': (view) => (view.redo(), true),
+    'Mod-y': (view) => (view.redo(), true),
+    'Mod-a': (view) => view.selectAll(),
+  },
+};
+
+export const markKeymap = {
+  name: 'formatting-keymap',
+  keymap: {
+    'Mod-b': (view) => view.toggleMark(MARK_BOLD),
+    'Mod-i': (view) => view.toggleMark(MARK_ITALIC),
+    'Mod-u': (view) => view.toggleMark(MARK_UNDERLINE),
+  },
+};
+
+// Browsers have commands of their own on these, which would come back as a
+// beforeinput and run even with the built-in binding left out.
+export const NATIVE_COMMANDS = new Set(['Mod-b', 'Mod-i', 'Mod-u', 'Mod-z', 'Mod-Shift-z', 'Mod-y']);

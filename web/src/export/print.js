@@ -4,6 +4,8 @@
 // back afterwards. Past `maxBlocks` that render would stall the tab for
 // seconds, so a notice prints instead of a silently truncated document.
 
+import { t } from '../dom/phrases.js';
+
 export const PRINT_MAX_BLOCKS = 5000;
 
 export class PrintPrep {
@@ -26,13 +28,13 @@ export class PrintPrep {
   prepare() {
     if (this.saved || this.notice) return;
     const view = this.getView();
+    if (!view?._heights) return;
     const count = view.editor.blockCount();
-    if (!view._heights) return;
     if (count > this.maxBlocks) {
       const el = document.createElement('div');
       el.className = 'wg-print-notice';
       el.setAttribute('data-active', '');
-      el.textContent = `This document has ${count.toLocaleString()} blocks, too many to print in one go. Only the part on screen is printed; export to Word or HTML to print all of it.`;
+      el.textContent = t('export.tooLongToPrint', count);
       view.root.parentNode.insertBefore(el, view.root);
       this.notice = el;
       return;

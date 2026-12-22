@@ -1,0 +1,193 @@
+// Every string the DOM view's UI shows, and the lookup the UI goes through.
+// Controls read their labels when they are built, so a host translates by
+// calling setPhrases before it creates them.
+//
+//   setPhrases({ 'find.count': '{0} von {1}', 'table.menu': 'Tabelle' });
+//
+// {0}, {1}, ... stand for the arguments of t(). A phrase may instead be a
+// function of those arguments, for languages whose plurals need more than
+// the singular and plural keys below.
+export const PHRASES = {
+  'toolbar.label': 'Text formatting',
+  'toolbar.more': 'More',
+  'toolbar.moreLabel': 'More formatting options',
+  'toolbar.style': 'Paragraph style',
+  'toolbar.font': 'Font',
+  'toolbar.fontDefault': 'Default font',
+  'toolbar.size': 'Font size',
+  'toolbar.sizeDefault': 'Size',
+  'toolbar.bold': 'Bold',
+  'toolbar.italic': 'Italic',
+  'toolbar.underline': 'Underline',
+  'toolbar.strike': 'Strikethrough',
+  'toolbar.sub': 'Subscript',
+  'toolbar.sup': 'Superscript',
+  'toolbar.code': 'Inline code',
+  'toolbar.link': 'Insert link',
+  'toolbar.color': 'Text colour',
+  'toolbar.colorNone': 'Automatic',
+  'toolbar.highlight': 'Highlight colour',
+  'toolbar.highlightNone': 'None',
+  'toolbar.alignLeft': 'Align left',
+  'toolbar.alignCenter': 'Center',
+  'toolbar.alignRight': 'Align right',
+  'toolbar.alignJustify': 'Justify',
+  'toolbar.outdent': 'Decrease indent',
+  'toolbar.indent': 'Increase indent',
+  'toolbar.clear': 'Clear formatting',
+
+  'style.normal': 'Normal text',
+  'style.heading': 'Heading {0}',
+  'style.quote': 'Quote',
+  'style.code': 'Code',
+  'style.bullet': 'Bulleted list',
+  'style.ordered': 'Numbered list',
+  'style.task': 'Checklist',
+
+  'color.black': 'Black',
+  'color.darkGrey': 'Dark grey',
+  'color.grey': 'Grey',
+  'color.red': 'Red',
+  'color.orange': 'Orange',
+  'color.darkYellow': 'Dark yellow',
+  'color.green': 'Green',
+  'color.teal': 'Teal',
+  'color.blue': 'Blue',
+  'color.purple': 'Purple',
+  'color.magenta': 'Magenta',
+  'color.white': 'White',
+  'color.yellow': 'Yellow',
+  'color.lightOrange': 'Light orange',
+  'color.lightYellow': 'Light yellow',
+  'color.lightGreen': 'Light green',
+  'color.lightTeal': 'Light teal',
+  'color.lightBlue': 'Light blue',
+  'color.lightPurple': 'Light purple',
+  'color.lightRed': 'Light red',
+  'color.cyan': 'Cyan',
+  'color.pink': 'Pink',
+
+  'link.label': 'Link',
+  'link.text': 'Text',
+  'link.textLabel': 'Text to display',
+  'link.url': 'Paste or type a link',
+  'link.urlLabel': 'Link address',
+  'link.apply': 'Apply',
+  'link.edit': 'Edit',
+  'link.remove': 'Remove',
+
+  'table.label': 'Table',
+  'table.rowAbove': 'Insert row above',
+  'table.rowAboveShort': 'Row above',
+  'table.rowBelow': 'Insert row below',
+  'table.rowBelowShort': 'Row below',
+  'table.colLeft': 'Insert column left',
+  'table.colLeftShort': 'Col left',
+  'table.colRight': 'Insert column right',
+  'table.colRightShort': 'Col right',
+  'table.deleteRow': 'Delete row',
+  'table.deleteRows': 'Delete rows',
+  'table.deleteRowShort': 'Delete row',
+  'table.deleteCol': 'Delete column',
+  'table.deleteCols': 'Delete columns',
+  'table.deleteColShort': 'Delete col',
+  'table.deleteTable': 'Delete table',
+  'table.deleteTableShort': 'Delete table',
+  'table.merge': 'Merge cells',
+  'table.mergeShort': 'Merge',
+  'table.split': 'Split cell',
+  'table.splitShort': 'Split',
+  'table.header': 'Header row',
+  'table.headerShort': 'Header',
+
+  'find.label': 'Find and replace',
+  'find.find': 'Find',
+  'find.replaceWith': 'Replace with',
+  'find.showReplace': 'Show replace',
+  'find.hideReplace': 'Hide replace',
+  'find.matchCase': 'Match case (Alt+C)',
+  'find.wholeWord': 'Whole word (Alt+W)',
+  'find.regex': 'Regular expression (Alt+R)',
+  'find.previous': 'Previous match (Shift+Enter)',
+  'find.next': 'Next match (Enter)',
+  'find.close': 'Close (Escape)',
+  'find.replace': 'Replace',
+  'find.replaceTitle': 'Replace this match',
+  'find.replaceAll': 'Replace all',
+  'find.replaceAllTitle': 'Replace all matches',
+  'find.searching': 'Searching\u2026',
+  'find.invalid': 'Invalid pattern',
+  'find.none': 'No results',
+  'find.count': '{0} of {1}',
+  'find.countMore': '{0} of {1}+',
+  'find.replaced': 'Replaced {0}',
+
+  'comments.label': 'Comments',
+  'comments.by': 'Comment by {0}',
+  'comments.showResolved': 'Show resolved ({0})',
+  'comments.hideResolved': 'Hide resolved',
+  'comments.resolve': 'Resolve',
+  'comments.reopen': 'Reopen',
+  'comments.delete': 'Delete',
+  'comments.reply': 'Reply',
+  'comments.new': 'New comment',
+  'comments.comment': 'Comment',
+  'comments.cancel': 'Cancel',
+  'comments.you': 'You',
+
+  'wordcount.word': '{0} word',
+  'wordcount.words': '{0} words',
+  'wordcount.character': '{0} character',
+  'wordcount.characters': '{0} characters',
+  'wordcount.partOf': '{0} of {1}',
+  'wordcount.noSpaces': '{0} characters excluding spaces',
+
+  'export.label': 'File',
+  'export.markdown': 'Export as Markdown (.md)',
+  'export.html': 'Export as HTML (.html)',
+  'export.docx': 'Export as Word (.docx)',
+  'export.open': 'Open file (replace document)...',
+  'export.insert': 'Insert file at cursor...',
+  'export.print': 'Print...',
+  'export.docxImport': 'Importing .docx is not supported yet. Save it as HTML or Markdown first.',
+  'export.cannotOpen': 'Cannot open .{0} files.',
+  'export.unknownType': 'unknown',
+  'export.empty': 'The file has nothing to import.',
+  'export.tooLongToPrint': 'This document has {0} blocks, too many to print in one go. Only the part on screen is printed; export to Word or HTML to print all of it.',
+
+  'cursors.anonymous': 'Anonymous',
+};
+
+let overrides = {};
+
+// Replaces every earlier override, so setPhrases({}) is English again. Keys
+// PHRASES lacks are kept for add-ons that bring strings of their own.
+export function setPhrases(map) {
+  overrides = { ...map };
+}
+
+// The language the page declares, or the browser's when it declares none.
+export function pageLocale() {
+  return globalThis.document?.documentElement?.lang || undefined;
+}
+
+export function formatNumber(n) {
+  try {
+    return n.toLocaleString(pageLocale());
+  } catch {
+    // A lang attribute that is no language tag.
+    return n.toLocaleString();
+  }
+}
+
+// The phrase for `key` with `args` filled in, numbers in the page's locale.
+// An unknown key shows as itself, which is easier to spot than a blank.
+export function t(key, ...args) {
+  const phrase = overrides[key] ?? PHRASES[key] ?? key;
+  if (typeof phrase === 'function') return phrase(...args);
+  return phrase.replace(/\{(\d+)\}/g, (m, i) => {
+    const arg = args[i];
+    if (arg === undefined) return m;
+    return typeof arg === 'number' ? formatNumber(arg) : String(arg);
+  });
+}
