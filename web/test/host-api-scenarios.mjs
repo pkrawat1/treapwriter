@@ -97,6 +97,33 @@ export const scenarios = [
     },
   },
   {
+    name: 'changesSince lists every change of several applications, in order',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello world');
+      const seq = e.changeSeq();
+      const none = e.changesSince(seq);
+      e.applyEdit(at(e, 0, 5), at(e, 0, 5), ' \u{1F600}', 1, 0);
+      e.beginUndoGroup();
+      e.applyEdit(at(e, 0), at(e, 0, 2), '', 1, 1);
+      e.applyEdit(at(e, 0), at(e, 0), 'J', 1, 2);
+      e.endUndoGroup();
+      e.toggleMark(at(e, 0), at(e, 0, 2), 1, true, 1, 3);
+      e.undo();
+      const all = rel(e, e.changesSince(seq));
+      // Applied to the old text they give the new one.
+      let doc = 'hello world';
+      for (const c of all) doc = doc.slice(0, c.from) + '?'.repeat(c.insLen) + doc.slice(c.from + c.delLen);
+      const len = [doc.length, text(e).length];
+      const last = rel(e, e.changesSince(e.changeSeq() - 1));
+      const never = [e.changesSince(e.changeSeq() + 1), e.changesSince(-1), e.changesSince(0.5)];
+      e.load('other', 0);
+      return { none, count: all.length, len, first: all[0], last: last.length, never, loaded: e.changesSince(seq) };
+    },
+    expected: {
+      none: [], count: 3, len: [13, 13], first: { from: 5, delLen: 0, insLen: 3 }, last: 2, never: [null, null, null], loaded: null,
+    },
+  },
+  {
     name: 'a remote batch is one application marked remote',
     run({ WgEditor }) {
       const a = editor(WgEditor, 'one\ntwo');

@@ -14,6 +14,120 @@ use wasm_bindgen::prelude::*;
 use wordgard_core::{block, marks, Assoc};
 use wordgard_core::{AuthorId, Batch, Editor, MarkAttrs, Marks};
 
+// Types for what crosses as a plain object, which wasm-bindgen would call
+// `any`. web/index.d.ts builds on them.
+#[wasm_bindgen(typescript_custom_section)]
+const TYPES: &str = r#"
+/** Valued marks or block attributes. Keys starting with `x-` are the host's. */
+export type Attrs = Record<string, string>;
+
+/** A run of equally formatted text: its length, author and mark bits, plus its valued marks when it has any. */
+export type Span = [len: number, author: number, marks: number, attrs?: Attrs];
+
+/** One entry of the flat block list. An entry deeper than the one before it is inside that one. */
+export interface Block {
+  /** 0 paragraph, 1 to 6 heading, 7 quote, 8 code, 9 bullet, 10 ordered, 11 table, 12 row, 13 cell, 14 task. */
+  kind: number;
+  text: string;
+  spans: Span[];
+  depth: number;
+  /** Where the block's text starts. */
+  pos: number;
+  attrs: Attrs;
+}
+
+/** What `toJSON` writes: format version 1. */
+export interface Snapshot {
+  v: 1;
+  blocks: SnapshotBlock[];
+}
+
+export interface SnapshotBlock {
+  kind: number;
+  depth: number;
+  attrs?: Attrs;
+  runs?: SnapshotRun[];
+  /** The parent's text between this block and its next child or its end. */
+  tail?: SnapshotRun[];
+  /** Formatting of the block's own ends, when it has any. */
+  open?: SnapshotStyle;
+  close?: SnapshotStyle;
+}
+
+export interface SnapshotStyle {
+  marks?: number;
+  attrs?: Attrs;
+  author: number;
+}
+
+export interface SnapshotRun extends SnapshotStyle {
+  text: string;
+}
+
+/** `delLen` units at `from` became `insLen` units, over the text as the change before it left it. */
+export interface TextChange {
+  from: number;
+  delLen: number;
+  insLen: number;
+}
+
+export interface Applied {
+  seq: number;
+  remote: boolean;
+  changes: TextChange[];
+}
+
+/** Steps on their way to or from the authority. Hand it on unchanged. */
+export interface Batch {
+  author: number;
+  changes: unknown[];
+}
+
+export interface Sendable {
+  version: number;
+  batch: Batch;
+}
+
+export interface LogEntry {
+  author: number;
+  timeMs: number;
+  from: number;
+  insLen: number;
+  delLen: number;
+  preview: string;
+  kind: 'edit' | 'mark' | 'block';
+}
+
+export interface Deletion {
+  pos: number;
+  text: string;
+  author: number;
+}
+
+export interface TableCell {
+  row: number;
+  col: number;
+  rowspan: number;
+  colspan: number;
+  open: number;
+  close: number;
+  /** Where a caret goes to type in the cell. */
+  pos: number;
+  index: number;
+}
+
+export interface TableGrid {
+  open: number;
+  close: number;
+  index: number;
+  width: number;
+  attrs: Attrs;
+  /** A row's `cells` index the grid's `cells`. */
+  rows: { open: number; close: number; cells: number[] }[];
+  cells: TableCell[];
+}
+"#;
+
 // Wire structs pin the JS-facing field names (camelCase) independently of
 // core's internal serde naming.
 #[derive(Serialize)]
@@ -142,7 +256,7 @@ impl WgEditor {
         author: AuthorId,
         time_ms: f64,
         marks: Option<i32>,
-        attrs: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "Attrs | null")] attrs: JsValue,
     ) -> Result<u32, JsError> {
         let m = marks.and_then(|m| if m < 0 { None } else { Some(m as u8) });
         let attrs: Option<BTreeMap<String, String>> = if attrs.is_undefined() || attrs.is_null() {
@@ -190,7 +304,7 @@ impl WgEditor {
 
     /// Valued marks text typed at `pos` would take on, as `{ key: value }`.
     /// Like `marksAt`, except a link is reported only strictly inside it.
-    #[wasm_bindgen(js_name = markAttrsAt)]
+    #[wasm_bindgen(js_name = markAttrsAt, unchecked_return_type = "Attrs")]
     pub fn mark_attrs_at(&self, pos: u32) -> Result<JsValue, JsError> {
         to_js_obj(&self.inner.mark_attrs_at(pos as usize))
     }
@@ -277,7 +391,7 @@ impl WgEditor {
     /// fourth element; `pos` is where the block's text starts; `attrs` is
     /// the block's attribute object. Sentinels are stripped — `text` is
     /// safe to render as-is.
-    #[wasm_bindgen(js_name = blocks)]
+    #[wasm_bindgen(js_name = blocks, unchecked_return_type = "Block[]")]
     pub fn blocks(&self, from_idx: u32, to_idx: u32) -> Result<JsValue, JsError> {
         let blocks: Vec<WireBlock> = self
             .inner
@@ -366,7 +480,7 @@ impl WgEditor {
     }
 
     /// Attributes of the block at flat `index`, as `{ key: value }`.
-    #[wasm_bindgen(js_name = blockAttrs)]
+    #[wasm_bindgen(js_name = blockAttrs, unchecked_return_type = "Attrs")]
     pub fn block_attrs(&self, index: u32) -> Result<JsValue, JsError> {
         to_js_obj(&self.inner.block_attrs(index as usize))
     }
@@ -415,7 +529,7 @@ impl WgEditor {
 
     /// `{ version, batch }` with the unconfirmed local changes, or null/undefined
     /// when there is nothing to send.
-    #[wasm_bindgen(js_name = collabSendable)]
+    #[wasm_bindgen(js_name = collabSendable, unchecked_return_type = "Sendable | null")]
     pub fn collab_sendable(&self) -> Result<JsValue, JsError> {
         match self.inner.collab_sendable() {
             None => Ok(JsValue::NULL),
@@ -429,7 +543,12 @@ impl WgEditor {
     /// nothing, when a remote batch is malformed (a range past the end, a
     /// split character, a kind or attribute value the editor refuses).
     #[wasm_bindgen(js_name = collabReceive)]
-    pub fn collab_receive(&mut self, batch: JsValue, own: bool, positions: Vec<u32>) -> Result<Vec<u32>, JsError> {
+    pub fn collab_receive(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Batch")] batch: JsValue,
+        own: bool,
+        positions: Vec<u32>,
+    ) -> Result<Vec<u32>, JsError> {
         let batch: Batch = from_js(batch)?;
         let pos: Vec<usize> = positions.iter().map(|&p| p as usize).collect();
         let mapped = self
@@ -442,7 +561,7 @@ impl WgEditor {
     /// `[first, oldLen, newLen]`: the last `collabReceive` turned blocks
     /// `[first, first + oldLen)` into `[first, first + newLen)`. `null` before
     /// any receive or once a local change, undo or load came after it.
-    #[wasm_bindgen(js_name = lastBlockSplice)]
+    #[wasm_bindgen(js_name = lastBlockSplice, unchecked_return_type = "[first: number, oldLen: number, newLen: number] | null")]
     pub fn last_block_splice(&self) -> Result<JsValue, JsError> {
         match self.inner.last_block_splice() {
             None => Ok(JsValue::NULL),
@@ -466,7 +585,7 @@ impl WgEditor {
     }
 
     /// Most recent steps, newest first.
-    #[wasm_bindgen(js_name = changeLog)]
+    #[wasm_bindgen(js_name = changeLog, unchecked_return_type = "LogEntry[]")]
     pub fn change_log(&self, max: u32) -> Result<JsValue, JsError> {
         let entries: Vec<WireLogEntry> = self
             .inner
@@ -490,6 +609,7 @@ impl WgEditor {
     }
 
     /// Deleted-text tombstones anchored in `[from, to)` (track changes).
+    #[wasm_bindgen(unchecked_return_type = "Deletion[]")]
     pub fn deletions(&self, from: u32, to: u32) -> Result<JsValue, JsError> {
         let dels: Vec<WireDeletion> = self
             .inner
@@ -529,7 +649,11 @@ impl WgServer {
     /// deleted text, nesting in context, a row outside a table) is left to
     /// each editor's `collabReceive`.
     #[wasm_bindgen(js_name = tryReceive)]
-    pub fn try_receive(&mut self, version: f64, batch: JsValue) -> Result<f64, JsError> {
+    pub fn try_receive(
+        &mut self,
+        version: f64,
+        #[wasm_bindgen(unchecked_param_type = "Batch")] batch: JsValue,
+    ) -> Result<f64, JsError> {
         let batch: Batch = from_js(batch)?;
         wordgard_core::validate::validate_shape(&batch.changes)
             .map_err(|e| JsError::new(&e.to_string()))?;
@@ -540,7 +664,7 @@ impl WgServer {
     }
 
     /// Whole batches accepted after `version`, oldest first.
-    #[wasm_bindgen(js_name = changesSince)]
+    #[wasm_bindgen(js_name = changesSince, unchecked_return_type = "Batch[]")]
     pub fn changes_since(&self, version: f64) -> Result<JsValue, JsError> {
         to_js(&self.inner.changes_since(version as u64))
     }
@@ -602,7 +726,7 @@ impl WgEditor {
     /// cells: [{ row, col, rowspan, colspan, open, close, pos, index }] }`,
     /// where a row's `cells` index `cells` and a cell's `pos` is where a
     /// caret goes to type in it.
-    #[wasm_bindgen(js_name = tableAt)]
+    #[wasm_bindgen(js_name = tableAt, unchecked_return_type = "TableGrid | undefined")]
     pub fn table_at(&self, pos: u32) -> Result<JsValue, JsError> {
         let Some(g) = self.inner.table_at(pos as usize) else {
             return Ok(JsValue::UNDEFINED);
@@ -759,7 +883,7 @@ impl WgEditor {
     ///
     /// Throws while a peer's edit has left the document waiting for that
     /// peer's repair; a caller that saves on a timer tries again later.
-    #[wasm_bindgen(js_name = toJSON)]
+    #[wasm_bindgen(js_name = toJSON, unchecked_return_type = "Snapshot")]
     pub fn to_json(&self) -> Result<JsValue, JsError> {
         // Through JSON text, because `to_js_obj` took twice as long on a
         // styled 20,000-block document.
@@ -773,7 +897,10 @@ impl WgEditor {
     /// can follow. Throws on anything that is not a well-formed document and
     /// leaves the editor as it was.
     #[wasm_bindgen(js_name = fromJSON)]
-    pub fn from_json(&mut self, json: JsValue) -> Result<(), JsError> {
+    pub fn from_json(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
+    ) -> Result<(), JsError> {
         Ok(self.inner.load_snapshot(&read_snapshot(json)?)?)
     }
 
@@ -782,7 +909,12 @@ impl WgEditor {
     /// `fromJSON` opens a document, this brings back a copy the server does
     /// not have. Throws like `fromJSON`.
     #[wasm_bindgen(js_name = restoreJSON)]
-    pub fn restore_json(&mut self, json: JsValue, author: AuthorId, time_ms: f64) -> Result<(), JsError> {
+    pub fn restore_json(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Result<(), JsError> {
         Ok(self.inner.restore_snapshot(&read_snapshot(json)?, author, time_ms)?)
     }
 
@@ -819,6 +951,14 @@ impl WgEditor {
     }
 }
 
+fn wire_change(c: &wordgard_core::TextChange) -> WireTextChange {
+    WireTextChange {
+        from: c.from as u32,
+        del_len: c.del_len as u32,
+        ins_len: c.ins_len as u32,
+    }
+}
+
 // The host API: what changed, and edits undo skips.
 #[wasm_bindgen]
 impl WgEditor {
@@ -834,18 +974,13 @@ impl WgEditor {
     /// Reading this closes the application: what an undo group still open
     /// changes afterwards is reported as the next one. Before the first
     /// change, and after `load` or `fromJSON`, `changes` is empty.
-    #[wasm_bindgen(js_name = lastChanges)]
+    #[wasm_bindgen(js_name = lastChanges, unchecked_return_type = "Applied")]
     pub fn last_changes(&self) -> Result<JsValue, JsError> {
         let last = self.inner.last_changes();
-        let change = |c: &wordgard_core::TextChange| WireTextChange {
-            from: c.from as u32,
-            del_len: c.del_len as u32,
-            ins_len: c.ins_len as u32,
-        };
         to_js(&WireApplied {
             seq: last.seq as f64,
             remote: last.remote,
-            changes: last.changes.iter().map(change).collect(),
+            changes: last.changes.iter().map(wire_change).collect(),
         })
     }
 
@@ -866,7 +1001,7 @@ impl WgEditor {
     /// thousand applications), was never given out, or predates
     /// `load`/`fromJSON`: the positions cannot be recovered and must be
     /// taken again.
-    #[wasm_bindgen(js_name = mapPositions)]
+    #[wasm_bindgen(js_name = mapPositions, unchecked_return_type = "Uint32Array | null")]
     pub fn map_positions(&self, positions: Vec<u32>, since_seq: f64, assoc: Option<i32>) -> JsValue {
         // `Option<Vec<u32>>` would cross as undefined; hosts test for null.
         if !(since_seq >= 0.0 && since_seq.fract() == 0.0) {
@@ -884,6 +1019,20 @@ impl WgEditor {
                 js_sys::Uint32Array::from(&mapped[..]).into()
             }
             None => JsValue::NULL,
+        }
+    }
+
+    /// Every text change applied since `changeSeq()` was `sinceSeq`, in
+    /// order, as `lastChanges()` lists them: for a host that looks after
+    /// several applications. Null when `mapPositions` would be.
+    #[wasm_bindgen(js_name = changesSince, unchecked_return_type = "TextChange[] | null")]
+    pub fn changes_since(&self, since_seq: f64) -> Result<JsValue, JsError> {
+        if !(since_seq >= 0.0 && since_seq.fract() == 0.0) {
+            return Ok(JsValue::NULL);
+        }
+        match self.inner.changes_since(since_seq as u64) {
+            Some(changes) => to_js(&changes.iter().map(wire_change).collect::<Vec<_>>()),
+            None => Ok(JsValue::NULL),
         }
     }
 

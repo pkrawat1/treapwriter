@@ -471,24 +471,28 @@ class ChangeFeed {
     return { seq: a.seq, remote: a.remote, changes: a.changes.map((c) => ({ ...c })) };
   }
 
-  map(positions, since, before) {
+  since(since) {
     this.closed = true;
     if (!Number.isInteger(since) || since < 0 || since > this.seq) return null;
     const missing = this.seq - since;
     if (missing > this.kept.length) return null;
     const later = this.kept.slice(this.kept.length - missing);
     if (later.length && later[0].seq !== since + 1) return null;
+    return later.flatMap((a) => a.changes.map((c) => ({ ...c })));
+  }
+
+  map(positions, since, before) {
+    const changes = this.since(since);
+    if (!changes) return null;
     const out = Array.from(positions);
-    for (const a of later) {
-      for (const { from, delLen, insLen } of a.changes) {
-        const end = from + delLen;
-        for (let i = 0; i < out.length; i++) {
-          const pos = out[i];
-          if (pos < from) continue;
-          if (pos > end) out[i] = pos - delLen + insLen;
-          else if (pos === end && (delLen > 0 || !before)) out[i] = from + insLen;
-          else out[i] = before ? from : from + insLen;
-        }
+    for (const { from, delLen, insLen } of changes) {
+      const end = from + delLen;
+      for (let i = 0; i < out.length; i++) {
+        const pos = out[i];
+        if (pos < from) continue;
+        if (pos > end) out[i] = pos - delLen + insLen;
+        else if (pos === end && (delLen > 0 || !before)) out[i] = from + insLen;
+        else out[i] = before ? from : from + insLen;
       }
     }
     return out;
@@ -754,6 +758,11 @@ export class WgEditor {
   // A negative `assoc` keeps a position before text inserted on it.
   mapPositions(positions, sinceSeq, assoc) {
     return this._feed.map(positions, sinceSeq, assoc < 0);
+  }
+
+  // Mirrors Editor::changes_since.
+  changesSince(seq) {
+    return this._feed.since(seq);
   }
 
   _clearRedo() {

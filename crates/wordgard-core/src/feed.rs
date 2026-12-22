@@ -120,6 +120,22 @@ impl ChangeFeed {
     /// `since` had applied. `None` when the window no longer reaches back
     /// to `since`, or `since` is a seq this feed never gave out.
     pub fn map(&self, positions: &[usize], since: u64, assoc: Assoc) -> Option<Vec<usize>> {
+        let mut out = positions.to_vec();
+        for change in self.after(since)? {
+            for p in &mut out {
+                *p = change.map_pos(*p, assoc);
+            }
+        }
+        Some(out)
+    }
+
+    /// Every change applied after the application `since`, in order. `None`
+    /// under the same conditions as [`ChangeFeed::map`].
+    pub fn since(&self, since: u64) -> Option<Vec<TextChange>> {
+        Some(self.after(since)?.copied().collect())
+    }
+
+    fn after(&self, since: u64) -> Option<impl Iterator<Item = &TextChange>> {
         self.closed.set(true);
         if since > self.seq {
             return None;
@@ -133,13 +149,7 @@ impl ChangeFeed {
         if later.clone().next().is_some_and(|a| a.seq != since + 1) {
             return None;
         }
-        let mut out = positions.to_vec();
-        for change in later.flat_map(|a| &a.changes) {
-            for p in &mut out {
-                *p = change.map_pos(*p, assoc);
-            }
-        }
-        Some(out)
+        Some(later.flat_map(|a| &a.changes))
     }
 
     /// Start a scope: the changes until the matching [`ChangeFeed::end`]

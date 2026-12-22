@@ -28,7 +28,7 @@ use crate::block::{
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{Batch, CollabClient, Sendable};
-use crate::feed::{Applied, ChangeFeed};
+use crate::feed::{Applied, ChangeFeed, TextChange};
 use crate::history::{Entry, History};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
@@ -2969,6 +2969,13 @@ impl Editor {
         assoc: Assoc,
     ) -> Option<Vec<usize>> {
         self.feed.map(positions, since, assoc)
+    }
+
+    /// The text changes applied since [`Editor::change_seq`] was `since`, in
+    /// order, for a host that hears of several applications at once. `None`
+    /// when [`Editor::map_positions`] would be.
+    pub fn changes_since(&self, since: u64) -> Option<Vec<TextChange>> {
+        self.feed.since(since)
     }
 
     /// Undo the most recent local group (one or more steps recorded together
