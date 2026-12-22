@@ -466,6 +466,42 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.doc(), before);
   });
 
+  test(`${name}: striking into a merged cell and over a list in a cell keeps the table whole`, (t) => {
+    const s = setup(WgEditor, 'above\nbelow');
+    insertTableAt(s.edit(), s.end(0), 2, 2);
+    const cells = () => s.leaves().filter((r) => r.depth > 0);
+    for (let i = 3; i >= 0; i--) insertText(s.edit(), cells()[i].start, cells()[i].start, `cell${i}`);
+    if (typeof s.editor.tableMergeCells !== 'function' || s.editor.canMergeCells === false) {
+      t.skip('this backend has no merged cells');
+      return;
+    }
+    // The top row becomes one cell holding two paragraphs, the second a list item.
+    assert.ok(s.editor.tableMergeCells(cells()[0].start, 0, 0, 0, 1, 1, 0) >= 0);
+    assert.deepEqual(cells().map((r) => r.text), ['cell0', 'cell1', 'cell2', 'cell3']);
+    s.editor.setBlockKind(cells()[1].start, cells()[1].start, 9, 1, 0);
+    const before = s.doc();
+    // From the line above, through the merged cell, into the row below it.
+    deleteRange(s.sug(), s.at(0, 3), cells()[2].start + 2);
+    assert.deepEqual(cells().map((r) => [marked(r), blockSug(r)]), [
+      [[['cell0', 'del:t0']], null], [[['cell1', 'del:t0']], 'join:t0'], [[['ce', 'del:t0'], ['ll2']], null], [[['cell3']], null],
+    ]);
+    assert.equal(blockSug(s.rows().find((r) => !r.leaf && r.kind === 11)), null, 'the table itself stays');
+    // Enter and typing in the merged cell, on top of that.
+    const made = splitBlock(s.sug(), cells()[1].start + 5, cells()[1].start + 5);
+    typeText(s, 'new', made.head);
+    assert.deepEqual([s.index.leafAt(made.head).kind, blockSug(s.index.leafAt(made.head))], [9, 'split:t0']);
+    const suggested = s.doc();
+    acceptAll(s.edit());
+    assert.equal(s.editor.tablesValid(), true);
+    assert.deepEqual(cells().map((r) => r.text), ['', 'new', 'll2', 'cell3']);
+    assert.equal(s.texts()[0], 'abo');
+    assert.notEqual(s.editor.undo(), -1);
+    assert.deepEqual(s.doc(), suggested);
+    rejectAll(s.edit());
+    assert.equal(s.editor.tablesValid(), true);
+    assert.deepEqual(s.doc(), before);
+  });
+
   test(`${name}: the table menu's paragraph beside a table is a suggested paragraph`, () => {
     const s = setup(WgEditor, 'above\nbelow');
     insertTableAt(s.edit(), s.end(0), 1, 2);
