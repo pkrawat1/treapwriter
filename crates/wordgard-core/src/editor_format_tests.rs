@@ -589,3 +589,62 @@ fn a_comment_stays_on_its_text_through_edits_and_removing_it_undoes() {
     e.undo().unwrap();
     assert_eq!(key_runs(&e, COMMENT)[1], (5, some("c1")));
 }
+
+// -- lists before a block -----------------------------------------------------
+
+#[test]
+fn lists_before_counts_the_items_a_view_did_not_draw() {
+    use crate::block::{ORDERED, PARAGRAPH};
+    let items: &[(u8, &str)] = &[
+        (ORDERED, "0"),
+        (PARAGRAPH, "0"),
+        (ORDERED, "0"),
+        (ORDERED, "1"),
+        (ORDERED, "1"),
+        (ORDERED, "0"),
+        (BULLET, "2"),
+        (ORDERED, "1"),
+        (TASK, "1"),
+        (ORDERED, "0"),
+    ];
+    let mut e = Editor::new();
+    e.load(&vec!["x"; items.len()].join("\n"), 1);
+    for (i, &(kind, level)) in items.iter().enumerate() {
+        let p = at(&e, i);
+        e.set_block_kind(p, p, kind, 1, 0.0);
+        e.set_block_attr(p, p, attr::INDENT, Some(level), 1, 0.0);
+    }
+    let none = (PARAGRAPH, 0);
+    assert_eq!(e.lists_before(0), []);
+    assert_eq!(e.lists_before(1), [(ORDERED, 1)]);
+    assert_eq!(e.lists_before(2), [], "a paragraph ends every list");
+    assert_eq!(e.lists_before(5), [(ORDERED, 1), (ORDERED, 2)]);
+    assert_eq!(
+        e.lists_before(6),
+        [(ORDERED, 2)],
+        "an item ends the lists nested in the one before it"
+    );
+    assert_eq!(e.lists_before(7), [(ORDERED, 2), none, (BULLET, 1)]);
+    assert_eq!(e.lists_before(8), [(ORDERED, 2), (ORDERED, 1)]);
+    assert_eq!(
+        e.lists_before(9),
+        [(ORDERED, 2), (TASK, 1)],
+        "a list of another kind takes the place of the one on its level"
+    );
+    assert_eq!(e.lists_before(99), [(ORDERED, 3)]);
+}
+
+#[test]
+fn lists_before_reads_past_a_long_list_and_stops_at_a_table() {
+    use crate::block::ORDERED;
+    let mut e = Editor::new();
+    e.load(&vec!["x"; 1000].join("\n"), 1);
+    e.insert_table(at(&e, 0), 1, 1, 1, 0.0);
+    let count = e.block_count();
+    e.set_block_kind(0, e.len(), ORDERED, 1, 0.0);
+    let first = (0..count).rfind(|&i| e.blocks(i, i + 1)[0].depth > 0).unwrap() + 1;
+    assert_eq!(e.block_kind(first - 1), ORDERED, "the cell holds a list too");
+    assert_eq!(e.lists_before(first), []);
+    assert_eq!(e.lists_before(count), [(ORDERED, count - first)]);
+    assert!(count - first > 900);
+}

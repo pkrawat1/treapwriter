@@ -22,7 +22,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::authorship::{AuthorTree, Deletion, StyledRun};
-use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
+use crate::block::{
+    attr, block_name, BlockKind, BULLET, CELL, ORDERED, PARAGRAPH, ROW, TABLE, TASK,
+};
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{Batch, CollabClient, Sendable};
@@ -3607,6 +3609,59 @@ impl Editor {
             .and_then(|e| self.blocks.attrs_at(e.pos))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The lists open right before the top-level block at flat `index`: for
+    /// each indent level the list's kind and how many of its items stand
+    /// before `index`, or `(PARAGRAPH, 0)` where none is open. A view that
+    /// draws only part of a long list numbers its items from this, and
+    /// reading the items themselves would cost it their text. An item ends
+    /// the lists nested deeper than itself, and a list of another kind on
+    /// its own level.
+    pub fn lists_before(&self, index: usize) -> Vec<(BlockKind, usize)> {
+        const LEVELS: usize = 9;
+        const CHUNK: usize = 256;
+        let cache = self.structure_cache();
+        let mut open = vec![(PARAGRAPH, 0usize); LEVELS];
+        // Items this deep or deeper belong to lists that ended before
+        // `index`.
+        let mut ended = LEVELS;
+        let mut hi = index.min(self.blocks.len());
+        'walk: while hi > 0 && ended > 0 {
+            let lo = hi.saturating_sub(CHUNK);
+            let entries = cache.index.range(lo, hi);
+            let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
+                break;
+            };
+            let mut items = Vec::with_capacity(entries.len());
+            self.blocks
+                .each_in_range(first.pos, last.pos + 1, &mut |_, meta| {
+                    let level = meta.attrs.get(attr::INDENT).and_then(|v| v.parse().ok());
+                    items.push((meta.kind, level.unwrap_or(0usize).min(LEVELS - 1)));
+                });
+            for (entry, &(kind, level)) in entries.iter().zip(&items).rev() {
+                if entry.depth > 0 || !matches!(kind, BULLET | ORDERED | TASK) {
+                    break 'walk;
+                }
+                if level >= ended {
+                    continue;
+                }
+                let (list, count) = &mut open[level];
+                if *count == 0 {
+                    (*list, *count) = (kind, 1);
+                    ended = level + 1;
+                } else if *list == kind {
+                    *count += 1;
+                } else {
+                    ended = level;
+                }
+            }
+            hi = lo;
+        }
+        while open.last().is_some_and(|l| l.1 == 0) {
+            open.pop();
+        }
+        open
     }
 
     /// Index of the last block that opens at or before content position

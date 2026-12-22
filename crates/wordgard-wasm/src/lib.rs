@@ -371,6 +371,19 @@ impl WgEditor {
         to_js_obj(&self.inner.block_attrs(index as usize))
     }
 
+    /// The lists open right before the top-level block at flat `index`, as
+    /// `[kind, count, …]` by indent level: how many items of each stand
+    /// before it, 0 where no list is open. For numbering a list drawn from
+    /// the middle.
+    #[wasm_bindgen(js_name = listsBefore)]
+    pub fn lists_before(&self, index: u32) -> Vec<u32> {
+        let lists = self.inner.lists_before(index as usize);
+        lists
+            .into_iter()
+            .flat_map(|(kind, count)| [u32::from(kind), count as u32])
+            .collect()
+    }
+
     /// Raw text over `[from, to)`, sentinel characters included — internal use
     /// only. Prefer `textContent` for anything crossing the wire to a UI.
     pub fn text(&self, from: u32, to: u32) -> String {

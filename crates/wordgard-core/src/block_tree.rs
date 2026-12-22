@@ -210,6 +210,13 @@ impl BlockTree {
         out
     }
 
+    /// `f(pos, meta)` for every block opening within `[from, to)`, in order.
+    pub fn each_in_range(&self, from: usize, to: usize, f: &mut impl FnMut(usize, &BlockMeta)) {
+        if from < to {
+            self.visit(self.root, 0, from, to, f);
+        }
+    }
+
     /// Open-token positions in ascending order.
     pub fn positions(&self) -> Vec<usize> {
         let mut out = Vec::with_capacity(self.len());

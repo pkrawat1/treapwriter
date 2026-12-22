@@ -1574,6 +1574,23 @@ export class WgEditor {
     return found ? { ...this._targetAttrs(found.target) } : {};
   }
 
+  // Mirrors Editor::lists_before: `[kind, count, ...]` by indent level for
+  // the lists open right before the top-level block at `index`.
+  listsBefore(index) {
+    const entries = this._walkEntries().slice(0, Math.max(0, index | 0)).map(({ entry }) => entry);
+    const isItem = (e) => e.depth === 0 && [BLOCK_KINDS.BULLET, BLOCK_KINDS.ORDERED, BLOCK_KINDS.TASK].includes(e.kind);
+    let from = entries.length;
+    while (from > 0 && isItem(entries[from - 1])) from--;
+    const open = [];
+    for (const { kind, attrs } of entries.slice(from)) {
+      const level = Number(attrs.indent ?? 0);
+      const list = open[level];
+      open.length = level;
+      open[level] = list?.kind === kind ? { kind, count: list.count + 1 } : { kind, count: 1 };
+    }
+    return Array.from(open, (list) => [list?.kind ?? 0, list?.count ?? 0]).flat();
+  }
+
   // A line target is recorded by its start position so it follows edits
   // like every other entry; a table slot by reference, as tables never
   // leave this editor (see the file header).

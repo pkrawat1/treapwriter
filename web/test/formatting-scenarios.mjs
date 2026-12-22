@@ -382,6 +382,22 @@ export const scenarios = [
     expected: [],
   },
   {
+    name: 'the lists open before a block are counted by level',
+    run({ WgEditor }) {
+      const ed = new WgEditor();
+      const items = [[10, 0], [0, 0], [10, 0], [10, 1], [10, 1], [10, 0], [9, 2], [10, 1], [14, 1], [10, 0]];
+      ed.load(items.map(() => 'x').join('\n'), 1);
+      items.forEach(([kind, level], i) => {
+        ed.setBlockKind(at(ed, i), at(ed, i), kind, 1, 1);
+        if (level) ed.setBlockAttr(at(ed, i), at(ed, i), 'indent', String(level), 1, 1);
+      });
+      return [0, 1, 2, 5, 6, 7, 8, 9, 10].map((i) => Array.from(ed.listsBefore(i)));
+    },
+    expected: [
+      [], [10, 1], [], [10, 1, 10, 2], [10, 2], [10, 2, 0, 0, 9, 1], [10, 2, 10, 1], [10, 2, 14, 1], [10, 3],
+    ],
+  },
+  {
     name: 'suggestions and open keys stay on their text, and new text inside a suggested deletion is not deleted',
     run({ WgEditor }) {
       const out = {};
