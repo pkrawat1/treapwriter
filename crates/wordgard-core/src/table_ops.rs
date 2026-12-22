@@ -530,7 +530,7 @@ impl Editor {
                 self.set_block_attr_inner(open, key, value.as_deref(), *author, *time);
             }
             Rec::Repair(out) => {
-                self.blocks.set_attr(open, key, value.clone());
+                self.put_block_attr(open, key, value.clone());
                 let (author, time) = (self.local_author, self.last_time);
                 self.push_log_block_attr(open, key, value.as_deref(), author, time);
                 out.push(Step::BlockAttr {

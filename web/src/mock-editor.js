@@ -1613,6 +1613,11 @@ export class WgEditor {
     const target = entry.pos !== undefined ? { line: lineIndexOf(this.lineStarts, entry.pos) } : entry;
     this._setTargetAttrs(target, withAttr(this._targetAttrs(target), entry.key, value));
     this._blockSplice = null;
+    // As the core does for the block's open token: the newline that opens
+    // the line, or the first unit of the document's first line.
+    const opens = Math.max(0, this._blockAttrCaret(entry) - 1);
+    const unit = Math.min(1, this.doc.length - opens);
+    this._touched.push([opens, unit, unit]);
     const timeMs = Date.now();
     if (entry.pos !== undefined) {
       this._unconfirmed.push({ kind: 'blockAttr', pos: entry.pos, key: entry.key, value, author: entry.author, timeMs });

@@ -2697,6 +2697,15 @@ impl Editor {
         }
     }
 
+    /// Sets one attribute of the block that opens at `open_pos` and tells the
+    /// touch log that its open token changed. No text moved, but an index
+    /// kept outside the core (suggestions) has to read the block again.
+    pub(crate) fn put_block_attr(&mut self, open_pos: usize, key: &str, value: Option<String>) {
+        if self.blocks.set_attr(open_pos, key, value).is_some() {
+            self.authors.touched.push((open_pos, 1, 1));
+        }
+    }
+
     fn set_block_attr_inner(
         &mut self,
         open_pos: usize,
@@ -2713,7 +2722,7 @@ impl Editor {
             return;
         }
         self.history.clear_redo();
-        self.blocks.set_attr(open_pos, key, value.clone());
+        self.put_block_attr(open_pos, key, value.clone());
         self.push_log_block_attr(open_pos, key, value.as_deref(), author, time_ms);
         let fwd = Step::BlockAttr {
             open_pos,
@@ -3440,7 +3449,7 @@ impl Editor {
         else {
             return;
         };
-        self.blocks.set_attr(*open_pos, key, value.clone());
+        self.put_block_attr(*open_pos, key, value.clone());
         self.collab.unconfirmed.push(step.clone());
         self.push_log_block_attr(
             *open_pos,
@@ -4136,8 +4145,10 @@ impl Editor {
 
     /// What changed since the call that returned `seq`: the number to pass
     /// next time, and one [`TextSplice`](crate::touched::TextSplice) that
-    /// covers every change of text or valued marks since, whether by an edit,
-    /// undo, redo or a peer. The splice is `None` when `seq` is not a number
+    /// covers every change of text, valued marks or block attributes since,
+    /// whether by an edit, undo, redo or a peer. A block whose attribute
+    /// changed is named by its open token, one unit that became one unit.
+    /// The splice is `None` when `seq` is not a number
     /// this document gave out recently (0 never is), and the caller has to
     /// look at the whole document.
     pub fn touched_since(&self, seq: u64) -> (u64, Option<crate::touched::TextSplice>) {
@@ -4292,7 +4303,7 @@ impl Editor {
                 ref value,
                 ..
             } => {
-                self.blocks.set_attr(open_pos, key, value.clone());
+                self.put_block_attr(open_pos, key, value.clone());
                 step
             }
             Step::MarkAttr {
