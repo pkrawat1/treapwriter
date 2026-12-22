@@ -159,8 +159,8 @@ function mountView(client, extra = {}) {
   client.comments.attach(view);
   // The table bar, right-click menu and column resizer, and a find bar, per
   // column, so this page edits tables and searches as dom.html does.
-  if (!client.tableBar) client.tableBar = new TableToolbar(view, client.ui.page);
-  client.tableBar.view = view;
+  if (client.tableBar) client.tableBar.attach(view);
+  else client.tableBar = new TableToolbar(view, client.ui.page);
   for (const hook of ['onChange', 'onSelectionChange', 'onRender', 'applyRemote']) addHook(view, hook, () => client.tableBar.update());
   if (!client.find) {
     const section = client.ui.section;

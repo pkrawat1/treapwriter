@@ -114,6 +114,30 @@ delete reached the server second keeps an undo entry only for what its own
 delete still removed, also when it had undone or redone that delete before
 the other one arrived.
 
+## Shortcuts, read-only and teardown
+
+A keymap names keys as `Mod-Shift-x`. The view tries what the key types and
+then, for digits and for layouts that type no Latin letters, what the key is
+on a US keyboard, as Wordgard does. Wordgard takes that second name from
+`keyCode`; the DOM view takes it from `code` and skips it when the layout
+types a Latin letter, so Mod+C on Dvorak is never read as Mod+I.
+
+`view.use(plugin, { priority: 'high' })` puts a plugin before the built-in
+keys, which is what a popup needs to take Enter, Tab and the arrows while it is
+open. `use` returns a function that removes the plugin, and an add-on binds to
+a view through one, so destroying either side first leaves no listeners.
+
+A read-only view still renders peers' edits. Its root keeps a tabindex, since
+an element that is not editable otherwise takes no focus and gets no Mod+A or
+Mod+C. Commands refuse in the view as well as in the UI: `command()` and the
+other mutating methods return without running, so an add-on that forgets to
+disable a button changes nothing. Edits made on the editor object directly are
+not covered.
+
+`toolbar.addItem` is how a feature adds a button, and `phrases.js` holds the
+text. `setPhrases` has to run before the UI is built, because labels are read
+once.
+
 ## Testing
 
 - Pure mapping and diff logic: `node --test web/test/*.test.mjs` with the mock

@@ -4,7 +4,8 @@
 // Highlights go through the CSS Custom Highlight API, or a layer of
 // rectangles beside the editor when it is missing: neither adds a node to
 // the editable DOM, which the view diffs against the model.
-import { isMac } from './dom-view.js';
+import { keyCombos } from './keymap.js';
+import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
 import { Pacer, runSliced, drain } from './sliced.js';
 import {
@@ -42,8 +43,6 @@ function ensureStyle(doc) {
   s.textContent = STYLE;
   doc.head.append(s);
 }
-
-const mod = (e) => (isMac() ? e.metaKey : e.ctrlKey);
 
 function button(doc, cls, text, title) {
   const b = doc.createElement('button');
@@ -94,29 +93,29 @@ export class FindBar {
     const el = d.createElement('div');
     el.className = 'wg-find';
     el.setAttribute('role', 'search');
-    el.setAttribute('aria-label', 'Find and replace');
+    el.setAttribute('aria-label', t('find.label'));
     el.hidden = true;
     const row1 = d.createElement('div');
     row1.className = 'wg-find-row';
-    this.toggleBtn = button(d, 'wg-find-toggle', '\u25b8', 'Show replace');
+    this.toggleBtn = button(d, 'wg-find-toggle', '\u25b8', t('find.showReplace'));
     this.toggleBtn.setAttribute('aria-expanded', 'false');
     this.input = d.createElement('input');
     this.input.className = 'wg-find-input';
     this.input.type = 'text';
-    this.input.placeholder = 'Find';
-    this.input.setAttribute('aria-label', 'Find');
+    this.input.placeholder = t('find.find');
+    this.input.setAttribute('aria-label', t('find.find'));
     this.input.spellcheck = false;
     this.input.autocomplete = 'off';
-    this.caseBtn = button(d, 'wg-find-opt', 'Aa', 'Match case (Alt+C)');
-    this.wordBtn = button(d, 'wg-find-opt', 'ab', 'Whole word (Alt+W)');
-    this.regexBtn = button(d, 'wg-find-opt', '.*', 'Regular expression (Alt+R)');
+    this.caseBtn = button(d, 'wg-find-opt', 'Aa', t('find.matchCase'));
+    this.wordBtn = button(d, 'wg-find-opt', 'ab', t('find.wholeWord'));
+    this.regexBtn = button(d, 'wg-find-opt', '.*', t('find.regex'));
     for (const b of [this.caseBtn, this.wordBtn, this.regexBtn]) b.setAttribute('aria-pressed', 'false');
     this.countEl = d.createElement('span');
     this.countEl.className = 'wg-find-count';
     this.countEl.setAttribute('role', 'status');
-    this.prevBtn = button(d, 'wg-find-prev', '\u25b2', 'Previous match (Shift+Enter)');
-    this.nextBtn = button(d, 'wg-find-next', '\u25bc', 'Next match (Enter)');
-    this.closeBtn = button(d, 'wg-find-close', '\u00d7', 'Close (Escape)');
+    this.prevBtn = button(d, 'wg-find-prev', '\u25b2', t('find.previous'));
+    this.nextBtn = button(d, 'wg-find-next', '\u25bc', t('find.next'));
+    this.closeBtn = button(d, 'wg-find-close', '\u00d7', t('find.close'));
     row1.append(this.toggleBtn, this.input, this.caseBtn, this.wordBtn, this.regexBtn, this.countEl, this.prevBtn, this.nextBtn, this.closeBtn);
     const row2 = d.createElement('div');
     row2.className = 'wg-find-row wg-find-replace-row';
@@ -125,12 +124,12 @@ export class FindBar {
     this.replaceInput = d.createElement('input');
     this.replaceInput.className = 'wg-find-replace';
     this.replaceInput.type = 'text';
-    this.replaceInput.placeholder = 'Replace with';
-    this.replaceInput.setAttribute('aria-label', 'Replace with');
+    this.replaceInput.placeholder = t('find.replaceWith');
+    this.replaceInput.setAttribute('aria-label', t('find.replaceWith'));
     this.replaceInput.spellcheck = false;
     this.replaceInput.autocomplete = 'off';
-    this.replaceBtn = button(d, 'wg-find-replace-one', 'Replace', 'Replace this match');
-    this.replaceAllBtn = button(d, 'wg-find-replace-all', 'Replace all', 'Replace all matches');
+    this.replaceBtn = button(d, 'wg-find-replace-one', t('find.replace'), t('find.replaceTitle'));
+    this.replaceAllBtn = button(d, 'wg-find-replace-all', t('find.replaceAll'), t('find.replaceAllTitle'));
     row2.append(this.replaceInput, this.replaceBtn, this.replaceAllBtn);
     el.append(row1, row2);
     container.append(el);
@@ -165,12 +164,31 @@ export class FindBar {
       addHook(view, 'applyRemote', () => this._onDocChange()),
       addHook(view, 'onRender', () => this._paint()),
     ];
+    this._remove = view.use({
+      name: 'find',
+      readOnlyChanged: () => this._syncReadOnly(),
+      destroy: () => this._unbind(),
+    });
+    this._syncReadOnly();
     this._docVersion++;
     if (this.isOpen) this._runSearch({ reveal: false });
     return this;
   }
 
   detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  // Searching goes on in a read-only view; replacing is put away.
+  _syncReadOnly() {
+    const locked = this.view.readOnly;
+    if (locked) this.setReplaceVisible(false);
+    this.toggleBtn.hidden = locked;
+  }
+
+  _unbind() {
     for (const remove of this._hooks) remove();
     this._hooks = [];
     this._cancel();
@@ -182,6 +200,7 @@ export class FindBar {
     this.detach();
     this.doc.removeEventListener('keydown', this._onKeyDown, true);
     window.removeEventListener('resize', this._onResize);
+    this._layer?.remove();
     this.el.remove();
   }
 
@@ -189,6 +208,7 @@ export class FindBar {
 
   open({ replace } = {}) {
     if (!this.view) return;
+    if (this.view.readOnly) replace = undefined;
     const wasOpen = this.isOpen;
     this.isOpen = true;
     this.el.hidden = false;
@@ -237,7 +257,7 @@ export class FindBar {
     this.replaceRow.hidden = !on;
     this.toggleBtn.textContent = on ? '\u25be' : '\u25b8';
     this.toggleBtn.setAttribute('aria-expanded', String(on));
-    this.toggleBtn.title = on ? 'Hide replace' : 'Show replace';
+    this.toggleBtn.title = t(on ? 'find.hideReplace' : 'find.showReplace');
     this.toggleBtn.setAttribute('aria-label', this.toggleBtn.title);
   }
 
@@ -265,17 +285,17 @@ export class FindBar {
 
   _onKeyDown(e) {
     if (!this.view || !this._handles(e)) return;
-    const m = mod(e);
-    const key = e.key.toLowerCase();
-    if (m && !e.altKey && key === 'f' && !e.shiftKey) {
+    const combos = keyCombos(e);
+    const is = (name) => combos.includes(name);
+    if (is('Mod-f')) {
       e.preventDefault();
       e.stopPropagation();
       this.open();
-    } else if (m && !e.altKey && key === 'h') {
+    } else if (is('Mod-h') || is('Mod-Shift-h')) {
       e.preventDefault();
       e.stopPropagation();
       this.open({ replace: true });
-    } else if (this.isOpen && ((m && key === 'g') || e.key === 'F3')) {
+    } else if (this.isOpen && (is('Mod-g') || is('Mod-Shift-g') || e.key === 'F3')) {
       e.preventDefault();
       this.step(e.shiftKey ? -1 : 1);
     } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(e.target) || this.view.root.contains(e.target))) {
@@ -381,7 +401,7 @@ export class FindBar {
     });
     if (!run.finished) {
       this._run = run;
-      this.countEl.textContent = 'Searching\u2026';
+      this.countEl.textContent = t('find.searching');
     }
   }
 
@@ -391,11 +411,11 @@ export class FindBar {
     c.title = error ?? '';
     const n = this.res?.starts.length ?? 0;
     let text;
-    if (error) text = 'Invalid pattern';
+    if (error) text = t('find.invalid');
     else if (this._notice) text = this._notice;
     else if (!this.input.value) text = '';
-    else if (!n) text = 'No results';
-    else text = `${this.index + 1} of ${n.toLocaleString('en-US')}${this.res.truncated ? '+' : ''}`;
+    else if (!n) text = t('find.none');
+    else text = t(this.res.truncated ? 'find.countMore' : 'find.count', this.index + 1, n);
     c.textContent = text;
     c.dataset.count = String(n);
     c.dataset.index = String(this.index);
@@ -420,7 +440,7 @@ export class FindBar {
   replaceCurrent() {
     const view = this.view;
     const res = this.res;
-    if (!view || !res || this.index < 0 || this._stale) return false;
+    if (!view || view.readOnly || !res || this.index < 0 || this._stale) return false;
     const s = res.starts[this.index];
     const e = res.ends[this.index];
     const snap = this._snap;
@@ -448,6 +468,7 @@ export class FindBar {
 
   replaceAll() {
     const view = this.view;
+    if (view?.readOnly) return 0;
     const compiled = this._compiled;
     if (!view || !compiled?.re) return 0;
     const template = this.replaceInput.value;
@@ -461,7 +482,7 @@ export class FindBar {
     this.stats.lastReplaceCount = n;
     this._docVersion++;
     this._origin = 0;
-    this._notice = `Replaced ${n.toLocaleString('en-US')}`;
+    this._notice = t('find.replaced', n);
     this._runSearch({ reveal: false });
     if (focused && this.el.contains(focused)) focused.focus();
     return n;

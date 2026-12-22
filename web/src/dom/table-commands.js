@@ -64,6 +64,7 @@ export function cellAfter(editor, firstCellPos, r, c) {
 // the view's own tableOp: `fn` returns the caret, or null for no change,
 // and `keepSel` keeps the selection where it was (attribute-only edits).
 export function runTableEdit(view, fn, keepSel = false) {
+  if (view.readOnly) return false;
   const before = { ...view.sel };
   const caret = fn(view._ctx());
   if (caret === null || caret === undefined) return false;

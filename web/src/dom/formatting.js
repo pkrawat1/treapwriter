@@ -11,8 +11,7 @@ import {
   setBlockAttrIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
 import { exitCode, overRanges } from './commands.js';
-
-const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
+import { isMac } from './keymap.js';
 
 // Runs a ctx-level format command over the selection, cell by cell when
 // cells are selected, and keeps the selection where it was.
@@ -64,6 +63,7 @@ export function setBlockStyle(view, kind) {
 // Text colour, highlight, font and size. Over a range it applies at once;
 // at a caret it waits for the next typed text, as in Docs and Word.
 export function setStyle(view, key, value) {
+  if (view.readOnly) return false;
   const { anchor, head } = view.getSelection();
   if (anchor !== head) {
     runFormat(view, (ctx, from, to) => setMarkAttrIn(ctx, from, to, key, value));
@@ -78,6 +78,7 @@ export function setStyle(view, key, value) {
 }
 
 export function clearFormatting(view) {
+  if (view.readOnly) return false;
   const { anchor, head } = view.getSelection();
   if (anchor !== head) {
     runFormat(view, (ctx, from, to) => clearInline(ctx, from, to));
@@ -134,11 +135,15 @@ for (const [key, align] of [['l', 'left'], ['e', 'center'], ['r', 'right'], ['j'
 }
 
 const listKeys = {};
-// Docs: Mod-Shift-7 numbered, 8 bulleted, 9 checklist. The shifted digit
-// arrives as e.key on a US layout, so both spellings are bound.
-for (const [digits, kind] of [[['7', '&'], ORDERED], [['8', '*'], BULLET], [['9', '('], TASK]]) {
-  for (const d of digits) listKeys[`Mod-Shift-${d}`] = (view) => toggleListKind(view, kind);
+// Docs: Mod-Shift-7 numbered, 8 bulleted, 9 checklist.
+for (const [digit, kind] of [[7, ORDERED], [8, BULLET], [9, TASK]]) {
+  listKeys[`Mod-Shift-${digit}`] = (view) => toggleListKind(view, kind);
 }
+
+// Docs and Word: Mod-Alt-1 to 3 for headings, Mod-Alt-0 for normal text. The
+// digits are the block kinds.
+const styleKeys = {};
+for (const kind of [0, 1, 2, 3]) styleKeys[`Mod-Alt-${kind}`] = (view) => setBlockStyle(view, kind);
 
 export const formatKeymap = {
   name: 'format-keymap',
@@ -149,6 +154,7 @@ export const formatKeymap = {
     'Mod-\\': (view) => clearFormatting(view),
     ...alignKeys,
     ...listKeys,
+    ...styleKeys,
     'Mod-]': (view) => indent(view, 1),
     'Mod-[': (view) => indent(view, -1),
     Tab: (view) => listTab(view, 1),
@@ -204,7 +210,7 @@ export const autoformatRules = {
 // A task's checkbox is drawn in the item's left padding, so a press there
 // toggles it without moving the caret, as in Docs.
 export function taskMouseDown(view, e) {
-  if (e.button !== 0) return false;
+  if (e.button !== 0 || view.readOnly) return false;
   const li = e.target?.closest?.('li[data-kind="14"]');
   if (!li || !li.wgRow || !view.root.contains(li)) return false;
   const style = view.doc.defaultView.getComputedStyle(li);
@@ -219,11 +225,16 @@ export function taskMouseDown(view, e) {
 }
 
 // Mod+click opens a link in a new tab; a plain click edits text as usual.
+// In a read-only view a plain click opens it too. Left to the browser, that
+// click would replace the page with the link's.
 export function linkClick(view, e) {
-  if (e.button !== 0 || !(isMac() ? e.metaKey : e.ctrlKey)) return false;
+  const mod = isMac() ? e.metaKey : e.ctrlKey;
+  if (e.button !== 0 || !(mod || view.readOnly)) return false;
   const a = e.target?.closest?.('a[href]');
   if (!a || !view.root.contains(a)) return false;
   e.preventDefault();
+  // The click that ends a drag over the link's text selects it.
+  if (!mod && !view.doc.getSelection().isCollapsed) return true;
   const href = safeHref(a.getAttribute('href'));
   if (href) view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
   return true;

@@ -3,36 +3,38 @@
 // selection first puts the caret in the clicked cell, so the menu acts on
 // the cell under the pointer, as in Google Docs and Word.
 import { tableMenuActions } from './table-actions.js';
+import { t } from './phrases.js';
 
 export class TableMenu {
   constructor(host) {
     this.host = host;
-    const page = host.page;
+    const { page, signal } = host;
     const doc = page.ownerDocument;
     this.el = doc.createElement('div');
     this.el.className = 'wg-table-menu';
     this.el.setAttribute('role', 'menu');
-    this.el.setAttribute('aria-label', 'Table');
+    this.el.setAttribute('aria-label', t('table.label'));
     this.el.setAttribute('contenteditable', 'false');
     this.el.hidden = true;
     page.appendChild(this.el);
-    page.addEventListener('contextmenu', (e) => this._open(e));
+    page.addEventListener('contextmenu', (e) => this._open(e), { signal });
     // Capture, so the editor never sees a click that only closes the menu
     // as a caret move, and Escape closes the menu before anything else.
     doc.addEventListener('mousedown', (e) => {
       if (!this.el.hidden && !this.el.contains(e.target)) this.close();
-    }, true);
-    doc.addEventListener('keydown', (e) => this._key(e), true);
+    }, { capture: true, signal });
+    doc.addEventListener('keydown', (e) => this._key(e), { capture: true, signal });
     // The Menu key and Shift+F10 open it at the caret's cell.
     page.addEventListener('keydown', (e) => {
+      if (!this.host.live) return;
       if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
       const td = this._selectionCell();
       if (!td) return;
       e.preventDefault();
       const box = td.getBoundingClientRect();
       this._show(td, box.left + 8, box.top + 8, true);
-    });
-    doc.addEventListener('scroll', () => this.close(), true);
+    }, { signal });
+    doc.addEventListener('scroll', () => this.close(), { capture: true, signal });
   }
 
   close(refocus = false) {
@@ -89,7 +91,7 @@ export class TableMenu {
 
   _open(e) {
     const view = this.host.view;
-    if (!view.root.contains(e.target)) return;
+    if (!this.host.live || !view.root.contains(e.target)) return;
     const td = view.cells._cellEl(e.target);
     if (!td) return;
     // A keyboard-raised contextmenu event has no pointer; the page's own

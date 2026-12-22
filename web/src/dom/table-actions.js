@@ -5,6 +5,24 @@ import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableE
 import { insertParagraphBeside } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
+import { t } from './phrases.js';
+
+// Action id to phrase keys: the bar's short label, the menu's long one, and
+// the long one for several rows or columns.
+const KEYS = {
+  'row-above': ['table.rowAboveShort', 'table.rowAbove'],
+  'row-below': ['table.rowBelowShort', 'table.rowBelow'],
+  'col-left': ['table.colLeftShort', 'table.colLeft'],
+  'col-right': ['table.colRightShort', 'table.colRight'],
+  'delete-row': ['table.deleteRowShort', 'table.deleteRow', 'table.deleteRows'],
+  'delete-col': ['table.deleteColShort', 'table.deleteCol', 'table.deleteCols'],
+  'delete-table': ['table.deleteTableShort', 'table.deleteTable'],
+  merge: ['table.mergeShort', 'table.merge'],
+  split: ['table.splitShort', 'table.split'],
+  header: ['table.headerShort', 'table.header'],
+};
+
+const labels = (id, several = false) => ({ short: t(KEYS[id][0]), label: t(KEYS[id][several ? 2 : 1]) });
 
 // Deletes rows (or columns) from..to as one undo step, last first so the
 // indexes still to go stay put. The table's open position survives every
@@ -31,23 +49,23 @@ export function tableActions(view) {
   const rect = st?.rect ?? { top: cell.row, left: cell.col, bottom: cell.row + cell.rowspan - 1, right: cell.col + cell.colspan - 1 };
   const merges = canMerge(view.editor);
   return [
-    { id: 'row-above', short: 'Row above', label: 'Insert row above', run: () => view.tableOp('insertRow', rect.top, rect.left) },
-    { id: 'row-below', short: 'Row below', label: 'Insert row below', run: () => view.tableOp('insertRow', rect.bottom + 1, rect.left) },
-    { id: 'col-left', short: 'Col left', label: 'Insert column left', run: () => view.tableOp('insertCol', rect.left, rect.top) },
-    { id: 'col-right', short: 'Col right', label: 'Insert column right', run: () => view.tableOp('insertCol', rect.right + 1, rect.top) },
-    { id: 'delete-row', short: 'Delete row', label: rect.bottom > rect.top ? 'Delete rows' : 'Delete row', run: () => deleteLines(view, grid, 'deleteRow', rect.top, rect.bottom, rect.left) },
-    { id: 'delete-col', short: 'Delete col', label: rect.right > rect.left ? 'Delete columns' : 'Delete column', run: () => deleteLines(view, grid, 'deleteCol', rect.left, rect.right, rect.top) },
-    { id: 'delete-table', short: 'Delete table', label: 'Delete table', run: () => view.tableOp('deleteTable', 0) },
+    { id: 'row-above', ...labels('row-above'), run: () => view.tableOp('insertRow', rect.top, rect.left) },
+    { id: 'row-below', ...labels('row-below'), run: () => view.tableOp('insertRow', rect.bottom + 1, rect.left) },
+    { id: 'col-left', ...labels('col-left'), run: () => view.tableOp('insertCol', rect.left, rect.top) },
+    { id: 'col-right', ...labels('col-right'), run: () => view.tableOp('insertCol', rect.right + 1, rect.top) },
+    { id: 'delete-row', ...labels('delete-row', rect.bottom > rect.top), run: () => deleteLines(view, grid, 'deleteRow', rect.top, rect.bottom, rect.left) },
+    { id: 'delete-col', ...labels('delete-col', rect.right > rect.left), run: () => deleteLines(view, grid, 'deleteCol', rect.left, rect.right, rect.top) },
+    { id: 'delete-table', ...labels('delete-table'), run: () => view.tableOp('deleteTable', 0) },
     {
-      id: 'merge', short: 'Merge', label: 'Merge cells', hidden: !merges, disabled: !st || st.cells.length < 2,
+      id: 'merge', ...labels('merge'), hidden: !merges, disabled: !st || st.cells.length < 2,
       run: () => runTableEdit(view, (ctx) => mergeRect(ctx, grid, rect)),
     },
     {
-      id: 'split', short: 'Split', label: 'Split cell', hidden: !merges, disabled: cell.rowspan === 1 && cell.colspan === 1,
+      id: 'split', ...labels('split'), hidden: !merges, disabled: cell.rowspan === 1 && cell.colspan === 1,
       run: () => runTableEdit(view, (ctx) => splitCell(ctx, grid, cell)),
     },
     {
-      id: 'header', short: 'Header', label: 'Header row', checked: isHeaderRow(grid),
+      id: 'header', ...labels('header'), checked: isHeaderRow(grid),
       run: () => runTableEdit(view, (ctx) => toggleHeaderRow(ctx, grid), true),
     },
   ];
@@ -64,17 +82,11 @@ export function tableMenuActions(view) {
   const at = actions.findIndex((a) => a.id === 'delete-row');
   actions.splice(at, 0,
     // The mock keeps no line in front of a table on its first one.
-    { id: 'para-above', label: 'Insert paragraph above', disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
-    { id: 'para-below', label: 'Insert paragraph below', run: beside(true) });
+    { id: 'para-above', label: t('table.paraAbove'), disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
+    { id: 'para-below', label: t('table.paraBelow'), run: beside(true) });
   return actions;
 }
 
 // The action ids and labels in order, for building controls before any
 // table exists.
-tableActions.ids = [
-  ['row-above', 'Row above', 'Insert row above'], ['row-below', 'Row below', 'Insert row below'],
-  ['col-left', 'Col left', 'Insert column left'], ['col-right', 'Col right', 'Insert column right'],
-  ['delete-row', 'Delete row', 'Delete row'], ['delete-col', 'Delete col', 'Delete column'],
-  ['delete-table', 'Delete table', 'Delete table'], ['merge', 'Merge', 'Merge cells'],
-  ['split', 'Split', 'Split cell'], ['header', 'Header', 'Header row'],
-].map(([id, short, label]) => ({ id, short, label }));
+tableActions.labels = () => Object.keys(KEYS).map((id) => ({ id, ...labels(id) }));

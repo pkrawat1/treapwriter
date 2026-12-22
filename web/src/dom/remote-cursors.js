@@ -8,6 +8,7 @@
 // Like Google Docs, a peer's name flag shows while they are active and fades
 // after `flagMs`; a peer idle for `idleMs` loses the caret too, and both come
 // back on their next move.
+import { t } from './phrases.js';
 
 const SAFE_COLOR = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\(\s*[\d.]+(deg)?%?(\s*[,\s/]\s*[\d.]+%?){2,3}\s*\))$/i;
 const MAX_RECTS = 400;
@@ -22,7 +23,7 @@ export function safeColor(color, fallback = '#1a73e8') {
 
 function safeName(name) {
   const s = typeof name === 'string' ? name.trim() : '';
-  return (s || 'Anonymous').slice(0, MAX_NAME);
+  return (s || t('cursors.anonymous')).slice(0, MAX_NAME);
 }
 
 export class RemoteCursors {

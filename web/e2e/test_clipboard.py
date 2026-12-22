@@ -113,7 +113,7 @@ def mod_shift_v_pastes_plain_text(ed):
     ed.open()
     ed.caret('Bullets group', None)
     ed.js("""() => document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',
-      { key: 'V', code: 'KeyV', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))""")
+      { key: 'V', code: 'KeyV', [/Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, shiftKey: true, bubbles: true, cancelable: true }))""")
     paste(ed, '<h1>Big</h1><p><b>bold</b></p>', 'Big\nbold')
     r = ed.leaf('Bullets group')
     eq(r['text'], 'Bullets group into one listBig')
@@ -130,7 +130,7 @@ def mod_shift_v_without_a_paste_event_reads_the_clipboard(ed):
     ed.js("""() => {
       Object.defineProperty(navigator.clipboard, 'readText', { configurable: true, value: async () => 'one\\ntwo' });
       document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',
-        { key: 'V', code: 'KeyV', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+        { key: 'V', code: 'KeyV', [/Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, shiftKey: true, bubbles: true, cancelable: true }));
     }""")
     ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'two')", timeout=3000)
     eq(ed.leaf('Numbered items')['text'], 'Numbered items count themselvesone')

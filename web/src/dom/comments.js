@@ -11,6 +11,7 @@
 // block the view has not rendered (a virtualized window) still gets a card,
 // at the height the view estimates for that block.
 import { addHook } from './view-hooks.js';
+import { t, pageLocale } from './phrases.js';
 import {
   COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId, layoutCards,
 } from './comments-core.js';
@@ -32,7 +33,7 @@ const el = (doc, tag, cls, text) => {
 function fmtTime(ms) {
   if (!ms) return '';
   try {
-    return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return new Date(ms).toLocaleString(pageLocale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   } catch {
     return '';
   }
@@ -61,7 +62,7 @@ function topOver({ y, bottom, h }, lo, hi) {
 }
 
 export class Comments {
-  constructor({ store = new CommentStore(), user = { id: 'you', name: 'You' } } = {}) {
+  constructor({ store = new CommentStore(), user = { id: 'you', name: t('comments.you') } } = {}) {
     this.store = store;
     this.user = user;
     this.view = null;
@@ -74,7 +75,8 @@ export class Comments {
     this._unhooks = [];
     this._raf = 0;
     this._button = null;
-    store.onChange(() => this._schedule());
+    this._abort = new AbortController();
+    this._offStore = store.onChange(() => this._schedule());
   }
 
   // Binds to a (new) view; a remount drops the old panel and listeners.
@@ -90,7 +92,7 @@ export class Comments {
     this.scroller = view.scroller;
     this.panel = el(doc, 'aside', 'wg-comments');
     this.panel.setAttribute('contenteditable', 'false');
-    this.panel.setAttribute('aria-label', 'Comments');
+    this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
     this.page.appendChild(this.panel);
     this.toggle = el(doc, 'button', 'wg-cc-toggle');
@@ -118,16 +120,23 @@ export class Comments {
 
     // Remote edits move the range a composer is open on, the way they move
     // the view's own selection.
+    // Another add-on may wrap this method after this one does, so taking the
+    // wrapper off again only goes when it is still outermost; until then it
+    // passes straight through.
+    let bound = true;
     const orig = view.applyRemote;
-    view.applyRemote = (batch, own, extra = []) => {
+    const applyRemote = (batch, own, extra = []) => {
+      if (!bound) return orig.call(view, batch, own, extra);
       if (!this.pending) return orig.call(view, batch, own, extra);
       const out = orig.call(view, batch, own, [...extra, this.pending.from, this.pending.to]);
       const n = extra.length;
       this.pending = { from: out[n], to: out[n + 1] };
       return out.slice(0, n);
     };
+    view.applyRemote = applyRemote;
     this._unhooks.push(() => {
-      delete view.applyRemote;
+      bound = false;
+      if (view.applyRemote === applyRemote) view.applyRemote = orig;
     });
 
     const keydown = (e) => {
@@ -159,11 +168,31 @@ export class Comments {
       ro.observe(this.page);
       this._unhooks.push(() => ro.disconnect());
     }
+    this._remove = view.use({
+      name: 'comments',
+      readOnlyChanged: (v, on) => {
+        if (on && this.pending) this.cancel();
+        this._schedule();
+      },
+      destroy: () => this._unbind(),
+    });
     this._paintSpans();
     this._schedule();
   }
 
   detach() {
+    const remove = this._remove;
+    this._remove = null;
+    remove?.();
+  }
+
+  destroy() {
+    this.detach();
+    this._abort.abort();
+    this._offStore();
+  }
+
+  _unbind() {
     for (const off of this._unhooks.splice(0)) off();
     this.panel?.remove();
     this.cards.clear();
@@ -181,8 +210,9 @@ export class Comments {
   // editor's selection by not taking focus, and disables itself on a caret.
   bindButton(button) {
     this._button = button;
-    button.addEventListener('mousedown', (e) => e.preventDefault());
-    button.addEventListener('click', () => this.beginComment());
+    const { signal } = this._abort;
+    button.addEventListener('mousedown', (e) => e.preventDefault(), { signal });
+    button.addEventListener('click', () => this.beginComment(), { signal });
     this._syncButton();
     return button;
   }
@@ -190,14 +220,14 @@ export class Comments {
   _syncButton() {
     if (!this._button || !this.view) return;
     const { anchor, head } = this.view.sel;
-    this._button.disabled = anchor === head && !this.pending;
+    this._button.disabled = this.view.readOnly || (anchor === head && !this.pending);
   }
 
   // --- composing
 
   beginComment() {
     const view = this.view;
-    if (!view) return false;
+    if (!view || view.readOnly) return false;
     const { anchor, head } = view.getSelection();
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
@@ -249,9 +279,9 @@ export class Comments {
   }
 
   reply(id, text) {
-    const t = text.trim();
-    if (!t) return null;
-    return this.store.reply(id, { author: this.user, text: t });
+    const body = text.trim();
+    if (!body) return null;
+    return this.store.reply(id, { author: this.user, text: body });
   }
 
   resolve(id, resolved = true) {
@@ -268,9 +298,9 @@ export class Comments {
   // it brings the anchor back and, through _revive, the thread.
   remove(id) {
     const view = this.view;
-    if (!view) return false;
+    if (!view || view.readOnly) return false;
     const anchor = this.index.update() ? this.anchors.get(id) ?? null : undefined;
-    view.command((ctx, f, t, sel) => (removeAnchor(ctx, id, anchor) ? sel : null), 'comment');
+    view.command((ctx, f, to, sel) => (removeAnchor(ctx, id, anchor) ? sel : null), 'comment');
     this.store.setDeleted(id, true);
     if (this.active === id) this.active = null;
     this.refresh();
@@ -300,8 +330,8 @@ export class Comments {
   }
 
   _shown(id) {
-    const t = this.store.get(id);
-    return Boolean(t) && !t.deleted && (this.showResolved || !t.resolved);
+    const thread = this.store.get(id);
+    return Boolean(thread) && !thread.deleted && (this.showResolved || !thread.resolved);
   }
 
   _onSelection() {
@@ -411,7 +441,7 @@ export class Comments {
     const shown = this.store.list({ resolved: this.showResolved }).filter((t) => this.anchors.has(t.id));
     const resolvedCount = this.store.list({ resolved: true }).filter((t) => t.resolved && this.anchors.has(t.id)).length;
     this.toggle.hidden = resolvedCount === 0;
-    this.toggle.textContent = this.showResolved ? 'Hide resolved' : `Show resolved (${resolvedCount})`;
+    this.toggle.textContent = this.showResolved ? t('comments.hideResolved') : t('comments.showResolved', resolvedCount);
     this.panel.hidden = !shown.length && !this.pending && !resolvedCount;
     this.scroller?.classList.toggle('wg-has-comments', !this.panel.hidden);
     if (this.active && !shown.some((t) => t.id === this.active)) this.active = null;
@@ -510,7 +540,7 @@ export class Comments {
   }
 
   _card(thread) {
-    const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.get(thread.id)?.quote}`;
+    const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.get(thread.id)?.quote}|${this.view.readOnly}`;
     let card = this.cards.get(thread.id);
     if (card && card.sig === sig) return card;
     const keepReply = card?.reply?.value ?? '';
@@ -520,7 +550,7 @@ export class Comments {
     root.dataset.thread = thread.id;
     if (thread.resolved) root.classList.add('wg-resolved');
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', `Comment by ${thread.author.name}`);
+    root.setAttribute('aria-label', t('comments.by', thread.author.name));
     const head = el(doc, 'div', 'wg-cc-head');
     head.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
     const actions = el(doc, 'span', 'wg-cc-actions');
@@ -533,8 +563,9 @@ export class Comments {
       });
       actions.appendChild(b);
     };
-    act('wg-cc-resolve', thread.resolved ? 'Reopen' : 'Resolve', () => this.resolve(thread.id, !thread.resolved));
-    act('wg-cc-delete', 'Delete', () => this.remove(thread.id));
+    act('wg-cc-resolve', t(thread.resolved ? 'comments.reopen' : 'comments.resolve'), () => this.resolve(thread.id, !thread.resolved));
+    // Deleting takes the highlight out of the document.
+    if (!this.view.readOnly) act('wg-cc-delete', t('comments.delete'), () => this.remove(thread.id));
     head.appendChild(actions);
     const quote = this.anchors.get(thread.id)?.quote;
     root.append(head);
@@ -550,10 +581,10 @@ export class Comments {
     const form = el(doc, 'form', 'wg-cc-replyform');
     const reply = el(doc, 'textarea', 'wg-cc-reply-input');
     reply.rows = 1;
-    reply.placeholder = 'Reply';
-    reply.setAttribute('aria-label', 'Reply');
+    reply.placeholder = t('comments.reply');
+    reply.setAttribute('aria-label', t('comments.reply'));
     reply.value = keepReply;
-    const send = el(doc, 'button', 'wg-cc-reply-send', 'Reply');
+    const send = el(doc, 'button', 'wg-cc-reply-send', t('comments.reply'));
     send.type = 'submit';
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
@@ -587,15 +618,15 @@ export class Comments {
   _buildComposer() {
     const doc = this.doc;
     const root = el(doc, 'form', 'wg-comment-card wg-comment-composer');
-    root.setAttribute('aria-label', 'New comment');
+    root.setAttribute('aria-label', t('comments.new'));
     const text = el(doc, 'textarea', 'wg-cc-new');
     text.rows = 2;
-    text.placeholder = 'Comment';
-    text.setAttribute('aria-label', 'Comment');
+    text.placeholder = t('comments.comment');
+    text.setAttribute('aria-label', t('comments.comment'));
     const row = el(doc, 'div', 'wg-cc-row');
-    const ok = el(doc, 'button', 'wg-cc-submit', 'Comment');
+    const ok = el(doc, 'button', 'wg-cc-submit', t('comments.comment'));
     ok.type = 'submit';
-    const no = el(doc, 'button', 'wg-cc-cancel', 'Cancel');
+    const no = el(doc, 'button', 'wg-cc-cancel', t('comments.cancel'));
     no.type = 'button';
     row.append(ok, no);
     root.append(text, row);

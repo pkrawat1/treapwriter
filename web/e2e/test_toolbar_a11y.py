@@ -182,6 +182,85 @@ def accessibility_tree(ed):
     eq(ed.page.locator('#format-toolbar [data-cmd="bold"]').get_attribute('aria-pressed'), 'true')
 
 
+ADD_ITEMS = """(() => {
+  window.log = [];
+  const face = '<b>+</b>';
+  window.offs = [
+    wg.formatBar.addItem({ id: 'stamp', group: 'extras', label: 'Stamp', title: 'Put a stamp', icon: face,
+      run: (v) => v.command((ctx, f, t, sel) => { ctx.editor.applyEdit(f, f, '\\u{1F600}', ctx.author, ctx.now()); return { anchor: f + 2, head: f + 2 }; }),
+      isActive: (v, st) => st.kind === 1, isEnabled: (v) => v.getSelection().head > 0 }),
+    wg.formatBar.addItem({ id: 'spacing', group: 'align', label: 'Spacing', menu: () => [1, 2, 3].map((n) => (
+      { id: `s${n}`, label: `Spacing ${n}`, run: () => log.push(n), isActive: () => n === 2, isEnabled: () => n !== 3 })) }),
+    wg.formatBar.addItem({ id: 'dialog', group: 'extras', label: 'Dialog', run: () => document.getElementById('nav-probe').focus() }),
+  ];
+})()"""
+
+
+@test
+def added_items_work_like_built_in_ones(ed):
+    ed.page.set_viewport_size({'width': 1600, 'height': 900})
+    ed.open()
+    ed.js("(() => { const i = document.createElement('input'); i.id = 'nav-probe'; document.body.prepend(i); })()")
+    ed.caret('Wordgard DOM view', None)
+    ed.js(ADD_ITEMS)
+    lay = layout(ed)
+    eq([lay['rows'], lay['fits'], lay['docW'] <= lay['innerW']], [1, True, True])
+    btn = ed.page.locator('#format-toolbar [data-cmd="stamp"]')
+    eq([btn.get_attribute(a) for a in ('aria-label', 'title', 'aria-pressed')], ['Stamp', 'Put a stamp', 'true'])
+    btn.click()
+    eq(ed.leaf('Wordgard')['text'], 'Wordgard DOM view\U0001F600')
+    assert ed.js('document.activeElement === wg.view.root'), 'focus returns to the text'
+    ed.caret('This page', 0)
+    eq(btn.get_attribute('aria-pressed'), 'false')
+
+    # A menu: checked and disabled choices, mouse and keyboard.
+    sp = ed.page.locator('#format-toolbar [data-cmd="spacing"]')
+    eq(sp.get_attribute('aria-haspopup'), 'true')
+    sp.click()
+    eq(ed.js("[...document.querySelectorAll('.wg-tb-menu:not([hidden]) button')].map((b) => [b.textContent, b.getAttribute('aria-checked'), b.disabled])"),
+       [['Spacing 1', 'false', False], ['Spacing 2', 'true', False], ['Spacing 3', 'false', True]])
+    ed.page.click('.wg-tb-menu [data-choice="s2"]')
+    eq(ed.js('log'), [2])
+    eq(sp.get_attribute('aria-expanded'), 'false')
+    sp.focus()
+    ed.press('Enter')
+    eq(ed.js("document.activeElement.dataset.choice"), 's1', 'opened from the keyboard, the first choice has focus')
+    ed.press('ArrowDown')
+    ed.press('Enter')
+    eq(ed.js('log'), [2, 2])
+    assert ed.js('document.activeElement === wg.view.root')
+
+    # An item that opens a dialog keeps the focus it moved.
+    ed.page.click('#format-toolbar [data-cmd="dialog"]')
+    eq(ed.js('document.activeElement.id'), 'nav-probe')
+
+    # The arrows walk over added items in order.
+    ed.page.locator('#format-toolbar [data-cmd="clear"]').focus()
+    ed.press('ArrowRight')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'stamp')
+    ed.press('ArrowRight')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'dialog')
+
+    ed.js('wg.view.setReadOnly(true)')
+    eq([btn.is_disabled(), sp.is_disabled()], [True, True])
+    ed.js('wg.view.setReadOnly(false)')
+
+    # Narrow: the new group is in the menu, last.
+    ed.page.set_viewport_size({'width': 768, 'height': 900})
+    ed.page.wait_for_timeout(250)
+    eq(ed.js("document.querySelector('.wg-tb-more-menu').lastElementChild.dataset.group"), 'extras')
+    eq(layout(ed)['rows'], 1)
+    ed.page.click('.wg-tb-more-btn')
+    btn.click()
+    assert ed.page.is_hidden('.wg-tb-more-menu'), 'a choice closes the menu'
+
+    ed.js('offs.forEach((off) => { off(); off(); })')
+    eq(ed.js("document.querySelectorAll('[data-cmd=stamp], [data-cmd=spacing], [data-group=extras]').length"), 0)
+    eq(ed.js("(() => { try { wg.formatBar.addItem({ id: 'bold', label: 'x', run() {} }); } catch (e) { return e.message; } })()"),
+       'The toolbar already has an item "bold"')
+
+
+
 
 if __name__ == '__main__':
     run()
