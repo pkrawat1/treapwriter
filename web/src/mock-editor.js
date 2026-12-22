@@ -567,7 +567,7 @@ export class WgEditor {
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
   }
 
-  // toJSON() -> {v: 1, blocks: [...]}, fromJSON(object or JSON text) —
+  // toJSON() -> {v: 1, blocks: [...]} and fromJSON(object or JSON text)
   // mirror Editor::snapshot and Editor::load_snapshot. fromJSON throws
   // before anything changes.
   toJSON() {
