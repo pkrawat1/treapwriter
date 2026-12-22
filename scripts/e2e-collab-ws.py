@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Two-page browser check of web/collab-ws.html against wordgard-server.
+"""Browser checks of the pages that talk to wordgard-server.
+
+collab-ws.html: two people typing, offline spells, a dropped socket.
+dom-collab.html?ws=...: comments, a server that comes back without its
+documents, and the question before a tab with unsent work closes.
 
 Needs the wasm build (./scripts/build-wasm.sh), the server binary
 (cargo build -p wordgard-server) and Python Playwright with Chrome.
@@ -10,6 +14,7 @@ Exits non-zero on the first failed check.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -47,6 +52,342 @@ def wait_until(fn, what, timeout=10.0):
     raise AssertionError(f"timed out: {what}")
 
 
+class Server:
+    """wordgard-server on one port, to stop and start again under a page."""
+
+    def __init__(self, port, data=None):
+        self.port, self.data, self.proc = port, data, None
+        self.base = f"http://127.0.0.1:{port}"
+        self.start()
+
+    def start(self):
+        args = [BIN, "--port", str(self.port), "--web", os.path.join(ROOT, "web")]
+        if self.data:
+            args += ["--data", self.data]
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
+        line = self.proc.stdout.readline()
+        assert "listening" in line, line
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=5)
+
+    def doc(self, doc):
+        with urllib.request.urlopen(f"{self.base}/api/docs/{doc}") as r:
+            return json.load(r)
+
+
+@contextlib.contextmanager
+def server_on(port, data=None):
+    server = Server(port, data)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def watch_errors(page):
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    return errors
+
+
+def typing_and_reconnects(ctx, server, shots):
+    doc = f"e2e{int(time.time())}"
+    pages = []
+    for name in ("Ada", "Lin"):
+        page = ctx.new_page()
+        errors = watch_errors(page)
+        page.goto(f"{server.base}/collab-ws.html?doc={doc}&name={name}")
+        page.wait_for_function("window.wgTransport && window.wgTransport.joined && window.wgView")
+        pages.append((page, errors))
+    (a, a_err), (b, b_err) = pages
+
+    def text(page):
+        return page.evaluate("wgEditor.textContent(0, wgEditor.len())")
+
+    def quiet_and_synced():
+        hashes = []
+        for page, _ in pages:
+            if not page.evaluate("wgTransport.isQuiescent()"):
+                return False
+            hashes.append(page.evaluate("[wgEditor.docHash(), wgEditor.collabVersion()]"))
+        snap = server.doc(doc)
+        return all(h == [snap["hash"], snap["version"]] for h in hashes)
+
+    # Ada types at the start of the first line; Lin sees it.
+    a.click("#editor", position={"x": 20, "y": 14})
+    a.keyboard.press("Home")
+    a.keyboard.type("Hello from Ada. ")
+    wait_until(lambda: "Hello from Ada." in text(b), "Ada's text at Lin")
+
+    # Lin sees Ada's caret, drawn after Ada's text.
+    caret = b.locator(".wg-remote-caret")
+    wait_until(lambda: caret.count() == 1 and caret.first.is_visible(), "Ada's caret at Lin")
+    label = b.locator(".wg-remote-caret-label").first.text_content()
+    assert label == "Ada", label
+    x_before = caret.first.bounding_box()["x"]
+    a.keyboard.type("More.")
+    wait_until(lambda: caret.first.bounding_box()["x"] > x_before + 5, "Ada's caret moved right at Lin")
+
+    # Both type concurrently into the same line.
+    b.click("#editor", position={"x": 20, "y": 14})
+    b.keyboard.press("End")
+    for i in range(10):
+        a.keyboard.type("a")
+        b.keyboard.type("b")
+    wait_until(quiet_and_synced, "convergence after concurrent typing")
+    assert "b" * 10 in text(a).replace("a", ""), text(a)
+
+    # Lin goes offline, keeps typing; Ada types; Lin comes back and both converge.
+    b.click("#offline-btn")
+    wait_until(lambda: b.evaluate("wgTransport.status") == "offline", "Lin offline")
+    b.click("#editor", position={"x": 20, "y": 14})
+    b.keyboard.press("End")
+    b.keyboard.type(" offline words")
+    a.keyboard.type(" online words")
+    time.sleep(0.3)
+    assert "offline words" not in text(a)
+    b.click("#offline-btn")
+    wait_until(quiet_and_synced, "convergence after reconnect")
+    assert "offline words" in text(a) and "online words" in text(b)
+
+    # A network drop (socket closed under the page) reconnects by itself.
+    b.click("#editor", position={"x": 20, "y": 14})
+    b.keyboard.press("End")
+    b.evaluate("wgTransport.ws.close()")
+    b.keyboard.type(" after drop")
+    wait_until(quiet_and_synced, "convergence after a dropped socket")
+    assert "after drop" in text(a)
+
+    state = (
+        "({joined: wgTransport.joined, status: wgTransport.status, peers: wgTransport.peers.size,"
+        " rs: wgTransport.ws && wgTransport.ws.readyState, timer: !!wgTransport.reconnectTimer})"
+    )
+    for page, _ in pages:
+        try:
+            wait_until(
+                lambda: page.evaluate("wgTransport.joined && wgTransport.peers.size === 1"),
+                "each page joined and seeing the other",
+                timeout=5,
+            )
+        except AssertionError:
+            print([pg.evaluate(state) for pg, _ in pages], file=sys.stderr)
+            raise
+    badge = a.locator("#sync-badge")
+    wait_until(lambda: badge.text_content() == "in sync with server", "sync badge")
+
+    if shots:
+        os.makedirs(shots, exist_ok=True)
+        a.screenshot(path=os.path.join(shots, "ada.png"))
+        b.screenshot(path=os.path.join(shots, "lin.png"))
+    assert not a_err and not b_err, (a_err, b_err)
+    a.close()
+    b.close()
+
+
+class DomPage:
+    """dom-collab.html with one editor on the server's `doc`."""
+
+    def __init__(self, ctx, server, doc, name, author):
+        self.page = ctx.new_page()
+        self.errors = watch_errors(self.page)
+        self.url = (
+            f"{server.base}/dom-collab.html?clients=1&doc={doc}&name={name}&author={author}"
+            f"&ws=ws://127.0.0.1:{server.port}/ws"
+        )
+        self.open()
+
+    def open(self):
+        self.page.goto(self.url)
+        self.wait_ready()
+
+    def wait_ready(self):
+        self.page.wait_for_function("window.wgc && window.wgc.ready")
+
+    def js(self, body, arg=None):
+        """`body` with `c`, the page's one editor column, in scope."""
+        return self.page.evaluate(f"(arg) => {{ const c = wgc.clients.get('c0'); return ({body}); }}", arg)
+
+    def text(self):
+        return self.js("c.editor.textContent(0, c.editor.len())")
+
+    def type_at_start(self, text):
+        self.js("(c.view.focus(), c.view.setCaret(1))")
+        self.page.keyboard.type(text)
+
+    def quiet(self):
+        return self.js("c.transport.isQuiescent()")
+
+    def cards(self):
+        return self.page.locator(".wg-comment-card[data-thread]").count()
+
+    def highlights(self):
+        return self.page.locator("#c0-editor .wg-comment.wg-comment-on").count()
+
+    def bars(self):
+        return self.page.locator(".wg-kept-copy").count()
+
+    def closes_silently(self):
+        """Ask the page to close; False if it asked back (and stays open)."""
+        asked = []
+
+        def on_dialog(d):
+            asked.append(d.type)
+            d.dismiss()
+
+        self.page.on("dialog", on_dialog)
+        self.page.close(run_before_unload=True)
+        end = time.time() + 2
+        while time.time() < end and not asked and not self.page.is_closed():
+            time.sleep(0.05)
+            if not self.page.is_closed():
+                with contextlib.suppress(Exception):
+                    self.page.evaluate("0")
+        assert not asked or asked == ["beforeunload"], asked
+        return self.page.is_closed()
+
+
+def same(server, doc, *pages):
+    def check():
+        if not all(p.quiet() for p in pages):
+            return False
+        snap = server.doc(doc)
+        return all(p.js("[c.editor.docHash(), c.editor.collabVersion()]") == [snap["hash"], snap["version"]] for p in pages)
+
+    return check
+
+
+def comments_are_shared_and_kept(ctx, server, shots):
+    doc = f"notes{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    ann.type_at_start("Wow \U0001F389 ")
+    ann.js("c.comments.addComment('is this right?', 1, 7).id")
+    wait_until(lambda: ben.cards() == 1 and ben.highlights() == 1, "one card and one highlight at Ben")
+    ben.js("c.comments.reply([...c.comments.store.threads.keys()][0], 'yes')")
+    wait_until(lambda: ann.page.locator(".wg-comment-card", has_text="yes").count() == 1, "Ben's reply at Ann")
+
+    ann.page.reload()
+    ann.wait_ready()
+    wait_until(lambda: ann.cards() == 1 and ann.highlights() == 1, "the card after Ann reloads")
+    assert ann.page.locator(".wg-comment-card", has_text="yes").count() == 1
+    wait_until(same(server, doc, ann, ben), "both pages in step")
+
+    # Through a restart of a server that keeps its documents, nobody is told
+    # anything, and what was said meanwhile arrives.
+    server.stop()
+    ann.js("c.comments.reply([...c.comments.store.threads.keys()][0], 'said offline')")
+    server.start()
+    wait_until(
+        lambda: ben.page.locator(".wg-comment-card", has_text="said offline").count() == 1,
+        "the reply made while the server was down",
+    )
+    assert ann.bars() == ben.bars() == 0
+    if shots:
+        ben.page.screenshot(path=os.path.join(shots, "comments.png"))
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+    assert ann.closes_silently() and ben.closes_silently(), "nothing was unsent"
+
+
+def an_emptied_server_offers_the_copies(ctx, server, shots):
+    doc = f"gone{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    ann.type_at_start("Kept \U0001F389 by both. ")
+    ann.js("c.comments.addComment('and this too', 1, 5).id")
+    wait_until(lambda: ben.cards() == 1, "Ann's comment at Ben")
+    ann.js("c.view.insertTable(2, 2)")
+    ann.js("c.view.command((ctx) => (ctx.editor.tableMergeCells(c.view.leaves.find((r) => r.depth > 1).start, 0, 0, 0, 1, ctx.author, ctx.now()), null))")
+    ann.js("c.transport.submit()")
+    wait_until(same(server, doc, ann, ben), "both pages in step")
+    server.stop()
+    ann.type_at_start("Ann offline. ")
+    before = ann.text()
+    whole = ann.js("JSON.stringify(c.editor.toJSON())")
+    assert "colspan" in whole and "Ann offline" in before
+    server.start()
+
+    wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a restore bar on both pages")
+    assert "Kept" not in ann.text() and "Kept" not in ben.text(), "both show what the server has"
+    assert ann.cards() == ben.cards() == 0
+    assert "had not reached it" in ann.page.locator(".wg-kept-copy").text_content()
+    if shots:
+        ann.page.screenshot(path=os.path.join(shots, "restore.png"))
+    assert not ann.closes_silently(), "Ann's copy would go with the page"
+
+    with ann.page.expect_download() as d:
+        ann.page.click(".wg-kept-copy button:has-text('Download')")
+    with open(d.value.path()) as f:
+        saved = json.load(f)
+    assert saved["comments"]["threads"][0]["text"] == "and this too"
+    assert ann.js("(c.editor.constructor, (() => { const e = new c.editor.constructor(); e.fromJSON(arg); return JSON.stringify(e.toJSON()); })())", saved) == whole
+
+    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    wait_until(lambda: ben.text() == before, "Ann's copy at Ben")
+    wait_until(same(server, doc, ann, ben), "both pages in step after the restore")
+    assert ann.js("JSON.stringify(c.editor.toJSON())") == whole
+    assert ann.bars() == 0
+    wait_until(lambda: ben.cards() == 1 and ben.highlights() == 1, "the comment is back at Ben")
+    # Ben's copy lacks what Ann typed offline, so it stays his to decide on.
+    assert ben.bars() == 1
+    ben.page.click(".wg-kept-copy button:has-text('Dismiss')")
+    assert ben.bars() == 0
+
+    # Undo takes the restore back in one press, for everyone.
+    ann.js("c.view.focus()")
+    ann.page.keyboard.press("Meta+z" if sys.platform == "darwin" else "Control+z")
+    wait_until(lambda: "Kept" not in ben.text(), "the restore undone at Ben")
+
+    # Again with nothing unsent: one restore settles both bars.
+    ann.page.keyboard.press("Meta+Shift+z" if sys.platform == "darwin" else "Control+Shift+z")
+    wait_until(lambda: ben.text() == before and same(server, doc, ann, ben)(), "the redo at Ben")
+    server.stop()
+    server.start()
+    wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a bar on both pages again")
+    ben.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    wait_until(lambda: ann.text() == before, "Ben's copy at Ann")
+    wait_until(lambda: ann.bars() == 0 and ben.bars() == 0, "the other bar goes by itself")
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+    ann.page.close()
+    ben.page.close()
+
+
+def the_canvas_page_offers_its_copy_too(ctx, server, _shots):
+    doc = f"canvas{int(time.time())}"
+    page = ctx.new_page()
+    errors = watch_errors(page)
+    page.goto(f"{server.base}/collab-ws.html?doc={doc}&name=Ada")
+    page.wait_for_function("window.wgTransport && window.wgTransport.joined && window.wgView")
+    page.click("#editor")
+    page.keyboard.type("Typed before. ")
+    page.wait_for_function("window.wgTransport.isQuiescent()")
+    text = page.evaluate("window.wgEditor.textContent(0, window.wgEditor.len())")
+    assert "Typed before." in text
+    server.stop()
+    server.start()
+    page.click("button:has-text('Restore my copy')")
+    wait_until(lambda: "Typed before." in json.dumps(server.doc(doc)["snapshot"]), "the copy at the server")
+    page.wait_for_function("window.wgTransport.isQuiescent()")
+    assert page.evaluate("window.wgEditor.textContent(0, window.wgEditor.len())") == text
+    assert page.locator(".wg-kept-copy").count() == 0
+    assert not errors, errors
+    page.close()
+
+
+def closing_with_unsent_work_asks_first(ctx, server, _shots):
+    doc = f"close{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ann.type_at_start("sent")
+    wait_until(ann.quiet, "the text to be sent")
+    ann.page.click(".offline-btn")
+    ann.type_at_start("unsent ")
+    assert not ann.closes_silently(), "closed with unsent edits"
+    ann.page.click(".offline-btn")
+    wait_until(ann.quiet, "the rest to be sent")
+    assert ann.closes_silently(), "asked with nothing unsent"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
@@ -54,118 +395,25 @@ def main():
     args = ap.parse_args()
     port = args.port or free_port()
     data = tempfile.mkdtemp(prefix="wordgard-e2e-")
-    server = subprocess.Popen(
-        [BIN, "--port", str(port), "--web", os.path.join(ROOT, "web"), "--data", data],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
+    # Each scenario with what the server stores its documents in, if anything.
+    scenarios = [
+        (typing_and_reconnects, data),
+        (comments_are_shared_and_kept, data),
+        (closing_with_unsent_work_asks_first, data),
+        (an_emptied_server_offers_the_copies, None),
+        (the_canvas_page_offers_its_copy_too, None),
+    ]
     try:
-        line = server.stdout.readline()
-        assert "listening" in line, line
-        base = f"http://127.0.0.1:{port}"
-        doc = f"e2e{int(time.time())}"
-
-        def server_doc():
-            with urllib.request.urlopen(f"{base}/api/docs/{doc}") as r:
-                return json.load(r)
-
         with sync_playwright() as p:
             browser = p.chromium.launch(channel="chrome", headless=True)
-            ctx = browser.new_context(viewport={"width": 1000, "height": 700})
-            pages = []
-            for name in ("Ada", "Lin"):
-                page = ctx.new_page()
-                errors = []
-                page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
-                page.goto(f"{base}/collab-ws.html?doc={doc}&name={name}")
-                page.wait_for_function("window.wgTransport && window.wgTransport.joined && window.wgView")
-                pages.append((page, errors))
-            (a, a_err), (b, b_err) = pages
-
-            def text(page):
-                return page.evaluate("wgEditor.textContent(0, wgEditor.len())")
-
-            def quiet_and_synced():
-                hashes = []
-                for page, _ in pages:
-                    if not page.evaluate("wgTransport.isQuiescent()"):
-                        return False
-                    hashes.append(page.evaluate("[wgEditor.docHash(), wgEditor.collabVersion()]"))
-                snap = server_doc()
-                return all(h == [snap["hash"], snap["version"]] for h in hashes)
-
-            # Ada types at the start of the first line; Lin sees it.
-            a.click("#editor", position={"x": 20, "y": 14})
-            a.keyboard.press("Home")
-            a.keyboard.type("Hello from Ada. ")
-            wait_until(lambda: "Hello from Ada." in text(b), "Ada's text at Lin")
-
-            # Lin sees Ada's caret, drawn after Ada's text.
-            caret = b.locator(".wg-remote-caret")
-            wait_until(lambda: caret.count() == 1 and caret.first.is_visible(), "Ada's caret at Lin")
-            label = b.locator(".wg-remote-caret-label").first.text_content()
-            assert label == "Ada", label
-            x_before = caret.first.bounding_box()["x"]
-            a.keyboard.type("More.")
-            wait_until(lambda: caret.first.bounding_box()["x"] > x_before + 5, "Ada's caret moved right at Lin")
-
-            # Both type concurrently into the same line.
-            b.click("#editor", position={"x": 20, "y": 14})
-            b.keyboard.press("End")
-            for i in range(10):
-                a.keyboard.type("a")
-                b.keyboard.type("b")
-            wait_until(quiet_and_synced, "convergence after concurrent typing")
-            assert "b" * 10 in text(a).replace("a", ""), text(a)
-
-            # Lin goes offline, keeps typing; Ada types; Lin comes back and both converge.
-            b.click("#offline-btn")
-            wait_until(lambda: b.evaluate("wgTransport.status") == "offline", "Lin offline")
-            b.click("#editor", position={"x": 20, "y": 14})
-            b.keyboard.press("End")
-            b.keyboard.type(" offline words")
-            a.keyboard.type(" online words")
-            time.sleep(0.3)
-            assert "offline words" not in text(a)
-            b.click("#offline-btn")
-            wait_until(quiet_and_synced, "convergence after reconnect")
-            assert "offline words" in text(a) and "online words" in text(b)
-
-            # A network drop (socket closed under the page) reconnects by itself.
-            b.click("#editor", position={"x": 20, "y": 14})
-            b.keyboard.press("End")
-            b.evaluate("wgTransport.ws.close()")
-            b.keyboard.type(" after drop")
-            wait_until(quiet_and_synced, "convergence after a dropped socket")
-            assert "after drop" in text(a)
-
-            state = (
-                "({joined: wgTransport.joined, status: wgTransport.status, peers: wgTransport.peers.size,"
-                " rs: wgTransport.ws && wgTransport.ws.readyState, timer: !!wgTransport.reconnectTimer})"
-            )
-            for page, _ in pages:
-                try:
-                    wait_until(
-                        lambda: page.evaluate("wgTransport.joined && wgTransport.peers.size === 1"),
-                        "each page joined and seeing the other",
-                        timeout=5,
-                    )
-                except AssertionError:
-                    print([pg.evaluate(state) for pg, _ in pages], file=sys.stderr)
-                    raise
-            badge = a.locator("#sync-badge")
-            wait_until(lambda: badge.text_content() == "in sync with server", "sync badge")
-
-            if args.shots:
-                os.makedirs(args.shots, exist_ok=True)
-                a.screenshot(path=os.path.join(args.shots, "ada.png"))
-                b.screenshot(path=os.path.join(args.shots, "lin.png"))
-            assert not a_err and not b_err, (a_err, b_err)
+            for scenario, stored in scenarios:
+                ctx = browser.new_context(viewport={"width": 1200, "height": 700})
+                with server_on(port, stored) as server:
+                    scenario(ctx, server, args.shots)
+                    ctx.close()
+                print(f"ok  {scenario.__name__}")
             browser.close()
-        print(f"e2e collab-ws: ok (doc {doc}, server v{server_doc()['version']})")
     finally:
-        server.terminate()
-        server.wait(timeout=5)
         shutil.rmtree(data, ignore_errors=True)
 
 

@@ -21,6 +21,7 @@ import { addHook } from './view-hooks.js';
 import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
+import { KeptCopies, guardUnload, threadOps } from './ws-recovery.js';
 import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
@@ -146,7 +147,7 @@ function mountView(client, extra = {}) {
   client.linkUi.attach(view);
   client.fmt.attach(view);
   if (!client.comments) {
-    client.comments = new Comments({ user: { id: client.id, name: client.name } });
+    client.comments = new Comments({ user: { id: client.userId ?? client.id, name: client.name } });
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'wg-comment-btn';
@@ -294,7 +295,8 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
 
   // Comment threads travel beside the document steps as their own ops,
   // in order per sender and receiver (the store's ops assume that), over the
-  // same simulated latency and offline state. In ws mode they stay local.
+  // same simulated latency and offline state. In ws mode the server keeps
+  // them with the document (see setupWs).
   const commentOutbox = new Map(); // sender id -> ops held while it is offline
   const commentInbox = new Map(); // receiver id -> ops held while it is offline
   const commentLastAt = new Map();
@@ -428,7 +430,18 @@ function setupWs({ WgEditor, clients, api }) {
     const color = authorColor(author);
     const id = `c${i}`;
     const editor = new WgEditor();
-    const client = { id, name, author, color, editor, offline: false, ui: column(id, name, color, { latency: false }) };
+    // `id` names a column of this page; the user is someone in the document.
+    const client = { id, userId: `u${author}`, name, author, color, editor, offline: false, ui: column(id, name, color, { latency: false }) };
+    client.copies = new KeptCopies({
+      host: client.ui.section,
+      before: client.ui.scroller,
+      fileName: `${docId}-copy.json`,
+      restore: ({ snapshot, comments }) => {
+        const start = { anchor: 1, head: 1 };
+        client.view.command((ctx) => (ctx.editor.restoreJSON(snapshot, ctx.author, ctx.now()), start), 'restore');
+        for (const op of threadOps(comments)) if (client.comments.store.apply(op)) client.transport.sendComment(op);
+      },
+    });
     const seen = new Map(); // peer client id -> {obj, active}
     client.redraw = () => {
       const t = client.transport;
@@ -466,18 +479,36 @@ function setupWs({ WgEditor, clients, api }) {
         api.status?.();
       },
       onReset: () => {
+        const first = !client.comments;
         mountView(client);
+        if (first) client.comments.store.subscribe((op) => client.transport.sendComment(op));
         client.redraw();
       },
       onPresence: () => client.redraw(),
+      onComments: (ops, reset) => {
+        const { store } = client.comments;
+        if (reset) store.load(null);
+        for (const op of ops) store.apply(op);
+      },
     });
     client.transport.onEvent = (ev) => {
       if (ev.type === 'status') log(`${name}: ${ev.status}`);
       else if (ev.type === 'stale') log(`${name} raced another edit; rebasing`);
+      else if (ev.type === 'error') log(`${name}: ${ev.message}`);
+      else if (ev.type === 'reset' && ev.snapshot) {
+        log(`${name} reloaded from the server: ${ev.reason}`);
+        // The store still holds the threads of the document it was about.
+        client.copies.add({ ...ev, comments: client.comments?.store.snapshot() });
+      }
       api.status?.();
     };
     clients.set(id, client);
   }
+
+  guardUnload(() => [...clients.values()].some((c) => c.transport.hasUnsent() || c.copies.hasUnsaved()));
+  setInterval(() => {
+    for (const c of clients.values()) if (c.transport.isQuiescent()) c.copies.settle(c.editor);
+  }, 1000);
 
   api.start = async () => {
     for (const c of clients.values()) c.transport.connect();

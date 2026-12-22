@@ -122,7 +122,10 @@ impl LogFile {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().append(true).create_new(true).open(path)?;
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(path)?;
         let header = Header {
             wordgard_log: BATCHES,
             epoch: epoch.to_string(),
@@ -415,7 +418,10 @@ mod tests {
         let (_, loaded) = LogFile::open(&path, false).unwrap();
         assert_eq!((loaded.epoch.as_str(), &loaded.seed), ("e", &seed()));
         assert_eq!(authors(&loaded), [1]);
-        assert_eq!(loaded.comments.iter().map(|c| c.n).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            loaded.comments.iter().map(|c| c.n).collect::<Vec<_>>(),
+            [1, 2]
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

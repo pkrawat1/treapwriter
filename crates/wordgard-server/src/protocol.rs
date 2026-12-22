@@ -83,17 +83,17 @@ pub enum ClientMsg {
 /// Parse one text frame. Never panics: any malformed input becomes the reply
 /// to it. A submit is owed `rejected`, since its sender waits for an answer
 /// to it before it sends anything else.
-pub fn parse_client_msg(text: &str) -> Result<ClientMsg, ServerMsg> {
+pub fn parse_client_msg(text: &str) -> Result<ClientMsg, Box<ServerMsg>> {
     #[derive(Deserialize)]
     struct Kind {
         r#type: String,
     }
     serde_json::from_str(text).map_err(|e| {
         let message = format!("bad message: {e}");
-        match serde_json::from_str::<Kind>(text) {
+        Box::new(match serde_json::from_str::<Kind>(text) {
             Ok(k) if k.r#type == "submit" => ServerMsg::Rejected { message },
             _ => ServerMsg::Error { message },
-        }
+        })
     })
 }
 

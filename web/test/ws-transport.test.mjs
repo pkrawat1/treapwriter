@@ -244,6 +244,20 @@ test('a rejected submit reloads from a fresh seed and hands back what it replace
   t.close();
 });
 
+test('an edit no frame can hold reloads instead of closing the socket for ever', async () => {
+  const { editor, t, ws, resets } = await watched();
+  editor.content = 'mine';
+  // In characters it would fit; in the bytes they take it does not.
+  editor.pending = [step, { replace: ins(0, '\u6f22'.repeat(23 << 20), 10) }];
+  t.submit();
+  assert.equal(ws.sent.filter((m) => m.type === 'submit').length, 0);
+  await wait(20);
+  FakeSocket.last.deliver(seeded('theirs'));
+  assert.deepEqual(resets.map((r) => r.snapshot), [{ v: 1, blocks: ['mine'] }]);
+  assert.match(resets[0].reason, /23 million characters/);
+  t.close();
+});
+
 test('a server without the history raises reset, unless it has the same document', async () => {
   const { editor, t, ws, resets } = await watched();
   editor.content = 'mine';

@@ -30,9 +30,10 @@ use wordgard_core::{AuthorId, Step};
 /// Frames queued for one connection before it counts as too slow and is
 /// dropped (it reconnects and catches up from its version).
 const OUTBOX: usize = 4096;
-/// Largest accepted frame; a pasted document travels as one `Replace`.
-/// `PART_CHARS` in web/src/ws-transport.js keeps a submit's parts under it.
-pub const MAX_FRAME: usize = 16 << 20;
+/// Largest accepted frame. A submit is split between steps, never inside
+/// one, and a single step can hold a whole restored document with its images
+/// inline. web/src/ws-transport.js knows this number too.
+pub const MAX_FRAME: usize = 64 << 20;
 
 /// How often a client may lose the race before it gets the next turn, and how
 /// many steps give it one at once: a client rebasing thousands of them takes
@@ -406,7 +407,11 @@ impl Room {
     /// own. Does nothing while the turn's client is still here.
     fn take_held(&mut self) {
         loop {
-            if self.turn.as_ref().is_some_and(|t| self.peers.contains_key(&t.conn)) {
+            if self
+                .turn
+                .as_ref()
+                .is_some_and(|t| self.peers.contains_key(&t.conn))
+            {
                 return;
             }
             self.turn = None;
@@ -423,7 +428,8 @@ impl Room {
             return;
         };
         if version > current {
-            let message = format!("presence version {version} is ahead of the document ({current})");
+            let message =
+                format!("presence version {version} is ahead of the document ({current})");
             return self.reply(conn, ServerMsg::Error { message });
         }
         let mut pr = PeerPresence {
@@ -483,7 +489,11 @@ impl Room {
             .peers
             .iter()
             .filter(|(_, p)| {
-                let frame = if p.info.client == sender { &own } else { &other };
+                let frame = if p.info.client == sender {
+                    &own
+                } else {
+                    &other
+                };
                 !send(&p.out, frame.clone())
             })
             .map(|(c, _)| *c)
@@ -559,7 +569,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         let msg = match parse_client_msg(&text) {
             Ok(m) => m,
             Err(answer) => {
-                reply(answer);
+                reply(*answer);
                 if !parts.is_empty() {
                     // The submit it was a part of cannot be put together.
                     break;
@@ -666,11 +676,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             (
                 ClientMsg::Submit { .. } | ClientMsg::Presence { .. } | ClientMsg::Comment { .. },
                 None,
-            ) => {
-                reply(ServerMsg::Error {
-                    message: "join first".into(),
-                })
-            }
+            ) => reply(ServerMsg::Error {
+                message: "join first".into(),
+            }),
         }
     }
     if let Some(doc) = joined {

@@ -151,7 +151,27 @@ async fn a_malformed_submit_is_rejected_so_its_client_can_reset() {
     a.send(json!({"type": "submit", "version": 0, "steps": [{"bogus": 1}]}))
         .await;
     let answer = a.recv(Duration::from_secs(2)).await;
-    assert!(matches!(answer, Some(ServerMsg::Rejected { .. })), "{answer:?}");
+    assert!(
+        matches!(answer, Some(ServerMsg::Rejected { .. })),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_edit_can_be_a_document_full_of_images() {
+    let server = TestServer::start(Config::default());
+    let mut a = Client::new("a", 1, "images");
+    a.connect(&server.url()).await;
+    // Three images of 5 MB, the most the editor takes, inline as base64.
+    let image = "A".repeat(20 << 20);
+    a.editor.apply_edit(1, 1, &image, 1, 1.0, None);
+    a.submit().await;
+    while !a.idle() {
+        let msg = a.recv(Duration::from_secs(60)).await;
+        a.handle(msg.expect("an answer, not a closed socket"));
+    }
+    assert!(a.errors.is_empty(), "{:?}", a.errors);
+    assert_eq!(server.snapshot("images").await["version"], 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -298,10 +318,17 @@ fn a_long_log_joins_in_a_small_frame() {
     assert!(log > 400_000, "the log is only {log} bytes");
     let doc = DocCore::open_or_create(&dir, "long", seed(), false).unwrap();
     let frame = welcome(&doc).to_json();
-    assert!(frame.len() < 100_000, "the welcome is {} bytes", frame.len());
+    assert!(
+        frame.len() < 100_000,
+        "the welcome is {} bytes",
+        frame.len()
+    );
     let mut b = Client::new("b", 2, "long");
     b.handle(serde_json::from_str(&frame).unwrap());
-    assert_eq!((hash(&b.editor), b.editor.collab_version()), (hash_before, version));
+    assert_eq!(
+        (hash(&b.editor), b.editor.collab_version()),
+        (hash_before, version)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -311,7 +338,10 @@ fn a_checkpoint_spares_the_batches_before_it_and_a_bad_one_spares_nothing() {
     let before = long_doc(&dir, "d");
     let log_path = dir.join("d.jsonl");
     let cp_path = dir.join("d.checkpoint.json");
-    let (log, cp) = (std::fs::read_to_string(&log_path).unwrap(), std::fs::read(&cp_path).unwrap());
+    let (log, cp) = (
+        std::fs::read_to_string(&log_path).unwrap(),
+        std::fs::read(&cp_path).unwrap(),
+    );
     let open = || {
         let doc = DocCore::open_or_create(&dir, "d", seed(), false)?;
         Ok::<_, std::io::Error>((doc.doc_hash(), doc.version()))
@@ -350,8 +380,13 @@ fn a_checkpoint_spares_the_batches_before_it_and_a_bad_one_spares_nothing() {
         }
         assert_eq!(open().unwrap(), before, "checkpoint {i}");
         assert_eq!(open().unwrap(), before, "after its replacement");
-        let fresh: serde_json::Value = serde_json::from_slice(&std::fs::read(&cp_path).unwrap()).unwrap();
-        assert_eq!(fresh["checkpoint"]["version"], json!(before.1), "a new one took its place");
+        let fresh: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&cp_path).unwrap()).unwrap();
+        assert_eq!(
+            fresh["checkpoint"]["version"],
+            json!(before.1),
+            "a new one took its place"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -369,8 +404,10 @@ async fn comments_reach_peers_in_one_order_and_outlive_the_server() {
         .await;
     a.pump(Duration::from_millis(100)).await;
     b.pump(Duration::from_millis(100)).await;
-    a.send(json!({"type": "comment", "n": 2, "op": resolve(true)})).await;
-    b.send(json!({"type": "comment", "n": 1, "op": resolve(false)})).await;
+    a.send(json!({"type": "comment", "n": 2, "op": resolve(true)}))
+        .await;
+    b.send(json!({"type": "comment", "n": 1, "op": resolve(false)}))
+        .await;
     a.pump(Duration::from_millis(200)).await;
     b.pump(Duration::from_millis(200)).await;
     assert_eq!(a.comments.len(), 3, "the sender hears its own too");
@@ -382,7 +419,10 @@ async fn comments_reach_peers_in_one_order_and_outlive_the_server() {
     for op in [json!("hi"), json!({"op": "reply", "text": long})] {
         a.send(json!({"type": "comment", "n": 3, "op": op})).await;
         let answer = a.recv(Duration::from_secs(2)).await;
-        assert!(matches!(answer, Some(ServerMsg::Error { .. })), "{answer:?}");
+        assert!(
+            matches!(answer, Some(ServerMsg::Error { .. })),
+            "{answer:?}"
+        );
     }
 
     let heard = a.comments.clone();
@@ -395,7 +435,8 @@ async fn comments_reach_peers_in_one_order_and_outlive_the_server() {
     c.connect(&server.url()).await;
     assert_eq!(c.comments, heard, "a newcomer gets them all");
     a.disconnect();
-    c.send(json!({"type": "comment", "n": 1, "op": resolve(true)})).await;
+    c.send(json!({"type": "comment", "n": 1, "op": resolve(true)}))
+        .await;
     c.pump(Duration::from_millis(100)).await;
     a.connect(&server.url()).await;
     assert_eq!(a.comments, c.comments, "and a resume what it missed");

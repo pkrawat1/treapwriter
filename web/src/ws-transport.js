@@ -41,9 +41,12 @@ const HISTORY = 256;
 const PING_MS = 15000;
 const DEAD_MS = 40000;
 const PRESENCE_THROTTLE_MS = 40;
-// UTF-16 units of steps per submit frame. UTF-8 takes at most 3 bytes for
-// one, which keeps a part under the server's MAX_FRAME (16 MiB).
+// UTF-16 units of steps per submit frame, unless one step alone has more.
 const PART_CHARS = 4 << 20;
+// UTF-8 bytes one step may take: the server's MAX_FRAME (64 MiB) less room
+// for the message around it. A larger one would only close the socket, again
+// after every reconnect.
+const MAX_STEP_BYTES = (64 << 20) - 1024;
 
 // --- position mapping over wordgard-core's ChangeSet wire format ------------
 // {"sections":[{"retain":n} | {"replace":{"insert":s,"deleted":s,...}}]}
@@ -301,7 +304,13 @@ export class WsTransport {
     let part = [];
     let size = 0;
     for (const step of steps) {
-      const n = JSON.stringify(step).length + 1;
+      const json = JSON.stringify(step);
+      const n = json.length + 1;
+      // A unit takes 3 bytes at most, so few steps need encoding to tell.
+      if (n > MAX_STEP_BYTES / 3 && new TextEncoder().encode(json).length > MAX_STEP_BYTES) {
+        this._hardReset(`one edit of ${Math.round(n / (1 << 20))} million characters is more than it takes`);
+        return;
+      }
       if (part.length && size + n > PART_CHARS) {
         if (!this._send({ type: 'submit', version, steps: part, more: true })) return;
         part = [];
@@ -476,7 +485,7 @@ export class WsTransport {
       this.kept ??= {
         snapshot: hasContent(this.editor) ? snapshotOf(this.editor) : null,
         lostChanges: this.editor.collabSendable()?.batch.changes.length ?? 0,
-        reason: this.reloadReason ?? (lostDoc ? 'the server does not have the history of this document' : 'first join'),
+        reason: this.reloadReason ?? (lostDoc ? 'the server lost the history of this document' : 'first join'),
       };
       const { text, author, checkpoint } = msg.seed;
       if (checkpoint) {

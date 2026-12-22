@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use wordgard_core::{Batch, Editor};
@@ -164,7 +165,13 @@ impl Client {
 
     /// Connect (or reconnect) and process the welcome.
     pub async fn connect(&mut self, url: &str) {
-        let (ws, _) = tokio_tungstenite::connect_async(url)
+        // A browser takes a message of any size.
+        let unlimited = WebSocketConfig {
+            max_message_size: None,
+            max_frame_size: None,
+            ..WebSocketConfig::default()
+        };
+        let (ws, _) = tokio_tungstenite::connect_async_with_config(url, Some(unlimited), false)
             .await
             .expect("connect");
         self.ws = Some(ws);
