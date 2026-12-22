@@ -25,6 +25,7 @@ pub mod schema;
 pub mod step;
 mod structure;
 pub mod text;
+pub mod touched;
 pub mod validate;
 
 pub use authorship::{AuthorTree, Deletion, StyledRun};

@@ -7,6 +7,7 @@
 import { fetchRows } from './model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { markAttrValid } from '../format-attrs.js';
+import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 
 export const COMMENT_KEY = 'comment';
 const MAX_IDS = 8;
@@ -39,7 +40,12 @@ export function newThreadId() {
   return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
-const clip = (s, n) => (typeof s === 'string' ? s.slice(0, n) : '');
+// The first `n` units of `s`, one less when that would halve a character.
+const clip = (s, n) => {
+  if (typeof s !== 'string') return '';
+  const cut = s.length > n && (s.charCodeAt(n - 1) & 0xfc00) === 0xd800;
+  return s.slice(0, cut ? n - 1 : n);
+};
 
 function cleanAuthor(a) {
   return { id: clip(String(a?.id ?? ''), 64), name: clip(String(a?.name ?? 'Someone'), NAME_MAX) || 'Someone' };
@@ -133,17 +139,24 @@ export class CommentStore {
     return this._flag(id, 'resolved', resolved, 'resolve');
   }
 
-  // Delete keeps the thread so undoing the delete (which brings the anchor
-  // back) can restore it with its replies.
+  // Only the store that deleted a thread keeps it, because only its user can
+  // undo the delete, which brings the anchor back. Peers drop it, so the op
+  // that restores it carries the thread.
   setDeleted(id, deleted) {
     return this._flag(id, 'deleted', deleted, 'delete');
+  }
+
+  // For when no undo can bring a deleted thread back any more.
+  dropDeleted() {
+    for (const [id, t] of this.threads) if (t.deleted) this.threads.delete(id);
   }
 
   _flag(id, key, value, op) {
     const t = this.threads.get(id);
     if (!t || t[key] === Boolean(value)) return false;
     t[key] = Boolean(value);
-    this._emit({ op, id, value: t[key] }, false);
+    const restored = op === 'delete' && !t.deleted;
+    this._emit({ op, id, value: t[key], ...(restored && { thread: { ...t, replies: t.replies.slice() } }) }, false);
     return true;
   }
 
@@ -164,12 +177,22 @@ export class CommentStore {
         t.replies.push(reply);
         changed = true;
       }
-    } else if (op.op === 'resolve' || op.op === 'delete') {
-      const key = op.op === 'resolve' ? 'resolved' : 'deleted';
+    } else if (op.op === 'resolve') {
       const t = this.threads.get(op.id);
-      if (t && typeof op.value === 'boolean' && t[key] !== op.value) {
-        t[key] = op.value;
+      if (t && typeof op.value === 'boolean' && t.resolved !== op.value) {
+        t.resolved = op.value;
         changed = true;
+      }
+    } else if (op.op === 'delete') {
+      const t = this.threads.get(op.id);
+      if (op.value === true) changed = Boolean(t) && !t.deleted && this.threads.delete(op.id);
+      else if (op.value === false) {
+        if (t?.deleted) {
+          t.deleted = false;
+          changed = true;
+        }
+        const back = op.thread?.id === op.id ? [{ ...op.thread, deleted: false }] : [];
+        changed = this.merge(back) || changed;
       }
     } else if (op.op === 'snapshot') {
       changed = this.merge(op.threads);
@@ -178,8 +201,10 @@ export class CommentStore {
     return changed;
   }
 
+  // Leaves deleted threads out: what someone deleted is not saved or sent.
   snapshot() {
-    return { v: 1, threads: [...this.threads.values()].map((t) => ({ ...t, replies: t.replies.map((r) => ({ ...r })) })) };
+    const kept = [...this.threads.values()].filter((t) => !t.deleted);
+    return { v: 1, threads: kept.map((t) => ({ ...t, replies: t.replies.map((r) => ({ ...r })) })) };
   }
 
   // Adds the threads and replies this store lacks; what it has stays.
@@ -190,6 +215,7 @@ export class CommentStore {
       if (!incoming) continue;
       const mine = this.threads.get(incoming.id);
       if (!mine) {
+        if (incoming.deleted) continue;
         this.threads.set(incoming.id, incoming);
         changed = true;
         continue;
@@ -213,7 +239,19 @@ export class CommentStore {
 
 // --- anchors in the document
 
-// Leaf rows with text, for blocks [from, to), skipping containers and atoms.
+// The blocks positions [from, to] are in, as [first, end). blockAt() can name
+// a cell where the text is in the paragraph inside it (the mock's does), so
+// the range runs on to the leaf.
+function blockSpan(editor, from, to) {
+  const len = editor.len();
+  const count = editor.blockCount();
+  let end = editor.blockAt(Math.min(to, len)) + 1;
+  const depth = (i) => editor.blocks(i, i + 1)[0].depth;
+  while (end < count && depth(end) > depth(end - 1)) end++;
+  return [editor.blockAt(Math.min(from, len)), Math.min(end, count)];
+}
+
+// Leaf rows with text, for blocks [first, last), skipping containers and atoms.
 function* leafRows(editor, first, last, chunk = 256) {
   const count = editor.blockCount();
   for (let i = Math.max(0, first); i < Math.min(last, count); i += chunk) {
@@ -223,16 +261,16 @@ function* leafRows(editor, first, last, chunk = 256) {
   }
 }
 
-// Each span's absolute range and comment value, spans that carry the same
-// value side by side merged.
-function* valueRuns(row) {
+// Each stretch of a leaf that carries one value of mark `key` (null for
+// none): its absolute range, its text and where that starts in the leaf.
+function* valueRuns(row, key) {
   let pos = 0;
   let cur = null;
   for (const sp of row.spans) {
     if (pos >= row.len) break;
     const end = Math.min(row.len, pos + sp[0]);
     if (end > pos) {
-      const value = sp[3]?.[COMMENT_KEY] ?? null;
+      const value = sp[3]?.[key] ?? null;
       if (cur && cur.value === value) cur.to = row.start + end;
       else {
         if (cur) yield cur;
@@ -244,19 +282,165 @@ function* valueRuns(row) {
   if (cur) yield cur;
 }
 
-// Where every thread id sits: id -> { from, to, idx, ranges: [{from, to}],
-// quote }. `from` and `idx` are the first range's position and block, `to`
-// the last range's end; `quote` is the anchored text, shortened.
-export function scanAnchors(editor) {
-  const out = new Map();
-  for (const row of leafRows(editor, 0, editor.blockCount())) {
-    for (const run of valueRuns(row)) {
-      if (!run.value) continue;
-      const slice = run.text.slice(run.off, run.off + (run.to - run.from));
-      for (const id of commentIds(run.value)) {
+const QUOTE_MAX = 140;
+const RUN_TEXT_MAX = 160;
+const SCAN_BLOCKS = 256;
+
+// Where the runs of one valued mark sit, kept up to date through every edit
+// without rereading the document: `update()` asks the core which text changed
+// since the last call (editor.touchedSince), moves the runs outside it and
+// reads only the blocks inside it. The whole document is read once, after a
+// load, in time slices.
+//
+//   const index = new AnchorIndex(editor, 'comment', { ids: commentIds, onReady });
+//   index.update();          // after any change; true when nothing is left to read
+//   index.anchors.get(id);   // { id, from, to, idx, ranges, quote }
+//
+// `ids(value)` names the anchors a mark value belongs to, so runs that share
+// an id are one anchor however far apart they are. It gets values peers sent
+// and has to refuse bad ones. `onReady` runs when a scan that outlasted
+// `update()` finishes.
+export class AnchorIndex {
+  constructor(editor, key, { ids = (value) => [value], onReady = () => {}, pacer = new Pacer(8) } = {}) {
+    this.editor = editor;
+    this.key = key;
+    this.ids = ids;
+    this.onReady = onReady;
+    this.pacer = pacer;
+    // In document order, never overlapping, one block each.
+    this.runs = [];
+    // Position ranges whose blocks are still to be read, next one first.
+    this._pending = [];
+    this._seq = 0;
+    this._scan = null;
+    this._anchors = null;
+  }
+
+  get ready() {
+    return this._pending.length === 0;
+  }
+
+  // Follows the document without reading any of it, for a caller that has
+  // nothing to look up yet. The next update() still knows what changed.
+  track() {
+    const [seq, from, oldLen, newLen] = this.editor.touchedSince(this._seq);
+    this._seq = seq;
+    if (from === undefined) {
+      this.runs = [];
+      this._pending = [[0, this.editor.len()]];
+    } else if (oldLen || newLen) this._splice(from, oldLen, newLen);
+    else return;
+    this._anchors = null;
+  }
+
+  update() {
+    this.track();
+    // A scan under way starts over with a slice now, so what was just
+    // edited is read before the rest of the document.
+    this.dispose();
+    if (this.ready) return true;
+    const scan = runSliced(this._read(), this.pacer, () => {
+      const late = this._scan !== null;
+      this._scan = null;
+      if (late) this.onReady();
+    });
+    if (!scan.finished) this._scan = scan;
+    return this.ready;
+  }
+
+  dispose() {
+    this._scan?.cancel();
+    this._scan = null;
+  }
+
+  // Text [from, from + oldLen) became [from, from + newLen).
+  _splice(from, oldLen, newLen) {
+    const end = from + oldLen;
+    const d = newLen - oldLen;
+    let lo = from;
+    let hi = from + newLen;
+    const runs = [];
+    for (const r of this.runs) {
+      if (r.to < from) runs.push(r);
+      else if (r.from > end) runs.push({ ...r, from: r.from + d, to: r.to + d });
+      else {
+        // A run the change cuts is read again whole.
+        lo = Math.min(lo, r.from);
+        hi = Math.max(hi, r.to > end ? r.to + d : 0);
+      }
+    }
+    this.runs = runs;
+    for (const p of this._pending) {
+      if (p[0] > from) p[0] = p[0] >= end ? p[0] + d : from;
+      if (p[1] > from) p[1] = p[1] >= end ? p[1] + d : from + newLen;
+    }
+    this._pending.unshift([lo, hi]);
+  }
+
+  *_read() {
+    const { editor } = this;
+    while (this._pending.length) {
+      // The document may have changed since the last slice.
+      this.track();
+      const region = this._pending[0];
+      const [first, end] = blockSpan(editor, ...region);
+      let i = first;
+      let to = region[0];
+      const fresh = [];
+      // One chunk, then on until a leaf says which position it got to.
+      for (; i < end && (i < first + SCAN_BLOCKS || to === region[0]); i += SCAN_BLOCKS) {
+        for (const row of fetchRows(editor, i, Math.min(i + SCAN_BLOCKS, end))) {
+          if (!row.leaf) continue;
+          region[0] = Math.min(region[0], row.start);
+          to = Math.max(to, row.start + row.len);
+          if (row.atom || !row.len) continue;
+          for (const run of valueRuns(row, this.key)) {
+            if (run.value === null) continue;
+            const len = Math.min(run.to - run.from, RUN_TEXT_MAX);
+            fresh.push({ from: run.from, to: run.to, value: run.value, text: run.text.slice(run.off, run.off + len) });
+          }
+        }
+      }
+      const done = i >= end;
+      this._replace(region[0], done ? Math.max(to, region[1]) : to, fresh);
+      if (done) this._pending.shift();
+      else region[0] = to;
+      if (this._pending.length && this.pacer.due()) yield;
+    }
+  }
+
+  _replace(from, to, fresh) {
+    const at = (pos) => {
+      let lo = 0;
+      let hi = this.runs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (this.runs[mid].to <= pos) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const lo = at(from);
+    let hi = lo;
+    while (hi < this.runs.length && this.runs[hi].from < to) hi++;
+    if (lo === hi && !fresh.length) return;
+    this.runs = [...this.runs.slice(0, lo), ...fresh, ...this.runs.slice(hi)];
+    this._anchors = null;
+  }
+
+  // id -> { id, from, to, idx, ranges: [{from, to}], quote }. `from` and
+  // `idx` are the first range's position and block, `to` the last range's
+  // end; `quote` is the anchored text, shortened.
+  get anchors() {
+    if (this._anchors) return this._anchors;
+    const out = new Map();
+    const { editor } = this;
+    for (const run of this.runs) {
+      for (const id of this.ids(run.value)) {
         let a = out.get(id);
         if (!a) {
-          a = { id, from: run.from, to: run.to, idx: row.idx, ranges: [], quote: '' };
+          // A block edit moves no text, so `idx` is looked up when asked for.
+          a = { id, from: run.from, to: run.to, ranges: [], quote: '', get idx() { return editor.blockAt(this.from); } };
           out.set(id, a);
         }
         const last = a.ranges[a.ranges.length - 1];
@@ -264,12 +448,21 @@ export function scanAnchors(editor) {
         if (joins) last.to = run.to;
         else a.ranges.push({ from: run.from, to: run.to });
         a.to = Math.max(a.to, run.to);
-        if (a.quote.length < 160) a.quote += (joins || !a.quote ? '' : ' ') + slice;
+        if (a.quote.length < QUOTE_MAX) a.quote += (joins || !a.quote ? '' : ' ') + run.text;
       }
     }
+    for (const a of out.values()) a.quote = clip(a.quote.replace(/\s+/g, ' ').trim(), QUOTE_MAX);
+    this._anchors = out;
+    return out;
   }
-  for (const a of out.values()) a.quote = a.quote.replace(/\s+/g, ' ').trim().slice(0, 140);
-  return out;
+}
+
+// The comment anchors of the whole document, read now.
+export function scanAnchors(editor) {
+  const index = new AnchorIndex(editor, COMMENT_KEY, { ids: commentIds, pacer: NEVER });
+  index.track();
+  drain(index._read());
+  return index.anchors;
 }
 
 // Rewrites the comment value of every run in [from, to) with `fn(value)`
@@ -283,8 +476,8 @@ export function rewriteComments(ctx, from, to, fn) {
   if (from === to) return false;
   const edits = [];
   let open = null;
-  for (const row of leafRows(editor, editor.blockAt(from), editor.blockAt(to) + 1)) {
-    for (const run of valueRuns(row)) {
+  for (const row of leafRows(editor, ...blockSpan(editor, from, to))) {
+    for (const run of valueRuns(row, COMMENT_KEY)) {
       const a = Math.max(from, run.from);
       const b = Math.min(to, run.to);
       if (b <= a) continue;
@@ -308,11 +501,11 @@ export function rewriteComments(ctx, from, to, fn) {
 
 export const addAnchor = (ctx, from, to, id) => rewriteComments(ctx, from, to, (v) => withId(v, id));
 
-// Drops `id` from every run that carries it, wherever the runs are.
-export function removeAnchor(ctx, id) {
-  const anchors = scanAnchors(ctx.editor).get(id);
-  if (!anchors) return false;
-  return rewriteComments(ctx, anchors.from, anchors.to, (v) => (commentIds(v).includes(id) ? withoutId(v, id) : v));
+// Drops `id` from every run that carries it, wherever the runs are. `anchor`
+// is where they are, when the caller has an index that knows.
+export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) {
+  if (!anchor) return false;
+  return rewriteComments(ctx, anchor.from, anchor.to, (v) => (commentIds(v).includes(id) ? withoutId(v, id) : v));
 }
 
 // --- margin layout

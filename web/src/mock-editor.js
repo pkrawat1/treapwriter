@@ -152,6 +152,7 @@
 
 import { markAttrAllowed, markAttrInclusive, markAttrInherited, blockAttrAllowed, carriesOnSplit } from './format-attrs.js';
 import { toSnapshot, fromSnapshot } from './mock-snapshot.js';
+import { composeSplice, TouchLog } from './touch-log.js';
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8, STRIKE: 16, SUB: 32, SUPERSCRIPT: 64 };
@@ -430,18 +431,6 @@ function mapPos(pos, from, delLen, insLen, bias) {
   return from; // was strictly inside the replaced range: collapse to the edit start
 }
 
-// Mirrors the core's compose_splice: folds `step` (over the doc `acc` left)
-// into `acc`, both `[first, oldLen, newLen]`.
-function composeSplice(acc, step) {
-  if (!acc) return step;
-  const [first, oldLen, newLen] = acc;
-  const [a, o, n] = step;
-  const lo = Math.min(first, a);
-  const hi = Math.max(first + newLen, a + o);
-  const oldHi = hi - newLen + oldLen;
-  return [lo, oldHi - lo, hi - lo - o + n];
-}
-
 // Remaps the position(s) an undo/redo/unconfirmed entry carries. Edit entries
 // only ever store `from`; mark entries also store `to` (the toggle's range end).
 // A block attribute entry stores its line's start, which must stay on that
@@ -639,6 +628,7 @@ export class WgEditor {
 
   load(text, authorId) {
     this.doc = text;
+    this._touched = new TouchLog();
     this.pieces = text.length ? [{ author: authorId, len: text.length, marks: 0 }] : [];
     this.lineStarts = [0];
     for (let i = 0; i < text.length; i++) {
@@ -858,6 +848,7 @@ export class WgEditor {
     spliceLineStarts(this.lineStarts, newDoc, from, to, text.length);
     this.doc = newDoc;
     this._feed.record(from, to - from, text.length);
+    if (to > from || text.length) this._touched.push([from, to - from, text.length]);
     // Table registrations: shift ones that live entirely after the edited
     // region by the same line-count delta the edit produced (mirrors
     // spliceLineStarts's own shift-in-place trick), and DROP ones whose
@@ -972,6 +963,7 @@ export class WgEditor {
   // pieces raw).
   _applyAttr(from, to, key, value) {
     if (to <= from) return;
+    this._touched.push([from, to - from, to - from]);
     const idxFrom = ensureBoundary(this.pieces, from);
     const idxTo = ensureBoundary(this.pieces, to);
     for (let i = idxFrom; i < idxTo; i++) {
@@ -1674,6 +1666,12 @@ export class WgEditor {
   // blocks the last collabReceive changed, null once anything else did.
   lastBlockSplice() {
     return this._blockSplice ? this._blockSplice.slice() : null;
+  }
+
+  // Mirrors Editor::touched_since: `[seq, from, oldLen, newLen]`, or `[seq]`
+  // when the caller has to read the whole document.
+  touchedSince(seq) {
+    return this._touched.since(seq);
   }
 
   collabReceive(batch, own, positions = []) {

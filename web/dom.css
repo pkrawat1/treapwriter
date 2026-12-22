@@ -87,18 +87,42 @@ body {
 .wg-scroller {
   flex: 1;
   overflow: auto;
+  /* The page fits itself to the room it has, which beside another editor
+     is less than the window. */
+  container: wg-scroller / inline-size;
 }
 
 /* The page is the positioning context for the table toolbar, so the
    toolbar scrolls with the text instead of being re-placed on scroll. */
 .wg-page {
+  --wg-page-margin: 72px;
   position: relative;
+  display: flex;
+  flex-direction: column;
   max-width: 816px;
   margin: 24px auto 48px;
-  padding: 56px 72px;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
   min-height: calc(100% - 72px);
+}
+
+/* The page's margins belong to the editable, so a click on them or on the
+   blank rest of the page places the caret like a click on the text. */
+.wg-page > .wg-dom {
+  flex: 1 0 auto;
+  padding: 56px var(--wg-page-margin);
+}
+
+@container wg-scroller (max-width: 640px) {
+  .wg-page {
+    --wg-page-margin: 20px;
+    margin: 8px auto 24px;
+    min-height: calc(100% - 32px);
+  }
+
+  .wg-page > .wg-dom {
+    padding: 40px var(--wg-page-margin);
+  }
 }
 
 .wg-dom {
@@ -318,6 +342,15 @@ body {
 .wg-table-toolbar {
   flex-wrap: nowrap;
   white-space: nowrap;
+  /* It starts at the table's edge and ends inside the page; the buttons
+     past that scroll. */
+  max-width: calc(100% - var(--wg-page-margin, 0px) - 8px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wg-table-toolbar button {
+  flex: none;
 }
 
 .wg-table-toolbar button[hidden] {

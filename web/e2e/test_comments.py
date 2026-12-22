@@ -351,6 +351,9 @@ def threads_sync_between_two_editors(ed):
     page.fill(f'{sec("alice")} .wg-cc-new', 'from alice')
     page.click(f'{sec("alice")} .wg-cc-submit')
     wait_converged(page)
+    # Side by side the editors have no margin for a panel, so Bob's card
+    # opens when he clicks the commented text.
+    page.click(f'{sec("bob")} .wg-comment-on')
     page.wait_for_selector(f'{sec("bob")} .wg-comment-card:has-text("from alice")', timeout=5000)
     for c in ('alice', 'bob'):
         eq(page.evaluate(f"document.querySelectorAll('{sec(c)} .wg-comment-on').length"), 1, f'{c} highlights the anchor')
@@ -383,9 +386,10 @@ def offline_comment_arrives_on_reconnect_and_delete_syncs(ed):
     page.fill(f'{sec("alice")} .wg-cc-new', 'while bob was away')
     page.click(f'{sec("alice")} .wg-cc-submit')
     page.wait_for_timeout(500)
-    eq(page.evaluate(f"document.querySelectorAll('{sec('bob')} .wg-comment-card').length"), 0)
+    eq(page.evaluate(f"document.querySelectorAll('{sec('bob')} .wg-comment-on').length"), 0)
     page.evaluate("wgc.setOffline('bob', false)")
     wait_converged(page)
+    page.click(f'{sec("bob")} .wg-comment-on')
     page.wait_for_selector(f'{sec("bob")} .wg-comment-card:has-text("while bob was away")', timeout=5000)
     # Bob deletes it: one undo step for Bob, and Alice loses the card and highlight.
     tid = page.evaluate("wgc.clients.get('alice').comments.active")

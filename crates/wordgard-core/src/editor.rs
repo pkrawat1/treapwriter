@@ -3986,6 +3986,16 @@ impl Editor {
         }
     }
 
+    /// What changed since the call that returned `seq`: the number to pass
+    /// next time, and one [`TextSplice`](crate::touched::TextSplice) that
+    /// covers every change of text or valued marks since, whether by an edit,
+    /// undo, redo or a peer. The splice is `None` when `seq` is not a number
+    /// this document gave out recently (0 never is), and the caller has to
+    /// look at the whole document.
+    pub fn touched_since(&self, seq: u64) -> (u64, Option<crate::touched::TextSplice>) {
+        self.authors.touched.since(seq)
+    }
+
     /// Keep the typing run open across a remote batch that leaves its text
     /// in one piece, so a peer typing elsewhere does not split every local
     /// keystroke into its own undo press. Remote text inside the run (or a

@@ -1,21 +1,25 @@
-/* Comment anchors and the margin panel. The panel sits in the page's right
-   margin; while comments exist the scroller reserves that margin, so the
-   page narrows instead of the panel forcing a horizontal scrollbar. */
-.wg-comment.wg-comment-on {
-  background: rgba(255, 212, 0, 0.28);
-  border-bottom: 2px solid rgba(214, 160, 0, 0.55);
-}
+/* Comment anchors and the panel of cards. Print draws neither. */
+@media screen {
+  .wg-comment.wg-comment-on {
+    background: rgba(255, 212, 0, 0.28);
+    border-bottom: 2px solid rgba(214, 160, 0, 0.55);
+  }
 
-.wg-comment.wg-comment-active {
-  background: rgba(255, 196, 0, 0.5);
-}
+  .wg-comment.wg-comment-active {
+    background: rgba(255, 196, 0, 0.5);
+  }
 
-::highlight(wg-comment-pending) {
-  background: rgba(26, 86, 219, 0.22);
-}
+  ::highlight(wg-comment-pending) {
+    background: rgba(26, 86, 219, 0.22);
+  }
 
-.wg-scroller.wg-has-comments {
-  padding-right: 300px;
+  /* The panel sits right of the page. A page with that much room beside it
+     stays where it is, and one without moves left by what is missing. */
+  @container wg-scroller (min-width: 900px) {
+    .wg-scroller.wg-has-comments > .wg-page {
+      margin-right: max(288px, (100cqw - 816px) / 2);
+    }
+  }
 }
 
 .wg-comments {
@@ -126,4 +130,22 @@
   position: absolute;
   top: -28px;
   left: 0;
+}
+
+/* No room beside the page: the panel lies over it, and comments.js shows
+   only the card in use, below the text it is about. */
+@container wg-scroller (max-width: 899.98px) {
+  .wg-comments {
+    --wg-comments-over: 1;
+    left: auto;
+    right: 8px;
+    width: min(320px, 100% - 16px);
+    z-index: 6;
+  }
+
+  .wg-cc-toggle {
+    top: 6px;
+    left: auto;
+    right: 0;
+  }
 }

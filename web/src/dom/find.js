@@ -28,8 +28,8 @@ const STYLE = `
 .wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
 .wg-find-count{min-width:70px;text-align:right;color:#57606a;font-size:12px;white-space:nowrap}
 .wg-find-count.invalid{color:#cf222e}
-::highlight(wg-find){background:#ffe58a;color:inherit}
-::highlight(wg-find-current){background:#ff9632;color:#000}
+@media screen{::highlight(wg-find){background:#ffe58a;color:inherit}
+::highlight(wg-find-current){background:#ff9632;color:#000}}
 .wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
 .wg-find-rect{position:absolute;background:rgba(255,200,0,.5);border-radius:2px;mix-blend-mode:multiply}
 .wg-find-rect.current{background:rgba(255,130,0,.65)}

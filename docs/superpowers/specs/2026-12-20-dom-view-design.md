@@ -98,6 +98,9 @@ Blocks re-render only when their render signature (kind, depth, attributes,
 text, spans) changes. A block that is composing is never replaced mid-
 composition. Large documents (more than about 2000 blocks) render a window of
 blocks around the viewport, with spacers sized from the existing HeightMap.
+While spacers exist the view turns the browser's scroll anchoring off and
+keeps the first visible block in place itself: with both correcting for the
+same measured heights, each correction set off the other.
 The block holding the selection is always rendered.
 
 ## Collaboration
@@ -126,6 +129,8 @@ Comments, suggestion mode, docx export, mobile-specific toolbars.
 
 A thread's anchor is the `comment` valued mark: a space-separated list of up to eight thread ids (`[A-Za-z0-9_-]{1,32}` each), so overlapping comments share a run. The mark is not inclusive, so typing at either edge stays outside the comment. Two peers commenting the same run at once resolve last-writer-wins and one id can be lost; the thread survives in the store and shows again only if an anchor does.
 
-Thread content (author, text, replies, resolved, deleted) lives in a `CommentStore` outside the document and travels as its own idempotent op stream. The in-page collab demo relays the ops with the same latency and offline state as the edits; the WebSocket demo keeps comments local. Delete removes the anchor in one undo step and flags the thread; a local undo that brings the anchor back clears the flag. Copy and paste drop the mark because the clipboard's inline attribute allow-list (`INLINE_ATTRS`) does not name it.
+Thread content (author, text, replies, resolved, deleted) lives in a `CommentStore` outside the document and travels as its own idempotent op stream. The in-page collab demo relays the ops with the same latency and offline state as the edits; the WebSocket demo keeps comments local. Delete removes the anchor in one undo step and flags the thread; a local undo that brings the anchor back clears the flag. Only the store that deleted a thread keeps it, since only its undo can restore it: snapshots leave it out, peers drop it, and the op that restores it carries the thread. Copy and paste drop the mark because the clipboard's inline attribute allow-list (`INLINE_ATTRS`) does not name it.
 
-The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport.
+The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport. When the scroller is narrower than 900 px the panel lies over the page and shows only the card of the comment in use, so the text keeps its width.
+
+`AnchorIndex` (comments-core.js) keeps where every run of one valued mark sits. After an edit it asks the core for the text that changed (`touchedSince`), moves the runs outside it and reads only the blocks inside it; the whole document is read once after a load, in time slices.

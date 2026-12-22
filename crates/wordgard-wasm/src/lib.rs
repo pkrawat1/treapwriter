@@ -437,6 +437,21 @@ impl WgEditor {
         }
     }
 
+    /// `[seq, from, oldLen, newLen]`: text `[from, from + oldLen)` became
+    /// `[from, from + newLen)` since the call that returned `seq`, by any
+    /// mix of edits, undo and remote batches, and no other text or valued
+    /// mark changed. `[seq]` alone when that is not known (`seq` is 0, too
+    /// old, or from before a load), so the caller reads the whole document.
+    #[wasm_bindgen(js_name = touchedSince)]
+    pub fn touched_since(&self, seq: f64) -> Vec<f64> {
+        let (now, splice) = self.inner.touched_since(seq as u64);
+        let mut out = vec![now as f64];
+        if let Some((from, old_len, new_len)) = splice {
+            out.extend([from as f64, old_len as f64, new_len as f64]);
+        }
+        out
+    }
+
     /// Most recent steps, newest first.
     #[wasm_bindgen(js_name = changeLog)]
     pub fn change_log(&self, max: u32) -> Result<JsValue, JsError> {

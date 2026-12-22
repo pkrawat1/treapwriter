@@ -25,6 +25,7 @@
 
 use crate::change::{push_span, AuthorId};
 use crate::marks::{attr_value, attrs_eq, with_attr, MarkAttrs};
+use crate::touched::TouchLog;
 
 /// One live run as [`AuthorTree::project_styled`] reports it.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +195,9 @@ fn live_of(link: &Link) -> usize {
 pub struct AuthorTree {
     root: Link,
     rng: u64,
+    /// Kept here because every change of text or valued marks, whoever made
+    /// it, reaches this tree.
+    pub(crate) touched: TouchLog,
 }
 
 impl Default for AuthorTree {
@@ -212,6 +216,7 @@ impl AuthorTree {
             } else {
                 seed
             },
+            touched: TouchLog::new(),
         }
     }
 
@@ -269,6 +274,10 @@ impl AuthorTree {
         let live = self.live_len();
         let from = from.min(live);
         let to = to.min(live).max(from);
+        let ins_len: usize = insert.iter().map(|i| i.0).sum();
+        if to > from || ins_len > 0 {
+            self.touched.push((from, to - from, ins_len));
+        }
 
         let root = self.root.take();
         let (l, r1) = self.split(root, from);
@@ -364,6 +373,7 @@ impl AuthorTree {
         if from == to {
             return;
         }
+        self.touched.push((from, to - from, to - from));
         let root = self.root.take();
         let (l, rest) = self.split(root, from);
         let (mut m, r) = self.split(rest, to - from);
