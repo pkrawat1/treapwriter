@@ -240,6 +240,31 @@ export const scenarios = [
     },
   },
   {
+    name: 'an untracked edit inside what the user put in goes with it on undo and comes back on redo',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'one');
+      e.applyEdit(at(e, 0, 3), at(e, 0, 3), ' ![\u{1F600}](wait) two', 1, 0);
+      e.applyEdit(at(e, 0), at(e, 0), 'zero ', 1, 1);
+      const p = at(e, 0, text(e).indexOf('wait'));
+      e.beginUntracked();
+      e.applyEdit(p, p + 4, 'https://x.test/a.png', 1, 2);
+      e.endUntracked();
+      const steps = [text(e)];
+      for (const key of ['undo', 'undo', 'redo', 'redo']) {
+        e[key]();
+        steps.push(text(e));
+      }
+      return steps;
+    },
+    expected: [
+      'zero one ![\u{1F600}](https://x.test/a.png) two',
+      'one ![\u{1F600}](https://x.test/a.png) two',
+      'one',
+      'one ![\u{1F600}](https://x.test/a.png) two',
+      'zero one ![\u{1F600}](https://x.test/a.png) two',
+    ],
+  },
+  {
     name: 'setters say whether they applied, and applyEdit clamps instead of refusing',
     run({ WgEditor }) {
       const e = editor(WgEditor, 'hello');

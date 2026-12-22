@@ -462,6 +462,49 @@ impl ChangeSet {
         both
     }
 
+    /// The parts of `over`'s inserted text that land strictly inside a range
+    /// this change deletes, both built over the same document: ascending
+    /// ranges for [`ChangeSet::without_inserted`]. [`ChangeSet::map`] keeps
+    /// such text and splits around it.
+    pub fn inserts_inside_deletes(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
+        let mut deleted: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0usize;
+        for s in &self.sections {
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace { del_len_u16, .. } => {
+                    let end = at + del_len_u16;
+                    match deleted.last_mut() {
+                        Some(last) if last.1 == at => last.1 = end,
+                        _ if end > at => deleted.push((at, end)),
+                        _ => {}
+                    }
+                    at = end;
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let (mut at, mut off) = (0usize, 0usize);
+        for s in &over.sections {
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace {
+                    ins_len_u16,
+                    del_len_u16,
+                    ..
+                } => {
+                    let end = at + del_len_u16;
+                    if *ins_len_u16 > 0 && deleted.iter().any(|d| d.0 < at && end < d.1) {
+                        out.push((off, off + ins_len_u16));
+                    }
+                    off += ins_len_u16;
+                    at = end;
+                }
+            }
+        }
+        out
+    }
+
     /// This change without the parts `cuts` of its inserted text (ascending
     /// ranges in the inserted text of every section laid end to end), and
     /// the change that deletes those parts from the document this one

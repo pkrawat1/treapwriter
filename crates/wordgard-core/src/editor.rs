@@ -2928,8 +2928,10 @@ impl Editor {
     /// entry and clear no redo, and still reach peers. For a change the
     /// user did not ask for (a host's autocorrect, a link it resolved, a
     /// timestamp it stamped): undo then takes back the user's own last
-    /// edit and leaves the host's text in place. The undo and redo entries
-    /// are carried over each such edit as over a peer's. Nestable.
+    /// edit and leaves the host's text in place, unless that text is inside
+    /// what the user's edit put in: then it goes with it. The undo and redo
+    /// entries are otherwise carried over each such edit as over a peer's.
+    /// Nestable.
     pub fn begin_untracked(&mut self) {
         self.history.begin_untracked();
         // Entries carried over an edit no longer replay exact inverses, so

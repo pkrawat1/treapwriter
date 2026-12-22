@@ -762,10 +762,10 @@ export class WgEditor {
 
   // Record one edit/mark entry onto the current group (or a fresh singleton
   // group, ungrouped).
-  _pushUndo(entry) {
+  _pushUndo(entry, whole = null) {
     if (this._untracked > 0) {
       // Not the user's: the stacks only move over it, as over a peer's.
-      if (entry.kind === 'edit') this._shiftHistory(entry.from, entry.deletedText.length, entry.insertedText.length);
+      if (entry.kind === 'edit') this._shiftHistory(entry.from, entry.deletedText.length, entry.insertedText.length, whole);
       return;
     }
     if (this._pendingGroup) this._pendingGroup.push(entry);
@@ -775,13 +775,45 @@ export class WgEditor {
   // Moves every position the undo and redo entries hold over a change that
   // is not theirs. Bias to the right: the other text wins position ties,
   // matching the Rust `ChangeSet::map` tie-break.
-  _shiftHistory(from, delLen, insLen) {
+  // `whole` is the undo entry that took the text into its own (see
+  // _absorbUntracked), if any: it and the entries under it are over documents
+  // without that text.
+  _shiftHistory(from, delLen, insLen, whole = null) {
     const remap = (pos) => mapPos(pos, from, delLen, insLen, 'right');
     const remapStart = (pos) => mapPos(pos, from, delLen, insLen, 'left');
-    for (const group of this.undoStack) for (const e of group) remapEntry(e, remap, remapStart);
     for (const group of this.redoStack) for (const e of group) remapEntry(e, remap, remapStart);
     // An open group's own entries shift too.
-    for (const e of this._pendingGroup || []) remapEntry(e, remap, remapStart);
+    for (const group of [this._pendingGroup || [], ...this.undoStack.slice().reverse()]) {
+      for (let i = group.length - 1; i >= 0; i--) {
+        if (group[i] === whole) return;
+        remapEntry(group[i], remap, remapStart);
+      }
+    }
+  }
+
+  // Text an untracked edit puts strictly inside what an undo entry put in
+  // goes with it, as in the core. Called before the edit; returns the entry
+  // that took it, or null. `at` is `from` as each entry's own document has it.
+  _absorbUntracked(from, to, text) {
+    if (!text) return null;
+    let at = from;
+    for (const group of [this._pendingGroup || [], ...this.undoStack.slice().reverse()]) {
+      for (let i = group.length - 1; i >= 0; i--) {
+        const e = group[i];
+        if (e.kind !== 'edit') continue;
+        const end = e.from + e.insertedText.length;
+        const upTo = at + (to - from);
+        if (e.from < at && upTo < end) {
+          const [a, b] = [at - e.from, upTo - e.from];
+          if (e.insertedText.slice(a, b) !== this.doc.slice(from, to)) return null;
+          e.insertedText = e.insertedText.slice(0, a) + text + e.insertedText.slice(b);
+          return e;
+        }
+        if (at >= end) at += e.deletedText.length - e.insertedText.length;
+        else if (upTo > e.from) return null;
+      }
+    }
+    return null;
   }
 
   // Ids mirror wordgard-core's History: one per recorded group, kept through
@@ -1052,7 +1084,8 @@ export class WgEditor {
     const lastLine = lineIndexOf(this.lineStarts, to);
     const deletedKinds = this.kinds.slice(firstLine + 1, lastLine + 1);
     const deletedLineAttrs = this.lineAttrs.slice(firstLine + 1, lastLine + 1);
-    if (this._untracked > 0 && to > from) this._dropDeletedFromHistory(from, to);
+    const whole = this._untracked > 0 ? this._absorbUntracked(from, to, text) : null;
+    if (this._untracked > 0 && to > from && !whole) this._dropDeletedFromHistory(from, to);
     const { deletedSpans, deletedText, liftedTable } = this._spliceDocAndPieces(from, to, text, insertRuns);
     this._pushUndo({
       kind: 'edit',
@@ -1067,7 +1100,7 @@ export class WgEditor {
       liftedTable,
       author: authorId,
       timeMs,
-    });
+    }, whole);
     this._clearRedo();
     // An untracked edit recorded nothing, so there is no entry to merge; the
     // user's typing run goes on around it as around a peer's edit.

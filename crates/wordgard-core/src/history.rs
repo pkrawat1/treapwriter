@@ -220,7 +220,8 @@ impl History {
     /// make no entry and clear no redo. Each one is a change the user did
     /// not make (a host's automatic edit), so undo must skip it and still
     /// find the entries around it in the right place: they are rebased over
-    /// the step as they are over a remote one. Nestable.
+    /// the step as they are over a remote one, except that text put inside
+    /// text an entry takes away goes with it. Nestable.
     pub fn begin_untracked(&mut self) {
         self.untracked += 1;
     }
@@ -342,7 +343,7 @@ impl History {
         if self.untracked > 0 {
             // The pushed step inverts the one just applied, and the stacks
             // are still over the document from before it.
-            self.rebase_over(&[item.step.invert()]);
+            self.carry_over(&[item.step.invert()], &|_| None, Over::Host);
             return;
         }
         self.generation += 1;
@@ -415,15 +416,19 @@ impl History {
     /// batch did to the text each still unconfirmed `Replace` deleted (see
     /// the module docs).
     pub fn rebase_over_lost(&mut self, remote: &[Step], lost: LostTo) {
+        self.carry_over(remote, lost, Over::Peer);
+    }
+
+    fn carry_over(&mut self, steps: &[Step], lost: LostTo, whose: Over) {
         self.generation += 1;
-        let mut r = remote.to_vec();
+        let mut r = steps.to_vec();
         if let Some(buf) = self.pending.take() {
-            let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront, lost);
+            let (rebuilt, r_down) = rebase_group(buf, r, Replay::BackToFront, lost, whose);
             self.pending = Some(rebuilt);
             r = r_down;
         }
-        rebase_topdown(&mut self.undo, r, Replay::BackToFront, lost);
-        rebase_topdown(&mut self.redo, remote.to_vec(), Replay::FrontToBack, lost);
+        rebase_topdown(&mut self.undo, r, Replay::BackToFront, lost, whose);
+        rebase_topdown(&mut self.redo, steps.to_vec(), Replay::FrontToBack, lost, whose);
     }
 
     /// Carry the undo entries over `swap`: the document they are over has
@@ -436,6 +441,16 @@ impl History {
     pub fn swap_redo(&mut self, swap: Swap) {
         swap_topdown(&mut self.redo, swap, Replay::FrontToBack);
     }
+}
+
+/// Whose change the stacks are carried over. A peer's text inside text an
+/// entry deletes stays, since it is not the user's to take away. A host's (an
+/// address filled in for the image the user pasted) belongs to the text it
+/// was put in and goes with it: undo would otherwise leave it behind alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Over {
+    Peer,
+    Host,
 }
 
 /// Which end of a group is over the newest doc state: the entry its replay
@@ -465,6 +480,7 @@ fn rebase_group(
     mut r: Vec<Step>,
     replay: Replay,
     lost: LostTo,
+    whose: Over,
 ) -> (Vec<Entry>, Vec<Step>) {
     let mut entries = group;
     if replay == Replay::BackToFront {
@@ -498,7 +514,7 @@ fn rebase_group(
         set_held(&mut held, &mut rebuilt, &mut r, replay);
         let no_loss = Lost::default();
         let lost = lost_by(&entry).unwrap_or(&no_loss);
-        let entry = rebase_text(entry, &mut r, lost, &mut gone, &mut held);
+        let entry = rebase_text(entry, &mut r, lost, &mut gone, &mut held, whose);
         if !entry.step.is_empty() {
             rebuilt.push(entry);
         }
@@ -533,6 +549,7 @@ fn rebase_text(
     lost: &Lost,
     gone: &mut Units,
     held: &mut Vec<Step>,
+    whose: Over,
 ) -> Entry {
     let Entry {
         step,
@@ -585,6 +602,20 @@ fn rebase_text(
         };
         for (over, before) in overs {
             let Step::Replace(cs) = &entry else { break };
+            // `moved` counts in the entry's deleted text, which has to stay.
+            let inside = match whose {
+                Over::Host if moved.is_empty() => cs.inserts_inside_deletes(&over),
+                _ => Vec::new(),
+            };
+            if !inside.is_empty() {
+                let (outside, take) = over.without_inserted(&inside);
+                let mapped = cs.map(&outside, before);
+                down.push(Step::Replace(outside.map(cs, !before)));
+                let whole = take.compose(&mapped);
+                place = insertion_point(&whole);
+                entry = Step::Replace(whole);
+                continue;
+            }
             let mapped = cs.map(&over, before);
             down.push(Step::Replace(over.map(cs, !before)));
             place = insertion_point(&mapped);
@@ -713,14 +744,14 @@ fn split_insert(cs: &ChangeSet, section: usize, before: usize) -> (ChangeSet, Ch
     (first, rest)
 }
 
-fn rebase_topdown(stack: &mut Vec<Group>, remote: Vec<Step>, replay: Replay, lost: LostTo) {
+fn rebase_topdown(stack: &mut Vec<Group>, remote: Vec<Step>, replay: Replay, lost: LostTo, whose: Over) {
     let old = std::mem::take(stack);
     let mut r = remote;
     let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `r`
     // carries down past everything already unwound above each group.
     for Group { id, steps } in old.into_iter().rev() {
-        let (steps, r_down) = rebase_group(steps, r, replay, lost);
+        let (steps, r_down) = rebase_group(steps, r, replay, lost, whose);
         r = r_down;
         if !steps.is_empty() {
             rebuilt.push(Group { id, steps });
