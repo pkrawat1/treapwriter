@@ -3611,23 +3611,81 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// The lists open right before the top-level block at flat `index`: for
-    /// each indent level the list's kind and how many of its items stand
-    /// before `index`, or `(PARAGRAPH, 0)` where none is open. A view that
-    /// draws only part of a long list numbers its items from this, and
-    /// reading the items themselves would cost it their text. An item ends
-    /// the lists nested deeper than itself, and a list of another kind on
-    /// its own level.
-    pub fn lists_before(&self, index: usize) -> Vec<(BlockKind, usize)> {
+    /// The lists as they stand right before the top-level block at flat
+    /// `index`, by indent level: the kind of the list open there, or
+    /// `PARAGRAPH` where none is, and the number of the last ordered item
+    /// before `index` at that level. A view that draws only part of a long
+    /// list numbers its items from this, and reading the items themselves
+    /// would cost it their text.
+    ///
+    /// A list ends at a block that is not a list item, at an item less deep
+    /// than its own and at one of another kind on its level. An ordered item
+    /// starts a list at 1 or counts on from the one above it, unless its
+    /// start attribute says otherwise: a number sets it, and "continue" goes
+    /// on from the last ordered item at its level wherever that is. A table's
+    /// cells are numbered on their own, so nothing in one counts here.
+    ///
+    /// A number takes a walk back to the start of its list, and further where
+    /// that list continues an earlier one, so only the levels with an open
+    /// ordered list or a bit in `resume` have theirs found. The others read 0.
+    pub fn lists_before(&self, index: usize, resume: u16) -> Vec<(BlockKind, usize)> {
         const LEVELS: usize = 9;
         const CHUNK: usize = 256;
+        #[derive(Clone, Copy)]
+        enum Start {
+            Natural,
+            Continue,
+            At(usize),
+        }
+        // The number of one level's last ordered item, as far as the walk
+        // back has found it: how many items are counted, and whether the next
+        // one has to be in the same list.
+        #[derive(Clone, Copy)]
+        enum Count {
+            Unwanted,
+            Seek(usize),
+            Run(usize),
+            Done(usize),
+        }
+        impl Count {
+            fn end_list(&mut self) {
+                if let Count::Run(n) = *self {
+                    *self = Count::Done(n);
+                }
+            }
+            fn item(&mut self, kind: BlockKind, start: Start) {
+                let n = match *self {
+                    Count::Seek(n) | Count::Run(n) => n,
+                    _ => return,
+                };
+                if kind != ORDERED {
+                    return self.end_list();
+                }
+                *self = match start {
+                    Start::Natural => Count::Run(n + 1),
+                    Start::Continue => Count::Seek(n + 1),
+                    Start::At(first) => Count::Done(first + n),
+                };
+            }
+        }
         let cache = self.structure_cache();
-        let mut open = vec![(PARAGRAPH, 0usize); LEVELS];
+        let mut open = [PARAGRAPH; LEVELS];
+        let mut counts = [Count::Unwanted; LEVELS];
+        for (level, count) in counts.iter_mut().enumerate() {
+            if resume & (1 << level) != 0 {
+                *count = Count::Seek(0);
+            }
+        }
         // Items this deep or deeper belong to lists that ended before
         // `index`.
         let mut ended = LEVELS;
         let mut hi = index.min(self.blocks.len());
-        'walk: while hi > 0 && ended > 0 {
+        while hi > 0
+            && (ended > 0
+                || counts
+                    .iter()
+                    .any(|c| matches!(c, Count::Seek(_) | Count::Run(_))))
+        {
             let lo = hi.saturating_sub(CHUNK);
             let entries = cache.index.range(lo, hi);
             let (Some(first), Some(last)) = (entries.first(), entries.last()) else {
@@ -3637,31 +3695,57 @@ impl Editor {
             self.blocks
                 .each_in_range(first.pos, last.pos + 1, &mut |_, meta| {
                     let level = meta.attrs.get(attr::INDENT).and_then(|v| v.parse().ok());
-                    items.push((meta.kind, level.unwrap_or(0usize).min(LEVELS - 1)));
+                    let start = match meta.attrs.get(attr::START).map(String::as_str) {
+                        Some("continue") => Start::Continue,
+                        Some(n) => match n.parse() {
+                            Ok(n) if n > 0 => Start::At(n),
+                            _ => Start::Natural,
+                        },
+                        None => Start::Natural,
+                    };
+                    items.push((
+                        meta.kind,
+                        level.unwrap_or(0usize).min(LEVELS - 1),
+                        start,
+                    ));
                 });
-            for (entry, &(kind, level)) in entries.iter().zip(&items).rev() {
-                if entry.depth > 0 || !matches!(kind, BULLET | ORDERED | TASK) {
-                    break 'walk;
-                }
-                if level >= ended {
+            for (entry, &(kind, level, start)) in entries.iter().zip(&items).rev() {
+                if entry.depth > 0 {
                     continue;
                 }
-                let (list, count) = &mut open[level];
-                if *count == 0 {
-                    (*list, *count) = (kind, 1);
-                    ended = level + 1;
-                } else if *list == kind {
-                    *count += 1;
-                } else {
-                    ended = level;
+                if !matches!(kind, BULLET | ORDERED | TASK) {
+                    ended = 0;
+                    counts.iter_mut().for_each(Count::end_list);
+                    continue;
                 }
+                if level < ended {
+                    if open[level] == PARAGRAPH {
+                        open[level] = kind;
+                        ended = level + 1;
+                        if kind == ORDERED && matches!(counts[level], Count::Unwanted) {
+                            counts[level] = Count::Seek(0);
+                        }
+                    } else if open[level] != kind {
+                        ended = level;
+                    }
+                }
+                counts[level + 1..].iter_mut().for_each(Count::end_list);
+                counts[level].item(kind, start);
             }
             hi = lo;
         }
-        while open.last().is_some_and(|l| l.1 == 0) {
-            open.pop();
+        let mut lists: Vec<_> = open
+            .into_iter()
+            .zip(counts)
+            .map(|(kind, count)| match count {
+                Count::Unwanted => (kind, 0),
+                Count::Seek(n) | Count::Run(n) | Count::Done(n) => (kind, n),
+            })
+            .collect();
+        while lists.last() == Some(&(PARAGRAPH, 0)) {
+            lists.pop();
         }
-        open
+        lists
     }
 
     /// Index of the last block that opens at or before content position
