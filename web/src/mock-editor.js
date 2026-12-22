@@ -1313,10 +1313,14 @@ export class WgEditor {
   // line touched by [from, to) to `kind` (whole lines, like the real core —
   // see set_block_kind in editor.rs). `author`/`timeMs` are accepted to match
   // the frozen call signature but unused here (see file header: not wired
-  // into undo/redo/changeLog/collab in this mock).
+  // into undo/redo/changeLog/collab in this mock). As in the core, a kind
+  // past the last known one is ignored, and table, row or cell sets
+  // paragraph: only insertTable builds those.
   setBlockKind(from, to, kind, _author, _timeMs) {
     [from, to] = this._clampRange(from, to);
     kind = kind | 0;
+    if (kind < 0 || kind > BLOCK_KINDS.TASK) return;
+    if (kind === BLOCK_KINDS.TABLE || kind === BLOCK_KINDS.ROW || kind === BLOCK_KINDS.CELL) kind = BLOCK_KINDS.PARAGRAPH;
     this._typing = null;
     this._blockSplice = null;
     const l0 = lineIndexOf(this.lineStarts, from);

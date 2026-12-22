@@ -430,6 +430,130 @@ def fuzzed_concurrent_edits_converge_and_render_the_model(ed):
         eq(bad, [], f'seed {seed}: every rendered leaf shows its model text')
 
 
+TABLE, ROW, CELL = 11, 12, 13
+
+
+def call(page, client, js):
+    """Runs `js`, a function of (editor, author, view), as `client`'s own
+    edit: applied to its editor, drawn, and sent like one the view made."""
+    return page.evaluate("""([id, fn]) => {
+      const c = wgc.clients.get(id);
+      const out = (0, eval)(fn)(c.editor, c.author, c.view);
+      c.view.refresh();
+      c.onLocalChange();
+      return out;
+    }""", [client, js])
+
+
+def dom_text(page, client):
+    return page.evaluate("(id) => document.getElementById(id + '-editor').innerText", client)
+
+
+def table_shape(page, client):
+    """What the model holds that no view draws, and each table's depth."""
+    return page.evaluate("""([id, TABLE, ROW, CELL]) => {
+      const e = wgc.clients.get(id).editor;
+      const all = e.blocks(0, e.blockCount());
+      const bad = [];
+      const tables = [];
+      const up = [];
+      all.forEach((b, i) => {
+        up.length = b.depth;
+        const parent = up.length ? all[up[up.length - 1]].kind : null;
+        if (b.kind === TABLE) tables.push(b.depth);
+        if (b.kind === TABLE && parent !== null && parent !== CELL) bad.push('table in a text block');
+        if (b.kind === ROW && parent !== TABLE) bad.push('row outside a table');
+        if (b.kind === CELL && parent !== ROW) bad.push('cell outside a row');
+        if (parent === TABLE && b.kind !== ROW) bad.push('block straight in a table');
+        if (parent === ROW && b.kind !== CELL) bad.push('block straight in a row');
+        up.push(i);
+      });
+      if (!e.tablesValid()) bad.push('tablesValid() is false');
+      return { bad, tables };
+    }""", [client, TABLE, ROW, CELL])
+
+
+# The mock does not send table structure to peers (see its file header), so
+# conflicts between two peers' table edits only exist on the core.
+@test(backends=['wasm'])
+def text_typed_into_a_row_a_peer_deletes_stays_visible_to_both(ed):
+    for deleter_rebases in (False, True):
+        p = open_collab(ed.page, ed.backend, 'latency=50')
+        # A 2x2 table reading W X / Y Z after the last paragraph.
+        call(p, 'alice', """(e, a) => {
+          const at = e.len();
+          e.insertTable(at, 2, 2, a, Date.now());
+          const g = e.tableAt(at + 1);
+          for (let i = 3; i >= 0; i--) e.applyEdit(g.cells[i].pos, g.cells[i].pos, 'WXYZ'[i], a, Date.now(), -1);
+        }""")
+        wait_converged(p)
+        eq(table_shape(p, 'bob'), {'bad': [], 'tables': [0]})
+
+        # Whoever is offline meanwhile is the one who rebases and repairs.
+        away = 'alice' if deleter_rebases else 'bob'
+        p.evaluate("(id) => wgc.setOffline(id, true)", away)
+        call(p, 'alice', """(e, a) => {
+          const t = e.blocks(0, e.blockCount()).find((b) => b.kind === 11);
+          e.tableDeleteRow(t.pos, 0, a, Date.now());
+        }""")
+        place(p, 'bob', 'W', 1)
+        p.keyboard.type('typed', delay=5)
+        assert 'typed' not in dom_text(p, 'alice')
+        # The other one's edit is on the server before this one returns.
+        here = 'bob' if deleter_rebases else 'alice'
+        p.wait_for_function("(id) => wgc.clients.get(id).editor.collabSendable() == null", arg=here, timeout=5000)
+        p.evaluate("(id) => wgc.setOffline(id, false)", away)
+        wait_converged(p)
+
+        for who in ('alice', 'bob'):
+            # Straight in the TABLE the text would be in the model and on
+            # no screen.
+            assert 'typed' in dom_text(p, who), f'{who} does not show the typed text'
+            eq(table_shape(p, who), {'bad': [], 'tables': [0]}, who)
+            # One word in one cell, however many batches it arrived in.
+            shown = [r for r in texts(p, who) if 'typed' in r]
+            eq(shown, ['typed'], f'{who}: the typing stays together')
+            eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.find((r) => r.text === 'typed').el.closest('td') !== null", who),
+               True, f'{who}: in a table cell')
+            # Every leaf the model has is on screen with its text.
+            eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
+        eq(texts(p, 'alice'), texts(p, 'bob'))
+        assert 'W' not in texts(p, 'alice') and 'Y' in texts(p, 'alice')
+
+
+@test(backends=['wasm'])
+def a_table_inserted_on_a_paragraph_a_peer_backspaces_keeps_the_text_above_visible(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=50')
+    # An empty paragraph after the "Each column ..." one.
+    place(p, 'alice', PARA2, None)
+    p.keyboard.press('Enter')
+    wait_converged(p)
+    above = leaf(p, 'bob', PARA2)['text']
+    assert len(above) > 20, above
+    empty = p.evaluate("wgc.clients.get('alice').view.getSelection().head")
+    eq(p.evaluate("(pos) => wgc.clients.get('bob').view.leaves.find((r) => r.start === pos).text", empty), '')
+
+    p.evaluate("wgc.setOffline('bob', true)")
+    # Alice puts a table on the empty paragraph ...
+    p.evaluate("(pos) => { const v = wgc.clients.get('alice').view; v.focus(); v.setSelection(pos, pos); v.insertTable(2, 2); }", empty)
+    # ... while Bob backspaces that paragraph away.
+    p.evaluate("(pos) => { const v = wgc.clients.get('bob').view; v.focus(); v.setSelection(pos, pos); }", empty)
+    p.keyboard.press('Backspace')
+    eq(leaf(p, 'bob', PARA2)['text'], above)
+    p.wait_for_function("wgc.clients.get('alice').editor.collabSendable() == null", timeout=5000)
+    p.evaluate("wgc.setOffline('bob', false)")
+    wait_converged(p)
+
+    for who in ('alice', 'bob'):
+        # Inside the paragraph the table would hide all of its text.
+        assert above in dom_text(p, who), f'{who} lost the paragraph above the table'
+        eq(leaf(p, who, PARA2)['text'], above)
+        eq(table_shape(p, who), {'bad': [], 'tables': [0]}, who)
+        eq(p.evaluate("(id) => document.querySelectorAll('#' + id + '-editor table').length", who), 1)
+        eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
+    eq(texts(p, 'alice'), texts(p, 'bob'))
+
+
 def start_server():
     if not os.path.exists(SERVER):
         env = dict(os.environ, SDKROOT=os.environ.get('SDKROOT', '/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk'))
