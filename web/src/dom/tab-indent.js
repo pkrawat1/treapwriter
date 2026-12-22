@@ -39,10 +39,7 @@ function selectedLineStarts(row, from, to) {
 export function tabIndent(ctx, anchor, head, delta) {
   const from = Math.min(anchor, head);
   const to = Math.max(anchor, head);
-  const leaves = ctx.index.leavesIn(from, to);
-  // Extending a selection down to the next line ends it at that line's
-  // start; the block there is not part of what the user selected.
-  if (leaves.length > 1 && to === leaves[leaves.length - 1].start) leaves.pop();
+  const leaves = ctx.index.blocksIn(from, to);
   const runs = [];
   const tabs = [];
   let run = null;
@@ -62,7 +59,7 @@ export function tabIndent(ctx, anchor, head, delta) {
   withUndoGroup(ctx.editor, () => {
     // Indent levels first: they move no text, so every position above
     // still holds. Then the tabs from the last line up, for the same reason.
-    for (const [a, b] of runs) changed = changeIndent(ctx, a, b, delta) || changed;
+    for (const [a, b] of runs) changed = changeIndent({ ...ctx, whole: true }, a, b, delta) || changed;
     for (let i = tabs.length - 1; i >= 0; i--) {
       if (delta > 0) ctx.editor.applyEdit(tabs[i], tabs[i], '\t', ctx.author, ctx.now(), -1);
       else ctx.editor.applyEdit(tabs[i], tabs[i] + 1, '', ctx.author, ctx.now());

@@ -439,4 +439,13 @@ export class ModelIndex {
     return this.rowsBetween(a.idx, b.idx + 1)
       .filter((r) => r.leaf && (!r.loose || (r.start <= to && r.start + r.len >= from)));
   }
+
+  // The leaves a block command acts on for a selection of [from, to].
+  // Shift+Down from the start of a line ends the selection at the start of
+  // the next one, where nothing of that block looks selected.
+  blocksIn(from, to) {
+    const leaves = this.leavesIn(from, to);
+    if (leaves.length > 1 && to === leaves[leaves.length - 1].start) leaves.pop();
+    return leaves;
+  }
 }

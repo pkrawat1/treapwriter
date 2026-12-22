@@ -1,7 +1,9 @@
 """Requirement 2: beforeinput editing goes through the model."""
 import sys
 
-from harness import test, eq, run
+from harness import test, eq, run, MOD
+
+SMILE = '\U0001F600'
 
 CODE = 8
 MAC = sys.platform == 'darwin'
@@ -636,6 +638,67 @@ def emphasis_rule_keeps_inner_marks_and_stays_out_of_inline_code(ed):
     ed.type('**x** *y*')
     eq(ed.texts()[1], 'see co**x** *y*de', 'asterisks typed inside inline code are content')
     eq(runs(ed, 1), [['see ', 0, {}], ['co**x** *y*de', 8, {}]])
+
+
+@test
+def backspace_right_after_an_autoformat_brings_back_what_was_typed(ed):
+    cases = [('- ', 9, ''), ('1. ', 10, ''), ('# ', 1, ''), ('**b**', 0, 'b'), ('[x] ', 14, ''), (f'**{SMILE}**', 0, SMILE)]
+    for typed, kind, text in cases:
+        fresh(ed, [[0, 'top'], [0, '']])
+        ed.caret('', 0, nth=1)
+        ed.type(typed)
+        eq(ed.leaves()[1][:2], [kind, text], typed)
+        ed.press('Backspace')
+        eq(ed.texts(), ['top', typed], 'the typed characters are back')
+        if ed.backend == 'wasm':  # the mock has no kinds in its undo history
+            eq(ed.leaves()[1][0], 0)
+        r = ed.leaf(typed)
+        eq(ed.sel(), {'anchor': r['start'] + r['len'], 'head': r['start'] + r['len']})
+        eq(ed.dom_sel(), ed.sel())
+        ed.type('z')
+        ed.press('Backspace')
+        ed.press('Backspace')
+        eq(ed.texts(), ['top', typed[:-1]], 'and the next Backspace is a plain one')
+
+
+@test
+def anything_after_an_autoformat_makes_backspace_plain(ed):
+    fresh(ed, [[0, 'top'], [0, '']])
+
+    def bold():
+        ed.js("""(() => {
+          const r = wg.view.leaves[1];
+          wg.editor.applyEdit(r.start, r.start + r.len, '', 1, 0);
+          wg.view.refresh();
+          wg.view.setCaret(wg.view.leaves[1].start);
+        })()""")
+        ed.type('**b**')
+        eq(ed.texts(), ['top', 'b'])
+    bold()
+    ed.type('x')
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', 'b'])
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', ''], 'typing')
+    bold()
+    ed.press('ArrowLeft')
+    ed.page.wait_for_timeout(30)
+    ed.press('ArrowRight')
+    ed.page.wait_for_timeout(30)
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', ''], 'moving the caret away and back')
+    bold()
+    ed.press('Mod+i')
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', ''], 'picking a format')
+    bold()
+    ed.press('Shift+ArrowLeft')
+    ed.press('Backspace')
+    eq(ed.texts(), ['top', ''], 'selecting')
+    bold()
+    ed.press('Delete')
+    ed.press('Mod+Backspace' if MOD == 'Meta' else 'Control+Backspace')
+    eq(ed.texts(), ['top', ''], 'deleting a line or word')
 
 
 if __name__ == '__main__':

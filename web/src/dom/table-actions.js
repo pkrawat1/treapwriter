@@ -2,6 +2,7 @@
 // selection each time so both always act on the cells the user sees.
 import { tableHere } from './table-grid.js';
 import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit } from './table-commands.js';
+import { insertParagraphBeside } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
 
@@ -50,6 +51,22 @@ export function tableActions(view) {
       run: () => runTableEdit(view, (ctx) => toggleHeaderRow(ctx, grid), true),
     },
   ];
+}
+
+// The right-click menu's actions: the bar's, and new lines beside the table.
+// Between two tables, or above one that starts the document, there may be no
+// line to put the caret on and add them from.
+export function tableMenuActions(view) {
+  const actions = tableActions(view);
+  if (!actions) return null;
+  const { grid } = view.cells.state() ?? tableHere(view.editor, view.sel.head);
+  const beside = (below) => () => view._run((ctx) => insertParagraphBeside(ctx, grid, below), 'block');
+  const at = actions.findIndex((a) => a.id === 'delete-row');
+  actions.splice(at, 0,
+    // The mock keeps no line in front of a table on its first one.
+    { id: 'para-above', label: 'Insert paragraph above', disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
+    { id: 'para-below', label: 'Insert paragraph below', run: beside(true) });
+  return actions;
 }
 
 // The action ids and labels in order, for building controls before any

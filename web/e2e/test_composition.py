@@ -435,24 +435,20 @@ def composition_over_a_clicked_atom_replaces_it(ed):
 
 @test
 def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
-    """Arrow keys reach such carets: left from a table's first cell, right
-    from the end of the paragraph above it."""
-    def spots():
-        first = ed.leaf('Name')
-        above = ed.js('(at) => wg.view.leaves.filter((r) => r.start < at).at(-1).start', first['start'])
-        return [(first['start'], ['ArrowLeft']), (above, ['ArrowRight']),
-                (atom(ed, 'image')['start'], ['ArrowLeft'] * 3)]
-    ed.open()
+    """A click beside a table, or a script, can leave such a caret."""
+    spots = ["""root.querySelector(':scope > table')""", """root.querySelector(':scope > table').nextSibling""",
+             """root.querySelector('[data-wg-atom=image]').closest('#editor > *')"""]
     between = 0
-    for k in range(len(spots())):
+    for spot in spots:
         got = []
         for how in ('typed', 'composed'):
             ed.open()
-            pos, keys = spots()[k]
-            ed.select(pos, pos)
-            for key in keys:
-                ed.press(key)
-                ed.page.wait_for_timeout(30)
+            ed.js(f"""(() => {{
+              const root = document.getElementById('editor');
+              wg.view.focus();
+              document.getSelection().collapse(root, [...root.childNodes].indexOf({spot}));
+            }})()""")
+            ed.page.wait_for_timeout(30)
             between += ed.js("document.getSelection().focusNode === document.getElementById('editor')")
             if how == 'typed':
                 ed.type('日')
@@ -463,7 +459,7 @@ def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
             got.append((ed.texts(), ed.sel()))
         assert '日' in ''.join(got[0][0])
         eq(got[1], got[0])
-    assert between >= 4, f'the caret was between blocks only {between} times'
+    eq(between, 6, 'the caret was between blocks each time')
 
 
 def runs(ed, needle):

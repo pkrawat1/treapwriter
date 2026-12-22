@@ -395,12 +395,18 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(clear(s.doc()), clear(before));
   });
 
-  test(`${name}: an empty first line above a table goes without touching the table`, () => {
-    const s = setup(WgEditor, 'x\nlast');
-    insertTableAt(s.ctx, s.end(0), 1, 2);
-    deleteRange(s.ctx, s.at(0), s.end(0));
-    undoable(s, () => deleteForward(s.ctx, s.at(0)));
-    assert.deepEqual(s.shape().map((x) => x[2] > 0), [true, true, false, false]);
+  test(`${name}: an empty line above a table goes only when a line above it stays`, () => {
+    const s = setup(WgEditor, 'x\ny\nlast');
+    insertTableAt(s.ctx, s.end(1), 1, 2);
+    deleteRange(s.ctx, s.at(1), s.end(1));
+    undoable(s, () => deleteForward(s.ctx, s.at(1)));
+    assert.deepEqual(s.shape().map((x) => [x[1], x[2] > 0]), [['x', false], ['', true], ['', true], ['', false], ['last', false]]);
+    const t = setup(WgEditor, 'x\nlast');
+    insertTableAt(t.ctx, t.end(0), 1, 2);
+    deleteRange(t.ctx, t.at(0), t.end(0));
+    const before = t.doc();
+    assert.equal(deleteForward(t.ctx, t.at(0)), null, 'the only place for a caret above the table');
+    assert.deepEqual(t.doc(), before);
   });
 
   test(`${name}: a selection across a table edge clears the cells and deletes the rest`, () => {

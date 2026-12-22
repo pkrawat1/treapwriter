@@ -358,12 +358,13 @@ def context_menu_offers_the_table_ops(ed):
     ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
     labels = ed.js("[...document.querySelectorAll('.wg-table-menu button')].map((b) => b.textContent)")
     want = ['Insert row above', 'Insert row below', 'Insert column left', 'Insert column right',
-            'Delete row', 'Delete column', 'Delete table']
+            'Insert paragraph above', 'Insert paragraph below', 'Delete row', 'Delete column', 'Delete table']
     if ed.backend == 'wasm':
         want += ['Merge cells', 'Split cell']
     eq(labels, want + ['Header row'])
     menu = ed.js("document.querySelector('.wg-table-menu').getBoundingClientRect().toJSON()")
-    assert abs(menu['left'] - x) < 2 and abs(menu['top'] - y) < 2, (menu, x, y)
+    top = y if y + menu['height'] <= 900 else y - menu['height']
+    assert abs(menu['left'] - x) < 2 and abs(menu['top'] - top) < 2, (menu, x, y)
     ed.page.click('.wg-table-menu button:text-is("Insert row below")')
     assert ed.page.is_hidden('.wg-table-menu')
     eq(grid(ed), [['Name', 'Role', 'Notes'], ['b1', 'b2', 'b3'], ['', '', ''], ['c1', 'c2', 'c3']])
@@ -477,6 +478,222 @@ def column_widths_survive_virtualization(ed):
     ed.js("document.getElementById('scroller').scrollTop = 0")
     ed.page.wait_for_function("document.querySelectorAll('#editor table').length === 1")
     assert abs(ed.js(ratio) - 3) < 0.05, ed.js(ratio)
+
+
+# --- moving through a table with the keyboard ---
+
+def lay_out(ed, cells, above='above', below='below', merge=None):
+    """The document `above`, a table of `cells`, `below`. `merge` is
+    [row, col, last row, last col]. No line above or below for None."""
+    ed.open()
+    ed.js("""async ({ cells, above, below, merge }) => {
+      const { editor: e, view: v } = wg;
+      const { insertTableAt, insertText } = await import('./src/dom/commands.js');
+      const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
+      const leaves = () => v.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      const newline = v.model === 'newline';
+      e.load('x\\n' + (below ?? ''), 0);
+      insertTableAt(ctx, leaves()[0].start, cells.length, cells[0].length);
+      cells.flat().forEach((t, i) => t && insertText(ctx, leaves()[1 + i].start, leaves()[1 + i].start, t));
+      const drop = (n) => {
+        const r = leaves()[n];
+        if (newline) e.applyEdit(r.start - 1, r.start + r.len, '', 0, 0);
+        else e.applyEdit(r.start - 1, r.start + r.len + 1, '', 0, 0);
+      };
+      const n = cells.flat().length;
+      drop(n + 1);
+      if (below === null) drop(n + 1);
+      if (merge) e.tableMergeCells(leaves()[1].start, ...merge, 0, 0);
+      if (above === null) drop(0);
+      else {
+        insertText(ctx, leaves()[0].start, leaves()[0].start + 1, above);
+      }
+      e.clearHistory();
+      v.refresh();
+      v.focus();
+    }""", {'cells': cells, 'above': above, 'below': below, 'merge': merge})
+
+
+def at(ed):
+    """[text of the block the caret is in, offset in it]"""
+    return ed.js("""(() => {
+      const s = wg.view.getSelection();
+      const r = wg.view.index.leafAt(s.head);
+      return s.anchor === s.head ? [r.text, s.head - r.start] : [r.text, 'range'];
+    })()""")
+
+
+def walk(ed, key, times):
+    out = []
+    for _ in range(times):
+        ed.press(key)
+        out.append(at(ed))
+    eq(ed.dom_sel(), ed.sel())
+    return out
+
+
+SMILE = '\U0001F600'
+
+
+@test
+def up_and_down_stay_in_the_column(ed):
+    lay_out(ed, [['a1', 'b1', 'c1'], ['a2', f'{SMILE}{SMILE}', 'c2'], ['a3', '', 'c3']], below='below the table is a line')
+    ed.caret('b1', 1)
+    down = walk(ed, 'ArrowDown', 3)
+    # One digit wide lands beside the first emoji, never inside it.
+    assert down[0][0] == f'{SMILE}{SMILE}' and down[0][1] in (0, 2), down
+    eq(down[1], ['', 0])
+    text, off = down[2]
+    eq(text, 'below the table is a line')
+    assert off > 10, f'the caret keeps its x below the table: {off}'
+    up = walk(ed, 'ArrowUp', 4)
+    eq(up, [['', 0], down[0], ['b1', 1], ['above', 5]])
+    # A selection moves from the side the arrow points to.
+    ed.press('ArrowDown')
+    ed.press('Tab')
+    eq(at(ed)[1], 'range')
+    ed.press('ArrowDown')
+    assert at(ed)[1] != 'range' and at(ed)[0] in ('a2', f'{SMILE}{SMILE}', 'c2'), at(ed)
+
+
+@test
+def entering_a_table_keeps_the_column(ed):
+    lay_out(ed, [['a1', 'b1', 'c1'], ['a2', 'b2', 'c2']], above='word ' * 24, below='word ' * 24)
+    for col in 'abc':
+        x, _ = cell_center(ed, f'{col}1')
+        for key, nth, row in (('ArrowDown', 0, 1), ('ArrowUp', 1, 2)):
+            ed.js("""([x, nth]) => {
+              const r = wg.view.leaves.filter((l) => l.text.startsWith('word'))[nth];
+              const box = r.el.getBoundingClientRect();
+              const p = document.caretRangeFromPoint(x, nth ? box.top + 8 : box.bottom - 8);
+              wg.view.focus();
+              wg.view.setCaret(wg.view.domToPos(p.startContainer, p.startOffset));
+            }""", [x - 200 if col == 'c' else x, nth])
+            ed.press(key)
+            want = {'a': 'a', 'b': 'b', 'c': 'b'}[col]
+            got = at(ed)[0]
+            assert got == f'{want}{row}' or col == 'c' and got == f'c{row}', (col, key, got)
+
+
+@test
+def up_and_down_go_line_by_line_inside_a_cell(ed):
+    text = 'one\u2028\u2028two\u2028'
+    lay_out(ed, [['a1', text, 'c1'], ['a2', 'b2', 'c2']])
+    ed.caret('one', 1)
+    down = walk(ed, 'ArrowDown', 4)
+    eq(down[:3], [[text, 4], [text, 6], [text, 9]], 'an empty line is a line too')
+    eq(down[3][0], 'b2')
+    up = walk(ed, 'ArrowUp', 5)
+    eq([t for t, _ in up], [text] * 4 + ['above'])
+    eq(up[0], [text, 9])
+
+
+@test(backends=['wasm'])
+def up_and_down_through_merged_cells(ed):
+    # a1 b1 c1 / a2 [b2 over two columns and two rows] / a3 / a4 b4 c4
+    lay_out(ed, [[f'{c}{r}' for c in 'abc'] for r in range(1, 5)], merge=[1, 1, 2, 2])
+    ed.caret('c1', 1)
+    down = walk(ed, 'ArrowDown', 1)
+    eq(down[0][0][:1], 'b', 'into the merged cell')
+    inside = [t for t, _ in walk(ed, 'ArrowDown', 4)]
+    eq(inside[-1], 'c4', 'out of it in the column the caret came from')
+    ed.press('ArrowUp')
+    assert at(ed)[0] in ('b2', 'c2', 'b3', 'c3'), at(ed)
+    ed.caret('a2', 1)
+    eq([t for t, _ in walk(ed, 'ArrowDown', 2)], ['a3', 'a4'])
+
+
+@test
+def one_arrow_crosses_a_table_edge(ed):
+    lay_out(ed, [['a1', 'b1'], ['a2', f'b{SMILE}']])
+    ed.caret(f'b{SMILE}', 1)
+    eq(walk(ed, 'ArrowRight', 2), [[f'b{SMILE}', 3], ['below', 0]])
+    eq(walk(ed, 'ArrowLeft', 2), [[f'b{SMILE}', 3], [f'b{SMILE}', 1]])
+    ed.caret('a1', 0)
+    eq(walk(ed, 'ArrowLeft', 1), [['above', 5]])
+    eq(walk(ed, 'ArrowRight', 4), [['a1', 0], ['a1', 1], ['a1', 2], ['b1', 0]])
+
+
+@test
+def releasing_a_drag_over_text_keeps_the_cells(ed):
+    ed.open()
+    fill(ed)
+    m = ed.page.mouse
+    m.move(*cell_center(ed, 'Name'))
+    m.down()
+    box = ed.js("[...document.querySelectorAll('#editor td')][1].getBoundingClientRect().toJSON()")
+    m.move(box['left'] + box['width'] * 0.1, box['top'] + box['height'] / 2, steps=5)
+    m.up()
+    ed.page.wait_for_timeout(50)
+    eq(selected(ed), ['Name', 'Role'])
+    if ed.backend == 'wasm':
+        toolbar(ed, 'Merge')
+        eq(grid(ed)[0], ['Name|Role', 'Notes'])
+        ed.press('Mod+z')
+    else:
+        eq(ed.page.is_hidden('.wg-table-toolbar button:text-is("Merge")'), True)
+    # Pressing elsewhere ends it, and the bar no longer offers to merge.
+    m.move(*cell_center(ed, 'b1'))
+    m.down()
+    eq(selected(ed), [])
+    assert ed.page.is_hidden('.wg-table-toolbar button:text-is("Merge")')
+    m.up()
+
+
+@test(backends=['wasm'])
+def enter_above_a_pasted_first_table(ed):
+    # In the mock no line fits in front of a table on the first one.
+    ed.open()
+    ed.press('Mod+a')
+    ed.js("""() => {
+      wg.view.focus();
+      wg.view.setSelection(0, wg.editor.len());
+      const dt = new DataTransfer();
+      dt.setData('text/html', '<table><tr><td colspan="2">a1</td></tr><tr><td>a2</td><td>b2</td></tr></table>');
+      document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""")
+    eq(ed.texts()[:3], ['a1', 'a2', 'b2'])
+    before = ed.texts()
+    ed.caret('a1', 0)
+    ed.press('Enter')
+    eq(ed.texts(), [''] + before)
+    eq([ed.leaves()[0][2], at(ed)], [0, ['', 0]])
+    eq(ed.dom_sel(), ed.sel())
+    # Delete does not take away the only place for a caret up there.
+    ed.press('Delete')
+    ed.press('Backspace')
+    eq(ed.texts(), [''] + before)
+    ed.type('Title')
+    eq(ed.texts(), ['Title'] + before)
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+
+
+@test
+def down_from_a_table_that_ends_the_document_adds_a_line(ed):
+    lay_out(ed, [['a1', 'b1'], ['a2', 'b2']], below=None)
+    eq(ed.texts(), ['above', 'a1', 'b1', 'a2', 'b2'])
+    ed.caret('a1', 1)
+    ed.press('ArrowDown')
+    eq(len(ed.texts()), 5, 'not from another row')
+    ed.press('ArrowDown')
+    eq([ed.texts()[-1], ed.leaves()[-1][2], at(ed)], ['', 0, ['', 0]])
+    ed.type('after')
+    eq(ed.texts(), ['above', 'a1', 'b1', 'a2', 'b2', 'after'])
+
+
+@test
+def the_menu_adds_paragraphs_beside_the_table(ed):
+    lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
+    for label, typed in (('Insert paragraph above', 'over'), ('Insert paragraph below', 'under')):
+        ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
+        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        ed.type(typed)
+    eq(ed.texts(), ['above', 'over', 'a1', 'b1', 'a2', 'b2', 'under', 'below'])
+    for _ in range(4):
+        ed.press('Mod+z')
+    eq(ed.texts(), ['above', 'a1', 'b1', 'a2', 'b2', 'below'])
 
 
 # --- collaboration (dom-collab.html, in-page hub) ---

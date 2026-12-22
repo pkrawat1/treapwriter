@@ -2,7 +2,7 @@
 // their long labels, at the pointer. A right click outside the cell
 // selection first puts the caret in the clicked cell, so the menu acts on
 // the cell under the pointer, as in Google Docs and Word.
-import { tableActions } from './table-actions.js';
+import { tableMenuActions } from './table-actions.js';
 
 export class TableMenu {
   constructor(host) {
@@ -103,7 +103,7 @@ export class TableMenu {
     const view = this.host.view;
     view.getSelection();
     if (!keyboard && !(view.cells.active && view.cells.covers(td))) this._caretInto(view, td, e);
-    const actions = tableActions(view);
+    const actions = tableMenuActions(view);
     if (!actions) return;
     const doc = this.el.ownerDocument;
     this.el.textContent = '';

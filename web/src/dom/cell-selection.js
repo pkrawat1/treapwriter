@@ -13,8 +13,8 @@
 // head cell, so code that only knows text ranges still sees the cells. When
 // view.sel moves away from that mirror (a click, an edit, undo), the cell
 // selection is over.
-import { cellHolding, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
-import { insertText, marksAllOn } from './commands.js';
+import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
+import { insertText, marksAllOn, insertParagraphBeside, graphemeStops } from './commands.js';
 import { clearCells, cellAfter } from './table-commands.js';
 import { withUndoGroup } from '../undo-group.js';
 import { tableRectToClipIR } from '../clipboard-paste.js';
@@ -23,7 +23,18 @@ import { CELL, SOFT_BREAK } from './model.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 const DELETES = /^delete/;
+const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+// Characters of a block looked at for the caret spot at some x on its first
+// or last line; no visual line is longer.
+const LINE_CHARS = 1000;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
+
+// Whether two caret boxes sit on one visual line. Text sizes differ within a
+// line, so neither their tops nor their bottoms need to agree.
+function sameLine(a, b) {
+  const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return overlap > 0.5 * Math.min(a.height, b.height);
+}
 
 export class CellSelection {
   constructor(view) {
@@ -33,6 +44,10 @@ export class CellSelection {
     this._mirrored = null;
     this._painted = new Set();
     this._drag = null;
+    // The x Up and Down aim for, which a run of presses keeps past short
+    // lines: {x from the root's left, len of the document it was taken in,
+    // at: where the last press put the caret, null if the browser moved it}.
+    this._goal = null;
   }
 
   get active() {
@@ -93,16 +108,22 @@ export class CellSelection {
     if (!st) return this.paint();
     this._mirror(st, true);
     this.paint(st);
-    if (remember) this._rememberAfter();
+    if (remember) this.rememberAfter();
     this.view.onSelectionChange(this.view.getSelection());
     return st;
   }
 
+  // The text range of each selected cell, or null without a cell selection.
+  ranges() {
+    const st = this.state();
+    return st && st.cells.map((c) => ({ ...cellContent(this.view.index, c), whole: true }));
+  }
+
   // Marks the history entry just recorded as ending in this cell selection,
   // so redo restores the cells and not the caret the command left.
-  _rememberAfter() {
+  rememberAfter() {
     const { last } = this.view.history;
-    if (last) last.after = { ...this.view.sel, cells: true };
+    if (last && this.state()) last.after = { ...this.view.sel, cells: true };
   }
 
   // Undo and redo hand back the text range a cell selection mirrors,
@@ -117,6 +138,7 @@ export class CellSelection {
   }
 
   drop() {
+    this._goal = null;
     if (this.active) this._clear();
   }
 
@@ -174,7 +196,10 @@ export class CellSelection {
     const mod = e.metaKey || e.ctrlKey;
     const dir = ARROWS[e.key];
     const st = this.state();
+    const plain = dir && !e.shiftKey && !mod && !e.altKey;
+    if (st || !plain || dir === 'left' || dir === 'right') this._goal = null;
     if (!st) {
+      if (plain) return dir === 'up' || dir === 'down' ? this._moveVertically(dir === 'up') : this._moveSideways(dir === 'right');
       if (dir && e.shiftKey && !mod && !e.altKey) return this._extendOutOfCell(dir);
       return false;
     }
@@ -237,15 +262,165 @@ export class CellSelection {
     const leaf = v._leafRowAt(pos);
     if (!leaf?.el) return false;
     if (up ? leaf.start > content.from : leaf.start + leaf.len < content.to) return false;
+    const caret = this._caretBox(pos);
+    const edge = this._caretBox(up ? leaf.start : leaf.start + leaf.len);
+    return Boolean(caret && edge) && sameLine(caret, edge);
+  }
+
+  // Where a caret at `pos` is drawn, or null when it is not rendered.
+  _caretBox(pos) {
+    const v = this.view;
     const p = v.posToDom(pos);
-    if (!p) return false;
+    if (!p) return null;
     const range = v.doc.createRange();
     range.setStart(p.node, p.offset);
     range.collapse(true);
-    const caret = range.getClientRects()[0];
-    if (!caret) return true;
-    const box = leaf.el.getBoundingClientRect();
-    return up ? caret.top - box.top < caret.height * 0.75 : box.bottom - caret.bottom < caret.height * 0.75;
+    let box = range.getClientRects()[0];
+    // Chrome has no box for a caret on an empty line. The line break that
+    // ends the line has one, and on the last line its filler <br>.
+    if (!box && p.node.nodeType === 3 && p.offset < p.node.length) {
+      range.setEnd(p.node, p.offset + 1);
+      box = range.getClientRects()[0];
+    }
+    if (box) return box;
+    const el = v._leafRowAt(pos).el;
+    return (el.querySelector('br') ?? el).getBoundingClientRect();
+  }
+
+  // --- plain arrows out of a cell. The browser moves the caret through a
+  // table in document order, so Up and Down would go sideways, and it stops
+  // twice at a table's edge.
+
+  // Left or Right at the end of a block in or beside a table. True when
+  // handled.
+  _moveSideways(forward) {
+    const v = this.view;
+    v._syncSelFromDom();
+    const { anchor, head } = v.sel;
+    const leaf = anchor === head ? v._leafRowAt(head) : null;
+    if (!leaf || head !== (forward ? leaf.start + leaf.len : leaf.start)) return false;
+    // Arrows follow what is on screen, so Right may well be backward here.
+    if (RTL.test(leaf.text)) return false;
+    const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
+    if (leaf.depth === 0 && !(next?.depth > 0)) return false;
+    if (next) v.setCaret(forward ? next.start : next.start + next.len);
+    return true;
+  }
+
+  // Up or Down from the first or last line of a block in or beside a table:
+  // to the cell above or below at the same x, or into or out of the table.
+  // True when handled.
+  _moveVertically(up) {
+    const v = this.view;
+    const { index, editor } = v;
+    v._syncSelFromDom();
+    const pos = up ? Math.min(v.sel.anchor, v.sel.head) : Math.max(v.sel.anchor, v.sel.head);
+    const len = editor.len();
+    if (this._goal?.len !== len) {
+      const box = this._caretBox(pos);
+      this._goal = box && { x: box.left - v.root.getBoundingClientRect().left, len, at: null };
+    }
+    const goal = this._goal;
+    const leaf = v._leafRowAt(pos);
+    if (!goal || !leaf || typeof editor.tableAt !== 'function') return false;
+    const grid = leaf.depth > 0 ? editor.tableAt(pos) : null;
+    const cell = grid && cellHolding(grid, pos);
+    const block = cell ? cellContent(index, cell) : { from: leaf.start, to: leaf.start + leaf.len };
+    if (!this._onEdgeLine(pos, block, up)) return false;
+    const beyond = () => (up ? index.prevLeaf(leaf) : index.nextLeaf(leaf));
+    const target = cell ? this._leafBeyondCell(grid, cell, up, goal.x) : this._leafAtX(beyond(), up, goal.x);
+    if (!cell) {
+      // The browser moves between plain blocks, unless this one was reached
+      // from a table: it would aim for the caret's own x and not the goal's.
+      if (!target || (target.depth === 0 && (goal.at !== pos || target.atom))) return false;
+    }
+    if (target) this._caretAtX(target, goal.x, up);
+    // A table that ends the document leaves no place to go on typing.
+    else if (!up) {
+      let top = grid;
+      while (index.rowAt(top.index).depth > 0) top = editor.tableAt(top.open - 1);
+      v._run((ctx) => insertParagraphBeside(ctx, top, true), 'block');
+    }
+    this._goal = goal.len === editor.len() ? { ...goal, at: v.sel.head } : null;
+    return true;
+  }
+
+  // The leaf Up or Down goes to from the edge of `cell`: in the cell above
+  // or below, else outside the table. Null at the document's edge.
+  _leafBeyondCell(grid, cell, up, x) {
+    const { editor, index } = this.view;
+    const next = this._cellAtX(grid, up ? cell.row - 1 : cell.row + cell.rowspan, up, cell.col, cell.col + cell.colspan - 1, x);
+    if (next) return this._edgeLeaf(next, up);
+    const edge = this._edgeLeaf(up ? grid.cells[0] : grid.cells[grid.cells.length - 1], !up);
+    const target = up ? index.prevLeaf(edge) : index.nextLeaf(edge);
+    // A nested table at the edge of its cell: on from the outer cell.
+    const outer = index.rowAt(grid.index).depth > 0 ? editor.tableAt(grid.open - 1) : null;
+    const around = outer && cellHolding(outer, grid.open);
+    if (around && (!target || target.start < around.open || target.start > around.close)) {
+      return this._leafBeyondCell(outer, around, up, x);
+    }
+    return around ? target : this._leafAtX(target, up, x);
+  }
+
+  // `leaf`, reached from outside its table, or the one at `x` in the same
+  // row of that table.
+  _leafAtX(leaf, up, x) {
+    const grid = leaf?.depth > 0 ? this.view.editor.tableAt(leaf.start) : null;
+    const cell = grid && this._cellAtX(grid, up ? grid.rows.length - 1 : 0, up, 0, grid.width - 1, x);
+    return cell ? this._edgeLeaf(cell, up) : leaf;
+  }
+
+  // The first or, with `last`, the last leaf in `cell`.
+  _edgeLeaf(cell, last) {
+    const { index } = this.view;
+    const c = cellContent(index, cell);
+    return index.leafAt(last ? c.to : c.from);
+  }
+
+  // The cell at `x` among columns [left, right] of `row`, or of the nearest
+  // row beyond it that has one there.
+  _cellAtX(grid, row, up, left, right, x) {
+    const v = this.view;
+    const at = v.root.getBoundingClientRect().left + x;
+    for (let r = row; r >= 0 && r < grid.rows.length; r += up ? -1 : 1) {
+      const cells = new Set();
+      for (let c = left; c <= right; c++) cells.add(cellAtSlot(grid, r, c));
+      cells.delete(null);
+      let best = null;
+      let off = Infinity;
+      for (const cell of cells) {
+        const box = cells.size > 1 && v.rows.find((e) => !e.leaf && !e.spacer && e.idx === cell.index)?.el?.getBoundingClientRect();
+        const d = box ? Math.max(0, box.left - at, at - box.right) : 0;
+        if (d < off) [best, off] = [cell, d];
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  // Puts the caret at `x` on the first line of `leaf`, or with `last` on its
+  // last line.
+  _caretAtX(leaf, x, last) {
+    const v = this.view;
+    const from = last ? Math.max(0, leaf.len - LINE_CHARS) : 0;
+    // Nothing to measure before the blocks around it are in the DOM.
+    v.sel = { anchor: leaf.start, head: leaf.start };
+    v._ensureRendered();
+    const at = v.root.getBoundingClientRect().left + x;
+    const stops = leaf.atom ? [0] : graphemeStops(leaf.text.slice(from, from + LINE_CHARS));
+    if (last) stops.reverse();
+    let line = null;
+    let best = stops[0];
+    let off = Infinity;
+    for (const stop of stops) {
+      const box = this._caretBox(leaf.start + from + stop);
+      if (!box) break;
+      line ??= box;
+      if (!sameLine(line, box)) break;
+      const d = Math.abs(box.left - at);
+      if (d < off) [best, off] = [stop, d];
+    }
+    v.setCaret(leaf.start + from + best);
   }
 
   // beforeinput, before the view's handling. True when handled; otherwise
@@ -310,12 +485,13 @@ export class CellSelection {
     if (!ranges.length) return true;
     const on = !ranges.every((r) => marksAllOn(v.index, r.from, r.to, bit));
     const sel = { ...v.sel };
-    v._run((ctx) => {
+    const done = v._run((ctx) => {
       withUndoGroup(ctx.editor, () => {
         for (const r of ranges) ctx.editor.toggleMark(r.from, r.to, bit, on, ctx.author, ctx.now());
       });
       return sel;
     }, 'mark');
+    if (done) this.rememberAfter();
     return true;
   }
 
@@ -373,7 +549,10 @@ export class CellSelection {
         return true;
       }
     }
+    const cleared = this.active;
     this.drop();
+    // The table bar offers what the cells allowed until it hears of this.
+    if (cleared) v.onSelectionChange(v.getSelection());
     if (!td || e.detail > 1) return false;
     this._startDrag(td);
     return false;
@@ -409,17 +588,20 @@ export class CellSelection {
   _endDrag() {
     const d = this._drag;
     if (!d) return;
+    // The browser kept extending its own selection under ours while the
+    // button was down. Read ours before the drag is over, when view.sel
+    // moving away from it would end it, and put it back.
+    const wasActive = this.active;
+    const st = this.state();
     this._drag = null;
     const doc = this.view.doc;
     doc.removeEventListener('mousemove', d.move);
     doc.removeEventListener('mouseup', d.up);
-    // The browser kept extending its own selection under ours while the
-    // button was down; put ours back.
-    const st = this.active ? this.state() : null;
     if (st) {
       this._mirror(st, true);
       this.paint(st);
     }
+    if (wasActive) this.view.onSelectionChange(this.view.getSelection());
   }
 
   // selectionchange moved view.sel: a click or a native caret move.

@@ -8,16 +8,18 @@ import { BULLET, ORDERED, CODE, isListKind } from './model.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import {
-  setBlockAttrIn, changeIndent, toggleList, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
+  setBlockAttrIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
 } from './format-commands.js';
-import { exitCode } from './commands.js';
+import { exitCode, overRanges } from './commands.js';
 
 const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
 
-// Runs a ctx-level format command over the selection and keeps the
-// selection where it was.
-function runFormat(view, fn, kind = 'format') {
-  return view.command((ctx, from, to, sel) => (fn(ctx, from, to) ? sel : null), kind);
+// Runs a ctx-level format command over the selection, cell by cell when
+// cells are selected, and keeps the selection where it was.
+export function runFormat(view, fn, kind = 'format') {
+  const done = view.command((ctx, from, to, sel) => (overRanges(ctx, view.selectionRanges(), fn) ? sel : null), kind);
+  if (done) view.cells.rememberAfter();
+  return done;
 }
 
 const EXCLUSIVE = { [MARK_SUB]: MARK_SUP, [MARK_SUP]: MARK_SUB };
@@ -46,7 +48,11 @@ export function indent(view, delta) {
 }
 
 export function toggleListKind(view, kind) {
-  runFormat(view, (ctx, from, to) => toggleList(ctx, from, to, kind), 'block');
+  // On or off for the whole selection, or cells that differ would swap.
+  const { index } = view;
+  const states = view.selectionRanges().map((r) => allOfKind({ index, whole: r.whole }, r.from, r.to, kind));
+  const off = states.includes(true) && !states.includes(false);
+  runFormat(view, (ctx, from, to) => toggleList(ctx, from, to, kind, off), 'block');
   return true;
 }
 
@@ -104,7 +110,7 @@ function listTab(view, delta) {
   const { anchor, head } = view.getSelection();
   const from = Math.min(anchor, head);
   const to = Math.max(anchor, head);
-  if (!view.index.leavesIn(from, to).some((r) => isListKind(r.kind))) return false;
+  if (!view.index.blocksIn(from, to).some((r) => isListKind(r.kind))) return false;
   runFormat(view, (ctx, a, b) => changeIndent(ctx, a, b, delta, true), 'block');
   return true;
 }

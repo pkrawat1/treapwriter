@@ -435,7 +435,7 @@ export class FormatToolbar {
     const view = this.view;
     if (!view) return;
     const marks = view.activeMarks();
-    const st = formatState(view.index, view.editor, view.getSelection(), view.stickyAttrs);
+    const st = formatState(view.index, view.editor, view.getSelection(), view.stickyAttrs, view.selectionRanges());
     const press = (b, on) => {
       if (!b) return;
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
