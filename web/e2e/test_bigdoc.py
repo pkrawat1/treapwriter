@@ -124,6 +124,20 @@ def doc_end_and_start_keys(ed):
     eq(ed.sel()['head'], first['start'])
 
 
+@test
+def selecting_to_either_end_of_a_big_document(ed):
+    load_big(ed)
+    ed.js("""(() => { const l = wg.view.leaves[5]; wg.view.focus(); wg.view.setCaret(l.start + 1); })()""")
+    at = ed.sel()['head']
+    ed.press('Meta+Shift+ArrowDown' if MAC else 'Control+Shift+End')
+    wait_frames(ed)
+    eq(ed.sel(), {'anchor': at, 'head': ed.js('(() => { const l = wg.view.index.lastLeaf(); return l.start + l.len; })()')})
+    eq(ed.js('wg.view.leaves.at(-1).idx === wg.view.index.lastLeaf().idx'), True, 'the end is on screen')
+    ed.press('Meta+Shift+ArrowUp' if MAC else 'Control+Shift+Home')
+    wait_frames(ed)
+    eq(ed.sel(), {'anchor': at, 'head': ed.js('wg.view.index.firstLeaf().start')})
+
+
 def to_middle(ed):
     """Scrolls the big document to its middle, as a drag of the scrollbar does."""
     load_big(ed)

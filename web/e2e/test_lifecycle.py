@@ -281,7 +281,7 @@ def a_destroyed_view_does_nothing(ed):
       const { view: v, editor, root } = last;
       const before = editor.docHash();
       v.focus(); v.setSelection(1, 3); v.setCaret(2); v.selectAll(); v.refresh(); v.notifyChange(); v.setReadOnly(true); v.destroy();
-      v.setBlockKind(1); v.insertTable(2, 2);
+      v.setBlockKind(1); v.insertTable(2, 2); v.applyUntracked((e) => e.load('gone', 0));
       const results = [v.toggleMark(1), v.undo(), v.redo(), v.canUndo(), v.canRedo(), v.activeMarks(), v.tableOp('insertRow'),
         v.tableAtSelection(), v.posToDom(1), v.command(() => { throw new Error('ran'); }), v.applyRemote(null, false, [4, 5])];
       let ran = 0;

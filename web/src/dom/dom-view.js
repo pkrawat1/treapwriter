@@ -47,7 +47,7 @@ const FORWARD_DELETES = new Set(['deleteContentForward', 'deleteWordForward', 'd
 const RANGE_DELETES = new Set(['deleteByCut', 'deleteContent', 'deleteEntireSoftLine']);
 const DATA_INSERTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromYank', 'insertFromPasteAsQuotation']);
 const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatUnderline: MARK_UNDERLINE };
-const NAV_KEY = /^(Shift-)?(Mod-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
+const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
 
 export class DomView {
   // `opts.readOnly` starts the view read-only (see setReadOnly). `opts.keymap`
@@ -305,6 +305,7 @@ export class DomView {
   // it changed, read back from the core's change feed. `edit` may make any
   // number of core calls.
   applyUntracked(edit) {
+    if (this._destroyed) return;
     this._flushComposition();
     this._syncSelFromDom();
     const editor = this.editor;
@@ -357,7 +358,7 @@ export class DomView {
       if (value === null) root.removeAttribute(name);
       else root.setAttribute(name, value);
     }
-    root.classList.remove('wg-dom', 'wg-cellsel');
+    root.classList.remove('wg-dom', 'wg-cellsel', 'wg-focused');
     root.textContent = '';
     this.rows = [];
     this.leaves = [];
@@ -550,7 +551,7 @@ export class DomView {
   // Puts the caret back where it was before focus came from elsewhere, and
   // the window with it: the browser scrolled to where it put the caret.
   _recoverCaret() {
-    if (!this._caretLost) return;
+    if (!this._caretLost || this._destroyed) return;
     this._caretLost = false;
     const ds = this.doc.getSelection();
     const last = this._lastDomSel;
@@ -1885,8 +1886,8 @@ export class DomView {
   // outright: the blocks there are usually not rendered. True when handled.
   _prepareNavigation(combo) {
     this._syncSelFromDom();
-    const extend = combo.startsWith('Shift-');
-    const docEdge = /Mod-(Home|End)$/.test(combo) || (isMac() && /Mod-Arrow(Up|Down)$/.test(combo));
+    const extend = combo.includes('Shift-');
+    const docEdge = /Mod-(Shift-)?(Home|End)$/.test(combo) || (isMac() && /Mod-(Shift-)?Arrow(Up|Down)$/.test(combo));
     if (docEdge) {
       const toEnd = /End|Down/.test(combo);
       const target = toEnd ? this.index.lastLeaf() : this.index.firstLeaf();
