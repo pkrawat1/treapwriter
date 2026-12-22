@@ -10,6 +10,10 @@ import {
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
+import {
+  suggestInsertText, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
+  suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside,
+} from './suggest.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -212,9 +216,10 @@ export function clearRange(ctx, from, to) {
 
 // --- formatting of the next typed text
 
-// A link or comment marks particular text; colours, fonts and marks carry on.
+// A link, a comment or a suggested deletion marks particular text; colours,
+// fonts and marks carry on.
 function lasting(attrs) {
-  const { link, comment, ...rest } = attrs ?? {};
+  const { link, comment, del, ...rest } = attrs ?? {};
   return rest;
 }
 
@@ -284,6 +289,7 @@ export function pendingFormat(editor, pos, format) {
 // range looks like the start of what it replaces, and at a caret the core
 // inherits as typing would.
 export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
+  if (ctx.suggest) return suggestInsertText(ctx, from, to, text, marks, attrs);
   const { index } = ctx;
   if (!text) return deleteRange(ctx, from, to);
   if (from > to) [from, to] = [to, from];
@@ -317,6 +323,7 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
 }
 
 export function deleteRange(ctx, from, to) {
+  if (ctx.suggest) return suggestDeleteRange(ctx, from, to);
   const { index } = ctx;
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(index, from, to);
@@ -345,6 +352,7 @@ function deleteText(ctx, leaf, from, to, pos) {
 // clusters, words and visual lines. A line's range can run into the next
 // block, so it is cut to this one.
 export function deleteBackward(ctx, pos, hint = null) {
+  if (ctx.suggest) return suggestDeleteBackward(ctx, pos, hint);
   const { index, editor } = ctx;
   const leaf = index.leafAt(pos);
   if (!leaf) return null;
@@ -410,6 +418,7 @@ export function deleteBackward(ctx, pos, hint = null) {
 }
 
 export function deleteForward(ctx, pos, hint = null) {
+  if (ctx.suggest) return suggestDeleteForward(ctx, pos, hint);
   const { index } = ctx;
   const leaf = index.leafAt(pos);
   if (!leaf) return null;
@@ -452,6 +461,7 @@ export function deleteForward(ctx, pos, hint = null) {
 // At the very start of a table with no line above it, Enter makes that line,
 // as in Word: nothing else can put a caret there.
 export function splitBlock(ctx, from, to) {
+  if (ctx.suggest) return suggestSplitBlock(ctx, from, to);
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   [from, to] = expandAtoms(index, from, to);
@@ -617,6 +627,7 @@ export function selectedBlocks(ctx, from, to) {
 }
 
 export function softBreak(ctx, from, to) {
+  if (ctx.suggest) return suggestSoftBreak(ctx, from, to);
   if (from > to) [from, to] = [to, from];
   const { index } = ctx;
   const leaf = index.leafAt(from);
@@ -703,6 +714,7 @@ export function toggleMarkRange(ctx, from, to, bit) {
 // nested inside it (the core nests a table inserted mid-paragraph), with an
 // empty paragraph after it so there is always somewhere to type below.
 export function insertTableAt(ctx, pos, rows, cols) {
+  if (ctx.suggest) return suggestInsertTable(ctx, pos, rows, cols);
   const { editor, index } = ctx;
   return withUndoGroup(editor, () => {
     let leaf = index.leafAt(pos);
@@ -744,6 +756,7 @@ function opensContainer(index, grid) {
 // An empty paragraph right above or below the table `grid` describes, with
 // the caret in it, or null when the editor cannot make one there.
 export function insertParagraphBeside(ctx, grid, below) {
+  if (ctx.suggest) return suggestParagraphBeside(ctx, grid, below);
   const { editor, index, author } = ctx;
   return withUndoGroup(editor, () => {
     if (!below && opensContainer(index, grid)) {
@@ -795,6 +808,7 @@ function lineAboveTable(ctx, pos) {
 // block separator, which is the mock's; the core's is two, so this walks
 // with the separator width the edit actually produced.
 export function pasteBlocks(ctx, from, to, blocks) {
+  if (ctx.suggest) return suggestPasteBlocks(ctx, from, to, blocks);
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   if (!blocks.length) return null;
@@ -873,5 +887,8 @@ export function rangeToIR(index, from, to) {
   }
   return out;
 }
+
+// What suggest.js builds the suggested forms of the commands above from.
+export const internals = { replace, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
 
 export { blockModelOf };

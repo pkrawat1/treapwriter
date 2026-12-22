@@ -1,0 +1,976 @@
+// Suggestion mode (track changes) for the DOM view, without any DOM.
+//
+// A suggestion is ordinary attributes in the document, so collaboration,
+// undo, snapshots and the server carry it like any other formatting. With
+// V = '<id>:<author>:<time36>':
+//
+//   mark attr  ins=V        text suggested for insertion
+//   mark attr  del=V        text suggested for deletion, still in the document
+//   block attr sug=split:V  this block was made by a suggested Enter
+//   block attr sug=join:V   this block is suggested to merge into the one before
+//   block attr sug=ins:V    a suggested new image, formula or table
+//   block attr sug=del:V    an image, formula or table suggested for removal
+//
+// In suggest mode the view's command context carries `suggest: { author,
+// time }` and the commands in commands.js hand over to the functions here.
+// Mark toggles, block kinds, block attributes and table structure are not
+// tracked: they apply directly, as do a host's own edits (applyUntracked).
+// Accepting and rejecting are ordinary edits in one undo group.
+import { withUndoGroup } from '../undo-group.js';
+import { fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind } from './model.js';
+import { suggestionValid } from '../format-attrs.js';
+import { indentOf } from './format.js';
+import { Pacer, NEVER, runSliced, drain } from './sliced.js';
+import * as commands from './commands.js';
+
+const caretAt = (pos) => ({ anchor: pos, head: pos });
+const endOf = (row) => row.start + row.len;
+const OPS = ['ins', 'del', 'split', 'join'];
+
+// `<id>:<author>:<time36>` as { id, author, time, value }, or null for a
+// value the core would have refused. Peers' values are untrusted.
+export function parseSuggestion(value) {
+  if (typeof value !== 'string' || !suggestionValid(value)) return null;
+  const [id, author, time] = value.split(':');
+  return { id, author: Number(author), time: parseInt(time, 36), value };
+}
+
+// A block's `sug` attribute as { op, id, author, time, value }, or null.
+export function parseBlockSuggestion(value) {
+  if (typeof value !== 'string') return null;
+  const at = value.indexOf(':');
+  const op = value.slice(0, at);
+  if (!OPS.includes(op)) return null;
+  const s = parseSuggestion(value.slice(at + 1));
+  return s && { ...s, op };
+}
+
+export function newSuggestionId() {
+  return `s${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// What the view puts in a command context in suggest mode.
+export function suggestContext(author, time) {
+  return { author: Number(author) >>> 0, time };
+}
+
+const plainCtx = (ctx) => ({ ...ctx, suggest: null });
+
+function mint(ctx) {
+  const { author, time, newId = newSuggestionId } = ctx.suggest;
+  return `${newId()}:${author}:${Math.max(0, Math.floor(time)).toString(36)}`;
+}
+
+function attrsAtOff(leaf, off) {
+  if (!leaf || leaf.atom || off < 0 || off >= leaf.len) return null;
+  let end = 0;
+  for (const sp of leaf.spans) {
+    end += sp[0];
+    if (off < end) return sp[3] ?? null;
+  }
+  return null;
+}
+
+// The leaf right before or after `row` among its siblings, or null: a join
+// only ever happens between two of those.
+function siblingBefore(index, row) {
+  const r = row.idx > 0 ? index.rowAt(row.idx - 1) : null;
+  return r && r.leaf && r.depth === row.depth ? r : null;
+}
+
+function siblingAfter(index, row) {
+  const r = index.rowAt(row.idx + 1);
+  return r && r.leaf && r.depth === row.depth ? r : null;
+}
+
+// Whether `row` can merge into `prev`, the leaf before it. Text joined to
+// an image or formula would turn it back into its source text, so one of
+// the two has to be empty then.
+const canJoin = (prev, row) => Boolean(prev) && (!prev.atom || row.len === 0) && (!row.atom || prev.len === 0);
+
+// The suggestion a change to [from, to) joins: one of this author's that
+// touches the range, so a sentence typed with a pause, or a word struck and
+// then retyped, stays one suggestion. Otherwise a new one.
+function valueNear(ctx, from, to, order = ['ins', 'del']) {
+  const { index } = ctx;
+  const me = ctx.suggest.author;
+  const own = (p) => (p && p.author === me ? p.value : null);
+  const a = index.leafAt(from);
+  const b = to === from ? a : index.leafAt(to);
+  const left = a && from > a.start ? attrsAtOff(a, from - a.start - 1) : null;
+  const right = b && to < endOf(b) ? attrsAtOff(b, to - b.start) : null;
+  for (const key of order) {
+    for (const side of [left, right]) {
+      const v = own(parseSuggestion(side?.[key]));
+      if (v) return v;
+    }
+  }
+  if (a && !a.loose && from === a.start) {
+    const v = own(parseBlockSuggestion(a.attrs.sug));
+    if (v) return v;
+  }
+  if (b && !b.loose && to === endOf(b)) {
+    const next = siblingAfter(index, b);
+    const v = next && own(parseBlockSuggestion(next.attrs.sug));
+    if (v) return v;
+  }
+  return mint(ctx);
+}
+
+function setBlockSug(ctx, pos, value) {
+  ctx.editor.setBlockAttr(pos, pos, 'sug', value, ctx.author, ctx.now());
+}
+
+// Takes the whole block `row` out, leaving its neighbours as they are, and
+// returns how many units went. A block with no sibling to hand its place to
+// (the only one in a cell) is emptied instead.
+function removeBlock(ctx, row) {
+  const { editor, index } = ctx;
+  const { replace, dropUpTo, applyEdits } = commands.internals;
+  const before = editor.len();
+  const next = siblingAfter(index, row);
+  const prev = next ? null : siblingBefore(index, row);
+  if (next) applyEdits(ctx, [dropUpTo(index, row, next)]);
+  else if (prev) replace(ctx, endOf(prev), endOf(row), '');
+  else {
+    if (row.len) replace(ctx, row.start, endOf(row), '');
+    if (row.attrs.sug != null) setBlockSug(ctx, row.start, null);
+  }
+  return before - editor.len();
+}
+
+// --- the delete rule
+
+// Strikes [s, e) of text leaf `row`: text already struck is left, this
+// author's own suggested text really goes, the rest gets del=V. Returns the
+// units removed.
+function strikeText(ctx, row, s, e, V, out) {
+  const { editor, author } = ctx;
+  const me = ctx.suggest.author;
+  const acts = [];
+  let off = row.start;
+  for (const [len, , , attrs] of row.spans) {
+    const a = Math.max(off, s);
+    const b = Math.min(off + len, e, endOf(row));
+    off += len;
+    if (b <= a) continue;
+    const ins = parseSuggestion(attrs?.ins);
+    // Struck text is as good as gone already, whoever suggested adding it.
+    const kind = attrs?.del ? 'skip' : ins && ins.author === me ? 'cut' : 'mark';
+    const last = acts[acts.length - 1];
+    if (last && last.kind === kind && last.to === a) last.to = b;
+    else acts.push({ from: a, to: b, kind });
+  }
+  let removed = 0;
+  for (let i = acts.length - 1; i >= 0; i--) {
+    const { from, to, kind } = acts[i];
+    if (kind === 'skip') continue;
+    out.changed = true;
+    if (kind === 'cut') {
+      commands.internals.replace(ctx, from, to, '');
+      removed += to - from;
+    } else {
+      editor.setMarkAttr(from, to, 'del', V, author, ctx.now());
+    }
+  }
+  return removed;
+}
+
+// What [from, to) covers, as the things the delete rule acts on, last first:
+// text of a leaf (with `join` when the block boundary before it is inside
+// the range and the leaf before it is text too), a whole image or formula,
+// a whole table. A table goes whole only between two blocks of the range
+// that are its siblings; otherwise its cells are emptied and it stays, as
+// when the range is deleted in edit mode.
+function coverage(index, from, to) {
+  const a = index.leafAt(from);
+  const b = index.leafAt(to);
+  if (!a || !b) return [];
+  const rows = index.rowsBetween(a.idx, b.idx + 1).filter((r) => !r.loose);
+  const groups = [];
+  const open = new Map();
+  rows.forEach((r, i) => {
+    for (const d of [...open.keys()]) if (d > r.depth) open.delete(d);
+    if (!r.leaf && r.kind !== TABLE) return;
+    let g = open.get(r.depth);
+    if (!g) {
+      g = [];
+      open.set(r.depth, g);
+      groups.push(g);
+    }
+    if (r.leaf) {
+      g.push({ row: r });
+      return;
+    }
+    let end = i + 1;
+    while (end < rows.length && rows[end].depth > r.depth) end++;
+    g.push({ row: r, inner: rows.slice(i + 1, end) });
+  });
+  const acts = [];
+  const skip = new Set();
+  for (const g of groups) {
+    if (skip.has(g[0].row)) continue;
+    const firstLeaf = g.findIndex((x) => x.row.leaf);
+    let lastLeaf = g.length - 1;
+    while (lastLeaf >= 0 && !g[lastLeaf].row.leaf) lastLeaf--;
+    let anchor = false;
+    g.forEach(({ row, inner }, k) => {
+      if (!row.leaf) {
+        if (firstLeaf !== -1 && firstLeaf < k && k < lastLeaf) {
+          acts.push({ row, type: 'table' });
+          for (const r of inner) skip.add(r);
+        } else anchor = false;
+        return;
+      }
+      const s = Math.max(from, row.start);
+      const e = Math.min(to, endOf(row));
+      if (row.atom) {
+        if (e > s && s <= row.start && e >= endOf(row)) acts.push({ row, type: 'atom' });
+        else anchor = false;
+        return;
+      }
+      acts.push({ row, type: 'text', s, e, join: anchor });
+      anchor = true;
+    });
+  }
+  return acts.sort((x, y) => y.row.idx - x.row.idx);
+}
+
+// Marks [from, to) as suggested for deletion under V. Returns whether the
+// document changed and how many units really went (this author's own
+// suggested text and blocks), all of them inside the range.
+function strike(ctx, from, to, V) {
+  const { editor, index, author } = ctx;
+  const me = ctx.suggest.author;
+  const out = { changed: false, removed: 0 };
+  const joins = [];
+  for (const act of coverage(index, from, to)) {
+    const { row } = act;
+    const sug = parseBlockSuggestion(row.attrs.sug);
+    const mine = sug && sug.author === me;
+    if (act.type === 'text') {
+      if (act.e > act.s) out.removed += strikeText(ctx, row, act.s, act.e, V, out);
+      if (act.join) joins.push({ pos: row.start, at: out.removed });
+      continue;
+    }
+    if (sug?.op === 'del') continue;
+    out.changed = true;
+    if (mine && sug.op === 'ins') {
+      // A block this author suggested adding is simply taken back.
+      if (act.type === 'atom') out.removed += removeBlock(ctx, row);
+      else {
+        const inside = index.nextLeaf(row);
+        const before = editor.len();
+        if (inside) editor.tableDelete(inside.start, author, ctx.now());
+        out.removed += before - editor.len();
+      }
+    } else if (act.type === 'atom') setBlockSug(ctx, row.start, `del:${V}`);
+    else editor.setBlockAttrAt(row.idx, 'sug', `del:${V}`, author, ctx.now());
+  }
+  // The joins come second: a block this author split off really joins, and
+  // only once the tables and images between the two blocks are dealt with.
+  const total = out.removed;
+  for (const j of joins) {
+    const pos = j.pos - (total - j.at);
+    const row = index.leafAt(pos);
+    if (!row || row.start !== pos) continue;
+    const sug = parseBlockSuggestion(row.attrs.sug);
+    const prev = siblingBefore(index, row);
+    if (sug?.op === 'split' && sug.author === me && canJoin(prev, row)) {
+      commands.internals.replace(ctx, endOf(prev), row.start, '');
+      out.removed += row.start - endOf(prev);
+      out.changed = true;
+    } else if (sug?.op !== 'join') {
+      setBlockSug(ctx, pos, `join:${V}`);
+      out.changed = true;
+    }
+  }
+  return out;
+}
+
+export function suggestDeleteRange(ctx, from, to, forward = false) {
+  const { index, editor } = ctx;
+  if (from > to) [from, to] = [to, from];
+  [from, to] = commands.internals.expandAtoms(index, from, to);
+  if (from === to) return null;
+  return withUndoGroup(editor, () => {
+    const res = strike(ctx, from, to, valueNear(ctx, from, to, ['del', 'ins']));
+    // Struck text stays, so the caret steps over it: a second Backspace
+    // goes on to the left of it, a second Delete to the right.
+    const caret = forward ? to - res.removed : from;
+    return res.changed ? caretAt(caret) : { ...caretAt(caret), selectOnly: true };
+  });
+}
+
+// Suggests merging `leaf` into the block before it and puts the caret at
+// `caret`. A block this author split off is joined back for real, which
+// takes the suggested Enter back.
+function suggestJoin(ctx, leaf, caret) {
+  const { index, editor } = ctx;
+  const sug = parseBlockSuggestion(leaf.attrs.sug);
+  if (sug?.op === 'join') return { ...caretAt(caret), selectOnly: true };
+  if (sug?.op === 'split' && sug.author === ctx.suggest.author) {
+    return withUndoGroup(editor, () => {
+      const prev = siblingBefore(index, leaf);
+      if (canJoin(prev, leaf)) {
+        // The boundary alone, so the block that was split keeps its kind
+        // and attributes.
+        commands.internals.replace(ctx, endOf(prev), leaf.start, '');
+        return caretAt(Math.min(caret, endOf(prev)));
+      }
+      if (leaf.len === 0 && (siblingAfter(index, leaf) || prev)) {
+        removeBlock(ctx, leaf);
+        return caretAt(Math.min(caret, leaf.start));
+      }
+      setBlockSug(ctx, leaf.start, null);
+      return caretAt(caret);
+    });
+  }
+  setBlockSug(ctx, leaf.start, `join:${valueNear(ctx, leaf.start, leaf.start, ['del', 'ins'])}`);
+  return caretAt(caret);
+}
+
+export function suggestDeleteBackward(ctx, pos, hint = null) {
+  const { index } = ctx;
+  const leaf = index.leafAt(pos);
+  if (!leaf) return null;
+  pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
+  if (pos > leaf.start) {
+    if (leaf.atom) return suggestDeleteRange(ctx, leaf.start, endOf(leaf));
+    const a = hint && hint[1] === pos && hint[0] < pos
+      ? Math.max(hint[0], leaf.start)
+      : leaf.start + commands.prevGrapheme(leaf.text, pos - leaf.start);
+    return suggestDeleteRange(ctx, a, pos);
+  }
+  if (leaf.loose) return null;
+  const prev = index.prevLeaf(leaf);
+  const cell = index.cellOf(leaf);
+  const sameContainer = prev && index.cellOf(prev) === cell;
+  // Outdenting and lifting out of a list, quote or code are formatting,
+  // which is not tracked.
+  const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
+  if (indentOf(leaf.attrs) || isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
+    return commands.deleteBackward(plainCtx(ctx), pos, hint);
+  }
+  if (!prev) return null;
+  if (!sameContainer) {
+    // The empty paragraph after a table is suggested away, as edit mode
+    // deletes it, when something follows that can take a caret.
+    const next = cell === -1 && leaf.len === 0 ? index.nextLeaf(leaf) : null;
+    if (next && index.cellOf(next) === -1) return suggestJoin(ctx, leaf, endOf(prev));
+    return cell === -1 ? { ...caretAt(endOf(prev)), selectOnly: true } : null;
+  }
+  if (prev.atom && leaf.len > 0) return { anchor: endOf(prev), head: prev.start, selectOnly: true };
+  return suggestJoin(ctx, leaf, endOf(prev));
+}
+
+export function suggestDeleteForward(ctx, pos, hint = null) {
+  const { index } = ctx;
+  const leaf = index.leafAt(pos);
+  if (!leaf) return null;
+  pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
+  if (pos < endOf(leaf)) {
+    if (leaf.atom) return suggestDeleteRange(ctx, leaf.start, endOf(leaf), true);
+    const b = hint && hint[0] === pos && hint[1] > pos
+      ? Math.min(hint[1], endOf(leaf))
+      : leaf.start + commands.nextGrapheme(leaf.text, pos - leaf.start);
+    return suggestDeleteRange(ctx, pos, b, true);
+  }
+  if (leaf.loose) return null;
+  const next = index.nextLeaf(leaf);
+  if (!next) return null;
+  const cell = index.cellOf(leaf);
+  if (index.cellOf(next) !== cell) {
+    if (cell !== -1 || leaf.len > 0) return null;
+    const prev = index.prevLeaf(leaf);
+    if (!prev || index.cellOf(prev) !== -1) return null;
+    // The empty line before a table, with a line above to take its place.
+    return suggestJoin(ctx, leaf, next.start);
+  }
+  if (next.atom) {
+    if (leaf.len > 0) return { anchor: next.start, head: endOf(next), selectOnly: true };
+    return suggestJoin(ctx, leaf, next.start);
+  }
+  return suggestJoin(ctx, next, next.start);
+}
+
+// --- the insert rule
+
+// Puts `text` in at `at` as suggested text under V and returns the caret
+// after it. Its valued marks are what typing there would get, never a
+// suggested deletion, and always this suggestion.
+function typeAt(ctx, at, text, marks, attrs, V) {
+  const { editor, index } = ctx;
+  const { replace } = commands.internals;
+  const leaf = index.leafAt(at);
+  const given = (pos) => {
+    const { del, ...rest } = attrs ?? editor.markAttrsAt(pos);
+    return { ...rest, ins: V };
+  };
+  // Text typed beside an image or formula goes into a paragraph of its own
+  // on that side, which is a suggested new paragraph too.
+  if (leaf?.atom) {
+    const after = at >= endOf(leaf);
+    const edge = after ? endOf(leaf) : leaf.start;
+    const second = replace(ctx, edge, edge, '\n', 0);
+    setBlockSug(ctx, second, `split:${V}`);
+    return replace(ctx, after ? second : leaf.start, after ? second : leaf.start, text, marks, given(after ? second : leaf.start));
+  }
+  const count = editor.blockCount();
+  const head = replace(ctx, at, at, text, marks, given(at));
+  // A caller's '\n' made blocks, which are suggested like the text.
+  if (leaf && editor.blockCount() > count) markInserted(ctx, leaf, editor.blockCount() - count, at, head, V);
+  return head;
+}
+
+export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undefined) {
+  if (!text) return suggestDeleteRange(ctx, from, to);
+  const { index, editor } = ctx;
+  if (from > to) [from, to] = [to, from];
+  [from, to] = commands.internals.expandAtoms(index, from, to);
+  return withUndoGroup(editor, () => {
+    let at = from;
+    const V = valueNear(ctx, from, to);
+    if (from < to) {
+      // The new text looks like the start of what it replaces, and goes
+      // in behind the struck text.
+      const replaced = commands.internals.replacedFormat(index, from, to);
+      if (replaced && marks === -1) marks = replaced.marks;
+      if (replaced && attrs === undefined) attrs = replaced.attrs;
+      at = to - strike(ctx, from, to, V).removed;
+    }
+    const head = typeAt(ctx, at, text, marks, attrs, V);
+    // As in insertText: the core drops a link at its end.
+    const format = attrs?.link ? { marks: marks === -1 ? null : marks, attrs } : undefined;
+    return { ...caretAt(head), format };
+  });
+}
+
+export function suggestSoftBreak(ctx, from, to) {
+  if (from > to) [from, to] = [to, from];
+  const { index } = ctx;
+  const { replacedFormat, caretFormat, nextFormat } = commands.internals;
+  const leaf = index.leafAt(from);
+  if (leaf?.atom && to <= endOf(leaf)) return suggestSplitBlock(ctx, from, to);
+  const base = from < to ? replacedFormat(index, from, to) : leaf && caretFormat(leaf, from);
+  return { ...suggestInsertText(ctx, from, to, SOFT_BREAK), format: nextFormat(ctx, base, true) };
+}
+
+// Enter: the split is real, and the block it makes carries the suggestion.
+// What Enter does instead of splitting (an empty list item becomes a
+// paragraph, a nested one moves out) is formatting and applies directly.
+export function suggestSplitBlock(ctx, from, to) {
+  const { editor, index } = ctx;
+  if (from > to) [from, to] = [to, from];
+  [from, to] = commands.internals.expandAtoms(index, from, to);
+  return withUndoGroup(editor, () => {
+    let pos = from;
+    const picked = index.leafAt(from);
+    const V = valueNear(ctx, from, to, from < to ? ['del', 'ins'] : ['ins', 'del']);
+    let struck = false;
+    if (from < to && picked?.atom && from === picked.start && to === endOf(picked)) pos = to;
+    else if (from < to) {
+      const res = strike(ctx, from, to, V);
+      struck = res.changed;
+      pos = to - res.removed;
+    }
+    const leaf = index.leafAt(pos);
+    if (!leaf) return null;
+    // A mock table cell is one line, so Enter is a line break there.
+    if (index.model === 'newline' && index.cellOf(leaf) !== -1 && !leaf.atom) {
+      return caretAt(typeAt(ctx, pos, SOFT_BREAK, -1, undefined, V));
+    }
+    const count = editor.blockCount();
+    const res = commands.splitBlock(plainCtx(ctx), pos, pos);
+    if (!res) return struck ? caretAt(pos) : null;
+    if (editor.blockCount() > count) {
+      const made = index.leafAt(res.head);
+      if (made && !made.loose && res.head === made.start) setBlockSug(ctx, made.start, `split:${V}`);
+    }
+    return struck ? { ...res, selectOnly: false } : res;
+  });
+}
+
+// --- paste and other inserts of whole content
+
+// Marks what a plain insert put in around `host`, the leaf the caret was in
+// before it: `added` blocks are new, and so is the text from `at` to `head`
+// in the block that was there. New text blocks are suggested Enters; new
+// images, formulas and tables are suggested blocks. A table goes in before
+// the line it was pasted on, everything else behind it.
+function markInserted(ctx, host, added, at, head, V) {
+  const { editor, index, author } = ctx;
+  const mark = (from, to) => {
+    if (to > from) editor.setMarkAttr(from, to, 'ins', V, author, ctx.now());
+  };
+  const rows = index.rowsBetween(host.idx, host.idx + added + 1).filter((r) => !r.loose);
+  const kept = rows.find((r) => r.leaf && r.depth === host.depth);
+  let inTable = -1;
+  for (const r of rows) {
+    if (inTable >= 0 && r.depth > inTable) continue;
+    inTable = -1;
+    if (r === kept) {
+      if (!r.atom) mark(r === rows[0] ? Math.max(at, r.start) : r.start, Math.min(head, endOf(r)));
+    } else if (!r.leaf) {
+      if (r.kind !== TABLE) continue;
+      editor.setBlockAttrAt(r.idx, 'sug', `ins:${V}`, author, ctx.now());
+      inTable = r.depth;
+    } else if (r.atom && endOf(r) <= head) {
+      setBlockSug(ctx, r.start, `ins:${V}`);
+    } else {
+      // The last one also holds what followed the caret, which is not new.
+      setBlockSug(ctx, r.start, `split:${V}`);
+      if (!r.atom) mark(r.start, Math.min(head, endOf(r)));
+    }
+  }
+}
+
+// Runs `paste(ctx, at)`, a plain paste at a caret that returns the caret
+// after it, as a suggestion: what the selection held is struck, and what
+// went in is marked.
+export function suggestPaste(ctx, from, to, paste) {
+  const { editor, index } = ctx;
+  if (from > to) [from, to] = [to, from];
+  return withUndoGroup(editor, () => {
+    [from, to] = commands.internals.expandAtoms(index, from, to);
+    const V = valueNear(ctx, from, to);
+    let at = from;
+    let struck = false;
+    if (from < to) {
+      const res = strike(ctx, from, to, V);
+      struck = res.changed;
+      at = to - res.removed;
+    }
+    const host = index.leafAt(at);
+    if (!host) return null;
+    const count = editor.blockCount();
+    const res = paste(plainCtx(ctx), at);
+    if (!res) return struck ? caretAt(at) : null;
+    markInserted(ctx, host, editor.blockCount() - count, at, res.head, V);
+    return res;
+  });
+}
+
+export function suggestPasteBlocks(ctx, from, to, blocks) {
+  if (!blocks.length) return null;
+  return suggestPaste(ctx, from, to, (plain, at) => commands.pasteBlocks(plain, at, at, blocks));
+}
+
+export function suggestInsertTable(ctx, pos, rows, cols) {
+  const { editor, index, author } = ctx;
+  return withUndoGroup(editor, () => {
+    // As insertTableAt: a line of its own goes in after the table unless
+    // the caret is already on an empty one.
+    let leaf = index.leafAt(pos);
+    while (leaf && leaf.depth > 0) {
+      const next = index.nextLeaf(leaf);
+      if (!next) break;
+      leaf = next;
+    }
+    const lineMade = !(leaf.depth === 0 && leaf.len === 0 && leaf.kind === PARAGRAPH && !leaf.atom);
+    const V = valueNear(ctx, pos, pos);
+    const res = commands.insertTableAt(plainCtx(ctx), pos, rows, cols);
+    const grid = res && editor.tableAt(res.head);
+    if (!grid) return res;
+    editor.setBlockAttrAt(grid.index, 'sug', `ins:${V}`, author, ctx.now());
+    const last = index.leafAt(grid.cells[grid.cells.length - 1].pos);
+    const after = lineMade && last ? index.nextLeaf(lastLeafOfCell(index, last)) : null;
+    if (after && after.depth === 0 && after.len === 0) setBlockSug(ctx, after.start, `split:${V}`);
+    return res;
+  });
+}
+
+// The last leaf of the cell `leaf` is the first leaf of.
+function lastLeafOfCell(index, leaf) {
+  const cell = index.cellOf(leaf);
+  for (let next = index.nextLeaf(leaf); next && index.cellOf(next) === cell && cell !== -1; next = index.nextLeaf(next)) leaf = next;
+  return leaf;
+}
+
+// The table menu's paragraph above or below a table is a suggested new
+// paragraph, since that is what the user sees appear.
+export function suggestParagraphBeside(ctx, grid, below) {
+  const { editor, index } = ctx;
+  return withUndoGroup(editor, () => {
+    const V = mint(ctx);
+    const res = commands.insertParagraphBeside(plainCtx(ctx), grid, below);
+    const made = res && index.leafAt(res.head);
+    if (made && res.head === made.start && made.len === 0) setBlockSug(ctx, made.start, `split:${V}`);
+    return res;
+  });
+}
+
+// --- accepting and rejecting
+
+// Clears or cuts the suggested runs of text leaf `row` that `hit` names.
+// Returns the units removed.
+function resolveText(ctx, row, hit, accept) {
+  const { editor, author } = ctx;
+  if (row.atom || !row.len) return 0;
+  const acts = [];
+  let off = row.start;
+  for (const [len, , , attrs] of row.spans) {
+    const a = off;
+    const b = Math.min(off + len, endOf(row));
+    off += len;
+    if (b <= a) continue;
+    const ins = hit(parseSuggestion(attrs?.ins));
+    const del = hit(parseSuggestion(attrs?.del));
+    // Text both added and struck goes either way: kept, it would be text
+    // one of the two suggestions said should not be there.
+    const kind = (accept ? del : ins) ? 'cut' : ins ? 'ins' : del ? 'del' : null;
+    const last = acts[acts.length - 1];
+    if (last && last.kind === kind && last.to === a) last.to = b;
+    else acts.push({ from: a, to: b, kind });
+  }
+  let removed = 0;
+  for (let i = acts.length - 1; i >= 0; i--) {
+    const { from, to, kind } = acts[i];
+    if (kind === 'cut') {
+      commands.internals.replace(ctx, from, to, '');
+      removed += to - from;
+    } else if (kind) {
+      editor.setMarkAttr(from, to, kind, null, author, ctx.now());
+    }
+  }
+  return removed;
+}
+
+function tableRowAt(index, start) {
+  const i = index.editor.blockAt(start);
+  const rows = index.rowsBetween(Math.max(0, i - 4), i + 1);
+  for (let k = rows.length - 1; k >= 0; k--) {
+    if (!rows[k].leaf && rows[k].kind === TABLE && rows[k].start === start) return rows[k];
+  }
+  return null;
+}
+
+// Merges `row` into the leaf before it by deleting exactly the boundary
+// between the two, so two people resolving the same suggestion make one
+// join. With `lowerWins` and nothing left of the upper block, that block
+// goes instead and the lower one keeps its kind, as when the range is
+// deleted in edit mode. A block with no text leaf before it goes if it is
+// empty and something can take its place; otherwise only the mark goes.
+function joinUp(ctx, row, lowerWins, pending) {
+  const { index } = ctx;
+  const { replace, dropUpTo, applyEdits } = commands.internals;
+  const prev = siblingBefore(index, row);
+  if (canJoin(prev, row)) {
+    if (lowerWins && prev.len === 0) {
+      // The block that goes may be waiting to merge upwards itself, which
+      // the one that stays then has to do for it.
+      const handed = pending(prev) ? prev.attrs.sug : null;
+      applyEdits(ctx, [dropUpTo(index, prev, row)]);
+      setBlockSug(ctx, prev.start, handed);
+    } else replace(ctx, endOf(prev), row.start, '');
+  } else if (row.len === 0 && (siblingAfter(index, row) || prev)) removeBlock(ctx, row);
+  else setBlockSug(ctx, row.start, null);
+}
+
+// Accepts or rejects the suggestions with `ids` (all of them when null) as
+// one undo step. `entries` is where they are (see SuggestionIndex), read now
+// when not given. Returns the selection to show, or null when there was
+// nothing to resolve.
+//
+// Accept: suggested text stays and loses its mark, struck text goes, a
+// suggested Enter stays, a suggested merge happens, a suggested block stays
+// and a struck one goes. Reject is the reverse. Blocks are handled last
+// first so positions ahead stay valid, and the joins after everything else,
+// when the text that decides how two blocks merge is settled.
+export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(ctx.editor)) {
+  const { editor, index, author } = ctx;
+  const want = ids ? new Set(ids) : null;
+  const hit = (p) => (p && (!want || want.has(p.id)) ? p : null);
+  const todo = entries.filter((e) => hit(e.sug) || e.runs.some((r) => hit(r.ins) || hit(r.del)));
+  if (!todo.length) return null;
+  // Where the first of them starts, for the caret.
+  const lead = todo[0];
+  const first = hit(lead.sug) ? lead.start : lead.runs.find((r) => hit(r.ins) || hit(r.del)).from;
+  return withUndoGroup(editor, () => {
+    let removed = 0;
+    const joins = [];
+    for (let k = todo.length - 1; k >= 0; k--) {
+      const { start, type } = todo[k];
+      if (type === 'table') {
+        const row = tableRowAt(index, start);
+        const sug = row && hit(parseBlockSuggestion(row.attrs.sug));
+        if (!sug) continue;
+        const inside = index.nextLeaf(row);
+        if (sug.op === (accept ? 'del' : 'ins') && inside) {
+          const before = editor.len();
+          editor.tableDelete(inside.start, author, ctx.now());
+          removed += before - editor.len();
+        } else editor.setBlockAttrAt(row.idx, 'sug', null, author, ctx.now());
+        continue;
+      }
+      let row = index.leafAt(start);
+      if (!row || row.loose || row.start !== start) continue;
+      const sug = hit(parseBlockSuggestion(row.attrs.sug));
+      // Edit mode keeps the upper block's kind when text of both blocks
+      // went in one delete; the struck start of this block says it did.
+      const prev = sug?.op === 'join' && accept ? siblingBefore(index, row) : null;
+      const cutHere = Boolean(prev) && row.len > 0 && Boolean(hit(parseSuggestion(attrsAtOff(row, 0)?.del)));
+      const cut = resolveText(ctx, row, hit, accept);
+      removed += cut;
+      if (!sug) continue;
+      if (sug.op === (accept ? 'del' : 'ins')) {
+        if (cut) row = index.leafAt(start);
+        removed += removeBlock(ctx, row);
+      } else if (sug.op === (accept ? 'join' : 'split')) {
+        joins.push({ pos: start, at: removed, lowerWins: accept && !(cutHere && prev.len > 0) });
+      } else setBlockSug(ctx, start, null);
+    }
+    const total = removed;
+    const merges = accept ? 'join' : 'split';
+    const pending = (row) => hit(parseBlockSuggestion(row.attrs.sug))?.op === merges;
+    for (const j of joins) {
+      const pos = j.pos - (total - j.at);
+      const row = index.leafAt(pos);
+      if (row && !row.loose && row.start === pos && pending(row)) joinUp(ctx, row, j.lowerWins, pending);
+    }
+    return caretAt(Math.min(first, editor.len()));
+  });
+}
+
+export const acceptSuggestion = (ctx, id, entries) => resolveSuggestions(ctx, [id], true, entries);
+export const rejectSuggestion = (ctx, id, entries) => resolveSuggestions(ctx, [id], false, entries);
+export const acceptAll = (ctx, entries) => resolveSuggestions(ctx, null, true, entries);
+export const rejectAll = (ctx, entries) => resolveSuggestions(ctx, null, false, entries);
+
+// --- where the suggestions are
+
+const TEXT_MAX = 80;
+const SCAN_BLOCKS = 256;
+
+// What one block holds of suggestions, or null: { start, end, type, sug,
+// runs }. `type` is 'text', 'image', 'math' or 'table'; `runs` are the
+// stretches of suggested text as { from, to, ins, del, text }.
+function entryOf(row) {
+  if (row.loose || (!row.leaf && row.kind !== TABLE)) return null;
+  const sug = parseBlockSuggestion(row.attrs?.sug);
+  const runs = [];
+  if (row.leaf && !row.atom && row.len) {
+    let pos = 0;
+    for (const sp of row.spans) {
+      if (pos >= row.len) break;
+      const end = Math.min(row.len, pos + sp[0]);
+      const ins = parseSuggestion(sp[3]?.ins);
+      const del = parseSuggestion(sp[3]?.del);
+      if (ins || del) {
+        const last = runs[runs.length - 1];
+        const text = row.text.slice(pos, Math.min(end, pos + TEXT_MAX));
+        if (last && last.to === row.start + pos && last.ins?.value === ins?.value && last.del?.value === del?.value) {
+          last.to = row.start + end;
+          if (last.text.length < TEXT_MAX) last.text += text;
+        } else runs.push({ from: row.start + pos, to: row.start + end, ins, del, text });
+      }
+      pos += sp[0];
+    }
+  }
+  if (!sug && !runs.length) return null;
+  const type = !row.leaf ? 'table' : row.atom ? row.atom.type : 'text';
+  return { start: row.start, end: row.leaf ? endOf(row) : row.start, type, sug, runs };
+}
+
+// The blocks that hold suggestions, kept up to date through every edit
+// without rereading the document, the way comments-core.js's AnchorIndex
+// follows comment anchors: `update()` asks the core what changed since the
+// last call (editor.touchedSince, which names text, valued marks and block
+// attributes), moves the entries outside it and reads only the blocks
+// inside it. The whole document is read once, after a load, in time slices.
+//
+//   const index = new SuggestionIndex(editor, { onReady });
+//   index.update();        // after any change; true when nothing is left to read
+//   index.entries;         // see entryOf, in document order
+//   index.suggestions;     // id -> summary, see summarize
+export class SuggestionIndex {
+  constructor(editor, { onReady = () => {}, pacer = new Pacer(4) } = {}) {
+    this.editor = editor;
+    this.onReady = onReady;
+    this.pacer = pacer;
+    this.entries = [];
+    this._pending = [];
+    this._seq = 0;
+    this._scan = null;
+    this._summary = null;
+  }
+
+  get ready() {
+    return this._pending.length === 0;
+  }
+
+  track() {
+    const [seq, from, oldLen, newLen] = this.editor.touchedSince(this._seq);
+    this._seq = seq;
+    if (from === undefined) {
+      this.entries = [];
+      this._pending = [[0, this.editor.len()]];
+    } else if (oldLen || newLen) this._splice(from, oldLen, newLen);
+    else return;
+    this._summary = null;
+  }
+
+  // A scan under way goes on by itself and takes what was just edited
+  // first, so a keystroke never pays for a slice of a long scan.
+  update() {
+    this.track();
+    if (this.ready || this._scan) return this.ready;
+    const scan = runSliced(this._read(), this.pacer, () => {
+      const late = this._scan !== null;
+      this._scan = null;
+      if (late) this.onReady();
+    });
+    if (!scan.finished) this._scan = scan;
+    return this.ready;
+  }
+
+  dispose() {
+    this._scan?.cancel();
+    this._scan = null;
+  }
+
+  // Text [from, from + oldLen) became [from, from + newLen). A block the
+  // change touches, or ends at, is read again.
+  _splice(from, oldLen, newLen) {
+    const end = from + oldLen;
+    const d = newLen - oldLen;
+    let lo = from;
+    let hi = from + newLen;
+    const kept = [];
+    for (const e of this.entries) {
+      if (e.end < from) kept.push(e);
+      else if (e.start > end) kept.push(d ? shifted(e, d) : e);
+      else {
+        lo = Math.min(lo, e.start);
+        hi = Math.max(hi, e.end > end ? e.end + d : hi);
+      }
+    }
+    this.entries = kept;
+    for (const p of this._pending) {
+      if (p[0] > from) p[0] = p[0] >= end ? p[0] + d : from;
+      if (p[1] > from) p[1] = p[1] >= end ? p[1] + d : from + newLen;
+    }
+    this._pending.unshift([lo, hi]);
+  }
+
+  *_read() {
+    const { editor } = this;
+    while (this._pending.length) {
+      // The document may have changed since the last slice.
+      this.track();
+      const region = this._pending[0];
+      const count = editor.blockCount();
+      const len = editor.len();
+      // One block more on each side: a change at a block's edge can be
+      // named by either neighbour.
+      const first = Math.max(0, editor.blockAt(Math.max(0, Math.min(region[0], len) - 1)) - 1);
+      const end = Math.min(count, editor.blockAt(Math.min(region[1], len)) + 2);
+      const want = Math.min(SCAN_BLOCKS, Math.max(1, end - first));
+      const rows = fetchRows(editor, first, Math.min(count, first + want + 4)).filter((r) => !r.loose);
+      // Never between a table and its first cell, which the mock starts at
+      // the same position.
+      let cut = Math.min(want, rows.length);
+      while (cut > 0 && cut < rows.length && rows[cut].start === rows[cut - 1].start) cut++;
+      const read = rows.slice(0, cut);
+      if (read.length) {
+        const from = first === 0 ? 0 : read[0].start;
+        const to = first + cut >= count ? Infinity : rows[cut]?.start ?? fetchRows(editor, first + cut, first + cut + 1)[0]?.start ?? Infinity;
+        this._replace(from, to, read.map(entryOf).filter(Boolean));
+      }
+      if (!read.length || first + cut >= end) this._pending.shift();
+      else region[0] = read[cut - 1].start;
+      if (this._pending.length && this.pacer.due()) yield;
+    }
+  }
+
+  // The entries that start in [from, to) become `fresh`.
+  _replace(from, to, fresh) {
+    const { entries } = this;
+    let lo = 0;
+    while (lo < entries.length && entries[lo].start < from) lo++;
+    let hi = lo;
+    while (hi < entries.length && entries[hi].start < to) hi++;
+    if (lo === hi && !fresh.length) return;
+    this.entries = [...entries.slice(0, lo), ...fresh, ...entries.slice(hi)];
+    this._summary = null;
+  }
+
+  get suggestions() {
+    this._summary ??= summarize(this.entries);
+    return this._summary;
+  }
+}
+
+function shifted(e, d) {
+  return { ...e, start: e.start + d, end: e.end + d, runs: e.runs.map((r) => ({ ...r, from: r.from + d, to: r.to + d })) };
+}
+
+// Every block of the document that holds a suggestion, read now.
+export function scanSuggestions(editor) {
+  const index = new SuggestionIndex(editor, { pacer: NEVER });
+  index.track();
+  drain(index._read());
+  return index.entries;
+}
+
+// id -> { id, author, time, from, to, ins, del, splits, joins, added,
+// removed }, in document order. `from` and `to` span everything the
+// suggestion touches; `ins` and `del` are its added and struck text,
+// shortened; `added` and `removed` name the blocks it adds or removes
+// ('image', 'math', 'table').
+export function summarize(entries) {
+  const out = new Map();
+  const of = (p, pos, end) => {
+    let s = out.get(p.id);
+    if (!s) {
+      s = { id: p.id, author: p.author, time: p.time, from: pos, to: end, ins: '', del: '', splits: 0, joins: 0, added: [], removed: [] };
+      out.set(p.id, s);
+    }
+    s.to = Math.max(s.to, end);
+    return s;
+  };
+  const add = (s, key, text) => {
+    if (s[key].length < TEXT_MAX) s[key] = (s[key] + text).slice(0, TEXT_MAX);
+  };
+  for (const e of entries) {
+    if (e.sug) {
+      const s = of(e.sug, e.start, e.end);
+      if (e.sug.op === 'split') {
+        s.splits++;
+        // A line break in the summary, where the new paragraph starts.
+        if (s.ins) add(s, 'ins', ' ');
+      } else if (e.sug.op === 'join') s.joins++;
+      else (e.sug.op === 'ins' ? s.added : s.removed).push(e.type);
+    }
+    for (const r of e.runs) {
+      if (r.ins) add(of(r.ins, r.from, r.to), 'ins', r.text);
+      if (r.del) add(of(r.del, r.from, r.to), 'del', r.text);
+    }
+  }
+  return out;
+}
+
+// --- reading a document as if its suggestions were resolved
+
+// `row`'s text and spans without what `drop` ('ins' to read as rejected,
+// 'del' as accepted) marks, and without the suggestion marks on the rest:
+// what copying, plain-text export and the word count read.
+export function withoutSuggested(row, drop) {
+  let text = '';
+  const spans = [];
+  let pos = 0;
+  let changed = false;
+  for (const sp of row.spans) {
+    const [len, author, marks, attrs] = sp;
+    const piece = row.text.slice(pos, pos + len);
+    pos += len;
+    if (attrs && (attrs.ins != null || attrs.del != null)) {
+      changed = true;
+      if (attrs[drop] != null) continue;
+      const { ins, del, ...rest } = attrs;
+      if (piece) spans.push(Object.keys(rest).length ? [piece.length, author, marks, rest] : [piece.length, author, marks]);
+    } else if (piece) spans.push(sp.length > 3 ? [piece.length, author, marks, attrs] : [piece.length, author, marks]);
+    text += piece;
+  }
+  return changed ? { ...row, text, spans, len: text.length } : row;
+}

@@ -7,6 +7,7 @@ import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
 import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
+import { suggestPaste } from './dom/suggest.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
@@ -568,6 +569,7 @@ export function urlToLink(index, from, to, ir) {
 // it, for DomView._run. `ctx` is the view's command context. What the range
 // loses is what typing over it would delete: cells empty, tables stay.
 export function pasteIR(ctx, from, to, ir) {
+  if (ctx.suggest) return ir.length ? suggestPaste(ctx, from, to, (plain, at) => pasteIR(plain, at, at, ir)) : null;
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   if (!ir.length) return null;
