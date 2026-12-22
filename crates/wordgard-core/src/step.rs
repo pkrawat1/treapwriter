@@ -467,10 +467,13 @@ pub fn rebase_lists(a: &[Step], b: &[Step], a_before: bool) -> (Vec<Step>, Vec<S
     (a_cur, b_out)
 }
 
+/// Ascending `(start, end)` ranges in a text.
+type Ranges = Vec<(usize, usize)>;
+
 /// For each `Replace` of a rebased list, in order: the parts of its deleted
 /// text the other list deleted as well, as ascending ranges in that text as
 /// it was before the rebase, every section's laid end to end.
-pub type DoubleDeletes = Vec<Vec<(usize, usize)>>;
+pub type DoubleDeletes = Vec<Ranges>;
 
 /// [`rebase_lists`] that also says what both lists deleted. A rebased
 /// `Replace` only shows that it deletes less than it did; an undo entry
@@ -502,9 +505,9 @@ pub fn rebase_lists_cuts(
     // Per `Replace` that lost any: the length of its deleted text and the
     // ranges of it the step still deletes, which laid end to end are the
     // deleted text of its current form.
-    let mut kept: Vec<Option<(usize, Vec<(usize, usize)>)>> = vec![None; replaces];
+    let mut kept: Vec<Option<(usize, Ranges)>> = vec![None; replaces];
     // What the `b` step in hand deleted of each `Replace` it has passed.
-    let mut passed: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+    let mut passed: Vec<(usize, Ranges)> = Vec::new();
     let mut a_cur = a.to_vec();
     let mut b_out = Vec::with_capacity(b.len());
     for b_step in b {

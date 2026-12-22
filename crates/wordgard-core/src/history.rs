@@ -53,6 +53,9 @@ struct Item {
     link: Option<u64>,
 }
 
+/// A step with its link, as it goes into and comes out of an entry.
+pub type LinkedStep = (Step, Option<u64>);
+
 /// The parts of the text a linked step deleted that a peer deleted too, by
 /// the step's serial: ascending ranges in the text its inverse re-inserts.
 pub type Cuts<'a> = &'a dyn Fn(u64) -> Option<&'a [(usize, usize)]>;
@@ -264,7 +267,7 @@ impl History {
     /// Push an already-assembled group of steps, each with its link if it
     /// has one, as one top-level undo entry (used by `Editor::redo` when
     /// replaying a whole batched group forward).
-    pub fn push_undo_group(&mut self, id: u64, steps: Vec<(Step, Option<u64>)>) {
+    pub fn push_undo_group(&mut self, id: u64, steps: Vec<LinkedStep>) {
         self.generation += 1;
         if !steps.is_empty() {
             self.undo.push(Group {
@@ -277,7 +280,7 @@ impl History {
 
     /// Push an already-assembled group of steps as one top-level redo entry
     /// (used by `Editor::undo` when unwinding a whole batched group).
-    pub fn push_redo_group(&mut self, id: u64, steps: Vec<(Step, Option<u64>)>) {
+    pub fn push_redo_group(&mut self, id: u64, steps: Vec<LinkedStep>) {
         self.generation += 1;
         if !steps.is_empty() {
             self.redo.push(Group {
@@ -290,7 +293,7 @@ impl History {
     /// Pop the most recent undo group and its id, in push (forward-application)
     /// order, each step with its link if it has one. The caller replays it
     /// back-to-front.
-    pub fn pop_undo(&mut self) -> Option<(u64, Vec<(Step, Option<u64>)>)> {
+    pub fn pop_undo(&mut self) -> Option<(u64, Vec<LinkedStep>)> {
         self.generation += 1;
         self.seal_pending();
         self.undo.pop().map(|g| (g.id, linked(g.steps)))
@@ -298,7 +301,7 @@ impl History {
 
     /// Pop the most recent redo group and its id, in forward-application
     /// order. The caller replays it front-to-back.
-    pub fn pop_redo(&mut self) -> Option<(u64, Vec<(Step, Option<u64>)>)> {
+    pub fn pop_redo(&mut self) -> Option<(u64, Vec<LinkedStep>)> {
         self.generation += 1;
         self.seal_pending();
         self.redo.pop().map(|g| (g.id, linked(g.steps)))
@@ -344,12 +347,12 @@ impl History {
     }
 }
 
-fn items(steps: Vec<(Step, Option<u64>)>) -> Vec<Item> {
+fn items(steps: Vec<LinkedStep>) -> Vec<Item> {
     let item = |(step, link)| Item { step, link };
     steps.into_iter().map(item).collect()
 }
 
-fn linked(items: Vec<Item>) -> Vec<(Step, Option<u64>)> {
+fn linked(items: Vec<Item>) -> Vec<LinkedStep> {
     items.into_iter().map(|i| (i.step, i.link)).collect()
 }
 
