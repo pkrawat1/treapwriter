@@ -2,24 +2,127 @@
 
 A Rust + WebAssembly editor engine inspired by [Wordgard](https://wordgard.net/) (Marijn Haverbeke's 2026 successor to ProseMirror), focused on the parts that make collaborative editors hard:
 
-- **Big documents stay fast** — rope-backed text (O(log n) edits), viewport-virtualized rendering (DOM cost is O(visible lines), not document size).
-- **Per-author attribution** — every character knows who typed it; the view tints each run with that author's color. Attribution survives concurrent edits and is restored on undo. Backed by a size-augmented treap of pieces with deletion tombstones (so deleted text stays attributed too — track-changes for free).
-- **Change tracking** — every step records author + timestamp; inspectable change log.
-- **Collaboration** — central-authority rebasing (the ProseMirror/Wordgard model): version + unconfirmed changes, deterministic rebase on remote batches. Demo hub with per-client latency simulation.
-- **Inline marks** — bold/italic/underline/code as collab-safe `Mark` steps (single-bit toggles with captured previous state): concurrent mark vs. edit converges, foreign concurrent text is never restyled, undo restores exact mark state. Toolbar + Mod-B/I/U + markdown input rules (`**b**`, `*i*`, `` `code` ``).
-- **Block structure** — a per-line block layer: paragraph, H1–H6, blockquote, code block, bullet/ordered list, as collab-safe `Block` steps. Kind rides each line's *opening* newline character (line 0 is a position-independent scalar instead) — the same treap machinery that already makes marks converge — so concurrent block edits, including concurrent line-splits, converge too. Toolbar dropdown + markdown input rules (`# `, `## `, `### `, `> `, `- `, `1. `).
-- **Rich clipboard** — copy/cut the selection as structured, sanitized HTML (+ plain-text fallback); paste HTML or plain text back as blocks + marks. Pure web/JS, no core/wasm change. Sanitization is structural: the parser reads only tag names and text, never attributes, so no active content survives.
-- **Plugins (JS)** — `view.use({keymap, inputRules, decorate, onTransaction})`; the built-in formatting keymap is itself a plugin, and search-highlight ships as a decoration example.
-- **Widget plugins** — table, math, image, and code-highlight ship as `view.use()` plugins over a `widgets: {match, create}` capability (real DOM islands over the canvas, not painted text) plus the existing `decorate()` seam: **table** is an editable grid (row/col insert-delete, column resize, Tab navigation); **math** renders `$$LaTeX$$` with click-to-edit source and a small offline LaTeX-subset renderer; **image** shows `![alt](src)` as a real `<img>` with a drag-to-resize handle; **code** blocks get keyword/string/number/comment coloring. Plugins contribute toolbar buttons (`toolbarItems: [{id, label, run(view)}]`); see `docs/superpowers/specs/2026-07-31-demo-widget-plugins-design.md`.
-- **Tested** — property tests against a naive reference model (text + authorship + marks + block-kind differential testing), OT transform (TP1) checks, multi-client convergence tests (now mixing in block-kind ops too), plus Node integration tests driving the real WASM build — including block/collab coverage and a real HTTP long-poll server (`examples/collab-server.mjs`, zero dependencies, snapshot late-join via `collabJoin`).
+- **Big documents stay fast**: rope-backed text (O(log n) edits), viewport-virtualized rendering (DOM cost is O(visible lines), not document size).
+- **Per-author attribution**: the core knows who typed every character. Attribution survives concurrent edits and is restored on undo. Backed by a size-augmented treap of pieces.
+- **Change tracking**: every step records author + timestamp; inspectable change log.
+- **Collaboration**: central-authority rebasing (the ProseMirror/Wordgard model): version + unconfirmed changes, deterministic rebase on remote batches. Demo hub with per-client latency simulation.
+- **Inline marks**: bold/italic/underline/code as collab-safe `Mark` steps (single-bit toggles with captured previous state): concurrent mark vs. edit converges, foreign concurrent text is never restyled, undo restores exact mark state. Toolbar + Mod-B/I/U + markdown input rules (`**b**`, `*i*`, `` `code` ``).
+- **Block structure**: headings, quotes, code blocks, bullet, ordered and task lists, and tables whose cells hold blocks of their own, with merged cells. Block edges are tokens in the text, so concurrent block edits rebase like text does.
+- **The usual formatting**: valued marks (link, colour, highlight, font, size), alignment, indent, images and formulas, comments, find and replace, word count, import of Markdown and HTML, and export of both and Word.
+- **Rich clipboard**: copies HTML and plain text, and pastes what Word, Google Docs and web pages put on the clipboard. Only allowlisted attributes get in, so no active content survives.
+
+The editor is a `contentEditable` view (`web/src/dom/`). The older canvas renderer in `web/src/canvas/` stays as a performance reference.
+
+## Embed the editor
+
+Build the core once with `./scripts/build-wasm.sh`. `web/` is then a package with no dependencies and no build step, and `web/src/index.js` is its entry point.
+
+```html
+<link rel="stylesheet" href="/web/wordgard.css" />
+<div id="here" style="height: 600px"></div>
+<script type="module">
+  import { createEditor } from '/web/src/index.js';
+
+  const ed = await createEditor({
+    parent: document.getElementById('here'),
+    doc: '<h1>Title</h1><p>Hello <b>world</b></p>',
+    onChange: () => save(ed.getJSON()),
+  });
+</script>
+```
+
+The editor fills the height of `parent` and scrolls inside it. In a parent without a height it grows with the text.
+
+| Option | Meaning |
+|---|---|
+| `doc` | A snapshot from `getJSON()`, an HTML string or plain text. A string counts as HTML when it holds markup. `{ html }` and `{ text }` say which it is. |
+| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. |
+| `author` | The number edits are attributed to, or a function that returns it. Default 1. |
+| `readOnly`, `label` | Start read-only. The accessible name of the text. |
+| `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
+| `toolbar` | `true` by default. An element puts the row there, `{ host, undo, redo }` uses your own buttons, `false` leaves it out. |
+| `find`, `inputRules`, `print` | On by default. |
+| `comments`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
+| `phrases` | UI strings by the keys in `src/dom/phrases.js`. They hold for the whole page. |
+| `onChange`, `onTransaction`, `onSelectionChange`, `onFocus`, `onBlur` | The events below. |
+
+It returns `{ view, editor, ui, getJSON, setJSON, getHTML, setHTML, setReadOnly, on, off, focus, destroy }`. Undo never goes back past a load, neither the first one nor a `setJSON` or `setHTML`. In a collaboration session those two throw, because peers would go on editing the old document. Use `importIR(view, htmlToIR(html), { replace: true })` there, which is an edit. `destroy()` removes the view, every part around it and their listeners.
+
+`web/index.d.ts` has the types of all of this.
+
+### Changes
+
+`transaction` fires once for each local edit and once for each batch from peers. `change` is the same event under its older name.
+
+```js
+ed.on('transaction', ({ kind, remote, seq, changes, selection }) => {});
+```
+
+`changes` lists `{ from, delLen, insLen }`, each over the text the one before it left. It is empty when only formatting changed and `null` when another document was loaded. `kind` says what happened: `edit`, `mark`, `format`, `block`, `comment`, `paste`, `undo`, `redo`, `dom` (the browser changed the text itself, as an IME does), `remote` or `load`. A handler may edit. Its edit is reported after the event being handled.
+
+To keep a position while the document changes, store it with the `seq` of that moment and map it when you need it:
+
+```js
+const seq = ed.editor.changeSeq();
+const range = [7, 12];
+// later, after any number of local and remote edits
+const now = ed.view.mapPositions(range, seq); // null when another document was loaded since
+```
+
+Positions count UTF-16 units, and each edge of a block takes one.
+
+### Plugins
+
+`view.use(plugin, { priority })` adds a plugin and returns a function that takes it out. Every field is optional.
+
+```js
+import { insertText } from '/web/src/index.js';
+
+const words = {
+  name: 'words',
+  keymap: { 'Mod-Shift-Alt-w': (view) => view.command((ctx, from, to) => insertText(ctx, from, to, 'word')) },
+  inputRules: [{ regex: /->$/, apply: (view, match, from, to) => view.command((ctx) => insertText(ctx, from, to, '→')) }],
+  highlights: { todo: 'background-color: #fff3a3' },
+  decorate: (view, { from, to }) => view.textBlocks(from, to).flatMap(({ text, pos }) =>
+    [...text.matchAll(/TODO/g)].map((m) => ({ from: pos + m.index, to: pos + m.index + 4, name: 'todo' }))),
+  init(view) {},
+  destroy(view) {},
+  readOnlyChanged(view, on) {},
+};
+```
+
+`command(fn)` runs an edit over the selection as one undo step and does nothing in a read-only view. `applyUntracked(fn)` is for a change the user did not make, which undo passes over.
+
+`decorate` returns ranges to paint in the text near the window. They go through the CSS Custom Highlight API, so they add no nodes to the text and can only change colours, underlines and shadows. A browser without the API shows the text plain. The names `find`, `find-current` and `comment-pending` are taken. `codeHighlight()` is a plugin of this kind that colours code blocks in JavaScript and languages like it. Call `view.redecorate()` when the answer changes and the document has not.
+
+### Atoms
+
+An atom is a paragraph drawn as one object. Its text is what is stored, so it copies, syncs and undoes like any paragraph. Images and formulas are atoms.
+
+```js
+atoms: {
+  embed: {
+    match: ({ text }) => (text.startsWith('embed:') ? { id: text.slice(6) } : null),
+    toDOM: (atom, view) => Object.assign(view.doc.createElement('div'), { textContent: `Embed ${atom.id}` }),
+  },
+}
+```
+
+### Your own attributes
+
+A mark or block attribute whose name starts with `x-` is yours: `x-`, then 1 to 32 lowercase letters, digits or hyphens, with a value of at most 256 bytes and no control characters. Set one inside `view.command` with `ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())`, or `setBlockAttr` for the blocks from `from` to `to`. It shows as `data-x-...` on the element of its run or block, syncs to peers, and goes through copy, paste and HTML both ways. HTML does not keep one set on a table row.
+
+Do not trust the value. It can come from a peer or from any page the user copied from.
 
 ## Layout
 
 ```
-crates/wordgard-core   editor kernel: rope text, changesets, authorship treap, marks, blocks, history, collab
-crates/wordgard-wasm   wasm-bindgen bindings (WgEditor / WgServer)
-web/                   demo: virtualized editor view, collab playground, rich clipboard (no framework, no bundler)
-docs/superpowers/      design specs (specs/) + execution plans (plans/)
+crates/wordgard-core       editor kernel: rope text, changesets, authorship treap, marks, blocks, history, collab
+crates/wordgard-wasm       wasm-bindgen bindings (WgEditor / WgServer)
+crates/wordgard-server     WebSocket authority for collaboration
+crates/wordgard-pm-bridge  reads ProseMirror steps into the core
+web/                       the editor and its demo pages (no framework, no bundler)
+docs/superpowers/          design specs (specs/) + execution plans (plans/)
 ```
 
 ## Build & run
@@ -29,21 +132,23 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-pack               # or the installer script
 ./scripts/build-wasm.sh               # builds web/pkg (browser) + pkg-node (tests)
 
-# serve the demo
-python3 -m http.server 8737 --directory web
-# open http://localhost:8737/          (single editor, authorship colors, blocks + rich clipboard, 10 MB stress)
-# open http://localhost:8737/collab.html  (two clients + latency-simulated hub)
+# serve the demos
+python3 web/e2e/serve.py 8737 web
+# http://localhost:8737/dom.html         the editor (?backend=mock runs it without WebAssembly)
+# http://localhost:8737/dom-collab.html  several editors on one document
 ```
 
 ## Tests
 
 ```sh
-cargo test --workspace                                        # unit + property + convergence (incl. blocks)
-node --test web/test/*.test.mjs                                # JS mock backend + plugin + clipboard tests
-node --test crates/wordgard-wasm/tests-node/*.test.mjs         # collab + blocks protocol over real WASM
+cargo test --workspace
+node --test web/test/*.test.mjs                          # set TSC to a TypeScript compiler to check index.d.ts too
+node --test crates/wordgard-wasm/tests-node/*.test.mjs   # the core through its bindings
+bash web/e2e/run.sh                                      # Chrome through Playwright for Python
+python3 scripts/e2e-collab-ws.py                         # editors on the WebSocket server
 ```
 
-The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been built, and shows which backend is active.
+The browser tests run each case on the compiled core and on a JS mock with the same API.
 
 ## Measured (10.5 M-char / 191k-line document, M-series laptop)
 
@@ -52,41 +157,14 @@ The demo falls back to a JS mock backend (same API) if `web/pkg/` hasn't been bu
 | Load | 264 ms | < 1500 ms |
 | `applyEdit` (random positions) | 116 µs avg | < 1 ms |
 | 60-line viewport query | 1.95 ms | < 8 ms |
-| Undo | ~50 µs | — |
+| Undo | ~50 µs | none |
 | DOM line divs at any moment | 45 | O(viewport) |
 
 Reproduce with `node scripts/perf-smoke.mjs`.
 
-**Test suite: 206 tests.** 77 Rust core (unit + proptest properties incl. TP1 transform commutation with
-authorship+marks, an independent per-line block-kind oracle test, and a multi-client convergence fuzz with
-randomized delivery — ~20% mark toggles, ~15% block-kind sets, and a server shadow, re-verified clean at
-5000 cases after the block-convergence fix) · 12 Node integration tests driving the real WASM through the
-collab protocol (concurrent same-position inserts, attribution-through-rebase, undo propagation, concurrent
-mark-vs-edit, block-kind-vs-line-split convergence, a 300-op 3-client fuzz, and two end-to-end tests over the
-real HTTP authority) · 117 web tests (mock backend + plugins + clipboard — HTML sanitize/parse/serialize and
-paste round-trips).
+## Limits
 
-## Roadmap / limitations
-
-Honest state, not a finished document editor:
-
-- **Blocks are a per-*line* model.** Every line carries exactly one block kind (paragraph, heading, quote,
-  code, list item) on its opening newline; line 0's kind lives in a position-independent scalar instead.
-  That keeps the public position space identical to the flat-text model, so every existing position/OT/
-  collab test and tool stays valid — but it deliberately diverges from the in-band sentinel-token design in
-  `docs/superpowers/specs/2026-07-17-wordgard-rust-v1-tree-design.md`, traded for stability. A line *is* a
-  block, so blocks don't nest. (The first cut of this feature carried block kind as a content-range
-  `Step::Block` re-resolved to lines on apply, which diverged under concurrent line-splits; see
-  `docs/superpowers/specs/2026-07-17-block-convergence-fix.md` for the failure mode and the opening-newline
-  fix that replaced it.)
-- **No tables or figures.** Nested containers (table ▸ row ▸ cell ▸ blocks) need the sentinel-token document
-  model — in-band open/close tokens plus a `BlockTree` — which is designed
-  (`docs/superpowers/plans/2026-07-17-tables-arc-migration.md`) but not built. It's a foundational change to
-  the position model, not an incremental lane on top of this one, so it's the next major arc — schema
-  validation, IME/BiDi/accessibility hardening, and a final full-suite integration pass all follow after it
-  (see `docs/superpowers/plans/2026-07-17-road-to-100.md` for the full lane breakdown).
-- **Rich-paste undo isn't batched.** A single paste can take several undo steps to fully unwind — there's no
-  transaction/grouping mechanism in the codebase yet.
-- **Change-log display glitch.** The sidebar change log only special-cases `mark` entries; `block` entries
-  render with the generic "edit" chip (and no length suffix) instead of a dedicated "block" one. Cosmetic
-  only — the underlying log data is correct.
+- HTML drops the `x-` attributes of table rows.
+- Find searches an atom's source text, not what it shows.
+- The compiled editor's memory is not freed by `destroy()`. The browser frees it when nothing refers to the editor any more.
+- `.docx` files can be written but not read.
