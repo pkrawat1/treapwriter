@@ -30,8 +30,8 @@ def label(ed):
     return ed.page.inner_text(COUNT)
 
 
-def highlighted(ed, name='wg-find'):
-    return ed.js("(n) => [...(CSS.highlights.get(n) ?? [])].map((r) => r.toString())", name)
+def highlighted(ed, name='find'):
+    return ed.js("(n) => [...(CSS.highlights.get(wg.view.highlights.nameOf(n)) ?? [])].map((r) => r.toString())", name)
 
 
 def wait_big_search(ed, query):
@@ -58,10 +58,10 @@ def mod_f_opens_the_bar_and_highlights_every_match(ed):
     n = ed.js("[...wg.editor.text(0, wg.editor.len()).matchAll(/the/gi)].length")
     assert n >= 2, n
     eq(label(ed), f'1 of {n}')
-    shown = highlighted(ed) + highlighted(ed, 'wg-find-current')
+    shown = highlighted(ed) + highlighted(ed, 'find-current')
     eq(len(shown), n)
     assert all(s.lower() == 'the' for s in shown), shown
-    eq(len(highlighted(ed, 'wg-find-current')), 1)
+    eq(len(highlighted(ed, 'find-current')), 1)
 
 
 @test
@@ -95,7 +95,7 @@ def enter_and_shift_enter_and_arrows_move_between_matches(ed):
     ed.press('ArrowUp')
     ed.press('ArrowUp')
     eq(label(ed), f'{n} of {n}', 'wraps from the first match to the last')
-    eq(len(highlighted(ed, 'wg-find-current')), 1)
+    eq(len(highlighted(ed, 'find-current')), 1)
     # The editor's selection is untouched while the bar is used, so the
     # keystrokes never leave the find input.
     assert 'wg-find-input' in ed.js('document.activeElement.className')
@@ -173,13 +173,13 @@ def selection_prefills_the_query(ed):
 def highlights_survive_rerenders_and_follow_edits(ed):
     ed.open()
     open_find(ed, 'bold')
-    eq(len(highlighted(ed) + highlighted(ed, 'wg-find-current')), 1)
+    eq(len(highlighted(ed) + highlighted(ed, 'find-current')), 1)
     ed.js('wg.view.focus()')
     ed.caret('Wordgard DOM view', None)
     ed.type(' bold')
     # Highlights drop while the text moves, then the search catches up.
     ed.page.wait_for_function("wg.find.res && !wg.find._stale && wg.find.res.starts.length === 2", timeout=5000)
-    eq(len(highlighted(ed) + highlighted(ed, 'wg-find-current')), 2)
+    eq(len(highlighted(ed) + highlighted(ed, 'find-current')), 2)
     eq(ed.js("document.querySelector('.wg-find-input') === document.activeElement"), False)
 
 
@@ -324,14 +324,14 @@ def finds_and_scrolls_to_a_match_in_an_unrendered_block(ed):
         ed.press('Enter')
     ed.page.wait_for_function(
         """(() => {
-          const r = wg.find._rangeFor(wg.find.res.starts[wg.find.index], wg.find.res.ends[wg.find.index]);
+          const r = wg.view.highlights.rangeOf(wg.find.res.starts[wg.find.index], wg.find.res.ends[wg.find.index]);
           if (!r) return false;
           const q = r.getClientRects()[0], b = document.getElementById('scroller').getBoundingClientRect();
           return Boolean(q) && q.top >= b.top && q.bottom <= b.bottom;
         })()""", timeout=10000)
     eq(ed.page.get_attribute(COUNT, 'data-index'), str(far))
     wait_frames(ed, 3)
-    shown = highlighted(ed, 'wg-find-current')
+    shown = highlighted(ed, 'find-current')
     eq(len(shown), 1)
     eq(shown[0].lower(), info['phrase'].lower())
     return {'matches': n, 'search_ms': round(ed.js('wg.find.stats.lastSearchMs'), 1)}

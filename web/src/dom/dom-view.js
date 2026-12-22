@@ -5,6 +5,8 @@
 // model. Composition and any DOM change the view did not make are read back
 // from the DOM, diffed against the model and applied as an edit.
 import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
+import { AtomRegistry } from './atoms.js';
+import { Highlights, Decorations } from './decorations.js';
 import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
@@ -50,15 +52,23 @@ const DATA_INSERTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromYa
 const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatUnderline: MARK_UNDERLINE };
 const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
 
+// A field or button a host drew inside an atom: its keys, clicks and input
+// are its own, not edits of the document around it.
+function inWidgetControl(node) {
+  return Boolean(node?.closest?.('[data-wg-atom] :is(input, textarea, select, button, [contenteditable="true"])'));
+}
+
 export class DomView {
   // `opts.readOnly` starts the view read-only (see setReadOnly). `opts.keymap`
   // false leaves the built-in shortcuts out; a list of names leaves out those
-  // ('base-keymap', 'formatting-keymap', 'format-keymap').
+  // ('base-keymap', 'formatting-keymap', 'format-keymap'). `opts.atoms` adds
+  // kinds of paragraph drawn as one object (atoms.js).
   constructor(root, editor, opts = {}) {
     this.root = root;
     this.doc = root.ownerDocument;
     this.editor = editor;
-    this.index = new ModelIndex(editor);
+    this.atoms = new AtomRegistry(opts.atoms);
+    this.index = new ModelIndex(editor, this.atoms);
     this.model = this.index.model;
     this._author = opts.authorId ?? (() => 1);
     this.scroller = opts.scroller ?? root.parentElement;
@@ -81,6 +91,8 @@ export class DomView {
     this._readOnly = Boolean(opts.readOnly);
     this._entries = [];
     this._plugins = [];
+    this.highlights = new Highlights(this);
+    this.decorations = new Decorations(this);
     const leftOut = opts.keymap === false ? BUILT_IN_KEYMAPS.map((p) => p.name) : Array.isArray(opts.keymap) ? opts.keymap : [];
     for (const plugin of BUILT_IN_KEYMAPS) if (!leftOut.includes(plugin.name)) this._addPlugin(plugin, 1);
     this.composing = null;
@@ -116,9 +128,10 @@ export class DomView {
 
   // Adds a plugin and returns a function that takes it out again. All parts
   // are optional: { name, keymap, inputRules, init(view), destroy(view),
-  // readOnlyChanged(view, on) }. Keymaps run in the order they were added,
-  // after the built-in ones, or before them (and before the keys the view
-  // handles for tables and lists) with { priority: 'high' }. A handler
+  // readOnlyChanged(view, on), highlights, decorate(view, range) }; the last
+  // two are described in decorations.js. Keymaps run in the order they were
+  // added, after the built-in ones, or before them (and before the keys the
+  // view handles for tables and lists) with { priority: 'high' }. A handler
   // returns true when it took the key. destroy runs once, on removal or
   // when the view goes.
   use(plugin, { priority } = {}) {
@@ -135,6 +148,8 @@ export class DomView {
     const at = this._entries.findIndex((x) => x.rank > rank);
     this._entries.splice(at < 0 ? this._entries.length : at, 0, entry);
     this._plugins = this._entries.map((x) => x.plugin);
+    if (plugin.highlights) entry.undefine = this.highlights.define(plugin.highlights);
+    if (plugin.decorate) this.decorations.schedule();
     return entry;
   }
 
@@ -143,6 +158,8 @@ export class DomView {
     if (at < 0) return;
     this._entries.splice(at, 1);
     this._plugins = this._entries.map((x) => x.plugin);
+    entry.undefine?.();
+    if (entry.plugin.decorate) this.decorations.schedule();
     try {
       entry.plugin.destroy?.(this);
     } catch (err) {
@@ -266,6 +283,26 @@ export class DomView {
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(false);
+  }
+
+  // Runs the plugins' decorate() again, for one whose answer changed without
+  // the document changing.
+  redecorate() {
+    if (!this._destroyed) this.decorations.schedule();
+  }
+
+  // The blocks of text overlapping [from, to], in order, whether rendered or
+  // not: { idx, kind, depth, attrs, text, pos }, `pos` where the text starts.
+  // Atoms are left out, their text is not what the reader sees.
+  textBlocks(from, to) {
+    if (this._destroyed) return [];
+    const first = this._leafRowAt(from);
+    const last = first && this._leafRowAt(to);
+    const drawn = last && this._ranges.some(([a, b]) => first.idx >= a && last.idx < b);
+    const leaves = drawn ? this.leaves.slice(this.leaves.indexOf(first), this.leaves.indexOf(last) + 1) : this.index.leavesIn(from, to);
+    return leaves
+      .filter((r) => !r.atom)
+      .map(({ idx, kind, depth, attrs, text, start }) => ({ idx, kind, depth, attrs, text, pos: start }));
   }
 
   notifyChange(kind = 'edit') {
@@ -427,6 +464,8 @@ export class DomView {
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
     this.cells.drop();
     this.cells._endDrag();
+    this.decorations.destroy();
+    this.highlights.destroy();
     cancelAnimationFrame(this._windowFrame);
     this._heights = null;
     const { root } = this;
@@ -565,7 +604,9 @@ export class DomView {
   _bind() {
     this._listeners = [];
     const on = (target, type, fn, opts) => {
-      const bound = fn.bind(this);
+      const bound = (e) => {
+        if (!inWidgetControl(e.target)) fn.call(this, e);
+      };
       target.addEventListener(type, bound, opts);
       this._listeners.push([target, type, bound, opts]);
     };
@@ -1309,6 +1350,7 @@ export class DomView {
     const els = new Set();
     let structural = false;
     for (const rec of records) {
+      if (this._inAtom(rec.target)) continue;
       const leafEl = this._leafElFor(rec.target);
       if (leafEl) els.add(leafEl);
       else if (!this._isSpacer(rec.target)) structural = true;
@@ -1328,6 +1370,13 @@ export class DomView {
       return;
     }
     if (els.size || structural) this._readBack([...els], structural);
+  }
+
+  // Whether `node` is an atom's own DOM. Drawing it is the host's business,
+  // also later, when a picture or a preview it waited for arrives.
+  _inAtom(node) {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    return Boolean(el?.closest('[data-wg-atom]'));
   }
 
   _isSpacer(node) {
@@ -1701,7 +1750,7 @@ export class DomView {
       const [a, b] = this._ranges[k];
       const gapFrom = k === 0 ? 0 : this._ranges[k - 1][1];
       if (hm && a > gapFrom) rows.push(this._spacerRow(k, hm.yOfBlock(a) - hm.yOfBlock(gapFrom)));
-      for (const r of fetchRows(this.editor, a, b, this.model)) rows.push(r);
+      for (const r of fetchRows(this.editor, a, b, this.model, this.atoms)) rows.push(r);
     }
     if (hm) {
       const end = this._ranges[this._ranges.length - 1]?.[1] ?? 0;
@@ -1715,6 +1764,7 @@ export class DomView {
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
+    this.decorations.schedule();
     this.onRender();
   }
 
@@ -1781,10 +1831,10 @@ export class DomView {
             r.el = composingEl;
             r.sig = '';
           } else if (slot?.leaf && slot.el && slot.kind === r.kind && !slot.atom && !r.atom && slot.el.nodeName === leafTag(r)) {
-            r.el = fillLeaf(slot.el, r);
+            r.el = fillLeaf(slot.el, r, this);
             rebuilt++;
           } else {
-            r.el = createLeaf(this.doc, r);
+            r.el = createLeaf(this.doc, r, this);
             rebuilt++;
           }
         } else {
@@ -2052,7 +2102,9 @@ export class DomView {
   }
 
   _onScroll(e) {
-    if (this._heights && (e.target === this.doc || e.target.contains(this.root))) this._scheduleWindow();
+    if (e.target !== this.doc && !e.target.contains(this.root)) return;
+    if (this._heights) this._scheduleWindow();
+    this.decorations.moved();
   }
 
   _scheduleWindow() {

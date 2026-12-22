@@ -7,6 +7,7 @@
 import { keyCombos } from './keymap.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
+import { Highlights } from './decorations.js';
 import { Pacer, runSliced, drain } from './sliced.js';
 import {
   compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound,
@@ -29,12 +30,15 @@ const STYLE = `
 .wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
 .wg-find-count{min-width:70px;text-align:right;color:#57606a;font-size:12px;white-space:nowrap}
 .wg-find-count.invalid{color:#cf222e}
-@media screen{::highlight(wg-find){background:#ffe58a;color:inherit}
-::highlight(wg-find-current){background:#ff9632;color:#000}}
 .wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
 .wg-find-rect{position:absolute;background:rgba(255,200,0,.5);border-radius:2px;mix-blend-mode:multiply}
 .wg-find-rect.current{background:rgba(255,130,0,.65)}
 `;
+
+const HIGHLIGHTS = {
+  find: 'background:var(--wg-find,#ffe58a);color:inherit',
+  'find-current': 'background:var(--wg-find-current,#ff9632);color:#000',
+};
 
 function ensureStyle(doc) {
   if (doc.getElementById('wg-find-style')) return;
@@ -61,7 +65,7 @@ export class FindBar {
   constructor({ container = document.body, scope = document, highlightApi = true } = {}) {
     this.doc = container.ownerDocument;
     this.scope = scope;
-    this.useHighlightApi = highlightApi && typeof CSS !== 'undefined' && Boolean(CSS.highlights) && typeof Highlight !== 'undefined';
+    this.useHighlightApi = highlightApi && Highlights.supported(this.doc.defaultView);
     this.options = { matchCase: false, wholeWord: false, regex: false };
     this.view = null;
     this.isOpen = false;
@@ -160,6 +164,7 @@ export class FindBar {
     this.detach();
     this.view = view;
     this._hooks = [
+      view.highlights.define(HIGHLIGHTS, { screen: true }),
       addHook(view, 'onChange', () => this._onDocChange()),
       addHook(view, 'onRender', () => this._paint()),
     ];
@@ -490,21 +495,9 @@ export class FindBar {
   // --- highlights
 
   _clearHighlights() {
-    if (this.useHighlightApi) {
-      CSS.highlights.delete('wg-find');
-      CSS.highlights.delete('wg-find-current');
-    }
+    this.view?.highlights.delete('find');
+    this.view?.highlights.delete('find-current');
     if (this._layer) this._layer.textContent = '';
-  }
-
-  _rangeFor(start, end) {
-    const a = this.view.posToDom(start);
-    const b = this.view.posToDom(end);
-    if (!a || !b) return null;
-    const r = this.doc.createRange();
-    r.setStart(a.node, a.offset);
-    r.setEnd(b.node, b.offset);
-    return r;
   }
 
   // Ranges for the matches inside the rendered leaves only; the rest of a
@@ -524,7 +517,7 @@ export class FindBar {
       if (lo < 0) break;
       const leafEnd = leaf.start + leaf.len;
       for (let k = lo; k < starts.length && starts[k] <= leafEnd; k++) {
-        const r = this._rangeFor(starts[k], ends[k]);
+        const r = this.view.highlights.rangeOf(starts[k], ends[k]);
         if (!r) continue;
         if (k === this.index) current = r;
         else if (regular.length < MAX_PAINTED) regular.push(r);
@@ -532,9 +525,8 @@ export class FindBar {
       if (regular.length >= MAX_PAINTED && current) break;
     }
     if (this.useHighlightApi) {
-      CSS.highlights.set('wg-find', new Highlight(...regular));
-      if (current) CSS.highlights.set('wg-find-current', new Highlight(current));
-      else CSS.highlights.delete('wg-find-current');
+      this.view.highlights.set('find', regular, 2);
+      this.view.highlights.set('find-current', current ? [current] : [], 3);
     } else {
       this._paintLayer(regular, current);
     }
@@ -583,7 +575,7 @@ export class FindBar {
     for (let attempt = 0; attempt < 8; attempt++) {
       if (token !== this._revealToken || !this.isOpen || !this.res || this.res.starts !== starts) return;
       const box = sc.getBoundingClientRect();
-      const range = this._rangeFor(starts[i], ends[i]);
+      const range = this.view.highlights.rangeOf(starts[i], ends[i]);
       const rect = range?.getClientRects()[0];
       if (rect && rect.height) {
         // The find bar floats over the top right of the page, so a match

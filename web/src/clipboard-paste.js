@@ -296,7 +296,8 @@ const EMPTY = () => ({ kind: undefined, inlines: [] });
 
 // An image or formula: its paragraph can hold nothing else, or its pattern
 // reads as source text.
-const isAtom = (block) => !!block.image || (block.kind === PARAGRAPH && !!atomOf({ kind: PARAGRAPH, text: blockText(block) }));
+const isAtom = (block, { atoms }) =>
+  !!block.image || (block.kind === PARAGRAPH && !!atomOf({ kind: PARAGRAPH, text: blockText(block), attrs: block.attrs ?? {} }, atoms));
 
 // Pastes flow blocks (no tables) at `pos` in one text edit, then sets kinds,
 // block attributes and marks on top. Returns the end position.
@@ -314,8 +315,8 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   if (!host || !blocks.length) return pos;
   blocks = blocks.slice();
   // An empty first or last block splits the line, so no text joins an atom.
-  const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0]));
-  const tailSplit = host.atom ? pos <= host.start : pos < endOf(host) && isAtom(blocks[blocks.length - 1]);
+  const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0], index));
+  const tailSplit = host.atom ? pos <= host.start : pos < endOf(host) && isAtom(blocks[blocks.length - 1], index);
   if (headSplit) blocks.unshift(EMPTY());
   if (tailSplit) blocks.push(EMPTY());
 
@@ -339,7 +340,7 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   for (let i = 0; i < n && rows[i]; i++) {
     const b = blocks[i];
     starts.push(i === 0 ? pos : rows[i].pos);
-    if (isAtom(b)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ATOM_ATTRS) });
+    if (isAtom(b, index)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ATOM_ATTRS) });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) wants.push({ kind: b.kind, attrs: b.attrs });
     else wants.push(null);
@@ -347,7 +348,7 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   applyBlockShapes(ctx, rows, starts, texts, wants);
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
-    if (!isAtom(blocks[i])) applyRuns(ctx, starts[i], blocks[i].inlines);
+    if (!isAtom(blocks[i], index)) applyRuns(ctx, starts[i], blocks[i].inlines);
     end = starts[i] + texts[i].length;
   }
   return end;

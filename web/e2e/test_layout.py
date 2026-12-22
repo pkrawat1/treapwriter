@@ -133,8 +133,8 @@ def print_has_the_text_and_nothing_the_editor_drew_on_it(ed):
         text: document.querySelector('#editor > p').getBoundingClientRect().width,
         width: document.documentElement.clientWidth,
         tint: css(span, 'backgroundColor'), line: css(span, 'borderBottomStyle'),
-        marks: css(editor, 'backgroundColor', '::highlight(wg-find)'),
-        current: css(editor, 'backgroundColor', '::highlight(wg-find-current)'),
+        marks: css(editor, 'backgroundColor', `::highlight(${wg.view.highlights.nameOf('find')})`),
+        current: css(editor, 'backgroundColor', `::highlight(${wg.view.highlights.nameOf('find-current')})`),
         found: CSS.highlights.size,
       };
     })()"""

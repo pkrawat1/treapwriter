@@ -2,7 +2,7 @@
 // not widgets) — highlights js-flavored tokens inside CODE blocks by
 // exercising the existing decorate() seam (Task 4), not a new one.
 //
-// Per-line tokenizer, NO cross-line state: an unterminated `/* ...` runs to
+// The canvas plugin below is per line, NO cross-line state: an unterminated `/* ...` runs to
 // end of line (treated as a comment) and the next line is tokenized fresh —
 // a `/* */` spanning multiple lines is NOT recognized as one comment run.
 // Acceptable for a line-oriented canvas renderer where decorate() only ever
@@ -18,7 +18,20 @@ const KEYWORDS = new Set([
   'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while',
   'class', 'new', 'import', 'export', 'from', 'async', 'await', 'try',
   'catch', 'throw', 'typeof', 'instanceof', 'null', 'undefined', 'true', 'false',
+  'do', 'switch', 'case', 'default', 'break', 'continue', 'finally', 'in', 'of',
+  'extends', 'super', 'this', 'static', 'void', 'delete', 'yield', 'debugger',
+  'interface', 'enum', 'implements',
 ]);
+
+// The DOM view's plugin (src/dom/code-highlight.js) passes a whole listing,
+// lines joined by '\n', and a line can hold soft breaks. A line comment and
+// a quoted string end with their line; block comments and backticks do not.
+const LINE_END = /[\n\u2028]/g;
+
+function lineEnd(text, from) {
+  LINE_END.lastIndex = from;
+  return LINE_END.exec(text)?.index ?? text.length;
+}
 
 // `undefined`-safe: these all gate on it explicitly because a bare
 // `/regex/.test(undefined)` coerces to the string "undefined", which
@@ -39,7 +52,7 @@ function isHexDigit(ch) {
   return ch !== undefined && /[0-9a-fA-F]/.test(ch);
 }
 
-// Single-pass, js-flavored tokenizer for one line of CODE-block text, O(line).
+// Single-pass, js-flavored tokenizer for CODE-block text, O(text).
 // Every branch advances past exactly what it consumed, so spans never
 // overlap and never exceed text.length — including the string branch's
 // backslash-escape skip, the one place a naive `+2` could overshoot at
@@ -52,10 +65,12 @@ export function tokenizeCode(text) {
     const ch = text[i];
     const two = ch + (text[i + 1] ?? '');
 
-    // Line comment: consumes the rest of the line, nothing after it matters.
+    // Line comment: the rest of the line.
     if (two === '//') {
-      out.push({ from: i, to: n, cls: 'wg-code-com' });
-      break;
+      const to = lineEnd(text, i);
+      out.push({ from: i, to, cls: 'wg-code-com' });
+      i = to;
+      continue;
     }
 
     // Block comment fragment: terminated normally, or runs to end of line
@@ -72,8 +87,9 @@ export function tokenizeCode(text) {
     // a backtick's contents (incl. ${...}) are never re-parsed (file header).
     if (ch === "'" || ch === '"' || ch === '`') {
       const quote = ch;
+      const stop = quote === '`' ? n : lineEnd(text, i);
       let j = i + 1;
-      while (j < n) {
+      while (j < stop) {
         if (text[j] === '\\') {
           j += 2; // skip escaped char sight-unseen, whatever it is
           continue;
@@ -84,7 +100,7 @@ export function tokenizeCode(text) {
         }
         j += 1;
       }
-      const to = Math.min(j, n); // dangling escape at EOL can push j to n+1
+      const to = Math.min(j, stop); // dangling escape at EOL can push j past it
       out.push({ from: i, to, cls: 'wg-code-str' });
       i = to;
       continue;

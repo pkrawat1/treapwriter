@@ -104,6 +104,7 @@ export class Comments {
     this.panel.appendChild(this.toggle);
     this.composer = this._buildComposer();
 
+    this._unhooks.push(view.highlights.define({ 'comment-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true }));
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
       if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this.cancel();
@@ -385,25 +386,13 @@ export class Comments {
   }
 
   _highlightPending() {
-    const view = this.view;
-    const H = globalThis.Highlight;
-    const reg = globalThis.CSS?.highlights;
-    if (!H || !reg || !this.pending) return;
-    const a = view.posToDom(this.pending.from);
-    const b = view.posToDom(this.pending.to);
-    if (!a || !b) return;
-    const range = this.doc.createRange();
-    try {
-      range.setStart(a.node, a.offset);
-      range.setEnd(b.node, b.offset);
-    } catch {
-      return;
-    }
-    reg.set('wg-comment-pending', new H(range));
+    if (!this.pending) return;
+    const range = this.view.highlights.rangeOf(this.pending.from, this.pending.to);
+    if (range) this.view.highlights.set('comment-pending', [range], 1);
   }
 
   _clearPendingHighlight() {
-    globalThis.CSS?.highlights?.delete('wg-comment-pending');
+    this.view?.highlights.delete('comment-pending');
   }
 
   _schedule() {

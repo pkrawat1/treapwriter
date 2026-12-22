@@ -6,8 +6,7 @@ import {
   PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL,
 } from '../canvas/layout.js';
 import { bisectBlockOpen } from '../block-pos.js';
-import { MATH_RE } from '../plugins/math-widget.js';
-import { parseImagePattern } from '../plugins/image-widget.js';
+import { builtInAtoms } from './atoms.js';
 import { TASK, attrsKey } from './format.js';
 
 export { PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK };
@@ -165,21 +164,9 @@ export function entryStart(editor, idx, model, prevEntry, entry) {
   return bisectBlockOpen(editor, idx) + 1;
 }
 
-// Image and math are paragraphs whose whole text is a pattern; the view
-// draws them as one non-editable atom of the text's length.
-export function atomOf(entry) {
-  if (entry.kind !== PARAGRAPH) return null;
-  const text = entry.text;
-  if (text.length < 4) return null;
-  if (text.startsWith('$$')) {
-    const m = MATH_RE.exec(text);
-    if (m) return { type: 'math', src: m[1] };
-  }
-  if (text.startsWith('![')) {
-    const img = parseImagePattern(text);
-    if (img) return { type: 'image', ...img };
-  }
-  return null;
+// The atom a block entry is drawn as, or null for text (see atoms.js).
+export function atomOf(entry, atoms = builtInAtoms) {
+  return atoms.match(entry);
 }
 
 // Mark runs over a leaf's text. Spans may run past the text (the mock counts
@@ -224,7 +211,7 @@ export function signatureOf(entry, leaf) {
 // is fetched to tell whether the last one is a leaf. Text outside every leaf
 // comes as `loose` leaf rows with the `idx` of the block it is in or, at top
 // level, comes after.
-export function fetchRows(editor, from, to, model = blockModelOf(editor)) {
+export function fetchRows(editor, from, to, model = blockModelOf(editor), atoms = builtInAtoms) {
   const count = editor.blockCount();
   to = Math.min(to, count);
   if (to <= from) return [];
@@ -252,7 +239,7 @@ export function fetchRows(editor, from, to, model = blockModelOf(editor)) {
       start: starts[i],
       len: e.text.length,
       leaf: leaf[i],
-      atom: leaf[i] ? atomOf(e) : null,
+      atom: leaf[i] ? atomOf(e, atoms) : null,
       sig: signatureOf(e, leaf[i]),
       el: null,
     });
@@ -330,8 +317,9 @@ const SCAN = 64;
 // rendered rows (a join with a block scrolled out of a virtualized window,
 // paste and copy ranges). Every call is a few O(log n) core calls.
 export class ModelIndex {
-  constructor(editor) {
+  constructor(editor, atoms = builtInAtoms) {
     this.editor = editor;
+    this.atoms = atoms;
     this.model = blockModelOf(editor);
   }
 
@@ -340,7 +328,7 @@ export class ModelIndex {
   }
 
   rowsBetween(from, to) {
-    return fetchRows(this.editor, Math.max(0, from), to, this.model);
+    return fetchRows(this.editor, Math.max(0, from), to, this.model, this.atoms);
   }
 
   // The leaf whose content holds `pos`, or the first leaf after it when

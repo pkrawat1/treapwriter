@@ -9,10 +9,6 @@
     background: rgba(255, 196, 0, 0.5);
   }
 
-  ::highlight(wg-comment-pending) {
-    background: rgba(26, 86, 219, 0.22);
-  }
-
   /* The panel sits right of the page. A page with that much room beside it
      stays where it is, and one without moves left by what is missing. */
   @container wg-scroller (min-width: 900px) {

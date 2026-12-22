@@ -9,8 +9,6 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/lay
 import {
   MARK_STRIKE, MARK_SUB, MARK_SUP, safeHref, runStyles, indentOf, alignOf, safeLang,
 } from './format.js';
-import { parseMath } from '../plugins/math-render.js';
-import { safeImageSrc } from '../plugins/image-widget.js';
 import { columnPercents, spanWidth } from './table-grid.js';
 import { commentIds } from './comments-core.js';
 
@@ -116,64 +114,6 @@ function applyBlockAttrs(el, row) {
   else delete el.dataset.lang;
 }
 
-function mathNode(doc, node) {
-  const span = (cls, ...kids) => {
-    const el = doc.createElement('span');
-    if (cls) el.className = cls;
-    el.append(...kids);
-    return el;
-  };
-  const seq = (nodes) => span('wg-math-seq', ...nodes.map((n) => mathNode(doc, n)));
-  switch (node.t) {
-    case 'text':
-    case 'sym':
-      return doc.createTextNode(node.s);
-    case 'frac':
-      return span('wg-math-frac', span('wg-math-frac-num', seq(node.num)), span('wg-math-frac-den', seq(node.den)));
-    case 'sqrt':
-      return span('wg-math-sqrt', span('wg-math-sqrt-glyph', '√'), span('wg-math-sqrt-arg', seq(node.arg)));
-    case 'sup':
-    case 'sub': {
-      const tag = doc.createElement(node.t);
-      tag.appendChild(seq(node.arg));
-      return span(null, mathNode(doc, node.base), tag);
-    }
-    default:
-      return doc.createTextNode('');
-  }
-}
-
-function atomEl(doc, row) {
-  const { atom } = row;
-  let el;
-  if (atom.type === 'image') {
-    const src = safeImageSrc(atom.src, doc.baseURI);
-    if (src) {
-      el = doc.createElement('img');
-      el.src = src;
-      el.alt = atom.alt;
-      if (atom.width) el.style.width = `${atom.width}px`;
-    } else {
-      el = doc.createElement('span');
-      el.className = 'wg-image-missing';
-      el.textContent = atom.alt || 'image';
-    }
-    el.classList.add('wg-image');
-  } else {
-    el = doc.createElement('span');
-    el.className = 'wg-math';
-    const parsed = parseMath(atom.src);
-    if (parsed.ok) for (const n of parsed.nodes) el.appendChild(mathNode(doc, n));
-    else el.textContent = atom.src;
-    el.setAttribute('aria-label', atom.src);
-  }
-  el.setAttribute('contenteditable', 'false');
-  el.setAttribute('data-wg-atom', atom.type);
-  el.setAttribute('data-wg-len', String(row.len));
-  el.setAttribute('data-wg-text', row.text);
-  return el;
-}
-
 // Moves the selected look from the atom in `was` (what the last call returned)
 // to the one in leaf element `leafEl`; either may be null. A render can have
 // replaced the old element, so the class never travels with a row.
@@ -184,9 +124,9 @@ export function moveAtomSelection(was, leafEl) {
   return el;
 }
 
-// (Re)fills a leaf element from its row. Returns the element the caret
-// lives in for an empty block, which is the <code> inside <pre>.
-export function fillLeaf(el, row) {
+// (Re)fills a leaf element from its row. `view` is only for atoms, whose
+// type draws itself (atoms.js).
+export function fillLeaf(el, row, view) {
   const doc = el.ownerDocument;
   el.textContent = '';
   let host = el;
@@ -195,7 +135,7 @@ export function fillLeaf(el, row) {
     el.appendChild(host);
   }
   if (row.atom) {
-    host.appendChild(atomEl(doc, row));
+    host.appendChild(view.atoms.toDOM(row, view));
   } else {
     appendRuns(doc, host, runsFromSpans(row.text, row.spans));
     // An empty line, or one ending in a soft break, has no height of its
@@ -211,11 +151,11 @@ export function fillLeaf(el, row) {
   return el;
 }
 
-export function createLeaf(doc, row) {
+export function createLeaf(doc, row, view) {
   const el = doc.createElement(leafTag(row));
   if (row.atom) el.className = 'wg-atom-block';
   else if (row.kind > ORDERED || (row.kind !== PARAGRAPH && leafTag(row) === 'P')) el.dataset.kind = String(row.kind);
-  return fillLeaf(el, row);
+  return fillLeaf(el, row, view);
 }
 
 export function createContainer(doc, row) {

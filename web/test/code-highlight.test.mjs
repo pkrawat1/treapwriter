@@ -5,6 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { CODE, PARAGRAPH } from '../src/canvas/layout.js';
 import { tokenizeCode, codeHighlight } from '../src/plugins/code-highlight.js';
+import { codeHighlight as domCodeHighlight } from '../src/dom/code-highlight.js';
 
 describe('tokenizeCode: strings', () => {
   test('a string containing // is one str token, not a comment', () => {
@@ -158,5 +159,51 @@ describe('codeHighlight(): register(view)', () => {
       ['wg-code-num', { color: '#d19a66' }],
       ['wg-code-com', { color: '#7f848e' }],
     ]);
+  });
+});
+
+describe('the DOM view plugin', () => {
+  // A view as far as decorate() goes: `lines` are [text, lang?] code lines.
+  const viewOf = (lines, first = 0) => {
+    let pos = 1;
+    const rows = lines.map(([text, lang], idx) => {
+      const row = { idx, kind: 8, depth: 0, leaf: true, attrs: lang ? { lang } : {}, text, start: pos, pos };
+      pos += text.length + 2;
+      return row;
+    });
+    return {
+      range: { from: rows[first].start, to: pos },
+      textBlocks: () => rows.slice(first),
+      index: { rowsBetween: (a, b) => rows.slice(a, b) },
+      read: (d) => {
+        const row = rows.find((r) => d.from >= r.start && d.to <= r.start + r.text.length);
+        return [d.name, row.text.slice(d.from - row.start, d.to - row.start)];
+      },
+    };
+  };
+  const run = (view) => domCodeHighlight().decorate(view, view.range).map(view.read);
+
+  test('names each token at its document position', () => {
+    assert.deepEqual(run(viewOf([['const n = 42; // \u{1F600}', 'js'], ["return 'a'", 'js']])), [
+      ['code-keyword', 'const'], ['code-number', '42'], ['code-comment', '// \u{1F600}'], ['code-keyword', 'return'], ['code-string', "'a'"],
+    ]);
+  });
+
+  test('a comment and a template string run over lines, a quoted string does not', () => {
+    assert.deepEqual(run(viewOf([['a /* one', 'js'], ['', 'js'], ['two */ let', 'js'], ['`x', 'js'], ["y` 'open", 'js'], ['if', 'js']])), [
+      ['code-comment', '/* one'], ['code-comment', 'two */'], ['code-keyword', 'let'],
+      ['code-string', '`x'], ['code-string', 'y`'], ['code-string', "'open"], ['code-keyword', 'if'],
+    ]);
+  });
+
+  test('a comment opened above the window is known below it', () => {
+    assert.deepEqual(run(viewOf([['/*', 'js'], ['if', 'js'], ['*/ if', 'js']], 1)), [
+      ['code-comment', 'if'], ['code-comment', '*/'], ['code-keyword', 'if'],
+    ]);
+  });
+
+  test('other languages and plain listings stay as they are, and end a listing', () => {
+    assert.deepEqual(run(viewOf([['if', 'python'], ['if']])), []);
+    assert.deepEqual(run(viewOf([['/*', 'js'], ['if', 'python'], ['if', 'ts']])), [['code-comment', '/*'], ['code-keyword', 'if']]);
   });
 });
