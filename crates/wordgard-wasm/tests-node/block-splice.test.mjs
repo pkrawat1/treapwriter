@@ -51,18 +51,34 @@ test('own receives report nothing changed; a local edit retires the splice', () 
   assert.equal(e.lastBlockSplice(), null);
 });
 
-// "hel" + a 1x2 table + "lo": the table nests inside the paragraph, so the
+// "he" + a 1x2 table + "llo": the table nests inside the paragraph, so the
 // text after it belongs to block 0 while `blockAt` there names the last cell.
+// `insertTable` splits the paragraph instead now, so the batch of an editor
+// from before that is made by hand.
 function splitByTable() {
-  const local = new WgEditor();
-  local.load('hello', 1);
-  local.insertTable(3, 1, 2, 1, 0);
-  const peer = new WgEditor();
-  peer.load('hello', 1);
-  const mine = local.collabSendable().batch;
-  peer.collabReceive(mine, false, []);
-  local.collabReceive(mine, true, []);
-  return [local, peer];
+  const [open, close] = ['\ufdd0', '\ufdd1'];
+  const cell = open + open + close + close;
+  const nested = {
+    author: 1,
+    changes: [
+      {
+        replace: {
+          sections: [
+            { retain: 3 },
+            { replace: { insert: open + open + cell + cell + close + close, deleted: '', deletedSpans: [] } },
+            { retain: 4 },
+          ],
+        },
+      },
+      ...[[3, 11], [4, 12], [5, 13], [9, 13]].map(([openPos, kind]) => ({ block: { openPos, kind, prev: 0 } })),
+    ],
+  };
+  return [0, 1].map(() => {
+    const e = new WgEditor();
+    e.load('hello', 1);
+    e.collabReceive(nested, false, []);
+    return e;
+  });
 }
 
 function fakeView(ed) {

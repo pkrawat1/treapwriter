@@ -264,6 +264,10 @@ impl WgEditor {
     }
 
     /// Insert a balanced `rows` x `cols` table at `pos`. Returns the new doc length.
+    /// The table always lands between blocks, at top level or in a cell:
+    /// at the start or end of a block's text it goes before or after the
+    /// block, in the middle the block is split around it as Enter would,
+    /// and among a table's rows or cells it goes after that table.
     #[wasm_bindgen(js_name = insertTable)]
     pub fn insert_table(&mut self, pos: u32, rows: u32, cols: u32, author: AuthorId, time_ms: f64) -> u32 {
         self.inner
@@ -271,7 +275,9 @@ impl WgEditor {
     }
 
     /// Set the block kind for every block touched by content range `[from, to)`,
-    /// attributed to `author`.
+    /// attributed to `author`. A kind past the last known one (14) changes
+    /// nothing, and table, row or cell (11 to 13) sets paragraph: only
+    /// `insertTable` and the table ops build those.
     #[wasm_bindgen(js_name = setBlockKind)]
     pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: AuthorId, time_ms: f64) {
         self.inner.set_block_kind(from as usize, to as usize, kind, author, time_ms);
@@ -442,9 +448,17 @@ impl WgServer {
 
     /// Accepts the batch iff `version` matches the server's; returns the new
     /// version, or -1 when the client is stale and must catch up first.
+    /// Throws, keeping the log as it was, for a batch no editor would make
+    /// whatever the document: an unknown block kind or mark, a malformed
+    /// attribute, an insert nesting blocks past the depth limit. This
+    /// server holds only the log, so what depends on the document (ranges,
+    /// deleted text, nesting in context, a row outside a table) is left to
+    /// each editor's `collabReceive`.
     #[wasm_bindgen(js_name = tryReceive)]
     pub fn try_receive(&mut self, version: f64, batch: JsValue) -> Result<f64, JsError> {
         let batch: Batch = from_js(batch)?;
+        wordgard_core::validate::validate_shape(&batch.changes)
+            .map_err(|e| JsError::new(&e.to_string()))?;
         match self.inner.try_receive(version as u64, batch) {
             Ok(v) => Ok(v as f64),
             Err(_) => Ok(-1.0),
@@ -552,7 +566,10 @@ impl WgEditor {
         to_js_obj(&wire)
     }
 
-    /// Whether every table's rows cover the same number of columns.
+    /// Whether every table is whole: it has a cell, its rows cover the same
+    /// number of columns, it sits at top level or in a cell, and nothing
+    /// lies where no view draws it (text or a block straight in the table
+    /// or a row, text straight in a cell).
     #[wasm_bindgen(js_name = tablesValid)]
     pub fn tables_valid(&self) -> bool {
         self.inner.tables_valid()

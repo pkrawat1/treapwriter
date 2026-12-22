@@ -167,3 +167,75 @@ test('a malformed remote batch throws and changes nothing', () => {
   assert.throws(() => e.collabReceive(lyingDelete, false, []), /step 0/);
   assert.equal(e.docHash(), before);
 });
+
+const OPEN = '\ufdd0';
+const CLOSE = '\ufdd1';
+
+// `(kind:` for an open token and `)` for a close, around the text.
+function dump(e) {
+  let ix = 0;
+  let s = '';
+  for (const ch of e.text(0, e.len())) {
+    if (ch === OPEN) s += `(${e.blockKind(ix++)}:`;
+    else if (ch === CLOSE) s += ')';
+    else s += ch;
+  }
+  return s;
+}
+
+test('insertTable never nests a table in a paragraph, and setBlockKind refuses kinds no peer accepts', () => {
+  const e = new WgEditor();
+  e.load('hello world', ME);
+  e.collabJoin(0);
+  e.insertTable(4, 2, 2, ME, 1);
+  const grid = '(11:(12:(13:(0:))(13:(0:)))(12:(13:(0:))(13:(0:))))';
+  assert.equal(dump(e), `(0:hel)${grid}(0:lo world)`);
+  assert.ok(e.tablesValid());
+  assert.deepEqual(e.blocks(0, 1).map((b) => b.text), ['hel']);
+  e.undo();
+  assert.equal(dump(e), '(0:hello world)');
+
+  const sent = JSON.stringify(e.collabSendable());
+  e.setBlockKind(1, 1, 42, ME, 2);
+  assert.equal(dump(e), '(0:hello world)');
+  assert.equal(JSON.stringify(e.collabSendable()), sent, 'nothing a peer would throw on is queued');
+  e.setBlockKind(1, 1, 1, ME, 3);
+  for (const container of [11, 12, 13]) {
+    e.setBlockKind(1, 1, container, ME, 4);
+    assert.equal(dump(e), '(0:hello world)');
+    e.setBlockKind(1, 1, 1, ME, 5);
+  }
+  assert.equal(dump(e), '(1:hello world)');
+});
+
+test('the log server and every editor refuse a batch no editor would make', () => {
+  const server = new WgServer();
+  const e = new WgEditor();
+  e.load('abc', ME);
+  e.collabJoin(0);
+  const before = e.docHash();
+  const insert = (text) => ({
+    author: 7,
+    changes: [
+      { replace: { sections: [{ retain: 3 }, { replace: { insert: text, deleted: '', deletedSpans: [] } }, { retain: 2 }] } },
+    ],
+  });
+  // 40 nested blocks in one insert: wrong whatever the document.
+  const deep = insert(OPEN.repeat(40) + CLOSE.repeat(40));
+  assert.throws(() => server.tryReceive(0, deep), /deep/);
+  assert.throws(() => e.collabReceive(deep, false, []), /deep/);
+  const unknownKind = { author: 7, changes: [{ block: { openPos: 0, kind: 42, prev: 0 } }] };
+  assert.throws(() => server.tryReceive(0, unknownKind), /kind 42/);
+  assert.equal(server.version(), 0, 'nothing reached the log');
+
+  // A row outside any table depends on the document, which only editors hold.
+  const orphanRow = { author: 7, changes: [{ block: { openPos: 0, kind: 12, prev: 0 } }] };
+  assert.throws(() => e.collabReceive(orphanRow, false, []), /not directly in a table/);
+  assert.equal(e.docHash(), before);
+
+  // What an editor does make goes through both.
+  const ok = insert('x');
+  assert.equal(server.tryReceive(0, ok), 1);
+  e.collabReceive(ok, false, []);
+  assert.equal(e.textContent(0, e.len()), 'abxc');
+});
