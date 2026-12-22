@@ -4,7 +4,7 @@
 // the touched blocks re-render and the DOM selection is put back from the
 // model. Composition and any DOM change the view did not make are read back
 // from the DOM, diffed against the model and applied as an edit.
-import { ModelIndex, fetchRows, bisectLeaf, SOFT_BREAK, TABLE, ROW, CELL, PARAGRAPH } from './model.js';
+import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
 import { createLeaf, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
@@ -635,21 +635,12 @@ export class DomView {
     let t = rows.indexOf(leaf);
     while (t >= 0 && !(rows[t].kind === TABLE && !rows[t].leaf && rows[t].depth < leaf.depth)) t--;
     if (t < 0) return null;
-    const table = rows[t];
-    const grid = [];
-    let cellRow = null;
-    let cell = null;
+    const grid = tableCells(rows, t).trs.map((tr) => tr.cells);
     let here = null;
-    for (let j = t + 1; j < rows.length && !rows[j].spacer && rows[j].depth > table.depth; j++) {
-      const r = rows[j];
-      if (!r.leaf && r.kind === ROW && r.depth === table.depth + 1) grid.push((cellRow = []));
-      else if (!r.leaf && r.kind === CELL && r.depth === table.depth + 2 && cellRow) cellRow.push((cell = { row: r, leaves: [] }));
-      else if (r.leaf && cell) {
-        cell.leaves.push(r);
-        if (r === leaf) here = { r: grid.length - 1, c: cellRow.length - 1 };
-      }
-    }
-    return { table, rowIndex: t, grid, here };
+    grid.forEach((cells, r) => cells.forEach((cell, c) => {
+      if (cell.leaves.includes(leaf)) here = { r, c };
+    }));
+    return { table: rows[t], rowIndex: t, grid, here };
   }
 
   // Tab and Shift+Tab move between cells and select the cell's text, as in
@@ -1377,7 +1368,7 @@ export class DomView {
   _measure() {
     const hm = this._heights;
     for (const r of this.rows) {
-      if (r.spacer || r.depth !== 0 || hm.isMeasured(r.idx)) continue;
+      if (r.spacer || r.loose || r.depth !== 0 || hm.isMeasured(r.idx)) continue;
       const h = r.el.offsetHeight;
       if (h) hm.setMeasured(r.idx, h);
     }

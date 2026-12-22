@@ -596,6 +596,63 @@ for (const { name, WgEditor } of backends) {
       assert.equal(tableRectToClipIR(idx, t, { top: 1, left: 0, bottom: 1, right: 1 })[0].table.headerrow, undefined);
     });
 
+    // A 3x2 table r0c0..r2c1 between 'top' and 'below', rows `from`..from+1
+    // merged into one cell.
+    const mergedRows = (from) => {
+      const ed = new WgEditor();
+      ed.load('top\n\nbelow', 0);
+      const rows = [0, 1, 2].map((r) => `<tr><td>r${r}c0</td><td>r${r}c1</td></tr>`).join('');
+      pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), parse(`<table>${rows}</table>`));
+      assert.ok(ed.tableMergeCells(at(ed, 1), from, 0, from + 1, 1, 1, 1) >= 0);
+      return ed;
+    };
+    const tableShape = (ed) => ed.blocks(0, ed.blockCount()).filter((b) => b.depth > 0).map((b) => [b.kind, b.text, b.attrs]);
+    const merges = { skip: !isCore && 'the mock keeps the cells a merge covers' };
+
+    test('a table copies whole when merged cells leave rows without cells', merges, () => {
+      for (const from of [0, 1]) {
+        const ed = mergedRows(from);
+        const idx = new ModelIndex(ed);
+        const want = tableShape(ed);
+        assert.equal(want.filter((r) => r[0] === 12).length, 3);
+        const [table] = rangeToClipIR(idx, at(ed, 0), ed.len()).filter((b) => b.table);
+        assert.equal(table.table.rows.length, 3, `rows ${from} and ${from + 1} merged`);
+        const [rect] = tableRectToClipIR(idx, 1, { top: 0, left: 0, bottom: 2, right: 1 });
+        assert.equal(rect.table.rows.length, 3);
+        for (const ir of [[table], parse(irToClipboardHtml([table])), [rect]]) {
+          const to = new WgEditor();
+          to.load('x\n\ny', 0);
+          pasteIR(ctxFor(to), at(to, 1), at(to, 1), ir);
+          assert.deepEqual(tableShape(to), want);
+        }
+      }
+    });
+
+    test('copying part of a table takes the rows its merged cells reach into', merges, () => {
+      const ed = mergedRows(1);
+      const idx = new ModelIndex(ed);
+      const leafOf = (text) => idx.rowsBetween(0, ed.blockCount()).find((r) => r.leaf && r.text === text);
+      const [{ table }] = rangeToClipIR(idx, leafOf('r0c1').start, leafOf('r1c0').start + 2);
+      assert.equal(table.rows.length, 3);
+      assert.deepEqual(table.rows[1][0].attrs, { colspan: '2', rowspan: '2' });
+    });
+
+    test('a table pasted from a row without cells goes below its table', merges, () => {
+      const ed = mergedRows(1);
+      const covered = ed.blocks(0, ed.blockCount()).filter((b) => b.kind === 12)[2].pos;
+      const before = tableShape(ed);
+      const t = '<table><tr><td>A</td><td>B</td></tr></table>';
+      const tops = () => ed.blocks(0, ed.blockCount()).filter((b) => b.depth === 0).map((b) => b.text);
+      const whole = tops();
+      pasteIR(ctxFor(ed), covered, covered, parse(t));
+      assert.deepEqual(tops().slice(0, 3), [...whole.slice(0, 2), 'AB']);
+      assert.deepEqual(tableShape(ed).slice(0, before.length), before);
+      ed.undo();
+      assert.deepEqual(tops(), whole);
+      pasteIR(ctxFor(ed), covered, covered, parse(`<p>P1</p>${t}<p>P2</p>`));
+      assert.deepEqual(tops().slice(0, 5), [...whole.slice(0, 2), 'P1', 'AB', 'P2']);
+    });
+
     test('blank paragraphs around pasted tables stay', () => {
       const t = (x) => `<table><tr><td>${x}</td></tr></table>`;
       const top = (html) => {

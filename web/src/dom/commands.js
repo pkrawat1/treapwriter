@@ -97,28 +97,6 @@ function applyEdits(ctx, edits) {
 
 const SCAN = 64;
 
-// Flat entries [lo, hi) of the top-level block holding entry `idx`.
-function topBlockSpan(editor, idx) {
-  const count = editor.blockCount();
-  let lo = idx;
-  for (let found = false; !found && lo >= 0; ) {
-    const from = Math.max(0, lo + 1 - SCAN);
-    const rows = editor.blocks(from, lo + 1);
-    let i = rows.length - 1;
-    while (i >= 0 && rows[i].depth > 0) i--;
-    found = i >= 0 || from === 0;
-    lo = from + Math.max(i, found ? 0 : -1);
-  }
-  let hi = idx + 1;
-  for (let found = false; !found && hi < count; ) {
-    const rows = editor.blocks(hi, Math.min(count, hi + SCAN));
-    const i = rows.findIndex((r) => r.depth === 0);
-    found = i >= 0;
-    hi += found ? i : rows.length;
-  }
-  return [lo, hi];
-}
-
 // The first top-level leaf in entries [lo, hi), or with `last` the last one.
 function topLeaf(index, lo, hi, last = false) {
   while (lo < hi) {
@@ -144,7 +122,8 @@ function cellRuns(index, lo, hi) {
       if (r.kind === CELL) open.push(r);
       continue;
     }
-    const cell = open.length ? open[open.length - 1].idx : -1;
+    // Loose text outside every cell is a run of its own.
+    const cell = open.length ? open[open.length - 1].idx : r.loose ? NaN : -1;
     if (runs.length && cell === runCell) runs[runs.length - 1][1] = r;
     else runs.push([r, r]);
     runCell = cell;
@@ -181,14 +160,13 @@ function planBlocks(index, a, b, from, to, typing) {
 // reaches and keeps the table around them, and deletes what lies outside as
 // usual (Word, Docs).
 function planCells(index, a, b, from, to, typing) {
-  const { editor } = index;
   const plans = [];
   const blocks = (first, last) => plans.push(
     planBlocks(index, first, last, Math.max(from, first.start), Math.min(to, endOf(last)), typing),
   );
   const cells = (lo, hi) => cellRuns(index, lo, hi).forEach(([first, last]) => blocks(first, last));
-  const above = a.depth > 0 ? topBlockSpan(editor, a.idx) : null;
-  const below = b.depth > 0 ? topBlockSpan(editor, b.idx) : null;
+  const above = a.depth > 0 ? index.topBlockSpan(a.idx) : null;
+  const below = b.depth > 0 ? index.topBlockSpan(b.idx) : null;
   if (above && below && above[0] === below[0]) {
     cells(a.idx, b.idx + 1);
   } else {
@@ -214,7 +192,7 @@ function planCells(index, a, b, from, to, typing) {
 function planDelete(index, from, to, typing = false) {
   const a = index.leafAt(from);
   const b = index.leafAt(to);
-  if (!a || !b || a.idx === b.idx) return null;
+  if (!a || !b || a.idx === b.idx || a.loose || b.loose) return null;
   const plan = (index.cellOf(a) === index.cellOf(b) ? planBlocks : planCells)(index, a, b, from, to, typing);
   const edits = plan.edits.filter((e) => e.to > e.from);
   const [only] = edits;
@@ -374,6 +352,8 @@ export function deleteBackward(ctx, pos, hint = null) {
       : leaf.start + prevGrapheme(leaf.text, pos - leaf.start);
     return deleteText(ctx, leaf, a, pos, pos);
   }
+  // Loose text has no boundary to join over.
+  if (leaf.loose) return null;
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
   const sameContainer = prev && index.cellOf(prev) === cell;
@@ -433,6 +413,7 @@ export function deleteForward(ctx, pos, hint = null) {
       : leaf.start + nextGrapheme(leaf.text, pos - leaf.start);
     return deleteText(ctx, leaf, pos, b, pos);
   }
+  if (leaf.loose) return null;
   const next = index.nextLeaf(leaf);
   if (!next) return null;
   const cell = index.cellOf(leaf);

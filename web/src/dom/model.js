@@ -29,9 +29,12 @@ export function blockModelOf(editor) {
 
 // A leaf holds text; a container (TABLE, ROW, CELL) holds other entries.
 // The flat list does not say which is which, the next entry's depth does.
+// Except for a row whose every slot a merged cell above covers: it has no
+// cells, and is no place for text or a caret either.
 export function isLeafAt(entries, i, nextDepth = -1) {
   const nd = i + 1 < entries.length ? entries[i + 1].depth : nextDepth;
-  return !(nd > entries[i].depth);
+  if (nd > entries[i].depth) return false;
+  return entries[i].kind !== ROW || entries[i].text !== '';
 }
 
 // Content start of every entry in a contiguous slice of the flat block list,
@@ -77,9 +80,79 @@ export function layoutStarts(entries, firstStart, model, nextDepth = -1) {
     const nd = entries[i + 1].depth;
     const direct = leaf[i] ? entries[i].text.length : 0;
     const closes = nd > d ? 0 : d - nd + 1;
-    starts[i + 1] = starts[i] + direct + closes + 1;
+    starts[i + 1] = entries[i + 1].pos ?? starts[i] + direct + closes + 1;
   }
   return { starts, leaf };
+}
+
+// Text outside every leaf, as runs {owner, before, start, text}: directly in a
+// block that also holds blocks (`owner` is that entry), or between top-level
+// blocks (`owner` is -1). A run goes ahead of entry `before`. No command
+// makes such text, but concurrent edits can (a table put where a peer joined
+// two paragraphs, letters typed into a row a peer deleted), and only the
+// client that rebased them repairs it. Until that repair arrives the text
+// has to show. An entry's `text` includes that of the blocks in it, and each
+// of those adds two sentinels, so a position its blocks' `pos` cannot
+// account for is such text. `after` is the entry that follows the slice.
+function looseText(editor, entries, from, after) {
+  const runs = [];
+  const open = [];
+  let topEnd = from === 0 ? 0 : -1;
+  const take = (block, n, before) => {
+    if (n <= 0) return;
+    runs.push({ owner: block.i, before, start: block.at, text: entries[block.i].text.slice(block.off, block.off + n) });
+    block.at += n;
+    block.off += n;
+  };
+  for (let k = 0; k <= entries.length; k++) {
+    const next = k < entries.length ? entries[k] : after;
+    const depth = next ? next.depth : -1;
+    while (open.length && entries[open[open.length - 1].i].depth >= depth) {
+      const block = open.pop();
+      const { text } = entries[block.i];
+      if (k > block.i + 1) take(block, text.length - block.off, k);
+      else block.at += text.length;
+      const parent = open[open.length - 1];
+      if (parent) {
+        parent.at = block.at + 1;
+        parent.off += text.length;
+      } else if (entries[block.i].depth === 0) topEnd = block.at + 1;
+    }
+    if (open.length) {
+      if (k < entries.length) take(open[open.length - 1], next.pos - 1 - open[open.length - 1].at, k);
+    } else if (topEnd >= 0 && depth <= 0) {
+      const end = next ? next.pos - 1 : editor.len();
+      if (end > topEnd) runs.push(...topLevelText(editor, topEnd, end, k));
+    }
+    if (k < entries.length) open.push({ i: k, at: next.pos, off: 0 });
+  }
+  return runs;
+}
+
+// The text in [from, to), a stretch between top-level blocks. It can hold
+// lone sentinels too, which split it into runs.
+function topLevelText(editor, from, to, before) {
+  const runs = [];
+  let at = from;
+  for (const ch of editor.textContent(from, to)) {
+    while (at < to && editor.textContent(at, at + ch.length) !== ch) at++;
+    const last = runs[runs.length - 1];
+    if (last && last.start + last.text.length === at) last.text += ch;
+    else runs.push({ owner: -1, before, start: at, text: ch });
+    at += ch.length;
+  }
+  return runs;
+}
+
+function sliceSpans(spans, from, to) {
+  const out = [];
+  let off = 0;
+  for (const [len, ...rest] of spans) {
+    const n = Math.min(off + len, to) - Math.max(off, from);
+    if (n > 0) out.push([n, ...rest]);
+    off += len;
+  }
+  return out;
 }
 
 // Content start of entry `idx` found from the core alone. In the mock a
@@ -148,21 +221,28 @@ export function signatureOf(entry, leaf) {
 }
 
 // Rows for entries [from, to) with content starts. One entry past the slice
-// is fetched to tell whether the last one is a leaf.
+// is fetched to tell whether the last one is a leaf. Text outside every leaf
+// comes as `loose` leaf rows with the `idx` of the block it is in or, at top
+// level, comes after.
 export function fetchRows(editor, from, to, model = blockModelOf(editor)) {
   const count = editor.blockCount();
   to = Math.min(to, count);
   if (to <= from) return [];
   const fetched = editor.blocks(from, Math.min(to + 1, count));
   const entries = fetched.slice(0, to - from);
-  const nextDepth = fetched.length > entries.length ? fetched[entries.length].depth : -1;
+  const after = fetched[entries.length] ?? null;
+  const nextDepth = after ? after.depth : -1;
   const prev = from > 0 && model === 'newline' ? editor.blocks(from - 1, from)[0] : null;
-  const first = entryStart(editor, from, model, prev, entries[0]);
+  const first = model === 'sentinel' ? entries[0].pos : entryStart(editor, from, model, prev, entries[0]);
   const { starts, leaf } = layoutStarts(entries, first, model, nextDepth);
-  const rows = new Array(entries.length);
-  for (let i = 0; i < entries.length; i++) {
+  const loose = model === 'sentinel' ? looseText(editor, entries, from, after) : [];
+  const rows = [];
+  let next = 0;
+  for (let i = 0; i <= entries.length; i++) {
+    for (; next < loose.length && loose[next].before === i; next++) rows.push(looseRow(editor, entries, from, loose[next]));
+    if (i === entries.length) break;
     const e = entries[i];
-    rows[i] = {
+    rows.push({
       idx: from + i,
       kind: e.kind,
       depth: e.depth,
@@ -175,9 +255,56 @@ export function fetchRows(editor, from, to, model = blockModelOf(editor)) {
       atom: leaf[i] ? atomOf(e) : null,
       sig: signatureOf(e, leaf[i]),
       el: null,
-    };
+    });
   }
   return rows;
+}
+
+function looseRow(editor, entries, from, run) {
+  const owner = entries[run.owner];
+  const inFlow = owner && owner.kind !== TABLE && owner.kind !== ROW && owner.kind !== CELL;
+  const end = run.start + run.text.length;
+  const e = {
+    kind: inFlow ? owner.kind : PARAGRAPH,
+    depth: owner ? owner.depth + 1 : 0,
+    text: run.text,
+    spans: owner ? sliceSpans(owner.spans, run.start - owner.pos, end - owner.pos) : [],
+    attrs: (inFlow && owner.attrs) || {},
+  };
+  const idx = from + (owner ? run.owner : Math.max(0, run.before - 1));
+  return { ...e, idx, start: run.start, len: run.text.length, leaf: true, loose: true, atom: null, sig: signatureOf(e, true), el: null };
+}
+
+// The table at rows[i] as table rows of cells, and where it ends. A cell's
+// `row` is its CELL entry and `leaves` the text rows in it, those of a table
+// nested in it included. A table row under a merged cell can have no cells.
+// Content outside every cell gets one of its own with `row` null, which is
+// also what the core's repair does with it.
+export function tableCells(rows, i) {
+  const { depth } = rows[i];
+  const trs = [];
+  let tr = null;
+  let cell = null;
+  let end = i + 1;
+  for (; end < rows.length && !rows[end].spacer && rows[end].depth > depth; end++) {
+    const r = rows[end];
+    const level = r.depth - depth;
+    if (level === 1 && r.kind === ROW && !r.leaf) {
+      trs.push((tr = { row: r, cells: [] }));
+      cell = null;
+      continue;
+    }
+    if (level === 1 && tr?.row) tr = cell = null;
+    if (level === 2 && tr?.row) {
+      if (r.kind === CELL) tr.cells.push((cell = { row: r, leaves: [] }));
+      else if (cell?.row) cell = null;
+    }
+    if (!r.leaf) continue;
+    if (!tr) trs.push((tr = { row: null, cells: [] }));
+    if (!cell) tr.cells.push((cell = { row: null, leaves: [] }));
+    cell.leaves.push(r);
+  }
+  return { trs, end };
 }
 
 // Index of the last leaf row whose start is <= pos (rows sorted by start),
@@ -196,6 +323,9 @@ export function bisectLeaf(leaves, pos) {
   return found;
 }
 
+// Entries read at a time when walking away from a block.
+const SCAN = 64;
+
 // Leaf lookups straight from the core, for commands that reach outside the
 // rendered rows (a join with a block scrolled out of a virtualized window,
 // paste and copy ranges). Every call is a few O(log n) core calls.
@@ -206,8 +336,7 @@ export class ModelIndex {
   }
 
   rowAt(idx) {
-    const rows = this.rowsBetween(idx, idx + 1);
-    return rows[0] ?? null;
+    return this.rowsBetween(idx, idx + 1).find((r) => !r.loose) ?? null;
   }
 
   rowsBetween(from, to) {
@@ -215,19 +344,46 @@ export class ModelIndex {
   }
 
   // The leaf whose content holds `pos`, or the first leaf after it when
-  // `pos` falls on a container's own sentinels.
+  // `pos` falls on a container's own sentinels. At the end of a document
+  // that ends in such sentinels, the last leaf.
   leafAt(pos) {
     const editor = this.editor;
     pos = Math.max(0, Math.min(pos, editor.len()));
-    let idx = editor.blockAt(pos);
-    let row = this.rowAt(idx);
-    const count = editor.blockCount();
-    while (row && !row.leaf && idx + 1 < count) row = this.rowAt(++idx);
-    if (row && pos > row.start + row.len) {
-      const next = this.nextLeaf(row);
-      if (next) return next;
+    const row = this.rowAt(editor.blockAt(pos));
+    const before = row?.leaf && pos <= row.start + row.len;
+    if (!row || (before && pos >= row.start)) return row;
+    // Between leaves there are only sentinels, unless this is loose text.
+    const left = Math.max(0, pos - 1);
+    if (this.model === 'sentinel' && editor.textContent(left, pos + 1)) {
+      const loose = this.rowsBetween(...this.topBlockSpan(editor.blockAt(left)))
+        .find((r) => r.loose && r.start <= pos && pos <= r.start + r.len);
+      if (loose) return loose;
     }
-    return row;
+    if (before) return row;
+    return this.nextLeaf(row) ?? (row.leaf ? row : this.prevLeaf(row));
+  }
+
+  // Flat entries [lo, hi) of the top-level block holding entry `idx`.
+  topBlockSpan(idx) {
+    const { editor } = this;
+    const count = editor.blockCount();
+    let lo = idx;
+    for (let found = false; !found && lo >= 0; ) {
+      const from = Math.max(0, lo + 1 - SCAN);
+      const rows = editor.blocks(from, lo + 1);
+      let i = rows.length - 1;
+      while (i >= 0 && rows[i].depth > 0) i--;
+      found = i >= 0 || from === 0;
+      lo = from + Math.max(i, found ? 0 : -1);
+    }
+    let hi = idx + 1;
+    for (let found = false; !found && hi < count; ) {
+      const rows = editor.blocks(hi, Math.min(count, hi + SCAN));
+      const i = rows.findIndex((r) => r.depth === 0);
+      found = i >= 0;
+      hi += found ? i : rows.length;
+    }
+    return [lo, hi];
   }
 
   prevLeaf(row) {
@@ -250,8 +406,8 @@ export class ModelIndex {
   // Index of the CELL entry holding `row`, or -1 at top level.
   cellOf(row) {
     if (row.depth === 0) return -1;
-    for (let hi = row.idx; hi > 0;) {
-      const lo = Math.max(0, hi - 64);
+    for (let hi = row.loose ? row.idx + 1 : row.idx; hi > 0;) {
+      const lo = Math.max(0, hi - SCAN);
       const blocks = this.editor.blocks(lo, hi);
       for (let i = blocks.length - 1; i >= 0; i--) {
         if (blocks[i].depth < row.depth) return blocks[i].kind === CELL ? lo + i : -1;
@@ -280,6 +436,7 @@ export class ModelIndex {
     const a = this.leafAt(from);
     const b = this.leafAt(to);
     if (!a || !b) return [];
-    return this.rowsBetween(a.idx, b.idx + 1).filter((r) => r.leaf);
+    return this.rowsBetween(a.idx, b.idx + 1)
+      .filter((r) => r.leaf && (!r.loose || (r.start <= to && r.start + r.len >= from)));
   }
 }

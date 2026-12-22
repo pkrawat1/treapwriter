@@ -3,7 +3,7 @@
 // list items share a ul or ol. Placement only moves elements that are out
 // of place, so an unchanged document costs pointer comparisons.
 import {
-  PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK, SOFT_BREAK, isHeading, isListKind, runsFromSpans,
+  PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK, SOFT_BREAK, isHeading, isListKind, runsFromSpans, tableCells,
 } from './model.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import {
@@ -271,25 +271,16 @@ export function syncChildren(parent, desired) {
 
 function placeTable(rows, i, opts) {
   const t = rows[i];
-  const d = t.depth;
-  const trs = [];
-  let tds = null;
-  let leaves = null;
-  let cols = 0;
-  let j = i + 1;
-  for (; j < rows.length && !rows[j].spacer && rows[j].depth > d; j++) {
-    const r = rows[j];
-    if (!r.leaf && r.kind === ROW && r.depth === d + 1) {
-      tds = [];
-      trs.push({ el: r.el, tds });
-    } else if (!r.leaf && r.kind === CELL && r.depth === d + 2 && tds) {
-      leaves = [];
-      tds.push({ el: r.el, leaves, attrs: r.attrs });
-      cols = Math.max(cols, tds.length);
-    } else if (r.leaf && leaves) {
-      leaves.push(r.el);
-    }
-  }
+  const { trs: tableRows, end } = tableCells(rows, i);
+  const used = new Set();
+  const trs = tableRows.map((tr) => {
+    const tds = tr.cells.map((c) => {
+      const leaves = c.leaves.map((l) => l.el);
+      return { el: c.row && !c.row.leaf ? c.row.el : looseEl('td', leaves[0], used), leaves, attrs: c.row?.attrs };
+    });
+    return { el: tr.row ? tr.row.el : looseEl('tr', tds[0].el, used), tds };
+  });
+  let cols = Math.max(0, ...trs.map((tr) => tr.tds.length));
   const table = t.el;
   // Spans render only when they tile the grid as HTML lays them out: an
   // editor without native merges keeps the covered cells, which then show
@@ -323,7 +314,20 @@ function placeTable(rows, i, opts) {
       syncChildren(td.el, td.leaves);
     }
   }
-  return j;
+  return end;
+}
+
+// The table cell or row around content that has none in the document. The
+// one its first child is in already serves again, since moving a block ends
+// an IME composition in it.
+function looseEl(tag, child, used) {
+  let el = child.parentNode;
+  if (el?.nodeName !== tag.toUpperCase() || !el.classList.contains('wg-loose') || used.has(el)) {
+    el = child.ownerDocument.createElement(tag);
+    el.className = 'wg-loose';
+  }
+  used.add(el);
+  return el;
 }
 
 const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');

@@ -5,6 +5,7 @@
 // sentinels where the mock has one newline.
 import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
+import { tableCells } from './dom/model.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
@@ -61,9 +62,7 @@ function tableEntries(index, tableIdx) {
     end += chunk.length;
     if (!chunk.length || end >= count) break;
   }
-  const rows = index.rowsBetween(tableIdx, end);
-  const raw = editor.blocks(tableIdx, end);
-  return { rows, attrs: raw.map((e) => e.attrs ?? {}), end, depth };
+  return { rows: index.rowsBetween(tableIdx, end), end };
 }
 
 // Lays rows of cells out as HTML does, each cell in the next free slot of
@@ -97,29 +96,17 @@ function htmlLayout(rows) {
   return out;
 }
 
-// The table at `tableIdx` as IR, limited to rows [r0, r1].
+// The table at `tableIdx` as IR, with the table row each leaf is in.
 function readTable(index, tableIdx) {
-  const { rows, attrs, depth, end } = tableEntries(index, tableIdx);
+  const { rows, end } = tableEntries(index, tableIdx);
   const rowOf = new Map();
-  const grid = [];
-  let row = null;
-  let cell = null;
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    if (!r.leaf && r.kind === ROW && r.depth === depth + 1) {
-      row = [];
-      grid.push(row);
-      cell = null;
-    } else if (!r.leaf && r.kind === CELL && r.depth === depth + 2 && row) {
-      cell = { blocks: [], idx: r.idx };
-      const span = cleanBlockAttrs(attrs[i], ['colspan', 'rowspan']);
-      if (span) cell.attrs = span;
-      row.push(cell);
-    } else if (r.leaf && cell) {
-      cell.blocks.push(leafBlock(r, attrs[i]));
-      rowOf.set(r.idx, grid.length - 1);
-    }
-  }
+  const grid = tableCells(rows, 0).trs.map((tr, r) => tr.cells.map((c) => {
+    for (const leaf of c.leaves) rowOf.set(leaf.idx, r);
+    const cell = { blocks: c.leaves.map((leaf) => leafBlock(leaf, leaf.attrs)) };
+    const span = cleanBlockAttrs(c.row?.attrs, ['colspan', 'rowspan']);
+    if (span) cell.attrs = span;
+    return cell;
+  }));
   const laid = htmlLayout(grid);
   if (laid) {
     grid.splice(0, grid.length, ...laid);
@@ -143,13 +130,12 @@ function readTable(index, tableIdx) {
   }
   for (const g of grid) {
     for (const c of g) {
-      delete c.idx;
       // A new cell holds one empty paragraph; IR writes that as no blocks.
       if (c.blocks.length === 1 && isEmptyPara(c.blocks[0])) c.blocks = [];
     }
   }
   const table = { rows: grid };
-  const own = cleanBlockAttrs(attrs[0], ['colwidths', 'headerrow']);
+  const own = cleanBlockAttrs(rows[0].attrs, ['colwidths', 'headerrow']);
   if (own?.colwidths) table.colwidths = own.colwidths;
   if (own?.headerrow === 'true') table.headerrow = true;
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
@@ -170,6 +156,23 @@ export function tableRectToClipIR(index, tableIdx, rect) {
     else delete t.colwidths;
   }
   return [block];
+}
+
+// Rows [top, bottom] widened until no merged cell sticks out of them. Rows a
+// merged cell covers whole hold no text, so nothing else would bring them.
+function wholeRows(rows, top, bottom) {
+  for (;;) {
+    let [t, b] = [top, bottom];
+    rows.forEach((row, r) => row.forEach((cell) => {
+      const last = r + Math.max(1, Number(cell.attrs?.rowspan ?? 1) | 0) - 1;
+      if (cell.covered || last < top || r > bottom) return;
+      t = Math.min(t, r);
+      b = Math.max(b, last);
+    }));
+    b = Math.min(b, rows.length - 1);
+    if (t === top && b === bottom) return [t, b];
+    [top, bottom] = [t, b];
+  }
 }
 
 // Flat index of the top-level TABLE entry holding a leaf, or -1. Walks
@@ -223,8 +226,9 @@ export function rangeToClipIR(index, from, to, { keepIndent = false } = {}) {
           k++;
           lastRow = rowOf.get(leaves[k].idx) ?? lastRow;
         }
-        block.table.rows = block.table.rows.slice(first, lastRow + 1);
-        if (first > 0) delete block.table.headerrow;
+        const [top, bottom] = wholeRows(block.table.rows, first, lastRow);
+        block.table.rows = block.table.rows.slice(top, bottom + 1);
+        if (top > 0) delete block.table.headerrow;
         out.push(block);
         continue;
       }
@@ -562,6 +566,9 @@ export function pasteIR(ctx, from, to, ir) {
     [from, to] = expandAtoms(index, from, to);
     const host = index.leafAt(from);
     if (!host) return null;
+    // Text put between two blocks' sentinels would be in no block.
+    from = Math.max(host.start, Math.min(from, endOf(host)));
+    to = Math.max(from, to);
     const cell = host.depth > 0 ? index.cellOf(host) : -1;
     if (cell !== -1) {
       const blocks = blocksForCell(index, ir, from === host.start && to >= endOf(host));

@@ -71,5 +71,56 @@ def dom_text_matches_model(ed):
     eq(dom, [t for t in ed.texts()])
 
 
+# A peer puts text, a paragraph or a table at every position of a document
+# with a table. This client has nothing unconfirmed, so its core repairs
+# nothing: the view has to draw what is there.
+@test(backends=['wasm'])
+def draws_every_character_of_a_document_no_client_has_repaired(ed):
+    ed.open()
+    bad = ed.js("""(() => {
+      const { view: v, editor: e } = wg;
+      const build = new e.constructor();
+      build.load('top\\nbelow', 0);
+      build.insertTable(5, 2, 2, 1, 0);
+      ['a1', 'b1', 'a2', 'b2'].forEach((text, i) => {
+        const cell = build.blocks(0, build.blockCount()).filter((b) => b.depth === 3)[i];
+        build.applyEdit(cell.pos, cell.pos, text, 1, 0);
+      });
+      const table = build.collabSendable().batch;
+      const open = '\\uFDD0', close = '\\uFDD1';
+      const inserts = [
+        ['Zq', []], [open + 'Zq' + close, []], [open.repeat(4) + 'Zq' + close.repeat(4), [11, 12, 13]],
+      ];
+      const bad = [];
+      for (const [insert, kinds] of inserts) {
+        for (let p = 0; p <= build.len(); p++) {
+          e.load('top\\nbelow', 0);
+          e.collabReceive(table, false, []);
+          v.refresh();
+          const sections = [{ retain: p }, { replace: { insert, deleted: '', deletedSpans: [] } }, { retain: e.len() - p }];
+          v.applyRemote({ author: 9, changes: [
+            { replace: { sections: sections.filter((s) => s.retain !== 0) } },
+            ...kinds.map((kind, k) => ({ block: { openPos: p + k, kind, prev: 0 } })),
+          ] });
+          const where = `${kinds.length ? 'table' : insert.length > 2 ? 'paragraph' : 'text'} at ${p}`;
+          const want = e.textContent(0, e.len());
+          const got = v.root.textContent;
+          if (got !== want) bad.push(`${where}: shows ${got}, holds ${want}`);
+          const at = [...v.root.querySelectorAll('*')].find((x) => x.wgRow?.leaf && x.textContent.includes('Zq'));
+          const box = at?.getBoundingClientRect();
+          if (!box || box.width < 10 || box.height < 10) bad.push(`${where}: no room for it`);
+          else {
+            const pos = at.wgRow.start + at.textContent.indexOf('Zq') + 1;
+            v.setSelection(pos);
+            const s = document.getSelection();
+            if (v.sel.head !== pos || !at.contains(s.focusNode)) bad.push(`${where}: caret at ${v.sel.head}, not ${pos}`);
+          }
+        }
+      }
+      return bad;
+    })()""")
+    eq(bad, [])
+
+
 if __name__ == '__main__':
     run()

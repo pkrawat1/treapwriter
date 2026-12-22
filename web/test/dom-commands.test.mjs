@@ -530,3 +530,41 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(got(splitBlock(s.ctx, s.end(0), s.end(0)).format), { marks: 0, attrs: {} });
   });
 }
+
+// The core only: the mock keeps the cells a merge covers.
+for (const { name, WgEditor } of backends.filter((b) => b.name === 'wasm')) {
+  // 'top', a table of one column whose first two rows are merged into a cell
+  // of two paragraphs, 'below'. The second row is left without cells.
+  const mergedTable = (rows) => {
+    const s = setup(WgEditor, 'top\nbelow');
+    insertTableAt(s.ctx, s.end(0), rows, 1);
+    insertText(s.ctx, s.at(1), s.at(1), 'one');
+    insertText(s.ctx, s.at(2), s.at(2), 'two');
+    const table = s.editor.blocks(1, 2)[0].pos;
+    assert.ok(s.editor.tableMergeCells(table, 0, 0, 1, 0, 1, 0) >= 0);
+    return s;
+  };
+
+  test(`${name}: typing over a merged cell's later paragraph and below the table leaves its first one`, () => {
+    for (const [rows, uncovered] of [[2, []], [3, ['']]]) {
+      const s = mergedTable(rows);
+      assert.deepEqual(s.texts(), ['top', 'one', 'two', ...uncovered, '', 'below']);
+      const sel = undoable(s, () => insertText(s.ctx, s.at(2), s.at(s.texts().length - 1, 1), 'A'));
+      assert.deepEqual(s.texts(), ['top', 'one', 'A', ...uncovered, 'elow'], `${rows} rows`);
+      assert.equal(sel.head, s.at(2, 1));
+      assert.ok(s.editor.tablesValid());
+    }
+  });
+
+  test(`${name}: Backspace below a table that ends in a covered row leaves the table alone`, () => {
+    const s = mergedTable(2);
+    // The empty paragraph a new table brings goes first.
+    deleteBackward(s.ctx, s.at(3));
+    assert.deepEqual(s.texts(), ['top', 'one', 'two', 'below']);
+    const before = s.doc();
+    assert.equal(before.filter((r) => r[0] === 12).length, 2, 'the covered row stays when the empty paragraph goes');
+    const sel = deleteBackward(s.ctx, s.at(3));
+    assert.deepEqual(sel, { anchor: s.end(2), head: s.end(2), selectOnly: true });
+    assert.deepEqual(s.doc(), before);
+  });
+}
