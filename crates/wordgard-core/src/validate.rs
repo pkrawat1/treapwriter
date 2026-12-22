@@ -282,6 +282,11 @@ pub(crate) fn map_open(pos: usize, cs: &ChangeSet) -> Option<usize> {
     None
 }
 
+/// Marks a block the batch tagged ROW or CELL in the replayed kinds, with
+/// the index of the first step that did. No attribute key has a NUL (see
+/// [`check_attr`]), so it cannot meet a real one.
+const TAGGED: &str = "\0tagged";
+
 /// Every block `steps` tag ROW or CELL, and that is still one in `doc`,
 /// the text they leave, sits directly in a TABLE or ROW. `kinds` are the
 /// kinds of the doc the steps were built for.
@@ -291,10 +296,11 @@ fn check_parents(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), Ste
         return Ok(());
     }
     // Replay kinds as `Editor::apply_change` keeps them: a deleted open
-    // loses its entry and an inserted one starts as a paragraph.
+    // loses its entry and an inserted one starts as a paragraph. A tag
+    // rides its block's entry through the later steps, which moves it in
+    // O(log n) per step; a list of tagged positions mapped through every
+    // later `Replace` made a batch that builds one big table quadratic.
     let mut kinds = kinds.clone();
-    // `(step, open)` of each tag, moved along with the later steps.
-    let mut tagged: Vec<(usize, usize)> = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         match step {
             Step::Replace(cs) => {
@@ -320,26 +326,29 @@ fn check_parents(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), Ste
                         }
                     }
                 }
-                tagged = tagged
-                    .into_iter()
-                    .filter_map(|(step, open)| Some((step, map_open(open, cs)?)))
-                    .collect();
             }
             Step::Block { open_pos, kind, .. } => {
                 kinds.set_kind(*open_pos, *kind);
-                if matches!(*kind, ROW | CELL) {
-                    tagged.push((i, *open_pos));
+                let tagged = |a: &std::collections::BTreeMap<String, String>| a.contains_key(TAGGED);
+                // The first tag stays: it is the step a refusal names.
+                if matches!(*kind, ROW | CELL) && !kinds.attrs_at(*open_pos).is_some_and(tagged) {
+                    kinds.set_attr(*open_pos, TAGGED, Some(i.to_string()));
                 }
             }
             _ => {}
         }
     }
-    tagged.retain(|&(_, open)| matches!(kinds.kind_at(open), Some(ROW | CELL)));
+    // `(step, open)` of each block tagged and still a ROW or CELL, in
+    // document order.
+    let tagged: Vec<(usize, usize)> = kinds
+        .attrs_in_range(0, usize::MAX)
+        .into_iter()
+        .filter_map(|(open, attrs)| Some((attrs.get(TAGGED)?.parse().ok()?, open)))
+        .filter(|&(_, open)| matches!(kinds.kind_at(open), Some(ROW | CELL)))
+        .collect();
     if tagged.is_empty() {
         return Ok(());
     }
-    tagged.sort_by_key(|t| t.1);
-    tagged.dedup_by_key(|t| t.1);
     // One pass over the text up to the last tagged block finds each one's
     // parent; a backward search per block would rescan a big table per row.
     let last = tagged.last().map_or(0, |t| t.1);
@@ -584,5 +593,359 @@ mod tests {
         };
         assert!(validate_batch(&d, &[block.clone()]).is_err());
         assert!(validate_batch(&d, &[Step::Replace(cs), block]).is_ok());
+    }
+    // -- check_parents against the version it replaced -----------------------
+
+    /// `check_parents` as it was: every tag is a `(step, open)` pair mapped
+    /// through every later `Replace`. Quadratic in a batch of many tags, and
+    /// kept here as the reference the faster one must agree with.
+    fn check_parents_by_list(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), StepError> {
+        let tags_container = |s: &Step| matches!(s, Step::Block { kind: ROW | CELL, .. });
+        if !steps.iter().any(tags_container) {
+            return Ok(());
+        }
+        // Replay kinds as `Editor::apply_change` keeps them: a deleted open
+        // loses its entry and an inserted one starts as a paragraph.
+        let mut kinds = kinds.clone();
+        // `(step, open)` of each tag, moved along with the later steps.
+        let mut tagged: Vec<(usize, usize)> = Vec::new();
+        for (i, step) in steps.iter().enumerate() {
+            match step {
+                Step::Replace(cs) => {
+                    let mut at = 0usize;
+                    for s in &cs.sections {
+                        match s {
+                            Section::Retain(n) => at += n,
+                            Section::Replace {
+                                insert,
+                                ins_len_u16,
+                                del_len_u16,
+                                ..
+                            } => {
+                                kinds.rebase_replace(at, *del_len_u16, *ins_len_u16);
+                                let mut unit = at;
+                                for ch in insert.chars() {
+                                    if ch == SENTINEL_OPEN {
+                                        kinds.insert(unit, PARAGRAPH);
+                                    }
+                                    unit += ch.len_utf16();
+                                }
+                                at += ins_len_u16;
+                            }
+                        }
+                    }
+                    tagged = tagged
+                        .into_iter()
+                        .filter_map(|(step, open)| Some((step, map_open(open, cs)?)))
+                        .collect();
+                }
+                Step::Block { open_pos, kind, .. } => {
+                    kinds.set_kind(*open_pos, *kind);
+                    if matches!(*kind, ROW | CELL) {
+                        tagged.push((i, *open_pos));
+                    }
+                }
+                _ => {}
+            }
+        }
+        tagged.retain(|&(_, open)| matches!(kinds.kind_at(open), Some(ROW | CELL)));
+        if tagged.is_empty() {
+            return Ok(());
+        }
+        tagged.sort_by_key(|t| t.1);
+        tagged.dedup_by_key(|t| t.1);
+        // One pass over the text up to the last tagged block finds each one's
+        // parent; a backward search per block would rescan a big table per row.
+        let last = tagged.last().map_or(0, |t| t.1);
+        let mut stack: Vec<usize> = Vec::new();
+        let mut next = 0usize;
+        let mut bad: Option<StepError> = None;
+        let mut visit = |unit: usize, is_open: bool| {
+            if !is_open {
+                stack.pop();
+                return true;
+            }
+            if tagged.get(next).is_some_and(|t| t.1 == unit) {
+                let kind = kinds.kind_at(unit).unwrap_or(PARAGRAPH);
+                let parent: Option<BlockKind> = stack.last().and_then(|&p| kinds.kind_at(p));
+                let wanted = if kind == ROW { TABLE } else { ROW };
+                if parent != Some(wanted) && bad.is_none() {
+                    let name = crate::block::block_name;
+                    bad = Some(StepError {
+                        step: tagged[next].0,
+                        reason: format!(
+                            "{} at {unit} is not directly in a {}",
+                            name(kind),
+                            name(wanted)
+                        ),
+                    });
+                }
+                next += 1;
+            }
+            stack.push(unit);
+            unit < last
+        };
+        let mut base = 0usize;
+        for chunk in doc.chunks() {
+            match scan_sentinels(chunk, base, &mut visit) {
+                Some(end) => base = end,
+                None => break,
+            }
+        }
+        bad.map_or(Ok(()), Err)
+    }
+
+    /// One filled `Replace` of `[from, to)` with `insert` over `d`.
+    fn replace(d: &Doc, from: usize, to: usize, insert: &str) -> Step {
+        let mut sections = Vec::new();
+        if from > 0 {
+            sections.push(Section::Retain(from));
+        }
+        sections.push(Section::Replace {
+            insert: insert.to_string(),
+            ins_len_u16: insert.encode_utf16().count(),
+            deleted: d.raw(from, to),
+            del_len_u16: to - from,
+            deleted_spans: if to > from { vec![(to - from, 1)] } else { vec![] },
+            insert_spans: None,
+        });
+        if d.len() > to {
+            sections.push(Section::Retain(d.len() - to));
+        }
+        Step::Replace(ChangeSet { sections })
+    }
+
+    fn opens(d: &Doc) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut unit = 0usize;
+        for ch in d.to_string().chars() {
+            if ch == SENTINEL_OPEN {
+                out.push(unit);
+            }
+            unit += ch.len_utf16();
+        }
+        out
+    }
+
+    /// A document out of whole pieces, and a kind for each of its blocks: a
+    /// paragraph, one with an astral character, a 1x2 table, a table whose
+    /// second row is covered by a cell merged down from the first (so the
+    /// row is empty), and a row and a cell on their own.
+    fn base(pieces: &[u8], kind_noise: &[u8]) -> (Doc, BlockTree) {
+        const O: char = SENTINEL_OPEN;
+        const C: char = SENTINEL_CLOSE;
+        let mut text = String::new();
+        let mut kinds: Vec<BlockKind> = Vec::new();
+        for p in pieces {
+            let (shape, ks): (String, &[BlockKind]) = match p % 5 {
+                0 => (format!("{O}ab{C}"), &[PARAGRAPH]),
+                1 => (format!("{O}\u{1F600}c{C}"), &[PARAGRAPH]),
+                2 => (
+                    format!("{O}{O}{O}{O}x{C}{C}{O}{O}\u{1F680}{C}{C}{C}{C}"),
+                    &[TABLE, ROW, CELL, PARAGRAPH, CELL, PARAGRAPH],
+                ),
+                3 => (
+                    format!("{O}{O}{O}{O}m{C}{C}{C}{O}{C}{C}"),
+                    &[TABLE, ROW, CELL, PARAGRAPH, ROW],
+                ),
+                _ => (format!("{O}{O}z{C}{C}"), &[ROW, CELL]),
+            };
+            text.push_str(&shape);
+            kinds.extend_from_slice(ks);
+        }
+        // Some blocks start out with a kind their place does not allow.
+        for (i, n) in kind_noise.iter().enumerate() {
+            if !kinds.is_empty() && n % 4 == 0 {
+                let at = (i * 7 + *n as usize) % kinds.len();
+                kinds[at] = [PARAGRAPH, TABLE, ROW, CELL][(*n as usize / 4) % 4];
+            }
+        }
+        let d = doc(&text);
+        let tree = BlockTree::from_sorted(opens(&d).into_iter().zip(kinds));
+        (d, tree)
+    }
+
+    /// A batch of tags, inserts and deletes, each valid over the document
+    /// the ones before it leave.
+    fn batch(base: &Doc, ops: &[(u8, u16, u8)]) -> Vec<Step> {
+        const O: char = SENTINEL_OPEN;
+        const C: char = SENTINEL_CLOSE;
+        let inserts = [
+            "x".to_string(),
+            "\u{1F600}".to_string(),
+            format!("{O}y{C}"),
+            format!("{O}{O}w{C}{C}"),
+            format!("{C}{O}"),
+            format!("{O}"),
+            format!("{C}"),
+        ];
+        let mut d = base.clone();
+        let mut steps = Vec::new();
+        for &(op, raw, pick) in ops {
+            let step = match op % 8 {
+                // Most steps tag, as a table being built does.
+                0..=4 => {
+                    let all = opens(&d);
+                    if all.is_empty() {
+                        continue;
+                    }
+                    let kind = [ROW, CELL, ROW, CELL, PARAGRAPH, TABLE][pick as usize % 6];
+                    Step::Block {
+                        open_pos: all[raw as usize % all.len()],
+                        kind,
+                        prev: PARAGRAPH,
+                    }
+                }
+                5 => {
+                    let at = d.snap(raw as usize % (d.len() + 1));
+                    replace(&d, at, at, &inserts[pick as usize % inserts.len()])
+                }
+                _ => {
+                    let from = d.snap(raw as usize % (d.len() + 1));
+                    let to = d.snap((from + pick as usize % 7).min(d.len())).max(from);
+                    if op % 8 == 7 {
+                        replace(&d, from, to, &inserts[pick as usize % inserts.len()])
+                    } else {
+                        replace(&d, from, to, "")
+                    }
+                }
+            };
+            if let Step::Replace(cs) = &step {
+                apply_text(&mut d, cs);
+            }
+            steps.push(step);
+        }
+        steps
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn check_parents_agrees_with_the_list_version(
+            pieces in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..8),
+            noise in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..6),
+            ops in proptest::collection::vec(
+                (proptest::prelude::any::<u8>(), proptest::prelude::any::<u16>(), proptest::prelude::any::<u8>()),
+                0..40,
+            ),
+        ) {
+            let (base, kinds) = base(&pieces, &noise);
+            let steps = batch(&base, &ops);
+            // Only a batch every step of which applies reaches the check.
+            let after = validate_batch_doc(&base, &steps);
+            proptest::prop_assume!(after.is_ok());
+            let after = after.unwrap();
+            let was = check_parents_by_list(&after, &kinds, &steps);
+            proptest::prop_assert_eq!(check_parents(&after, &kinds, &steps), was);
+        }
+    }
+
+    /// Both verdicts turn up in the property test above often enough to
+    /// mean something: counted here over a fixed spread of inputs.
+    #[test]
+    fn the_generated_batches_reach_both_verdicts() {
+        let (mut ok, mut refused, mut seed) = (0, 0, 0x2545_f491_4f6c_dd1du64);
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..400 {
+            let pieces: Vec<u8> = (0..next() % 8).map(|_| next() as u8).collect();
+            let noise: Vec<u8> = (0..next() % 6).map(|_| next() as u8).collect();
+            let ops: Vec<(u8, u16, u8)> = (0..next() % 40)
+                .map(|_| (next() as u8, next() as u16, next() as u8))
+                .collect();
+            let (base, kinds) = base(&pieces, &noise);
+            let steps = batch(&base, &ops);
+            let Ok(after) = validate_batch_doc(&base, &steps) else {
+                continue;
+            };
+            let verdict = check_parents(&after, &kinds, &steps);
+            assert_eq!(verdict, check_parents_by_list(&after, &kinds, &steps));
+            match verdict {
+                Ok(()) => ok += 1,
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(ok > 40 && refused > 40, "{ok} passed, {refused} refused");
+    }
+
+    /// The steps that build one `rows` x 2 table cell by cell, as an editor
+    /// sends them: each insert followed by the tags of what it inserted.
+    fn table_batch(rows: usize) -> (Doc, BlockTree, Vec<Step>) {
+        const O: char = SENTINEL_OPEN;
+        const C: char = SENTINEL_CLOSE;
+        let base = doc(&format!("{O}{C}"));
+        let kinds = BlockTree::from_sorted([(0, PARAGRAPH)]);
+        let mut d = base.clone();
+        let mut steps = Vec::new();
+        let mut push = |d: &mut Doc, step: Step| {
+            if let Step::Replace(cs) = &step {
+                apply_text(d, cs);
+            }
+            steps.push(step);
+        };
+        let tag = |open_pos: usize, kind: BlockKind| Step::Block {
+            open_pos,
+            kind,
+            prev: PARAGRAPH,
+        };
+        // An empty table after the first paragraph, then one row at a time
+        // at its front, so every earlier tag moves on every insert.
+        let table = d.len();
+        let step = replace(&d, table, table, &format!("{O}{C}"));
+        push(&mut d, step);
+        push(&mut d, tag(table, TABLE));
+        for _ in 0..rows {
+            let row = format!("{O}{O}{O}{C}{C}{O}{O}\u{1F600}{C}{C}{C}");
+            let step = replace(&d, table + 1, table + 1, &row);
+            push(&mut d, step);
+            push(&mut d, tag(table + 1, ROW));
+            push(&mut d, tag(table + 2, CELL));
+            push(&mut d, tag(table + 6, CELL));
+        }
+        (base, kinds, steps)
+    }
+
+    #[test]
+    fn a_batch_that_builds_one_big_table_is_checked_in_near_linear_time() {
+        // Timings wobble; operation counts do not. The list version maps
+        // every earlier tag through every later insert, so doubling the
+        // batch quadruples its work, while this one touches each step once.
+        // Compare the two on the same batch instead of timing one alone.
+        let (base, kinds, steps) = table_batch(600);
+        assert_eq!(steps.len(), 2 + 600 * 4);
+        let after = validate_batch_doc(&base, &steps).unwrap();
+        assert_eq!(check_parents(&after, &kinds, &steps), Ok(()));
+        assert_eq!(check_parents_by_list(&after, &kinds, &steps), Ok(()));
+
+        let time = |f: &dyn Fn()| {
+            let start = std::time::Instant::now();
+            f();
+            start.elapsed().as_secs_f64()
+        };
+        let (base, kinds, steps) = table_batch(6000);
+        let after = validate_batch_doc(&base, &steps).unwrap();
+        let fast = time(&|| assert_eq!(check_parents(&after, &kinds, &steps), Ok(())));
+        let slow = time(&|| assert_eq!(check_parents_by_list(&after, &kinds, &steps), Ok(())));
+        // 18,000 tags: the list version does about 160 million position
+        // maps here, this one about 24,000 tree operations.
+        assert!(fast * 10.0 < slow, "tree {fast:.4}s, list {slow:.4}s");
+
+        // A row tagged outside the table is still found, and named by the
+        // step that tagged it.
+        let mut steps = steps;
+        let stray = steps.len();
+        steps.push(Step::Block {
+            open_pos: 0,
+            kind: ROW,
+            prev: PARAGRAPH,
+        });
+        let verdict = check_parents(&after, &kinds, &steps);
+        assert_eq!(verdict.as_ref().map_err(|e| e.step), Err(stray));
+        assert_eq!(verdict, check_parents_by_list(&after, &kinds, &steps));
     }
 }
