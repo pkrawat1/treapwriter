@@ -24,6 +24,7 @@ import { pasteIR, rangeToClipIR, pastesAsPlain } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { computeIslandCharRange } from '../view.js';
+import { withUndoGroup } from '../undo-group.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 
@@ -406,7 +407,24 @@ export class DomView {
 
   _onBeforeInput(e) {
     const type = e.inputType;
-    if (type === 'insertCompositionText' || e.isComposing || this.composing) return;
+    if (this.composing) {
+      // The composition's own input runs natively. Any other input means
+      // the composition is over although no compositionend came: Chrome
+      // reports a key the IME did not take, Enter included, with
+      // isComposing false. A paragraph break that does claim to belong to
+      // the composition would split the block in the DOM, where the
+      // read-back cannot follow it. In both cases what was composed is
+      // committed first and the input is then handled like any other.
+      const own = type === 'insertCompositionText' || (e.isComposing !== false && type !== 'insertParagraph');
+      if (own) return;
+      this._flushComposition();
+    } else if (type === 'insertCompositionText' || e.isComposing) {
+      // Composition input the view is not tracking: no compositionstart
+      // came for it, or the view ended its own tracking early. It is
+      // tracked from here, so its text is read back once and whole.
+      this._onCompositionStart();
+      return;
+    }
     const t0 = performance.now();
     this._syncSelFromDom();
     if (this.cells.active && this.cells.beforeInput(e)) {
@@ -475,20 +493,23 @@ export class DomView {
   }
 
   _onKeyDown(e) {
+    // A key that is no part of the composition the view is tracking: the
+    // browser dropped that composition without a compositionend (its text
+    // node was replaced under it, say). Left alone, the view would ignore
+    // input and selection changes from here on, so what the DOM holds is
+    // committed before the key is handled.
+    if (this.composing && e.isComposing === false) this._flushComposition();
     if (e.isComposing) return;
     if (this.cells.keyDown(e)) {
       e.preventDefault();
       return;
     }
-    // keyCode 229 precedes an IME composition. Starting one over a
-    // selection would let the browser delete across block elements, so the
-    // model deletes the selection first and the composition starts at a caret.
-    if (e.keyCode === 229) {
-      this._syncSelFromDom();
-      const { from, to } = this._range();
-      if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
-      return;
-    }
+    // keyCode 229: the IME took the key. A composition may follow, or
+    // nothing at all (the Convert key), or an ordinary beforeinput
+    // (Backspace on Android keyboards), so nothing is edited here. A
+    // selection the composition would replace is dealt with when the
+    // composition starts.
+    if (e.keyCode === 229) return;
     const combo = keyCombo(e);
     // Over several blocks Tab is a block command for every kind of block.
     // It runs before the keymaps, where formatKeymap would move only the
@@ -732,23 +753,42 @@ export class DomView {
   // --- composition and foreign DOM changes
 
   _onCompositionStart() {
+    // Still tracking an older composition: the browser dropped that one.
+    this._flushComposition();
     this._syncSelFromDom();
+    // Composing over selected cells replaces the anchor cell's text, as
+    // typing does.
+    if (this.cells.active) this.cells.beforeInput({ inputType: 'insertCompositionText' });
+    const { from, to } = this._range();
+    // The browser would replace a selection that spans blocks by joining
+    // their elements itself, which the read-back cannot follow. The model
+    // deletes it instead and Chrome composes at the caret that leaves.
+    // This happens here and not on the keyCode 229 keydown, which may
+    // start no composition at all. A selection inside one block is left
+    // for the browser to replace; the read-back diff covers that.
+    if (spansBlocks(this.index, from, to)) this._run((ctx) => deleteRange(ctx, from, to));
     const leaf = this._leafRowAt(this.sel.head);
-    this.composing = { el: leaf?.el ?? null };
+    // `touched` and `structural` collect what the composition changes
+    // outside its own block (see _onMutations).
+    this.composing = { el: leaf?.el ?? null, touched: new Set(), structural: false };
   }
 
   // Chrome fires compositionend after the composition's last input event,
-  // so the DOM already holds the committed text.
+  // so the DOM already holds the committed text. The input rules run on
+  // it as on typed text: Android keyboards commit every word through a
+  // composition, and "- " has to start a list there too.
   _onCompositionEnd() {
-    this._flushComposition();
+    if (this._flushComposition()) this._runInputRules();
   }
 
+  // Ends the tracked composition and commits what the DOM holds for it.
+  // True when that changed the document.
   _flushComposition() {
     const c = this.composing;
-    if (!c) return;
+    if (!c) return false;
     this.composing = null;
-    if (c.base) this._commitRebasedComposition(c);
-    else this._readBack(c.el ? [c.el] : [], false);
+    if (c.base) return this._commitRebasedComposition(c);
+    return this._readBack(c.el ? [c.el, ...c.touched] : [...c.touched], c.structural, true);
   }
 
   // Before the first remote batch lands mid-composition: the block's model
@@ -775,7 +815,7 @@ export class DomView {
       this._sync();
       this.sel = this._normalizeSel(this.sel);
       this._restoreSelection(true);
-      return;
+      return false;
     }
     const from = probes[delta.from];
     // The end of a replaced range sticks to the text before it, so a peer's
@@ -784,16 +824,21 @@ export class DomView {
     const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
     const before = { anchor: from, head: to };
     const ctx = this._ctx();
-    ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg());
-    this.sel = { anchor: from + insert.length, head: from + insert.length };
+    // Beside an image or formula the text goes in through insertText, as
+    // in _readBack.
+    const beside = this.index.leafAt(from)?.atom ? insertText(ctx, from, to, insert, this._marksArg(), this._attrsArg()) : null;
+    if (!beside) ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg());
+    const head = beside ? beside.head : from + insert.length;
+    this.sel = { anchor: head, head };
     this._sync();
     this.sel = this._normalizeSel(this.sel);
-    const shape = { from, to, insLen: insert.length, structural: false };
+    const shape = beside ? beside.shape ?? null : { from, to, insLen: insert.length, structural: false };
     this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
     this.stickyMarks = null;
     this._restoreSelection(true);
     this.onChange({ kind: 'dom' });
     this.onSelectionChange(this.getSelection());
+    return true;
   }
 
   // The row that keeps the composing element once remote batches moved
@@ -811,9 +856,22 @@ export class DomView {
     let structural = false;
     for (const rec of records) {
       const leafEl = this._leafElFor(rec.target);
-      if (this.composing && leafEl && leafEl === this.composing.el) continue;
       if (leafEl) els.add(leafEl);
       else if (!this._isSpacer(rec.target)) structural = true;
+    }
+    const c = this.composing;
+    if (c) {
+      // Nothing is read back mid-composition: the re-render that follows
+      // would replace DOM the IME is working in. Blocks other than the
+      // composing one are noted and read back with it when it ends, so a
+      // composition whose text or replaced range reached into them loses
+      // nothing there.
+      for (const el of els) if (el !== c.el) c.touched.add(el);
+      c.structural ||= structural;
+      // With its block gone from the document the composition is over, and
+      // the browser sends no compositionend for it.
+      if (c.el && !c.el.isConnected) this._flushComposition();
+      return;
     }
     if (els.size || structural) this._readBack([...els], structural);
   }
@@ -831,32 +889,70 @@ export class DomView {
 
   // Applies the text of leaves the browser edited back to the model, then
   // re-renders from the model, which also drops any markup the browser
-  // invented along the way.
-  _readBack(els, structural) {
+  // invented along the way. True when the model changed. The caret follows
+  // the DOM's when that sits in one of `els`; with `adoptSel` (the end of a
+  // composition, during which the model's selection was not kept up) the
+  // whole DOM selection is taken wherever in the view it is.
+  _readBack(els, structural, adoptSel = false) {
     const edits = [];
-    let caret = null;
-    const ds = this.doc.getSelection();
+    const read = new Set();
     for (const el of els) {
       const row = el.wgRow;
-      if (!row || !row.leaf || !el.isConnected) continue;
+      if (!row || !row.leaf || !el.isConnected || read.has(el)) continue;
+      read.add(el);
       const delta = textDelta(row.text, readLeafText(el, SOFT_BREAK));
-      if (ds && ds.rangeCount && el.contains(ds.focusNode)) caret = { row, off: offsetInLeaf(el, ds.focusNode, ds.focusOffset) };
-      if (delta) edits.push({ row, delta });
+      if (delta) edits.push({ row, delta, grow: 0, head: null, shape: null });
     }
-    if (!edits.length && !structural && !els.length) return;
+    if (!edits.length && !structural && !els.length) return false;
+    // A DOM point as a leaf row and an offset into the text the DOM shows
+    // now, which is the text the model holds once the edits are in.
+    const point = (node, offset) => {
+      const el = node && this.root.contains(node) ? this._leafElFor(node) : null;
+      if (!el || !(adoptSel || read.has(el))) return null;
+      return { row: el.wgRow, off: offsetInLeaf(el, node, offset) };
+    };
+    const ds = this.doc.getSelection();
+    const focus = ds && ds.rangeCount ? point(ds.focusNode, ds.focusOffset) : null;
+    const anchor = focus && adoptSel ? point(ds.anchorNode, ds.anchorOffset) : null;
     const before = { ...this.sel };
     const ctx = this._ctx();
     // Last first, so earlier rows' starts stay valid.
     edits.sort((a, b) => b.row.start - a.row.start);
-    for (const { row, delta } of edits) {
-      const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
-      ctx.editor.applyEdit(row.start + delta.from, row.start + delta.to, insert, ctx.author, ctx.time, this._marksArg(), this._attrsArg());
-    }
-    if (caret) {
-      let shift = 0;
-      for (const { row, delta } of edits) if (row.start < caret.row.start) shift += delta.insert.length - (delta.to - delta.from);
-      const pos = caret.row.start + shift + caret.off;
-      this.sel = { anchor: pos, head: pos };
+    const apply = () => {
+      for (const ed of edits) {
+        const { row, delta } = ed;
+        const insert = delta.insert.replace(/\n/g, SOFT_BREAK);
+        const from = row.start + delta.from;
+        const to = row.start + delta.to;
+        const len = ctx.editor.len();
+        if (row.atom) {
+          // Text the browser put beside an image or formula goes in the way
+          // typed text does, into a paragraph of its own. Appended to the
+          // atom's paragraph it would stop the text matching the atom's
+          // pattern and the image would turn into its source.
+          const res = insertText(ctx, from, to, insert, this._marksArg(), this._attrsArg());
+          ed.head = res.head;
+          ed.shape = res.shape ?? null;
+        } else {
+          ctx.editor.applyEdit(from, to, insert, ctx.author, ctx.time, this._marksArg(), this._attrsArg());
+          ed.shape = { from, to, insLen: insert.length, structural: false };
+        }
+        ed.grow = ctx.editor.len() - len;
+      }
+    };
+    // Edits to several blocks are one change to the user, so they are one
+    // undo step in the core, like the single history record below.
+    if (edits.length > 1) withUndoGroup(ctx.editor, apply);
+    else apply();
+    const posOf = (pt) => {
+      const own = edits.find((ed) => ed.row === pt.row);
+      let pos = own && own.head !== null ? own.head : pt.row.start + pt.off;
+      for (const ed of edits) if (ed.row.start < pt.row.start) pos += ed.grow;
+      return pos;
+    };
+    if (focus) {
+      const head = posOf(focus);
+      this.sel = { anchor: anchor ? posOf(anchor) : head, head };
     }
     // Rebuild these leaves even when their text matched: the browser may
     // have left markup behind that the model does not have.
@@ -865,19 +961,14 @@ export class DomView {
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     if (edits.length) {
-      const one = edits.length === 1 ? edits[0] : null;
-      const shape = one && {
-        from: one.row.start + one.delta.from,
-        to: one.row.start + one.delta.to,
-        insLen: one.delta.insert.length,
-        structural: false,
-      };
+      const shape = edits.length === 1 ? edits[0].shape : null;
       this.history.record({ before, after: { ...this.sel }, shape, author: ctx.author, time: ctx.time });
       this.stickyMarks = null;
     }
     this._restoreSelection(true);
     if (edits.length) this.onChange({ kind: 'dom' });
     this.onSelectionChange(this.getSelection());
+    return edits.length > 0;
   }
 
   // --- selection
@@ -1129,6 +1220,9 @@ export class DomView {
     }
     this.rows = next;
     this.leaves = next.filter((r) => r.leaf);
+    // A render that dropped the composing block (a peer deleted it) ended
+    // the composition; the browser sends no compositionend for it.
+    if (composingEl && !composingEl.isConnected) this.composing = null;
     this.stats.rebuiltLeaves = rebuilt;
     if (this._heights) this._measure();
   }
