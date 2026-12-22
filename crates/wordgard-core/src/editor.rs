@@ -26,6 +26,7 @@ use crate::block::{block_name, BlockKind, CELL, PARAGRAPH, ROW, TABLE};
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section};
 use crate::collab::{Batch, CollabClient, Sendable};
+use crate::feed::{Applied, ChangeFeed};
 use crate::history::History;
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
@@ -171,6 +172,8 @@ pub struct Editor {
     /// The last `collab_receive`'s splice, stamped with the `doc_revision`
     /// and history generation it left, so a later local change retires it.
     block_splice: Option<(u64, u64, BlockSplice)>,
+    /// What changed the text lately, for hosts (see [`crate::feed`]).
+    feed: ChangeFeed,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -553,6 +556,7 @@ impl Editor {
             remote_unbalanced: false,
             emptied_tables: EmptiedTables::None,
             block_splice: None,
+            feed: ChangeFeed::default(),
         }
     }
 
@@ -610,6 +614,7 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        self.feed.reset();
     }
 
     /// Forget every undo and redo entry, so a document built with ordinary
@@ -617,6 +622,9 @@ impl Editor {
     /// themselves stay unconfirmed and still sync. An open undo group ends:
     /// what follows is recorded one entry per call.
     pub fn clear_history(&mut self) {
+        if self.history.is_grouping() {
+            self.feed.end();
+        }
         self.history.clear();
         self.typing = None;
     }
@@ -735,6 +743,7 @@ impl Editor {
                         unit_off += ch.len_utf16();
                     }
                     self.patch_structure(from, *del_len_u16, *ins_len_u16, &removed_text, insert);
+                    self.feed.record(from, del_actual, *ins_len_u16);
 
                     sections.push(Section::Replace {
                         insert: insert.clone(),
@@ -2018,6 +2027,7 @@ impl Editor {
         // A caller's own open group already decides what one press undoes.
         let caller_grouping = self.history.is_grouping();
         let generation = self.history.generation();
+        let sent = self.collab.unconfirmed.len();
         self.begin_undo_group();
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         if let Some(s) = shape.filter(|s| s.structural) {
@@ -2025,7 +2035,14 @@ impl Editor {
             self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
         }
         self.end_undo_group();
-        if !caller_grouping {
+        if self.history.is_untracked() {
+            // Nothing was recorded, so there is no entry to merge into. The
+            // user's typing run goes on around the edit as it does around a
+            // peer's, or a host stamping the page would split every word.
+            let live = self.typing.as_ref().is_some_and(|r| r.generation == generation);
+            let steps = self.collab.unconfirmed.get(sent..).unwrap_or_default().to_vec();
+            self.rebase_typing_run(live, &steps);
+        } else if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
         }
         self.doc.len()
@@ -2876,12 +2893,67 @@ impl Editor {
     /// matching `end_undo_group()` coalesce into a single undo/redo unit —
     /// one `undo()` press unwinds all of them together. Nestable.
     pub fn begin_undo_group(&mut self) {
+        // The outermost group is also one application of the change feed.
+        if !self.history.is_grouping() {
+            self.feed.begin();
+        }
         self.history.begin_group();
     }
 
     /// Close the transaction opened by `begin_undo_group()`.
     pub fn end_undo_group(&mut self) {
+        let open = self.history.is_grouping();
         self.history.end_group();
+        if open && !self.history.is_grouping() {
+            self.feed.end();
+        }
+    }
+
+    /// Until the matching [`Editor::end_untracked`], edits make no undo
+    /// entry and clear no redo, and still reach peers. For a change the
+    /// user did not ask for (a host's autocorrect, a link it resolved, a
+    /// timestamp it stamped): undo then takes back the user's own last
+    /// edit and leaves the host's text in place. The undo and redo entries
+    /// are carried over each such edit as over a peer's. Nestable.
+    pub fn begin_untracked(&mut self) {
+        self.history.begin_untracked();
+        // Entries carried over an edit no longer replay exact inverses, so
+        // undo and redo must rebalance after themselves from here on.
+        self.history_rebased = true;
+    }
+
+    /// Close one [`Editor::begin_untracked`].
+    pub fn end_untracked(&mut self) {
+        self.history.end_untracked();
+    }
+
+    /// The last application that changed the text: one undo group, undo,
+    /// redo or remote batch (see [`crate::feed`]). `seq` is 0 and `changes`
+    /// empty before the first; after `load` or `from_json` `changes` is
+    /// empty and `seq` is one no earlier position can be mapped from.
+    pub fn last_changes(&self) -> Applied {
+        self.feed.last()
+    }
+
+    /// `seq` of [`Editor::last_changes`], without copying its changes.
+    pub fn change_seq(&self) -> u64 {
+        self.feed.seq()
+    }
+
+    /// `positions`, taken when [`Editor::change_seq`] was `since`, moved
+    /// through every text change applied after it. A position on an insert
+    /// ends up after the inserted text with [`Assoc::After`] and before it
+    /// with [`Assoc::Before`]; one inside deleted text collapses to where
+    /// that text was. `None` when the feed no longer reaches back to
+    /// `since`: the caller's positions are then lost and it must take new
+    /// ones.
+    pub fn map_positions(
+        &self,
+        positions: &[usize],
+        since: u64,
+        assoc: Assoc,
+    ) -> Option<Vec<usize>> {
+        self.feed.map(positions, since, assoc)
     }
 
     /// Undo the most recent local group (one or more steps recorded together
@@ -2890,6 +2962,13 @@ impl Editor {
     /// unwinds in the correct order. Returns the caret position after undo,
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
+        self.feed.begin();
+        let caret = self.undo_group();
+        self.feed.end();
+        caret
+    }
+
+    fn undo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_undo()?;
         let scope = self
             .history_rebased
@@ -2917,6 +2996,13 @@ impl Editor {
     /// front-to-back (the order they were originally applied). Returns the
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
+        self.feed.begin();
+        let caret = self.redo_group();
+        self.feed.end();
+        caret
+    }
+
+    fn redo_group(&mut self) -> Option<usize> {
         let (id, group) = self.history.pop_redo()?;
         let scope = self
             .history_rebased
@@ -3639,7 +3725,13 @@ impl Editor {
             && !self.remote_unbalanced)
             .then(|| self.repair_scope(&batch.changes))
             .map(|s| s.map(|s| (s.from, (s.to as isize + s.delta) as usize)));
+        if !own {
+            self.feed.begin_remote();
+        }
         let mapped = self.collab_receive_checked(batch, own, positions);
+        if !own {
+            self.feed.end_remote();
+        }
         if let Some(window) = window {
             self.remote_unbalanced = self.needs_structure_repair(window);
         } else if self.remote_unbalanced {

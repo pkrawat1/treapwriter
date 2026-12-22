@@ -76,6 +76,9 @@ pub struct History {
     generation: u64,
     /// Most entries `undo` keeps; 0 keeps every one.
     limit: usize,
+    /// Depth of `begin_untracked` calls. While above 0 a pushed step makes
+    /// no entry: the stacks are carried over it as over a peer's step.
+    untracked: u32,
 }
 
 impl Default for History {
@@ -88,6 +91,7 @@ impl Default for History {
             depth: 0,
             generation: 0,
             limit: DEFAULT_UNDO_LIMIT,
+            untracked: 0,
         }
     }
 }
@@ -142,8 +146,29 @@ impl History {
         self.undo.last_mut().unwrap().steps.extend(top.steps);
     }
 
+    /// A new local edit drops what could be redone, unless the edit is
+    /// untracked: then redo is carried over it like undo.
     pub fn clear_redo(&mut self) {
-        self.redo.clear();
+        if self.untracked == 0 {
+            self.redo.clear();
+        }
+    }
+
+    /// Until the matching [`History::end_untracked`], steps pushed for undo
+    /// make no entry and clear no redo. Each one is a change the user did
+    /// not make (a host's automatic edit), so undo must skip it and still
+    /// find the entries around it in the right place: they are rebased over
+    /// the step as they are over a remote one. Nestable.
+    pub fn begin_untracked(&mut self) {
+        self.untracked += 1;
+    }
+
+    pub fn end_untracked(&mut self) {
+        self.untracked = self.untracked.saturating_sub(1);
+    }
+
+    pub fn is_untracked(&self) -> bool {
+        self.untracked > 0
     }
 
     pub fn can_undo(&self) -> bool {
@@ -221,6 +246,12 @@ impl History {
 
     fn push_item(&mut self, item: Item) {
         if item.step.is_empty() {
+            return;
+        }
+        if self.untracked > 0 {
+            // The pushed step inverts the one just applied, and the stacks
+            // are still over the document from before it.
+            self.rebase_over(&[item.step.invert()]);
             return;
         }
         self.generation += 1;
