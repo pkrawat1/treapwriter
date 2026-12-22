@@ -223,7 +223,7 @@ proptest! {
                 .or_else(|| fits.next().map(|(a, b, ins, sent)| vec![fitting_replace(doc.len(), a, b, &ins, sent)]))
                 .unwrap_or_default();
             let frame = json!({ "type": "submit", "version": doc.version(), "steps": raw }).to_string();
-            let Ok(wordgard_server::protocol::ClientMsg::Submit { version, steps }) = parse_client_msg(&frame) else {
+            let Ok(wordgard_server::protocol::ClientMsg::Submit { version, steps, .. }) = parse_client_msg(&frame) else {
                 continue;
             };
             let steps: Vec<Step> = steps;

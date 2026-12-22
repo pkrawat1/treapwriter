@@ -188,6 +188,49 @@ test('a client keeps editing through a server restart and resumes from the log',
   }
 });
 
+test('everything typed offline arrives, however long it took', async () => {
+  const server = await startServer();
+  try {
+    const a = makeClient(server.addr, 'node-long', 1);
+    const b = makeClient(server.addr, 'node-long', 2);
+    await Promise.all([a.t.ready(), b.t.ready()]);
+    a.t.setOffline(true);
+    const KEYS = 10500;
+    for (let i = 0; i < KEYS; i++) a.editor.applyEdit(1 + i, 1 + i, i % 7 ? 'k' : ' ', 1, (clock += 200));
+    b.editor.applyEdit(b.editor.len() - 1, b.editor.len() - 1, ' meanwhile', 2, clock);
+    b.t.submit();
+    a.t.setOffline(false);
+    await waitFor(() => a.t.isQuiescent() && b.editor.len() === a.editor.len(), 60000, 'the keys to land');
+    assert.ok(!a.events.includes('rejected'));
+    const text = b.editor.text(0, b.editor.len());
+    assert.ok(text.includes('meanwhile'));
+    assert.equal(text.slice(1, KEYS + 1).match(/^[k ]+$/)?.[0].length, KEYS);
+    assert.equal(a.editor.docHash(), b.editor.docHash());
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('a submit too large for one frame arrives in parts', async () => {
+  const server = await startServer();
+  try {
+    const a = makeClient(server.addr, 'node-parts', 1);
+    const b = makeClient(server.addr, 'node-parts', 2);
+    await Promise.all([a.t.ready(), b.t.ready()]);
+    a.t.setOffline(true);
+    // Six million characters, three bytes each in UTF-8: past the 16 MiB
+    // the server takes in one frame.
+    const chunk = '\u6f22'.repeat(1_000_000);
+    for (let i = 0; i < 6; i++) a.editor.applyEdit(1, 1, chunk, 1, (clock += 5000));
+    a.t.setOffline(false);
+    await waitFor(() => a.t.isQuiescent() && b.editor.len() === a.editor.len(), 60000, 'the parts to land');
+    assert.ok(!a.events.includes('rejected'));
+    assert.equal(a.editor.docHash(), b.editor.docHash());
+  } finally {
+    await stopServer(server);
+  }
+});
+
 test('presence is relayed and mapped through remote and unconfirmed edits', async () => {
   const server = await startServer();
   try {

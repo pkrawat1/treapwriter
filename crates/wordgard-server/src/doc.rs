@@ -13,9 +13,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use wordgard_core::{Assoc, AuthorId, Batch, CollabServer, Editor, Step};
 
-/// Upper bound on steps per submit; a typing burst is a handful, a large
-/// paste is one `Replace`, so this only bounds abuse.
-pub const MAX_STEPS: usize = 10_000;
+/// Upper bound on steps per submit, which only bounds abuse. Refusing an
+/// honest submit loses its author's work, and those get large: every key
+/// typed offline is a step, and so is every row and cell of a new table.
+pub const MAX_STEPS: usize = 1_000_000;
 
 pub enum SubmitOutcome {
     Accepted(BatchMsg),

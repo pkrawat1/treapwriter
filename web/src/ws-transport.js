@@ -31,6 +31,9 @@ const HISTORY = 256;
 const PING_MS = 15000;
 const DEAD_MS = 40000;
 const PRESENCE_THROTTLE_MS = 40;
+// UTF-16 units of steps per submit frame. UTF-8 takes at most 3 bytes for
+// one, which keeps a part under the server's MAX_FRAME (16 MiB).
+const PART_CHARS = 4 << 20;
 
 // --- position mapping over wordgard-core's ChangeSet wire format ------------
 // {"sections":[{"retain":n} | {"replace":{"insert":s,"deleted":s,...}}]}
@@ -256,7 +259,25 @@ export class WsTransport {
     this.inFlight = true;
     const steps = sendable.batch.changes;
     this._emit('submit', { version: sendable.version, changes: steps.length });
-    this._send({ type: 'submit', version: sendable.version, steps });
+    this._sendSteps(sendable.version, steps);
+  }
+
+  // One submit, in as many frames as its size takes. The server applies them
+  // together, so a peer never sees a table that is only half there.
+  _sendSteps(version, steps) {
+    let part = [];
+    let size = 0;
+    for (const step of steps) {
+      const n = JSON.stringify(step).length + 1;
+      if (part.length && size + n > PART_CHARS) {
+        if (!this._send({ type: 'submit', version, steps: part, more: true })) return;
+        part = [];
+        size = 0;
+      }
+      part.push(step);
+      size += n;
+    }
+    this._send({ type: 'submit', version, steps: part });
   }
 
   isQuiescent() {

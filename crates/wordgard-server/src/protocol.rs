@@ -9,7 +9,10 @@
 //! - `join {doc, client, author, name?, color?, epoch?, version?}`: `client`
 //!   is a per-page id that survives reconnects; `epoch` + `version` describe
 //!   the state the client already holds, so a reconnect only catches up.
-//! - `submit {version, steps}`: the client's unconfirmed steps over `version`.
+//! - `submit {version, steps, more?}`: the client's unconfirmed steps over
+//!   `version`. Steps that would not fit one frame come in parts, each but the
+//!   last with `more: true`; the server takes or refuses them as one batch,
+//!   since the steps in between can leave a table half built.
 //! - `presence {version, anchor, head}`: a selection in the coordinates of the
 //!   confirmed document at `version` (no unconfirmed local steps included).
 //! - `ping`.
@@ -47,6 +50,8 @@ pub enum ClientMsg {
     Submit {
         version: u64,
         steps: Vec<Step>,
+        #[serde(default)]
+        more: bool,
     },
     Presence {
         version: u64,

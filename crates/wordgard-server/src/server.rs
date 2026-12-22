@@ -8,7 +8,7 @@
 //! a client sees batches in log order, which is what lets it treat its own
 //! accepted batch as a confirmation and everything else as a rebase.
 
-use crate::doc::{map_presence, valid_doc_id, DocCore, SubmitOutcome};
+use crate::doc::{map_presence, valid_doc_id, DocCore, SubmitOutcome, MAX_STEPS};
 use crate::protocol::{parse_client_msg, BatchMsg, ClientMsg, PeerPresence, Seed, ServerMsg};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxPath, State};
@@ -29,6 +29,7 @@ use wordgard_core::{AuthorId, Step};
 /// dropped (it reconnects and catches up from its version).
 const OUTBOX: usize = 4096;
 /// Largest accepted frame; a pasted document travels as one `Replace`.
+/// `PART_CHARS` in web/src/ws-transport.js keeps a submit's parts under it.
 pub const MAX_FRAME: usize = 16 << 20;
 
 pub const DEFAULT_SEED: &str = "Shared document\n\nEveryone with this page open edits the same text through the wordgard server. Open a second tab to see a remote caret.\n";
@@ -402,6 +403,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let weak = tx.downgrade();
     let mut strong = Some(tx);
     let mut joined: Option<mpsc::UnboundedSender<DocCmd>> = None;
+    // The parts of a submit whose last one is still to come.
+    let mut parts: Vec<Step> = Vec::new();
 
     let reply = |msg: ServerMsg| {
         if let Some(tx) = weak.upgrade() {
@@ -429,6 +432,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             Ok(m) => m,
             Err(message) => {
                 reply(ServerMsg::Error { message });
+                if !parts.is_empty() {
+                    // The submit it was a part of cannot be put together.
+                    break;
+                }
                 continue;
             }
         };
@@ -483,12 +490,29 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             (ClientMsg::Join { .. }, Some(_)) => reply(ServerMsg::Error {
                 message: "already joined; open a new socket for another document".into(),
             }),
-            (ClientMsg::Submit { version, steps }, Some(doc)) => {
+            (
+                ClientMsg::Submit {
+                    version,
+                    steps,
+                    more,
+                },
+                Some(doc),
+            ) => {
+                parts.extend(steps);
+                let too_many = parts.len() > MAX_STEPS;
+                if more && !too_many {
+                    continue;
+                }
                 let _ = doc.send(DocCmd::Submit {
                     conn,
                     version,
-                    steps,
+                    steps: std::mem::take(&mut parts),
                 });
+                if more {
+                    // Refused already. The parts still in the pipe would
+                    // read as a submit of their own, so read no further.
+                    break;
+                }
             }
             (
                 ClientMsg::Presence {

@@ -1,6 +1,7 @@
 mod common;
 
 use common::{temp_dir, Client, Rng, TestServer};
+use serde_json::json;
 use std::time::{Duration, Instant};
 use wordgard_server::protocol::ServerMsg;
 use wordgard_server::Config;
@@ -125,6 +126,38 @@ async fn reconnect_with_an_unacknowledged_batch_does_not_apply_it_twice() {
     assert_eq!(text.matches("typed before the cut").count(), 1, "{text}");
     assert_eq!(text.matches("offline ").count(), 1, "{text}");
     assert_converged(&server, "dup", &clients).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submit_in_parts_lands_as_one_batch() {
+    let server = TestServer::start(Config::default());
+    let url = server.url();
+    let mut a = Client::new("a", 1, "parts");
+    let mut b = Client::new("b", 2, "parts");
+    a.connect(&url).await;
+    b.connect(&url).await;
+    // Cut between the steps that tag a new table's rows and cells.
+    a.editor.insert_table(1, 3, 3, 1, 1.0);
+    let s = a.editor.collab_sendable().unwrap();
+    let total = s.batch.changes.len();
+    let parts: Vec<_> = s.batch.changes.chunks(4).collect();
+    for (i, steps) in parts.iter().enumerate() {
+        let more = i + 1 < parts.len();
+        a.send(json!({"type": "submit", "version": s.version, "steps": steps, "more": more}))
+            .await;
+        if more {
+            assert!(b.recv(Duration::from_millis(30)).await.is_none(), "part {i} went out alone");
+        }
+    }
+    let batch = match b.recv(Duration::from_secs(5)).await {
+        Some(ServerMsg::Batch(batch)) => batch,
+        other => panic!("expected the batch, got {other:?}"),
+    };
+    assert_eq!(batch.batch.changes.len(), total);
+    b.handle(ServerMsg::Batch(batch));
+    assert!(b.editor.tables_valid() && b.editor.check_invariants());
+    a.pump(TICK).await;
+    assert_converged(&server, "parts", &[a, b]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

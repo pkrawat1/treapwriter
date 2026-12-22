@@ -175,6 +175,19 @@ test('a reconnect rejoins with epoch and version and resends unconfirmed steps',
   t.close();
 });
 
+test('a submit goes out in parts that each fit a frame', async () => {
+  const editor = fakeEditor();
+  const { t, ws } = await joined(editor);
+  const big = { replace: ins(0, 'a'.repeat(3 << 20), 10) };
+  editor.pending = [step, big, big, step];
+  t.submit();
+  const parts = ws.sent.filter((m) => m.type === 'submit');
+  assert.deepEqual(parts.map((m) => [m.version, m.steps.length, m.more]), [[0, 2, true], [0, 2, undefined]]);
+  t.submit();
+  assert.equal(ws.sent.filter((m) => m.type === 'submit').length, 2, 'one submit in flight at a time');
+  t.close();
+});
+
 test('a rejected submit reloads from a fresh seed', async () => {
   const editor = fakeEditor();
   const events = [];
