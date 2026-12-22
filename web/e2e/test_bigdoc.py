@@ -339,5 +339,98 @@ def one_comment_does_not_slow_typing_in_a_big_document(ed):
     return out
 
 
+# A long document of short and wrapped lines, a peer that edits it, and a
+# reader somewhere in the middle. `top()` is the line at the window's top.
+READING = r"""async ({ n, kind }) => {
+  const v = wg.view, e = wg.editor;
+  const text = Array.from({ length: n }, (_, i) => `line ${i} ` + (i % 7 === 3 ? 'wrapped words here '.repeat(25) : 'short')).join('\n');
+  const peer = new e.constructor();
+  for (const ed of [e, peer]) { ed.load(text, 0); if (kind) ed.setBlockKind(0, ed.len(), kind, 1, 0); }
+  v.refresh();
+  v.setSelection(v.leaves[0].start);
+  const { fetchRows } = await import('/src/dom/model.js');
+  const S = document.getElementById('scroller');
+  const wait = (k = 6) => new Promise((r) => { const f = () => (--k ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); });
+  const at = (ed, i) => fetchRows(ed, i, i + 1)[0].start;
+  const top = () => {
+    const t = S.getBoundingClientRect().top;
+    const l = v.leaves.find((x) => x.el.getBoundingClientRect().bottom > t + 1);
+    return l && [l.text.slice(0, 9), l.el.getBoundingClientRect().top - t];
+  };
+  const add = (ed, i) => ed.applyEdit(at(ed, i), at(ed, i), 'added\n', 2, Date.now());
+  const drop = (ed, i) => ed.applyEdit(at(ed, i), at(ed, i + 1), '', 2, Date.now());
+  const send = () => {
+    const s = peer.collabSendable();
+    peer.collabReceive(s.batch, true, new Uint32Array());
+    v.applyRemote(s.batch, false);
+  };
+  window.Q = { v, e, peer, S, wait, at, top, add, drop, send };
+  // In steps, the way a reader gets there, so blocks get measured.
+  for (let i = 0; i < 12; i++) { S.scrollTop += 700; await wait(2); }
+  await wait();
+}"""
+
+
+def reading(ed, n, kind=0):
+    ed.open()
+    ed.js(READING, {'n': n, 'kind': kind})
+
+
+def eq_place(got, want, msg):
+    # Blocks sit at fractions of a pixel, and the scroll offset is whole.
+    assert got and got[0] == want[0] and abs(got[1] - want[1]) <= 1, (msg, got, want)
+
+
+def stays(ed, n, act, virtual_after):
+    reading(ed, n)
+    before = ed.js('Q.top()')
+    ed.js("async () => { %s; await Q.wait(8); }" % act)
+    eq_place(ed.js('Q.top()'), before, act)
+    eq(ed.js('Boolean(Q.v._heights)'), virtual_after)
+
+
+@test
+def the_page_stays_when_the_document_becomes_long_or_short(ed):
+    stays(ed, 2000, 'Q.add(Q.peer, 5); Q.send()', True)
+    stays(ed, 2000, 'Q.add(Q.peer, 1990); Q.send()', True)
+    stays(ed, 2001, 'Q.drop(Q.peer, 1990); Q.send()', False)
+    stays(ed, 2001, 'Q.drop(Q.peer, 5); Q.send()', False)
+
+
+@test
+def the_page_stays_when_one_batch_edits_above_and_below_it(ed):
+    stays(ed, 3000, 'Q.add(Q.peer, 2900); Q.add(Q.peer, 5); Q.send()', True)
+    stays(ed, 3000, 'Q.add(Q.peer, 2900); Q.drop(Q.peer, 5); Q.send()', True)
+    stays(ed, 3000, 'Q.v.applyUntracked((e) => { Q.add(e, 2900); Q.add(e, 5); })', True)
+
+
+@test
+def the_page_stays_when_a_table_goes_in_elsewhere(ed):
+    for idx in (5, 2900):
+        stays(ed, 3000, f'Q.v.applyUntracked((e) => e.insertTable(Q.at(e, {idx}), 3, 2, 2, Date.now()))', True)
+
+
+@test
+def a_big_document_shows_its_text_after_it_was_hidden(ed):
+    for what in ('Q.S', 'document.body'):
+        for edit in ('', 'Q.add(Q.peer, 5); Q.send();'):
+            reading(ed, 3000)
+            before = ed.js('Q.top()')
+            ed.js("async () => { const p = %s; p.style.display = 'none'; await Q.wait(); %s await Q.wait(); p.style.display = ''; await Q.wait(8); }" % (what, edit))
+            eq_place(ed.js('Q.top()'), before, (what, edit))
+
+
+@test
+def a_long_list_is_numbered_from_its_start(ed):
+    reading(ed, 3000, kind=10)
+    # Line i is item i + 1 of the only list.
+    wrong = """(shift) => Q.v.leaves.filter((l) => l.text.startsWith('line ') && l.el.value !== Number(l.text.split(' ')[1]) + 1 + (l.idx > 5 ? shift : 0))
+      .map((l) => [l.text.slice(0, 9), l.el.value])"""
+    assert ed.js('Q.v.leaves.at(-1).idx') > 200
+    eq(ed.js(wrong, 0), [])
+    ed.js('async () => { Q.add(Q.peer, 5); Q.send(); await Q.wait(); }')
+    eq(ed.js(wrong, 1), [], 'a peer added an item before the ones drawn')
+
+
 if __name__ == '__main__':
     run()

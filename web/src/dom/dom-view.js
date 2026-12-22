@@ -542,8 +542,8 @@ export class DomView {
   // The text got narrower, or an image above the window loaded. Frames run
   // their scroll handlers before this, so `_place` is where the user is.
   _onResize() {
-    if (!this._heights || !this._place) return;
-    this._keepInView(this._place);
+    if (!this._heights || this._hidden()) return;
+    if (this._place) this._keepInView(this._place);
     this._scheduleWindow();
   }
 
@@ -1622,11 +1622,22 @@ export class DomView {
     if (this._destroyed) return;
     const t0 = performance.now();
     const count = this.editor.blockCount();
-    const place = this._heights && count > this.virtualizeAbove ? this._topOfView() : null;
-    this._ranges = count <= this.virtualizeAbove ? [[0, count]] : this._virtualRanges(count);
-    if (count <= this.virtualizeAbove) this._heights = null;
+    const windowed = count > this.virtualizeAbove;
+    // What the user is reading, in blocks as they are now. A document drawn
+    // whole before and after leaves keeping it in place to the browser.
+    let place = null;
+    this._idxNow = null;
+    if (windowed || this._heights) {
+      this._heights ??= this._heightsOfDrawn();
+      place = this._topOfView();
+      this._followEdits(count);
+      place = this._placeNow(place);
+    }
+    this._seenSeq = this.editor.changeSeq();
+    if (!windowed) this._heights = null;
+    this._ranges = windowed ? this._virtualRanges(count, place) : [[0, count]];
     const hm = this._heights;
-    this._setNativeAnchoring(!hm);
+    if (hm) this._setNativeAnchoring(false);
     const rows = [];
     for (let k = 0; k < this._ranges.length; k++) {
       const [a, b] = this._ranges[k];
@@ -1639,8 +1650,10 @@ export class DomView {
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
     this._reconcile(rows);
-    if (place) this._keepInView(place, this._idxNow);
+    if (place) this._keepInView(place);
+    this._place = hm ? place : null;
     if (hm) this._place = this._topOfView();
+    else this._setNativeAnchoring(true);
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
@@ -1680,7 +1693,7 @@ export class DomView {
     // blocks. They keep their elements, and with them the selection.
     const kept = new Map();
     const taken = new Set();
-    if (this._heights) {
+    if (this._idxNow) {
       const byIdx = new Map();
       for (let k = p; k < m - s; k++) if (!old[k].spacer && !old[k].loose) byIdx.set(this._idxNow(old[k].idx), old[k]);
       for (let k = p; k < n - s; k++) {
@@ -1724,7 +1737,11 @@ export class DomView {
         r.el.wgRow = r;
         if (r.spacer) r.el.style.height = `${r.height}px`;
       }
-      placeRows(this.root, next, { spans: this.editor.canMergeCells !== false });
+      placeRows(this.root, next, {
+        spans: this.editor.canMergeCells !== false,
+        pin: composingEl,
+        listsBefore: (idx) => this._listsBefore(idx),
+      });
     } finally {
       this._observer.takeRecords();
       this._rendering = false;
@@ -1742,6 +1759,13 @@ export class DomView {
     }
   }
 
+  // The lists going on into the block at `idx`, as [kind, items so far] by
+  // level.
+  _listsBefore(idx) {
+    const flat = this.editor.listsBefore(idx);
+    return Array.from({ length: flat.length / 2 }, (_, i) => [flat[2 * i], flat[2 * i + 1]]);
+  }
+
   _ensureRendered() {
     if (!this._heights) return;
     if (!this._leafRowAt(this.sel.anchor) || !this._leafRowAt(this.sel.head)) this._sync();
@@ -1749,9 +1773,8 @@ export class DomView {
 
   // --- virtualization (only above `virtualizeAbove` blocks)
 
-  _virtualRanges(count) {
-    this._followEdits(count);
-    let [a, b] = this._blocksWithin(OVERSCAN_PX);
+  _virtualRanges(count, place) {
+    let [a, b] = this._blocksWithin(OVERSCAN_PX, place);
     if (this._forceAround) {
       a = Math.min(a, this._forceAround[0]);
       b = Math.max(b, this._forceAround[1]);
@@ -1774,40 +1797,103 @@ export class DomView {
     return merged;
   }
 
-  // Brings the height map in step with the text: the blocks an edit touched
-  // go back to an estimate and every other one keeps its height, so the
-  // spacers do not move. `_idxNow` turns a block index from before into the
-  // one it has now, NaN for a block the edit touched.
-  _followEdits(count) {
-    const [seq, from, oldLen, newLen] = this.editor.touchedSince(this._heightsSeq ?? 0);
-    this._heightsSeq = seq;
-    this._idxNow = (idx) => idx;
-    const hm = this._heights;
-    if (!hm) {
-      this._heights = new HeightMap(count, ESTIMATED_BLOCK_PX);
-      return;
-    }
-    const grown = count - hm.count;
-    if (!grown && from !== undefined) return;
-    // One block more on each side: a change at a block's edge can be named
-    // by either neighbour.
-    const first = from === undefined ? 0 : Math.max(0, this.editor.blockAt(from) - 1);
-    const end = from === undefined ? count : Math.min(count, this.editor.blockAt(from + newLen) + 2);
-    const last = end - grown - 1;
-    if (!hm.replaceRange(first, last, count)) hm.reset(count);
-    this._idxNow = (idx) => (idx < first ? idx : idx > last ? idx + grown : NaN);
+  // The heights of a document that was drawn whole until now. Nothing read
+  // the change feed meanwhile, so _followEdits has to ask it for everything.
+  _heightsOfDrawn() {
+    this._heightsSeq = 0;
+    const hm = new HeightMap(this._ranges[0]?.[1] ?? 0, ESTIMATED_BLOCK_PX);
+    this._measure(hm);
+    return hm;
   }
 
-  // The blocks [a, b) the window shows, by the height map, and `extra` px
-  // beyond each edge.
-  _blocksWithin(extra) {
+  // Brings the height map in step with the text. Blocks an edit put in get an
+  // estimate and the others keep their height, so the spacers do not move.
+  // `_idxNow` turns a block index from before into the one it has now, NaN
+  // for a block that went.
+  _followEdits(count) {
+    const { editor } = this;
+    const hm = this._heights;
+    const [seq, from, oldLen, newLen] = editor.touchedSince(this._heightsSeq);
+    this._heightsSeq = seq;
+    const grown = count - hm.count;
+    this._idxNow = (idx) => idx;
+    if (from !== undefined && !oldLen && !newLen && !grown) return;
+    // The change feed folds all edits since into one range. One block more
+    // on each side: a change at a block's edge can be named by either
+    // neighbour.
+    let first = 0;
+    let last = hm.count - 1;
+    if (from !== undefined) {
+      const start = Math.max(0, editor.blockAt(Math.max(0, from - 1)) - 1);
+      const end = Math.min(count, editor.blockAt(from + newLen) + 2) - grown - 1;
+      if (start <= end + 1 && end <= last) [first, last] = [start, end];
+    }
+    // Two edits far apart leave most of that range as it was. The drawn
+    // blocks in it say where they went, and so how much was put in or taken
+    // out between them.
+    const drawn = this._drawnNow();
+    let [was, now] = [first, first];
+    const step = (toWas, toNow) => {
+      const [removed, added] = [toWas - was, toNow - now];
+      if (removed !== added) hm.splice(now, removed, added);
+      [was, now] = [toWas + 1, toNow + 1];
+    };
+    for (const [idx, at] of drawn) if (idx >= was && idx <= last && at >= now && at <= last + grown) step(idx, at);
+    if (last + 1 + grown >= now) step(last + 1, last + 1 + grown);
+    if (hm.count !== count) hm.reset(count);
+    this._idxNow = (idx) => drawn.get(idx) ?? (idx < first ? idx : idx > last ? idx + grown : NaN);
+  }
+
+  // Index before the edits since the last render -> index now, for each drawn
+  // block; NaN for one that went. Empty when the feed does not reach back.
+  _drawnNow() {
+    const rows = this.rows.filter((r) => !r.spacer && !r.loose);
+    const leaves = rows.filter((r) => r.leaf);
+    // The unit of text that stands for a block and goes when it does: its
+    // open token, or in the mock the line's newline.
+    const lines = this.model === 'newline';
+    const unit = leaves.map((r) => (lines ? r.start + r.len : r.start - 1));
+    const { editor } = this;
+    const from = editor.mapPositions(unit, this._seenSeq);
+    const to = from && editor.mapPositions(unit.map((p) => p + 1), this._seenSeq, -1);
+    const out = [];
+    if (to) {
+      // A table, row or cell goes with the first block inside it.
+      let moved = NaN;
+      for (let i = rows.length - 1, k = leaves.length - 1; i >= 0; i--) {
+        const r = rows[i];
+        if (r.leaf) {
+          moved = to[k] === from[k] + 1 ? editor.blockAt(lines ? from[k] : to[k]) - r.idx : NaN;
+          k--;
+        }
+        out.push([r.idx, r.idx + moved]);
+      }
+    }
+    return new Map(out.reverse());
+  }
+
+  // A place from _topOfView, by where its blocks are after _followEdits.
+  _placeNow(place) {
+    const blocks = (place?.blocks ?? []).map(({ idx, y }) => ({ idx: this._idxNow(idx), y }));
+    const there = blocks.filter((b) => b.idx < this._heights.count);
+    return there.length ? { blocks: there } : null;
+  }
+
+  // The blocks [a, b) the window shows with `place` where it is, by the
+  // height map, and `extra` px beyond each edge.
+  _blocksWithin(extra, place = this._place) {
     const hm = this._heights;
     const view = this._viewport();
-    const origin = this._contentTop();
-    return [
-      hm.blockAtY(Math.max(0, view.top - origin - extra)),
-      Math.min(hm.count, hm.blockAtY(Math.max(0, view.bottom - origin + extra)) + 1),
-    ];
+    const at = place?.blocks[0];
+    const top = at ? hm.yOfBlock(at.idx) - at.y : view.top - this._contentTop();
+    const bottom = top + view.bottom - view.top;
+    return [hm.blockAtY(Math.max(0, top - extra)), Math.min(hm.count, hm.blockAtY(Math.max(0, bottom + extra)) + 1)];
+  }
+
+  // Whether the page does not show the text at all, as in a closed tab
+  // panel: nothing has a size then.
+  _hidden() {
+    return !this.root.getClientRects().length;
   }
 
   // The part of the window the text can show in.
@@ -1838,8 +1924,10 @@ export class DomView {
   }
 
   // What the top of the window shows, for _keepInView after a render:
-  // blocks that are rendered, or a spot the height map names.
+  // blocks that are rendered, or a spot the height map names, each with its
+  // distance from the window's top. While hidden, what it showed before.
   _topOfView() {
+    if (this._hidden()) return this._place ?? null;
     const view = this._viewport();
     let lo = 0;
     let hi = this.leaves.length;
@@ -1853,23 +1941,23 @@ export class DomView {
     for (const leaf of this.leaves.slice(lo, lo + 8)) {
       const y = leaf.el.getBoundingClientRect().top;
       if (y >= view.bottom) break;
-      blocks.push({ idx: leaf.idx, y });
+      blocks.push({ idx: leaf.idx, y: y - view.top });
     }
     if (blocks.length) return { blocks };
     const y = view.top - this._contentTop();
     if (y <= 0) return null;
     const idx = this._heights.blockAtY(y);
-    return { blocks: [{ idx, y: view.top - (y - this._heights.yOfBlock(idx)) }] };
+    return { blocks: [{ idx, y: this._heights.yOfBlock(idx) - y }] };
   }
 
   // Scrolls so that what _topOfView found is where it was, whatever the
   // blocks above it turned out to measure.
-  _keepInView({ blocks }, idxNow = (idx) => idx) {
+  _keepInView({ blocks }) {
+    if (this._hidden()) return;
     for (const { idx, y } of blocks) {
-      const now = idxNow(idx);
-      const row = this.rows.find((r) => !r.spacer && !r.loose && r.idx === now);
+      const row = this.rows.find((r) => !r.spacer && !r.loose && r.idx === idx);
       if (!row) continue;
-      const dy = row.el.getBoundingClientRect().top - y;
+      const dy = row.el.getBoundingClientRect().top - this._viewport().top - y;
       const box = this._scrollBoxes().find((b) => b.scrollHeight > b.clientHeight + 1);
       if (box && Math.abs(dy) >= 0.5) this._scrollBox(box, dy);
       return;
@@ -1887,9 +1975,8 @@ export class DomView {
 
   // A block's height runs to the top of the next one, so the margins
   // between them count. A table's is on its own entry, none on its cells'.
-  _measure() {
-    const hm = this._heights;
-    if (!this.root.getClientRects().length) return;
+  _measure(hm = this._heights) {
+    if (this._hidden()) return;
     let open = null;
     let openTop = 0;
     for (const r of this.rows) {
@@ -1915,15 +2002,27 @@ export class DomView {
     this._windowQueued = true;
     this._windowFrame = requestAnimationFrame(() => {
       this._windowQueued = false;
-      if (!this._heights || !this.root.isConnected) return;
-      this._place = this._topOfView();
-      if (this.composing || this._windowCovered()) return;
+      if (!this._heights || this._hidden()) return;
+      const same = this.editor.changeSeq() === this._seenSeq;
+      if (same) this._place = this._topOfView();
+      if (same && this._windowCovered()) return;
+      if (!this._composingAllowsWindow(same)) return;
       const count = this.editor.blockCount();
-      const same = count === this._heights.count;
-      if (same && JSON.stringify(this._virtualRanges(count)) === JSON.stringify(this._ranges)) return;
+      if (same && JSON.stringify(this._virtualRanges(count, this._place)) === JSON.stringify(this._ranges)) return;
       this._sync();
       this._restoreSelection(false);
     });
+  }
+
+  // Whether a new window may be drawn around an IME composition, as a
+  // peer's batch is. Not once it reached into blocks other than its own:
+  // those are read back when it ends.
+  _composingAllowsWindow(same) {
+    const c = this.composing;
+    if (!c || c.base) return true;
+    if (!same || c.touched.size || c.structural) return false;
+    this._captureCompositionBase(c);
+    return Boolean(c.base);
   }
 
   // Whether the rendered blocks still reach well past the window's edges.

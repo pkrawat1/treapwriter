@@ -243,8 +243,9 @@ export function createSpacer(doc) {
 }
 
 // Makes `parent`'s children exactly `desired`, in order, touching only
-// nodes that are out of place.
-export function syncChildren(parent, desired) {
+// nodes that are out of place. The one holding `pin` stays where it is and
+// the others go round it.
+export function syncChildren(parent, desired, pin = null) {
   const keep = new Set(desired);
   let cur = parent.firstChild;
   for (const el of desired) {
@@ -255,6 +256,13 @@ export function syncChildren(parent, desired) {
       const next = cur.nextSibling;
       parent.removeChild(cur);
       cur = next;
+    }
+    if (pin && el.parentNode === parent && el.contains(pin)) {
+      while (cur !== el) {
+        const next = cur.nextSibling;
+        parent.removeChild(cur);
+        cur = next;
+      }
     }
     if (cur === el) {
       cur = cur.nextSibling;
@@ -275,7 +283,7 @@ function placeTable(rows, i, opts, usedLists) {
   const used = new Set();
   const trs = tableRows.map((tr) => {
     const tds = tr.cells.map((c) => {
-      const blocks = placeBlocks(t.el.ownerDocument, c.leaves, usedLists);
+      const blocks = placeBlocks(t.el.ownerDocument, c.leaves, usedLists, opts.pin);
       return { el: c.row && !c.row.leaf ? c.row.el : looseEl('td', blocks[0], used), blocks, attrs: c.row?.attrs };
     });
     return { el: tr.row ? tr.row.el : looseEl('tr', tds[0].el, used), tds };
@@ -303,15 +311,15 @@ function placeTable(rows, i, opts, usedLists) {
   }
   if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
   else delete table.dataset.headerRow;
-  syncChildren(table.wgTbody, trs.map((tr) => tr.el));
+  syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
-    syncChildren(tr.el, tr.tds.map((td) => td.el));
+    syncChildren(tr.el, tr.tds.map((td) => td.el), opts.pin);
     for (const td of tr.tds) {
       const cs = spanned ? Math.max(1, Number(td.attrs?.colspan ?? 1) | 0) : 1;
       const rs = spanned ? Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0) : 1;
       if (td.el.colSpan !== cs) td.el.colSpan = cs;
       if (td.el.rowSpan !== rs) td.el.rowSpan = rs;
-      syncChildren(td.el, td.blocks);
+      syncChildren(td.el, td.blocks, opts.pin);
     }
   }
   return end;
@@ -337,15 +345,29 @@ const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');
 // after its parent item rather than inside it, so every leaf element holds
 // only its own text and the position mapping never has to skip a sublist.
 // Ordered items get an explicit value, so numbering per level does not
-// depend on the browser skipping the wrapper items.
-function placeListRun(doc, items, used) {
+// depend on the browser skipping the wrapper items. `open` holds the lists
+// the first item goes on from, as [kind, items so far] by level.
+function placeListRun(doc, items, used, pin, open = []) {
   const n = items.length;
   let k = 0;
+  const numberOf = (kind, level) => {
+    const list = open[level];
+    open.length = level;
+    open[level] = [kind, list?.[0] === kind ? list[1] + 1 : 1];
+    return open[level][1];
+  };
+  // The kind of the list at `level` that takes the next item, which may be
+  // nested deeper in it.
+  const kindAt = (level) => {
+    const { kind, attrs } = items[k];
+    return (indentOf(attrs) > level && open[level]?.[1] && open[level][0]) || kind;
+  };
   // Any child's current parent will do, not only the first's: a peer can add
   // an item above the one under an IME composition, which must not move.
   const reuse = (kids, ok, make) => {
     let el = null;
-    for (const kid of kids) {
+    const pinned = pin && kids.find((kid) => kid.contains(pin));
+    for (const kid of pinned ? [pinned, ...kids] : kids) {
       const c = kid.parentNode;
       if (c && ok(c) && !used.has(c)) {
         el = c;
@@ -358,28 +380,25 @@ function placeListRun(doc, items, used) {
   };
   const build = (level, kind) => {
     const children = [];
-    let number = 0;
     while (k < n) {
       const it = items[k];
       const lvl = indentOf(it.attrs);
       if (lvl < level || (lvl === level && it.kind !== kind)) break;
       if (lvl === level) {
-        if (kind === ORDERED) {
-          number++;
-          if (it.el.value !== number) it.el.value = number;
-        }
+        const number = numberOf(kind, level);
+        if (kind === ORDERED && it.el.value !== number) it.el.value = number;
         children.push(it.el);
         k++;
         continue;
       }
       const nested = [];
-      while (k < n && indentOf(items[k].attrs) > level) nested.push(build(level + 1, items[k].kind));
+      while (k < n && indentOf(items[k].attrs) > level) nested.push(build(level + 1, kindAt(level + 1)));
       const wrap = reuse(nested, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
         const li = doc.createElement('li');
         li.className = 'wg-nest';
         return li;
       });
-      syncChildren(wrap, nested);
+      syncChildren(wrap, nested, pin);
       children.push(wrap);
     }
     const tag = listTag(kind);
@@ -392,18 +411,19 @@ function placeListRun(doc, items, used) {
       if (tasks) list.setAttribute('role', 'group');
       else list.removeAttribute('role');
     }
-    syncChildren(list, children);
+    syncChildren(list, children, pin);
     return list;
   };
   const lists = [];
-  while (k < n) lists.push(build(0, items[k].kind));
+  while (k < n) lists.push(build(0, kindAt(0)));
   return lists;
 }
 
 const inList = (r) => r?.leaf && !r.spacer && !r.atom && isListKind(r.kind);
 
-// The elements for a run of leaves, with list items put into lists.
-function placeBlocks(doc, leaves, usedLists) {
+// The elements for a run of leaves, with list items put into lists. `open`
+// is for the first of them (see placeListRun).
+function placeBlocks(doc, leaves, usedLists, pin, open) {
   const out = [];
   let i = 0;
   while (i < leaves.length) {
@@ -413,14 +433,16 @@ function placeBlocks(doc, leaves, usedLists) {
     }
     const items = [];
     while (inList(leaves[i])) items.push(leaves[i++]);
-    out.push(...placeListRun(doc, items, usedLists));
+    out.push(...placeListRun(doc, items, usedLists, pin, items[0] === leaves[0] ? open : undefined));
   }
   return out;
 }
 
 // Arranges every row's element under `root`. Rows are in document order;
 // spacer rows (virtualization) are plain placeholders. `opts.spans: false`
-// renders every table cell one slot wide (see placeTable).
+// renders every table cell one slot wide (see placeTable). `opts.pin` is an
+// element that must not move, `opts.listsBefore(idx)` gives the lists a
+// block behind a spacer goes on from (see placeListRun).
 export function placeRows(root, rows, opts = {}) {
   const top = [];
   const usedLists = new Set();
@@ -436,12 +458,13 @@ export function placeRows(root, rows, opts = {}) {
     } else if (r.leaf) {
       const from = i;
       while (i < rows.length && rows[i].leaf && !rows[i].spacer) i++;
-      top.push(...placeBlocks(root.ownerDocument, rows.slice(from, i), usedLists));
+      const open = rows[from - 1]?.spacer && inList(r) ? opts.listsBefore?.(r.idx) : undefined;
+      top.push(...placeBlocks(root.ownerDocument, rows.slice(from, i), usedLists, opts.pin, open));
     } else {
       i++;
     }
   }
-  syncChildren(root, top);
+  syncChildren(root, top, opts.pin);
 }
 
 export { BULLET, ORDERED };

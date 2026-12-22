@@ -39,7 +39,7 @@ export class PrintPrep {
       this.notice = el;
       return;
     }
-    this.saved = { view, heights: view._heights, virtualizeAbove: view.virtualizeAbove };
+    this.saved = { view, virtualizeAbove: view.virtualizeAbove };
     view.virtualizeAbove = Infinity;
     view._sync();
   }
@@ -53,9 +53,6 @@ export class PrintPrep {
     if (!s) return;
     this.saved = null;
     s.view.virtualizeAbove = s.virtualizeAbove;
-    // Keeping the measured heights stops the spacers from jumping back to
-    // estimates, which would move the page under the reader's scroll.
-    s.view._heights = s.heights;
     s.view._sync();
   }
 

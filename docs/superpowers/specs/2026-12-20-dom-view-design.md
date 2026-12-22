@@ -100,8 +100,14 @@ composition. Large documents (more than about 2000 blocks) render a window of
 blocks around the viewport, with spacers sized from the existing HeightMap.
 While spacers exist the view turns the browser's scroll anchoring off and
 keeps the first visible block in place itself: with both correcting for the
-same measured heights, each correction set off the other.
-The block holding the selection is always rendered.
+same measured heights, each correction set off the other. That block also
+decides which blocks the window holds, since the heights above it are mostly
+estimates. It stays put when an edit takes the document past the limit in
+either direction, and when the editor is hidden and shown again.
+The block holding the selection is always rendered. A window that starts
+inside a list asks the core which lists are open there (`listsBefore`), so
+its numbers count the items above it. The element of a word being composed
+does not move while the window does, because moving it ends the composition.
 
 ## Collaboration
 

@@ -562,5 +562,64 @@ def a_document_loaded_mid_composition_takes_the_word_with_it(ed):
     eq(ed.js('wg.view.root.textContent'), 'new page')
 
 
+LONG = """({ n, kind = 0 }) => {
+  const text = Array.from({ length: n }, (_, i) => `line ${i} short`).join('\\n');
+  const peer = new wg.editor.constructor();
+  for (const ed of [wg.editor, peer]) {
+    ed.load(text, 0);
+    if (kind) ed.setBlockKind(0, ed.len(), kind, 1, 0);
+  }
+  window.peer = peer;
+  window.sc = document.getElementById('scroller');
+  wg.view.refresh();
+  wg.view.focus();
+  wg.view.setSelection(wg.view.leaves[4].start + 4);
+}"""
+FRAMES = "new Promise((r) => { let k = 8; const f = () => (--k ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); })"
+LINES_ON_SCREEN = """(() => {
+  const box = sc.getBoundingClientRect();
+  return wg.view.leaves.filter((l) => { const b = l.el.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }).length;
+})()"""
+
+
+@test
+def scrolling_away_from_a_composition_shows_the_text_there(ed):
+    ed.open()
+    ed.js(LONG, {'n': 3000})
+    s = cdp(ed)
+    comp(s, 'ni')
+    ed.js('sc.scrollTop += 4800')
+    ed.js(FRAMES)
+    assert composing(ed), 'the word is still being composed'
+    assert ed.js(LINES_ON_SCREEN) > 5
+    commit(s, 'NI')
+    ed.js(FRAMES)
+    eq(ed.js('wg.editor.blocks(4, 5)[0].text'), 'lineNI 4 short')
+
+
+@test
+def a_peer_edit_while_the_composition_is_scrolled_away_does_not_double_the_word(ed):
+    ordered = 10
+    for kind, at in ((0, 0), (0, 8), (0, 200), (0, 1400), (ordered, 0), (ordered, 200)):
+        ed.open()
+        ed.js(LONG, {'n': 3000, 'kind': kind})
+        s = cdp(ed)
+        comp(s, 'ni')
+        ed.js('sc.scrollTop += 4800')
+        ed.js(FRAMES)
+        ed.js("""(i) => {
+          const pos = peer.blocks(i, i + 1)[0].pos;
+          peer.applyEdit(pos, pos, 'peer\\nline ', 2, Date.now());
+          const batch = peer.collabSendable().batch;
+          peer.collabReceive(batch, true, new Uint32Array());
+          wg.view.applyRemote(batch, false);
+        }""", at)
+        ed.js(FRAMES)
+        commit(s, 'NI')
+        ed.js(FRAMES)
+        words = ed.js("wg.editor.blocks(0, 12).map((b) => b.text).filter((t) => /ni/i.test(t.slice(4, 8)))")
+        eq([w for w in words if not w.startswith('line ')], ['lineNI 4 short'], (kind, at))
+
+
 if __name__ == '__main__':
     run()

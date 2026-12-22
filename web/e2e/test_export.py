@@ -266,5 +266,28 @@ def print_of_a_huge_document_shows_a_notice_instead(ed):
     ed.page.wait_for_function("!document.querySelector('.wg-print-notice')", timeout=3000)
 
 
+@test
+def printing_a_virtualized_document_leaves_the_page_where_it_was(ed):
+    ed.open()
+    ed.js(FILLER, 1500)
+    top = """(() => {
+      const t = document.getElementById('scroller').getBoundingClientRect().top;
+      const l = wg.view.leaves.find((x) => x.el.getBoundingClientRect().bottom > t + 1);
+      return [l.text, l.el.getBoundingClientRect().top - t];
+    })()"""
+    for _ in range(12):
+        ed.js("document.getElementById('scroller').scrollTop += 700")
+        wait_frames(ed)
+    before = ed.js(top)
+    assert before[0].startswith('filler line'), before
+    ed.js("window.dispatchEvent(new Event('beforeprint'))")
+    wait_frames(ed)
+    ed.js("window.dispatchEvent(new Event('afterprint'))")
+    wait_frames(ed)
+    after = ed.js(top)
+    assert after[0] == before[0] and abs(after[1] - before[1]) <= 1, (before, after)
+    assert ed.js("!!wg.view._heights"), 'virtualization is back'
+
+
 if __name__ == '__main__':
     run()
