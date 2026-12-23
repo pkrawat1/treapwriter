@@ -121,6 +121,14 @@ def typing_and_reconnects(ctx, server, shots):
     a.keyboard.type("Hello from Ada. ")
     wait_until(lambda: "Hello from Ada." in text(b), "Ada's text at Lin")
 
+    # A new line keeps the letters in the order they were typed.
+    a.keyboard.press("Enter")
+    a.keyboard.type("def")
+    a.keyboard.press("Enter")
+    a.keyboard.type("ghi. ")
+    lines = "Hello from Ada. \ufdd1\ufdd0def\ufdd1\ufdd0ghi. "
+    wait_until(lambda: lines in b.evaluate("wgEditor.text(0, wgEditor.len())"), "Ada's new lines at Lin")
+
     # Lin sees Ada's caret, drawn after Ada's text.
     caret = b.locator(".wg-remote-caret")
     wait_until(lambda: caret.count() == 1 and caret.first.is_visible(), "Ada's caret at Lin")

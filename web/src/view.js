@@ -1247,10 +1247,13 @@ export class EditorView {
     const oldFirst = oldCount ? this.editor.blockAt(from) : 0;
     const oldLast = oldCount ? this.editor.blockAt(to) : 0;
     const ownerUnknown = oldCount > 0 && (this._pastBlockAt(from) || this._pastBlockAt(to));
+    const behind = this.editor.len() - to;
     this.editor.applyEdit(from, to, text, this.authorId(), Date.now(), marksArg);
     this._editSeq++;
     this.stickyMarks = null;
     this._lastApplyMicros = (performance.now() - t0) * 1000;
+    // Not `from + text.length`: a line break is two units in the core.
+    const pos = text ? this.editor.len() - behind : from;
     const newCount = this.editor.blockCount();
     if (ownerUnknown) {
       // The block that owns the edited text is an ancestor of `oldFirst`
@@ -1263,10 +1266,9 @@ export class EditorView {
       // Targeted: the keystroke hot path relayouts only the touched block(s),
       // never the whole cache.
       const startBlock = this.editor.blockAt(from);
-      const endBlock = this.editor.blockAt(from + text.length);
+      const endBlock = this.editor.blockAt(pos);
       for (let b = startBlock; b <= endBlock; b++) this._layoutCache.delete(b);
     }
-    const pos = from + text.length;
     this.sel = { anchor: pos, head: pos };
     this.goalColumn = null;
     this._scrollCaretIntoView();
