@@ -18,7 +18,7 @@ import { t, pageLocale } from './phrases.js';
 import { MarginCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
-import { authorName, authorColor } from '../colors.js';
+import { authorColor, givenName, isImported } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
 
 const GAP = 8;
@@ -62,7 +62,7 @@ export class Suggestions {
   // `modeHost` is the element the mode select and the menu go into; without
   // one the host switches modes itself (view.setMode). `authors.name(id)` and
   // `authors.color(id)` say how an author id shows.
-  constructor({ modeHost = null, authors = { name: authorName, color: authorColor } } = {}) {
+  constructor({ modeHost = null, authors = null } = {}) {
     this.modeHost = modeHost;
     this.authors = authors;
     this.view = null;
@@ -332,6 +332,12 @@ export class Suggestions {
     return true;
   }
 
+  // The host knows nothing of the authors that came with a Word file.
+  authorName(id) {
+    if (this.authors && !isImported(id)) return this.authors.name(id);
+    return givenName(id) ?? t(id === this.view.authorId() ? 'comments.you' : 'suggest.someone');
+  }
+
   // Makes a suggestion the active one and selects what it covers, which
   // also brings it on screen.
   select(id) {
@@ -510,7 +516,7 @@ export class Suggestions {
 
   _card(s) {
     const view = this.view;
-    const name = this.authors.name(s.author);
+    const name = this.authorName(s.author);
     const what = describeSuggestion(s);
     const sig = `${name}|${s.time}|${what}|${view.readOnly}`;
     let card = this.cards.get(s.id);
@@ -520,7 +526,7 @@ export class Suggestions {
     root.dataset.sug = s.id;
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', t('suggest.by', name));
-    const color = this.authors.color(s.author);
+    const color = this.authors ? this.authors.color(s.author) : authorColor(s.author);
     if (color) root.style.setProperty('--wg-sug-color', color);
     const head = el(doc, 'div', 'wg-sug-head');
     head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));

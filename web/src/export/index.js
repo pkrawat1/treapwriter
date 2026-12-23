@@ -1,13 +1,15 @@
 // The File menu: export to Markdown, HTML and Word, open or insert a file of
 // one of those types, print. `attachExport(getView, button, fileInput)` takes
 // a getter because the demo replaces its view when it loads the big document.
+// `authors.name(id)` says who a suggestion is by in a Word file, as it does
+// for the cards (dom/suggest-ui.js).
 // The returned api's destroy() takes the menu and its listeners off the page.
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
 import { documentIR, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { DocxError } from './docx-import.js';
-import { authorName } from '../colors.js';
+import { givenName, isImported } from '../colors.js';
 import { PrintPrep } from './print.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { t } from '../dom/phrases.js';
@@ -71,8 +73,10 @@ function uploaderOf(view) {
   return plugin ? (file) => plugin.uploadImage(file) : null;
 }
 
-export function attachExport(getView, button, fileInput) {
+export function attachExport(getView, button, fileInput, { authors = null } = {}) {
   const view = () => getView();
+  const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : givenName(id));
+  const authorId = (name) => (authorName(view().authorId()) === name ? view().authorId() : null);
   const api = {
     // Word and HTML can say what is suggested. Markdown cannot, so it gets
     // the document as it is until someone accepts.
@@ -111,7 +115,7 @@ export function attachExport(getView, button, fileInput) {
       }
       let read;
       try {
-        read = await importFileToIR(file, { uploadImage: uploaderOf(view()) });
+        read = await importFileToIR(file, { uploadImage: uploaderOf(view()), authorId });
       } catch (err) {
         if (!(err instanceof DocxError)) throw err;
         console.warn(`${file.name}:`, err);

@@ -294,8 +294,11 @@ class Walker {
     this.out.push(b);
   }
 
-  pushImage(src, alt, width, attrs) {
-    if (this.cur && !this.cur.inlines.length) this.cur = null;
+  pushImage(src, alt, width, attrs, sug) {
+    if (this.cur && !this.cur.inlines.length) {
+      if (this.cur.sug) sug = { ...this.cur.sug, ...sug };
+      this.cur = null;
+    }
     this.flush();
     const image = { src, alt: safeAlt(alt) };
     if (width) image.width = width;
@@ -303,6 +306,7 @@ class Walker {
     // A foreign page's indent is its layout, not the author's.
     const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent', 'spacebefore', 'spaceafter', 'lineheight']);
     if (clean) block.attrs = clean;
+    if (sug) block.sug = sug;
     this.add(block);
   }
 
@@ -373,8 +377,8 @@ class Walker {
     let link = ctx.link;
     // A suggestion this editor exported (see suggestedHtml in
     // clipboard-html.js) is no underline or strike-through. One that names a
-    // block is about the block it starts, and an image or table inside it
-    // comes in as it is.
+    // block is about the image or table inside it, or if it is empty about
+    // the block it starts.
     const sug = !this.foreign && (tag === 'ins' || tag === 'del') ? attr(node, 'data-wg-sug') : null;
     const suggested = sug && suggestionValid(sug);
     const bit = suggested ? 0 : TAG_MARKS[tag];
@@ -391,10 +395,12 @@ class Walker {
         link = true;
       }
     }
+    let { blockSug } = ctx;
     if (suggested) {
       const op = attr(node, 'data-wg-block');
       if (!op) set(tag, sug);
-      else if (['ins', 'split', 'join'].includes(op) && this.cur) this.cur.sug = { ...this.cur.sug, [op]: sug };
+      else if (op === tag && childrenOf(node).length) blockSug = { ...blockSug, [op]: sug };
+      else if (['ins', 'del', 'split', 'join'].includes(op) && this.cur) this.cur.sug = { ...this.cur.sug, [op]: sug };
     }
     if (tag === 'mark') set('highlight', 'yellow');
     if (tag === 'font') {
@@ -445,7 +451,7 @@ class Walker {
     const pre = ctx.pre || (ws ? /^pre|break-spaces/.test(ws) : false);
     if (attrs !== ctx.attrs) attrs = cleanInlineAttrs(attrs, !this.foreign);
     const nbsp = ctx.nbsp || (attr(node, NBSP_ATTR) ?? null) !== null;
-    return { ...ctx, marks, attrs, link, pre, nbsp };
+    return { ...ctx, marks, attrs, link, pre, nbsp, blockSug };
   }
 
   // Context for a cell's content. Sheets sets marks, colour and alignment on
@@ -600,7 +606,7 @@ class Walker {
     const w = intAttr(attr(node, 'width') ?? (/px$/.test(st.width ?? '') ? st.width : ''), 1, 4000);
     // Text after the image opens a new block of the paragraph's kind
     // through ctx, so the image always ends up a paragraph of its own.
-    this.pushImage(src, attr(node, 'alt') ?? '', w, ctx.blockAttrs);
+    this.pushImage(src, attr(node, 'alt') ?? '', w, ctx.blockAttrs, ctx.blockSug);
   }
 
   list(node, tag, ctx) {
@@ -751,6 +757,7 @@ class Walker {
     if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
+    if (ctx.blockSug) table.sug = ctx.blockSug;
     this.add({ kind: TABLE, inlines: [], table });
   }
 }

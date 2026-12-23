@@ -120,11 +120,12 @@ function suggestedHtml(tag, value, html, block = '') {
 }
 
 // What a block with suggestions of its own starts with: an empty <ins> for a
-// suggested new paragraph, an empty <del> for one suggested to merge into the
-// paragraph before it.
+// suggested new paragraph, an empty <del> for one suggested to go or to merge
+// into the paragraph before it.
 function blockMark({ sug, image }) {
   let html = '';
   if (sug?.ins && !image) html += suggestedHtml('ins', sug.ins, '', 'ins');
+  if (sug?.del && !image) html += suggestedHtml('del', sug.del, '', 'del');
   if (sug?.split) html += suggestedHtml('ins', sug.split, '', 'split');
   if (sug?.join) html += suggestedHtml('del', sug.join, '', 'join');
   return html;

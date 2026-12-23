@@ -4,10 +4,14 @@
 import { createEditor, loadCore, attachExport, codeHighlight } from '../index.js';
 import { seed } from './demo-seed.js';
 import { generate } from '../bigdoc.js';
+import { setAuthorName } from '../colors.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const backend = params.get('backend') === 'mock' ? 'mock' : 'wasm';
+
+setAuthorName(1, 'Alice');
+setAuthorName(2, 'Bob');
 
 async function main() {
   const { WgEditor } = backend === 'mock' ? await import('../mock-editor.js') : await loadCore();

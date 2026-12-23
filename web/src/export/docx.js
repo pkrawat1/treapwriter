@@ -128,7 +128,8 @@ class Package {
     this.mediaBySrc = new Map();
     this.orderedStarts = [];
     this.revisions = 1;
-    this.authorName = opts.authorName ?? ((id) => `Author ${id}`);
+    // docx-import.js reads "Author 7" back as author 7.
+    this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
   }
 
@@ -219,6 +220,17 @@ function runsXml(run, rPr, pkg) {
   if (del) xml = `<w:del ${del}>${xml}</w:del>`;
   if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
   return xml;
+}
+
+// A formula's line (plugins/math-widget.js), which is one thing to add or
+// remove, as an image is.
+export const FORMULA = /^\$\$[\s\S]*\$\$$/;
+
+// The text of a formula someone suggested adding or removing goes with it.
+function formulaRuns({ inlines, sug }, text) {
+  if (!(sug?.ins || sug?.del) || !FORMULA.test(text)) return inlines;
+  const own = { ...(sug.ins && { ins: sug.ins }), ...(sug.del && { del: sug.del }) };
+  return inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
 }
 
 // The tracked change `tag` for the suggestion `value`, or ''.
@@ -453,7 +465,7 @@ function blocksXml(blocks, pkg, availTwips) {
     } else {
       const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
       const attrs = b.kind === CODE ? { dir: 'ltr', ...b.attrs } : b.attrs;
-      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(b.inlines, pkg));
+      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(formulaRuns(b, text), pkg));
     }
     if (!isListKind(b.kind) || b.image) ordered.end();
     if (b.table) continue;

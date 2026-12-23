@@ -49,6 +49,25 @@ def suggested_changes_can_be_embedded_and_html_keeps_them_marked(ed):
 
 
 @test
+def suggestions_name_nobody_the_host_has_not_named(ed):
+    open_page(ed)
+    names = "[...document.querySelectorAll('.wg-sug-author')].map((n) => n.textContent)"
+    for authors, want in [('true', ['You', 'Another author']), ("{ authors: { name: (id) => 'Person ' + id, color: () => 'red' } }", ['Person 42', 'Person 7'])]:
+        ed.js('window.me = 42')
+        mount(ed, f"author: () => me, doc: '<p>one</p><p>two</p>', mode: 'suggest', suggestions: {authors}")
+        ed.page.click('#host .wg-dom p >> nth=0')
+        ed.press('End')
+        ed.type(' mine')
+        ed.js('window.me = 7')
+        ed.press('ArrowDown')
+        ed.press('End')
+        ed.type(' other')
+        ed.js('window.me = 42; wg.ui.suggestions.refresh()')
+        eq(ed.js(names), want)
+        ed.js('wg.destroy()')
+
+
+@test
 def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
     open_page(ed)
     snapshot(ed)

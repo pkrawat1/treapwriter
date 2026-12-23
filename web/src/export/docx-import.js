@@ -7,6 +7,10 @@
 // Word keeps a list's numbers, a paragraph's look and a link's address in
 // other parts than the text; this file resolves those and leaves the rest
 // of Word's formatting behind, as the HTML paste does.
+//
+// Tracked changes come in as suggestions (dom/suggest.js). Those to a format
+// or to some rows of a table have no counterpart: they are accepted and
+// counted.
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
@@ -14,7 +18,9 @@ import {
   parseImageText, blockText, indentOf,
 } from '../clipboard-ir.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
-import { imageInfo } from './docx.js';
+import { newSuggestionId } from '../dom/suggest.js';
+import { importedAuthor } from '../colors.js';
+import { imageInfo, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
 
@@ -280,13 +286,10 @@ const targetOf = (rels, type) => [...rels.values()].find((r) => r.type === type 
 
 const hasText = (inlines) => inlines.some((r) => /\S/.test(r.text));
 
-// Containers whose content reads as if they were not there. An insertion is
-// a change someone suggested and Word shows, so it counts as text; what a
-// deletion holds does not.
-const TRANSPARENT = new Set(['smartTag', 'customXml', 'dir', 'bdo', 'ins', 'moveTo']);
-const DELETED = new Set(['del', 'moveFrom']);
-
-const NO_PARAGRAPH = { name: 'p', attrs: {}, kids: [] };
+// Containers whose content reads as if they were not there.
+const TRANSPARENT = new Set(['smartTag', 'customXml', 'dir', 'bdo']);
+// What a tracked change does to what it holds.
+const CHANGES = { ins: 'ins', moveTo: 'ins', del: 'del', moveFrom: 'del' };
 
 // Fields opened less fields closed in the text that is read. A field with
 // no end would swallow everything after it.
@@ -294,13 +297,13 @@ function fieldBalance(node) {
   let n = 0;
   for (const el of node.kids) {
     if (el.name === 'fldChar') n += { begin: 1, end: -1 }[el.attrs.fldCharType] ?? 0;
-    else if (el.kids && !DELETED.has(el.name) && !['Fallback', 'drawing', 'pict'].includes(el.name)) n += fieldBalance(el);
+    else if (el.kids && !['Fallback', 'drawing', 'pict'].includes(el.name)) n += fieldBalance(el);
   }
   return n;
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, own }) {
+  constructor(doc, { styles, numbering, rels, own, authorId }) {
     this.styles = styles;
     this.numbering = numbering;
     this.rels = rels;
@@ -311,6 +314,15 @@ class Importer {
     this.fields = [];
     this.fieldsPaired = fieldBalance(doc) === 0;
     this.textWidth = this._textWidth(doc);
+    this.authorId = authorId;
+    this.now = Date.now();
+    // The change just read, while nothing unchanged has followed it.
+    this.change = null;
+    // The move whose text is being read, and each move's id by its name.
+    this.move = null;
+    this.moves = new Map();
+    // Who added or removed the whole table being read, by op.
+    this.within = {};
   }
 
   skip(what, n = 1) {
@@ -325,29 +337,73 @@ class Importer {
     return width > 0 ? width : null;
   }
 
+  // --- tracked changes
+
+  // The author id for the name on a change.
+  _author(name) {
+    const numbered = this.own ? /^Author (\d{1,9})$/.exec(name) : null;
+    return numbered ? Number(numbered[1]) : this.authorId?.(name) ?? importedAuthor(name || 'Author');
+  }
+
+  // The suggestion the tracked change `el` is, or null where it is part of a
+  // table its author added or removed. Word tracks each run on its own: what
+  // one person did at one time and place is one suggestion here, and so are
+  // the two ends of a move.
+  _suggestion(el) {
+    const op = CHANGES[el.name];
+    const author = this._author(el.attrs.author ?? '');
+    if (this.within[op] === author) return null;
+    const when = Date.parse(el.attrs.date ?? '');
+    const by = `${author}:${Math.max(0, Number.isNaN(when) ? this.now : when).toString(36)}`;
+    let id = this.change?.by === by ? this.change.id : newSuggestionId();
+    if (this.move !== null && el.name.startsWith('move')) {
+      id = this.moves.get(this.move) ?? id;
+      this.moves.set(this.move, id);
+    }
+    this.change = { by, id };
+    return `${id}:${by}`;
+  }
+
+  // The change `op` in the properties of a paragraph mark or a table row.
+  _changeIn(props, op) {
+    return props?.kids.find((el) => CHANGES[el.name] === op);
+  }
+
+  // Whether `el` says which move the changes after it are part of.
+  _moveMark(el) {
+    const m = /^move(?:From|To)Range(Start|End)$/.exec(el.name);
+    if (m) this.move = m[1] === 'Start' ? el.attrs.name ?? null : null;
+    return m !== null;
+  }
+
   // --- blocks
 
   // The blocks of a body or a cell.
   blocks(container) {
-    const flow = { out: [], carry: null };
+    // `next` is what is suggested about the break before the next block.
+    const flow = { out: [], next: null };
     this._flow(container, flow);
-    if (flow.carry) this._paragraph(NO_PARAGRAPH, flow);
     this._numberLists(flow.out);
     return flow.out;
+  }
+
+  _put(block, flow) {
+    if (flow.next && !block.table) block.sug = { ...flow.next, ...block.sug };
+    flow.next = null;
+    flow.out.push(block);
   }
 
   _flow(container, flow) {
     for (const el of container.kids) {
       if (typeof el === 'string') continue;
       if (el.name === 'p') this._paragraph(el, flow);
-      else if (el.name === 'tbl') {
-        if (flow.carry) this._paragraph(NO_PARAGRAPH, flow);
-        this._table(el, flow);
-      } else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
+      else if (el.name === 'tbl') this._table(el, flow);
+      else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
       else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
       else if (el.name === 'altChunk') this.skip('embedded');
       else if (el.name === 'oMathPara' || el.name === 'oMath') this.skip('equations');
-      else if (TRANSPARENT.has(el.name)) this._flow(el, flow);
+      else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) this._flow(el, flow);
+      else this._moveMark(el);
     }
   }
 
@@ -359,20 +415,13 @@ class Importer {
     const para = { ...style.para, ...direct };
     const ownList = direct.numId !== undefined;
 
-    // A deleted paragraph mark joins the paragraph to the next one.
-    const joins = Boolean(child(child(pPr, 'rPr'), 'del') ?? child(child(pPr, 'rPr'), 'moveFrom'));
-    if (joins) this.skip('changes');
+    if (child(pPr, 'pPrChange')) this.skip('changes');
     const isText = style.kind === null;
     const at = {
       base: isText ? style.run : {},
-      parts: flow.carry ?? [{ inlines: [] }],
+      parts: [{ inlines: [] }],
     };
-    flow.carry = null;
     this._inline(p, at);
-    if (joins) {
-      flow.carry = at.parts;
-      return;
-    }
 
     let list = null;
     if (para.numId !== undefined && para.numId !== '0') {
@@ -394,12 +443,21 @@ class Importer {
     if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
     const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
+    const made = [];
     for (const part of parts) {
       if (part.picture) {
         const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
         const clean = cleanBlockAttrs(attrs, ['align', 'indent']);
         if (clean) block.attrs = clean;
-        flow.out.push(block);
+        if (part.sug) block.sug = part.sug;
+        this._put(block, flow);
+        // The file has no break on either side of the picture. One goes with
+        // it, and the other is suggested with it.
+        if (part.sug && made.length) {
+          const { ins, del } = part.sug;
+          flow.next = { ...(ins && { split: ins }), ...(del && { join: del }) };
+        }
+        made.push(block);
         continue;
       }
       const block = { kind, inlines: part.inlines };
@@ -417,8 +475,36 @@ class Importer {
       const clean = cleanBlockAttrs(own, PARA_ATTRS);
       if (clean) block.attrs = clean;
       this._keepAsText(block);
-      flow.out.push(block);
+      this._put(block, flow);
+      made.push(block);
     }
+    this._paragraphMark(child(pPr, 'rPr'), made, flow);
+  }
+
+  // What is suggested about the break a paragraph ends with. It counts with
+  // the next block, except where the whole paragraph came in with it. A
+  // block that came in brings one break, so where the break above it is new
+  // as well, this one is the next block's after all.
+  _paragraphMark(rPr, made, flow) {
+    const [ins, del] = ['ins', 'del'].map((op) => {
+      const el = this._changeIn(rPr, op);
+      return el ? this._suggestion(el) : null;
+    });
+    if (!ins && !del) this.change = null;
+    flow.next = null;
+    const all = (op) => made.every((b) => (b.picture ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
+    if (ins) {
+      if (all('ins') && !made[0]?.sug?.split) for (const b of made) b.sug = { ins, ...b.sug };
+      else {
+        flow.next = { split: ins };
+        if (all('ins')) for (const b of made.slice(1)) b.sug = { split: ins, ...b.sug };
+      }
+    }
+    if (!del) return;
+    const last = made.at(-1);
+    if (last?.picture) return;
+    if (last && all('del') && FORMULA.test(blockText(last))) last.sug = { ...last.sug, del };
+    else flow.next = { ...flow.next, join: del };
   }
 
   // Text that reads as our image pattern would load its address.
@@ -462,14 +548,15 @@ class Importer {
     const rows = [];
     const gather = (node) => {
       for (const el of node.kids) {
-        if (el.name === 'tr') {
-          if (child(child(el, 'trPr'), 'del')) this.skip('changes');
-          else rows.push(el);
-        } else if (el.name === 'sdt') gather(child(el, 'sdtContent') ?? { kids: [] });
-        else if (TRANSPARENT.has(el.name)) gather(el);
+        if (el.name === 'tr') rows.push(el);
+        else if (el.name === 'sdt') gather(child(el, 'sdtContent') ?? { kids: [] });
+        else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) gather(el);
       }
     };
     gather(tbl);
+    const sug = this._tableChanges(rows);
+    const outer = this.within;
+    this.within = Object.fromEntries(Object.entries(sug).map(([op, value]) => [op, Number(value.split(':')[1])]));
     if (rows.length > MAX_TABLE_ROWS) this.skip('tableRows', rows.length - MAX_TABLE_ROWS);
     rows.length = Math.min(rows.length, MAX_TABLE_ROWS);
 
@@ -506,6 +593,8 @@ class Importer {
       above = now;
     });
     for (const span of above) if (span) closeSpan(span);
+    this.within = outer;
+    this.change = null;
 
     const cols = Math.max(0, ...grid.map((row) => row.length));
     if (!cols) return;
@@ -513,7 +602,28 @@ class Importer {
     if (isOn(child(rows[0], 'trPr'), 'tblHeader')) table.headerrow = true;
     const widths = this._colWidths(tbl, cols);
     if (widths) table.colwidths = widths;
-    flow.out.push({ kind: TABLE, inlines: [], table });
+    if (Object.keys(sug).length) table.sug = sug;
+    this._put({ kind: TABLE, inlines: [], table }, flow);
+  }
+
+  // Word tracks a table row by row. What is said of every row is suggested
+  // about the table; a change to some of them is accepted.
+  _tableChanges(rows) {
+    const sug = {};
+    for (const op of ['ins', 'del']) {
+      const changed = rows.map((tr) => this._changeIn(child(tr, 'trPr'), op));
+      const n = changed.filter(Boolean).length;
+      if (!n) continue;
+      const value = n === rows.length ? this._suggestion(changed[0]) : null;
+      if (value) {
+        sug[op] = value;
+        continue;
+      }
+      if (n === rows.length) continue;
+      this.skip('changes', n);
+      if (op === 'del') rows.splice(0, rows.length, ...rows.filter((_, i) => !changed[i]));
+    }
+    return sug;
   }
 
   _cell(tc) {
@@ -551,11 +661,11 @@ class Importer {
       } else if (el.name === 'sdt') this._inline(child(el, 'sdtContent') ?? { kids: [] }, at);
       else if (el.name === 'AlternateContent') this._inline(choiceOf(el), at);
       else if (el.name === 'oMath' || el.name === 'oMathPara') this.skip('equations');
-      else if (DELETED.has(el.name)) this.skip('changes');
-      else if (TRANSPARENT.has(el.name)) {
-        if (el.name === 'ins' || el.name === 'moveTo') this.skip('changes');
-        this._inline(el, at);
-      }
+      else if (CHANGES[el.name]) {
+        const value = this._suggestion(el);
+        this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
+      } else if (TRANSPARENT.has(el.name)) this._inline(el, at);
+      else this._moveMark(el);
     }
   }
 
@@ -568,7 +678,9 @@ class Importer {
   }
 
   _run(r, at) {
-    const props = this._runProps(child(r, 'rPr'), at.base);
+    const rPr = child(r, 'rPr');
+    if (child(rPr, 'rPrChange')) this.skip('changes');
+    const props = this._runProps(rPr, at.base);
     this._runContent(r, at, props);
   }
 
@@ -582,7 +694,8 @@ class Importer {
     const say = (text) => this._text(text, at, props);
     for (const el of r.kids) {
       switch (el.name) {
-        case 't': {
+        case 't':
+        case 'delText': {
           const text = el.kids.filter((k) => typeof k === 'string').join('').replace(/[\r\n]+/g, ' ');
           say(el.attrs.space === 'preserve' ? text : text.replace(/^[ \t]+|[ \t]+$/g, ''));
           break;
@@ -607,7 +720,8 @@ class Importer {
         case 'sym':
           this._symbol(el, say);
           break;
-        case 'instrText': {
+        case 'instrText':
+        case 'delInstrText': {
           const field = this.fields.at(-1);
           if (field && !field.shown) field.code += el.kids.join('');
           break;
@@ -702,7 +816,8 @@ class Importer {
     if (props.strike) marks |= MARK_STRIKE;
     if (underline) marks |= MARK_UNDERLINE;
     if (code) marks |= MARK_CODE;
-    const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size) });
+    const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size), ...at.sug }, true);
+    if (!at.sug) this.change = null;
     let last = at.parts.at(-1);
     if (last.picture) at.parts.push((last = { inlines: [] }));
     pushInline(last.inlines, text, marks, attrs);
@@ -733,7 +848,8 @@ class Importer {
       if (linked) this.skip('linked');
       const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)) };
       this.pictures.push(picture);
-      at.parts.push({ picture });
+      at.parts.push({ picture, sug: at.sug });
+      if (!at.sug) this.change = null;
     }
   }
 }
@@ -746,7 +862,7 @@ function* cellsOf(node) {
   for (const el of node.kids) {
     if (el.name === 'tc') yield el;
     else if (el.name === 'sdt') yield* cellsOf(child(el, 'sdtContent') ?? { kids: [] });
-    else if (TRANSPARENT.has(el.name)) yield* cellsOf(el);
+    else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) yield* cellsOf(el);
   }
 }
 
@@ -766,7 +882,7 @@ function closeSpan({ cell, rs }) {
   if (rs > 1) cell.attrs = { ...cell.attrs, rowspan: String(rs) };
 }
 
-const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs;
+const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs && !b.sug;
 
 // Word's left and right are the start and end of the line, so they swap in a
 // right-to-left paragraph.
@@ -901,7 +1017,7 @@ async function countMargins(zip, doc, rels) {
 
 const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
 
-async function readDocx(bytes, { uploadImage }) {
+async function readDocx(bytes, { uploadImage, authorId }) {
   const zip = new ZipReader(bytes);
   const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
@@ -915,7 +1031,7 @@ async function readDocx(bytes, { uploadImage }) {
   const core = await readPart(zip, targetOf(packageRels, 'core-properties') ?? 'docProps/core.xml').catch(() => null);
   const own = descendants(core, 'creator')[0]?.kids.join('') === 'Wordgard';
 
-  const importer = new Importer(body, { styles, numbering, rels, own });
+  const importer = new Importer(body, { styles, numbering, rels, own, authorId });
   let blocks = importer.blocks(body);
   // The paragraph our exporter puts after a table keeps two from merging.
   if (own) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
@@ -930,11 +1046,13 @@ async function readDocx(bytes, { uploadImage }) {
 // The bytes of a .docx to { ir, skipped }, `skipped` being a Map from what
 // was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go
-// into the document as data URLs. Throws a DocxError for a file it cannot read.
-export async function docxToIR(bytes, { uploadImage = null } = {}) {
+// into the document as data URLs. `authorId(name)` says whose id a tracked
+// change gets, or null for one made up for that name. Throws a DocxError for
+// a file it cannot read.
+export async function docxToIR(bytes, { uploadImage = null, authorId = null } = {}) {
   if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
   try {
-    return await readDocx(bytes, { uploadImage });
+    return await readDocx(bytes, { uploadImage, authorId });
   } catch (err) {
     if (err instanceof ZipError || err instanceof XmlError) throw new DocxError(err.message, { cause: err });
     throw err;

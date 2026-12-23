@@ -30,7 +30,29 @@ export function getAuthor(id) {
 export function setAuthorName(id, name) {
   const cur = getAuthor(id);
   cur.name = name;
+  cur.named = true;
   return cur;
+}
+
+// The name someone gave this author, or null.
+export function givenName(id) {
+  const cur = registry.get(id);
+  return cur?.named ? cur.name : null;
+}
+
+// Ids for the authors named in a file are in the upper half of the range,
+// and a name has the same one in every session.
+export const isImported = (id) => id >= 0x80000000;
+
+// The id of the author a file calls `name`, which may be one given that name.
+export function importedAuthor(name) {
+  for (const [id, a] of registry) if (a.named && a.name === name) return id;
+  let id = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) id = Math.imul(id ^ name.charCodeAt(i), 0x01000193);
+  id = (id | 0x80000000) >>> 0;
+  while (givenName(id) !== null) id = ((id + 1) | 0x80000000) >>> 0;
+  setAuthorName(id, name);
+  return id;
 }
 
 export function setAuthorColor(id, color) {

@@ -22,6 +22,9 @@ import { seed } from '../src/dom/demo-seed.js';
 import { seedFormatting } from '../src/dom/format-seed.js';
 import { parseClipboardHtml } from '../src/clipboard-parse.js';
 import { ModelIndex } from '../src/dom/model.js';
+import { suggestionValid } from '../src/format-attrs.js';
+import { authorName } from '../src/colors.js';
+import { acceptAll, rejectAll } from '../src/dom/suggest.js';
 
 const P = 0, H1 = 1, H2 = 2, QUOTE = 7, CODE = 8, BULLET = 9, ORDERED = 10, TABLE = 11, TASK = 14;
 const BOLD = 1, ITALIC = 2, UNDERLINE = 4, CODEM = 8, STRIKE = 16, SUB = 32, SUP = 64;
@@ -451,13 +454,51 @@ describe('docx reader', () => {
     assert.deepEqual(Object.fromEntries(skipped), { fields: 1, linked: 1, textBoxes: 1, footnotes: 1 });
   });
 
-  test('tracked changes: insertions stay, deletions go, a deleted paragraph mark joins', async () => {
+  test('tracked changes come in as suggestions, and what cannot is accepted and said', async () => {
     const { ir, skipped } = await docxToIR(fixture('word-tracked-changes.docx'));
     assert.deepEqual(ir.map((b) => (b.table ? b.table.rows.map((r) => r.map((c) => c.blocks.map(words))) : words(b))), [
-      'Kept added end.', 'Joined to this.', 'Restyled', [[['stays']]], 'Last',
+      'Kept added removed end.', 'Joined ', 'to this.', 'Restyled', [[['stays']]], 'Last',
     ]);
-    assert.equal(ir[2].inlines[0].marks, ITALIC, 'the run as it is now, not as it was');
-    assert.deepEqual([...skipped.keys()], ['changes']);
+    const { ins } = ir[0].inlines[1].attrs;
+    assert.ok(suggestionValid(ins));
+    assert.equal(parseInt(ins.split(':')[2], 36), Date.parse('2026-01-01T00:00:00Z'));
+    assert.deepEqual(ir[0].inlines, [run('Kept '), run('added ', 0, { ins }), run('removed ', 0, { del: ins }), run('end.')], 'side by side, by one person at one time: one suggestion');
+    assert.deepEqual([ir[1].sug, ir[2].sug.join.split(':').slice(1)], [undefined, ins.split(':').slice(1)]);
+    assert.notEqual(ir[2].sug.join, ins, 'text nobody changed lies between');
+    assert.equal(ir[3].inlines[0].marks, ITALIC, 'the run as it is now, not as it was');
+    // A changed format, and one row of a table.
+    assert.deepEqual([...skipped], [['changes', 2]]);
+  });
+
+  test('a tracked change belongs to who the file says made it', async () => {
+    const by = (name, text) => `<w:ins w:id="1" w:author="${name}" w:date="2026-02-03T04:05:00Z"><w:r><w:t>${text}</w:t></w:r></w:ins>`;
+    const { ir } = await docxToIR(docxOf(`<w:p>${by('Ada', 'a')}${by('Grace', 'b')}${by('Ada', 'c')}${by('Me', 'd')}</w:p>`), {
+      authorId: (name) => (name === 'Me' ? 7 : null),
+    });
+    const [ada, grace, again, me] = ir[0].inlines.map((r) => r.attrs.ins.split(':')[1]);
+    assert.equal(ada, again);
+    assert.notEqual(ada, grace);
+    assert.equal(me, '7');
+    assert.deepEqual([ada, grace].map((id) => authorName(Number(id))), ['Ada', 'Grace']);
+  });
+
+  test('moved text and tracked pictures', async () => {
+    const who = 'w:author="Ada" w:date="2026-02-03T04:05:00Z"';
+    const { ir, skipped } = await docxToIR(docxOf(`
+      <w:p><w:moveFromRangeStart w:id="1" w:name="m1" ${who}/><w:moveFrom ${who}><w:r><w:t>moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="1"/><w:r><w:t xml:space="preserve"> rest</w:t></w:r></w:p>
+      <w:p><w:r><w:t xml:space="preserve">to </w:t></w:r><w:moveToRangeStart w:id="2" w:name="m1" ${who}/><w:moveTo ${who}><w:r><w:t>moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="2"/></w:p>
+      <w:p><w:r><w:t>one</w:t></w:r><w:ins ${who}>${pictureOf('r:embed="i"')}</w:ins><w:r><w:t>two</w:t></w:r></w:p>
+      <w:p><w:pPr><w:rPr><w:del ${who}/></w:rPr></w:pPr><w:del ${who}>${pictureOf('r:embed="i"')}</w:del></w:p>${para('end')}`, {
+      rels: '<Relationship Id="i" Target="media/a.png"/>',
+      parts: [{ name: 'word/media/a.png', data: Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)) }],
+    }));
+    const [from, to] = [ir[0].inlines[0].attrs.del, ir[1].inlines[1].attrs.ins];
+    assert.equal(from, to, 'both ends of a move are one suggestion');
+    assert.deepEqual(ir.map((b) => (b.image ? 'image' : words(b))), ['moved rest', 'to moved', 'one', 'image', 'two', 'image', 'end']);
+    const sug = ir[3].sug.ins;
+    // The breaks around the picture are ours: the file has one paragraph.
+    assert.deepEqual(ir.map((b) => b.sug), [undefined, undefined, undefined, { ins: sug }, { split: sug }, { del: ir[5].sug.del }, undefined]);
+    assert.equal(skipped.size, 0);
   });
 
   test('text that reads as an image pattern loads nothing', async () => {
@@ -616,6 +657,102 @@ for (const { name, WgEditor } of backends) {
       ed.load('x', 0);
       importIR(viewFor(ed), back, { replace: true });
       assert.deepEqual(documentIR(new ModelIndex(ed)).map(blockShape), ir.map(blockShape));
+    });
+
+    test('what is suggested comes back from an HTML and from a Word file', async () => {
+      const V = (n, author = 1) => `s${n}:${author}:${(1767225600000 + n * 60000).toString(36)}`;
+      const cell = (...blocks) => ({ blocks });
+      const table = (sug) => ({ kind: TABLE, inlines: [], table: { rows: [[cell(blk(P, 'c1')), cell(blk(P, 'c2'))]], sug } });
+      const picture = (sug) => ({ kind: P, inlines: [], image: { src: PNG, alt: 'i' }, ...(sug ? { sug } : {}) });
+      const doc = [
+        { kind: P, inlines: [run('one '), run('new', BOLD, { ins: V(1) }), run('old', 0, { del: V(1) }), run('both', 0, { ins: V(2), del: V(3, 2) }), run(' two')] },
+        { ...blk(P, 'after a suggested Enter'), sug: { split: V(4) } },
+        { ...blk(P, 'going up'), sug: { join: V(5) } },
+        picture({ ins: V(6) }),
+        blk(P, 'between'),
+        picture({ del: V(7) }),
+        picture(),
+        blk(H1, 'plain'),
+        table({ ins: V(8) }),
+        blk(P, 'text'),
+        table({ del: V(9, 2) }),
+        blk(P, 'text'),
+        { kind: P, inlines: [run('pasted ahead', 0, { ins: V(10) })], sug: { ins: V(10) } },
+        { ...blk(P, '$$x^2$$'), sug: { ins: V(13) } },
+        { ...blk(P, '$$y$$'), sug: { del: V(14) } },
+        blk(BULLET, 'item'),
+        { ...blk(BULLET, 'split item'), sug: { split: V(11) } },
+        { ...blk(CODE, 'code'), sug: { split: V(12) } },
+        blk(P, 'last'),
+      ];
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), doc, { replace: true });
+      const exported = () => documentIR(new ModelIndex(ed), { suggestions: 'keep' });
+      const said = (ir) => ir.map((b) => [b.image ? 'image' : b.table ? 'table' : words(b), b.inlines.map((r) => [r.text, r.attrs ?? null]), b.sug ?? b.table?.sug ?? null]);
+      assert.deepEqual(said(exported()), said(doc));
+
+      importIR(viewFor(ed), importTextToIR('a.html', irToHtmlDocument(exported()), parseHtml), { replace: true });
+      assert.deepEqual(said(exported()), said(doc));
+
+      // Word numbers its changes its own way.
+      const { ir, skipped } = await docxToIR(irToDocx(exported(), { authorName: (id) => `Author ${id}` }));
+      assert.equal(skipped.size, 0);
+      importIR(viewFor(ed), ir, { replace: true });
+      const ids = new Map();
+      const back = JSON.parse(JSON.stringify(said(exported())), (_, v) => {
+        if (typeof v !== 'string' || !suggestionValid(v)) return v;
+        const [id, author, time] = v.split(':');
+        if (!ids.has(id)) ids.set(id, `s${(parseInt(time, 36) - 1767225600000) / 60000}`);
+        return [ids.get(id), author, time].join(':');
+      });
+      assert.deepEqual(back, JSON.parse(JSON.stringify(said(doc))));
+      assert.equal(ids.size, 14);
+    });
+
+    test('answering the changes in a Word file leaves what Word leaves', async () => {
+      const by = 'w:author="Ada" w:date="2026-02-03T04:05:00Z"';
+      const pic = pictureOf('r:embed="i"');
+      const r = (s) => `<w:r><w:t>${s}</w:t></w:r>`;
+      const ins = (x) => `<w:ins ${by}>${x}</w:ins>`;
+      const del = (x) => `<w:del ${by}>${x.replaceAll('w:t>', 'w:delText>')}</w:del>`;
+      const mark = (op) => (op ? `<w:${op} ${by}/>` : '');
+      const p = (x, op) => `<w:p><w:pPr><w:rPr>${mark(op)}</w:rPr></w:pPr>${x}</w:p>`;
+      const tr = (x, op) => `<w:tr><w:trPr>${mark(op)}</w:trPr><w:tc>${p(x)}</w:tc></w:tr>`;
+      const A = p(r('A'));
+      const C = p(r('C'));
+      const cases = [
+        [p(r('A'), 'ins') + p(ins(r('B'))) + C, 'A|B|C', 'A|C'],
+        [p(r('A'), 'ins') + p(r('B')), 'A|B', 'AB'],
+        [A + p(ins(r('B')), 'ins') + C, 'A|B|C', 'A|C'],
+        [A + p('', 'ins') + C, 'A||C', 'A|C'],
+        [p(r('A') + ins(r('x')), 'ins') + p(ins(r('B')), 'ins') + p(ins(r('y')) + r('C')), 'Ax|B|yC', 'AC'],
+        [p(r('A'), 'ins') + p(ins(pic), 'ins') + p(ins(r('x') + pic + r('y')), 'ins') + C, 'A|[]|x|[]|y|C', 'AC'],
+        [A + p(del(r('B')), 'del') + C, 'A|C', 'A|B|C'],
+        [p(r('A') + del(r('x')), 'del') + p(del(r('B')), 'del') + p(del(r('y')) + r('C')), 'AC', 'Ax|B|yC'],
+        [A + p(del(r('B')), 'del') + p(pic) + C, 'A|[]|C', 'A|B|[]|C'],
+        [p(pic, 'del') + C, '[]|C', '[]|C'],
+        [p(r('A') + ins(pic + pic) + r('B')) + C, 'A|[]|[]|B|C', 'AB|C'],
+        [p(r('A') + del(pic) + r('B')) + C, 'AB|C', 'A|[]|B|C'],
+        [A + p(del(pic), 'del') + C, 'A|C', 'A|[]|C'],
+        [A + `<w:tbl>${tr(ins(r('t')), 'ins')}${tr(ins(r('u')), 'ins')}</w:tbl>${C}`, 'A|t|u|C', 'A|C'],
+        [A + `<w:tbl>${tr(del(r('t')), 'del')}</w:tbl>${C}`, 'A|C', 'A|t|C'],
+      ];
+      for (const [body, accepted, rejected] of cases) {
+        const { ir } = await docxToIR(docxOf(body, {
+          rels: '<Relationship Id="i" Target="media/a.png"/>',
+          parts: [{ name: 'word/media/a.png', data: Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)) }],
+        }));
+        for (const [answer, want] of [[acceptAll, accepted], [rejectAll, rejected]]) {
+          const ed = new WgEditor();
+          ed.load('x', 0);
+          importIR(viewFor(ed), ir, { replace: true });
+          answer({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 7 });
+          const leaves = ed.blocks(0, ed.blockCount()).filter((b) => b.kind < TABLE);
+          assert.equal(leaves.map((b) => (b.text.startsWith('![') ? '[]' : b.text)).join('|'), want, body);
+          assert.ok(!leaves.some((b) => b.attrs?.ins ?? b.attrs?.del ?? b.attrs?.split ?? b.attrs?.join), 'nothing is left to answer');
+        }
+      }
     });
 
     test('merged cells, lists in cells and a header row come back from .docx', async () => {

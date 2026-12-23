@@ -243,7 +243,7 @@ export interface EditorOptions {
   toolbar?: boolean | HTMLElement | { host: HTMLElement; undo?: HTMLButtonElement; redo?: HTMLButtonElement };
   find?: boolean | { container?: HTMLElement; scope?: Document | HTMLElement; highlightApi?: boolean };
   comments?: boolean | { store?: CommentStore; user?: CommentUser };
-  /** Cards for suggested changes and a control for the mode, which goes into `modeHost`. */
+  /** Cards for suggested changes and a control for the mode, which goes into `modeHost`. Without `authors` a card says "You" or "Another author". */
   suggestions?: boolean | { modeHost?: HTMLElement; authors?: { name(id: number): string; color(id: number): string } };
   /** True adds a line below the text, an element gets the count. */
   wordCount?: boolean | HTMLElement;
@@ -395,8 +395,8 @@ export function documentIR(index: ModelIndex, options?: { suggestions?: 'keep' |
 /** Pastes `ir` over the selection, or over the whole document, as one undo step. */
 export function importIR(view: DomView, ir: IRBlock[], options?: { replace?: boolean }): boolean;
 
-/** Turns `button` into a File menu: export, open, insert and print. */
-export function attachExport(getView: () => DomView, button: HTMLElement, fileInput: HTMLInputElement): {
+/** Turns `button` into a File menu: export, open, insert and print. `authors` names who suggested what in a Word file. */
+export function attachExport(getView: () => DomView, button: HTMLElement, fileInput: HTMLInputElement, options?: { authors?: { name(id: number): string } }): {
   toMarkdown(): string;
   toHtml(): string;
   toDocx(): Promise<Uint8Array>;

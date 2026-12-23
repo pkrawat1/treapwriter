@@ -65,11 +65,11 @@ export function importTextToIR(name, text, parse) {
 
 // A File to { ir, skipped }: any type above, `skipped` as docxToIR gives it.
 // `uploadImage` is for the pictures stored in a .docx; the other types only
-// ever name an address.
-export async function importFileToIR(file, { parse, uploadImage } = {}) {
+// ever name an address. `authorId(name)` says whose a .docx's tracked change is.
+export async function importFileToIR(file, { parse, uploadImage, authorId } = {}) {
   if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, await file.text(), parse), skipped: new Map() };
   if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
-  return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage });
+  return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId });
 }
 
 // Start of the first leaf to end of the last: what Select All selects.

@@ -8,7 +8,7 @@ A Rust + WebAssembly editor engine inspired by [Wordgard](https://wordgard.net/)
 - **Collaboration**: central-authority rebasing (the ProseMirror/Wordgard model): version + unconfirmed changes, deterministic rebase on remote batches. Demo hub with per-client latency simulation.
 - **Inline marks**: bold/italic/underline/code as collab-safe `Mark` steps (single-bit toggles with captured previous state): concurrent mark vs. edit converges, foreign concurrent text is never restyled, undo restores exact mark state. Toolbar + Mod-B/I/U + markdown input rules (`**b**`, `*i*`, `` `code` ``).
 - **Block structure**: headings, quotes, code blocks, bullet, ordered and task lists, and tables whose cells hold blocks of their own, with merged cells. Block edges are tokens in the text, so concurrent block edits rebase like text does.
-- **The usual formatting**: valued marks (link, colour, highlight, font, size), alignment, indent, images and formulas, comments, find and replace, word count, import of Markdown and HTML, and export of both and Word.
+- **The usual formatting**: valued marks (link, colour, highlight, font, size), alignment, indent, images and formulas, comments, find and replace, word count, and opening and saving Markdown, HTML and Word files.
 - **Rich clipboard**: copies HTML and plain text, and pastes what Word, Google Docs and web pages put on the clipboard. Only allowlisted attributes get in, so no active content survives.
 
 The editor is a `contentEditable` view (`web/src/dom/`). The older canvas renderer in `web/src/canvas/` stays as a performance reference.
@@ -171,4 +171,4 @@ Reproduce with `node scripts/perf-smoke.mjs`.
 - HTML drops the `x-` attributes of table rows.
 - Find searches an atom's source text, not what it shows.
 - The compiled editor's memory is not freed by `destroy()`. The browser frees it when nothing refers to the editor any more.
-- `.docx` files can be written but not read.
+- Opening a `.docx` leaves out what the editor has no place for, such as headers, footers, footnotes and comments, and names it in a message.
