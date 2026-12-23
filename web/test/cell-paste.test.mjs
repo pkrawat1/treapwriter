@@ -23,6 +23,11 @@ test('clipMatrix splits tab and newline separated text', () => {
   assert.deepEqual(text(m), [['a', 'b'], ['c', '', 'd']]);
 });
 
+test('clipMatrix takes lines with a tab only here and there as one value', () => {
+  assert.equal(clipMatrix(plainTextToIR('says\none\ttwo\nend')).rows.flat().length, 1);
+  assert.deepEqual(text(clipMatrix(plainTextToIR('a\nb'))), [['a'], ['b']]);
+});
+
 test('clipMatrix takes a tab in rich text as text', () => {
   const m = clipMatrix([{ kind: 0, inlines: [{ text: 'a\tb', marks: 0 }] }]);
   assert.deepEqual(text(m), [['a\tb']]);

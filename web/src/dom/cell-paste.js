@@ -52,9 +52,9 @@ export function clipMatrix(ir) {
     }
     return cells.map((inlines) => (inlines.length ? [{ kind: undefined, inlines }] : []));
   });
-  // A spreadsheet gives every line as many tabs as the next. Prose with a tab
-  // here and there is no grid.
-  if (rows.some((r) => r.length !== rows[0].length)) return { rows: [[blocks]], spans: [], fromTable: false };
+  // A spreadsheet has tabs on every line or, for one column, on none. Prose
+  // has one here and there.
+  if (rows.some((r) => r.length > 1) && rows.some((r) => r.length === 1)) return { rows: [[blocks]], spans: [], fromTable: false };
   return { rows, spans: [], fromTable: false };
 }
 
