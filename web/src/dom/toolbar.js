@@ -78,6 +78,10 @@ const ALIGNS = [
 ];
 const LISTS = [['bullet', BULLET, 'style.bullet', '8'], ['ordered', ORDERED, 'style.ordered', '7'], ['task', TASK, 'style.task', '9']];
 
+// The groups a narrow row keeps, the most used first. A host's own groups go
+// into the menu before any of these.
+const KEEP = ['marks', 'lists', 'style', 'insert', 'align', 'font'];
+
 export class FormatToolbar {
   // `undo` and `redo` are the host's own buttons, which sit outside this
   // toolbar: the host wires their clicks, and update() disables whichever has
@@ -376,9 +380,9 @@ export class FormatToolbar {
     this.more.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
 
-  // Puts every group back in the row, measures, then moves the groups that
-  // do not fit (plus room for the button) into the menu. Whole groups only,
-  // so nothing wraps mid-group.
+  // Puts every group back in the row, measures, then moves what does not fit
+  // (plus room for the button) into the menu, the least used first. Whole
+  // groups only, so nothing wraps mid-group.
   layoutOverflow() {
     const { wrap, menu } = this.more;
     const avail = this.host.clientWidth;
@@ -390,19 +394,19 @@ export class FormatToolbar {
     const gap = parseFloat(getComputedStyle(this.host).columnGap) || 0;
     const widths = this.groups.map((g) => g.offsetWidth);
     const total = widths.reduce((a, w) => a + w, 0) + gap * (widths.length - 1);
-    let keep = this.groups.length;
+    const out = new Set();
     if (total > avail) {
       wrap.hidden = false;
-      const room = avail - wrap.offsetWidth - gap;
-      let used = 0;
-      keep = 0;
-      while (keep < widths.length && used + widths[keep] + (keep ? gap : 0) <= room) {
-        used += widths[keep] + (keep ? gap : 0);
-        keep++;
+      let over = total - (avail - wrap.offsetWidth - gap);
+      const rank = (i) => (KEEP.indexOf(this.groups[i].dataset.group) + 1 || KEEP.length + 1) * widths.length + i;
+      for (const i of widths.map((_, k) => k).sort((a, b) => rank(b) - rank(a))) {
+        if (over <= 0) break;
+        out.add(this.groups[i]);
+        over -= widths[i] + gap;
       }
     }
-    for (let i = keep; i < this.groups.length; i++) menu.appendChild(this.groups[i]);
-    this.overflowCount = this.groups.length - keep;
+    for (const g of this.groups) if (out.has(g)) menu.appendChild(g);
+    this.overflowCount = out.size;
     if (!this.overflowCount) {
       wrap.hidden = true;
       this._toggleMore(false);

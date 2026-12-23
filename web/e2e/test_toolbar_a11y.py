@@ -44,6 +44,37 @@ def toolbar_one_row_at_widths(ed):
     return out
 
 
+def in_row(ed, bar='#format-toolbar'):
+    """The controls that show without opening the menu, in the order they stand."""
+    return ed.js("""(bar) => [...document.querySelectorAll(`${bar} > .wg-tb-group :is(button, select)[data-cmd], ${bar} > .wg-tb-group select`)]
+      .map((c) => c.dataset.cmd ?? 'style')""", bar)
+
+
+@test(backends=['wasm'])
+def a_narrow_row_keeps_what_is_used_most(ed):
+    used = {'bold', 'italic', 'underline', 'list-bullet', 'list-ordered'}
+    seen = []
+    for w in (1300, 1000, 850, 700, 560):
+        ed.page.set_viewport_size({'width': w, 'height': 900})
+        ed.open()
+        ed.page.wait_for_timeout(150)
+        row = in_row(ed)
+        assert used <= set(row) or not {'font', 'size', 'link', 'table', 'comment', 'align-left'} & set(row), (w, row)
+        seen.append(row)
+    assert used <= set(seen[3]), seen[3]
+    assert 'font' in seen[0] and 'font' not in seen[3], seen
+    # What is left stands in the order it has on a wide page.
+    for row in seen:
+        eq(row, [c for c in seen[0] if c in row])
+    # So does an editor on another page, with everything it can have.
+    ed.page.set_viewport_size({'width': 1200, 'height': 900})
+    ed.page.goto(f'{BASE}/e2e/embed.html')
+    ed.page.wait_for_function('window.wordgard')
+    ed.js("(async () => { window.wg = await wordgard.createEditor({ parent: document.getElementById('host'), comments: true, suggestions: true, doc: '<p>a</p>' }); })()")
+    ed.page.wait_for_timeout(200)
+    assert used <= set(in_row(ed, '#host .wg-fmt-toolbar')), in_row(ed, '#host .wg-fmt-toolbar')
+
+
 @test(backends=['wasm'])
 def overflow_menu_works_and_keyboard(ed):
     ed.page.set_viewport_size({'width': 768, 'height': 900})
@@ -54,15 +85,14 @@ def overflow_menu_works_and_keyboard(ed):
     eq(btn.get_attribute('aria-expanded'), 'false')
     eq(btn.get_attribute('aria-haspopup'), 'true')
     # Controls in the closed menu are not reachable or visible.
-    assert not ed.page.locator('#format-toolbar [data-cmd="list-bullet"]').is_visible()
+    assert not ed.page.locator('#format-toolbar [data-cmd="align-center"]').is_visible()
     btn.click()
     eq(btn.get_attribute('aria-expanded'), 'true')
-    # The last groups moved, so the bullet button is in the menu now.
-    bullet = ed.page.locator('#format-toolbar .wg-tb-more-menu [data-cmd="list-bullet"]')
-    assert bullet.is_visible()
+    center = ed.page.locator('#format-toolbar .wg-tb-more-menu [data-cmd="align-center"]')
+    assert center.is_visible()
     ed.caret('Wordgard DOM view', None)
-    bullet.click()
-    eq(ed.leaf('Wordgard DOM view')['kind'], 9, 'menu control formats the document')
+    center.click()
+    eq(ed.js("wg.view.leaves[0].attrs.align"), 'center', 'menu control formats the document')
     eq(btn.get_attribute('aria-expanded'), 'false', 'menu closes after a choice')
     assert ed.js('document.activeElement === document.getElementById("editor")'), 'focus returns to the text'
 
