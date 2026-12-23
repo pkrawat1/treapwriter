@@ -169,10 +169,11 @@ class DragMove {
     dt.effectAllowed = view.readOnly ? 'copy' : 'copyMove';
     view.dragging = { ir, from, to, atom, seq: view.editor.changeSeq() };
     // A scroll or a peer's edit can take the dragged element out of the page,
-    // which then never hears of the end. No mouse moves during a drag.
+    // which then never hears of the end. No mouse moves during a drag, except
+    // that Firefox sends the move that began it, its button still down.
     this._until = new AbortController();
     for (const type of ['dragend', 'mousemove', 'mousedown']) {
-      view.doc.addEventListener(type, () => this._end(), { capture: true, signal: this._until.signal });
+      view.doc.addEventListener(type, (e) => e.type === 'mousemove' && e.buttons || this._end(), { capture: true, signal: this._until.signal });
     }
     return true;
   }
