@@ -380,6 +380,8 @@ export interface IRTable {
   /** Pixels, separated by commas. */
   colwidths?: string;
   headerrow?: boolean;
+  /** 'rtl' where the first column is the rightmost. */
+  dir?: 'rtl';
   attrs?: Attrs;
 }
 export interface IRCell {
