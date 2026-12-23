@@ -13,7 +13,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/lay
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
 import {
   suggestInsertText, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
-  suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside,
+  suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside, blockSuggestions, joinedSugs, setBlockSugs,
 } from './suggest.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
@@ -89,15 +89,35 @@ function dropUpTo(index, a, b) {
 function applyEdits(ctx, edits) {
   const { editor, author } = ctx;
   for (let i = edits.length - 1; i >= 0; i--) {
-    const { from, to, restyle } = edits[i];
+    const { from, to, restyle, left } = edits[i];
     replace(ctx, from, to, '');
-    if (!restyle) continue;
-    const { was, as } = restyle;
-    if (was.kind !== as.kind) editor.setBlockKind(from, from, as.kind, author, ctx.now());
-    for (const key of new Set([...Object.keys(was.attrs), ...Object.keys(as.attrs)])) {
-      editor.setBlockAttr(from, from, key, as.attrs[key] ?? null, author, ctx.now());
+    if (restyle) {
+      const { was, as } = restyle;
+      if (was.kind !== as.kind) editor.setBlockKind(from, from, as.kind, author, ctx.now());
+      for (const key of new Set([...Object.keys(was.attrs), ...Object.keys(as.attrs)])) {
+        editor.setBlockAttr(from, from, key, as.attrs[key] ?? null, author, ctx.now());
+      }
     }
+    if (left) setBlockSugs(ctx, left.at, left.sugs);
   }
+}
+
+// `edit`, which deletes [from, to) between leaf `a` and leaf `b`, with what
+// is still suggested about the block that is left: a suggestion about a
+// break or an image that goes must not end up on another.
+function settling(edit, a, b, from = edit.from, to = edit.to) {
+  if (!blockSuggestions(a.attrs).length && !blockSuggestions(b.attrs).length) return edit;
+  const rest = (row, len) => ({ len, attrs: row.atom && !len ? { ...row.attrs, ins: null, del: null } : row.attrs });
+  const upper = rest(a, from - a.start);
+  const sugs = a.idx === b.idx ? upper.attrs : joinedSugs(upper, rest(b, endOf(b) - to));
+  return { ...edit, left: { at: a.start, sugs } };
+}
+
+// Deletes the break between two leaves.
+function joinLeaves(ctx, upper, lower) {
+  const edit = settling({ from: endOf(upper), to: lower.start }, upper, lower);
+  if (edit.left) withUndoGroup(ctx.editor, () => applyEdits(ctx, [edit]));
+  else replace(ctx, edit.from, edit.to, '');
 }
 
 const SCAN = 64;
@@ -139,7 +159,7 @@ function cellRuns(index, lo, hi) {
 // Deleting from leaf `a` to leaf `b` of one container. `typing` says text
 // goes in at the caret afterwards.
 function planBlocks(index, a, b, from, to, typing) {
-  if (a.idx === b.idx) return { edits: [{ from, to }], caret: from };
+  if (a.idx === b.idx) return { edits: [a.atom ? settling({ from, to }, a, b) : { from, to }], caret: from };
   // Whole blocks between the two, without the boundaries of either.
   const gap = index.model === 'newline'
     ? { from: endOf(a), to: b.start - 1 }
@@ -156,9 +176,9 @@ function planBlocks(index, a, b, from, to, typing) {
   // Nothing of the upper block is left, so the lower one keeps its kind and
   // attributes (ProseMirror's joinMaybeClear, and Word's paragraph marks).
   if (from === a.start && (to === b.start || (a.len === 0 && to < endOf(b)))) {
-    return { edits: [dropUpTo(index, a, b), { from: b.start, to }], caret: from };
+    return { edits: [settling(dropUpTo(index, a, b), a, b, from, to), { from: b.start, to }], caret: from };
   }
-  return { edits: [{ from, to }], caret: from };
+  return { edits: [settling({ from, to }, a, b)], caret: from };
 }
 
 // A range with its ends in different containers empties the cells it
@@ -197,11 +217,11 @@ function planCells(index, a, b, from, to, typing) {
 function planDelete(index, from, to, typing = false) {
   const a = index.leafAt(from);
   const b = index.leafAt(to);
-  if (!a || !b || a.idx === b.idx || a.loose || b.loose) return null;
+  if (!a || !b || (a.idx === b.idx && !a.atom) || a.loose || b.loose) return null;
   const plan = (index.cellOf(a) === index.cellOf(b) ? planBlocks : planCells)(index, a, b, from, to, typing);
   const edits = plan.edits.filter((e) => e.to > e.from);
   const [only] = edits;
-  if (edits.length === 1 && only.from === from && only.to === to && !only.restyle) return null;
+  if (edits.length === 1 && only.from === from && only.to === to && !only.restyle && !only.left) return null;
   return { edits, caret: plan.caret };
 }
 
@@ -411,10 +431,10 @@ export function deleteBackward(ctx, pos, hint = null) {
     return { anchor: endOf(prev), head: prev.start, selectOnly: true };
   }
   if (prev.len === 0) {
-    withUndoGroup(editor, () => applyEdits(ctx, [dropUpTo(index, prev, leaf)]));
+    withUndoGroup(editor, () => applyEdits(ctx, [settling(dropUpTo(index, prev, leaf), prev, leaf, prev.start, leaf.start)]));
     return { ...caretAt(prev.start), format };
   }
-  replace(ctx, endOf(prev), leaf.start, '');
+  joinLeaves(ctx, prev, leaf);
   return { ...caretAt(endOf(prev)), format: nextFormat(ctx, null) };
 }
 
@@ -437,7 +457,7 @@ export function deleteForward(ctx, pos, hint = null) {
   const cell = index.cellOf(leaf);
   const sameContainer = index.cellOf(next) === cell;
   if (sameContainer && leaf.len === 0) {
-    withUndoGroup(ctx.editor, () => applyEdits(ctx, [dropUpTo(index, leaf, next)]));
+    withUndoGroup(ctx.editor, () => applyEdits(ctx, [settling(dropUpTo(index, leaf, next), leaf, next, leaf.start, next.start)]));
     return { ...caretAt(leaf.start), format: nextFormat(ctx, null, true) };
   }
   if (!sameContainer) {
@@ -451,7 +471,7 @@ export function deleteForward(ctx, pos, hint = null) {
     return caretAt(next.start - (b - a));
   }
   if (next.atom) return { anchor: next.start, head: endOf(next), selectOnly: true };
-  replace(ctx, endOf(leaf), next.start, '');
+  joinLeaves(ctx, leaf, next);
   return { ...caretAt(endOf(leaf)), format: nextFormat(ctx, null, true) };
 }
 

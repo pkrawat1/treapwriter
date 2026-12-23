@@ -583,6 +583,48 @@ for (const { name, WgEditor } of backends) {
     }
   });
 
+  test(`${name}: in edit mode a suggested break or image goes with its suggestion, and the line that is left has none of it`, () => {
+    const says = (s) => s.leaves().map((r) => [r.atom ? 'image' : r.text, blockSug(r)]);
+    const ends = (s) => [s.at(0), s.end(s.leaves().length - 1)];
+    // Everything, with a suggested Enter at the end of it.
+    for (const over of ['delete', 'type', 'paste']) {
+      const s = setup(WgEditor, 'one two\nnext');
+      splitBlock(s.sug(), s.end(1), s.end(1));
+      const [from, to] = ends(s);
+      if (over === 'delete') deleteRange(s.edit(), from, to);
+      else if (over === 'type') insertText(s.edit(), from, to, 'new');
+      else pasteIR(s.edit(), from, to, parseClipboardHtml('<p>new</p><p>second</p>', parseHtml));
+      assert.deepEqual(says(s), { delete: [['', null]], type: [['new', null]], paste: [['new', null], ['second', null]] }[over], over);
+    }
+    // The empty line above one a suggested Enter made.
+    for (const key of ['Backspace', 'Delete']) {
+      const s = setup(WgEditor, 'abc\n\nx');
+      insertText(s.edit(), s.at(1), s.at(1), 'def');
+      splitBlock(s.sug(), s.at(1), s.at(1));
+      assert.deepEqual(says(s), [['abc', null], ['', null], ['def', 'split:t0'], ['x', null]]);
+      if (key === 'Backspace') deleteBackward(s.edit(), s.at(2));
+      else deleteForward(s.edit(), s.at(1));
+      assert.deepEqual(says(s), [['abc', null], ['def', null], ['x', null]], key);
+    }
+    // An image somebody suggested to take out, and one suggested to go in.
+    for (const added of [false, true]) {
+      const s = setup(WgEditor, added ? 'one\ntwo' : `one\n${SAMPLE_IMAGE_LINE}\ntwo`);
+      if (added) pasteIR(s.sug(), s.at(1), s.at(1), [{ kind: 0, inlines: [{ text: SAMPLE_IMAGE_LINE, marks: 0 }] }]);
+      else deleteForward(s.sug(), s.at(1));
+      assert.deepEqual(says(s), [['one', null], ['image', added ? 'ins:t0' : 'del:t0'], ['two', null]]);
+      insertText(s.edit(), s.at(1), s.end(1), 'text');
+      assert.deepEqual(says(s), [['one', null], ['text', null], ['two', null]]);
+      s.editor.undo();
+      assert.deepEqual(says(s), [['one', null], ['image', added ? 'ins:t0' : 'del:t0'], ['two', null]]);
+    }
+    // One that stays keeps what is said about it.
+    const s = setup(WgEditor, 'one\ntwo\nthree');
+    splitBlock(s.sug(), s.at(2, 2), s.at(2, 2));
+    deleteBackward(s.edit(), s.at(2));
+    deleteRange(s.edit(), s.at(0), s.at(1));
+    assert.deepEqual(says(s), [['twoth', null], ['ree', 'split:t0']]);
+  });
+
   test(`${name}: edit mode never hands a suggested deletion on to typed text`, () => {
     const s = setup(WgEditor, 'abcdef');
     deleteRange(s.sug(), s.at(0, 2), s.at(0, 4));

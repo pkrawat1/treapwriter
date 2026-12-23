@@ -5,7 +5,7 @@ import { parseClipboardHtml } from '../clipboard-parse.js';
 import { parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
-import { rejectedCopy } from '../dom/suggest.js';
+import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
 import { ModelIndex } from '../dom/model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
@@ -81,7 +81,8 @@ function textBounds(index) {
   return first && last ? { from: first.start, to: last.start + last.len } : { from: 0, to: 0 };
 }
 
-// Empties the document down to one empty paragraph. A range delete that
+// Empties the document down to one empty paragraph, about which nothing is
+// suggested. A range delete that
 // starts inside a table's first cell cannot remove the table (it only
 // clears text in it), so tables at the very start go through the table op
 // first, as the toolbar's Delete table does.
@@ -94,6 +95,7 @@ function clearDocument(ctx) {
   }
   const { from, to } = textBounds(index);
   if (to > from) deleteRange(ctx, from, to);
+  setBlockSugs(ctx, index.firstLeaf().start, {});
 }
 
 function isBlankDocument(index) {

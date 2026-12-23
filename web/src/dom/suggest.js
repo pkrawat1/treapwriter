@@ -135,7 +135,7 @@ function setBlockSug(ctx, pos, op, value) {
 }
 
 // Leaves the block at `pos` with the suggestions in `want` and no others.
-function setBlockSugs(ctx, pos, want) {
+export function setBlockSugs(ctx, pos, want) {
   const have = ctx.index.leafAt(pos).attrs;
   for (const op of BLOCK_OPS) {
     if ((have[op] ?? null) !== (want[op] ?? null)) setBlockSug(ctx, pos, op, want[op] ?? null);
@@ -192,22 +192,26 @@ function takeOut(ctx, row, settled = false) {
 
 // Merges `row` into `prev` by deleting exactly the boundary between the two,
 // so two people resolving the same suggestion make one join. The upper block
-// keeps its kind and attributes, but what is suggested about an image is
-// about the image. A new block brings one break with it: when one of two such
-// breaks goes, the other stays a suggestion.
+// keeps its kind and attributes.
 function mergeUp(ctx, prev, row) {
   commands.internals.replace(ctx, endOf(prev), row.start, '');
-  if (row.len) {
-    const { ins, del, split, join } = sugsOf(prev.attrs);
-    const below = sugsOf(row.attrs);
-    setBlockSugs(ctx, prev.start, {
-      ins: ins && below.ins ? ins : prev.len ? null : below.ins,
-      del: prev.len ? del : below.del,
-      split: split ?? (below.split && !below.ins ? ins : null),
-      join,
-    });
-  }
+  if (row.len) setBlockSugs(ctx, prev.start, joinedSugs(prev, row));
   return row.start - endOf(prev);
+}
+
+// What is suggested about the block that `upper` and `lower` become when the
+// break between them goes. What is suggested about an image stays with the
+// image. A new block brings one break with it: when one of two such breaks
+// goes, the other stays a suggestion.
+export function joinedSugs(upper, lower) {
+  const { ins, del, split, join } = sugsOf(upper.attrs);
+  const below = sugsOf(lower.attrs);
+  return {
+    ins: ins && below.ins ? ins : upper.len ? null : below.ins,
+    del: upper.len ? del : below.del,
+    split: split ?? (below.split && !below.ins ? ins : null),
+    join,
+  };
 }
 
 // A line went in at the start of `was`, whose content is now at `second`: the

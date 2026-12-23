@@ -560,6 +560,18 @@ for (const { name, WgEditor } of backends) {
       else assert.equal(ed.textContent(0, ed.len()).replace(/\n/g, ''), 'firstsecondthird');
     });
 
+    test('opening a file leaves nothing of what was suggested in the old one', () => {
+      const V = 't0:1:rs';
+      for (const doc of ['one two\nnext\n', `![i](${PNG})`]) {
+        const ed = new WgEditor();
+        ed.load(doc, 0);
+        const last = ed.blocks(ed.blockCount() - 1, ed.blockCount())[0];
+        for (const op of doc.startsWith('!') ? ['ins', 'del'] : ['split', 'join']) ed.setBlockAttr(last.pos, last.pos, op, V, 1, 0);
+        importIR(viewFor(ed), importTextToIR('n.md', 'Fresh\n\nsecond\n', parseHtml), { replace: true });
+        assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => [b.text, b.attrs ?? {}]), [['Fresh', {}], ['second', {}]]);
+      }
+    });
+
     test('html import keeps structure; table-first documents are replaced, not flattened', () => {
       const ed = new WgEditor();
       ed.load('x', 0);
