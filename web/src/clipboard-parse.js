@@ -8,8 +8,10 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline,
+  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText,
 } from './clipboard-ir.js';
+import { ListNumbering } from './list-numbering.js';
+import { directionOf } from './text-direction.js';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -127,12 +129,57 @@ function indentFromMargin(style) {
   return Math.min(MAX_INDENT, Math.round(pt / 36) || 1);
 }
 
-function alignOf(node) {
+// Left is where text starts unless it reads right to left.
+function alignOf(node, rtl = false) {
   const style = styleOf(node);
   let a = (style['text-align'] ?? attr(node, 'align') ?? '').toLowerCase().trim();
-  if (a === 'end') a = 'right';
-  if (a === 'center' || a === 'right' || a === 'justify') return a;
+  if (a === 'end') a = rtl ? 'left' : 'right';
+  if (a === 'center' || a === 'right' || a === 'justify' || (rtl && a === 'left')) return a;
   return null;
+}
+
+// The direction an element sets for itself: 'ltr', 'rtl', 'auto' or null.
+function dirOf(node) {
+  const d = String(attr(node, 'dir') ?? styleOf(node).direction ?? '').toLowerCase().trim();
+  return d === 'ltr' || d === 'rtl' || d === 'auto' ? d : null;
+}
+
+// What a word processor writes on a paragraph nobody gave any spacing: the
+// multiples of the font size that mean its own default.
+const DEFAULT_LINES = { gdocs: ['1.38'], word: ['1.07', '1.08'], libreoffice: ['1'] };
+
+// A multiple of the font size. 'normal' and absolute heights say nothing
+// about the spacing the author picked.
+function lineHeightOf(node, source) {
+  const m = /^(\d*\.?\d+)(%?)$/.exec((styleOf(node)['line-height'] ?? '').trim());
+  if (!m) return null;
+  const css = String(Math.round(Number(m[1]) * (m[2] ? 1 : 100)) / 100);
+  if (DEFAULT_LINES[source]?.includes(css)) return null;
+  // Docs writes its spacing times 1.2.
+  const n = source === 'gdocs' ? Math.round((Number(css) / 1.2) * 100) / 100 : Number(css);
+  return n >= 1 && n <= 3 ? String(n) : null;
+}
+
+// A top or bottom margin in whole points. A foreign zero is a reset style
+// far more often than a choice.
+function marginOf(node, side, own) {
+  const v = (styleOf(node)[`margin-${side}`] ?? '').trim();
+  if (!/^(\d*\.?\d+(pt|px|cm|mm|in|em|rem)|0)$/.test(v)) return null;
+  const pt = Math.min(96, Math.round(toPt(v)));
+  return pt || own ? String(pt) : null;
+}
+
+// Adds what `node` itself says about its spacing to `attrs`.
+function addSpacing(node, attrs, source) {
+  // Docs gives its headings margins as part of the style.
+  const margins = !(source === 'gdocs' && tagOf(node) in HEADING_TAGS);
+  const before = margins ? marginOf(node, 'top', source === 'wordgard') : null;
+  const after = margins ? marginOf(node, 'bottom', source === 'wordgard') : null;
+  const line = lineHeightOf(node, source);
+  if (before !== null) attrs.spacebefore = before;
+  if (after !== null) attrs.spaceafter = after;
+  if (line !== null) attrs.lineheight = line;
+  return attrs;
 }
 
 // "html.docx", "gdocs" etc. from the raw clipboard string. The walker uses
@@ -199,6 +246,9 @@ class Walker {
     // Whether the text last added had its whitespace collapsed, which leaves
     // a space at the block's end that no one typed.
     this.collapsed = true;
+    // Counts the list items written so far, so a list that starts elsewhere
+    // than it would on its own can say so.
+    this.numbering = new ListNumbering();
   }
 
   // --- block bookkeeping
@@ -229,6 +279,17 @@ class Walker {
     }
     // Word writes an empty paragraph as a lone &nbsp;.
     if (this.foreign && b.inlines.length === 1 && b.inlines[0].text === '\u00a0') b.inlines = [];
+    // Google Docs marks every paragraph left to right.
+    if (this.foreign && b.attrs?.dir === 'ltr' && directionOf(null, blockText(b)) === 'ltr') {
+      delete b.attrs.dir;
+      if (!Object.keys(b.attrs).length) delete b.attrs;
+    }
+    this.add(b);
+  }
+
+  add(b) {
+    if (isListKind(b.kind) && !b.image) this.numbering.item(b.kind, indentOf(b), b.attrs?.start);
+    else this.numbering.end();
     this.out.push(b);
   }
 
@@ -239,9 +300,9 @@ class Walker {
     if (width) image.width = width;
     const block = { kind: PARAGRAPH, inlines: [], image };
     // A foreign page's indent is its layout, not the author's.
-    const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent']);
+    const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent', 'spacebefore', 'spaceafter', 'lineheight']);
     if (clean) block.attrs = clean;
-    this.out.push(block);
+    this.add(block);
   }
 
   // Colours a word processor writes on ordinary text are dropped, but in a
@@ -378,8 +439,11 @@ class Walker {
   // Context for a cell's content. Sheets sets marks, colour and alignment on
   // the <td> itself; a <th>'s default bold and centring are only its look.
   cellCtx(td, ctx) {
-    const align = alignOf(td);
-    return { ...this.inlineCtx(td, tagOf(td), ctx), kind: PARAGRAPH, blockAttrs: align ? { align } : null };
+    const dir = dirOf(td) ?? ctx.dir;
+    const attrs = {};
+    const align = alignOf(td, dir === 'rtl');
+    if (align) attrs.align = align;
+    return { ...this.inlineCtx(td, tagOf(td), ctx), kind: PARAGRAPH, blockAttrs: Object.keys(attrs).length ? attrs : null, dir };
   }
 
   hidden(node, tag) {
@@ -404,6 +468,10 @@ class Walker {
     if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
     const tag = tagOf(node);
     if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
+    // Direction is inherited. Our own copy says it on each block, and on
+    // a list only for the side its markers are on.
+    const dir = this.foreign || (tag !== 'ul' && tag !== 'ol') ? dirOf(node) : null;
+    if (dir) ctx = { ...ctx, dir };
 
     if (tag === 'br') {
       // Chrome and Safari end a copied range with this marker; it is not
@@ -438,8 +506,16 @@ class Walker {
     // The host's attributes are this element's own, never an outer one's.
     for (const key of openKeys(attrs)) delete attrs[key];
     Object.assign(attrs, openAttrsOf(node));
-    const align = alignOf(node);
+    const align = alignOf(node, ctx.dir === 'rtl');
     if (align) attrs.align = align;
+    if (ctx.dir === 'rtl' || ctx.dir === 'ltr') attrs.dir = ctx.dir;
+    // A container's line height is inherited, its margins are its own.
+    const tag = tagOf(node);
+    if (tag === 'p' || tag === 'li' || tag in HEADING_TAGS) addSpacing(node, attrs, this.source);
+    else {
+      const line = lineHeightOf(node, this.source);
+      if (line !== null) attrs.lineheight = line;
+    }
     if (withIndent) {
       const own = attr(node, 'data-indent');
       const indent = own !== null && own !== undefined ? intAttr(own, 0, MAX_INDENT) : indentFromMargin(styleOf(node));
@@ -456,7 +532,12 @@ class Walker {
       const marker = msoMarker(node) ?? '';
       const kind = isOrderedMarker(marker) ? ORDERED : BULLET;
       const level = Math.min(MAX_INDENT, Math.max(0, Number(msoList[1]) - 1));
-      this.open(kind, { ...this.blockAttrsOf(node, ctx, false), indent: level ? String(level) : undefined });
+      const attrs = { ...this.blockAttrsOf(node, ctx, false), indent: level ? String(level) : undefined };
+      this.flush();
+      // Word writes the number it showed as the marker.
+      const shown = /^\(?(\d{1,5})[.)]$/.exec(marker);
+      if (kind === ORDERED && shown) attrs.start = this.numbering.startFor(level, Number(shown[1]));
+      this.open(kind, attrs);
       const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs: null });
       for (const c of childrenOf(node)) this.walk(c, inner);
       this.flush();
@@ -467,6 +548,11 @@ class Walker {
       // Paragraphs inside one list item stay one item, joined by line
       // breaks, so the item count matches what the user copied.
       if (isPara || tag === 'div') {
+        // Google Docs puts an item's spacing on the paragraph inside it.
+        if (ctx.item === this.cur && !ctx.item.inlines.length) {
+          const own = cleanBlockAttrs({ ...this.blockAttrsOf(node, ctx, false), ...ctx.item.attrs });
+          if (own) ctx.item.attrs = own;
+        }
         if (this.cur && this.cur === ctx.item && this.cur.inlines.length) pushInline(this.cur.inlines, SOFT_BREAK, 0, null);
         else if (!this.cur) this.open(ctx.kind, ctx.blockAttrs);
         const inner = this.inlineCtx(node, tag, ctx);
@@ -514,7 +600,9 @@ class Walker {
     else if (/^(disc|circle|square)/.test(lst)) kind = BULLET;
     const type = attr(node, 'data-type');
     if (type === 'taskList' || /contains-task-list/.test(attr(node, 'class') ?? '')) kind = TASK;
-    const inner = { ...ctx, listDepth: depth, listKind: kind, item: null };
+    // The number the next item of this list shows.
+    const count = { next: intAttr(attr(node, 'start'), 1, 99999) ?? 1 };
+    const inner = { ...ctx, listDepth: depth, listKind: kind, item: null, count };
     for (const c of childrenOf(node)) {
       if (c.nodeType === TEXT_NODE && !/\S/.test(c.textContent ?? '')) continue;
       this.walk(c, inner);
@@ -555,9 +643,17 @@ class Walker {
     const own = attr(node, 'data-indent');
     if (own !== null && own !== undefined) level = intAttr(own, 0, MAX_INDENT) ?? level;
     level = Math.min(MAX_INDENT, level);
-    const attrs = { ...this.blockAttrsOf(node, { blockAttrs: null }, false) };
+    const attrs = { ...this.blockAttrsOf(node, { blockAttrs: null, dir: ctx.dir }, false) };
     if (level) attrs.indent = String(level);
     if (kind === TASK) attrs.checked = String(checked === true);
+    if (kind === ORDERED && ctx.count) {
+      const number = intAttr(attr(node, 'value'), 1, 99999) ?? ctx.count.next;
+      ctx.count.next = number + 1;
+      // Our own copy says which items were given a number. The rest count on
+      // wherever they are pasted.
+      if (this.foreign) attrs.start = this.numbering.startFor(level, number);
+      else attrs.start = attr(node, 'data-wg-start');
+    }
     const item = this.open(kind, attrs);
     const inner = this.inlineCtx(node, 'li', { ...ctx, kind, blockAttrs: attrs, item });
     for (const c of childrenOf(node)) this.walk(c, inner);
@@ -570,7 +666,7 @@ class Walker {
     const cls = `${attr(node, 'class') ?? ''} ${code ? attr(code, 'class') ?? '' : ''}`;
     const m = /(?:^|\s)(?:language|lang)-([A-Za-z0-9+\-#._]+)/.exec(cls);
     const lang = attr(node, 'data-lang') ?? attr(node, 'data-language') ?? (m ? m[1] : null);
-    const blockAttrs = { ...(lang && { lang }), ...openAttrsOf(node) };
+    const blockAttrs = { ...(lang && { lang }), ...(ctx.dir === 'rtl' && { dir: 'rtl' }), ...openAttrsOf(node) };
     this.open(CODE, blockAttrs);
     this.codeBreak = false;
     const inner = { ...this.inlineCtx(node, 'pre', ctx), kind: CODE, blockAttrs, code: true, pre: true };
@@ -641,7 +737,7 @@ class Walker {
     if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
-    this.out.push({ kind: TABLE, inlines: [], table });
+    this.add({ kind: TABLE, inlines: [], table });
   }
 }
 

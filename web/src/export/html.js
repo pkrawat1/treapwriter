@@ -8,9 +8,9 @@ import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
 const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55 Georgia,'Times New Roman',serif;color:#111}
 pre{background:#f4f4f4;padding:.6rem .8rem;overflow:auto;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
 code{font-family:ui-monospace,Menlo,Consolas,monospace}
-blockquote{margin:1em 0;padding-left:1em;border-left:3px solid #ccc;color:#444}
+blockquote{margin:1em 0;padding-inline-start:1em;border-inline-start:3px solid #ccc;color:#444}
 table{border-collapse:collapse}td{vertical-align:top}img{max-width:100%}
-ul[data-type=taskList]{list-style:none;padding-left:1.2em}`;
+ul[data-type=taskList]{list-style:none;padding-inline-start:1.2em}`;
 
 export function documentTitle(blocks) {
   for (const b of blocks) {

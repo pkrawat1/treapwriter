@@ -1855,7 +1855,7 @@ export class DomView {
       placeRows(this.root, next, {
         spans: this.editor.canMergeCells !== false,
         pin: composingEl,
-        listsBefore: (idx) => this._listsBefore(idx),
+        listsBefore: (idx, resume) => this.editor.listsBefore(idx, resume),
       });
     } finally {
       this._observer.takeRecords();
@@ -1872,13 +1872,6 @@ export class DomView {
       // Blocks shorter than their estimate can leave part of the window bare.
       this._scheduleWindow();
     }
-  }
-
-  // The lists going on into the block at `idx`, as [kind, items so far] by
-  // level.
-  _listsBefore(idx) {
-    const flat = this.editor.listsBefore(idx);
-    return Array.from({ length: flat.length / 2 }, (_, i) => [flat[2 * i], flat[2 * i + 1]]);
   }
 
   _ensureRendered() {

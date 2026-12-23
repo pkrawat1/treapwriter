@@ -1,5 +1,6 @@
-// Example plugin (spec §10.5): completing `**b**`, `*i*`, or `` `x` `` unwraps the
-// delimiters and applies the corresponding mark to the inner text instead.
+// Example plugin (spec §10.5): completing `**b**`, `__b__`, `*i*`, `_i_`,
+// `~~s~~` or `` `x` `` unwraps the delimiters and applies the corresponding mark
+// to the inner text instead.
 //
 // Rule matching is factored out as a pure, DOM-free function (`matchRule`) so it
 // is unit-testable directly against a fake `view` — no EditorView/DOM required,
@@ -11,6 +12,7 @@ import { withUndoGroup } from '../undo-group.js';
 const BOLD = 1;
 const ITALIC = 2;
 const CODE = 8;
+const STRIKE = 16;
 
 // A delimiter opens emphasis only at the start of the text or after
 // whitespace or an opening bracket, and a non-space character has to sit
@@ -23,6 +25,9 @@ const CODE = 8;
 const RULES = [
   { mark: BOLD, delim: 2, regex: /(?<=^|[\s([{])\*\*(?!\s)([^*]+)(?<!\s)\*\*$/ },
   { mark: ITALIC, delim: 1, regex: /(?<=^|[\s([{])\*(?!\s)([^*]+)(?<!\s)\*$/ },
+  { mark: BOLD, delim: 2, regex: /(?<=^|[\s([{])__(?!\s)([^_]+)(?<!\s)__$/ },
+  { mark: ITALIC, delim: 1, regex: /(?<=^|[\s([{])_(?!\s)([^_]+)(?<!\s)_$/ },
+  { mark: STRIKE, delim: 2, regex: /(?<=^|[\s([{])~~(?!\s)([^~]+)(?<!\s)~~$/ },
   { mark: CODE, delim: 1, regex: /`([^`]+)`$/ },
 ];
 

@@ -133,11 +133,15 @@ pub mod attr {
     }
 
     /// Whether a block split by Enter or a multi-paragraph paste copies
-    /// `key` to the new block. Indent, alignment and code language carry, as
-    /// in Word and Google Docs; a new task item starts unchecked; table
-    /// geometry belongs to the container Enter never copies.
+    /// `key` to the new block. A paragraph's formatting and code language
+    /// carry, as in Word and Google Docs; a new task item starts unchecked
+    /// and a new ordered item counts on; table geometry belongs to the
+    /// container Enter never copies.
     pub fn carries_on_split(key: &str) -> bool {
-        matches!(key, INDENT | ALIGN | LANG)
+        matches!(
+            key,
+            INDENT | ALIGN | LANG | LINE_HEIGHT | SPACE_BEFORE | SPACE_AFTER | DIR
+        )
     }
 
     /// Whether `value` is well formed for `key`. The editor's setters

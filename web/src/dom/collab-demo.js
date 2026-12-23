@@ -25,6 +25,8 @@ import { KeptCopies, guardUnload, restoreComments } from './ws-recovery.js';
 import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
+import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
+import { typographyRules } from '../plugins/typography-rules.js';
 import { MARK_BOLD } from '../canvas/layout.js';
 
 const params = new URLSearchParams(location.search);
@@ -137,12 +139,16 @@ function mountView(client, extra = {}) {
   });
   view.use(markdownInputRules);
   view.use(blockInputRules);
+  view.use(paragraphKeymap);
+  client.typography ??= typographyRules();
+  view.use(client.typography);
   client.view = view;
   // One toolbar per column, so each editor formats without hunting for the
   // focused one; it acts on its own view only.
   if (!client.fmt) {
     client.linkUi = new LinkUi(client.ui.page);
     client.fmt = new FormatToolbar(client.ui.fmtHost, { linkUi: client.linkUi });
+    addParagraphItems(client.fmt, client.typography);
   }
   client.linkUi.attach(view);
   client.fmt.attach(view);

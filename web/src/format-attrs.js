@@ -92,10 +92,13 @@ export function markAttrAllowed(key, value) {
   return (MARK_ATTR_KEYS.includes(key) || isOpenAttr(key)) && (value === null || markAttrValid(key, value));
 }
 
-// Indent, alignment and code language carry to the block Enter splits off;
-// a new task item starts unchecked; table geometry stays on its container.
+// A paragraph's formatting and code language carry to the block Enter splits
+// off; a new task item starts unchecked and a new ordered item counts on;
+// table geometry stays on its container.
+const CARRIED = ['indent', 'align', 'lang', 'lineheight', 'spacebefore', 'spaceafter', 'dir'];
+
 export function carriesOnSplit(key) {
-  return key === 'indent' || key === 'align' || key === 'lang';
+  return CARRIED.includes(key);
 }
 
 export function blockAttrValid(key, value) {

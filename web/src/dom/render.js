@@ -5,6 +5,8 @@
 import {
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK, SOFT_BREAK, isHeading, isListKind, runsFromSpans, tableCells,
 } from './model.js';
+import { directionOf } from '../text-direction.js';
+import { ListNumbering } from '../list-numbering.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import {
   MARK_STRIKE, MARK_SUB, MARK_SUP, safeHref, runStyles, indentOf, alignOf, safeLang,
@@ -106,12 +108,23 @@ export function applyOpenAttrs(el, attrs) {
   if (keys.length || el.wgOpen) el.wgOpen = keys;
 }
 
+function setStyleProp(el, name, value) {
+  if (el.style[name] !== (value ?? '')) el.style[name] = value ?? '';
+}
+
 // Block attributes the element shows. Every one is set or cleared, since a
 // reused element keeps whatever the previous render left on it.
 function applyBlockAttrs(el, row) {
   const attrs = row.attrs ?? {};
-  const align = alignOf(attrs);
-  if (el.style.textAlign !== (align ?? '')) el.style.textAlign = align ?? '';
+  setStyleProp(el, 'textAlign', alignOf(attrs));
+  setStyleProp(el, 'lineHeight', attrs.lineheight);
+  setStyleProp(el, 'marginTop', attrs.spacebefore && `${attrs.spacebefore}pt`);
+  setStyleProp(el, 'marginBottom', attrs.spaceafter && `${attrs.spaceafter}pt`);
+  // Each block takes its direction from its own text. Source code reads left
+  // to right whatever its comments are written in.
+  const dir = attrs.dir ?? (row.atom ? null : row.kind === CODE ? 'ltr' : 'auto');
+  if (dir === null) el.removeAttribute('dir');
+  else if (el.getAttribute('dir') !== dir) el.setAttribute('dir', dir);
   const indent = indentOf(attrs);
   if (indent) el.dataset.indent = String(indent);
   else delete el.dataset.indent;
@@ -304,22 +317,16 @@ const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');
 // after its parent item rather than inside it, so every leaf element holds
 // only its own text and the position mapping never has to skip a sublist.
 // Ordered items get an explicit value, so numbering per level does not
-// depend on the browser skipping the wrapper items. `open` holds the lists
-// the first item goes on from, as [kind, items so far] by level.
-function placeListRun(doc, items, used, pin, open = []) {
+// depend on the browser skipping the wrapper items. `numbering` holds what
+// the items before this run counted to.
+function placeListRun(doc, items, used, pin, numbering) {
   const n = items.length;
   let k = 0;
-  const numberOf = (kind, level) => {
-    const list = open[level];
-    open.length = level;
-    open[level] = [kind, list?.[0] === kind ? list[1] + 1 : 1];
-    return open[level][1];
-  };
   // The kind of the list at `level` that takes the next item, which may be
   // nested deeper in it.
   const kindAt = (level) => {
     const { kind, attrs } = items[k];
-    return (indentOf(attrs) > level && open[level]?.[1] && open[level][0]) || kind;
+    return (indentOf(attrs) > level && numbering.open[level]) || kind;
   };
   // Any child's current parent will do, not only the first's: a peer can add
   // an item above the one under an IME composition, which must not move.
@@ -339,13 +346,14 @@ function placeListRun(doc, items, used, pin, open = []) {
   };
   const build = (level, kind) => {
     const children = [];
+    const first = items[k];
     while (k < n) {
       const it = items[k];
       const lvl = indentOf(it.attrs);
       if (lvl < level || (lvl === level && it.kind !== kind)) break;
       if (lvl === level) {
-        const number = numberOf(kind, level);
-        if (kind === ORDERED && it.el.value !== number) it.el.value = number;
+        const number = numbering.item(kind, level, it.attrs?.start);
+        if (number !== null && it.el.value !== number) it.el.value = number;
         children.push(it.el);
         k++;
         continue;
@@ -363,6 +371,10 @@ function placeListRun(doc, items, used, pin, open = []) {
     const tag = listTag(kind);
     const list = reuse(children, (c) => c.nodeName === tag, () => doc.createElement(tag));
     if (list.dataset.level !== String(level)) list.dataset.level = String(level);
+    // The markers' side and the list's padding follow its first item.
+    const rtl = first && directionOf(first.attrs, first.text) === 'rtl';
+    if (rtl) list.setAttribute('dir', 'rtl');
+    else list.removeAttribute('dir');
     const tasks = kind === TASK;
     if (list.classList.contains('wg-tasks') !== tasks) {
       list.classList.toggle('wg-tasks', tasks);
@@ -380,45 +392,66 @@ function placeListRun(doc, items, used, pin, open = []) {
 
 const inList = (r) => r?.leaf && !r.spacer && !r.atom && isListKind(r.kind);
 
-// The elements for a run of leaves, with list items put into lists. `open`
-// is for the first of them (see placeListRun).
-function placeBlocks(doc, leaves, usedLists, pin, open) {
+// The elements for a run of leaves, with list items put into lists. They are
+// counted on from `numbering`.
+function placeBlocks(doc, leaves, usedLists, pin, numbering = new ListNumbering()) {
   const out = [];
   let i = 0;
   while (i < leaves.length) {
     if (!inList(leaves[i])) {
+      numbering.end();
       out.push(leaves[i++].el);
       continue;
     }
     const items = [];
     while (inList(leaves[i])) items.push(leaves[i++]);
-    out.push(...placeListRun(doc, items, usedLists, pin, items[0] === leaves[0] ? open : undefined));
+    out.push(...placeListRun(doc, items, usedLists, pin, numbering));
   }
   return out;
+}
+
+// What the blocks from `rows[from]` to the next spacer count on from, when a
+// spacer hides what is before them.
+function numberingBefore(rows, from, listsBefore) {
+  // The levels that go on from a list other than the open one.
+  let resume = 0;
+  for (let i = from; i < rows.length && !rows[i].spacer; i++) {
+    const r = rows[i];
+    if (inList(r) && r.depth === 0 && r.attrs?.start === 'continue') resume |= 1 << indentOf(r.attrs);
+  }
+  if (!listsBefore || (!resume && !inList(rows[from]))) return new ListNumbering();
+  return new ListNumbering(listsBefore(rows[from].idx, resume));
 }
 
 // Arranges every row's element under `root`. Rows are in document order;
 // spacer rows (virtualization) are plain placeholders. `opts.spans: false`
 // renders every table cell one slot wide (see placeTable). `opts.pin` is an
-// element that must not move, `opts.listsBefore(idx)` gives the lists a
-// block behind a spacer goes on from (see placeListRun).
+// element that must not move, `opts.listsBefore(idx, resume)` is the editor's,
+// for numbering the lists behind a spacer.
 export function placeRows(root, rows, opts = {}) {
   const top = [];
   const usedLists = new Set();
+  let numbering = new ListNumbering();
+  let hidden = false;
   let i = 0;
   while (i < rows.length) {
     const r = rows[i];
     if (r.spacer) {
       top.push(r.el);
+      hidden = true;
       i++;
-    } else if (!r.leaf && r.kind === TABLE) {
+      continue;
+    }
+    if (hidden) numbering = numberingBefore(rows, i, opts.listsBefore);
+    hidden = false;
+    if (!r.leaf && r.kind === TABLE) {
+      numbering.end();
       top.push(r.el);
       i = placeTable(rows, i, opts, usedLists);
     } else if (r.leaf) {
       const from = i;
       while (i < rows.length && rows[i].leaf && !rows[i].spacer) i++;
-      const open = rows[from - 1]?.spacer && inList(r) ? opts.listsBefore?.(r.idx) : undefined;
-      top.push(...placeBlocks(root.ownerDocument, rows.slice(from, i), usedLists, opts.pin, open));
+      top.push(...placeBlocks(root.ownerDocument, rows.slice(from, i), usedLists, opts.pin, numbering));
     } else {
       i++;
     }

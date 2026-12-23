@@ -60,7 +60,10 @@ def pressed(ed, cmd):
 
 
 def click_tb(ed, cmd):
-    ed.page.click(f'{TB} [data-cmd="{cmd}"]')
+    button = ed.page.locator(f'{TB} [data-cmd="{cmd}"]')
+    if not button.is_visible():  # behind the overflow button
+        ed.page.click(f'{TB} [data-cmd="more"]')
+    button.click()
 
 
 def set_mark_attr(ed, start, end, key, value):

@@ -5,8 +5,9 @@
 // CKEditor 5 agree on; where they differ the comment says which one won.
 import { withUndoGroup } from '../undo-group.js';
 import {
-  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, TASK, isHeading, isListKind, blockModelOf,
+  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, TASK, isHeading, isListKind, blockModelOf, ORDERED,
 } from './model.js';
+import { keepNumbering } from './list-numbers.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
@@ -600,6 +601,7 @@ const outdentLeaf = (ctx, leaf) => shiftIndent(ctx, [leaf], -1);
 export function setLeafKind(ctx, leaf, kind) {
   const { editor, author } = ctx;
   withUndoGroup(editor, () => {
+    if (leaf.kind === ORDERED && kind !== ORDERED) keepNumbering(ctx, leaf);
     if (leaf.kind !== kind) editor.setBlockKind(leaf.start, leaf.start, kind, author, ctx.now());
     if (kind !== TASK && leaf.attrs.checked != null) {
       editor.setBlockAttr(leaf.start, leaf.start, 'checked', null, author, ctx.now());

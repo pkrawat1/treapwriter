@@ -191,7 +191,7 @@
 .wg-dom ul,
 .wg-dom ol {
   margin: 0 0 0.5em;
-  padding-left: 1.6em;
+  padding-inline-start: 1.6em;
 }
 
 .wg-dom ul > li,
@@ -202,8 +202,9 @@
 /* Each quote or code line is its own block; consecutive ones read as one. */
 .wg-dom blockquote {
   margin: 0;
-  padding: 0.1em 0 0.1em 14px;
-  border-left: 3px solid #c8ced6;
+  padding-block: 0.1em;
+  padding-inline: 14px 0;
+  border-inline-start: 3px solid #c8ced6;
   color: #444c56;
 }
 
@@ -447,6 +448,20 @@
   cursor: default;
 }
 
+.wg-table-menu form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 14px;
+}
+
+.wg-table-menu input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
 .wg-table-menu button[aria-checked='true']::after {
   content: ' \2713';
 }
@@ -523,22 +538,22 @@
    there lands on the item and the text keeps a plain DOM. */
 .wg-dom ul.wg-tasks {
   list-style: none;
-  padding-left: 0.3em;
+  padding-inline-start: 0.3em;
 }
 
 .wg-dom ul.wg-tasks ul.wg-tasks {
-  padding-left: 1.6em;
+  padding-inline-start: 1.6em;
 }
 
 .wg-dom li[data-kind='14'] {
   position: relative;
-  padding-left: 1.7em;
+  padding-inline-start: 1.7em;
 }
 
 .wg-dom li[data-kind='14']::before {
   content: '';
   position: absolute;
-  left: 0.15em;
+  inset-inline-start: 0.15em;
   top: 0.3em;
   width: 0.95em;
   height: 0.95em;

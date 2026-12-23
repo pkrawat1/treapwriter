@@ -13,10 +13,12 @@ import { FindBar } from './dom/find.js';
 import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
 import { autoformatRules } from './dom/formatting.js';
+import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
 import { markdownInputRules } from './plugins/markdown-input-rules.js';
 import { blockInputRules } from './plugins/block-input-rules.js';
+import { typographyRules } from './plugins/typography-rules.js';
 import { parseClipboardHtml } from './clipboard-parse.js';
 import { irToClipboardHtml } from './clipboard-html.js';
 import { pasteIR, rangeToClipIR } from './clipboard-paste.js';
@@ -135,12 +137,15 @@ export async function createEditor({
       authorId, readOnly, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
     });
     cleanups.push(() => view.destroy());
-    if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules]) view.use(rules);
+    const typography = inputRules ? typographyRules() : null;
+    if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules, typography]) view.use(rules);
+    if (keymap !== false && !(Array.isArray(keymap) && keymap.includes(paragraphKeymap.name))) view.use(paragraphKeymap);
     ui.linkUi = keep(new LinkUi(sheet));
     ui.linkUi.attach(view);
     ui.table = keep(new TableToolbar(view, sheet));
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
+      addParagraphItems(ui.toolbar, typography);
       ui.toolbar.attach(view);
     }
     if (find) {

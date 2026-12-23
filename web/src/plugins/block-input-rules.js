@@ -8,6 +8,7 @@
 // `{ editor, refresh(), setCaret(), notifyChange(), authorId() }`, which the
 // real WgEditor mock already satisfies for `.editor`.
 import { withUndoGroup } from '../undo-group.js';
+import { numberingBefore } from '../dom/list-numbers.js';
 
 // Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
 // Duplicated (not imported from mock-editor.js) for the same backend-agnostic
@@ -16,7 +17,11 @@ import { withUndoGroup } from '../undo-group.js';
 const H1 = 1;
 const H2 = 2;
 const H3 = 3;
+const H4 = 4;
+const H5 = 5;
+const H6 = 6;
 const QUOTE = 7;
+const CODE = 8;
 const BULLET = 9;
 const ORDERED = 10;
 
@@ -30,9 +35,13 @@ const RULES = [
   { kind: H1, regex: /^# $/ },
   { kind: H2, regex: /^## $/ },
   { kind: H3, regex: /^### $/ },
+  { kind: H4, regex: /^#### $/ },
+  { kind: H5, regex: /^##### $/ },
+  { kind: H6, regex: /^###### $/ },
   { kind: QUOTE, regex: /^> $/ },
-  { kind: BULLET, regex: /^- $/ },
-  { kind: ORDERED, regex: /^1\. $/ },
+  { kind: BULLET, regex: /^[-+] $/ },
+  { kind: ORDERED, regex: /^([1-9]\d{0,4})[.)] $/ },
+  { kind: CODE, regex: /^```$/ },
 ];
 
 // Pure: given the text up to caret (already the current line's substring,
@@ -49,18 +58,30 @@ export function matchBlockRule(textUpToCaret, lineStart) {
   return null;
 }
 
+// The list shows the number that was typed. It is left to count on where
+// that gives the same one, so later edits above still renumber it.
+function startAt(editor, pos, number, author, now) {
+  const idx = editor.blockAt(pos);
+  const [block] = editor.blocks(idx, idx + 1);
+  const level = Number(block.attrs?.indent ?? 0);
+  const start = numberingBefore(editor, idx, level).startFor(level, number);
+  editor.setBlockAttr(pos, pos, 'start', start, author, now);
+}
+
 // apply(view, match, from, to): [from, to) covers the whole matched prefix
 // (spec: "consume the prefix text via applyEdit then setBlockKind"). No-op if
 // the active backend doesn't have setBlockKind yet (capability-detected, same
 // as view.js's renderer/setBlockKind) — leaves the typed prefix as plain text
 // rather than deleting it with nothing to show for it.
-function applyRule(view, rule, from, to) {
+function applyRule(view, rule, match, from, to) {
   if (typeof view.editor.setBlockKind !== 'function') return;
   const author = typeof view.authorId === 'function' ? view.authorId() : 0;
   const now = Date.now();
   withUndoGroup(view.editor, () => {
     view.editor.applyEdit(from, to, '', author, now);
     view.editor.setBlockKind(from, from, rule.kind, author, now); // from === to: still resolves to this (now-empty) line
+    const number = rule.kind === ORDERED ? Number(match[1]) : 1;
+    if (number !== 1) startAt(view.editor, from, number, author, now);
   });
   view.setCaret?.(from);
   view.refresh();
@@ -71,6 +92,6 @@ export const blockInputRules = {
   name: 'block-input-rules',
   inputRules: RULES.map((rule) => ({
     regex: rule.regex,
-    apply: (view, match, from, to) => applyRule(view, rule, from, to),
+    apply: (view, match, from, to) => applyRule(view, rule, match, from, to),
   })),
 };

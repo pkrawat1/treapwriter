@@ -485,16 +485,19 @@ impl WgEditor {
         to_js_obj(&self.inner.block_attrs(index as usize))
     }
 
-    /// The lists open right before the top-level block at flat `index`, as
-    /// `[kind, count, …]` by indent level: how many items of each stand
-    /// before it, 0 where no list is open. For numbering a list drawn from
-    /// the middle.
+    /// The lists as they stand right before the top-level block at flat
+    /// `index`, as `[kind, number, …]` by indent level: the list open there,
+    /// 0 where none is, and the number of its last ordered item. For numbering
+    /// a list drawn from the middle. `resume` has a bit for every other level
+    /// whose number is wanted (see `Editor::lists_before`).
     #[wasm_bindgen(js_name = listsBefore)]
-    pub fn lists_before(&self, index: u32) -> Vec<u32> {
-        let lists = self.inner.lists_before(index as usize);
+    pub fn lists_before(&self, index: u32, resume: Option<u16>) -> Vec<u32> {
+        let lists = self
+            .inner
+            .lists_before(index as usize, resume.unwrap_or(0));
         lists
             .into_iter()
-            .flat_map(|(kind, count)| [u32::from(kind), count as u32])
+            .flat_map(|(kind, number)| [u32::from(kind), number as u32])
             .collect()
     }
 

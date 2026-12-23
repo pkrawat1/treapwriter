@@ -4,6 +4,9 @@
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
+import { blockAttrValid } from '../format-attrs.js';
+import { numberBlocks } from '../list-numbering.js';
+import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
@@ -122,7 +125,7 @@ class Package {
     this.rels = []; // { id, type, target, external }
     this.media = []; // { name, bytes }
     this.mediaBySrc = new Map();
-    this.orderedNums = 0;
+    this.orderedStarts = [];
     this.drawingId = 0;
   }
 
@@ -217,10 +220,30 @@ const indentOf = (b) => {
 
 const JC = { left: 'left', center: 'center', right: 'right', justify: 'both' };
 
-function paraXml({ style, num, indent, align }, content) {
+// Line and paragraph spacing: a line is 240 units, a point 20.
+function spacingXml(attrs) {
+  const value = (key) => (attrs?.[key] !== undefined && blockAttrValid(key, attrs[key]) ? Number(attrs[key]) : null);
+  const before = value('spacebefore');
+  const after = value('spaceafter');
+  const line = value('lineheight');
+  let x = '';
+  if (before !== null) x += ` w:before="${before * 20}"`;
+  if (after !== null) x += ` w:after="${after * 20}"`;
+  if (line !== null) x += ` w:line="${Math.round(line * 240)}" w:lineRule="auto"`;
+  return x && `<w:spacing${x}/>`;
+}
+
+// `text` decides the direction of a block that names none.
+function paraXml({ style, num, indent, attrs, text }, content) {
+  const rtl = directionOf(attrs, text) === 'rtl';
+  let align = attrs?.align;
+  // In a right-to-left paragraph Word reads left as the start of the line.
+  if (rtl) align = { left: 'right', right: 'left' }[align] ?? align;
   let ppr = '';
   if (style) ppr += `<w:pStyle w:val="${style}"/>`;
   if (num) ppr += `<w:numPr><w:ilvl w:val="${num.level}"/><w:numId w:val="${num.id}"/></w:numPr>`;
+  if (rtl) ppr += '<w:bidi/>';
+  ppr += spacingXml(attrs);
   if (indent) ppr += `<w:ind w:left="${indent * INDENT_TWIPS}"/>`;
   if (align && JC[align] && align !== 'left') ppr += `<w:jc w:val="${JC[align]}"/>`;
   return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${content}</w:p>`;
@@ -320,16 +343,49 @@ function tableXml(table, pkg, availTwips) {
   return `${out}</w:tbl>`;
 }
 
+// Gives each numbered paragraph the w:num that makes Word show `number`.
+// A w:num counts on per level and starts the deeper ones over, so a number it
+// would not reach on its own takes a new one.
+function orderedNumbering(pkg) {
+  let id = null;
+  let starts = [];
+  let shown = [];
+  let used = new Set();
+  return {
+    end() {
+      id = null;
+    },
+    idFor(level, number) {
+      // A level this w:num has not numbered yet can still be told its start.
+      if (id !== null && !used.has(level)) starts[level] ??= number;
+      if (id === null || (shown[level] === undefined ? starts[level] ?? 1 : shown[level] + 1) !== number) {
+        // The levels above go on from where they are.
+        starts = shown.slice(0, id === null ? 0 : level).map((n) => (n === undefined ? undefined : n + 1));
+        starts[level] = number;
+        shown = [];
+        used = new Set();
+        id = 2 + pkg.orderedStarts.length;
+        pkg.orderedStarts.push(starts);
+      }
+      shown.length = level + 1;
+      shown[level] = number;
+      used.add(level);
+      return id;
+    },
+  };
+}
+
 function blocksXml(blocks, pkg, availTwips) {
   let out = '';
-  let orderedId = null;
-  let prev = null;
-  for (const b of blocks) {
+  const ordered = orderedNumbering(pkg);
+  const numbers = numberBlocks(blocks);
+  for (const [i, b] of blocks.entries()) {
     const level = indentOf(b);
+    const text = b.inlines?.map((r) => r.text).join('') ?? '';
     if (b.image) {
       const drawing = drawingXml(pkg, b.image, Math.floor(availTwips / PX_TO_TWIPS));
       const content = drawing ?? textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
-      out += paraXml({ align: b.attrs?.align, indent: level }, content);
+      out += paraXml({ attrs: b.attrs, indent: level }, content);
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length && b.table.rows[0].length) {
         out += tableXml(b.table, pkg, availTwips);
@@ -337,29 +393,23 @@ function blocksXml(blocks, pkg, availTwips) {
         out += '<w:p/>';
       }
     } else if (isListKind(b.kind)) {
-      if (b.kind === ORDERED) {
-        // A bullet at the same or a shallower level ends the numbered run,
-        // so the next numbered item starts again at 1.
-        const interrupted = prev && isListKind(prev.kind) && !prev.image && prev.kind !== ORDERED && indentOf(prev) <= level;
-        if (orderedId === null || interrupted) orderedId = 2 + pkg.orderedNums++;
-      }
-      const id = b.kind === ORDERED ? orderedId : 1;
+      const id = b.kind === ORDERED ? ordered.idFor(level, numbers[i]) : 1;
       let content = inlinesXml(b.inlines, pkg);
       if (b.kind === TASK) content = textRuns(b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ', '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>') + content;
-      out += paraXml({ style: 'ListParagraph', num: { id, level }, align: b.attrs?.align }, content);
+      out += paraXml({ style: 'ListParagraph', num: { id, level }, attrs: b.attrs, text }, content);
     } else {
       const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
-      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, align: b.attrs?.align }, inlinesXml(b.inlines, pkg));
+      const attrs = b.kind === CODE ? { dir: 'ltr', ...b.attrs } : b.attrs;
+      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(b.inlines, pkg));
     }
-    if (!isListKind(b.kind) || b.image) orderedId = null;
-    prev = b;
+    if (!isListKind(b.kind) || b.image) ordered.end();
   }
   return out;
 }
 
 // --- parts
 
-function numberingXml(orderedCount) {
+function numberingXml(orderedStarts) {
   const BULLETS = ['\u2022', '\u25e6', '\u25aa'];
   const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
   const levels = (kind) => {
@@ -377,10 +427,10 @@ function numberingXml(orderedCount) {
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${levels('bullet')}</w:abstractNum>`;
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${levels('number')}</w:abstractNum>`;
   x += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
-  // Each separate numbered list restarts at 1, which needs its own w:num.
-  for (let n = 0; n < orderedCount; n++) {
+  // Each separate numbered list starts over, which needs its own w:num.
+  for (let n = 0; n < orderedStarts.length; n++) {
     let over = '';
-    for (let i = 0; i < 9; i++) over += `<w:lvlOverride w:ilvl="${i}"><w:startOverride w:val="1"/></w:lvlOverride>`;
+    for (let i = 0; i < 9; i++) over += `<w:lvlOverride w:ilvl="${i}"><w:startOverride w:val="${orderedStarts[n][i] ?? 1}"/></w:lvlOverride>`;
     x += `<w:num w:numId="${2 + n}"><w:abstractNumId w:val="1"/>${over}</w:num>`;
   }
   return `${x}</w:numbering>`;
@@ -462,7 +512,7 @@ export function irToDocx(blocks, opts = {}) {
     { name: 'word/document.xml', data: documentXml(body) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
     { name: 'word/styles.xml', data: stylesXml() },
-    { name: 'word/numbering.xml', data: numberingXml(pkg.orderedNums) },
+    { name: 'word/numbering.xml', data: numberingXml(pkg.orderedStarts) },
     { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
