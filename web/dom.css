@@ -1,3 +1,85 @@
+/* Every colour of the editor and its controls, light then dark. The page
+   follows the system; data-theme='light' or 'dark' on the root element picks
+   one. color-scheme decides which half of light-dark() applies, and takes the
+   browser's own controls and scrollbars with it. Paper is always light. */
+:root {
+  color-scheme: light dark;
+  --wg-text: light-dark(#1f2328, #e6edf3);
+  --wg-text-muted: light-dark(#57606a, #9da7b3);
+  --wg-text-subtle: light-dark(#6e7781, #929ba6);
+  --wg-text-disabled: light-dark(#8c959f, #6b7480);
+  --wg-text-quote: light-dark(#444c56, #b6c0cb);
+  --wg-app-bg: light-dark(#eef0f3, #0d1117);
+  --wg-pane-bg: light-dark(#f3f4f6, #0d1117);
+  --wg-surface: light-dark(#fff, #1f252d);
+  --wg-page-bg: light-dark(#fff, #161b22);
+  --wg-control-bg: light-dark(#f6f8fa, #2a313a);
+  --wg-hover-bg: light-dark(#eef0f3, #323a45);
+  --wg-active-bg: light-dark(#dbe9ff, #1f3f70);
+  --wg-active-border: #5b8def;
+  --wg-active-border-soft: light-dark(#b6cdf7, #35588f);
+  --wg-border: light-dark(#d0d7de, #3d4550);
+  --wg-rule: light-dark(#c8ced6, #4b545f);
+  --wg-code-bg: light-dark(#f6f8fa, #20262e);
+  --wg-code-inline-bg: light-dark(#eff1f3, #2b323b);
+  --wg-header-row-bg: light-dark(#f3f4f6, #262d36);
+  --wg-accent: light-dark(#1a56db, #7db0ff);
+  --wg-focus: light-dark(#1a73e8, #58a6ff);
+  --wg-link: light-dark(#1155cc, #7db0ff);
+  --wg-check: light-dark(#1a56db, #3574e0);
+  --wg-danger: light-dark(#cf222e, #ff7b72);
+  --wg-danger-bg: light-dark(#ffe1e1, #5a1e22);
+  --wg-good-bg: light-dark(#d8f5df, #1b4329);
+  --wg-warn-bg: light-dark(#fff1c2, #4a3a0c);
+  --wg-bad-bg: light-dark(#ffd7d5, #67201f);
+  --wg-notice-bg: light-dark(#fff8c5, #3b3010);
+  --wg-notice-border: light-dark(#d4a72c, #8a6d1c);
+  --wg-toast-bg: light-dark(#1f2328, #3d4550);
+  --wg-cell-selected: light-dark(rgba(26, 115, 232, 0.18), rgba(88, 166, 255, 0.3));
+  --wg-comment: light-dark(rgba(255, 212, 0, 0.28), rgba(255, 212, 0, 0.2));
+  --wg-comment-line: light-dark(rgba(214, 160, 0, 0.55), rgba(255, 196, 0, 0.6));
+  --wg-comment-active: light-dark(rgba(255, 196, 0, 0.5), rgba(255, 196, 0, 0.34));
+  --wg-comment-pending: light-dark(rgba(26, 86, 219, 0.22), rgba(110, 168, 255, 0.36));
+  --wg-comment-accent: light-dark(#f0b400, #d29f00);
+  --wg-find-bg: #ffe58a;
+  --wg-find-text: light-dark(currentcolor, #1f2328);
+  --wg-find-rect: light-dark(rgba(255, 200, 0, 0.5), rgba(255, 200, 0, 0.35));
+  --wg-find-rect-current: light-dark(rgba(255, 130, 0, 0.65), rgba(255, 130, 0, 0.5));
+  --wg-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.55));
+  --wg-swatch-border: light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.35));
+  /* Peers' colours are the same on both, so the text on them is too. */
+  --wg-on-peer: #111;
+  --wg-find-blend: multiply;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* light-dark() takes colours only. */
+@media screen {
+  :root[data-theme='dark'] {
+    --wg-find-blend: screen;
+  }
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --wg-find-blend: screen;
+  }
+}
+
+@media print {
+  :root,
+  :root[data-theme] {
+    color-scheme: light;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -8,8 +90,8 @@ body {
   display: flex;
   flex-direction: column;
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: #1f2328;
-  background: #eef0f3;
+  color: var(--wg-text);
+  background: var(--wg-app-bg);
 }
 
 .toolbar {
@@ -18,8 +100,8 @@ body {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  background: #fff;
-  border-bottom: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border-bottom: 1px solid var(--wg-border);
 }
 
 .toolbar button,
@@ -27,16 +109,16 @@ body {
   font: inherit;
   min-width: 30px;
   padding: 3px 8px;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--wg-border);
   border-radius: 4px;
-  background: #f6f8fa;
+  background: var(--wg-control-bg);
   color: inherit;
   cursor: pointer;
 }
 
 .toolbar button.active {
-  background: #dbe9ff;
-  border-color: #5b8def;
+  background: var(--wg-active-bg);
+  border-color: var(--wg-active-border);
 }
 
 /* A press on a disabled button reaches no listener at all, and the browser
@@ -51,7 +133,7 @@ body {
 .toolbar .sep {
   width: 1px;
   height: 20px;
-  background: #d0d7de;
+  background: var(--wg-border);
 }
 
 .toolbar .spacer {
@@ -61,21 +143,21 @@ body {
 .badge {
   padding: 2px 8px;
   border-radius: 10px;
-  background: #eef0f3;
+  background: var(--wg-hover-bg);
   font-size: 12px;
 }
 
 .badge.wasm {
-  background: #d8f5df;
+  background: var(--wg-good-bg);
 }
 
 .badge.mock {
-  background: #fff1c2;
+  background: var(--wg-warn-bg);
 }
 
 .stats {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: #57606a;
+  color: var(--wg-text-muted);
   /* The diagnostics give way first, so the buttons beside them never wrap. */
   flex: 0 1 auto;
   min-width: 0;
@@ -101,8 +183,8 @@ body {
   flex-direction: column;
   max-width: 816px;
   margin: 24px auto 48px;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  background: var(--wg-page-bg);
+  box-shadow: 0 1px 3px var(--wg-shadow);
   min-height: calc(100% - 72px);
 }
 
@@ -130,7 +212,7 @@ body {
   white-space: pre-wrap;
   overflow-wrap: break-word;
   font: 16px/1.55 Georgia, 'Times New Roman', serif;
-  caret-color: #1a56db;
+  caret-color: var(--wg-accent);
   tab-size: 4;
 }
 
@@ -182,8 +264,8 @@ body {
 .wg-dom blockquote {
   margin: 0;
   padding: 0.1em 0 0.1em 14px;
-  border-left: 3px solid #c8ced6;
-  color: #444c56;
+  border-left: 3px solid var(--wg-rule);
+  color: var(--wg-text-quote);
 }
 
 .wg-dom blockquote:not(:has(+ blockquote)) {
@@ -193,7 +275,7 @@ body {
 .wg-dom pre {
   margin: 0;
   padding: 0 12px;
-  background: #f6f8fa;
+  background: var(--wg-code-bg);
   font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
 }
@@ -215,7 +297,7 @@ body {
 
 .wg-dom :not(pre) > code {
   padding: 0.1em 0.3em;
-  background: #eff1f3;
+  background: var(--wg-code-inline-bg);
   border-radius: 3px;
 }
 
@@ -229,7 +311,7 @@ body {
 }
 
 .wg-dom table.wg-table td {
-  border: 1px solid #c8ced6;
+  border: 1px solid var(--wg-rule);
   padding: 4px 8px;
   vertical-align: top;
   min-width: 2em;
@@ -253,8 +335,8 @@ body {
 .wg-dom .wg-image-missing {
   display: inline-block;
   padding: 16px 24px;
-  background: #eef0f3;
-  color: #57606a;
+  background: var(--wg-hover-bg);
+  color: var(--wg-text-muted);
   font: 13px system-ui, sans-serif;
 }
 
@@ -297,7 +379,7 @@ body {
 }
 
 .wg-dom .wg-atom-selected {
-  outline: 2px solid #1a73e8;
+  outline: 2px solid var(--wg-focus);
   outline-offset: 2px;
 }
 
@@ -311,10 +393,10 @@ body {
   display: flex;
   gap: 2px;
   padding: 2px;
-  background: #fff;
-  border: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 6px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 4px var(--wg-shadow);
   font: 12px system-ui, sans-serif;
   user-select: none;
 }
@@ -333,7 +415,7 @@ body {
 }
 
 .wg-table-toolbar button:hover {
-  background: #eef0f3;
+  background: var(--wg-hover-bg);
 }
 
 /* --- table UX: cell selection, header row, context menu, resizing ------- */
@@ -359,13 +441,13 @@ body {
 }
 
 .wg-table-toolbar button[aria-pressed='true'] {
-  background: #dde7f7;
+  background: var(--wg-active-bg);
 }
 
 /* An inset shadow tints the cell over any background it already has (a
    header row's, say) without changing its size. */
 .wg-dom table.wg-table td.wg-cell-selected {
-  box-shadow: inset 0 0 0 100vmax rgba(26, 115, 232, 0.18);
+  box-shadow: inset 0 0 0 100vmax var(--wg-cell-selected);
 }
 
 /* The browser's own selection under a cell selection is a run of text in
@@ -379,7 +461,7 @@ body {
 }
 
 .wg-dom table.wg-table[data-header-row] > tbody > tr:first-child > td {
-  background: #f3f4f6;
+  background: var(--wg-header-row-bg);
   font-weight: 600;
 }
 
@@ -390,10 +472,10 @@ body {
   flex-direction: column;
   min-width: 180px;
   padding: 4px 0;
-  background: #fff;
-  border: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 4px 16px var(--wg-shadow);
   font: 13px system-ui, sans-serif;
   user-select: none;
 }
@@ -413,16 +495,16 @@ body {
 
 .wg-table-menu button:hover:not([aria-disabled='true']),
 .wg-table-menu button:focus-visible {
-  background: #eef0f3;
+  background: var(--wg-hover-bg);
 }
 
 .wg-table-menu button:focus-visible {
-  outline: 2px solid #1a73e8;
+  outline: 2px solid var(--wg-focus);
   outline-offset: -2px;
 }
 
 .wg-table-menu button[aria-disabled='true'] {
-  color: #8c959f;
+  color: var(--wg-text-disabled);
   cursor: default;
 }
 
@@ -448,7 +530,7 @@ body {
   bottom: 0;
   left: 4px;
   width: 1px;
-  background: #1a73e8;
+  background: var(--wg-focus);
   opacity: 0.6;
 }
 
@@ -460,8 +542,19 @@ body {
 
 .wg-dom a,
 .wg-dom .wg-link-inert {
-  color: #1155cc;
+  color: var(--wg-link);
   text-decoration: underline;
+}
+
+/* A highlight is the author's colour and stays as it is, so on a dark page the
+   text on it keeps the colours it has on a light one. */
+.wg-dom span[style*='background-color'] {
+  --wg-code-inline-bg: #eff1f3;
+  color: light-dark(currentcolor, #1f2328);
+}
+
+.wg-dom a span[style*='background-color'] {
+  color: light-dark(currentcolor, #1155cc);
 }
 
 .wg-dom sub,
@@ -521,21 +614,21 @@ body {
   top: 0.3em;
   width: 0.95em;
   height: 0.95em;
-  border: 1.5px solid #6e7781;
+  border: 1.5px solid var(--wg-text-subtle);
   border-radius: 3px;
-  background: #fff center / 80% no-repeat;
+  background: var(--wg-surface) center / 80% no-repeat;
   cursor: pointer;
   box-sizing: border-box;
 }
 
 .wg-dom li[data-kind='14'][data-checked='true']::before {
-  border-color: #1a56db;
-  background-color: #1a56db;
+  border-color: var(--wg-check);
+  background-color: var(--wg-check);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 .wg-dom li[data-kind='14'][data-checked='true'] {
-  color: #6e7781;
+  color: var(--wg-text-subtle);
   text-decoration: line-through;
 }
 
@@ -551,7 +644,7 @@ body {
   top: 4px;
   right: 8px;
   font: 11px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: #6e7781;
+  color: var(--wg-text-subtle);
   text-transform: lowercase;
   pointer-events: none;
   user-select: none;
@@ -585,7 +678,7 @@ body {
 .wg-tb-group + .wg-tb-group,
 .wg-tb-more {
   padding-left: 7px;
-  border-left: 1px solid #d0d7de;
+  border-left: 1px solid var(--wg-border);
 }
 
 .wg-tb-more {
@@ -610,10 +703,10 @@ body {
   gap: 6px;
   margin-top: 4px;
   padding: 6px;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--wg-border);
   border-radius: 6px;
-  background: #fff;
-  box-shadow: 0 6px 20px rgba(31, 35, 40, 0.18);
+  background: var(--wg-surface);
+  box-shadow: 0 6px 20px var(--wg-shadow);
 }
 
 .wg-tb-more-menu .wg-tb-group + .wg-tb-group {
@@ -638,12 +731,12 @@ body {
 }
 
 .wg-fmt-toolbar button:hover:not(:disabled) {
-  background: #eef1f5;
+  background: var(--wg-hover-bg);
 }
 
 .wg-fmt-toolbar button[aria-pressed='true'] {
-  background: #dbe9ff;
-  border-color: #b6cdf7;
+  background: var(--wg-active-bg);
+  border-color: var(--wg-active-border-soft);
 }
 
 .wg-fmt-toolbar select {
@@ -655,7 +748,7 @@ body {
   width: 1px;
   height: 20px;
   margin: 0 4px;
-  background: #d0d7de;
+  background: var(--wg-border);
 }
 
 .wg-tb-picker {
@@ -677,7 +770,7 @@ body {
   display: block;
   width: 16px;
   height: 3px;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--wg-border);
   border-radius: 1px;
 }
 
@@ -691,10 +784,10 @@ body {
   gap: 4px;
   padding: 8px;
   margin-top: 2px;
-  background: #fff;
-  border: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 4px 14px var(--wg-shadow);
 }
 
 .wg-tb-palette[hidden] {
@@ -706,7 +799,7 @@ body {
   min-width: 0;
   height: 22px;
   padding: 0;
-  border: 1px solid rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--wg-swatch-border);
   border-radius: 50%;
 }
 
@@ -733,7 +826,7 @@ body {
 }
 
 .wg-fmt-toolbar .wg-tb-menu .wg-tb-choice[aria-checked='true'] {
-  background: #dbe9ff;
+  background: var(--wg-active-bg);
 }
 
 /* --- link popover --------------------------------------------------------- */
@@ -744,10 +837,10 @@ body {
   display: flex;
   max-width: 420px;
   padding: 6px 8px;
-  background: #fff;
-  border: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 4px 16px var(--wg-shadow);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
@@ -767,13 +860,13 @@ body {
   font: inherit;
   width: 220px;
   padding: 4px 6px;
-  border: 1px solid #d0d7de;
+  border: 1px solid var(--wg-border);
   border-radius: 4px;
 }
 
 .wg-link-form input[aria-invalid='true'] {
-  border-color: #cf222e;
-  outline-color: #cf222e;
+  border-color: var(--wg-danger);
+  outline-color: var(--wg-danger);
 }
 
 .wg-link-text {
@@ -786,12 +879,12 @@ body {
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: #1a56db;
+  color: var(--wg-accent);
   cursor: pointer;
 }
 
 .wg-link-pop button:hover {
-  background: #eef1f5;
+  background: var(--wg-hover-bg);
 }
 
 .wg-link-open {
@@ -799,7 +892,7 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #1155cc;
+  color: var(--wg-link);
 }
 
 .wg-fmt-toolbar select[data-cmd='font'] {
@@ -851,10 +944,10 @@ body {
   flex-direction: column;
   min-width: 180px;
   padding: 4px 0;
-  background: #fff;
-  border: 1px solid #d0d7de;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 4px 16px var(--wg-shadow);
 }
 
 .wg-overflow-menu[hidden] {
@@ -871,7 +964,7 @@ body {
 
 .toolbar .wg-overflow-menu button:hover,
 .toolbar .wg-overflow-menu button:focus-visible {
-  background: #eef0f3;
+  background: var(--wg-hover-bg);
 }
 
 @media (max-width: 599px) {
