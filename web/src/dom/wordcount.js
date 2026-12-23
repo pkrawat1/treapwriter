@@ -204,6 +204,8 @@ export class WordCount {
   _unbind() {
     this._recount?.();
     this._recount = null;
+    // As in suggest-ui.js: no reading of an editor the host may free.
+    this._suggested?.dispose();
     for (const remove of this._restore) remove();
     this._restore = [];
     this._cancel();

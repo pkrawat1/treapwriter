@@ -179,6 +179,9 @@ export class Suggestions {
     this.scroller?.classList.remove('wg-has-suggestions');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
+    // A scan still under way must not go on reading an editor the host may
+    // be about to free. Whoever asks the index next starts it again.
+    this.index?.dispose();
     this.index = null;
     this.view = null;
   }
