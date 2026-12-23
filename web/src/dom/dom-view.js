@@ -199,9 +199,12 @@ export class DomView {
     this._syncSelFromDom();
     this._readOnly = on;
     this.stickyMarks = null;
+    // The page can have lost its selection while no caret was needed. Asked
+    // before the text is editable again, since Firefox then puts a caret of
+    // its own at the start.
+    const lost = !on && this.hasFocus() && !this.doc.getSelection()?.rangeCount;
     this._applyReadOnly();
-    // The page can have lost its selection while no caret was needed.
-    if (!on && this.hasFocus() && !this.doc.getSelection()?.rangeCount) this._restoreSelection(true);
+    if (lost) this._restoreSelection(true);
     for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
     for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
     this.onSelectionChange(this.getSelection());
