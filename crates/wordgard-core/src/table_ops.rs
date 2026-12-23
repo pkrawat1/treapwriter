@@ -456,7 +456,6 @@ impl Editor {
         } else {
             Vec::new()
         };
-        let behind = self.deleted_behind(from, to);
         let mut cs = ChangeSet::replace(self.doc.len(), from, to, insert);
         for s in &mut cs.sections {
             if let Section::Replace { insert_spans, .. } = s {
@@ -467,6 +466,10 @@ impl Editor {
             Rec::Local { author, .. } => *author,
             Rec::Repair(_) => self.local_author,
         };
+        if local {
+            cs.names.mute = true;
+            self.collab.name_deleted(&mut cs);
+        }
         let applied = self.apply_change(&cs, author, true);
         if applied.is_empty() {
             return None;
@@ -481,7 +484,7 @@ impl Editor {
                 inv.fill_insert_author(*author);
                 let link = self.collab.next_replace_serial();
                 self.history
-                    .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &behind);
+                    .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, *author, *time);
             }
@@ -609,6 +612,7 @@ impl Editor {
     ) {
         let put = self.collab.next_replace_serial();
         self.put_fragment_over(at, at, frag, author, time);
+        self.collab.name_moved(taken, from, put);
         for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
             self.collab.note_moved(serial, half);
         }

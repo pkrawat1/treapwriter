@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ac8a0bcc515d934e723874861a9106c749aff17b4351c824cb1a8cf64587e76c # shrinks to rows = 2, cols = 3, ops = [(false, Type(182)), (false, Row(0, 0, false)), (false, Delete(25083, 6)), (true, DeleteTable(0))], sync_undo = true
+cc caffe8efbfc07b87dd9ce7c23b841050dd9e8a25f53b519c7c1aa18c30ccea02 # shrinks to rows = 3, cols = 2, ops = [(false, DeleteTable(0)), (true, Delete(6885, 1)), (true, Merge(0, 1, 0)), (true, Row(0, 1, false)), (false, Type(0))], sync_undo = false

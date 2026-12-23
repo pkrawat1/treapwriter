@@ -16,6 +16,7 @@
 //! it becomes `Some` for inverted (undo) and composed multi-author changes,
 //! where the insertion must reproduce specific authorship.
 
+use crate::names::{self, By, Named, Names};
 use crate::rebase::Ranges;
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use serde::{Deserialize, Serialize};
@@ -60,9 +61,28 @@ pub enum Section {
 }
 
 /// A transformation over the old document: sorted, non-overlapping sections.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ChangeSet {
     pub sections: Vec<Section>,
+    pub names: Names,
+}
+
+/// The names say where the text comes from, not what the change does.
+impl PartialEq for ChangeSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.sections == other.sections
+    }
+}
+
+impl Eq for ChangeSet {}
+
+impl From<Vec<Section>> for ChangeSet {
+    fn from(sections: Vec<Section>) -> Self {
+        ChangeSet {
+            sections,
+            names: Names::default(),
+        }
+    }
 }
 
 impl ChangeSet {
@@ -93,7 +113,7 @@ impl ChangeSet {
         if doc_len > to {
             sections.push(Section::Retain(doc_len - to));
         }
-        ChangeSet { sections }
+        sections.into()
     }
 
     /// Length of the old document this change applies to (UTF-16 units).
@@ -156,6 +176,7 @@ impl ChangeSet {
     /// per-character attribution. The inverse's `deleted_spans` come from the
     /// original `insert_spans` when known, else are left empty for the caller
     /// to fill with the applying author (see [`ChangeSet::fill_insert_author`]).
+    /// What was deleted comes back under the names it went by.
     pub fn invert(&self) -> ChangeSet {
         let sections = self
             .sections
@@ -182,7 +203,14 @@ impl ChangeSet {
                 },
             })
             .collect();
-        ChangeSet { sections }
+        ChangeSet {
+            sections,
+            names: Names {
+                back: self.names.gone.clone(),
+                mute: self.names.mute,
+                ..Names::default()
+            },
+        }
     }
 
     /// Fill any `Replace` whose `deleted_spans` is empty (but `del_len_u16 > 0`)
@@ -221,6 +249,55 @@ impl ChangeSet {
             }
         }
         self
+    }
+
+    /// Name everything it deletes as taken by `by`.
+    pub fn name_deleted(&mut self, by: By) {
+        let len = self.sections.iter().map(|s| match s {
+            Section::Retain(_) => 0,
+            Section::Replace { del_len_u16, .. } => *del_len_u16,
+        });
+        let whole = Named::new(by, 0, 0, len.sum());
+        self.names.gone = Some(whole).filter(|n| n.len > 0).into_iter().collect();
+    }
+
+    /// Make a peer's change that the server took as step `number` ready to be
+    /// rebased over. What it deletes gets its names from that number, and
+    /// names it brings along that no client would have sent are dropped.
+    pub(crate) fn number(&mut self, number: u64) {
+        self.name_deleted(By::Sent(number));
+        // No delete is this long, and sums with it cannot overflow.
+        const LONGEST: usize = i32::MAX as usize;
+        let earlier = |n: &Named| {
+            let known = matches!(n.by, By::Sent(step) if step < number);
+            known && n.unit.checked_add(n.len).is_some_and(|end| end <= LONGEST)
+        };
+        self.names.also.retain(|n| n.len > 0 && earlier(n));
+        self.names.also.iter_mut().for_each(|n| n.at = 0);
+        if self.names.back.is_empty() {
+            return;
+        }
+        let text = self.inserted_text();
+        let mut end = 0usize;
+        self.names.back.retain(|n| {
+            let to = n.at.checked_add(n.len).filter(|to| *to <= text.len());
+            let sound = to.is_some_and(|to| {
+                n.at >= end && whole_chars(&text, n.at, to) && earlier(n)
+            });
+            if sound {
+                end = n.at + n.len;
+            }
+            sound
+        });
+    }
+
+    /// What it inserts, every section's laid end to end.
+    pub(crate) fn inserted_text(&self) -> Vec<u16> {
+        let texts = self.sections.iter().filter_map(|s| match s {
+            Section::Retain(_) => None,
+            Section::Replace { insert, .. } => Some(insert),
+        });
+        texts.flat_map(|t| t.encode_utf16()).collect()
     }
 
     /// Map a position in the old doc to the new doc after this change.
@@ -322,21 +399,24 @@ impl ChangeSet {
         let a = flatten(self, TokOrder::DelFirst);
         let b = flatten(other, TokOrder::DelFirst);
         let mut out = Builder::new();
+        out.names = self.names.of_step();
+        out.names.also.extend(&other.names.also);
+        out.names.mute |= other.names.mute;
         let (mut ai, mut aoff) = (0usize, 0usize);
         let (mut bi, mut boff) = (0usize, 0usize);
         loop {
             // Zero-width, emitted as soon as the cursor reaches them.
             if ai < a.len() {
-                if let Tok::Del { text, spans } = &a[ai] {
-                    out.delete(text, spans);
+                if let Tok::Del { text, spans, names } = &a[ai] {
+                    out.delete(text, spans, names);
                     ai += 1;
                     aoff = 0;
                     continue;
                 }
             }
             if bi < b.len() {
-                if let Tok::Ins { text, spans } = &b[bi] {
-                    out.insert(text, spans.as_deref());
+                if let Tok::Ins { text, spans, names } = &b[bi] {
+                    out.insert(text, spans.as_deref(), names);
                     bi += 1;
                     boff = 0;
                     continue;
@@ -350,14 +430,17 @@ impl ChangeSet {
             let l = arem.min(brem);
             match (&a[ai], &b[bi]) {
                 (Tok::Keep(_), Tok::Keep(_)) => out.retain(l),
-                (Tok::Keep(_), Tok::Del { text, spans }) => {
+                (Tok::Keep(_), Tok::Del { text, spans, names }) => {
                     // original text `other` deletes: authorship from `other`.
-                    out.delete(&text[boff..boff + l], &slice_spans(spans, boff, boff + l));
+                    let to = boff + l;
+                    let spans = slice_spans(spans, boff, to);
+                    out.delete(&text[boff..to], &spans, &names::slice(names, boff, to));
                 }
-                (Tok::Ins { text, spans }, Tok::Keep(_)) => {
+                (Tok::Ins { text, spans, names }, Tok::Keep(_)) => {
                     // `self`-inserted text that survives.
-                    let sp = spans.as_ref().map(|s| slice_spans(s, aoff, aoff + l));
-                    out.insert(&text[aoff..aoff + l], sp.as_deref());
+                    let to = aoff + l;
+                    let sp = spans.as_ref().map(|s| slice_spans(s, aoff, to));
+                    out.insert(&text[aoff..to], sp.as_deref(), &names::slice(names, aoff, to));
                 }
                 (Tok::Ins { .. }, Tok::Del { .. }) => { /* inserted then deleted: cancels */ }
                 _ => unreachable!("zero-width tokens handled above"),
@@ -408,6 +491,7 @@ impl ChangeSet {
         let s = flatten(self, TokOrder::InsFirst);
         let o = flatten_over_map(over);
         let mut out = Builder::new();
+        out.names = self.names.of_step();
         let (mut si, mut soff) = (0usize, 0usize);
         let (mut oi, mut ooff) = (0usize, 0usize);
         loop {
@@ -441,8 +525,10 @@ impl ChangeSet {
             let l = srem.min(orem);
             match (&o[oi], &s[si]) {
                 (OTok::Keep(_), Tok::Keep(_)) => out.retain(l),
-                (OTok::Keep(_), Tok::Del { text, spans }) => {
-                    out.delete(&text[soff..soff + l], &slice_spans(spans, soff, soff + l));
+                (OTok::Keep(_), Tok::Del { text, spans, names }) => {
+                    let to = soff + l;
+                    let spans = slice_spans(spans, soff, to);
+                    out.delete(&text[soff..to], &spans, &names::slice(names, soff, to));
                 }
                 // over deleted this text: self's op on it vanishes (shrink).
                 (OTok::Del(_), _) => {}
@@ -507,6 +593,29 @@ impl ChangeSet {
             off += to - from;
         }
         both
+    }
+
+    /// [`ChangeSet::deleted_by_both`] with where the same units are in what
+    /// `over` deletes, and how many: `(here, there, len)`.
+    pub(crate) fn deleted_with(&self, over: &ChangeSet) -> Vec<(usize, usize, usize)> {
+        let here = self.deleted_by_both(over).into_iter();
+        let there = over.deleted_by_both(self);
+        let mut out = Vec::new();
+        // Laid end to end the two lists are the same text.
+        let (mut i, mut used) = (0usize, 0usize);
+        for (mut from, to) in here {
+            while from < to {
+                let (start, end) = there[i];
+                let len = (to - from).min(end - start - used);
+                out.push((from, start + used, len));
+                from += len;
+                used += len;
+                if start + used == end {
+                    (i, used) = (i + 1, 0);
+                }
+            }
+        }
+        out
     }
 
     /// The parts of `over`'s inserted text that land strictly inside a range
@@ -648,19 +757,7 @@ impl ChangeSet {
                     ..
                 } => {
                     if at <= from && to <= at + del_len_u16 {
-                        return deleted.contains("![") && {
-                            let mut start = at;
-                            deleted.split(SENTINELS).any(|block| {
-                                let end = start + block.encode_utf16().count();
-                                let part = start <= from && to <= end && to - from < end - start;
-                                let inside = part && (from < to || (start < from && to < end));
-                                start = end + 1;
-                                inside
-                                    && block.starts_with("![")
-                                    && block.contains("](")
-                                    && block.ends_with(')')
-                            })
-                        };
+                        return inside_image(deleted, from - at, to - at);
                     }
                     at += del_len_u16;
                 }
@@ -804,7 +901,51 @@ impl ChangeSet {
             }
             off = end;
         }
-        (ChangeSet { sections: kept }, ChangeSet { sections: cut })
+        let taken = cut_out(&self.names.back, cuts);
+        let kept = ChangeSet {
+            sections: kept,
+            names: Names {
+                back: names::take_out(&self.names.back, cuts),
+                ..self.names.clone()
+            },
+        };
+        let mut cut = ChangeSet::from(cut);
+        cut.names.gone = taken;
+        (kept, cut)
+    }
+
+    /// This change as two in turn: one that only puts in the parts `ranges`
+    /// (ascending) of its inserted text, and one that does all the rest.
+    pub(crate) fn split_off(&self, ranges: &[(usize, usize)]) -> (ChangeSet, ChangeSet) {
+        let (mut first, mut rest) = (Builder::new(), Builder::new());
+        rest.names = self.names.of_step();
+        let mut off = 0usize;
+        for t in flatten(self, TokOrder::InsFirst) {
+            match &t {
+                Tok::Keep(n) => {
+                    first.retain(*n);
+                    rest.retain(*n);
+                }
+                Tok::Ins { text, spans, names } => {
+                    for (from, to, apart) in cut_up(off, text.len(), ranges) {
+                        let spans = spans.as_ref().map(|s| slice_spans(s, from, to));
+                        let names = names::slice(names, from, to);
+                        if apart {
+                            first.insert(&text[from..to], spans.as_deref(), &names);
+                            rest.retain(to - from);
+                        } else {
+                            rest.insert(&text[from..to], spans.as_deref(), &names);
+                        }
+                    }
+                    off += text.len();
+                }
+                Tok::Del { text, spans, names } => {
+                    first.retain(text.len());
+                    rest.delete(text, spans, names);
+                }
+            }
+        }
+        (first.finish(), rest.finish())
     }
 
     /// The block tokens this change puts in or takes out that have no partner
@@ -872,6 +1013,7 @@ impl ChangeSet {
         not_deleted: &[(usize, usize)],
     ) -> (ChangeSet, ChangeSet) {
         let (mut change, mut rest) = (Builder::new(), Builder::new());
+        change.names = self.names.of_step();
         let (mut ins, mut del) = (0usize, 0usize);
         for t in flatten(self, TokOrder::InsFirst) {
             match &t {
@@ -879,26 +1021,29 @@ impl ChangeSet {
                     change.retain(*n);
                     rest.retain(*n);
                 }
-                Tok::Ins { text, spans } => {
+                Tok::Ins { text, spans, names } => {
                     for (from, to, out) in cut_up(ins, text.len(), not_inserted) {
                         let spans = spans.as_ref().map(|s| slice_spans(s, from, to));
+                        let names = names::slice(names, from, to);
                         if out {
-                            rest.delete(&text[from..to], spans.as_deref().unwrap_or_default());
+                            let spans = spans.as_deref().unwrap_or_default();
+                            rest.delete(&text[from..to], spans, &names);
                         } else {
-                            change.insert(&text[from..to], spans.as_deref());
+                            change.insert(&text[from..to], spans.as_deref(), &names);
                             rest.retain(to - from);
                         }
                     }
                     ins += text.len();
                 }
-                Tok::Del { text, spans } => {
+                Tok::Del { text, spans, names } => {
                     for (from, to, out) in cut_up(del, text.len(), not_deleted) {
                         let spans = slice_spans(spans, from, to);
+                        let names = names::slice(names, from, to);
                         if out {
                             change.retain(to - from);
-                            rest.insert(&text[from..to], Some(&spans));
+                            rest.insert(&text[from..to], Some(&spans), &names);
                         } else {
-                            change.delete(&text[from..to], &spans);
+                            change.delete(&text[from..to], &spans, &names);
                         }
                     }
                     del += text.len();
@@ -935,9 +1080,10 @@ impl ChangeSet {
                     continue;
                 }
                 parts[part].push(match &t {
-                    Tok::Del { text, spans } => Tok::Del {
+                    Tok::Del { text, spans, names } => Tok::Del {
                         text: text[off..off + n].to_vec(),
                         spans: slice_spans(spans, off, off + n),
+                        names: names::slice(names, off, off + n),
                     },
                     _ => Tok::Keep(n),
                 });
@@ -962,15 +1108,30 @@ impl ChangeSet {
             to: mid + len(2),
         };
         let mut out = Builder::new();
+        out.names = self.names.of_step();
         for t in [0, 2, 1, 3].into_iter().flat_map(|part| &parts[part]) {
             match t {
                 Tok::Keep(n) => out.retain(*n),
-                Tok::Del { text, spans } => out.delete(text, spans),
-                Tok::Ins { text, spans } => out.insert(text, spans.as_deref()),
+                Tok::Del { text, spans, names } => out.delete(text, spans, names),
+                Tok::Ins { text, spans, names } => out.insert(text, spans.as_deref(), names),
             }
         }
         (out.finish(), after, reordered)
     }
+}
+
+/// Whether `[from, to)` of `text` is a part of the source of an image that is
+/// a whole block of it, or a place inside of one.
+pub(crate) fn inside_image(text: &str, from: usize, to: usize) -> bool {
+    let mut start = 0usize;
+    text.contains("![")
+        && text.split(SENTINELS).any(|block| {
+            let end = start + block.encode_utf16().count();
+            let part = start <= from && to <= end && to - from < end - start;
+            let inside = part && (from < to || (start < from && to < end));
+            start = end + 1;
+            inside && block.starts_with("![") && block.contains("](") && block.ends_with(')')
+        })
 }
 
 /// `[from, mid)` and `[mid, to)`, two stretches of a document that change
@@ -1017,6 +1178,12 @@ pub enum Source {
     Inserted(usize),
     /// This unit of the document before the change.
     Kept(usize),
+}
+
+/// Whether `[from, to)` is not empty and cuts no surrogate pair of `text`.
+pub(crate) fn whole_chars(text: &[u16], from: usize, to: usize) -> bool {
+    let low = |u: Option<&u16>| u.is_some_and(|u| (0xdc00..0xe000).contains(u));
+    from < to && !low(text.get(from)) && !low(text.get(to))
 }
 
 fn depth_step(ch: char) -> isize {
@@ -1072,6 +1239,19 @@ pub(crate) fn push_span(out: &mut Vec<(usize, AuthorId)>, len: usize, author: Au
     out.push((len, author));
 }
 
+/// The names of the parts `cuts` of a text, laid end to end.
+fn cut_out(of: &[Named], cuts: &[(usize, usize)]) -> Vec<Named> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    for &(from, to) in cuts.iter().filter(|_| !of.is_empty()) {
+        for n in names::slice(of, from, to) {
+            names::push(&mut out, Named { at: off + n.at, ..n });
+        }
+        off += to - from;
+    }
+    out
+}
+
 /// Slice a run-length span list to `[start, end)` (UTF-16 units), coalesced.
 pub(crate) fn slice_spans(spans: &[(usize, AuthorId)], start: usize, end: usize) -> Vec<(usize, AuthorId)> {
     let mut out = Vec::new();
@@ -1119,6 +1299,10 @@ impl Pend {
 struct Builder {
     out: Vec<Section>,
     pend: Option<Pend>,
+    names: Names,
+    /// Units inserted and deleted so far.
+    ins: usize,
+    del: usize,
 }
 
 impl Builder {
@@ -1126,6 +1310,9 @@ impl Builder {
         Builder {
             out: Vec::new(),
             pend: None,
+            names: Names::default(),
+            ins: 0,
+            del: 0,
         }
     }
 
@@ -1159,10 +1346,14 @@ impl Builder {
         }
     }
 
-    fn delete(&mut self, text: &[u16], spans: &[(usize, AuthorId)]) {
+    fn delete(&mut self, text: &[u16], spans: &[(usize, AuthorId)], names: &[Named]) {
         if text.is_empty() {
             return;
         }
+        for &n in names {
+            names::push(&mut self.names.gone, Named { at: self.del + n.at, ..n });
+        }
+        self.del += text.len();
         let p = self.pend.get_or_insert_with(Pend::new);
         p.del.extend_from_slice(text);
         for &(len, a) in spans {
@@ -1170,10 +1361,14 @@ impl Builder {
         }
     }
 
-    fn insert(&mut self, text: &[u16], spans: Option<&[(usize, AuthorId)]>) {
+    fn insert(&mut self, text: &[u16], spans: Option<&[(usize, AuthorId)]>, names: &[Named]) {
         if text.is_empty() {
             return;
         }
+        for &n in names {
+            names::push(&mut self.names.back, Named { at: self.ins + n.at, ..n });
+        }
+        self.ins += text.len();
         let attributed = spans.is_some();
         // Avoid mixing attributed and default-attributed inserts in one Replace;
         // split into adjacent Replace sections instead (both correct on apply).
@@ -1195,7 +1390,10 @@ impl Builder {
 
     fn finish(mut self) -> ChangeSet {
         self.flush();
-        ChangeSet { sections: self.out }
+        ChangeSet {
+            sections: self.out,
+            names: self.names,
+        }
     }
 }
 
@@ -1239,10 +1437,12 @@ enum Tok {
     Ins {
         text: Vec<u16>,
         spans: Option<Vec<(usize, AuthorId)>>,
+        names: Vec<Named>,
     },
     Del {
         text: Vec<u16>,
         spans: Vec<(usize, AuthorId)>,
+        names: Vec<Named>,
     },
 }
 
@@ -1266,6 +1466,8 @@ fn source_width(t: &Tok) -> usize {
 
 fn flatten(cs: &ChangeSet, order: TokOrder) -> Vec<Tok> {
     let mut v = Vec::new();
+    // Where each section's text starts in all of it laid end to end.
+    let (mut ins_at, mut del_at) = (0usize, 0usize);
     for s in &cs.sections {
         match s {
             Section::Retain(n) => v.push(Tok::Keep(*n)),
@@ -1280,11 +1482,15 @@ fn flatten(cs: &ChangeSet, order: TokOrder) -> Vec<Tok> {
                 let del = (*del_len_u16 > 0).then(|| Tok::Del {
                     text: deleted.encode_utf16().collect(),
                     spans: deleted_spans.clone(),
+                    names: names::slice(&cs.names.gone, del_at, del_at + del_len_u16),
                 });
                 let ins = (*ins_len_u16 > 0).then(|| Tok::Ins {
                     text: insert.encode_utf16().collect(),
                     spans: insert_spans.clone(),
+                    names: names::slice(&cs.names.back, ins_at, ins_at + ins_len_u16),
                 });
+                ins_at += ins_len_u16;
+                del_at += del_len_u16;
                 match order {
                     TokOrder::DelFirst => {
                         v.extend(del);
@@ -1329,8 +1535,8 @@ fn otok_ins_len(t: &OTok) -> usize {
 }
 
 fn emit_self_ins(out: &mut Builder, t: &Tok) {
-    if let Tok::Ins { text, spans } = t {
-        out.insert(text, spans.as_deref());
+    if let Tok::Ins { text, spans, names } = t {
+        out.insert(text, spans.as_deref(), names);
     }
 }
 
@@ -1360,7 +1566,10 @@ fn flatten_over_map(cs: &ChangeSet) -> Vec<OTok> {
 // serde wire format:
 //   {"sections":[{"retain":n}|{"replace":{"insert":s,"deleted":s,
 //                 "deletedSpans":[[n,a],…],"insertSpans":[[n,a],…]?}}]}
-// Lengths are recomputed on deserialize, so the wire stays compact.
+// Lengths are recomputed on deserialize, so the wire stays compact. A change
+// that puts deleted text back adds "back":[[step,unit,at,len],…], and one
+// whose text an earlier delete had taken "also":[[step,unit,len],…] (see
+// `crate::names`).
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
@@ -1383,6 +1592,10 @@ enum SectionWire {
 #[derive(Serialize, Deserialize)]
 struct ChangeSetWire {
     sections: Vec<SectionWire>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    back: Vec<(u64, usize, usize, usize)>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    also: Vec<(u64, usize, usize)>,
 }
 
 fn to_wire(s: &Section) -> SectionWire {
@@ -1419,8 +1632,15 @@ fn from_wire(s: SectionWire) -> Section {
 
 impl Serialize for ChangeSet {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let sent = |n: &Named| match n.by {
+            By::Sent(step) => Some((step, *n)),
+            By::Own(_) => None,
+        };
+        let (back, also) = (&self.names.back, &self.names.also);
         ChangeSetWire {
             sections: self.sections.iter().map(to_wire).collect(),
+            back: back.iter().filter_map(sent).map(|(s, n)| (s, n.unit, n.at, n.len)).collect(),
+            also: also.iter().filter_map(sent).map(|(s, n)| (s, n.unit, n.len)).collect(),
         }
         .serialize(s)
     }
@@ -1429,8 +1649,15 @@ impl Serialize for ChangeSet {
 impl<'de> Deserialize<'de> for ChangeSet {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = ChangeSetWire::deserialize(d)?;
+        let named = |step, unit, at, len| Named::new(By::Sent(step), unit, at, len);
         Ok(ChangeSet {
             sections: w.sections.into_iter().map(from_wire).collect(),
+            names: Names {
+                back: w.back.into_iter().map(|(s, unit, at, len)| named(s, unit, at, len)).collect(),
+                gone: Vec::new(),
+                mute: false,
+                also: w.also.into_iter().map(|(s, unit, len)| named(s, unit, 0, len)).collect(),
+            },
         })
     }
 }
@@ -1472,7 +1699,7 @@ mod tests {
         if doc_len > to {
             sections.push(Section::Retain(doc_len - to));
         }
-        ChangeSet { sections }
+        sections.into()
     }
 
     #[test]

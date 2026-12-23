@@ -112,17 +112,19 @@ const TABLE_BASE = '(0:bef)(11:(12:(13:(0:A))(13:(0:B)))(12:(13:(0:C))(13:(0:D))
 // Both peers delete the same thing
 // ---------------------------------------------------------------------------
 
-test('text both peers deleted comes back once when both undo', () => {
-  const n = peers('hello \u{1F600}world');
-  const [a, b] = n.es;
-  for (const [e, author] of [[a, 1], [b, 2]]) del(e, at(e, ' \u{1F600}world'), at(e, ' \u{1F600}world', 8), author);
-  assert.equal(n.sync(), '(0:hello)');
-  a.undo();
-  assert.equal(n.sync(), '(0:hello \u{1F600}world)');
-  // B's delete removed nothing once A's had, so B has nothing to take back.
-  assert.equal(b.canUndo(), false);
-  assert.equal(b.undo(), -1);
-  assert.equal(n.sync(), '(0:hello \u{1F600}world)');
+test('text both peers deleted comes back with the first undo, and once', () => {
+  for (const first of [0, 1]) {
+    const n = peers('hello \u{1F600}world');
+    n.es.forEach((e, i) => del(e, at(e, ' \u{1F600}world'), at(e, ' \u{1F600}world', 8), i + 1));
+    assert.equal(n.sync(), '(0:hello)');
+    n.es[first].undo();
+    assert.equal(n.sync(), '(0:hello \u{1F600}world)');
+    // The other's delete is taken back with it.
+    const other = n.es[1 - first];
+    assert.equal(other.canUndo(), false);
+    assert.equal(other.undo(), -1);
+    assert.equal(n.sync(), '(0:hello \u{1F600}world)');
+  }
 });
 
 test('overlapping deletes restore each character once', () => {
@@ -172,11 +174,18 @@ test('a delete undone, or undone and redone, before a peer\'s delete of the same
     if (redo) a.redo();
     del(b, at(b, ' world'), at(b, ' world', 6), 2);
     n.push(1);
-    // B's delete stands either way: A's steps came to nothing between them.
     assert.equal(n.sync(), '(0:hello)');
-    assert.equal(a.canRedo(), false);
-    assert.equal(a.undo(), -1);
-    b.undo();
+    if (redo) {
+      // Both have deleted it, and either undo brings it back.
+      a.undo();
+      assert.equal(n.sync(), '(0:hello world)');
+      assert.equal(b.undo(), -1);
+    } else {
+      // A's steps came to nothing between them, and B's delete stands.
+      assert.equal(a.canRedo(), false);
+      assert.equal(a.undo(), -1);
+      b.undo();
+    }
     assert.equal(n.sync(), '(0:hello world)');
   }
 });

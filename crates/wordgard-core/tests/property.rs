@@ -289,7 +289,7 @@ impl Ref {
                 }
             }
         }
-        ChangeSet { sections: out }
+        ChangeSet::from(out)
     }
 
     /// Apply a filled change, using `insert_spans` (or `default_author`) for the

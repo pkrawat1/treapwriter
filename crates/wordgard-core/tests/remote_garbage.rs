@@ -3,6 +3,7 @@
 //! usable editor when it accepts one.
 
 use proptest::prelude::*;
+use wordgard_core::names::{By, Named};
 use wordgard_core::{Batch, ChangeSet, Editor, Section, Step};
 
 const OPEN: char = '\u{FDD0}';
@@ -56,7 +57,7 @@ enum G {
 fn garbage() -> impl Strategy<Value = G> {
     prop_oneof![
         prop::collection::vec(section(), 0..4)
-            .prop_map(|sections| G::Raw(Step::Replace(ChangeSet { sections }))),
+            .prop_map(|sections| G::Raw(Step::Replace(sections.into()))),
         (0usize..40, 0usize..40, any::<u8>(), any::<bool>(), 0usize..40).prop_map(
             |(from, to, mark, on, p)| G::Raw(Step::Mark {
                 from,
@@ -173,6 +174,75 @@ proptest! {
                 }
             }
         }
+    }
+}
+
+/// Names of deleted text, which say that a change puts it back or had deleted
+/// it too.
+fn names() -> impl Strategy<Value = Vec<Named>> {
+    let near = 0usize..8;
+    let far = prop_oneof![Just(usize::MAX), Just(usize::MAX - 2)];
+    let n = || prop_oneof![9 => near.clone(), 1 => far.clone()];
+    let name = (0u64..5, n(), n(), n()).prop_map(|(step, unit, at, len)| Named::new(By::Sent(step), unit, at, len));
+    prop::collection::vec(name, 0..4)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// A peer can say anything about what its text is. The document is as
+    /// long and as sound as the text makes it, here and for whoever has no
+    /// edits of their own, and undo goes on working.
+    #[test]
+    fn names_that_are_not_true_harm_no_document(
+        init in "[a-z😀]{1,8}(\n[a-z😀]{0,4}){0,2}",
+        local in prop::collection::vec((any::<bool>(), 0.0..=1.0f64, 0.0..=1.0f64), 1..5),
+        batches in prop::collection::vec(
+            (0.0..=1.0f64, 0.0..=1.0f64, text(6), names(), names(), any::<bool>()),
+            1..5,
+        ),
+    ) {
+        let mut e = Editor::new();
+        e.load(&init, 9);
+        let mut peer = Editor::new();
+        peer.load(&init, 9);
+        let mut local = local.into_iter();
+        for (a, b, t, back, also, send) in batches {
+            for (undo, a, b) in local.by_ref().take(2) {
+                if undo {
+                    e.undo();
+                } else {
+                    let len = e.len() as f64;
+                    let (from, to) = ((len * a.min(b)) as usize, (len * a.max(b)) as usize);
+                    e.apply_edit(from, to, "", 1, 1.0, None);
+                }
+            }
+            if let Some(out) = e.collab_sendable().filter(|_| send) {
+                peer.collab_receive(out.batch.clone(), false, &[]);
+                e.collab_receive(out.batch, true, &[]);
+            }
+            let len = peer.len() as f64;
+            let (from, to) = ((len * a.min(b)) as usize, (len * a.max(b)) as usize);
+            peer.apply_edit(from, to, &t, 2, 1.0, None);
+            let Some(mut out) = peer.collab_sendable() else { continue };
+            for step in &mut out.batch.changes {
+                if let Step::Replace(cs) = step {
+                    cs.names.back.clone_from(&back);
+                    cs.names.also.clone_from(&also);
+                }
+            }
+            peer.collab_receive(out.batch.clone(), true, &[]);
+            prop_assert!(e.try_collab_receive(out.batch, false, &[]).is_ok());
+            prop_assert!(e.check_invariants() && peer.check_invariants());
+        }
+        while e.undo().is_some() {}
+        while e.redo().is_some() {}
+        prop_assert!(e.check_invariants());
+        while let Some(out) = e.collab_sendable() {
+            peer.collab_receive(out.batch.clone(), false, &[]);
+            e.collab_receive(out.batch, true, &[]);
+        }
+        prop_assert_eq!(e.doc_hash(), peer.doc_hash());
     }
 }
 

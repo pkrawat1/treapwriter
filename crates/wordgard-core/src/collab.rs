@@ -8,8 +8,10 @@
 //! entirely remote). The actual rebase of the document / authorship / history
 //! lives in `Editor::collab_receive`, which needs the doc + author tree.
 
-use crate::change::AuthorId;
-use crate::rebase::{rebase_unconfirmed, Lost, Moved, Neighbours};
+use crate::change::{AuthorId, ChangeSet};
+use crate::dead::Dead;
+use crate::names::{self, By, Named, Rename};
+use crate::rebase::{rebase_unconfirmed, text_change, Moved, Rebased};
 use crate::step::Step;
 use serde::{Deserialize, Serialize};
 
@@ -60,9 +62,6 @@ pub struct CollabClient {
     inverses: Vec<(u64, u64)>,
     /// What the unconfirmed `Replace` with each serial moves.
     moved: Vec<(u64, Moved)>,
-    /// What peers deleted next to the text the unconfirmed `Replace` with each
-    /// serial, an undo or redo, puts back.
-    beside: Vec<(u64, Vec<Neighbours>)>,
     /// Steps that have left `unconfirmed`, so that a step keeps its number
     /// (see [`CollabClient::next_step`]) while those before it are confirmed.
     gone: u64,
@@ -119,20 +118,47 @@ impl CollabClient {
     }
 
     /// Take the steps from number `step` on off the list: the document no
-    /// longer has what they did.
-    pub fn take_back(&mut self, step: u64) {
+    /// longer has what they did, as the second half of them took back the
+    /// first. Returns the names from before, in turn, of what the second half
+    /// deleted.
+    pub fn take_back(&mut self, step: u64) -> Vec<Rename> {
         let from = step.saturating_sub(self.gone) as usize;
-        self.unconfirmed.truncate(from);
+        let off: Vec<Step> = self.unconfirmed.drain(from..).collect();
+        let texts: Vec<_> = off.iter().filter_map(text_change).collect();
+        let (done, undone) = texts.split_at(texts.len() / 2);
+        let mut renames = Vec::new();
+        for (put, taken) in done.iter().zip(undone.iter().rev()) {
+            for (own, was) in taken.names.gone.iter().flat_map(|own| {
+                let was = names::slice(&put.names.back, own.at, own.at + own.len);
+                was.into_iter().map(move |was| (own, was))
+            }) {
+                renames.push(Rename {
+                    from: own.by,
+                    unit: own.unit + was.at,
+                    len: was.len,
+                    to: was.by,
+                    to_unit: was.unit,
+                });
+            }
+        }
         (self.counted, self.counted_replaces) = (0, 0);
         let next = self.next_replace_serial();
         self.inverses.retain(|&(later, _)| later < next);
         self.moved.retain(|&(serial, _)| serial < next);
-        self.beside.retain(|&(serial, _)| serial < next);
+        renames
     }
 
-    /// Drop the first `n` unconfirmed steps, which the server confirmed.
-    pub fn confirm(&mut self, n: usize) {
+    /// Drop the first `n` unconfirmed steps, which the server confirmed as
+    /// the next after `version`. Returns the names the text they deleted has
+    /// from now on.
+    pub fn confirm(&mut self, n: usize) -> Vec<Rename> {
         let n = n.min(self.unconfirmed.len());
+        let renames = self.sent_names(n);
+        for step in &mut self.unconfirmed[n..] {
+            if let Step::Replace(cs) = step {
+                renames.iter().for_each(|r| names::rename(&mut cs.names.back, r));
+            }
+        }
         self.gone += n as u64;
         self.replaces_gone += replaces(&self.unconfirmed[..n]);
         self.unconfirmed.drain(..n);
@@ -141,7 +167,69 @@ impl CollabClient {
         let first = self.replaces_gone;
         self.inverses.retain(|&(_, earlier)| earlier >= first);
         self.moved.retain(|&(serial, _)| serial >= first);
-        self.beside.retain(|&(serial, _)| serial >= first);
+        renames
+    }
+
+    /// From this client's own names for what the first `n` unconfirmed steps
+    /// delete to those everyone knows it by once the server takes them.
+    fn sent_names(&self, n: usize) -> Vec<Rename> {
+        let numbered = (self.version..).zip(&self.unconfirmed[..n]);
+        numbered
+            .filter_map(|(number, step)| match step {
+                Step::Replace(cs) => Some((number, cs)),
+                _ => None,
+            })
+            .flat_map(|(number, cs)| {
+                cs.names.gone.iter().map(move |n| Rename {
+                    from: n.by,
+                    unit: n.unit,
+                    len: n.len,
+                    to: By::Sent(number),
+                    to_unit: n.at,
+                })
+            })
+            .collect()
+    }
+
+    /// Give what `cs`, the next `Replace` to go on the list, deletes its names.
+    pub fn name_deleted(&mut self, cs: &mut ChangeSet) {
+        cs.name_deleted(By::Own(self.next_replace_serial()));
+    }
+
+    /// Name what the unconfirmed `Replace` with serial `put` inserts as the
+    /// text the one with serial `taken` deleted from `unit` on.
+    pub fn name_moved(&mut self, taken: u64, unit: usize, put: u64) {
+        let nth = put.checked_sub(self.replaces_gone).map(|n| n as usize);
+        let mut texts = self.unconfirmed.iter_mut().filter_map(|s| match s {
+            Step::Replace(cs) => Some(cs),
+            _ => None,
+        });
+        if let Some(cs) = nth.and_then(|n| texts.nth(n)) {
+            let len = cs.inserted_text().len();
+            cs.names.back = vec![Named::new(By::Own(taken), unit, 0, len)];
+        }
+    }
+
+    /// The names of moved text about to be put in place, `halves` of a step's
+    /// text, from the unconfirmed step that took it up last.
+    pub fn moved_names(&self, halves: &[Moved]) -> Vec<Named> {
+        let mut out = Vec::new();
+        for half in halves {
+            let of_text = self.moved.iter().filter(|(_, m)| m.id == half.id);
+            let Some(last) = of_text.clone().map(|(serial, _)| *serial).max() else {
+                continue;
+            };
+            for (_, m) in of_text.filter(|(serial, _)| *serial == last) {
+                let from = m.unit.max(half.unit);
+                let to = (m.unit + m.len).min(half.unit + half.len);
+                if from < to {
+                    let (unit, at) = (m.at + from - m.unit, half.at + from - half.unit);
+                    out.push(Named::new(By::Own(last), unit, at, to - from));
+                }
+            }
+        }
+        out.sort_by_key(|n| n.at);
+        out
     }
 
     /// Throw every unconfirmed step away.
@@ -152,7 +240,6 @@ impl CollabClient {
         (self.counted, self.counted_replaces) = (0, 0);
         self.inverses.clear();
         self.moved.clear();
-        self.beside.clear();
     }
 
     /// Note that the `Replace` about to be pushed with serial `later` is an
@@ -171,16 +258,9 @@ impl CollabClient {
         }
     }
 
-    /// Note that the `Replace` about to be pushed with serial `serial` puts
-    /// back text peers deleted `beside` next to.
-    pub fn note_beside(&mut self, serial: u64, beside: Vec<Neighbours>) {
-        self.beside.push((serial, beside));
-    }
-
-    /// Rebase the unconfirmed steps over a peer's batch, and return the batch
-    /// as it applies here and what it did to the text each unconfirmed
-    /// `Replace` deleted.
-    pub fn rebase(&mut self, batch: &[Step]) -> (Vec<Step>, Vec<Lost>) {
+    /// Rebase the unconfirmed steps over a peer's batch, whose steps have their
+    /// numbers. The result has everything but the unconfirmed steps.
+    pub fn rebase(&mut self, batch: &[Step], dead: &mut Dead) -> Rebased {
         let first = self.replaces_gone;
         let place = |serial: u64| (serial - first) as usize;
         let inverses: Vec<_> = self
@@ -195,30 +275,27 @@ impl CollabClient {
                 of_step.push(m);
             }
         }
-        let mut beside = vec![None; count as usize];
-        for (serial, b) in self.beside.drain(..) {
-            if let Some(of_step) = beside.get_mut(place(serial)) {
-                *of_step = Some(b);
-            }
-        }
-        let (ours, theirs, lost) =
-            rebase_unconfirmed(&self.unconfirmed, batch, &inverses, &mut moved, &mut beside);
+        let mut done = rebase_unconfirmed(
+            &self.unconfirmed,
+            batch,
+            first,
+            &inverses,
+            &mut moved,
+            dead,
+        );
+        let ours = std::mem::take(&mut done.ours);
         debug_assert_eq!(replaces(&ours), count);
-        let same = |serial: u64| !lost[place(serial)].rewritten;
+        let same = |serial: u64| !done.lost[place(serial)].rewritten;
         self.inverses.retain(|&(_, earlier)| same(earlier));
         self.moved = (first..)
             .zip(moved)
             .flat_map(|(serial, ms)| ms.into_iter().map(move |m| (serial, m)))
             .collect();
-        self.beside = (first..)
-            .zip(beside)
-            .filter_map(|(serial, b)| Some((serial, b?)))
-            .collect();
         self.gone = self.next_step();
         self.refused();
         self.unconfirmed = ours;
         (self.counted, self.counted_replaces) = (0, 0);
-        (theirs, lost)
+        done
     }
 
     /// The batch to send, or `None` if there is nothing unconfirmed. From
@@ -231,16 +308,27 @@ impl CollabClient {
     /// [`CollabClient::sendable`] for a look at it, without sending it.
     pub fn pending(&self) -> Option<Sendable> {
         if self.unconfirmed.is_empty() {
-            None
-        } else {
-            Some(Sendable {
-                version: self.version,
-                batch: Batch {
-                    author: self.author,
-                    changes: self.unconfirmed.clone(),
-                },
-            })
+            return None;
         }
+        let mut changes = self.unconfirmed.clone();
+        let own = |n: &Named| matches!(n.by, By::Own(_));
+        let refers = |s: &Step| matches!(s, Step::Replace(cs) if cs.names.back.iter().any(own));
+        if changes.iter().any(refers) {
+            // Taken at all, the batch is taken as what comes after `version`.
+            let renames = self.sent_names(changes.len());
+            for step in &mut changes {
+                if let Step::Replace(cs) = step {
+                    renames.iter().for_each(|r| names::rename(&mut cs.names.back, r));
+                }
+            }
+        }
+        Some(Sendable {
+            version: self.version,
+            batch: Batch {
+                author: self.author,
+                changes,
+            },
+        })
     }
 }
 

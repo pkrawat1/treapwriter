@@ -929,7 +929,7 @@ fn raw_step(e: &Editor, cuts: &[(usize, usize, usize)], texts: &[String]) -> Cha
     if len > pos {
         sections.push(Section::Retain(len - pos));
     }
-    ChangeSet { sections }
+    sections.into()
 }
 
 proptest! {

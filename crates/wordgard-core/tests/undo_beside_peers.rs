@@ -254,9 +254,7 @@ fn cells_two_people_merge_at_once_keep_one_copy_of_their_text() {
                 n.settle();
                 once(&n);
             }
-            if undo_a_first {
-                assert_eq!(dump(&n.a), before, "{shape:?}");
-            }
+            assert_eq!(dump(&n.a), before, "{shape:?}, A undid first: {undo_a_first}");
             n.a.redo();
             n.b.redo();
             n.settle();

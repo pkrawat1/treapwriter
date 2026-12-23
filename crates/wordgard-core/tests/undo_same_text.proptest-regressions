@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 626019b1a401f512c89c219d329aa4d35063e4b8acbc2b9c7478d389fc1c9fdd # shrinks to deletes = [(15, 1), (3, 8), (6, 9)], order = 28315153150246912, presses = [(3, false, false), (0, false, true)]
+cc 20235b96b484e4160606a2bd5915742b28a2790bcad57e9e128cc51aecdfc528 # shrinks to deletes = [(0, 3), (0, 1), (0, 1)], order = 0, presses = [(2, false, false), (1, true, true), (0, false, false)]
+cc da71fb8bf1d68677960eea7aaa6b66a132e9e481079916c503585ace68805532 # shrinks to deletes = [(0, 10), (1, 1), (2, 1)], order = 0, presses = [(1, false, false), (0, true, false), (1, true, false), (3, false, false), (3, true, false), (3, false, true)]
+cc 81bca74299c2382b204cf8c2909de22861d8cf9226f102abbd802ff76ec91696 # shrinks to ranges = [(43376, 2), (18637, 4)], table = false, order = 0, first = 0, at_once = false

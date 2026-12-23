@@ -28,6 +28,8 @@ use crate::block::{
 use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{Batch, CollabClient, Sendable};
+use crate::names::{self, By, Named};
+use crate::rebase::{inserts, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
 use crate::history::{answers_in, Answer, Entry, History};
 use crate::marks::{mark_name, MarkAttrs, Marks};
@@ -616,6 +618,7 @@ impl Editor {
         self.authors = authors;
         self.blocks = blocks;
         self.clear_history();
+        self.history.dead().clear();
         self.history_rebased = false;
         self.remote_unbalanced = false;
         self.collab.reset(author);
@@ -774,7 +777,12 @@ impl Editor {
                 cache.revision = self.doc_revision;
             }
         }
-        ChangeSet { sections }
+        let applied = ChangeSet {
+            sections,
+            names: cs.names.clone(),
+        };
+        self.history.dead().apply(&applied);
+        applied
     }
 
     /// Keep a valid structure index in step with one `Replace` that
@@ -1278,17 +1286,6 @@ impl Editor {
         steps
     }
 
-    /// The texts deleted from right behind `[from, to)` before a local edit
-    /// deletes that. A peer's undo can bring one back, and by then its place
-    /// and the edit's are the same position.
-    fn deleted_behind(&self, from: usize, to: usize) -> Vec<String> {
-        if from >= to || !self.history_rebased {
-            return Vec::new();
-        }
-        let deleted = self.authors.deletions(to, to);
-        deleted.into_iter().map(|d| d.text).collect()
-    }
-
     /// The change that rebalances the doc's sentinels, or `None` when they
     /// already are: an unmatched close goes, text outside every block gets a
     /// paragraph of its own, opens still unmatched at the end are closed
@@ -1423,7 +1420,7 @@ impl Editor {
         if len > at {
             sections.push(Section::Retain(len - at));
         }
-        Some(ChangeSet { sections })
+        Some(sections.into())
     }
 
     /// One sentinel of the `structure_repair_in` scan. See `structure_repair`.
@@ -2390,7 +2387,6 @@ impl Editor {
         }
 
         let restore = self.deletion_restore_steps(from, to);
-        let behind = self.deleted_behind(from, to);
         let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
         let shape = EditShape {
             from,
@@ -2401,7 +2397,8 @@ impl Editor {
                 || self.doc.raw(from, to).contains(is_sentinel),
         };
 
-        let cs = ChangeSet::replace(self.doc.len(), from, to, &built);
+        let mut cs = ChangeSet::replace(self.doc.len(), from, to, &built);
+        self.collab.name_deleted(&mut cs);
         let applied = self.apply_change(&cs, author, true);
 
         // A no-op edit (empty insert at a caret) records nothing — an empty step
@@ -2423,7 +2420,7 @@ impl Editor {
         inv.fill_insert_author(author);
         let link = self.collab.next_replace_serial();
         self.history
-            .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &behind);
+            .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link);
 
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
@@ -2957,7 +2954,7 @@ impl Editor {
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
         let link = self.collab.next_replace_serial();
-        self.history.push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &[]);
+        self.history.push_undo_linked(Step::Replace(inv), self.collab.next_step(), link);
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
         self.local_author = author;
@@ -3077,7 +3074,7 @@ impl Editor {
         let mut unsent = self.unsent_done_by(group.iter());
         group.reverse();
         if self.history_rebased {
-            if let Some(swap) = self.lift_table_out_of_rows(&mut group) {
+            for swap in self.lift_table_out_of_rows(&mut group) {
                 self.history.swap_undo(swap);
                 unsent = None;
             }
@@ -3090,12 +3087,12 @@ impl Editor {
         let mut redo_steps = Vec::with_capacity(group.len());
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
-            let link = self.note_replay(&entry);
+            let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
             let worn = self.styles_to_redo(&entry.step);
-            redo_steps.extend(worn.into_iter().map(|s| Entry::from(s).taking_back(from, from)));
+            redo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let styles = self.styles_replaced(&entry.step);
-            let (c, redo_step) = self.apply_undo_step(entry.step);
+            let (c, redo_step) = self.apply_undo_step(entry.step, moves);
             caret.record(c, is_text);
             let mut redo = match styles {
                 Some(styles) => styles.into_iter().map(Entry::from).collect(),
@@ -3132,7 +3129,7 @@ impl Editor {
         let (id, mut group) = self.history.pop_redo()?;
         let mut unsent = self.unsent_done_by(group.iter().rev());
         if self.history_rebased {
-            if let Some(swap) = self.lift_table_out_of_rows(&mut group) {
+            for swap in self.lift_table_out_of_rows(&mut group) {
                 self.history.swap_redo(swap);
                 unsent = None;
             }
@@ -3145,12 +3142,12 @@ impl Editor {
         let mut undo_steps = Vec::with_capacity(group.len());
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
-            let link = self.note_replay(&entry);
+            let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
             let worn = self.styles_to_undo(&entry.step);
-            undo_steps.extend(worn.into_iter().map(|s| Entry::from(s).taking_back(from, from)));
+            undo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let step = self.with_styles_there(entry.step);
-            let (c, undo_step) = self.apply_redo_step(step);
+            let (c, undo_step) = self.apply_redo_step(step, moves);
             caret.record(c, is_text);
             let to = self.collab.next_step();
             undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
@@ -3175,19 +3172,32 @@ impl Editor {
     /// who had meanwhile deleted it or typed in it.
     fn take_back(&mut self, start: Option<u64>, replayed: &mut [Entry]) {
         let Some(start) = start else { return };
-        self.collab.take_back(start);
+        let renames = self.collab.take_back(start);
+        let next = self.collab.next_replace_serial();
+        self.history.dead().rename(&renames);
+        self.history.dead().forget_from(next);
         for entry in replayed {
+            if let Step::Replace(cs) = &mut entry.step {
+                let back = &mut cs.names.back;
+                renames.iter().for_each(|r| names::rename(back, r));
+                back.retain(|n| !matches!(n.by, By::Own(serial) if serial >= next));
+            }
             entry.link = None;
             entry.takes_back = None;
         }
     }
 
     /// Tell the collab client what the history step about to replay puts
-    /// back or moves, and return the serial its `Replace` will have.
-    fn note_replay(&mut self, entry: &Entry) -> Option<u64> {
-        if !matches!(entry.step, Step::Replace(_)) {
-            return None;
-        }
+    /// back or moves. Returns the serial its `Replace` will have, and the
+    /// names of the text it only moves.
+    fn note_replay(&mut self, entry: &Entry) -> (Option<u64>, Vec<Named>) {
+        let Step::Replace(cs) = &entry.step else {
+            return (None, Vec::new());
+        };
+        let moves = match inserts(cs) {
+            true => self.collab.moved_names(&entry.moved),
+            false => Vec::new(),
+        };
         let serial = self.collab.next_replace_serial();
         if let Some(earlier) = entry.link {
             self.collab.note_inverse(serial, earlier);
@@ -3195,8 +3205,7 @@ impl Editor {
         for half in &entry.moved {
             self.collab.note_moved(serial, half.clone());
         }
-        self.collab.note_beside(serial, entry.beside.clone());
-        Some(serial)
+        (Some(serial), moves)
     }
 
     /// The marks, kinds and attributes on the text `step`, a history step,
@@ -3376,7 +3385,7 @@ impl Editor {
     /// since left its place among another table's rows or cells takes it to
     /// just after that table, where [`Editor::insert_table`] would put a
     /// new one. `steps` are the entry's, in the order they are about to
-    /// apply. Returns what moved, in the document the entry would have left:
+    /// apply. Returns what moved, in turn, in the document the entry would have left:
     /// the entries below it are over that one, and have to follow.
     ///
     /// The place was between two blocks when the entry was recorded. A peer
@@ -3385,7 +3394,7 @@ impl Editor {
     /// repair that follows cannot tell the returning table's rows from the
     /// outer table's own: it hands them over, or drops them if they are
     /// blank.
-    fn lift_table_out_of_rows(&self, steps: &mut [Entry]) -> Option<Swap> {
+    fn lift_table_out_of_rows(&self, steps: &mut [Entry]) -> Vec<Swap> {
         let mut replaces = steps
             .iter()
             .enumerate()
@@ -3394,75 +3403,125 @@ impl Editor {
                 _ => None,
             });
         let (Some((at, cs)), None) = (replaces.next(), replaces.next()) else {
-            return None;
+            return Vec::new();
         };
-        let [Section::Retain(from), Section::Replace {
-            insert,
-            ins_len_u16,
-            del_len_u16: 0,
-            insert_spans,
-            ..
-        }, ..] = &cs.sections[..]
-        else {
-            return None;
+        // A table of which a peer has brought a part back already comes in
+        // several places around that. In another table's rows it cannot hold
+        // them, so all of it goes to one place.
+        let (mut text, mut len) = (String::new(), 0usize);
+        let mut spans = Some(Vec::new());
+        // Where each piece goes in, and how much is in before it.
+        let mut places: Vec<(usize, usize)> = Vec::new();
+        let mut end = 0usize;
+        for s in &cs.sections {
+            match s {
+                Section::Retain(n) => end += n,
+                Section::Replace {
+                    insert,
+                    ins_len_u16,
+                    del_len_u16: 0,
+                    insert_spans,
+                    ..
+                } => {
+                    places.push((end, len));
+                    text.push_str(insert);
+                    len += ins_len_u16;
+                    spans = spans.zip(insert_spans.as_ref()).map(|(mut all, more)| {
+                        all.extend_from_slice(more);
+                        all
+                    });
+                }
+                Section::Replace { .. } => return Vec::new(),
+            }
+        }
+        let (Some(&(from, _)), Some(&(last, _))) = (places.first(), places.last()) else {
+            return Vec::new();
         };
-        let (from, len) = (*from, *ins_len_u16);
+        let mut depth = 0i32;
+        let whole = text.chars().all(|c| {
+            depth += i32::from(c == SENTINEL_OPEN) - i32::from(c == SENTINEL_CLOSE);
+            depth >= 0
+        });
         let returns_table = |e: &Entry| matches!(e.step, Step::Block { open_pos, kind: TABLE, .. } if open_pos == from);
         if cs.len_before() != self.doc.len()
-            || !insert.starts_with(SENTINEL_OPEN)
+            || !text.starts_with(SENTINEL_OPEN)
             || !steps[at + 1..].iter().any(returns_table)
+            || (places.len() > 1 && !(whole && depth == 0))
         {
-            return None;
+            return Vec::new();
         }
-        let mut to = from;
-        while let Some((open, close)) = self.block_holding(to) {
-            if !matches!(self.blocks.kind_at(open), Some(TABLE | ROW)) {
-                break;
+        let out_of_rows = |mut to: usize| {
+            while let Some((open, close)) = self.block_holding(to) {
+                if !matches!(self.blocks.kind_at(open), Some(TABLE | ROW)) {
+                    break;
+                }
+                to = close + 1;
             }
-            to = close + 1;
+            to
+        };
+        if out_of_rows(from) == from {
+            return Vec::new();
         }
-        if to == from {
-            return None;
-        }
+        let to = out_of_rows(last);
         let mut sections = vec![
             Section::Retain(to),
             Section::Replace {
-                insert: insert.clone(),
+                insert: text,
                 ins_len_u16: len,
                 deleted: String::new(),
                 del_len_u16: 0,
                 deleted_spans: Vec::new(),
-                insert_spans: insert_spans.clone(),
+                insert_spans: spans,
             },
         ];
         if self.doc.len() > to {
             sections.push(Section::Retain(self.doc.len() - to));
         }
-        steps[at].step = Step::Replace(ChangeSet { sections });
+        let names = cs.names.clone();
         // The steps after it name places in the document the table was
         // going to leave: inside the table they move with it, and what lay
-        // between the old place and the new one is now before the table.
-        let swap = Swap {
-            from,
-            mid: from + len,
-            to: to + len,
-        };
+        // between the old place and the new one is now before the table. A
+        // piece at a time, what is there so far goes past the text up to the
+        // next.
+        let stops = places[1..].iter().copied().chain([(to, len)]);
+        let swaps: Vec<Swap> = places
+            .iter()
+            .zip(stops)
+            .map(|(&(here, _), (next, so_far))| Swap {
+                from: here,
+                mid: here + so_far,
+                to: next + so_far,
+            })
+            .filter(|swap| swap.mid < swap.to)
+            .collect();
+        steps[at].step = Step::Replace(ChangeSet { sections, names });
         for entry in &mut steps[at + 1..] {
+            let moved = |p: usize| swaps.iter().fold(p, |p, swap| swap.unit(p));
             match &mut entry.step {
                 Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
-                    *open_pos = swap.unit(*open_pos);
+                    *open_pos = moved(*open_pos);
                 }
                 Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
                     // By the last unit, so a range ending with the table
                     // does not end where the text after it went.
                     if *from < *to {
-                        (*from, *to) = (swap.unit(*from), swap.unit(*to - 1) + 1);
+                        (*from, *to) = (moved(*from), moved(*to - 1) + 1);
                     }
                 }
                 Step::Replace(_) => {}
             }
         }
-        Some(swap)
+        swaps
+    }
+
+    /// Make a change of a history step, and name what it deletes. `moves`
+    /// names what it puts back that another step of the entry has just taken
+    /// from elsewhere.
+    fn replay_change(&mut self, cs: &ChangeSet, moves: Vec<Named>) -> ChangeSet {
+        let mut cs = cs.clone();
+        self.collab.name_deleted(&mut cs);
+        names::overlay(&mut cs.names.back, moves);
+        self.apply_change(&cs, self.local_author, true)
     }
 
     /// Apply one popped undo-direction step (restoring prior state) and
@@ -3470,10 +3529,10 @@ impl Editor {
     /// step. Shared by `undo()`'s per-step loop. A `Replace` puts exactly
     /// one `Replace` on the unconfirmed list, which is what lets the caller
     /// link the step returned here to it.
-    fn apply_undo_step(&mut self, step: Step) -> (usize, Step) {
+    fn apply_undo_step(&mut self, step: Step, moves: Vec<Named>) -> (usize, Step) {
         match step {
             Step::Replace(inv) => {
-                let applied = self.apply_change(&inv, self.local_author, true);
+                let applied = self.replay_change(&inv, moves);
                 let caret = change_end_pos(&applied);
                 let mut redo_entry = applied.invert();
                 redo_entry.fill_insert_author(self.local_author);
@@ -3554,10 +3613,10 @@ impl Editor {
     /// Apply one popped redo-direction step (re-applying a change) and return
     /// the new caret position plus the corresponding undo-direction step.
     /// Shared by `redo()`'s per-step loop.
-    fn apply_redo_step(&mut self, step: Step) -> (usize, Step) {
+    fn apply_redo_step(&mut self, step: Step, moves: Vec<Named>) -> (usize, Step) {
         match step {
             Step::Replace(entry) => {
-                let applied = self.apply_change(&entry, self.local_author, true);
+                let applied = self.replay_change(&entry, moves);
                 let caret = change_end_pos(&applied);
                 let mut undo_entry = applied.invert();
                 undo_entry.fill_insert_author(self.local_author);
@@ -4404,15 +4463,26 @@ impl Editor {
         std::mem::take(&mut self.unanswered)
     }
 
-    fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
+    fn collab_receive_checked(
+        &mut self,
+        mut batch: Batch,
+        own: bool,
+        positions: &[usize],
+    ) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
-            self.collab.confirm(n);
+            let renames = self.collab.confirm(n);
             self.collab.version += n as u64;
+            self.history.confirmed(&renames, self.collab.first_replace_serial());
             self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
 
+        for (number, step) in (self.collab.version..).zip(&mut batch.changes) {
+            if let Step::Replace(cs) = step {
+                cs.number(number);
+            }
+        }
         self.collab.version += batch.changes.len() as u64;
         if batch.changes.is_empty() {
             self.stamp_block_splice((0, 0, 0));
@@ -4436,7 +4506,15 @@ impl Editor {
         // Rebase the local unconfirmed step-list against the remote step-list
         // (remote = authority, so local's insertion tie-break is `before=false`).
         let first_serial = self.collab.first_replace_serial();
-        let (r_applied, lost) = self.collab.rebase(&batch.changes);
+        let Rebased {
+            theirs: r_applied,
+            lost,
+            renames,
+            ..
+        } = self.collab.rebase(&batch.changes, self.history.dead());
+        // A delete of ours that found the text gone takes it once a peer has
+        // put it back.
+        may_unbalance |= self.collab.unconfirmed.iter().any(moves_sentinels);
         let scope = if had_unconfirmed {
             self.repair_scope(&r_applied)
         } else {
@@ -4471,11 +4549,11 @@ impl Editor {
             }
             applied.push(filled);
         }
-        // An undo entry whose step is still unconfirmed gives up the text
-        // this batch deleted too, or both sides' undo would bring it back.
-        self.history.rebase_over_lost(&applied, &|link| {
-            lost.get(usize::try_from(link.checked_sub(first_serial)?).ok()?)
-        });
+        // An undo entry whose step is still unconfirmed learns what this
+        // batch did to its text, which the batch as it applies here no
+        // longer shows.
+        let lost = |link: u64| lost.get(usize::try_from(link.checked_sub(first_serial)?).ok()?);
+        self.history.rebase_over_lost(&applied, &lost, &renames);
         self.history_rebased = true;
         may_unbalance |= applied.iter().any(moves_sentinels);
         let mut repaired = false;

@@ -1,0 +1,522 @@
+//! Text several people delete at once comes back once, whoever undoes, and in
+//! its place.
+
+use proptest::prelude::*;
+use wordgard_core::block::{CELL, H1, TABLE};
+use wordgard_core::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
+use wordgard_core::{AuthorId, CollabServer, Editor};
+
+/// People on one document, their server, and a clock.
+struct Room {
+    people: Vec<Editor>,
+    server: CollabServer,
+    time: f64,
+}
+
+fn author(i: usize) -> AuthorId {
+    i as AuthorId + 1
+}
+
+impl Room {
+    fn new(n: usize, initial: &str) -> Self {
+        let person = || {
+            let mut e = Editor::new();
+            e.load(initial, 99);
+            e
+        };
+        Room {
+            people: (0..n).map(|_| person()).collect(),
+            server: CollabServer::new(),
+            time: 0.0,
+        }
+    }
+
+    /// Later by more than any typing pause, so every edit is one undo press.
+    fn tick(&mut self) -> f64 {
+        self.time += 10_000.0;
+        self.time
+    }
+
+    fn sync(&mut self, i: usize) {
+        let me = &mut self.people[i];
+        loop {
+            for batch in self.server.changes_since(me.collab_version()) {
+                let own = batch.author == author(i);
+                me.collab_receive(batch, own, &[]);
+            }
+            let Some(s) = me.collab_sendable() else { return };
+            // As over the wire, where a name is a number.
+            let json = serde_json::to_string(&s.batch).unwrap();
+            let batch = serde_json::from_str(&json).unwrap();
+            self.server.try_receive(s.version, batch).unwrap();
+        }
+    }
+
+    /// Everyone's work goes out, that of the people `first` in that order
+    /// before the others'.
+    fn settle(&mut self, first: &[usize]) {
+        for &i in first {
+            self.sync(i);
+        }
+        for _ in 0..2 {
+            (0..self.people.len()).for_each(|i| self.sync(i));
+        }
+        let all: Vec<String> = self.people.iter().map(dump).collect();
+        assert!(all.iter().all(|d| *d == all[0]), "{all:#?}");
+        for e in &self.people {
+            assert_eq!(e.doc_hash(), self.people[0].doc_hash());
+            assert!(e.check_invariants() && e.tables_valid(), "{}", all[0]);
+        }
+    }
+
+    fn edit(&mut self, i: usize, from: usize, to: usize, text: &str) {
+        let t = self.tick();
+        self.people[i].apply_edit(from, to, text, author(i), t, None);
+    }
+
+    fn delete(&mut self, i: usize, text: &str) {
+        let from = at(&self.people[i], text);
+        self.edit(i, from, from + text.encode_utf16().count(), "");
+    }
+
+    fn undo_unsent(&mut self, i: usize) {
+        self.people[i].undo();
+    }
+
+    /// `i` undoes, and everyone hears of it.
+    fn undo(&mut self, i: usize) {
+        self.people[i].undo();
+        self.settle(&[i]);
+    }
+
+    fn redo(&mut self, i: usize) {
+        self.people[i].redo();
+        self.settle(&[i]);
+    }
+
+    /// Two people, and a table of `rows` rows with `texts` in its cells
+    /// between "bef" and "aft".
+    fn with_table(rows: usize, texts: &[&str]) -> Self {
+        let mut room = Room::new(2, "bef\naft");
+        let e = &mut room.people[0];
+        let p = at(e, "aft") - 1;
+        e.insert_table(p, rows, texts.len() / rows, author(0), 1.0);
+        for (i, text) in texts.iter().enumerate() {
+            let cell = opens(e, CELL)[i] + 2;
+            e.apply_edit(cell, cell, text, author(0), 1.0, None);
+        }
+        room.settle(&[]);
+        room.people.iter_mut().for_each(Editor::clear_history);
+        room
+    }
+
+    /// Each person makes their `change` to the table before hearing of the
+    /// other's.
+    fn on_tables(&mut self, change: impl Fn(&mut Editor, usize, AuthorId, usize) -> Option<usize>) {
+        for i in 0..self.people.len() {
+            let e = &mut self.people[i];
+            let table = opens(e, TABLE)[0];
+            assert!(change(e, table, author(i), i).is_some());
+        }
+    }
+
+    /// The text of a document that is one paragraph.
+    fn line(&self) -> String {
+        let e = &self.people[0];
+        e.text(1, e.len() - 1)
+    }
+
+    fn doc(&self) -> String {
+        dump(&self.people[0])
+    }
+}
+
+/// The doc with `(kind:` for each open token and `)` for each close.
+fn dump(e: &Editor) -> String {
+    let mut out = String::new();
+    let mut block = 0;
+    for c in e.text(0, e.len()).chars() {
+        match c {
+            SENTINEL_OPEN => {
+                out += &format!("({}:", e.block_kind(block));
+                block += 1;
+            }
+            SENTINEL_CLOSE => out.push(')'),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Open positions of every block of `kind`.
+fn opens(e: &Editor, kind: u8) -> Vec<usize> {
+    let blocks = e.blocks(0, e.block_count());
+    let of_kind = blocks.into_iter().filter(|b| b.kind == kind);
+    of_kind.map(|b| b.pos - 1).collect()
+}
+
+fn at(e: &Editor, needle: &str) -> usize {
+    let text = e.text(0, e.len());
+    let byte = text.find(needle).unwrap_or_else(|| panic!("no {needle:?} in {text:?}"));
+    text[..byte].encode_utf16().count()
+}
+
+/// The orders in which two people's work can reach the server.
+const ORDERS: [[usize; 2]; 2] = [[0, 1], [1, 0]];
+
+#[test]
+fn a_word_two_people_delete_comes_back_with_the_first_undo_and_only_once() {
+    for order in ORDERS {
+        for first in [0, 1] {
+            let mut room = Room::new(2, "one two three");
+            room.edit(1 - first, 14, 14, "!");
+            room.settle(&[]);
+            room.delete(0, " two");
+            room.delete(1, " two");
+            room.settle(&order);
+            assert_eq!(room.line(), "one three!");
+            room.undo(first);
+            assert_eq!(room.line(), "one two three!", "{order:?}, {first} undoes");
+            // The other's delete has nothing left to take back, so their undo
+            // is about what they did before.
+            room.undo(1 - first);
+            assert_eq!(room.line(), "one two three", "{order:?}, {first} undid first");
+        }
+    }
+}
+
+#[test]
+fn a_word_two_people_delete_is_there_once_when_both_undo_at_once() {
+    for order in ORDERS {
+        let mut room = Room::new(2, "one two three");
+        room.delete(0, " two");
+        room.delete(1, "two ");
+        room.settle(&order);
+        assert_eq!(room.line(), "onethree");
+        room.people.iter_mut().for_each(|e| {
+            e.undo();
+        });
+        room.settle(&order);
+        assert_eq!(room.line(), "one two three", "{order:?}");
+        room.people.iter_mut().for_each(|e| {
+            e.redo();
+        });
+        room.settle(&order);
+        assert_eq!(room.line(), "onethree", "{order:?}");
+        room.undo(0);
+        room.undo(1);
+        assert_eq!(room.line(), "one two three", "{order:?}");
+    }
+}
+
+/// Whoever undoes gets back all they deleted, also what somebody else had
+/// deleted first, around what is there by then.
+#[test]
+fn an_undo_brings_back_all_of_an_overlapping_delete() {
+    for order in ORDERS {
+        let mut room = Room::new(2, "abcdefgh");
+        room.delete(0, "bcde");
+        room.delete(1, "defg");
+        room.settle(&order);
+        assert_eq!(room.line(), "ah");
+        room.undo(1);
+        assert_eq!(room.line(), "adefgh", "{order:?}");
+        room.undo(0);
+        assert_eq!(room.line(), "abcdefgh", "{order:?}");
+        room.redo(1);
+        assert_eq!(room.line(), "abch", "{order:?}");
+        room.redo(0);
+        assert_eq!(room.line(), "ah", "{order:?}");
+
+        // One inside the other.
+        let mut room = Room::new(2, "abcdefgh");
+        room.delete(0, "bcdefg");
+        room.delete(1, "de");
+        room.settle(&order);
+        room.undo(1);
+        assert_eq!(room.line(), "adeh", "{order:?}");
+        room.undo(0);
+        assert_eq!(room.line(), "abcdefgh", "{order:?}");
+    }
+}
+
+/// Text that is back on the page has been deleted anew when it is redone, so
+/// it is for whoever did that to undo.
+#[test]
+fn a_redone_delete_belongs_to_who_redid_it() {
+    for order in ORDERS {
+        let mut room = Room::new(2, "one two three");
+        room.edit(0, 0, 0, ">");
+        room.settle(&[]);
+        room.delete(0, " two");
+        room.delete(1, " two");
+        room.settle(&order);
+        room.undo(1);
+        room.redo(1);
+        assert_eq!(room.line(), ">one three");
+        room.undo(0);
+        assert_eq!(room.line(), "one three", "{order:?}");
+        room.undo(1);
+        assert_eq!(room.line(), "one two three", "{order:?}");
+    }
+}
+
+/// An undo made before the other delete is known does not bring the text back
+/// over that delete, whichever of them the server hears of first.
+#[test]
+fn a_delete_stands_beside_an_undo_that_did_not_know_of_it() {
+    for order in ORDERS {
+        for sent in [false, true] {
+            let mut room = Room::new(2, "one two three");
+            room.delete(0, " two");
+            if sent {
+                // In the server's hands, and nobody has heard of it.
+                room.sync(0);
+            }
+            room.people[0].undo();
+            room.delete(1, " two");
+            room.settle(&order);
+            assert_eq!(room.line(), "one three", "{order:?}, sent {sent}");
+            room.undo(1);
+            assert_eq!(room.line(), "one two three", "{order:?}, sent {sent}");
+        }
+    }
+}
+
+/// A delete across paragraphs and one inside them: the joined text parts again
+/// around what is back already.
+#[test]
+fn a_join_undone_around_text_that_is_back_already() {
+    for order in ORDERS {
+        let mut room = Room::new(2, "abcd\nefgh\nijkl");
+        let before = room.doc();
+        let from = at(&room.people[0], "cd");
+        let to = at(&room.people[0], "kl");
+        room.edit(0, from, to, "");
+        room.delete(1, "fg");
+        room.settle(&order);
+        assert_eq!(room.doc(), "(0:abkl)");
+        room.undo(1);
+        assert_eq!(room.doc(), "(0:abfgkl)", "{order:?}");
+        room.undo(0);
+        assert_eq!(room.doc(), before, "{order:?}");
+    }
+}
+
+/// The paragraph around the word went first, so the word is in one of its own
+/// until that is undone as well, and the line it had to have is left empty.
+#[test]
+fn text_whose_block_a_peer_deleted_comes_back_by_itself() {
+    let mut room = Room::new(2, "abc\ndef\nghi");
+    let p = at(&room.people[0], "def");
+    room.people[0].set_block_kind(p, p, H1, author(0), 1.0);
+    room.settle(&[]);
+    room.edit(0, p - 1, p + 4, "");
+    room.delete(1, "ef");
+    room.settle(&[0, 1]);
+    assert_eq!(room.doc(), "(0:abc)(0:ghi)");
+    room.undo(1);
+    assert_eq!(room.doc(), "(0:abc)(0:ef)(0:ghi)");
+    room.undo(0);
+    assert_eq!(room.doc(), "(0:abc)(0:)(1:def)(0:ghi)");
+}
+
+/// A paragraph deleted by someone who had not heard that part of its text was
+/// back leaves that part a paragraph of its own.
+#[test]
+fn text_brought_back_in_a_paragraph_a_peer_deletes_keeps_a_paragraph() {
+    let mut room = Room::new(2, "ab\nghi jkl\nmn");
+    room.delete(0, "ghi");
+    room.sync(0);
+    room.sync(1);
+    room.undo_unsent(0);
+    let block = at(&room.people[0], "ghi") - 1;
+    room.edit(0, block, block + 9, "");
+    room.sync(0);
+    room.undo_unsent(0);
+    let block = at(&room.people[1], " jkl") - 1;
+    room.edit(1, block, block + 6, "");
+    room.settle(&[0, 1]);
+    assert_eq!(room.doc(), "(0:ab)(0:ghi)(0:mn)");
+    room.undo(1);
+    let doc = room.doc();
+    assert_eq!(doc.matches("ghi").count() + doc.matches(" jkl").count(), 2, "{doc}");
+}
+
+/// Undoing the delete of a row makes a table around it. The rest of the first
+/// table then goes beside that one, not into its cells.
+#[test]
+fn the_rest_of_a_table_comes_back_beside_the_rows_that_are_back() {
+    let mut room = Room::with_table(2, &["a", "b", "d", "e"]);
+    let table = opens(&room.people[0], TABLE)[0];
+    room.people[0].table_delete_row(table, 0, author(0), 2.0);
+    room.delete(0, "d");
+    room.people[1].table_delete(table, author(1), 2.0);
+    room.settle(&[0, 1]);
+    assert_eq!(room.doc(), "(0:bef)(0:aft)");
+    room.undo(0);
+    room.undo(0);
+    let rows = "(11:(12:(13:(0:a))(13:(0:b)))(12:(13:(0:d))(13:(0:))))";
+    assert_eq!(room.doc(), format!("(0:bef){rows}(0:aft)"));
+    room.undo(1);
+    assert_eq!(room.doc(), format!("(0:bef){rows}(11:(12:(13:(0:))(13:(0:e))))(0:aft)"));
+}
+
+#[test]
+fn a_table_two_people_change_alike_gets_its_shape_back_whoever_undoes_first() {
+    let row = |e: &mut Editor, t, who, _| e.table_delete_row(t, 0, who, 2.0);
+    let column = |e: &mut Editor, t, who, _| e.table_delete_column(t, 1, who, 2.0);
+    let across = |e: &mut Editor, t, who, _| e.table_merge_cells(t, 0, 0, 0, 1, who, 2.0);
+    let down = |e: &mut Editor, t, who, _| e.table_merge_cells(t, 0, 0, 1, 0, who, 2.0);
+    let all = |e: &mut Editor, t, who, _| e.table_merge_cells(t, 0, 0, 1, 1, who, 2.0);
+    // Merges that share no cell.
+    let rows = |e: &mut Editor, t, who, i| e.table_merge_cells(t, i, 0, i, 1, who, 2.0);
+    let columns = |e: &mut Editor, t, who, i| e.table_merge_cells(t, 0, i, 1, i, who, 2.0);
+    let whole = |e: &mut Editor, t, who, _| e.table_delete(t, who, 2.0);
+    type Change<'a> = (&'a str, &'a dyn Fn(&mut Editor, usize, AuthorId, usize) -> Option<usize>);
+    let changes: [Change; 8] = [
+        ("row", &row),
+        ("column", &column),
+        ("across", &across),
+        ("down", &down),
+        ("all", &all),
+        ("rows", &rows),
+        ("columns", &columns),
+        ("whole", &whole),
+    ];
+    for (name, change) in changes {
+        for order in ORDERS {
+            for first in [0, 1] {
+                let mut room = Room::with_table(2, &["A\u{1F600}", "B", "C", "D"]);
+                let before = room.doc();
+                room.on_tables(change);
+                room.settle(&order);
+                let after = room.doc();
+                let case = format!("{name}, {order:?}, {first} undoes first");
+                room.undo(first);
+                room.undo(1 - first);
+                assert_eq!(room.doc(), before, "{case}");
+                room.redo(1 - first);
+                room.redo(first);
+                assert_eq!(room.doc(), after, "{case}, redone");
+                room.undo(first);
+                room.undo(1 - first);
+                assert_eq!(room.doc(), before, "{case}, redone and undone");
+            }
+        }
+    }
+}
+
+proptest! {
+    /// In one paragraph there is always a place to go back to, so what is on
+    /// the page follows from who has undone what: each undo puts back
+    /// everything its delete covered that is not back yet, and a redo takes
+    /// that and nothing else.
+    #[test]
+    fn each_undo_puts_back_what_its_delete_covered(
+        deletes in prop::collection::vec((0usize..20, 1usize..12), 2..=4),
+        order in any::<u64>(),
+        presses in prop::collection::vec((0usize..4, any::<bool>(), any::<bool>()), 1..14),
+    ) {
+        const TEXT: &str = "abcdefghijklmnopqrst";
+        let n = deletes.len();
+        let mut room = Room::new(n, TEXT);
+        let mut order: Vec<(u64, usize)> =
+            (0..n).map(|i| (order.rotate_left(i as u32 * 16) & 0xffff, i)).collect();
+        order.sort_unstable();
+        let order: Vec<usize> = order.into_iter().map(|o| o.1).collect();
+        let mut there = [true; 20];
+        // Per person: what their undo or redo is about, and whether it is an
+        // undo that is next.
+        let mut held: Vec<(Vec<usize>, bool)> = Vec::new();
+        for (i, &(from, len)) in deletes.iter().enumerate() {
+            let to = (from + len).min(20);
+            room.edit(i, 1 + from, 1 + to, "");
+            there[from..to].fill(false);
+            held.push(((from..to).collect(), true));
+        }
+        room.settle(&order);
+        for (i, redo, with_next) in presses {
+            // Now and then two people press before hearing of each other.
+            let group = if with_next { vec![i % n, (i + 1) % n] } else { vec![i % n] };
+            let known = there;
+            for &i in &group {
+                let (units, undo_next) = &mut held[i];
+                if redo == *undo_next {
+                    continue;
+                }
+                if redo {
+                    room.people[i].redo();
+                    units.iter().for_each(|&u| there[u] = false);
+                } else {
+                    units.retain(|&u| !known[u]);
+                    room.people[i].undo();
+                    units.iter().for_each(|&u| there[u] = true);
+                }
+                *undo_next = !*undo_next;
+            }
+            room.settle(&group);
+            // What is back is for nobody else to put back, and what is gone
+            // for nobody else to take.
+            for (units, undo_next) in &mut held {
+                units.retain(|&u| there[u] != *undo_next);
+            }
+            let want: String = TEXT.chars().zip(there).filter(|c| c.1).map(|c| c.0).collect();
+            prop_assert_eq!(room.line(), want);
+        }
+    }
+
+    /// Whatever two people delete at once across paragraphs and cells, the
+    /// text is there once and in its order when all of it is undone.
+    #[test]
+    fn overlapping_deletes_of_blocks_come_back_once_and_in_order(
+        ranges in prop::collection::vec((any::<u16>(), 1usize..14), 2..=2),
+        table in any::<bool>(),
+        order in 0usize..2,
+        first in 0usize..2,
+        at_once in any::<bool>(),
+    ) {
+        let mut room = match table {
+            true => Room::with_table(2, &["ab", "cd", "ef", "gh"]),
+            false => Room::new(2, "ab\ncde\nfghi\njk"),
+        };
+        let letters = |doc: &str| -> String { doc.chars().filter(|c| c.is_alphabetic()).collect() };
+        let before = letters(&room.doc());
+        for (i, (from, len)) in ranges.into_iter().enumerate() {
+            let carets = carets(&room.people[i]);
+            let from = from as usize % carets.len();
+            let to = (from + len).min(carets.len() - 1);
+            room.edit(i, carets[from], carets[to], "");
+        }
+        room.settle(&ORDERS[order]);
+        if at_once {
+            room.people.iter_mut().for_each(|e| {
+            e.undo();
+        });
+            room.settle(&ORDERS[order]);
+        }
+        for i in [first, 1 - first] {
+            while room.people[i].can_undo() {
+                room.undo(i);
+            }
+        }
+        let after = letters(&room.doc());
+        if at_once {
+            let sorted = |s: String| {
+                let mut v: Vec<char> = s.chars().collect();
+                v.sort_unstable();
+                v
+            };
+            prop_assert_eq!(sorted(after), sorted(before));
+        } else {
+            prop_assert_eq!(after, before);
+        }
+    }
+}
+
+/// Every place in a text a caret can be at.
+fn carets(e: &Editor) -> Vec<usize> {
+    let blocks = e.blocks(0, e.block_count());
+    let texts = blocks.iter().filter(|b| !matches!(b.kind, 11..=13));
+    texts.flat_map(|b| (0..=b.text.len()).map(|off| b.pos + off)).collect()
+}

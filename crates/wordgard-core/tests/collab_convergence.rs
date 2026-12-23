@@ -679,17 +679,14 @@ fn overlapping_deletes_restore_each_character_once() {
     settle(&mut a, &mut b, &mut server);
     assert_eq!(paragraphs(&a), ["ah"]);
 
-    // A's delete reached the server whole; B's shrank to "fg".
+    // A's delete reached the server whole; B's shrank to "fg" there. B still
+    // deleted "defg", and gets that back.
     b.undo();
     settle(&mut a, &mut b, &mut server);
-    assert_eq!(paragraphs(&a), ["afgh"]);
+    assert_eq!(paragraphs(&a), ["adefgh"]);
     a.undo();
     settle(&mut a, &mut b, &mut server);
-    let mut units: Vec<u16> = paragraphs(&a)[0].encode_utf16().collect();
-    units.sort_unstable();
-    let mut want: Vec<u16> = "a\u{1F600}cdefgh".encode_utf16().collect();
-    want.sort_unstable();
-    assert_eq!(units, want, "{:?}", paragraphs(&a));
+    assert_eq!(paragraphs(&a), ["a\u{1F600}cdefgh"]);
     b.redo();
     settle(&mut a, &mut b, &mut server);
     assert_eq!(paragraphs(&a)[0].matches(['f', 'g']).count(), 0);
@@ -835,8 +832,8 @@ fn a_delete_undone_before_a_peers_delete_of_the_same_text_arrives_does_not_keep_
     settle(&mut a, &mut b, &mut server);
     assert_eq!(paragraphs(&a), ["hello \u{1F600}world"]);
 
-    // Undone and redone before it arrives: A's delete is the one in place
-    // on A, and still only B's undo brings the text back.
+    // Undone and redone before it arrives: A's delete is in place again, and
+    // either undo brings the text back.
     let (mut a, mut b, mut server) = two("hello world");
     let from = at(&a, " world", 0);
     a.apply_edit(from, from + 6, "", 1, 1.0, None);
@@ -846,10 +843,10 @@ fn a_delete_undone_before_a_peers_delete_of_the_same_text_arrives_does_not_keep_
     sync(&mut b, &mut server, 2);
     settle(&mut a, &mut b, &mut server);
     assert_eq!(paragraphs(&a), ["hello"]);
-    assert_eq!(a.undo(), None);
-    b.undo();
+    a.undo();
     settle(&mut a, &mut b, &mut server);
     assert_eq!(paragraphs(&a), ["hello world"]);
+    assert_eq!(b.undo(), None);
 
     // An overlap: A's undo keeps the part only A deleted.
     let (mut a, mut b, mut server) = two("abcdefgh");

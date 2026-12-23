@@ -712,7 +712,7 @@ mod tests {
         if d.len() > to {
             sections.push(Section::Retain(d.len() - to));
         }
-        Step::Replace(ChangeSet { sections })
+        Step::Replace(sections.into())
     }
 
     fn opens(d: &Doc) -> Vec<usize> {

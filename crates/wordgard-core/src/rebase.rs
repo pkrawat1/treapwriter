@@ -4,8 +4,9 @@
 //! Mapping one step over another ([`Step::map`]) keeps every replica on the
 //! same document, but some of what it drops matters later:
 //!
-//! - text both sides deleted. Our step shrinks by it, and an undo entry that
-//!   puts the whole of it back would bring it back beside the peer's undo.
+//! - text both sides deleted. Our step shrinks by it, and then two undo
+//!   entries would each put the whole of it back. Both know it by the same
+//!   names (see [`crate::names`]), and the one that comes second leaves it.
 //! - a mark, kind or attribute a peer set on text we deleted. It falls away
 //!   with the text, which would then come back without it.
 //! - text an op moves, as a merge moves a cell's paragraphs, which travels as
@@ -16,9 +17,9 @@
 //! [`rebase_unconfirmed`] settles these for the steps on the way to the
 //! server and reports the rest per `Replace`, for [`crate::history`].
 
-use std::hash::{Hash, Hasher};
-
-use crate::change::{slice_spans, AuthorId, ChangeSet, Section};
+use crate::change::{inside_image, slice_spans, whole_chars, AuthorId, ChangeSet, Section};
+use crate::dead::{Dead, Order};
+use crate::names::{self, By, Named, Rename};
 use crate::step::{map_over_list, Step};
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 
@@ -40,36 +41,9 @@ pub struct Moved {
 /// Units of moved texts: `(id, from, to)`.
 pub(crate) type Units = Vec<(u64, usize, usize)>;
 
-/// Text a peer deleted in one piece around the place a change inserts at:
-/// `before` units of it were in front of that place, the rest behind. The
-/// text itself is known by its hash, since an undo entry may outlive many deletes
-/// of whole documents.
-#[derive(Clone, Copy, Debug)]
-pub struct Neighbours {
-    before: usize,
-    text: u64,
-}
-
-impl Neighbours {
-    /// `text`, deleted from right behind the place.
-    pub fn behind(text: &str) -> Self {
-        Neighbours {
-            before: 0,
-            text: text_hash(text),
-        }
-    }
-}
-
-/// Neighbours a change keeps. A peer who holds Delete makes one per unit.
-const NEIGHBOURS_KEPT: usize = 256;
-
 /// What a peer's batch did to the text one unconfirmed `Replace` deleted.
-/// Ranges are in that text as it was before the rebase, every section's laid
-/// end to end.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lost {
-    /// What the peer deleted too.
-    pub cut: Ranges,
     /// What the peer restyled.
     pub restyled: Vec<Restyle>,
     /// The peer's batch made the same change to the whole document, and this
@@ -81,12 +55,23 @@ pub struct Lost {
     pub rewritten: bool,
 }
 
-/// `step`, a mark, kind or attribute, set on `[from, to)` of a text.
+/// `step`, a mark, kind or attribute, set on the deleted text named `of`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Restyle {
-    pub from: usize,
-    pub to: usize,
+    pub of: Vec<Named>,
     pub step: Step,
+}
+
+/// What [`rebase_unconfirmed`] comes to.
+pub struct Rebased {
+    /// Our steps after the peer's batch.
+    pub ours: Vec<Step>,
+    /// The peer's batch after our steps.
+    pub theirs: Vec<Step>,
+    /// Per `Replace` of ours.
+    pub lost: Vec<Lost>,
+    /// The new names, in turn, of text our steps deleted.
+    pub renames: Vec<Rename>,
 }
 
 /// Which way a history step runs: an undo step restores the `prev` it
@@ -133,32 +118,32 @@ pub(crate) fn styled(step: &Step, from: usize, to: usize, form: Form) -> Step {
 }
 
 /// Rebase a client's unconfirmed steps `a` over a peer's batch `b`, which the
-/// server put first. Returns `(a', b', lost)`: `a'` applies after `b`, `b'`
-/// applies after `a`, and `lost` has one entry per `Replace` of `a`.
+/// server put first and whose steps have their numbers
+/// ([`ChangeSet::number`]). `first` is the serial of the first `Replace` of
+/// `a`.
+///
+/// Text `a` put back that `b`'s author deleted, not knowing it had been
+/// away, goes: their delete stands and the two steps of `a` came to nothing.
+/// The other way round, text `b` puts back that `a` had deleted as well is
+/// deleted by that step of `a` after all. Text both put back is there once.
 ///
 /// `inverses` pairs a `Replace` of `a` with the earlier one it undoes or
-/// redoes, both counted among `a`'s `Replace` steps: its inserted text is
-/// the earlier step's deleted text, put back. `moved` says the same of the
-/// two halves of a move, per `Replace`, and is brought up to date. Where `b`
-/// deleted that text too, the pair is not the nothing it looks like. Mapped
-/// as plain steps the earlier one shrinks to what `b` left and the later one
-/// puts all of it back, as new text `b`'s author never deleted, and their
-/// undo then brings a second copy. So the later step puts back only what the
-/// earlier one still deletes, and `b`'s delete of the rest moves onto the
-/// copy this side already put back. A mark, kind or attribute `b` set on the
-/// text moves onto that copy too, as one more step of `a'`, since at the
-/// server the copy is new text.
+/// redoes, both counted among `a`'s `Replace` steps. `moved` has the halves of
+/// the moves each `Replace` makes, and is brought up to date. A mark, kind or
+/// attribute `b` set on text that `a` deleted and put back moves onto the copy
+/// put back, as one more step of `a`, since at the server the copy is new
+/// text.
 ///
-/// `beside` has, for each `Replace` that puts deleted text back, what peers
-/// deleted next to it. When `b` puts that back in turn, the two go in the
-/// order they had, which the server's order says nothing about.
+/// Where both put deleted text back in one place, `dead` knows the order it
+/// had, which the server's order says nothing about. It gets the new names.
 pub fn rebase_unconfirmed(
     a: &[Step],
     b: &[Step],
+    first: u64,
     inverses: &[(usize, usize)],
     moved: &mut [Vec<Moved>],
-    beside: &mut [Option<Vec<Neighbours>>],
-) -> (Vec<Step>, Vec<Step>, Vec<Lost>) {
+    dead: &mut Dead,
+) -> Rebased {
     let replaces = a.iter().filter(|s| matches!(s, Step::Replace(_))).count();
     debug_assert_eq!(moved.len(), replaces);
     let mut undoes: Vec<Option<usize>> = vec![None; replaces];
@@ -168,22 +153,34 @@ pub fn rebase_unconfirmed(
         }
     }
     let mut lost: Vec<Lost> = vec![Lost::default(); replaces];
-    // Per `Replace` that lost any: the length of its deleted text and the
-    // ranges of it the step still deletes, which laid end to end are the
-    // deleted text of its current form.
-    let mut kept: Vec<Option<(usize, Ranges)>> = vec![None; replaces];
-    // What a peer took out of an image the step deletes, and so did not
-    // delete the image itself.
-    let mut spared: Vec<Ranges> = vec![Ranges::new(); replaces];
+    let mut renames: Vec<Rename> = Vec::new();
+    let returned: Vec<(usize, Named)> = b
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, text_change(s)?)))
+        .flat_map(|(i, cs)| cs.names.back.iter().map(move |n| (i, *n)))
+        .collect();
     let mut a_cur = a.to_vec();
     let mut b_out = Vec::with_capacity(b.len());
-    for b_step in b {
+    for (b_at, b_step) in b.iter().enumerate() {
+        // Text the same batch puts back, here or somewhere else, was never
+        // meant to go.
+        let kept: Vec<Named> = returned.iter().filter(|r| r.0 > b_at).map(|r| r.1).collect();
+        // What `b`'s author wanted gone.
+        let mut unwanted: Vec<Named> = Vec::new();
+        if let Step::Replace(cs) = b_step {
+            unwanted.extend(&cs.names.gone);
+            names::forget(&mut unwanted, &kept);
+            let mut also = cs.names.also.clone();
+            names::forget_also(&mut also, &kept);
+            unwanted.extend(also);
+        }
+        let known = renames.len();
         // What the `b` step in hand did to the text of the `Replace` steps
-        // it has passed, by step and by moved unit.
-        let mut cuts: Vec<(usize, Ranges)> = Vec::new();
+        // it has passed, by moved unit.
         let mut cut_units: Units = Vec::new();
-        let mut styles: Vec<(usize, Restyle)> = Vec::new();
-        let mut style_units: Vec<(u64, Restyle)> = Vec::new();
+        let mut styles: Vec<Restyle> = Vec::new();
+        let mut style_units: Vec<(u64, usize, usize, Step)> = Vec::new();
         // Styles to set on text just put back, once the steps that restore
         // what it had when it was deleted are through.
         let mut held: Vec<Step> = Vec::new();
@@ -192,7 +189,7 @@ pub fn rebase_unconfirmed(
         // One source step stays one `Replace` or a set of the others as it
         // passes the list, so no inner ladder is needed.
         let mut over = vec![b_step.clone()];
-        let mut a_next = Vec::with_capacity(a_cur.len());
+        let mut a_next: Vec<Step> = Vec::with_capacity(a_cur.len());
         let mut ordinal = 0usize;
         for l in &a_cur {
             let Step::Replace(l_cs) = l else {
@@ -204,6 +201,15 @@ pub fn rebase_unconfirmed(
             over.append(&mut held);
             let n = ordinal;
             ordinal += 1;
+            let mut l_cs = std::borrow::Cow::Borrowed(l_cs);
+            if !l_cs.names.back.is_empty() {
+                if renames.len() > known {
+                    let back = &mut l_cs.to_mut().names.back;
+                    renames[known..].iter().for_each(|r| names::rename(back, r));
+                }
+                take_back_also(&mut a_next, &l_cs.names.back);
+            }
+            let l_cs = l_cs.as_ref();
 
             if let [Step::Replace(o_cs)] = over.as_slice() {
                 if same_rewrite(l_cs, o_cs) {
@@ -215,48 +221,84 @@ pub fn rebase_unconfirmed(
                 }
                 let rewrites = l_cs.rewrites_in_deleted_images(o_cs);
                 let both = gone_with(l_cs, o_cs, &rewrites);
-                let mut cut: Ranges = undoes[n]
-                    .and_then(|earlier| cuts.iter().find(|(i, _)| *i == earlier))
-                    .map(|(_, cut)| cut.clone())
-                    .unwrap_or_default();
+                let mut cut = put_back_in_vain(l_cs, &unwanted);
                 if inserts(l_cs) {
                     cut = union(cut, places(&moved[n], &cut_units));
                     let swallowed = insertion_point(l_cs).is_some_and(|p| swallows(o_cs, p));
                     cut = whole_if_spent(l_cs, &moved[n], cut, swallowed);
                 }
+                let also = both_named(l_cs, o_cs, &rewrites);
+                for (own, theirs) in &also {
+                    let r = Rename {
+                        from: own.by,
+                        unit: own.unit,
+                        len: own.len,
+                        to: theirs.by,
+                        to_unit: theirs.unit,
+                    };
+                    dead.rename(&[r]);
+                    renames.push(r);
+                }
                 if !both.is_empty() || !rewrites.is_empty() {
-                    let (_, left) = kept[n].get_or_insert_with(|| {
-                        let total = deleted_len(l_cs);
-                        (total, vec![(0, total)])
-                    });
-                    for &(from, to, put) in rewrites.iter().rev() {
-                        spared[n].extend(unlaid(left, &[(from, to)]));
-                        let after = unlaid(left, &[(to, usize::MAX)]);
-                        *left = unlaid(left, &[(0, from)]);
-                        left.push((NOT_OURS, NOT_OURS + put));
-                        left.extend(after);
+                    let mut meant = both.clone();
+                    if !moved[n].is_empty() && !kept.is_empty() {
+                        let on = also.iter().filter(|(_, t)| !names::common(&[*t], &kept).is_empty());
+                        let on: Ranges = on.map(|(own, _)| (own.at, own.at + own.len)).collect();
+                        meant = without(&both, &on);
                     }
-                    *left = without_ranges(left, &both_after(&both, &rewrites));
-                    cut_units.extend(take_out(&mut moved[n], &both));
+                    cut_units.extend(meant.iter().flat_map(|r| units_in(&moved[n], r.0, r.1)));
+                    take_out(&mut moved[n], &both);
                     respace(&mut moved[n], &both, &rewrites);
                     if !rewrites.is_empty() {
                         lost[n].rewritten = true;
                         undoes.iter_mut().filter(|e| **e == Some(n)).for_each(|e| *e = None);
                     }
-                    if !both.is_empty() {
-                        cuts.push((n, both));
+                }
+                take_out(&mut moved[n], &cut);
+
+                let (l_less, l_drop) = l_cs.without_inserted(&cut);
+                let text = o_cs.inserted_text();
+                let again: Vec<_> = names::common(&o_cs.names.back, &l_cs.names.also)
+                    .into_iter()
+                    .filter(|&(at, _, len)| whole_chars(&text, at, at + len))
+                    .collect();
+                let ranges: Ranges = again.iter().map(|&(at, _, len)| (at, at + len)).collect();
+                let (o_less, mut o_drop) = o_cs.without_inserted(&union(ranges, Ranges::new()));
+                let mut met = meet(&l_less, &o_less, dead);
+                let ours = By::Own(first + n as u64);
+                for &(at, unit, len) in &again {
+                    for from in names::slice(&o_cs.names.back, at, at + len) {
+                        let r = Rename {
+                            from: from.by,
+                            unit: from.unit,
+                            len: from.len,
+                            to: ours,
+                            to_unit: unit + from.at,
+                        };
+                        names::rename(&mut o_drop.names.gone, &r);
+                        dead.rename(&[r]);
+                        renames.push(r);
                     }
                 }
-                if !cut.is_empty() {
-                    take_out(&mut moved[n], &cut);
-                    let (less, again) = l_cs.without_inserted(&cut);
-                    a_next.push(Step::Replace(less.map(o_cs, false)));
-                    // Over the document `l` left: the text it should not
-                    // have put back goes, then `b` as after the smaller `l`.
-                    let after = again.compose(&o_cs.map(&less, true));
-                    over = vec![Step::Replace(after)];
-                    continue;
+                if !again.is_empty() {
+                    names::forget_also(&mut met.ours.names.also, &o_cs.names.back);
+                    met.ours = o_drop.compose(&met.ours);
                 }
+                if !cut.is_empty() {
+                    // Over the document `l` left: the text it should not have
+                    // put back goes, then `b` as after the smaller `l`.
+                    met.theirs = l_drop.compose(&met.theirs);
+                }
+                if !l_cs.names.mute {
+                    let also = also.into_iter().map(|(own, theirs)| Named { at: own.unit, ..theirs });
+                    met.ours.names.also.extend(also);
+                }
+                if let Some(same) = met.same {
+                    take_out(&mut moved[n], &same);
+                }
+                a_next.push(Step::Replace(met.ours));
+                over = vec![Step::Replace(met.theirs)];
+                continue;
             } else if over.is_empty() && undone(repeated, undoes[n], l_cs, b_step, &a_cur) {
                 // Both took the same change back out of the picture: `b`'s
                 // stands and ours never was.
@@ -274,51 +316,39 @@ pub fn rebase_unconfirmed(
                 over = vec![b_step.clone()];
                 continue;
             } else {
-                let mut back: Vec<Restyle> = Vec::new();
-                if let Some(earlier) = undoes[n] {
-                    let of = styles.iter().filter(|(i, _)| *i == earlier);
-                    back.extend(of.map(|(_, s)| s.clone()));
+                let mut back: Vec<(Ranges, &Step)> = Vec::new();
+                for s in &styles {
+                    let put = names::common(&l_cs.names.back, &s.of);
+                    let put: Ranges = put.into_iter().map(|(at, _, len)| (at, at + len)).collect();
+                    if !put.is_empty() {
+                        back.push((put, &s.step));
+                    }
                 }
                 if back.is_empty() && inserts(l_cs) {
-                    back.extend(style_units.iter().flat_map(|(id, s)| {
-                        places(&moved[n], &[(*id, s.from, s.to)])
-                            .into_iter()
-                            .map(|(from, to)| Restyle { from, to, step: s.step.clone() })
-                    }));
+                    for (id, from, to, step) in &style_units {
+                        back.push((places(&moved[n], &[(*id, *from, *to)]), step));
+                    }
                 }
-                for s in &back {
-                    for (from, to) in inserted_places(l_cs, s.from, s.to) {
-                        held.push(styled(&s.step, from, to, Form::Forward));
+                for (ranges, step) in back {
+                    for (from, to) in ranges {
+                        for (from, to) in inserted_places(l_cs, from, to) {
+                            held.push(styled(step, from, to, Form::Forward));
+                        }
                     }
                 }
                 for o in &over {
                     let (from, to) = span(o);
                     for (from, to) in deleted_pieces(l_cs, from, to) {
-                        let as_found = kept[n]
-                            .as_ref()
-                            .map_or(vec![(from, to)], |(_, left)| unlaid(left, &[(from, to)]));
-                        let ours = as_found.into_iter().filter(|r| r.0 < NOT_OURS);
-                        lost[n].restyled.extend(ours.map(|(from, to)| Restyle {
-                            from,
-                            to,
+                        let restyle = Restyle {
+                            of: names::slice(&l_cs.names.gone, from, to),
                             step: o.clone(),
-                        }));
-                        style_units.extend(units_in(&moved[n], from, to).into_iter().map(
-                            |(id, from, to)| (id, Restyle { from, to, step: o.clone() }),
-                        ));
-                        styles.push((n, Restyle { from, to, step: o.clone() }));
+                        };
+                        for (id, from, to) in units_in(&moved[n], from, to) {
+                            style_units.push((id, from, to, o.clone()));
+                        }
+                        lost[n].restyled.push(restyle.clone());
+                        styles.push(restyle);
                     }
-                }
-            }
-            if let ([Step::Replace(o_cs)], Some(known)) = (over.as_slice(), &mut beside[n]) {
-                let place = insertion_point(l_cs);
-                if let Some((section, before)) = place.and_then(|p| returned_at(o_cs, p, known)) {
-                    let (first, rest) = split_insert(o_cs, section, before);
-                    let between = l_cs.map(&first, false);
-                    a_next.push(Step::Replace(between.map(&rest, true)));
-                    let after = first.map(l_cs, true).compose(&rest.map(&between, false));
-                    over = vec![Step::Replace(after)];
-                    continue;
                 }
             }
             a_next.extend(map_over_list(l.clone(), &over, false));
@@ -329,25 +359,160 @@ pub fn rebase_unconfirmed(
         over.append(&mut held);
         a_cur = a_next;
         b_out.extend(over);
-    }
-    for ((lost, kept), spared) in lost.iter_mut().zip(kept).zip(spared) {
-        if let Some((total, mut left)) = kept {
-            left.retain(|r| r.0 < NOT_OURS);
-            let cut = complement(&left, total);
-            let has = |at: usize| cut.iter().any(|r| r.0 <= at && at < r.1);
-            // An image went whole when what is around the spared part did.
-            let still = spared.into_iter().filter(|r| {
-                r.0 < NOT_OURS && ((r.0 > 0 && !has(r.0 - 1)) || (r.1 < total && !has(r.1)))
-            });
-            lost.cut = without(&cut, &still.collect::<Vec<_>>());
+        for r in &renames[known..] {
+            let restyled = lost.iter_mut().flat_map(|l| &mut l.restyled);
+            restyled.for_each(|s| names::rename(&mut s.of, r));
         }
     }
-    (a_cur, b_out, lost)
+    Rebased {
+        ours: a_cur,
+        theirs: b_out,
+        lost,
+        renames,
+    }
 }
 
-/// Where [`rebase_unconfirmed`] puts text a peer wrote among the ranges of
-/// the text a step used to delete: past any of that.
-const NOT_OURS: usize = usize::MAX / 2;
+/// Take what `back` names, text put back, off what the steps before it say
+/// their author deleted too.
+pub(crate) fn take_back_also(steps: &mut [Step], back: &[Named]) {
+    for s in steps {
+        if let Step::Replace(cs) = s {
+            names::forget_also(&mut cs.names.also, back);
+        }
+    }
+}
+
+/// What of the text `cs` puts back is in `dead`, as ranges in what it inserts.
+fn put_back_in_vain(cs: &ChangeSet, dead: &[Named]) -> Ranges {
+    let found = names::common(&cs.names.back, dead);
+    if found.is_empty() {
+        return Ranges::new();
+    }
+    let text = cs.inserted_text();
+    let ranges = found.into_iter().map(|(at, _, len)| (at, at + len));
+    let ranges = ranges.filter(|&(from, to)| whole_chars(&text, from, to)).collect();
+    glue(union(ranges, Ranges::new()), &text)
+}
+
+/// `ranges` of `text`, and what is between two of them in the source of an
+/// image.
+fn glue(ranges: Ranges, text: &[u16]) -> Ranges {
+    if ranges.len() < 2 {
+        return ranges;
+    }
+    let text = String::from_utf16_lossy(text);
+    names::glued(ranges, |from, to| inside_image(&text, from, to))
+}
+
+/// The names in `l`'s deleted text, where they are in it, and in `o`'s of
+/// each unit both delete.
+fn both_named(l: &ChangeSet, o: &ChangeSet, rewrites: &[(usize, usize, usize)]) -> Vec<(Named, Named)> {
+    let mut out = Vec::new();
+    if l.names.gone.is_empty() || o.names.gone.is_empty() {
+        return out;
+    }
+    let spared: Ranges = rewrites.iter().map(|r| (r.0, r.1)).collect();
+    for (here, there, len) in l.deleted_with(o) {
+        for (from, to) in without(&[(here, here + len)], &spared) {
+            for own in names::slice(&l.names.gone, from, to) {
+                let at = there + from - here + own.at;
+                for theirs in names::slice(&o.names.gone, at, at + own.len) {
+                    let own = Named {
+                        unit: own.unit + theirs.at,
+                        at: from + own.at + theirs.at,
+                        len: theirs.len,
+                        ..own
+                    };
+                    out.push((own, theirs));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Two changes to one document, each as it is after the other.
+pub(crate) struct Met {
+    pub ours: ChangeSet,
+    pub theirs: ChangeSet,
+    /// What of the text `ours` put back the other did too, as ranges in what
+    /// it used to insert.
+    pub same: Option<Ranges>,
+}
+
+/// `l` after `o` and `o` after `l`, where `o` counts as first. Text both put
+/// back is there once, and text they put in one place goes in the order it
+/// had, as far as `dead` knows it.
+pub(crate) fn meet(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> Met {
+    let (here, there) = put_back_by_both(l, o);
+    if here.is_empty() {
+        let (ours, theirs) = meet_apart(l, o, dead);
+        return Met {
+            ours,
+            theirs,
+            same: None,
+        };
+    }
+    let (both, l_rest) = l.split_off(&here);
+    let (too, o_rest) = o.split_off(&there);
+    // The same text in the same place: it stays, and what names a place
+    // inside it goes on doing so.
+    if both == too {
+        return Met {
+            ours: l_rest.map(&o_rest, false),
+            theirs: o_rest.map(&l_rest, true),
+            same: Some(here),
+        };
+    }
+    let (less, drop) = l.without_inserted(&here);
+    let (ours, theirs) = meet_apart(&less, o, dead);
+    Met {
+        ours,
+        theirs: drop.compose(&theirs),
+        same: Some(here),
+    }
+}
+
+fn meet_apart(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> (ChangeSet, ChangeSet) {
+    match order_at(l, o, dead) {
+        None => (l.map(o, false), o.map(l, true)),
+        Some((at, Order::SplitTheirs(before))) => {
+            let (first, rest) = split_insert(o, at.1, before);
+            let (ours, theirs) = meet_apart(l, &first, dead);
+            let after = rest.map(&ours, false);
+            (ours.map(&rest, true), theirs.compose(&after))
+        }
+        Some((at, Order::SplitOurs(before))) => {
+            let (first, rest) = split_insert(l, at.0, before);
+            let (ours, theirs) = meet_apart(&first, o, dead);
+            let (after, theirs) = meet_apart(&rest, &theirs, dead);
+            (ours.compose(&after), theirs)
+        }
+    }
+}
+
+/// The deleted text both put back, as ranges in what each inserts.
+fn put_back_by_both(l: &ChangeSet, o: &ChangeSet) -> (Ranges, Ranges) {
+    let found = names::common(&l.names.back, &o.names.back);
+    if found.is_empty() {
+        return Default::default();
+    }
+    let (ours, theirs) = (l.inserted_text(), o.inserted_text());
+    let same: Vec<_> = found
+        .into_iter()
+        .filter(|&(here, there, len)| {
+            let there = theirs.get(there..there + len);
+            whole_chars(&ours, here, here + len) && there == ours.get(here..here + len)
+        })
+        .collect();
+    let here = same.iter().map(|&(here, _, len)| (here, here + len)).collect();
+    let there = same.iter().map(|&(_, there, len)| (there, there + len)).collect();
+    let end = Ranges::new;
+    (
+        glue(union(here, end()), &ours),
+        glue(union(there, end()), &theirs),
+    )
+}
 
 /// What of the text `l` deletes `o` took away too. An image `o` only gave
 /// another address, alt text or size (`rewrites`, see
@@ -355,15 +520,6 @@ const NOT_OURS: usize = usize::MAX / 2;
 pub(crate) fn gone_with(l: &ChangeSet, o: &ChangeSet, rewrites: &[(usize, usize, usize)]) -> Ranges {
     let spared: Ranges = rewrites.iter().map(|r| (r.0, r.1)).collect();
     without(&l.deleted_by_both(o), &spared)
-}
-
-/// `both`, ranges of a deleted text, where they are once `rewrites` are made.
-fn both_after(both: &[(usize, usize)], rewrites: &[(usize, usize, usize)]) -> Ranges {
-    let at = |p: usize| {
-        let before = rewrites.iter().filter(|r| r.1 <= p);
-        before.fold(p, |at, r| at + r.2 - (r.1 - r.0))
-    };
-    both.iter().map(|&(from, to)| (at(from), at(from) + to - from)).collect()
 }
 
 /// Move what is noted of a deleted text, `both` already out of it, along with
@@ -397,7 +553,7 @@ pub(crate) fn respace(moved: &mut Vec<Moved>, both: &[(usize, usize)], rewrites:
 }
 
 /// `ranges` without the parts in `cuts`, all of one text.
-fn without(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
+pub(crate) fn without(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
     let mut out = Ranges::new();
     for &(from, to) in ranges {
         let mut at = from;
@@ -456,9 +612,15 @@ fn undone(
 }
 
 fn unchanged(len: usize) -> Step {
-    Step::Replace(ChangeSet {
-        sections: if len == 0 { vec![] } else { vec![Section::Retain(len)] },
-    })
+    let sections = if len == 0 { vec![] } else { vec![Section::Retain(len)] };
+    Step::Replace(sections.into())
+}
+
+pub(crate) fn text_change(step: &Step) -> Option<&ChangeSet> {
+    match step {
+        Step::Replace(cs) => Some(cs),
+        _ => None,
+    }
 }
 
 pub(crate) fn inserts(cs: &ChangeSet) -> bool {
@@ -505,53 +667,66 @@ pub(crate) fn swallows(over: &ChangeSet, p: usize) -> bool {
     false
 }
 
-/// See how `o` changes what is around the gap `p` a change inserts
-/// at. When it puts
-/// back text an earlier delete took from both sides of `p`, or from behind
-/// it, returns the section that does and how much of its text belongs in
-/// front of the change's. When it deletes there, remembers that.
-pub(crate) fn returned_at(o: &ChangeSet, p: usize, beside: &mut Vec<Neighbours>) -> Option<(usize, usize)> {
-    let mut at = 0usize;
-    for (i, s) in o.sections.iter().enumerate() {
-        if at > p {
-            break;
-        }
+/// Where `l` and `o` put deleted text back in one place, the section of each
+/// that does and how the two texts go together, if `dead` knows better than
+/// that `o`'s is first. One place at a time: with the text split there, what is
+/// left has no such place or a next one.
+pub(crate) fn order_at(
+    l: &ChangeSet,
+    o: &ChangeSet,
+    dead: &Dead,
+) -> Option<((usize, usize), Order)> {
+    if l.names.back.is_empty() || o.names.back.is_empty() {
+        return None;
+    }
+    let theirs = put_in(o);
+    put_in(l).into_iter().find_map(|ours| {
+        let theirs = theirs.iter().find(|t| t.at == ours.at)?;
+        let order = dead.order(&ours.names, &theirs.names)?;
+        let (text, at) = match order {
+            Order::SplitTheirs(at) => (theirs.text, at),
+            Order::SplitOurs(at) => (ours.text, at),
+        };
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let splits = match order {
+            Order::SplitTheirs(_) => at < text.len(),
+            Order::SplitOurs(_) => at > 0 && at < text.len(),
+        };
+        let whole = splits && (at == 0 || whole_chars(&text, 0, at));
+        whole.then_some(((ours.section, theirs.section), order))
+    })
+}
+
+/// Text a section of a change inserts.
+struct PutIn<'a> {
+    section: usize,
+    at: usize,
+    text: &'a str,
+    names: Vec<Named>,
+}
+
+fn put_in(cs: &ChangeSet) -> Vec<PutIn<'_>> {
+    let (mut at, mut ins_at) = (0usize, 0usize);
+    let mut out = Vec::new();
+    for (section, s) in cs.sections.iter().enumerate() {
         match s {
             Section::Retain(n) => at += n,
             Section::Replace {
-                insert,
+                insert: text,
                 ins_len_u16,
-                deleted,
                 del_len_u16,
                 ..
             } => {
-                if at == p && *ins_len_u16 > 0 {
-                    let text = text_hash(insert);
-                    if let Some(known) = beside.iter().rposition(|n| n.text == text) {
-                        return Some((i, beside.remove(known).before.min(*ins_len_u16)));
-                    }
-                }
-                // Text that ended at the gap comes back in front of it anyway.
-                if p < at + del_len_u16 {
-                    if beside.len() >= NEIGHBOURS_KEPT {
-                        beside.remove(0);
-                    }
-                    beside.push(Neighbours {
-                        before: p - at,
-                        text: text_hash(deleted),
-                    });
+                if *ins_len_u16 > 0 {
+                    let names = names::slice(&cs.names.back, ins_at, ins_at + ins_len_u16);
+                    out.push(PutIn { section, at, text, names });
                 }
                 at += del_len_u16;
+                ins_at += ins_len_u16;
             }
         }
     }
-    None
-}
-
-fn text_hash(text: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
+    out
 }
 
 /// `cs` as two changes in turn: all of it but the inserted text of `section`
@@ -577,16 +752,21 @@ pub(crate) fn split_insert(cs: &ChangeSet, section: usize, before: usize) -> (Ch
             .map(|s: &Vec<(usize, AuthorId)>| slice_spans(s, 0, before));
         *ins_len_u16 = before;
     }
-    let at = ChangeSet {
-        sections: first.sections[..=section].to_vec(),
-    }
-    .len_after();
+    let at = ChangeSet::from(first.sections[..=section].to_vec()).len_after();
     let mut rest = ChangeSet::replace(first.len_after(), at, at, &rest_text.0);
     for s in &mut rest.sections {
         if let Section::Replace { insert_spans, .. } = s {
             *insert_spans = rest_text.1.clone();
         }
     }
+    let whole = |s: &Section| match s {
+        Section::Retain(_) => 0,
+        Section::Replace { ins_len_u16, .. } => *ins_len_u16,
+    };
+    let from = cs.sections[..section].iter().map(whole).sum::<usize>() + before;
+    let to = from + rest_text.0.encode_utf16().count();
+    rest.names.back = names::slice(&cs.names.back, from, to);
+    first.names.back = names::take_out(&cs.names.back, &[(from, to)]);
     (first, rest)
 }
 
@@ -616,16 +796,6 @@ pub(crate) fn whole_if_spent(
     } else {
         cut
     }
-}
-
-fn deleted_len(cs: &ChangeSet) -> usize {
-    cs.sections
-        .iter()
-        .map(|s| match s {
-            Section::Retain(_) => 0,
-            Section::Replace { del_len_u16, .. } => *del_len_u16,
-        })
-        .sum()
 }
 
 fn inserted_len(cs: &ChangeSet) -> usize {
@@ -768,53 +938,6 @@ pub(crate) fn union(a: Ranges, b: Ranges) -> Ranges {
         }
     }
     out
-}
-
-/// What `[0, total)` has besides `ranges`.
-pub(crate) fn complement(ranges: &[(usize, usize)], total: usize) -> Ranges {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    for &(from, to) in ranges {
-        if from > at {
-            out.push((at, from));
-        }
-        at = to;
-    }
-    if total > at {
-        out.push((at, total));
-    }
-    out
-}
-
-/// `ranges` of the text the `kept` ranges make laid end to end, as ranges
-/// where they were taken from.
-pub(crate) fn unlaid(kept: &[(usize, usize)], ranges: &[(usize, usize)]) -> Ranges {
-    let mut out = Vec::new();
-    for &(from, to) in ranges {
-        let mut start = 0usize;
-        for &(k_from, k_to) in kept {
-            let len = k_to - k_from;
-            let (s, e) = (from.max(start), to.min(start + len));
-            if s < e {
-                out.push((k_from + s - start, k_from + e - start));
-            }
-            start += len;
-        }
-    }
-    out
-}
-
-/// The parts of `ranges` outside `gone`, where the text without `gone` has
-/// them. Both ascending.
-pub(crate) fn squeezed(ranges: &[(usize, usize)], gone: &[(usize, usize)]) -> Ranges {
-    let mut out = Ranges::new();
-    for &(from, to) in ranges {
-        for (s, e) in without_ranges(&[(from, to)], &shifted(gone, from)) {
-            let before: usize = gone.iter().map(|g| g.1.min(s).saturating_sub(g.0)).sum();
-            out.push((s - before, e - before));
-        }
-    }
-    union(out, Ranges::new())
 }
 
 /// `kept` without `cuts`, where `cuts` are ascending ranges in the text
