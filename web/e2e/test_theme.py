@@ -186,6 +186,20 @@ def an_embedded_editor_follows_the_page_around_it(ed):
 
 
 @test
+def the_image_popover_is_dark_too(ed):
+    ed.page.emulate_media(color_scheme='dark')
+    ed.open()
+    ed.js(HELPERS)
+    img = ed.page.locator('#editor img.wg-image').first
+    img.scroll_into_view_if_needed()
+    img.click()
+    ed.page.wait_for_selector('.wg-image-pop:not([hidden])')
+    assert ed.js("theme.contrast('.wg-image-pop')") >= 7
+    eq(ed.js("getComputedStyle(document.querySelector('.wg-image-pop')).backgroundColor"),
+       ed.js("getComputedStyle(document.querySelector('.wg-fmt-row')).backgroundColor"))
+
+
+@test
 def the_collab_page_is_dark_too_and_names_on_carets_are_readable(ed):
     ed.page.emulate_media(color_scheme='dark')
     ed.page.goto(f'{BASE}/dom-collab.html?backend={ed.backend}')

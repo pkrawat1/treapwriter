@@ -99,7 +99,9 @@ export function safeImageUrl(src) {
 // Alt text sits inside the `![alt](src)` pattern, which ends at the first
 // ']' and is one line.
 export function safeAlt(alt) {
-  return String(alt ?? '').replace(/[\]\n\r\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const clean = String(alt ?? '').replace(/[\]\n\r\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Not between the halves of a surrogate pair.
+  return clean.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
 }
 
 export function cleanInlineAttrs(attrs) {

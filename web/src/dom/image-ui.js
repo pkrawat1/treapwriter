@@ -1,0 +1,437 @@
+// The controls for images: a toolbar item that inserts one from a file or an
+// address, and on a selected image a popover (alt text, width, delete) and a
+// corner handle that resizes it. Also shows why an image was refused. All of
+// it lives in the page beside the editor, never inside the contentEditable
+// root. Mount with view.use(imageUi({ host, toolbar })), where `host` is the
+// positioned element around the text and `notify(message)`, when given,
+// replaces the toast.
+import { deleteRange } from './commands.js';
+import { parseImagePattern, serializeImagePattern } from '../plugins/image-widget.js';
+import { createPointerDrag } from '../plugins/pointer-drag.js';
+import { textDelta } from '../plugins/table-model.js';
+import { pasteIR } from '../clipboard-paste.js';
+import { safeAlt, safeImageUrl } from '../clipboard-ir.js';
+import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
+import { withUndoGroup } from '../undo-group.js';
+import { normalizeUserUrl } from './format.js';
+import { addHook } from './view-hooks.js';
+import { t } from './phrases.js';
+
+const MIN_WIDTH = 40;
+const WIDTHS = [25, 50, 75, 100];
+const TOAST_MS = 5000;
+const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/></svg>';
+
+export function imageUi({ host, toolbar = null, notify = null }) {
+  let ui = null;
+  return {
+    name: 'image-ui',
+    init(view) {
+      ui = new ImageUi(view, host, toolbar, notify);
+    },
+    readOnlyChanged() {
+      ui.closeForm();
+      ui.update();
+    },
+    destroy() {
+      ui?.destroy();
+      ui = null;
+    },
+  };
+}
+
+class ImageUi {
+  constructor(view, host, toolbar, notify) {
+    this.view = view;
+    this.host = host;
+    this.doc = host.ownerDocument;
+    // The selected image as {pos, seq}: a position inside its text, to be
+    // mapped, since it can move while the popover has the focus.
+    this.target = null;
+    this._abort = new AbortController();
+    this._buildForm();
+    this._buildPopover();
+    this._buildHandle();
+    if (!notify) this._buildToast();
+    this.notify = notify ?? ((message) => this._toast(message));
+
+    const { signal } = this._abort;
+    const { root } = view;
+    root.addEventListener('wg-paste-rejected', (e) => this._rejected(e.detail), { signal });
+    root.addEventListener('wg-upload-failed', (e) => this.notify(t('image.uploadFailed', e.detail.name || t('image.unnamed'))), { signal });
+    // An image has its size only once it is loaded, and load does not bubble.
+    root.addEventListener('load', () => this._place(), { signal, capture: true });
+    this.doc.addEventListener('scroll', () => this._place(), { signal, capture: true, passive: true });
+    this._sizes = new ResizeObserver(() => this._place());
+    this._sizes.observe(root);
+
+    const keys = view.use({ name: 'image-ui-keys', keymap: { 'Alt-F10': () => this._focusPopover() } }, { priority: 'high' });
+    this._undo = [
+      keys,
+      addHook(view, 'onSelectionChange', () => this.update()),
+      addHook(view, 'onRender', () => this.update()),
+      // A group of its own, last: in a narrow window it goes to the overflow
+      // menu before the lists do.
+      toolbar?.addItem({ id: 'image', group: 'image', label: t('image.insert'), icon: ICON, run: () => this.openForm() }),
+    ];
+  }
+
+  destroy() {
+    this._abort.abort();
+    this._sizes.disconnect();
+    this.drag.abort();
+    clearTimeout(this._toastTimer);
+    for (const undo of this._undo) undo?.();
+    for (const el of [this.form, this.pop, this.handle, this.toast]) el?.remove();
+  }
+
+  _el(tag, cls, attrs = {}, text = '') {
+    const n = this.doc.createElement(tag);
+    if (cls) n.className = cls;
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text) n.textContent = text;
+    return n;
+  }
+
+  // --- inserting
+
+  _buildForm() {
+    const form = this._el('form', 'wg-image-pop wg-image-form', { role: 'dialog', 'aria-label': t('image.insert') });
+    form.hidden = true;
+    this.form = form;
+    this.fileInput = this._el('input', 'wg-image-file', { type: 'file', accept: IMAGE_ACCEPT, multiple: '', tabindex: '-1', 'aria-label': t('image.choose') });
+    this.fileInput.hidden = true;
+    const choose = this._el('button', 'wg-image-choose', { type: 'button' }, t('image.choose'));
+    this.urlInput = this._el('input', 'wg-image-url', {
+      type: 'text', inputmode: 'url', placeholder: t('image.url'), 'aria-label': t('image.urlLabel'), spellcheck: 'false',
+    });
+    this.newAlt = this._el('input', 'wg-image-new-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
+    form.append(this.fileInput, choose, this.urlInput, this.newAlt, this._el('button', 'wg-image-apply', { type: 'submit' }, t('image.apply')));
+    this.host.appendChild(form);
+
+    choose.addEventListener('click', () => {
+      this.fileInput.value = '';
+      this.fileInput.click();
+    });
+    this.fileInput.addEventListener('change', () => this._insertFiles([...this.fileInput.files]));
+    this.urlInput.addEventListener('input', () => this.urlInput.removeAttribute('aria-invalid'));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this._insertUrl();
+    });
+    form.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      this.closeForm();
+      this.view.focus();
+    });
+    // Clicking back into the document abandons the form. The file dialog takes
+    // the focus from the whole page, which does not.
+    form.addEventListener('focusout', (e) => {
+      if (this.doc.hasFocus() && !form.contains(e.relatedTarget)) this.closeForm();
+    });
+    form.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('input, button')) e.preventDefault();
+    });
+  }
+
+  openForm() {
+    const { view } = this;
+    if (view.readOnly) return;
+    this.pop.hidden = true;
+    this.handle.hidden = true;
+    for (const input of [this.urlInput, this.newAlt]) input.value = '';
+    this.urlInput.removeAttribute('aria-invalid');
+    this.form.hidden = false;
+    const leaf = view._leafRowAt(view.getSelection().head);
+    const box = leaf && (view._caretRect(leaf, view.sel.head) ?? leaf.el.getBoundingClientRect());
+    if (box) this._putUnder(this.form, box);
+    this.urlInput.focus({ preventScroll: true });
+  }
+
+  closeForm() {
+    if (this.form.hidden) return;
+    this.form.hidden = true;
+    this.update();
+  }
+
+  _insertFiles(files) {
+    if (!files.length) return;
+    const alt = this.newAlt.value;
+    this._backToText();
+    this.view.cells.beforePaste();
+    this.view._insertImageFiles(files, { alt });
+  }
+
+  _insertUrl() {
+    const raw = this.urlInput.value.trim();
+    const src = safeImageUrl(raw) ?? imageAddress(normalizeUserUrl(raw) ?? '', this.doc.baseURI);
+    if (!src) {
+      this.urlInput.setAttribute('aria-invalid', 'true');
+      this.urlInput.focus();
+      return;
+    }
+    const ir = [{ kind: 0, inlines: [], image: { src, alt: safeAlt(this.newAlt.value) } }];
+    this._backToText();
+    this.view.cells.beforePaste();
+    this.view.command((ctx, from, to) => pasteIR(ctx, from, to, ir), 'paste');
+  }
+
+  _backToText() {
+    this.form.hidden = true;
+    this.view.focus();
+  }
+
+  // --- the selected image
+
+  _buildPopover() {
+    const pop = this._el('div', 'wg-image-pop wg-image-tools', { role: 'dialog', 'aria-label': t('image.label') });
+    pop.hidden = true;
+    this.pop = pop;
+    this.altInput = this._el('input', 'wg-image-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
+    const widths = this._el('span', 'wg-image-widths', { role: 'group', 'aria-label': t('image.width') });
+    this.widthButtons = [...WIDTHS, null].map((pct) => {
+      const b = this._el('button', '', { type: 'button', 'data-width': pct ?? 'original' }, pct ? t('image.percent', pct) : t('image.original'));
+      b.addEventListener('click', () => this._resize(pct ? this._percent(pct) : undefined));
+      widths.appendChild(b);
+      return { pct, b };
+    });
+    const remove = this._el('button', 'wg-image-delete', { type: 'button' }, t('image.delete'));
+    remove.addEventListener('click', () => this._delete());
+    pop.append(this.altInput, widths, remove);
+    this.host.appendChild(pop);
+
+    // The image stays selected while its buttons are used with the mouse.
+    pop.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('input')) e.preventDefault();
+    });
+    pop.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.altInput.value = this._image()?.alt ?? '';
+      else if (e.key !== 'Enter' || e.target !== this.altInput) return;
+      e.preventDefault();
+      this._commitAlt();
+      this.view.focus();
+    });
+    this.altInput.addEventListener('focusout', () => {
+      const target = this.target;
+      const value = this.altInput.value;
+      // Changing the document puts the page's selection back in the text, so
+      // it waits until the focus is where it was going.
+      setTimeout(() => {
+        if (this._abort.signal.aborted) return;
+        const at = this.doc.activeElement;
+        this._commitAlt(target, value);
+        if (at && at !== this.doc.activeElement && at !== this.doc.body) at.focus({ preventScroll: true });
+      });
+    });
+  }
+
+  _focusPopover() {
+    if (this.pop.hidden) return false;
+    this.altInput.focus({ preventScroll: true });
+    this.altInput.select();
+    return true;
+  }
+
+  // The leaf of the image `target` points at, or null.
+  _leaf(target = this.target) {
+    if (!target) return null;
+    const { editor, index } = this.view;
+    const at = editor.mapPositions([target.pos], target.seq);
+    const leaf = at && index.leafAt(at[0]);
+    return leaf?.atom?.type === 'image' ? leaf : null;
+  }
+
+  _image(target) {
+    const leaf = this._leaf(target);
+    return leaf && parseImagePattern(leaf.text);
+  }
+
+  update() {
+    const { view } = this;
+    if (this._abort.signal.aborted || this.drag.active) return;
+    const { from, to } = view._range();
+    const row = from < to && !view.readOnly && this.form.hidden ? view._leafRowAt(from) : null;
+    const on = row?.atom?.type === 'image' && row.start === from && row.start + row.len === to;
+    if (!on) {
+      this.pop.hidden = true;
+      this.handle.hidden = true;
+      this.target = null;
+      return;
+    }
+    const typing = this.doc.activeElement === this.altInput;
+    this.target = { pos: from + 2, seq: view.editor.changeSeq() };
+    this.pop.hidden = false;
+    this.handle.hidden = false;
+    if (!typing) this.altInput.value = row.atom.alt;
+    for (const { pct, b } of this.widthButtons) {
+      const { width } = row.atom;
+      const pressed = pct ? width !== undefined && Math.abs(width - this._percent(pct)) <= 1 : width === undefined;
+      b.setAttribute('aria-pressed', String(pressed));
+    }
+    this._place();
+  }
+
+  // The rendered image, found anew each time: any render may replace it.
+  _img() {
+    const leaf = this._leaf();
+    return (leaf && this.view._leafRowAt(leaf.start)?.el?.querySelector('[data-wg-atom]')) ?? null;
+  }
+
+  _place() {
+    if (this.pop.hidden && this.handle.hidden) return;
+    const img = this._img();
+    if (!img) return;
+    const r = img.getBoundingClientRect();
+    const host = this.host.getBoundingClientRect();
+    const left = this._side(img) < 0;
+    this.handle.classList.toggle('wg-image-handle-left', left);
+    this.handle.style.left = `${(left ? r.left : r.right) - host.left}px`;
+    this.handle.style.top = `${r.bottom - host.top}px`;
+    if (!this.pop.hidden) this._putUnder(this.pop, r);
+  }
+
+  // Under `box`, or over its foot when that is below what the window shows.
+  _putUnder(el, box) {
+    const host = this.host.getBoundingClientRect();
+    const shown = Math.min(this.doc.defaultView.innerHeight, this.view.scroller?.getBoundingClientRect().bottom ?? Infinity);
+    const top = Math.max(box.top, Math.min(box.bottom + 8, shown - el.offsetHeight - 8));
+    const maxLeft = Math.max(0, this.host.clientWidth - el.offsetWidth - 8);
+    el.style.top = `${Math.round(top - host.top)}px`;
+    el.style.left = `${Math.round(Math.min(Math.max(0, box.left - host.left), maxLeft))}px`;
+  }
+
+  // --- changing it
+
+  // Rewrites the image's text with `change` as one undo step.
+  _rewrite(target, change) {
+    this.view.command((ctx, from, to, sel) => {
+      const leaf = this._leaf(target);
+      const image = leaf && parseImagePattern(leaf.text);
+      if (!image) return null;
+      const next = serializeImagePattern({ ...image, ...change });
+      const delta = textDelta(leaf.text, next);
+      if (!delta) return null;
+      const { editor } = ctx;
+      const seq = editor.changeSeq();
+      withUndoGroup(editor, () => editor.applyEdit(leaf.start + delta.from, leaf.start + delta.to, delta.insert, ctx.author, ctx.now(), -1));
+      if (from === leaf.start && to === leaf.start + leaf.len) return { anchor: from, head: from + next.length };
+      const [anchor, head] = editor.mapPositions([sel.anchor, sel.head], seq);
+      return { anchor, head };
+    }, 'image');
+  }
+
+  _commitAlt(target = this.target, value = this.altInput.value) {
+    const image = this._image(target);
+    const alt = safeAlt(value);
+    if (image && alt !== image.alt) this._rewrite(target, { alt });
+  }
+
+  // `width` undefined shows the image at its own size.
+  _resize(width) {
+    this._commitAlt();
+    this._rewrite(this.target, { width });
+  }
+
+  _delete() {
+    const leaf = this._leaf();
+    if (!leaf) return;
+    this.view.focus();
+    this.view.command((ctx) => deleteRange(ctx, leaf.start, leaf.start + leaf.len), 'edit');
+  }
+
+  // The widest the image can show, which is its paragraph's width.
+  _room() {
+    const el = this._img()?.closest('.wg-atom-block');
+    if (!el) return 0;
+    const { paddingLeft, paddingRight } = this.doc.defaultView.getComputedStyle(el);
+    return el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+  }
+
+  _percent(pct) {
+    return Math.max(MIN_WIDTH, Math.round((this._room() * pct) / 100));
+  }
+
+  // --- the corner handle
+
+  _buildHandle() {
+    this.handle = this._el('div', 'wg-image-handle', { title: t('image.resize') });
+    this.handle.hidden = true;
+    this.host.appendChild(this.handle);
+    let start = null;
+    const show = (width) => {
+      const img = this._img();
+      if (img) img.style.width = width;
+      this._place();
+    };
+    const revert = () => {
+      show(start.style);
+      start = null;
+      this.update();
+    };
+    this.drag = createPointerDrag({
+      onMove: (dx) => {
+        start.width = Math.round(Math.max(MIN_WIDTH, Math.min(start.room, start.from + dx * start.per)));
+        show(`${start.width}px`);
+      },
+      onEnd: () => {
+        const { width, from } = start;
+        if (width === undefined || width === Math.round(from)) {
+          revert();
+          return;
+        }
+        start = null;
+        this._rewrite(this.target, { width });
+        this.update();
+      },
+      onCancel: revert,
+    });
+    this.handle.addEventListener('mousedown', (e) => e.preventDefault());
+    this.handle.addEventListener('pointerdown', (e) => {
+      const img = this._img();
+      if (!img || this.view.readOnly) return;
+      const from = { style: img.style.width, from: img.getBoundingClientRect().width, room: this._room(), per: this._side(img) };
+      if (!this.drag.start(e, this.handle)) return;
+      start = from;
+      this.pop.hidden = true;
+    });
+    this.doc.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !this.drag.active) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.drag.abort();
+      revert();
+    }, { signal: this._abort.signal, capture: true });
+  }
+
+  // How much wider the image gets per pixel the handle moves right. A centred
+  // one grows on both sides, and one on the right has its handle on the left.
+  _side(img) {
+    const block = img.closest('.wg-atom-block');
+    const { textAlign, direction } = this.doc.defaultView.getComputedStyle(block);
+    if (textAlign === 'center') return 2;
+    const right = textAlign === 'right' || textAlign === (direction === 'rtl' ? 'start' : 'end');
+    return right ? -1 : 1;
+  }
+
+  // --- what went wrong
+
+  _rejected({ rejected, maxBytes }) {
+    const keys = { size: 'image.tooBig', type: 'image.badType', read: 'image.unreadable' };
+    const names = rejected.map((r) => r.name || t('image.unnamed')).join(', ');
+    this.notify(t(keys[rejected[0].reason] ?? 'image.unreadable', names, maxBytes / 1024 / 1024));
+  }
+
+  _buildToast() {
+    this.toast = this._el('div', 'wg-toast', { role: 'status' });
+    this.toast.hidden = true;
+    this.doc.body.appendChild(this.toast);
+  }
+
+  _toast(message) {
+    this.toast.textContent = message;
+    this.toast.hidden = false;
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => (this.toast.hidden = true), TOAST_MS);
+  }
+}

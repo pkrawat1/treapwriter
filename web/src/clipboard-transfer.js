@@ -2,7 +2,7 @@
 // which flavour to read, plain-text paste, and image files as data URLs.
 import { parseClipboardHtml } from './clipboard-parse.js';
 import { irToText } from './clipboard-html.js';
-import { SOFT_BREAK, safeAlt } from './clipboard-ir.js';
+import { SOFT_BREAK, safeAlt, safeImageUrl } from './clipboard-ir.js';
 
 // An image goes into the document itself as a data URL, so every peer
 // receives its bytes through the collab channel. 5 MB keeps one paste from
@@ -10,7 +10,10 @@ import { SOFT_BREAK, safeAlt } from './clipboard-ir.js';
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 // SVG is left out: it can carry script, and a data: SVG is still a document.
-const IMAGE_TYPES = /^image\/(png|jpeg|gif|webp|bmp|avif)$/;
+const IMAGE_SUBTYPES = ['png', 'jpeg', 'gif', 'webp', 'bmp', 'avif'];
+const IMAGE_TYPES = new RegExp(`^image/(${IMAGE_SUBTYPES.join('|')})$`);
+// For a file picker's `accept`.
+export const IMAGE_ACCEPT = IMAGE_SUBTYPES.map((x) => `image/${x}`).join(',');
 
 // Plain text as IR. Each line is a block with kind undefined, so it takes
 // the kind of the block it lands in: lines pasted into a list become list
@@ -68,9 +71,15 @@ function readAsDataUrl(file) {
   });
 }
 
-// Image files to image blocks. Files over `maxBytes` or of another type
-// come back in `rejected` for the caller to report.
-export async function readImageFiles(files, { maxBytes = MAX_IMAGE_BYTES } = {}) {
+const imageBlock = (src, alt) => ({ kind: 0, inlines: [], image: { src, alt } });
+
+// Alt text for an image file: what the user wrote, else its name.
+export const altOf = (file, alt) => safeAlt(alt || String(file.name ?? '').replace(/\.[A-Za-z0-9]+$/, ''));
+
+// Image files to image blocks. Files over `maxBytes`, of another type or
+// unreadable come back in `rejected` for the caller to report. `alt` is for a
+// single file.
+export async function readImageFiles(files, { maxBytes = MAX_IMAGE_BYTES, alt = '' } = {}) {
   const ir = [];
   const rejected = [];
   for (const file of files) {
@@ -82,9 +91,54 @@ export async function readImageFiles(files, { maxBytes = MAX_IMAGE_BYTES } = {})
       rejected.push({ name: file.name, size: file.size, reason: 'size' });
       continue;
     }
-    const src = await readAsDataUrl(file);
-    const alt = safeAlt(String(file.name ?? '').replace(/\.[A-Za-z0-9]+$/, ''));
-    ir.push({ kind: 0, inlines: [], image: { src, alt } });
+    try {
+      ir.push(imageBlock(await readAsDataUrl(file), altOf(file, files.length === 1 ? alt : '')));
+    } catch {
+      rejected.push({ name: file.name, size: file.size, reason: 'read' });
+    }
   }
   return { ir, rejected };
+}
+
+// Image files to blocks whose address `addressOf(file)` gives, for a host
+// that stores the files itself, so no size is too big here.
+export function placeImageFiles(files, addressOf, { alt = '' } = {}) {
+  const ir = [];
+  const rejected = [];
+  for (const file of files) {
+    if (IMAGE_TYPES.test(file.type)) ir.push(imageBlock(addressOf(file), altOf(file, files.length === 1 ? alt : '')));
+    else rejected.push({ name: file.name, size: file.size, reason: 'type' });
+  }
+  return { ir, rejected };
+}
+
+// The File in a data: URL of an image, or null.
+export function fileOfDataUrl(src, name) {
+  const m = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/=]+)$/i.exec(src);
+  const type = m?.[1].toLowerCase();
+  if (!m || !IMAGE_TYPES.test(type)) return null;
+  try {
+    const bytes = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
+    return new File([bytes], `${name || 'image'}.${type.slice(6)}`, { type });
+  } catch {
+    return null;
+  }
+}
+
+// An address for an image as the document can hold it, or null when it is
+// not one a browser may load. A relative one is made absolute, since the text
+// can be pasted elsewhere, and what would end the `![alt](src)` pattern early
+// is escaped.
+export function imageAddress(input, base) {
+  if (typeof input !== 'string') return null;
+  let v = input.trim();
+  if (!v) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) {
+    try {
+      v = new URL(v, base).href;
+    } catch {
+      return null;
+    }
+  }
+  return safeImageUrl(v.replace(/\s/g, encodeURIComponent).replace(/\(/g, '%28').replace(/\)/g, '%29'));
 }

@@ -329,6 +329,54 @@ fn undo_skips_an_untracked_edit_and_takes_the_users_edit_before_it() {
     assert_eq!(paragraphs(&e), ["\u{1F600}[auto] hello world again"]);
 }
 
+/// A host fills in an address inside the image the user pasted.
+#[test]
+fn undo_takes_a_hosts_text_inside_the_users_own_with_it() {
+    let mut e = editor("one two");
+    let p = at(&e, " two", 0);
+    e.apply_edit(p, p, "\n![\u{1F600}](wait)\n", 1, 0.0, None);
+    let typed = at(&e, "one", 0);
+    e.apply_edit(typed, typed, "zero ", 1, 1.0, None);
+    e.begin_untracked();
+    let p = at(&e, "wait", 0);
+    e.apply_edit(p, p + 4, "https://x.test/\u{1F601}.png", 1, 2.0, None);
+    // A second edit, inside what the first one put in.
+    let p = at(&e, ".png", 0);
+    e.apply_edit(p, p, "-2", 1, 3.0, None);
+    e.end_untracked();
+    let done = ["zero one", "![\u{1F600}](https://x.test/\u{1F601}-2.png)", " two"];
+    assert_eq!(paragraphs(&e), done);
+    e.undo();
+    assert_eq!(paragraphs(&e), ["one", done[1], " two"]);
+    e.undo();
+    assert_eq!(paragraphs(&e), ["one two"]);
+    e.redo();
+    assert_eq!(paragraphs(&e), ["one", done[1], " two"]);
+    e.redo();
+    assert_eq!(paragraphs(&e), done);
+}
+
+/// At the edge of the user's text it is the host's own, and so is a peer's
+/// anywhere.
+#[test]
+fn undo_leaves_text_beside_the_users_own_and_a_peers_inside_it() {
+    let mut a = editor("hello world");
+    let mut b = editor("hello world");
+    let p = at(&a, " world", 0);
+    a.apply_edit(p, p, "XY", 1, 0.0, None);
+    send(&mut a, &mut b);
+    a.begin_untracked();
+    a.apply_edit(p, p, "<", 1, 1.0, None);
+    a.apply_edit(p + 3, p + 3, ">", 1, 2.0, None);
+    a.end_untracked();
+    let p = at(&b, "Y", 0);
+    b.apply_edit(p, p, "-", 2, 0.0, None);
+    send(&mut b, &mut a);
+    assert_eq!(paragraphs(&a), ["hello<X-Y> world"]);
+    a.undo();
+    assert_eq!(paragraphs(&a), ["hello<-> world"]);
+}
+
 #[test]
 fn an_untracked_edit_keeps_redo_and_reaches_peers() {
     let mut a = editor("hello world");

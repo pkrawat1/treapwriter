@@ -9,6 +9,8 @@ import { ModelIndex } from './dom/model.js';
 import { FormatToolbar } from './dom/toolbar.js';
 import { TableToolbar } from './dom/table-ui.js';
 import { LinkUi } from './dom/link-ui.js';
+import { imageUi } from './dom/image-ui.js';
+import { dragMove } from './dom/drag-move.js';
 import { FindBar } from './dom/find.js';
 import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
@@ -148,6 +150,8 @@ export async function createEditor({
       addParagraphItems(ui.toolbar, typography);
       ui.toolbar.attach(view);
     }
+    view.use(imageUi({ host: sheet, toolbar: ui.toolbar }));
+    view.use(dragMove());
     if (find) {
       ui.find = keep(new FindBar({ container: box, scope: box, ...(find === true ? {} : find) }));
       ui.find.attach(view);

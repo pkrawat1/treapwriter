@@ -83,6 +83,14 @@ export interface Plugin {
   highlights?: Record<string, string>;
   /** The ranges to paint in the text from `from` to `to`. It must not change the document or the DOM. */
   decorate?(view: DomView, range: { from: number; to: number }): Decoration[];
+  /** Returns the content to use in place of what was pasted or dropped. */
+  transformPasted?(ir: IRBlock[]): IRBlock[];
+  /** True when it did the paste itself. `ir` is empty for files, which the event has. */
+  handlePaste?(view: DomView, event: ClipboardEvent, ir: IRBlock[]): boolean | void;
+  /** The same for a drop at `pos`. */
+  handleDrop?(view: DomView, event: DragEvent, ir: IRBlock[], pos: number): boolean | void;
+  /** A promise of the image's address. The document then never holds its bytes. */
+  uploadImage?(file: File): Promise<string>;
 }
 
 /** A block of text as `view.textBlocks` lists it. */

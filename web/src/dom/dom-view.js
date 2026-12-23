@@ -25,6 +25,7 @@ import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
+import { ImageUploads } from './image-upload.js';
 import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
 import { HeightMap } from '../canvas/heightmap.js';
@@ -96,6 +97,9 @@ export class DomView {
     const leftOut = opts.keymap === false ? BUILT_IN_KEYMAPS.map((p) => p.name) : Array.isArray(opts.keymap) ? opts.keymap : [];
     for (const plugin of BUILT_IN_KEYMAPS) if (!leftOut.includes(plugin.name)) this._addPlugin(plugin, 1);
     this.composing = null;
+    this.uploads = new ImageUploads(this);
+    // What is being dragged out of this view, set by drag-move.js: {ir, ...}.
+    this.dragging = null;
     this._lastDomSel = null;
     this._heights = null;
     this._ranges = [];
@@ -128,12 +132,20 @@ export class DomView {
 
   // Adds a plugin and returns a function that takes it out again. All parts
   // are optional: { name, keymap, inputRules, init(view), destroy(view),
-  // readOnlyChanged(view, on), highlights, decorate(view, range) }; the last
-  // two are described in decorations.js. Keymaps run in the order they were
-  // added, after the built-in ones, or before them (and before the keys the
-  // view handles for tables and lists) with { priority: 'high' }. A handler
-  // returns true when it took the key. destroy runs once, on removal or
-  // when the view goes.
+  // readOnlyChanged(view, on), highlights, decorate(view, range) } and the
+  // ones below; decorations.js describes the last two. Keymaps run in the
+  // order they were added, after the built-in ones, or before them (and
+  // before the keys the view handles for tables and lists) with
+  // { priority: 'high' }. A handler returns true when it took the key.
+  // destroy runs once, on removal or when the view goes.
+  //
+  // For pasted and dropped content, as clipboard IR (see clipboard-ir.js;
+  // empty for files, which the event has):
+  //   transformPasted(ir)               returns the IR to use instead
+  //   handlePaste(view, event, ir)      true when it did the paste itself
+  //   handleDrop(view, event, ir, pos)  the same for a drop at `pos`
+  //   uploadImage(file)                 a promise of the file's address. The
+  //                                     document then never holds the bytes.
   use(plugin, { priority } = {}) {
     if (this._destroyed) return () => {};
     const entry = this._addPlugin(plugin, priority === 'high' ? 0 : 2);
@@ -624,7 +636,7 @@ export class DomView {
     on(this.root, 'keydown', this._onClipboardKey);
     on(this.root, 'dragover', this._onDragOver);
     on(this.root, 'drop', this._onDrop);
-    on(this.root, 'dragstart', (e) => e.preventDefault());
+    on(this.root, 'dragstart', this._onDragStart);
     on(this.root, 'pointerdown', this._onPress);
     on(this.root, 'mousedown', this._onPress);
     on(this.root, 'mousedown', this._onMouseDown);
@@ -869,7 +881,7 @@ export class DomView {
     } else if (DATA_INSERTS.has(type)) {
       const hint = type === 'insertFromDrop' ? this._targetRange(e) : null;
       const [a, b] = hint ?? [from, to];
-      this._insertDataTransfer(e.dataTransfer, a, b, e.data);
+      this._insertDataTransfer(e.dataTransfer, a, b, e.data, false, e);
     } else if (!e.cancelable) {
       // Nothing to prevent; the mutation observer reads the result back.
       handled = false;
@@ -993,7 +1005,8 @@ export class DomView {
     if (!row) return;
     if (row.atom) {
       if (e.shiftKey || !e.target.closest('[data-wg-atom]')) return;
-      e.preventDefault();
+      // Prevented, the press could not become a drag.
+      if (!this._offer('handleAtomPress', e)) e.preventDefault();
       this.root.focus({ preventScroll: true });
       this.stickyMarks = null;
       // Not setSelection: its scroll would jump to the foot of a tall image.
@@ -1051,7 +1064,7 @@ export class DomView {
     if (!this._canEdit()) return;
     this._syncSelFromDom();
     const { from, to } = this._range();
-    this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0));
+    this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0), e);
   }
 
   // Mod-Shift-V pastes plain text. The paste event cannot tell which keys
@@ -1069,16 +1082,43 @@ export class DomView {
     setTimeout(() => {
       if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
       navigator.clipboard.readText().then((text) => {
-        const ir = plainTextToIR(text);
-        if (!ir.length || this._pasteSeen) return;
+        const ir = this._transformPasted(plainTextToIR(text));
+        if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
         const { from, to } = this._range();
-        this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+        this._insertIR(ir, from, to, true);
       }, () => {});
     }, 100);
   }
 
-  _insertDataTransfer(dt, from, to, fallbackText, plain = false) {
-    const asPlain = plain || pastesAsPlain(this.index, from);
+  // Asks the plugins in turn until one says it took this. One that throws is
+  // passed over: the browser's own handling is already prevented, so the
+  // paste would be lost with it.
+  _offer(name, ...args) {
+    for (const plugin of [...this._plugins]) {
+      try {
+        if (plugin[name]?.(this, ...args) === true) return true;
+      } catch (err) {
+        console.error(`Plugin ${plugin.name ?? ''}: ${name} failed`, err);
+      }
+    }
+    return false;
+  }
+
+  _transformPasted(ir) {
+    for (const plugin of [...this._plugins]) {
+      if (!ir.length) break;
+      try {
+        ir = plugin.transformPasted?.(ir) ?? ir;
+      } catch (err) {
+        console.error(`Plugin ${plugin.name ?? ''}: transformPasted failed`, err);
+      }
+    }
+    return ir;
+  }
+
+  // What a paste or drop at `pos` carries, after the plugins changed it.
+  _readTransfer(dt, pos, plain = false, fallbackText = '') {
+    const asPlain = plain || pastesAsPlain(this.index, pos);
     let ir;
     let files = [];
     try {
@@ -1089,13 +1129,30 @@ export class DomView {
       console.error('Paste: could not read the HTML, using the plain text', err);
       ir = plainTextToIR(dt?.getData('text/plain') || fallbackText);
     }
+    return { ir: this._transformPasted(ir), files, asPlain };
+  }
+
+  // `e` is the event the data came with. A drop has asked the plugins before
+  // it gets here.
+  _insertDataTransfer(dt, from, to, fallbackText, plain = false, e = null) {
+    const { ir, files, asPlain } = this._readTransfer(dt, from, plain, fallbackText);
+    if (e && e.inputType !== 'insertFromDrop' && this._offer('handlePaste', e, ir)) return;
     if (files.length) {
       this.cells.beforePaste();
       this._insertImageFiles(files);
       return;
     }
+    this._insertIR(ir, from, to, asPlain);
+  }
+
+  _insertIR(ir, from, to, asPlain = false) {
     if (!ir.length) return;
-    if (pasteIntoCells(this, ir)) return;
+    let jobs = [];
+    if (this.uploads.uploader()) ({ ir, jobs } = this.uploads.takeOver(ir));
+    if (pasteIntoCells(this, ir)) {
+      this.uploads.start(jobs, this.uploads.around(from, from, ir));
+      return;
+    }
     if (this.cells.beforePaste()) {
       ({ from, to } = this._range());
     } else {
@@ -1109,59 +1166,89 @@ export class DomView {
         return;
       }
     }
-    this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+    this._pasteBlocks(ir, from, to, jobs);
+  }
+
+  _pasteBlocks(ir, from, to, jobs) {
+    const around = this.uploads.around(from, to, ir);
+    if (this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste')) this.uploads.start(jobs, around);
   }
 
   // Images are read asynchronously, so they go in at the selection as it
-  // is once they are ready. Files over the cap are reported through a
-  // `wg-paste-rejected` event for the host page to show.
-  async _insertImageFiles(files) {
-    const { ir, rejected } = await readImageFiles(files);
+  // is once they are ready; with an uploader a placeholder goes in at once.
+  // Files that cannot go in are reported through a `wg-paste-rejected` event
+  // for the host page to show. `alt` describes a single file, whose name does
+  // so otherwise.
+  async _insertImageFiles(files, { alt = '' } = {}) {
+    const uploads = this.uploads.uploader() ? this.uploads.place(files, { alt }) : null;
+    const { ir, rejected } = uploads ?? await readImageFiles(files, { alt });
+    if (this._destroyed) return;
     if (rejected.length) {
       this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
     }
     if (!ir.length || !this._canEdit()) return;
     const { from, to } = this._range();
-    this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste');
+    this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);
+  }
+
+  // --- drag and drop
+
+  // Nothing drags unless a plugin (drag-move.js) says what goes with it: the
+  // browser would write its own HTML, and move the DOM under the view.
+  _onDragStart(e) {
+    if (!this._offer('handleDragStart', e)) e.preventDefault();
   }
 
   _onDragOver(e) {
     if ([...(e.dataTransfer?.types ?? [])].includes('Files')) e.preventDefault();
   }
 
-  // Dropped image files become image blocks where they are dropped. Text
-  // and HTML drops go through beforeinput's insertFromDrop instead.
+  // Where a drop at this point goes. Beside an image or formula is all there
+  // is to one, so text goes into a paragraph after it.
+  _dropPos(e) {
+    const pos = this._posNear(e.clientX, e.clientY);
+    const leaf = pos === null ? null : this._leafRowAt(pos);
+    return leaf?.atom ? leaf.start + leaf.len : pos;
+  }
+
+  // Files, text and HTML go in where they are dropped.
   _onDrop(e) {
-    const files = imageFilesOf(e.dataTransfer);
-    if (!files.length) return;
     // In a read-only view too, or the browser would open the file instead of
     // the page.
     e.preventDefault();
     if (!this._canEdit()) return;
-    const doc = this.doc;
-    let node = null;
-    let offset = 0;
-    if (doc.caretPositionFromPoint) {
-      const p = doc.caretPositionFromPoint(e.clientX, e.clientY);
-      if (p) [node, offset] = [p.offsetNode, p.offset];
-    } else if (doc.caretRangeFromPoint) {
-      const r = doc.caretRangeFromPoint(e.clientX, e.clientY);
-      if (r) [node, offset] = [r.startContainer, r.startOffset];
-    }
-    const pos = this._posFromDom(node, offset);
-    if (pos !== null) this.setSelection(pos);
-    this._insertImageFiles(files);
+    this._flushComposition();
+    const dt = e.dataTransfer;
+    const pos = this._dropPos(e);
+    if (pos === null) return;
+    // A picture dragged from a web page comes with its bytes and as HTML that
+    // points to the page it is from. The bytes last longer.
+    const files = this.dragging ? [] : imageFilesOf(dt);
+    const read = this.dragging || files.length ? null : this._readTransfer(dt, pos);
+    const ir = this.dragging?.ir ?? read?.ir ?? [];
+    if (this._offer('handleDrop', e, ir, pos)) return;
+    if (!files.length && !ir.length) return;
+    this.root.focus({ preventScroll: true });
+    this.setSelection(pos);
+    if (files.length) this._insertImageFiles(files);
+    else this._insertIR(ir, pos, pos, read?.asPlain);
   }
 
   _writeClipboard(e) {
     this._syncSelFromDom();
     const { from, to } = this._range();
     if (from === to) return false;
-    const ir = rangeToClipIR(this.index, from, to);
-    e.clipboardData.setData('text/html', irToClipboardHtml(ir));
-    e.clipboardData.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
+    this._fillTransfer(e.clipboardData, from, to);
     e.preventDefault();
     return true;
+  }
+
+  // Writes [from, to) as HTML and plain text, and returns its IR.
+  _fillTransfer(dt, from, to) {
+    const ir = rangeToClipIR(this.index, from, to);
+    dt.setData('text/html', irToClipboardHtml(ir));
+    dt.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
+    return ir;
   }
 
   _onCopy(e) {

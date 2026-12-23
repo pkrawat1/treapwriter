@@ -1,0 +1,744 @@
+"""Images and dragging: the toolbar item, the popover and corner handle of a
+selected image, uploads, the plugin hooks for paste and drop, and moving text
+and images with the mouse."""
+import base64
+import re
+import struct
+import zlib
+
+from harness import test, eq, run, MOD
+from test_clipboard import PASTE, MAKE_FILE, PIXEL
+from test_collab import open_collab, place, texts as texts_of, wait_converged
+from test_composition import cdp, comp, commit, composing
+
+COPY_KEY = 'Alt' if MOD == 'Meta' else 'Control'
+
+
+def png(w, h):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body))
+    rows = (b'\0' + b'\x5b\x9d\xd9' * w) * h
+    head = struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)
+    return base64.b64encode(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', head) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')).decode()
+
+
+BLUE = png(400, 200)
+IMG = f'data:image/png;base64,{BLUE}'
+
+LOAD = """(a) => {
+  const e = wg.editor;
+  e.load(a.lines.join('\\n'), 0);
+  wg.view.refresh();
+  wg.view.focus();
+  return e.blockCount();
+}"""
+
+
+def load(ed, *lines, query=''):
+    """A page whose whole document is `lines`."""
+    ed.open(query)
+    ed.js(LOAD, {'lines': list(lines)})
+    ed.page.wait_for_function("[...document.querySelectorAll('#editor img')].every((i) => i.complete)")
+
+
+def image(alt='pic', src=IMG, width=None):
+    return f'![{alt}]({src}{f" ={width}" if width else ""})'
+
+
+def text_point(ed, text, off):
+    """The window point of the caret `off` units into the leaf starting with `text`."""
+    r = ed.leaf(text)
+    return ed.js("""(pos) => {
+      const v = wg.view;
+      const leaf = v._leafRowAt(pos);
+      const r = v._caretRect(leaf, pos);
+      return [r.left, (r.top + r.bottom) / 2];
+    }""", r['start'] + off)
+
+
+def box(ed, sel):
+    return ed.js("(s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }", sel)
+
+
+def middle(ed, sel):
+    x, y, w, h = box(ed, sel)
+    return [x + w / 2, y + h / 2]
+
+
+def drag(ed, a, b, copy=False, before_drop=None):
+    m = ed.page.mouse
+    m.move(*a)
+    m.down()
+    # Chrome on macOS drags selected text only once the button was held for
+    # 150 ms; a faster move starts a new selection.
+    ed.page.wait_for_timeout(200)
+    m.move(a[0] + 6, a[1] + 1, steps=3)
+    if copy:
+        ed.kb.down(COPY_KEY)
+    m.move(*b, steps=6)
+    m.move(*b)
+    if before_drop:
+        before_drop()
+    m.up()
+    if copy:
+        ed.kb.up(COPY_KEY)
+
+
+def select_word(ed, text, word):
+    r = ed.leaf(text)
+    at = len(r['text'][:r['text'].index(word)].encode('utf-16-le')) // 2
+    n = len(word.encode('utf-16-le')) // 2
+    ed.select(r['start'] + at, r['start'] + at + n)
+    x0, y = text_point(ed, text, at)
+    x1, _ = text_point(ed, text, at + n)
+    return [(x0 + x1) / 2, y]
+
+
+@test
+def dragging_a_word_moves_it(ed):
+    load(ed, 'hello world', 'next paragraph')
+    a = select_word(ed, 'hello', 'world')
+    picked = ed.sel()
+    shown = []
+    drag(ed, a, text_point(ed, 'next', 5), before_drop=lambda: shown.append(ed.js("!document.querySelector('.wg-drop-cursor').hidden")))
+    eq(ed.texts(), ['hello ', 'next worldparagraph'])
+    eq(shown, [True], 'a line shows where it goes')
+    eq(ed.js("document.querySelector('.wg-drop-cursor').hidden"), True)
+    eq(ed.js("document.getSelection().toString()"), 'world', 'what was dropped is selected')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['hello world', 'next paragraph'], 'one undo')
+    eq(ed.sel(), picked)
+
+
+@test
+def an_image_moves_as_an_image(ed):
+    load(ed, 'above', image(), 'middle', 'below')
+    drag(ed, middle(ed, '#editor img'), [text_point(ed, 'below', 2)[0], text_point(ed, 'below', 2)[1] + 8])
+    eq([t[:6] for t in ed.texts()], ['above', 'middle', 'below', '![pic]'])
+    eq(ed.js("document.querySelectorAll('#editor img.wg-atom-selected').length"), 1)
+    ed.press('Mod+z')
+    eq([t[:6] for t in ed.texts()], ['above', '![pic]', 'middle', 'below'])
+
+
+@test
+def clicking_an_image_still_selects_it(ed):
+    load(ed, 'above', image(), 'below')
+    ed.page.mouse.click(*middle(ed, '#editor img'))
+    r = ed.leaf('![pic]')
+    ed.page.wait_for_timeout(100)
+    eq(ed.sel(), {'anchor': r['start'], 'head': r['start'] + r['len']})
+    eq(ed.js("document.querySelectorAll('#editor img.wg-atom-selected').length"), 1)
+
+
+@test
+def dragging_with_the_copy_key_copies(ed):
+    load(ed, 'hello world', 'next paragraph')
+    a = select_word(ed, 'hello', 'world')
+    drag(ed, a, text_point(ed, 'next', 5), copy=True)
+    eq(ed.texts(), ['hello world', 'next worldparagraph'])
+    ed.press('Mod+z')
+    eq(ed.texts(), ['hello world', 'next paragraph'])
+
+
+@test
+def dropping_inside_the_selection_changes_nothing(ed):
+    load(ed, 'hello wonderful world', 'next')
+    a = select_word(ed, 'hello', 'wonderful')
+    sel = ed.sel()
+    r = ed.leaf('hello')
+    for copy in (False, True):
+        hidden = []
+        drag(ed, a, text_point(ed, 'hello', 8), copy=copy,
+             before_drop=lambda: hidden.append(ed.js("document.querySelector('.wg-drop-cursor').hidden")))
+        eq(ed.texts(), ['hello wonderful world', 'next'])
+        eq(hidden, [True])
+        ed.select(sel['anchor'], sel['head'])
+    assert not ed.js('wg.view.canUndo()'), 'no undo entry for nothing'
+
+
+@test
+def dragging_keeps_formats_comments_and_emoji(ed):
+    load(ed, 'a \U0001F600bold\U0001F601 word', 'next \U0001F602 line')
+    r = ed.leaf('a ')
+    ed.js("""(p) => {
+      wg.editor.toggleMark(p, p + 8, 1, true, 1, 0);
+      wg.editor.setMarkAttr(p, p + 8, 'comment', 'c1', 1, 0);
+      wg.view.refresh();
+    }""", r['start'] + 2)
+    a = select_word(ed, 'a ', '\U0001F600bold\U0001F601')
+    drag(ed, a, text_point(ed, 'next', 7))
+    eq(ed.texts(), ['a  word', 'next \U0001F602\U0001F600bold\U0001F601 line'])
+    at = ed.leaf('next')['start'] + 9
+    eq(ed.js("(p) => [wg.editor.marksAt(p) & 1, wg.editor.markAttrsAt(p).comment]", at), [1, 'c1'], 'the comment goes with its text')
+
+
+@test
+def dragging_across_blocks_moves_their_kinds(ed):
+    load(ed, 'intro', 'first item', 'second item', 'outro')
+    a, b = ed.leaf('first'), ed.leaf('second')
+    ed.js("(a) => { wg.editor.setBlockKind(a[0], a[1], 9, 1, 0); wg.view.refresh(); }", [a['start'], b['start']])
+    b = ed.leaf('second')
+    ed.select(a['start'], b['start'] + b['len'])
+    drag(ed, text_point(ed, 'first', 3), text_point(ed, 'outro', 5))
+    texts = [(k, t) for k, t, _ in ed.leaves() if t]
+    eq([t for _, t in texts][:1], ['intro'])
+    assert 'second item' in [t for _, t in texts], texts
+    ed.press('Mod+z')
+    eq(ed.texts(), ['intro', 'first item', 'second item', 'outro'])
+
+
+@test
+def text_dropped_on_an_image_goes_after_it(ed):
+    load(ed, 'hello world', image(), 'end')
+    a = select_word(ed, 'hello', 'world')
+    x, y = middle(ed, '#editor img')
+    drag(ed, a, [x, y - 60])
+    eq([t[:6] for t in ed.texts()], ['hello ', '![pic]', 'world', 'end'])
+
+
+@test
+def an_image_can_go_above_the_first_block_and_beside_itself_stays(ed):
+    load(ed, 'above', image(), 'below')
+    x, y = text_point(ed, 'above', 2)
+    drag(ed, middle(ed, '#editor img'), [x, y + 6])
+    eq([t[:6] for t in ed.texts()], ['above', '![pic]', 'below'], 'it is already there')
+    assert not ed.js('wg.view.canUndo()')
+    drag(ed, middle(ed, '#editor img'), [x, y - 6])
+    eq([t[:6] for t in ed.texts()], ['![pic]', 'above', 'below'])
+    drag(ed, middle(ed, '#editor img'), [text_point(ed, 'below', 1)[0], text_point(ed, 'below', 1)[1] + 6], copy=True)
+    eq([t[:6] for t in ed.texts()], ['![pic]', 'above', 'below', '![pic]'])
+
+
+@test
+def nothing_moves_in_read_only(ed):
+    load(ed, 'hello world', image(), 'next paragraph')
+    a = select_word(ed, 'hello', 'world')
+    ed.js('wg.view.setReadOnly(true)')
+    texts = ed.texts()
+    drag(ed, a, text_point(ed, 'next', 5))
+    eq(ed.texts(), texts)
+    drag(ed, middle(ed, '#editor img'), text_point(ed, 'next', 5))
+    eq(ed.texts(), texts)
+    ed.js('wg.view.setReadOnly(false)')
+    eq(ed.js('wg.view.dragging'), None)
+    assert not ed.js('wg.view.canUndo()')
+
+
+@test
+def a_peers_edit_during_a_drag_is_kept(ed):
+    load(ed, 'hello world', 'next paragraph')
+    a = select_word(ed, 'hello', 'world')
+    p = ed.leaf('hello')['start']
+
+    def peer():
+        ed.js("""(p) => wg.view.applyUntracked((e) => {
+          e.applyEdit(p, p, 'oh ', 2, 0, 0);
+          e.applyEdit(p + 11, p + 11, '--', 2, 0, 0);
+        })""", p)
+    drag(ed, a, text_point(ed, 'next', 5), before_drop=peer)
+    eq(ed.texts(), ['oh hello ', 'next wo--rldparagraph'])
+
+
+@test(backends=['wasm'])
+def dragging_into_and_out_of_a_merged_cell(ed):
+    ed.open()
+    load_merged = """() => {
+      const e = wg.editor;
+      e.load(['hello world', 'end'].join(String.fromCharCode(10)), 0);
+      wg.view.refresh();
+      wg.view.focus();
+      const l = wg.view.leaves[1];
+      wg.view.setSelection(l.start);
+      wg.view.insertTable(2, 2);
+      const cell = wg.view.leaves.find((r) => r.depth > 0);
+      e.tableMergeCells(cell.start, 0, 0, 0, 1, 1, 0);
+      e.applyEdit(cell.start, cell.start, 'merged cell', 1, 0, -1);
+      wg.view.refresh();
+    }"""
+    ed.js(load_merged)
+    a = select_word(ed, 'hello', 'world')
+    drag(ed, a, text_point(ed, 'merged', 7))
+    assert ed.leaf('hello')['text'] == 'hello '
+    eq(ed.leaf('merged')['text'], 'merged worldcell')
+    a = select_word(ed, 'merged', 'world')
+    drag(ed, a, text_point(ed, 'hello', 6))
+    eq(ed.leaf('hello')['text'], 'hello world')
+    eq(ed.leaf('merged')['text'], 'merged cell')
+    eq(ed.js("document.querySelectorAll('#editor td[colspan]').length"), 1)
+
+
+@test
+def dragging_in_a_long_document(ed):
+    load(ed, *[f'line {i} here' for i in range(2600)])
+    a = select_word(ed, 'line 3 ', 'here')
+    drag(ed, a, text_point(ed, 'line 12 ', 8))
+    eq([ed.leaf('line 3 ')['text'], ed.leaf('line 12 ')['text']], ['line 3 ', 'line 12 herehere'])
+    ed.press('Mod+z')
+    eq([ed.leaf('line 3 ')['text'], ed.leaf('line 12 ')['text']], ['line 3 here', 'line 12 here'])
+
+
+# --- hooks and uploads
+
+PASTE_FILE = """(a) => {
+  const dt = (%s)(a);
+  document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+}""" % MAKE_FILE
+
+# An uploader the test settles by hand, through __up.
+UPLOADER = """() => {
+  window.__up = [];
+  window.__off = wg.view.use({ name: 'up', uploadImage: (file) => new Promise((ok, no) => window.__up.push({ ok, no, name: file.name, size: file.size, type: file.type })) });
+}"""
+URL = 'https://example.test/a.png'
+
+
+def paste_file(ed, name='shot.png', size=None):
+    ed.js(PASTE_FILE, {'name': name, 'size': size} if size else {'name': name, 'b64': PIXEL})
+
+
+def settle(ed, url=URL, i=0):
+    ed.js("(a) => (a.url ? __up[a.i].ok(a.url) : __up[a.i].no(new Error('refused')))", {'url': url, 'i': i})
+    ed.page.wait_for_timeout(30)
+
+
+@test
+def an_upload_never_puts_the_bytes_in_the_document(ed):
+    load(ed, 'above', 'line')
+    ed.js("""() => {
+      window.__data = false;
+      const look = () => { if (wg.editor.textContent(0, wg.editor.len()).includes('data:')) window.__data = true; };
+      wg.view.use({ uploadImage: () => new Promise((ok) => setTimeout(() => ok('https://example.test/a.png'), 200)) });
+      window.__timer = setInterval(look, 5);
+    }""")
+    ed.caret('line', None)
+    paste_file(ed)
+    eq(len(ed.leaves()), 3, 'the placeholder is there at once')
+    ed.caret('above', 0)
+    ed.type('typed')
+    ed.press('Enter')
+    ed.page.wait_for_function("[...document.querySelectorAll('#editor img')].some((i) => i.src === 'https://example.test/a.png')")
+    eq(ed.texts(), ['typed', 'above', 'line', f'![shot]({URL})'])
+    eq(ed.js('__data'), False)
+    eq(ed.sel()['head'], ed.leaf('above')['start'], 'the caret stays where the user types')
+
+
+@test
+def a_failed_upload_leaves_no_image(ed):
+    load(ed, 'one', 'two')
+    ed.js(UPLOADER)
+    for text, off, sel in [('one', None, None), ('one', 1, None), ('two', 0, None)]:
+        ed.caret(text, off)
+        before = ed.texts()
+        paste_file(ed)
+        assert ed.texts() != before
+        settle(ed, None, ed.js('__up.length') - 1)
+        eq(ed.texts(), before, f'pasted at {off} of {text}')
+        assert not ed.js('wg.view.canUndo()'), 'nothing of it to undo'
+    eq(ed.js("document.querySelector('.wg-toast:not([hidden])').textContent"), 'shot.png could not be uploaded.')
+
+
+@test
+def one_undo_takes_out_an_uploaded_image_and_redo_brings_it_back(ed):
+    load(ed, 'one', 'two')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    paste_file(ed)
+    settle(ed)
+    eq(ed.texts(), ['one', f'![shot]({URL})', 'two'])
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', 'two'])
+    ed.press('Mod+Shift+z')
+    eq(ed.texts(), ['one', f'![shot]({URL})', 'two'])
+
+
+@test
+def an_upload_that_ends_after_an_undo_is_there_on_redo(ed):
+    load(ed, 'one', 'two')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    paste_file(ed)
+    ed.press('Mod+z')
+    settle(ed)
+    eq(ed.texts(), ['one', 'two'])
+    ed.press('Mod+Shift+z')
+    ed.page.wait_for_timeout(50)
+    eq(ed.texts(), ['one', f'![shot]({URL})', 'two'])
+
+
+@test
+def an_upload_finds_a_placeholder_that_was_dragged_away(ed):
+    load(ed, 'one', 'two', 'three')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    paste_file(ed)
+    x, y = text_point(ed, 'three', 2)
+    drag(ed, middle(ed, '#editor .wg-image-missing'), [x, y + 7])
+    eq([t[:5] for t in ed.texts()], ['one', 'two', 'three', '![sho'])
+    settle(ed)
+    eq(ed.texts(), ['one', 'two', 'three', f'![shot]({URL})'])
+
+
+@test
+def an_upload_ends_in_a_view_that_became_read_only(ed):
+    load(ed, 'one')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    paste_file(ed)
+    ed.js('wg.view.setReadOnly(true)')
+    settle(ed)
+    eq(ed.texts(), ['one', f'![shot]({URL})'])
+
+
+@test
+def an_address_no_browser_should_load_counts_as_a_failed_upload(ed):
+    load(ed, 'one')
+    ed.js(UPLOADER)
+    for i, url in enumerate(['javascript:alert(1)', 'blob:https://x/1']):
+        ed.caret('one', None)
+        paste_file(ed)
+        settle(ed, url, i)
+        eq(ed.texts(), ['one'], url)
+    paste_file(ed)
+    settle(ed, '/up/a (1).png', 2)
+    assert re.fullmatch(r'!\[shot\]\(http://[^)\s]+/up/a%20%281%29\.png\)', ed.texts()[1]), ed.texts()[1]
+
+
+@test
+def pictures_inside_pasted_html_are_uploaded_too(ed):
+    load(ed, 'one')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    ed.js(PASTE, {'html': f'<p>a</p><img alt="pic" src="{IMG}"><p>b</p>', 'text': 'a'})
+    eq(ed.js('__up.map((u) => [u.name, u.type])'), [['pic.png', 'image/png']])
+    assert 'data:' not in ''.join(ed.texts()), ed.texts()
+    settle(ed)
+    eq(ed.texts(), ['onea', f'![pic]({URL})', 'b'])
+
+
+@test
+def a_big_file_is_fine_with_an_uploader(ed):
+    load(ed, 'one')
+    ed.js(UPLOADER)
+    paste_file(ed, size=12 * 1024 * 1024)
+    eq(ed.js('__up[0].size'), 12 * 1024 * 1024)
+    settle(ed)
+    assert any(URL in t for t in ed.texts())
+
+
+@test
+def a_plugin_can_take_over_paste_and_drop(ed):
+    load(ed, 'one', 'two')
+    ed.js("""() => {
+      window.__got = [];
+      wg.view.use({
+        handlePaste(view, event, ir) { window.__got.push(['paste', event.type, ir.length, view === wg.view]); return true; },
+        handleDrop(view, event, ir, pos) { window.__got.push(['drop', event.type, ir[0].inlines[0].text, pos]); return true; },
+      });
+    }""")
+    ed.caret('one', 1)
+    ed.js(PASTE, {'text': 'pasted'})
+    paste_file(ed)
+    drop(ed, text_point(ed, 'two', 1), text='dropped')
+    eq(ed.texts(), ['one', 'two'])
+    eq(ed.js('__got'), [['paste', 'paste', 1, True], ['paste', 'paste', 0, True], ['drop', 'drop', 'dropped', ed.leaf('two')['start'] + 1]])
+    assert not ed.js('wg.view.canUndo()')
+
+
+@test
+def a_plugin_can_change_what_is_pasted(ed):
+    load(ed, 'one ')
+    ed.js("""() => {
+      wg.view.use({ name: 'broken', transformPasted() { throw new Error('x'); }, handlePaste() { throw new Error('y'); } });
+      wg.view.use({ transformPasted: (ir) => ir.map((b) => ({ ...b, inlines: b.inlines.map((r) => ({ ...r, text: r.text.toUpperCase() })) })) });
+    }""")
+    ed.caret('one', None)
+    ed.js(PASTE, {'html': '<p>a <b>bold</b> word</p>', 'text': 'a bold word'})
+    eq(ed.texts(), ['one A BOLD WORD'])
+    eq(ed.js("document.querySelector('#editor strong').textContent"), 'BOLD')
+    drop(ed, text_point(ed, 'one', 0), text='x')
+    eq(ed.texts(), ['Xone A BOLD WORD'])
+
+
+def drop(ed, at, text='', html=''):
+    ed.js("""(a) => {
+      const dt = new DataTransfer();
+      if (a.text) dt.setData('text/plain', a.text);
+      if (a.html) dt.setData('text/html', a.html);
+      const el = document.elementFromPoint(a.x, a.y);
+      for (const type of ['dragover', 'drop']) el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: a.x, clientY: a.y, bubbles: true, cancelable: true }));
+    }""", {'x': at[0], 'y': at[1], 'text': text, 'html': html})
+
+
+@test
+def text_and_html_from_outside_land_at_the_pointer(ed):
+    load(ed, 'one two', 'three')
+    ed.caret('three', 0)
+    drop(ed, text_point(ed, 'one', 4), text='plain ')
+    drop(ed, text_point(ed, 'three', 5), html='<p>and <i>html</i></p>')
+    eq(ed.texts(), ['one plain two', 'threeand html'])
+
+
+@test(backends=['wasm'])
+def cells_dropped_on_a_table_fill_its_cells(ed):
+    load(ed, 'end')
+    ed.caret('end', 0)
+    ed.js("wg.view.insertTable(2, 2)")
+    r = box(ed, '#editor td')
+    drop(ed, [r[0] + 10, r[1] + r[3] / 2], text='a\tb\nc\td')
+    eq(ed.js("[...document.querySelectorAll('#editor td')].map((c) => c.textContent)"), ['a', 'b', 'c', 'd'])
+
+
+@test
+def an_upload_that_ends_while_composing_leaves_the_word_alone(ed):
+    load(ed, 'one', 'two')
+    ed.js(UPLOADER)
+    ed.caret('one', None)
+    paste_file(ed)
+    ed.caret('two', None)
+    c = cdp(ed)
+    comp(c, '\u306b')
+    settle(ed)
+    assert composing(ed), 'the composition goes on'
+    comp(c, '\u306b\u307b')
+    commit(c, '\u65e5\u672c')
+    ed.page.wait_for_timeout(50)
+    eq(ed.texts(), ['one', f'![shot]({URL})', 'two\u65e5\u672c'])
+
+
+@test
+def an_upload_finds_a_placeholder_far_out_of_view(ed):
+    load(ed, *[f'line {i} here' for i in range(2600)])
+    ed.js(UPLOADER)
+    ed.caret('line 3 ', None)
+    paste_file(ed)
+    paste_file(ed, name='second.png')
+    ed.js("wg.view.setCaret(wg.editor.len() - 1)")
+    ed.page.wait_for_timeout(100)
+    eq(ed.js("document.querySelectorAll('#editor .wg-image-missing').length"), 0, 'it is not drawn')
+    settle(ed, None, 1)
+    settle(ed)
+    eq(ed.js("wg.editor.blockCount()"), 2601)
+    text = ed.js("wg.editor.textContent(0, 200)")
+    assert URL in text and 'wg-upload' not in ed.js("wg.editor.textContent(0, wg.editor.len())"), text
+
+
+@test(backends=['wasm'])
+def uploads_in_a_list_in_a_cell(ed):
+    load(ed, 'end')
+    ed.caret('end', 0)
+    ed.js("""() => {
+      wg.view.insertTable(2, 2);
+      const cell = wg.view.leaves.find((r) => r.depth > 0);
+      wg.editor.applyEdit(cell.start, cell.start, 'item', 1, 0, -1);
+      wg.editor.setBlockKind(cell.start, cell.start, 9, 1, 0);
+      wg.view.refresh();
+    }""")
+    ed.js(UPLOADER)
+    kinds = ed.js("wg.view.leaves.map((r) => [r.kind, r.text])")
+    for i, url in enumerate([None, URL]):
+        ed.caret('item', None)
+        paste_file(ed)
+        assert any('wg-upload' in t for t in ed.texts())
+        settle(ed, url, i)
+        if not url:
+            eq(ed.js("wg.view.leaves.map((r) => [r.kind, r.text])"), kinds, 'as before the paste')
+    eq(ed.js("document.querySelector('#editor td').querySelectorAll('img').length"), 1, 'in the cell it was pasted in')
+    eq(ed.js("document.querySelectorAll('#editor td').length"), 4)
+
+
+@test
+def an_upload_while_a_peer_edits_converges(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=100')
+    eq(p.evaluate("[...wgc.clients.values()].every((c) => c.ui.page.querySelector('.wg-image-form'))"), True, 'each editor has the controls')
+    p.evaluate("""() => {
+      window.__up = [];
+      wgc.clients.get('alice').view.use({ uploadImage: () => new Promise((ok) => window.__up.push(ok)) });
+    }""")
+    place(p, 'alice', 'Move the', None)
+    p.evaluate("""(a) => {
+      const dt = (%s)(a);
+      wgc.clients.get('alice').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""" % MAKE_FILE, {'name': 'shot.png', 'b64': PIXEL})
+    place(p, 'bob', 'Each ', 0)
+    p.keyboard.type('Bob first. ')
+    p.keyboard.press('Enter')
+    p.evaluate("(url) => __up[0](url)", URL)
+    wait_converged(p)
+    for client in ('alice', 'bob'):
+        got = texts_of(p, client)
+        at = got.index(f'![shot]({URL})')
+        assert 'Move the' in got[at - 1], got[at - 1]
+        assert not any('wg-upload' in t for t in got), got
+
+
+# --- the controls
+
+@test
+def the_toolbar_inserts_an_image_from_an_address(ed):
+    load(ed, 'one', 'two')
+    ed.caret('one', None)
+    ed.js("wg.formatBar.buttons.image.click()")
+    eq(ed.js("document.activeElement.className"), 'wg-image-url')
+    ed.page.fill('.wg-image-url', 'javascript:alert(1)')
+    ed.press('Enter')
+    eq(ed.js("document.querySelector('.wg-image-url').getAttribute('aria-invalid')"), 'true')
+    ed.page.fill('.wg-image-url', 'example.test/a_(1).png')
+    ed.page.fill('.wg-image-new-alt', 'A cat] \U0001F431')
+    ed.press('Enter')
+    eq(ed.texts(), ['one', '![A cat \U0001F431](https://example.test/a_%281%29.png)', 'two'])
+    eq(ed.js("document.querySelector('.wg-image-form').hidden"), True)
+    ed.type('x')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', 'two'])
+
+
+@test
+def the_toolbar_inserts_an_image_file(ed):
+    load(ed, 'one', 'two')
+    ed.caret('one', None)
+    ed.js("wg.formatBar.buttons.image.click()")
+    ed.page.fill('.wg-image-new-alt', 'chosen')
+    ed.page.set_input_files('.wg-image-file', [{'name': 'f.png', 'mimeType': 'image/png', 'buffer': base64.b64decode(PIXEL)}])
+    ed.page.wait_for_function("wg.view.leaves.length === 3")
+    eq(ed.texts()[1], f'![chosen](data:image/png;base64,{PIXEL})')
+
+
+def pick(ed):
+    ed.page.mouse.click(*middle(ed, '#editor img'))
+    ed.page.wait_for_selector('.wg-image-tools:not([hidden])')
+
+
+@test
+def the_popover_changes_alt_and_width(ed):
+    load(ed, 'one', image('pic'), 'two')
+    pick(ed)
+    eq(ed.js("document.querySelector('.wg-image-alt').value"), 'pic')
+    ed.page.fill('.wg-image-alt', 'a \U0001F600 face')
+    ed.press('Enter')
+    eq(ed.texts()[1], image('a \U0001F600 face'))
+    room = ed.js("document.querySelector('.wg-atom-block').clientWidth")
+    ed.page.click('.wg-image-widths [data-width="50"]')
+    eq(ed.texts()[1], image('a \U0001F600 face', width=round(room / 2 + 1e-9)))
+    eq(ed.js("document.querySelector('[data-width=\"50\"]').getAttribute('aria-pressed')"), 'true')
+    eq(ed.js("document.querySelectorAll('#editor img.wg-atom-selected').length"), 1, 'still selected')
+    ed.press('Mod+z')
+    eq(ed.texts()[1], image('a \U0001F600 face'), 'one undo for the width')
+    ed.press('Mod+z')
+    eq(ed.texts()[1], image('pic'), 'one undo for the alt text')
+    assert not ed.js('wg.view.canUndo()')
+
+
+@test
+def leaving_the_alt_field_keeps_what_was_typed(ed):
+    load(ed, 'one', image('pic'), 'two')
+    pick(ed)
+    ed.page.fill('.wg-image-alt', 'new')
+    ed.page.mouse.click(*text_point(ed, 'one', 2))
+    ed.page.wait_for_timeout(50)
+    eq(ed.texts()[1], image('new'))
+    eq(ed.sel()['head'], ed.leaf('one')['start'] + 2)
+    eq(ed.js("document.querySelector('.wg-image-tools').hidden"), True)
+    pick(ed)
+    ed.page.fill('.wg-image-alt', 'dropped')
+    ed.press('Escape')
+    ed.page.wait_for_timeout(50)
+    eq(ed.texts()[1], image('new'), 'Escape gives it up')
+
+
+@test
+def the_popover_works_from_the_keyboard_and_deletes(ed):
+    load(ed, 'one', image('pic', width=200), 'two')
+    r = ed.leaf('![pic]')
+    ed.select(r['start'], r['start'] + r['len'])
+    ed.press('Alt+F10')
+    eq(ed.js("document.activeElement.className"), 'wg-image-alt')
+    ed.page.click('[data-width="original"]')
+    eq(ed.texts()[1], image('pic'))
+    ed.page.click('.wg-image-delete')
+    assert not any(t.startswith('![') for t in ed.texts())
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', image('pic'), 'two'])
+
+
+def resize(ed, dx, steps=5, escape=False):
+    x, y = middle(ed, '.wg-image-handle')
+    m = ed.page.mouse
+    m.move(x, y)
+    m.down()
+    m.move(x + dx, y + 10, steps=steps)
+    if escape:
+        ed.press('Escape')
+    m.up()
+
+
+@test
+def the_corner_handle_resizes_in_one_step(ed):
+    load(ed, 'one', image('pic'), 'two')
+    pick(ed)
+    seen = ed.js('wg.editor.changeSeq()')
+    resize(ed, -100, escape=True)
+    eq([ed.texts()[1], box(ed, '#editor img')[2]], [image('pic'), 400], 'Escape puts it back')
+    resize(ed, -100)
+    eq(ed.texts()[1], image('pic', width=300))
+    eq(ed.js('wg.editor.changeSeq()') - seen, 1, 'one change')
+    resize(ed, -900)
+    eq(ed.texts()[1], image('pic', width=40), 'never too small to grab')
+    ed.press('Mod+z')
+    eq(ed.texts()[1], image('pic', width=300))
+    ed.press('Mod+z')
+    eq(ed.texts()[1], image('pic'))
+    assert not ed.js('wg.view.canUndo()')
+
+
+@test
+def the_handle_follows_the_alignment(ed):
+    load(ed, 'one', image('pic'), 'two')
+    for align, dx in [('center', -50), ('right', 100)]:
+        r = ed.leaf('![pic]')
+        ed.js("(a) => { wg.editor.setBlockAttr(a.p, a.p, 'align', a.align, 1, 0); wg.view.refresh(); wg.view.setCaret(a.p); }", {'p': r['start'], 'align': align})
+        pick(ed)
+        resize(ed, dx)
+        eq(ed.texts()[1], image('pic', width=300), align)
+        ed.press('Mod+z')
+
+
+@test
+def a_peers_edit_during_a_resize_does_not_lose_the_image(ed):
+    load(ed, 'one', image('pic'), image('other'))
+    pick(ed)
+    x, y = middle(ed, '.wg-image-handle')
+    m = ed.page.mouse
+    m.move(x, y)
+    m.down()
+    m.move(x - 50, y, steps=3)
+    p = ed.leaf('one')['start']
+    ed.js("(p) => wg.view.applyUntracked((e) => e.applyEdit(p, p, 'zero ', 2, 0, 0))", p)
+    m.move(x - 100, y, steps=3)
+    m.up()
+    eq(ed.texts(), ['zero one', image('pic', width=300), image('other')])
+
+
+@test
+def a_read_only_view_offers_no_image_controls(ed):
+    load(ed, 'one', image('pic'), 'two')
+    pick(ed)
+    ed.js('wg.view.setReadOnly(true)')
+    eq(ed.js("[...document.querySelectorAll('.wg-image-pop, .wg-image-handle')].map((e) => e.hidden)"), [True, True, True])
+    ed.page.mouse.click(*middle(ed, '#editor img'))
+    eq(ed.js("document.querySelector('.wg-image-tools').hidden"), True)
+    eq(ed.js("wg.formatBar.buttons.image.disabled"), True)
+
+
+@test
+def a_file_over_the_limit_shows_why(ed):
+    load(ed, 'one')
+    paste_file(ed, name='huge.png', size=12 * 1024 * 1024)
+    ed.page.wait_for_selector('.wg-toast:not([hidden])')
+    eq(ed.js("document.querySelector('.wg-toast:not([hidden])').textContent"), 'huge.png is too big. An image can be up to 5 MB.')
+    eq(ed.texts(), ['one'])
+
+
+if __name__ == '__main__':
+    run()
