@@ -5,8 +5,8 @@
 //! - [`text`] — `Doc`, a ropey wrapper with a UTF-16 addressed API.
 //! - [`change`] — `ChangeSet`, sorted sections over the old doc; the OT heart.
 //! - [`authorship`] — `AuthorTree`, a size-augmented treap of authored pieces.
-//! - [`names`] — names for deleted text, so that it comes back once.
-//! - [`dead`] — where each deleted text was beside the others.
+//! - [`names`]: names for deleted text, so that it comes back once.
+//! - [`dead`]: where each deleted text was beside the others.
 //! - [`history`] — undo/redo of local changes, mapped through later edits.
 //! - [`collab`] — central-authority rebasing client + server.
 //! - [`editor`] — the `Editor` façade tying it all together.
