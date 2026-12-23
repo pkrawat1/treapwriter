@@ -4,6 +4,7 @@ and images with the mouse."""
 import base64
 import re
 import struct
+import sys
 import zlib
 
 from harness import test, eq, run, MOD
@@ -948,6 +949,25 @@ def crash(p, who):
       clearInterval(uploads._renewing);
       uploads.pending.clear();
     }""", who)
+
+
+@test
+def moving_by_word_stops_at_each_image_formula_and_empty_line(ed):
+    load(ed, 'one two', image(), '', '$$x$$', 'three')
+    where = """() => {
+      const { anchor, head } = wg.view.getSelection();
+      const at = (p) => { const l = wg.view.index.leafAt(p); return `${wg.view.leaves.findIndex((r) => r.start === l.start)}:${p === l.start ? 0 : 'end'}`; };
+      return [at(anchor), at(head)];
+    }"""
+    word = 'Alt' if sys.platform == 'darwin' else 'Control'
+    there = ['0:end', '1:0', '1:end', '2:0', '3:0', '3:end', '4:0']
+    for shift in ['', 'Shift+']:
+        for key, stops in [('ArrowRight', there), ('ArrowLeft', there[::-1])]:
+            n, end = stops[0].split(':')
+            ed.js('([n, end]) => { const l = wg.view.leaves[n]; wg.view.setCaret(l.start + (end ? l.len : 0)); }', [int(n), end == 'end'])
+            for stop in stops[1:]:
+                ed.press(f'{word}+{shift}{key}')
+                eq(ed.js(where), [stops[0] if shift else stop, stop])
 
 
 @test

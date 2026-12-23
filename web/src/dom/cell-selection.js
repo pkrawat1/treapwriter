@@ -20,6 +20,7 @@ import { clearCells, cellAfter } from './table-commands.js';
 import { withUndoGroup } from '../undo-group.js';
 import { tableRectToClipIR, withComments } from '../clipboard-paste.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
+import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
@@ -203,6 +204,8 @@ export class CellSelection {
     if (st || !plain || dir === 'left' || dir === 'right') this._goal = null;
     if (!st) {
       if (plain) return dir === 'up' || dir === 'down' ? this._moveVertically(dir === 'up') : this._moveSideways(dir === 'right');
+      const byWord = isMac() ? e.altKey && !mod : e.ctrlKey && !e.altKey && !e.metaKey;
+      if (byWord && (dir === 'left' || dir === 'right')) return this._moveByWord(dir === 'right', e.shiftKey);
       if (dir && e.shiftKey && !mod && !e.altKey) return this._extendOutOfCell(dir) || ((dir === 'left' || dir === 'right') && this._moveSideways(dir === 'right', true));
       return false;
     }
@@ -305,6 +308,26 @@ export class CellSelection {
     const byAtom = Boolean(next) && (leaf.atom || next.atom) && v.index.cellOf(next) === v.index.cellOf(leaf);
     if (!byAtom && leaf.depth === 0 && !(next?.depth > 0)) return false;
     if (next) go(forward ? next.start : next.start + next.len);
+    return true;
+  }
+
+  // Left or Right by a word, at an image, a formula or the end of a line with an
+  // empty one next to it. Firefox looks for the next word past all of them.
+  _moveByWord(forward, extend) {
+    const v = this.view;
+    v._syncSelFromDom();
+    const { head } = v.sel;
+    const leaf = v._leafRowAt(head);
+    if (!leaf) return false;
+    if (leaf.atom) return this._moveSideways(forward, extend);
+    if (head !== (forward ? leaf.start + leaf.len : leaf.start) || RTL.test(leaf.text)) return false;
+    const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
+    if (!next || (next.len && !next.atom)) return false;
+    const cell = v.index.cellOf(next);
+    if (extend && cell !== -1 && cell !== v.index.cellOf(leaf)) return false;
+    const pos = forward ? next.start : next.start + next.len;
+    if (extend) v.setSelection(v.sel.anchor, pos);
+    else v.setCaret(pos);
     return true;
   }
 
