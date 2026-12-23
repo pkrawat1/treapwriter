@@ -163,6 +163,7 @@ function world(lib, seed) {
     const t = pick(tables(p));
     if (t) edit(p, t, t.cells[0].pos);
   };
+  const done = { merges: 0, splits: 0 };
   const range = (n) => [int(n), int(n)].sort();
 
   const ops = {
@@ -192,18 +193,24 @@ function world(lib, seed) {
     table(p, s) {
       if (tables(p).length < 3) insertTableAt(ctx(p, s), spot(p), 1 + int(2), 1 + int(3));
     },
-    addRow: inTable((p, t, at) => p.editor.tableInsertRow(at, int(t.rows), rand() < 0.5, p.author, now())),
-    addColumn: inTable((p, t, at) => p.editor.tableInsertColumn(at, int(t.cols), rand() < 0.5, p.author, now())),
-    dropRow: inTable((p, t, at) => p.editor.tableDeleteRow(at, int(t.rows), p.author, now())),
-    dropColumn: inTable((p, t, at) => p.editor.tableDeleteColumn(at, int(t.cols), p.author, now())),
+    addRow: inTable((p, t, at) => p.editor.tableInsertRow(at, int(t.rows.length), rand() < 0.5, p.author, now())),
+    addColumn: inTable((p, t, at) => p.editor.tableInsertColumn(at, int(t.width), rand() < 0.5, p.author, now())),
+    dropRow: inTable((p, t, at) => p.editor.tableDeleteRow(at, int(t.rows.length), p.author, now())),
+    dropColumn: inTable((p, t, at) => p.editor.tableDeleteColumn(at, int(t.width), p.author, now())),
     merge: inTable((p, t) => {
-      const [r0, r1] = range(t.rows);
-      const [c0, c1] = range(t.cols);
-      if (r0 !== r1 || c0 !== c1) mergeRect(ctx(p), t, { r0, c0, r1, c1 });
+      const [top, bottom] = range(t.rows.length);
+      const [left, right] = range(t.width);
+      if (top === bottom && left === right) return;
+      const { length } = t.cells;
+      mergeRect(ctx(p), t, { top, left, bottom, right });
+      if (p.editor.tableAt(t.cells[0].pos).cells.length < length) done.merges++;
     }),
     unmerge: inTable((p, t) => {
       const cell = t.cells.find((c) => c.rowspan > 1 || c.colspan > 1);
-      if (cell) splitCell(ctx(p), t, cell);
+      if (!cell) return;
+      const { length } = t.cells;
+      splitCell(ctx(p), t, cell);
+      if (p.editor.tableAt(t.cells[0].pos).cells.length > length) done.splits++;
     }),
     comment(p) {
       const [a, b] = span(p);
@@ -255,7 +262,7 @@ function world(lib, seed) {
     }
     server.free();
   };
-  return { rand, int, pick, now, ctx, server, people, ops, replay, pull, push, settle, land, free };
+  return { rand, int, pick, now, ctx, server, people, ops, replay, pull, push, settle, land, free, done };
 }
 
 function run(lib, seed) {
@@ -320,6 +327,7 @@ function run(lib, seed) {
     for (const batch of server.changesSince(0)) late.collabReceive(batch, false, []);
     assert.equal(late.docHash(), first.editor.docHash(), 'whoever comes late has the same');
     late.free();
+    return w.done;
   } finally {
     w.free();
   }
@@ -329,13 +337,18 @@ for (const { name, WgEditor } of backends) {
   if (name === 'mock') continue;
   const { WgServer } = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
   test(`${name}: three people doing everything at once keep one sound document`, () => {
+    const total = { merges: 0, splits: 0 };
     for (let seed = FROM; seed < FROM + SEEDS; seed++) {
       try {
-        run({ WgEditor, WgServer }, seed);
+        const done = run({ WgEditor, WgServer }, seed);
+        total.merges += done.merges;
+        total.splits += done.splits;
       } catch (err) {
         err.message = `WG_MIX_FROM=${seed}: ${err.message}`;
         throw err;
       }
     }
+    // An op that gets its arguments wrong does nothing, and nothing fails.
+    if (SEEDS >= 8) assert.ok(total.merges && total.splits, `cells merged and split: ${JSON.stringify(total)}`);
   });
 }
