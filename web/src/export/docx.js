@@ -29,6 +29,8 @@ const PX_TO_TWIPS = 15;
 const PX_TO_EMU = 9525;
 const INDENT_TWIPS = 720;
 
+export const AFTER_TABLE = 'AfterTable';
+
 export function xmlEscape(text) {
   return String(text)
     // Control characters are not allowed in XML 1.0 at all.
@@ -454,8 +456,10 @@ function blocksXml(blocks, pkg, availTwips) {
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length && b.table.rows[0].length) {
         out += tableXml(b.table, pkg, availTwips);
-        // Two tables in a row would merge into one without a paragraph between.
-        out += '<w:p/>';
+        // Two tables in a row would merge into one without a paragraph between,
+        // and Word wants one to end the document or the cell. Its style is how
+        // the importer tells it from an empty line someone left there.
+        if (i === blocks.length - 1 || blocks[i + 1].table) out += paraXml({ style: AFTER_TABLE }, '');
       }
     } else if (isListKind(b.kind)) {
       const id = b.kind === ORDERED ? ordered.idFor(level, numbers[i]) : 1;
@@ -532,6 +536,7 @@ function stylesXml() {
   }
   x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:color w:val="404040"/>');
   x += para('Code', 'Code', '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/><w:szCs w:val="20"/>');
+  x += para(AFTER_TABLE, 'After Table', '', '');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;

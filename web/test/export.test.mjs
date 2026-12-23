@@ -419,6 +419,50 @@ const para = (text, ppr = '') => `<w:p><w:pPr>${ppr}</w:pPr><w:r><w:t>${text}</w
 const pictureOf = (attrs) => `<w:r><w:drawing><wp:docPr descr="pic"/><a:blip ${attrs}/></w:drawing></w:r>`;
 
 describe('docx reader', () => {
+  test('a file as TextEdit writes it: its lists are text, and right means right', async () => {
+    const { ir, skipped } = await docxToIR(fixture('textedit-lists.docx'));
+    assert.deepEqual(ir.map((b) => [b.kind, words(b), b.attrs ?? null]), [
+      [P, 'Plain bold\u2028second line', { spaceafter: '12' }],
+      [BULLET, 'bullet', null], [BULLET, 'nested', { indent: '1' }],
+      [ORDERED, 'one', null], [ORDERED, 'aa', { indent: '1' }], [ORDERED, 'bb', { indent: '1' }], [ORDERED, 'two', null],
+      [P, 'between', { spaceafter: '12' }],
+      [ORDERED, 'three', { start: 'continue' }], [ORDERED, 'four', null],
+      [P, '\u05e9\u05dc\u05d5\u05dd', { align: 'right', spaceafter: '12', dir: 'rtl' }],
+    ]);
+    assert.equal(skipped.size, 0);
+  });
+
+  test('a list written as text needs its hanging indent, and counts letters and Roman numbers', async () => {
+    const item = (marker, text, ind = 'w:left="720" w:hanging="720"') => `<w:p><w:pPr><w:ind ${ind}/></w:pPr><w:r><w:tab/><w:t>${marker}</w:t><w:tab/><w:t>${text}</w:t></w:r></w:p>`;
+    const read = async (...markers) => (await docxToIR(docxOf(markers.map((m) => item(m, 'x')).join('')))).ir.map((b) => [b.kind, b.attrs?.start ?? null]);
+    assert.deepEqual(await read('h)', 'i)', 'j)'), [[ORDERED, '8'], [ORDERED, null], [ORDERED, null]]);
+    assert.deepEqual(await read('i.', 'ii.', 'iii.', 'iv.'), [[ORDERED, null], [ORDERED, null], [ORDERED, null], [ORDERED, null]]);
+    assert.deepEqual(await read('(1)', '\u2043'), [[ORDERED, null], [BULLET, null]]);
+    const { ir } = await docxToIR(docxOf(item('1.', 'x', 'w:left="720"')));
+    assert.deepEqual([ir[0].kind, words(ir[0])], [P, '\t1.\tx']);
+  });
+
+  test('only two tables in a row, or one that ends the text, get a paragraph after them', async () => {
+    const line = (text) => ({ kind: P, inlines: text ? [run(text)] : [] });
+    const table = { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [line('t')], attrs: {} }]] } };
+    const shape = (blocks) => blocks.map((b) => (b.table ? 'T' : words(b)));
+    for (const [doc, paragraphs] of [
+      [[table, line('a')], 1], [[table, line(''), line('a')], 2], [[table, table, line('a')], 2], [[table, line(''), table], 2], [[table], 1],
+    ]) {
+      const file = irToDocx(doc);
+      const body = text(unzipStore(file), 'word/document.xml').replace(/<w:tbl>[\s\S]*?<\/w:tbl>/g, '');
+      assert.equal(body.match(/<w:p>|<w:p\/>/g).length, paragraphs, shape(doc).join('|'));
+      assert.deepEqual(shape((await docxToIR(file)).ir), shape(doc));
+    }
+    // Files from before then have one after every table, told from an empty
+    // line only by where it is.
+    const tbl = '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>';
+    const { ir } = await docxToIR(docxOf(`${tbl}<w:p/>${para('a')}${tbl}<w:p/><w:p/>`, {
+      parts: [{ name: 'docProps/core.xml', data: '<c><dc:creator xmlns:dc="dc">Wordgard</dc:creator></c>' }],
+    }));
+    assert.deepEqual(shape(ir), ['T', 'a', 'T', '']);
+  });
+
   test('a file as Word writes it: styles by name, lists, a merged table, links and an image', async () => {
     const { ir, skipped } = await docxToIR(fixture('word-lists-table.docx'));
     assert.deepEqual([ir[0].kind, words(ir[0]), ir[0].inlines[0].marks], [H1, '\u00dcberschrift', 0], 'a localised style id, and no bold from the style');
