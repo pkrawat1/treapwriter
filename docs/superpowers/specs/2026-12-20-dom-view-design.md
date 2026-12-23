@@ -133,8 +133,12 @@ is destroyed or its page closes. For a page that crashes there is a lease: the
 view counts the placeholder's address up once a minute, and every view that has
 seen one address for five minutes takes the image out. A view counts only while
 it is connected, which a host with a transport of its own says with
-`setConnected`. A connection that is down for longer than the lease loses the
-image even if the upload itself went through.
+`setConnected`. Whoever takes an image out that way marks its address first, so
+a view that was only offline for longer than the lease can tell it from an image
+a peer deleted, and puts it back when it hears of it. Undoing the paste no
+longer takes that image out. Firefox closes a page's sockets before it says that
+the page goes, so there the placeholder goes when the page is asked to close. If
+the page stays, it is back at the next key or click, or after five seconds.
 
 An image is a paragraph whose whole text is its source, so text a peer types on
 the same line, or an undo brings back to it, would show the source. The view

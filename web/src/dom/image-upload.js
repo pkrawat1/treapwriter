@@ -12,9 +12,15 @@
 // says nothing for `LEASE` is taken out by whoever has the document open. The
 // time runs from when a view first saw the address, so no two clocks have to
 // agree, and only while that view can hear its peers.
+//
+// The uploading view may only have lost its connection, and have the image by
+// the time it is back. Whoever takes a placeholder out for its silence writes
+// `_lost` behind the id first. The uploading view tells by that from a peer who
+// deleted the image, and puts it back.
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { placeImageFiles, fileOfDataUrl, imageAddress } from '../clipboard-transfer.js';
 import { UPLOAD_SCHEME as SCHEME, parseImageText, safeImageUrl } from '../clipboard-ir.js';
+import { internals } from './commands.js';
 import { PARAGRAPH } from './model.js';
 import { addHook } from './view-hooks.js';
 
@@ -25,7 +31,10 @@ const LEASE = 5 * RENEW;
 // A page that slept has missed what its peers said meanwhile, so the time is
 // counted in steps that each count once, however late they come.
 const STEPS = 20;
-const PLACEHOLDER = new RegExp(`${SCHEME}([a-z0-9]+)(?:_(\\d+))?`, 'g');
+const PLACEHOLDER = new RegExp(`${SCHEME}([a-z0-9]+)(?:_(\\d+|lost))?`, 'g');
+const LOST = '_lost';
+// How long the answer to a link may take before the page counts as staying.
+const STAYS = 5000;
 const endOf = (row) => row.start + row.len;
 const holds = (text, id) => [...text.matchAll(PLACEHOLDER)].find((m) => m[1] === id);
 // For a placeholder that no paste of this view's put in.
@@ -59,6 +68,8 @@ export class ImageUploads {
     // the clipboard when the view that uploaded it has gone.
     this.arrived = new Map();
     this.connected = true;
+    // Images to put back, by job: what each was and where.
+    this._back = new Map();
   }
 
   // Called once the view is up. The document may have placeholders already.
@@ -70,14 +81,25 @@ export class ImageUploads {
       if (!e.persisted) this.giveUp();
     };
     const win = this.view.doc.defaultView;
-    win.addEventListener('pagehide', leave);
-    this.view._listeners.push([win, 'pagehide', leave]);
+    const on = (type, fn, opts) => {
+      win.addEventListener(type, fn, opts);
+      this.view._listeners.push([win, type, fn, opts]);
+    };
+    on('pagehide', leave);
+    // Firefox has closed the page's sockets by then. Before that the page can
+    // still stay, for the user or because the link was to a download.
+    if ('mozInnerScreenX' in win) {
+      on('beforeunload', () => this._mayLeave());
+      for (const type of ['pageshow', 'pointerdown', 'keydown']) on(type, () => this._stay(), true);
+    }
     this._lookSoon();
   }
 
   // The view goes, and its uploads with it: whoever else has the document
   // would wait for them.
   giveUp() {
+    clearTimeout(this._staying);
+    this._left = null;
     const jobs = [...this.pending.values()];
     this.pending.clear();
     clearInterval(this._renewing);
@@ -95,6 +117,35 @@ export class ImageUploads {
         }
       }
     });
+  }
+
+  // Takes the images out for the peers, and has them back if the page is still
+  // there in a while. The uploads go on meanwhile.
+  _mayLeave() {
+    const { view, pending } = this;
+    if (this._left || !pending.size || view._destroyed) return;
+    this._left = new Map();
+    for (const job of pending.values()) {
+      const leaf = this._find(job);
+      if (leaf) this._left.set(job, this._place(leaf));
+    }
+    view.applyUntracked((editor) => {
+      for (const job of this._left.keys()) {
+        for (let leaf = this._find(job); leaf; leaf = this._find(job)) {
+          this._fill(editor, job, leaf);
+          job.paste = ALONE();
+        }
+      }
+    });
+    this._staying = setTimeout(() => this._stay(), STAYS);
+  }
+
+  _stay() {
+    const left = this._left;
+    if (!left) return;
+    clearTimeout(this._staying);
+    this._left = null;
+    this._putBack(left);
   }
 
   // The host's uploader, or null when images go into the document whole.
@@ -180,7 +231,9 @@ export class ImageUploads {
   _settle(job) {
     const { view } = this;
     // Given up already.
-    if (view._destroyed || !this.pending.delete(job.id)) return;
+    if (view._destroyed || !this.pending.has(job.id)) return;
+    this._stay();
+    this.pending.delete(job.id);
     if (!this.pending.size) {
       clearInterval(this._renewing);
       this._renewing = 0;
@@ -196,11 +249,13 @@ export class ImageUploads {
 
   _fill(editor, job, leaf) {
     const hit = holds(leaf.text, job.id);
-    if (!job.url || leaf.text.slice(hit.index - 2, hit.index) !== '](') {
-      this._remove(job, leaf, hit);
-      return;
-    }
     const at = leaf.start + hit.index;
+    if (!job.url || leaf.text.slice(hit.index - 2, hit.index) !== '](') {
+      if (!job.lost) return this._remove(job, leaf, hit);
+      editor.applyEdit(at, at + hit[0].length, SCHEME + job.id + LOST, this.view.authorId(), Date.now(), -1);
+      const now = this.view.index.leafAt(at);
+      return this._remove(job, now, holds(now.text, job.id));
+    }
     editor.applyEdit(at, at + hit[0].length, job.url, this.view.authorId(), Date.now(), -1);
   }
 
@@ -211,7 +266,7 @@ export class ImageUploads {
     const due = new Set(pending.keys());
     const edits = [];
     this._each((leaf, m) => {
-      if (due.has(m[1])) edits.push([leaf.start + m.index, leaf.start + m.index + m[0].length, `${SCHEME}${m[1]}_${Number(m[2] ?? 0) + 1}`]);
+      if (due.has(m[1])) edits.push([leaf.start + m.index, leaf.start + m.index + m[0].length, `${SCHEME}${m[1]}_${(Number(m[2]) || 0) + 1}`]);
     });
     if (!edits.length) return;
     view.applyUntracked((editor) => {
@@ -267,6 +322,59 @@ export class ImageUploads {
     if (back) this._fillAll((id) => ended.get(id));
   }
 
+  // Called before a peer's `batch` goes in. Images of this view's that it
+  // takes out for their silence come back once it is in.
+  hear(batch) {
+    // The mock's steps have a shape of their own.
+    const put = (batch.changes ?? []).flatMap((c) => c.replace?.sections.map((s) => s.replace?.insert) ?? c.ins);
+    for (const text of put) {
+      if (!text?.includes(LOST)) continue;
+      for (const [address, id] of text.matchAll(PLACEHOLDER)) {
+        const job = this.pending.get(id) ?? this.ended.get(id);
+        if (!address.endsWith(LOST) || !job || job.url === null || this._back.has(job)) continue;
+        const leaf = this._leafOf(job);
+        if (!leaf) continue;
+        if (!this._back.size) {
+          setTimeout(() => {
+            const back = this._back;
+            this._back = new Map();
+            this._putBack(back);
+          });
+        }
+        this._back.set(job, this._place(leaf));
+      }
+    }
+  }
+
+  // What `leaf` is and where, for _putBack.
+  _place({ text, attrs, start }) {
+    return { text, attrs, pos: start, seq: this.view.editor.changeSeq() };
+  }
+
+  // The leaf that has the image of `job`, arrived or not.
+  _leafOf(job) {
+    return this._find(job) ?? (job.url && this._scan((text) => text.includes(job.url), job.url)?.leaf) ?? null;
+  }
+
+  _putBack(back) {
+    const { view } = this;
+    if (view._destroyed) return;
+    view.applyUntracked((editor, ctx) => {
+      for (const [job, { text, attrs, pos, seq }] of back) {
+        if (this._leafOf(job)) continue;
+        const at = editor.mapPositions([pos], seq);
+        const row = at && view.index.leafAt(at[0]);
+        if (!row) continue;
+        let start = row.start;
+        if (row.len && at[0] <= row.start) internals.replace(ctx, start, start, '\n', 0);
+        else if (row.len) start = internals.replace(ctx, endOf(row), endOf(row), '\n', 0);
+        editor.applyEdit(start, start, text, view.authorId(), Date.now(), -1);
+        setKindAndAttrs(ctx, start, PARAGRAPH, attrs);
+        Object.assign(job, { pos: start, seq: editor.changeSeq(), paste: ALONE() });
+      }
+    });
+  }
+
   // One step more in which the peers' placeholders said nothing.
   _count() {
     const { view, others } = this;
@@ -274,7 +382,7 @@ export class ImageUploads {
     const lost = new Set();
     for (const [address, other] of others) if (++other.steps >= STEPS) lost.add(address);
     if (!lost.size) return;
-    this._fillAll((id, address) => (lost.has(address) ? { id, url: null, paste: ALONE() } : null));
+    this._fillAll((id, address) => (lost.has(address) ? { id, url: null, paste: ALONE(), lost: true } : null));
     this._look();
   }
 
@@ -307,8 +415,8 @@ export class ImageUploads {
   }
 
   // The first leaf whose text `find` finds something in, and what it found.
-  _scan(find) {
-    for (const leaf of this._leaves()) {
+  _scan(find, having) {
+    for (const leaf of this._leaves(having)) {
       const found = find(leaf.text);
       if (found) return { leaf, found };
     }
@@ -319,14 +427,14 @@ export class ImageUploads {
     for (const leaf of this._leaves()) for (const m of leaf.text.matchAll(PLACEHOLDER)) fn(leaf, m);
   }
 
-  // The leaves that have a placeholder.
-  *_leaves() {
+  // The leaves with `having` in their text, which every placeholder has.
+  *_leaves(having = SCHEME) {
     const { editor, index } = this.view;
     // Most documents have none, and are not read block by block to find out.
-    if (!editor.text(0, editor.len()).includes(SCHEME)) return;
+    if (!editor.text(0, editor.len()).includes(having)) return;
     const count = editor.blockCount();
     for (let lo = 0; lo < count; lo += SCAN) {
-      for (const leaf of index.rowsBetween(lo, Math.min(count, lo + SCAN))) if (leaf.leaf && leaf.text.includes(SCHEME)) yield leaf;
+      for (const leaf of index.rowsBetween(lo, Math.min(count, lo + SCAN))) if (leaf.leaf && leaf.text.includes(having)) yield leaf;
     }
   }
 

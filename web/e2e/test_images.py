@@ -962,6 +962,26 @@ def an_upload_whose_view_goes_leaves_no_image_with_the_peers(ed):
 
 
 @test
+def an_upload_is_with_the_peers_again_when_its_page_was_only_asked_to_close(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    paste_an_upload(p)
+    there = texts_of(p, 'bob')
+    gone = [t for t in there if 'wg-upload' not in t]
+    # Firefox closes the sockets before the page hears that it goes.
+    early = p.evaluate("'mozInnerScreenX' in window")
+    for back in ["window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))", '__up[0](%r)' % UPLOADED]:
+        p.evaluate("void window.dispatchEvent(new Event('beforeunload'))")
+        wait_converged(p)
+        eq(texts_of(p, 'bob'), gone if early else there)
+        eq(p.evaluate("wgc.clients.get('alice').view.uploading"), 1)
+        p.evaluate(f'void {back}')
+        p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.atom)")
+        wait_converged(p)
+        eq([re.sub('wg-upload:.*[)]', ')', t) for t in texts_of(p, 'bob')],
+           [re.sub('wg-upload:.*[)]', f'{UPLOADED})' if '__up' in back else ')', t) for t in there])
+
+
+@test
 def an_upload_nobody_goes_on_with_is_taken_out_and_one_that_takes_long_is_not(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     before = texts_of(p, 'bob')
@@ -996,6 +1016,32 @@ def a_view_that_cannot_hear_its_peers_gives_up_nothing(ed):
     eq(len([t for t in texts_of(p, 'bob') if 'wg-upload:' in t]), 1)
     p.evaluate("wgc.clients.get('bob').view.setConnected(true)")
     p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+
+
+@test
+def an_image_whose_uploader_was_away_past_the_lease_comes_back_with_it(ed):
+    # In the mock a peer's delete of an image leaves an address set meanwhile.
+    for ends in ['away', 'later'] if ed.backend == 'wasm' else ['later']:
+        p = open_collab(ed.page, ed.backend, 'latency=30')
+        before = texts_of(p, 'bob')
+        give_up_after(p, 'bob', 1000)
+        paste_an_upload(p)
+        p.evaluate("wgc.setOffline('alice', true)")
+        p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+        eq(texts_of(p, 'bob'), before)
+        give_up_after(p, 'bob', 60_000)
+        if ends == 'away':
+            p.evaluate('(url) => __up[0](url)', UPLOADED)
+            p.wait_for_function("(url) => wgc.clients.get('alice').view.leaves.some((r) => r.text.includes(url))", arg=UPLOADED)
+        p.evaluate("wgc.setOffline('alice', false)")
+        if ends == 'later':
+            p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.includes('wg-upload'))")
+            p.evaluate('(url) => __up[0](url)', UPLOADED)
+        for who in ['alice', 'bob']:
+            p.wait_for_function("([who, url]) => wgc.clients.get(who).view.leaves.some((r) => r.atom && r.text.includes(url))", arg=[who, UPLOADED])
+        wait_converged(p)
+        at = next(i for i, t in enumerate(before) if t.startswith('Move the')) + 1
+        eq(texts_of(p, 'bob'), before[:at] + [f'![shot]({UPLOADED})'] + before[at:])
 
 
 @test

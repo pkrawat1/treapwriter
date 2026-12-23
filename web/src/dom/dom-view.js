@@ -441,6 +441,7 @@ export class DomView {
     const probes = c?.base?.probes ?? [];
     const cellPos = this.cells.positions();
     this._whole.note({ remote: true });
+    this.uploads.hear(batch);
     const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes, ...cellPos]));
     let i = 2;
     this.sel = { anchor: out[0], head: out[1] };
