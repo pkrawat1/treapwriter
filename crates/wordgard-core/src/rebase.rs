@@ -18,8 +18,8 @@
 //! server and reports the rest per `Replace`, for [`crate::history`].
 
 use crate::change::{inside_image, slice_spans, whole_chars, AuthorId, ChangeSet, Section};
-use crate::dead::{Dead, Order};
-use crate::names::{self, By, Named, Rename};
+use crate::dead::{Dead, Order, Text};
+use crate::names::{self, By, Named, Rename, Stood};
 use crate::step::{map_over_list, Step};
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 
@@ -202,11 +202,11 @@ pub fn rebase_unconfirmed(
             let n = ordinal;
             ordinal += 1;
             let mut l_cs = std::borrow::Cow::Borrowed(l_cs);
+            if renames.len() > known && !(l_cs.names.back.is_empty() && l_cs.names.stood.is_empty()) {
+                let names = &mut l_cs.to_mut().names;
+                renames[known..].iter().for_each(|r| names.rename_inserted(r));
+            }
             if !l_cs.names.back.is_empty() {
-                if renames.len() > known {
-                    let back = &mut l_cs.to_mut().names.back;
-                    renames[known..].iter().for_each(|r| names::rename(back, r));
-                }
                 take_back_also(&mut a_next, &l_cs.names.back);
             }
             let l_cs = l_cs.as_ref();
@@ -463,9 +463,10 @@ pub(crate) fn meet(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> Met {
     // The same text in the same place: it stays, and what names a place
     // inside it goes on doing so.
     if both == too {
+        let (ours, theirs) = meet_apart(&l_rest, &o_rest, dead);
         return Met {
-            ours: l_rest.map(&o_rest, false),
-            theirs: o_rest.map(&l_rest, true),
+            ours,
+            theirs,
             same: Some(here),
         };
     }
@@ -480,7 +481,7 @@ pub(crate) fn meet(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> Met {
 
 fn meet_apart(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> (ChangeSet, ChangeSet) {
     match order_at(l, o, dead) {
-        None => (l.map(o, false), o.map(l, true)),
+        None | Some((_, Order::TheirsFirst)) => (l.map(o, false), o.map(l, true)),
         Some((at, Order::SplitTheirs(before))) => {
             let (first, rest) = split_insert(o, at.1, before);
             let (ours, theirs) = meet_apart(l, &first, dead);
@@ -672,33 +673,48 @@ pub(crate) fn swallows(over: &ChangeSet, p: usize) -> bool {
     false
 }
 
-/// Where `l` and `o` put deleted text back in one place, the section of each
-/// that does and how the two texts go together, if `dead` knows better than
-/// that `o`'s is first. One place at a time: with the text split there, what is
-/// left has no such place or a next one.
+/// Where `l` and `o` put text in one place, the section of each that does and
+/// how the two texts go together, if `dead` knows better than that `o`'s is
+/// first. One place at a time: with the text split there, what is left has no
+/// such place or a next one.
+///
+/// Text put in place of other text is before that in a change, and the other
+/// side's may have come to stand behind it. What then belongs behind the other's
+/// is split off too.
 pub(crate) fn order_at(
     l: &ChangeSet,
     o: &ChangeSet,
     dead: &Dead,
 ) -> Option<((usize, usize), Order)> {
-    if l.names.back.is_empty() || o.names.back.is_empty() {
+    let known = |cs: &ChangeSet| !(cs.names.back.is_empty() && cs.names.stood.is_empty());
+    if !known(l) || !known(o) {
         return None;
     }
     let theirs = put_in(o);
     put_in(l).into_iter().find_map(|ours| {
-        let theirs = theirs.iter().find(|t| t.at == ours.at)?;
-        let order = dead.order(&ours.names, &theirs.names)?;
-        let (text, at) = match order {
-            Order::SplitTheirs(at) => (theirs.text, at),
-            Order::SplitOurs(at) => (ours.text, at),
-        };
-        let text: Vec<u16> = text.encode_utf16().collect();
-        let splits = match order {
-            Order::SplitTheirs(_) => at < text.len(),
-            Order::SplitOurs(_) => at > 0 && at < text.len(),
-        };
-        let whole = splits && (at == 0 || whole_chars(&text, 0, at));
-        whole.then_some(((ours.section, theirs.section), order))
+        theirs.iter().find_map(|theirs| {
+            let one_place = theirs.at == ours.at;
+            if !one_place && theirs.at != ours.end && ours.at != theirs.end {
+                return None;
+            }
+            let order = match dead.order(ours.of(), theirs.of())? {
+                Order::TheirsFirst if one_place || theirs.at != ours.end => return None,
+                Order::TheirsFirst => Order::SplitOurs(0),
+                order if one_place => order,
+                order @ Order::SplitOurs(_) if theirs.at == ours.end => order,
+                order @ Order::SplitTheirs(_) if ours.at == theirs.end => order,
+                _ => return None,
+            };
+            let (text, at) = match order {
+                Order::SplitOurs(at) => (ours.text, at),
+                Order::SplitTheirs(at) => (theirs.text, at),
+                Order::TheirsFirst => return None,
+            };
+            let text: Vec<u16> = text.encode_utf16().collect();
+            let splits = at < text.len() && !(at == 0 && one_place && matches!(order, Order::SplitOurs(_)));
+            let whole = splits && (at == 0 || whole_chars(&text, 0, at));
+            whole.then_some(((ours.section, theirs.section), order))
+        })
     })
 }
 
@@ -706,8 +722,20 @@ pub(crate) fn order_at(
 struct PutIn<'a> {
     section: usize,
     at: usize,
+    /// Behind what the section deletes.
+    end: usize,
     text: &'a str,
     names: Vec<Named>,
+    stood: Vec<Stood>,
+}
+
+impl PutIn<'_> {
+    fn of(&self) -> Text<'_> {
+        Text {
+            names: &self.names,
+            stood: &self.stood,
+        }
+    }
 }
 
 fn put_in(cs: &ChangeSet) -> Vec<PutIn<'_>> {
@@ -722,11 +750,13 @@ fn put_in(cs: &ChangeSet) -> Vec<PutIn<'_>> {
                 del_len_u16,
                 ..
             } => {
+                let end = at + del_len_u16;
                 if *ins_len_u16 > 0 {
                     let names = names::slice(&cs.names.back, ins_at, ins_at + ins_len_u16);
-                    out.push(PutIn { section, at, text, names });
+                    let stood = names::slice_stood(&cs.names.stood, ins_at, ins_at + ins_len_u16);
+                    out.push(PutIn { section, at, end, text, names, stood });
                 }
-                at += del_len_u16;
+                at = end;
                 ins_at += ins_len_u16;
             }
         }
@@ -771,7 +801,9 @@ pub(crate) fn split_insert(cs: &ChangeSet, section: usize, before: usize) -> (Ch
     let from = cs.sections[..section].iter().map(whole).sum::<usize>() + before;
     let to = from + rest_text.0.encode_utf16().count();
     rest.names.back = names::slice(&cs.names.back, from, to);
+    rest.names.stood = names::slice_stood(&cs.names.stood, from, to);
     first.names.back = names::take_out(&cs.names.back, &[(from, to)]);
+    first.names.stood = names::take_out_stood(&cs.names.stood, &[(from, to)]);
     (first, rest)
 }
 

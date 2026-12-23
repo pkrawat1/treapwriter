@@ -13,6 +13,10 @@
 //! who had undone the first before hearing of the second has the text taken
 //! out again: their two steps came to nothing between them, and the second
 //! delete stands, as it does when the server happens to take it first.
+//!
+//! Text typed inside a range that somebody else deletes has no name, as it is
+//! still there. The step that puts it in says which deleted unit it stood behind
+//! ([`Names::stood`]), so it is between the same words once those are back.
 
 /// The delete that took a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,12 +80,35 @@ pub struct Names {
     /// What its author deleted and an earlier delete had already taken. `at`
     /// is the unit under which the step itself used to delete it.
     pub also: Vec<Named>,
+    /// Where text it inserts stood in a text that is gone.
+    pub stood: Vec<Stood>,
     /// Part of an op on a table, whose other steps would not follow the text
     /// out again: it never says `also`.
     pub mute: bool,
 }
 
+/// Units `at..at + len` of a step's inserted text stood right behind `unit` of
+/// what `by` deleted. The delete left them at its edge like all that was in the
+/// range, and whoever undoes it puts its text back around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stood {
+    pub by: By,
+    pub unit: usize,
+    pub at: usize,
+    pub len: usize,
+}
+
 impl Names {
+    /// Give what it inserts its new name.
+    pub(crate) fn rename_inserted(&mut self, r: &Rename) {
+        rename(&mut self.back, r);
+        for s in &mut self.stood {
+            if s.by == r.from && (r.unit..r.unit + r.len).contains(&s.unit) {
+                (s.by, s.unit) = (r.to, r.to_unit + s.unit - r.unit);
+            }
+        }
+    }
+
     /// What of them is about the step and not about its text.
     pub(crate) fn of_step(&self) -> Names {
         Names {
@@ -121,6 +148,42 @@ pub(crate) fn push(out: &mut Vec<Named>, n: Named) {
 pub(crate) fn slice(names: &[Named], from: usize, to: usize) -> Vec<Named> {
     let parts = names.iter().filter_map(|n| n.part(from, to));
     parts.map(|n| Named { at: n.at - from, ..n }).collect()
+}
+
+/// [`slice`] for [`Names::stood`].
+pub(crate) fn slice_stood(stood: &[Stood], from: usize, to: usize) -> Vec<Stood> {
+    let parts = stood.iter().filter_map(|n| {
+        let (s, e) = (from.max(n.at), to.min(n.at + n.len));
+        (s < e).then(|| Stood { at: s - from, len: e - s, ..*n })
+    });
+    parts.collect()
+}
+
+/// [`take_out`] for [`Names::stood`].
+pub(crate) fn take_out_stood(stood: &[Stood], cuts: &[(usize, usize)]) -> Vec<Stood> {
+    let (mut out, mut at, mut gone) = (Vec::new(), 0usize, 0usize);
+    if stood.is_empty() {
+        return out;
+    }
+    for &(from, to) in cuts.iter().chain(&[(usize::MAX, usize::MAX)]) {
+        for n in slice_stood(stood, at, from.max(at)) {
+            push_stood(&mut out, Stood { at: n.at + at - gone, ..n });
+        }
+        gone = gone.saturating_add(to - from.max(at).min(to));
+        at = at.max(to);
+    }
+    out
+}
+
+/// [`push`] for [`Names::stood`].
+pub(crate) fn push_stood(out: &mut Vec<Stood>, n: Stood) {
+    match out.last_mut() {
+        Some(last) if (last.by, last.unit, last.at + last.len) == (n.by, n.unit, n.at) => {
+            last.len += n.len;
+        }
+        _ if n.len > 0 => out.push(n),
+        _ => {}
+    }
 }
 
 /// `names` once the ascending ranges `cuts` are out of the text.

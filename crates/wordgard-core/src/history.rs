@@ -45,10 +45,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::block::attr;
 use crate::change::{ChangeSet, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
-use crate::names::{self, By, Rename};
+use crate::names::{self, By, Named, Rename};
 use crate::rebase::{
     gone_with, inserted_places, insertion_point, inserts, meet, order_at, places, respace,
     same_rewrite, split_insert, styled, swallows, take_out, text_change, union, whole_if_spent,
@@ -205,6 +206,13 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
 /// What a peer's batch did to the text a linked step deleted, by the step's
 /// serial.
 pub type LostTo<'a> = &'a dyn Fn(u64) -> Option<&'a Lost>;
+
+/// What the entry just taken off its stack was replayed as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replayed {
+    Undo,
+    Redo,
+}
 
 /// Undo/redo state. Each stack is a chain of groups (see module docs).
 pub struct History {
@@ -586,6 +594,25 @@ impl History {
         self.carry_over(remote.to_vec(), Vec::new(), lost);
     }
 
+    /// [`History::rebase_over`] for what the undo or redo in hand did beyond
+    /// its entry's own steps. The entry it leaves on the other stack will take
+    /// that back too, so the ones there are not over it.
+    pub fn rebase_under(&mut self, steps: &[Step], replayed: Replayed) {
+        if steps.is_empty() {
+            return;
+        }
+        self.generation += 1;
+        self.unsettled |= steps.iter().any(moves_sentinels);
+        let over = Over {
+            peers: steps.to_vec(),
+            ..self.over()
+        };
+        match replayed {
+            Replayed::Undo => rebase_topdown(&mut self.undo, over, Replay::BackToFront, &|_| None),
+            Replayed::Redo => rebase_topdown(&mut self.redo, over, Replay::FrontToBack, &|_| None),
+        }
+    }
+
     /// Where the texts that went from the document were in it, which follows
     /// every change to it.
     pub fn dead(&mut self) -> &mut Dead {
@@ -608,7 +635,7 @@ impl History {
         let groups = self.undo.iter_mut().chain(&mut self.redo).map(|g| &mut g.steps);
         for entry in groups.chain(&mut self.pending).flatten() {
             if let Step::Replace(cs) = &mut entry.step {
-                renames.iter().for_each(|r| names::rename(&mut cs.names.back, r));
+                renames.iter().for_each(|r| cs.names.rename_inserted(r));
             }
         }
     }
@@ -816,6 +843,18 @@ fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, rep
     }
 }
 
+fn is_span(step: &Step) -> bool {
+    matches!(step, Step::BlockAttr { key, .. } if [attr::COLSPAN, attr::ROWSPAN].contains(&key.as_str()))
+}
+
+/// Whether `cs` brings back cells somebody else deleted besides `own` of the
+/// entry. A merge deletes the cells it takes in, so once they are back next to
+/// the merged one, that one is a cell like them.
+fn puts_back_cells_of_others(cs: &ChangeSet, own: &[Named], dead: &Dead) -> bool {
+    let mut others = cs.names.back.iter().filter(|b| own.iter().all(|o| o.by != b.by));
+    others.any(|b| dead.has_cell(b))
+}
+
 /// Rebase one `Replace` entry over `over`, and `over` over it. `given` gets the
 /// places of the text a peer has put back in the entry's stead.
 fn rebase_text(
@@ -918,6 +957,9 @@ fn rebase_text(
 
     if let Step::Replace(cs) = &entry {
         for s in &lost.restyled {
+            if is_span(&s.step) && puts_back_cells_of_others(cs, &s.of, &over.dead) {
+                continue;
+            }
             for (at, _, len) in names::common(&cs.names.back, &s.of) {
                 for (from, to) in inserted_places(cs, at, at + len) {
                     held.push(styled(&s.step, from, to, Form::Forward));
@@ -950,7 +992,13 @@ fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
     }) else {
         return;
     };
-    let (not_inserted, not_deleted) = whole.odd_tokens();
+    let (mut not_inserted, not_deleted) = whole.odd_tokens();
+    // What was deleted has its place by name, and there a repair does find it
+    // the partner it had.
+    not_inserted.retain(|&(from, to)| {
+        let back = names::slice(&whole.names.back, from, to);
+        !back.iter().any(|n| over.dead.has(n))
+    });
     let mut leaving = deleted_places(&whole, &not_deleted);
     let mut coming = inserted_units(&whole, &not_inserted);
 

@@ -303,10 +303,10 @@ fn a_join_undone_around_text_that_is_back_already() {
     }
 }
 
-/// The paragraph around the word went first, so the word is in one of its own
-/// until that is undone as well, and the line it had to have is left empty.
+/// The heading around the word went first. The word brings its line back with
+/// it, and the undo of the heading finds that line.
 #[test]
-fn text_whose_block_a_peer_deleted_comes_back_by_itself() {
+fn text_whose_block_a_peer_deleted_comes_back_with_the_block() {
     let mut room = Room::new(2, "abc\ndef\nghi");
     let p = at(&room.people[0], "def");
     room.people[0].set_block_kind(p, p, H1, author(0), 1.0);
@@ -316,9 +316,9 @@ fn text_whose_block_a_peer_deleted_comes_back_by_itself() {
     room.settle(&[0, 1]);
     assert_eq!(room.doc(), "(0:abc)(0:ghi)");
     room.undo(1);
-    assert_eq!(room.doc(), "(0:abc)(0:ef)(0:ghi)");
+    assert_eq!(room.doc(), "(0:abc)(1:ef)(0:ghi)");
     room.undo(0);
-    assert_eq!(room.doc(), "(0:abc)(0:)(1:def)(0:ghi)");
+    assert_eq!(room.doc(), "(0:abc)(1:def)(0:ghi)");
 }
 
 /// A paragraph deleted by someone who had not heard that part of its text was
@@ -343,8 +343,9 @@ fn text_brought_back_in_a_paragraph_a_peer_deletes_keeps_a_paragraph() {
     assert_eq!(doc.matches("ghi").count() + doc.matches(" jkl").count(), 2, "{doc}");
 }
 
-/// Undoing the delete of a row makes a table around it. The rest of the first
-/// table then goes beside that one, not into its cells.
+/// Undoing the delete of a row makes a table around it, and undoing that of a
+/// cell's text only a paragraph. The rest of the first table then goes beside
+/// that table, around the paragraph, and not into the row's cells.
 #[test]
 fn the_rest_of_a_table_comes_back_beside_the_rows_that_are_back() {
     let mut room = Room::with_table(2, &["a", "b", "d", "e"]);
@@ -356,10 +357,162 @@ fn the_rest_of_a_table_comes_back_beside_the_rows_that_are_back() {
     assert_eq!(room.doc(), "(0:bef)(0:aft)");
     room.undo(0);
     room.undo(0);
-    let rows = "(11:(12:(13:(0:a))(13:(0:b)))(12:(13:(0:d))(13:(0:))))";
-    assert_eq!(room.doc(), format!("(0:bef){rows}(0:aft)"));
+    let row = "(11:(12:(13:(0:a))(13:(0:b))))";
+    assert_eq!(room.doc(), format!("(0:bef){row}(0:d)(0:aft)"));
     room.undo(1);
-    assert_eq!(room.doc(), format!("(0:bef){rows}(11:(12:(13:(0:))(13:(0:e))))(0:aft)"));
+    assert_eq!(room.doc(), format!("(0:bef){row}(11:(12:(13:(0:d))(13:(0:e))))(0:aft)"));
+}
+
+/// `text` as the document has it, with `<` and `>` for the ends of a paragraph
+/// and `/` for the break between two.
+fn raw(text: &str) -> String {
+    let text = text.replace('/', "><");
+    text.replace('<', &SENTINEL_OPEN.to_string()).replace('>', &SENTINEL_CLOSE.to_string())
+}
+
+/// Edits of two people who have not heard of each other's, and what the
+/// document is after each undo that follows.
+#[test]
+fn undone_text_goes_back_in_its_order_and_its_paragraphs() {
+    // Who, the text it goes behind or that goes, and what goes in.
+    type Edit<'a> = (usize, &'a str, &'a str);
+    type Case<'a> = (&'a str, &'a [Edit<'a>], &'a [(usize, &'a str)]);
+    let words = "one two three four five";
+    let fox = "the quick brown fox";
+    let lines = "abcd/efgh/ijkl";
+    let cases: [Case; 9] = [
+        (
+            words,
+            &[(0, "two three ", ""), (1, "two ", ""), (1, "one three ", "")],
+            &[(0, "two three four five"), (1, words), (1, words)],
+        ),
+        (
+            "abcdef",
+            &[(0, "cd", ""), (1, "c", ""), (1, "bd", "")],
+            &[(0, "acdef"), (1, "abcdef"), (1, "abcdef")],
+        ),
+        (
+            lines,
+            &[(0, "fgh/ijk", ""), (1, "gh/ijkl", ""), (0, "el", "")],
+            &[(1, "abcd/gh/ijkl"), (0, "abcd/egh/ijkl"), (0, lines)],
+        ),
+        // Across the end of a line that the other undo gives back.
+        (lines, &[(0, "<efgh>", ""), (1, "bcd/ef", "")], &[(1, "abcd/ef/ijkl"), (0, lines)]),
+        (lines, &[(0, "<efgh>", ""), (1, "bcd/ef", "")], &[(0, "a/efgh/ijkl"), (1, lines)]),
+        // Typed inside what the other deletes.
+        (fox, &[(0, "quick brown ", ""), (1, "qui", "X")], &[(0, "the quiXck brown fox"), (1, fox)]),
+        (lines, &[(0, "cd/efgh/ij", ""), (1, "ef", "X")], &[(0, "abcd/efXgh/ijkl"), (1, lines)]),
+        (
+            fox,
+            &[(0, "quick brown ", ""), (1, "quick", "ly"), (1, "brown", "ish")],
+            &[(0, "the quickly brownish fox"), (1, "the quickly brown fox"), (1, fox)],
+        ),
+        (fox, &[(0, "quick brown ", ""), (1, "quick", "/")], &[(0, "the quick/ brown fox"), (1, fox)]),
+    ];
+    for (start, edits, undos) in cases {
+        for order in ORDERS {
+            let mut room = Room::new(2, &start.replace('/', "\n"));
+            for &(who, text, put) in edits {
+                let e = &room.people[who];
+                let from = at(e, &raw(text));
+                let end = from + raw(text).encode_utf16().count();
+                let from = if put.is_empty() { from } else { end };
+                room.edit(who, from, end, &put.replace('/', "\n"));
+            }
+            room.settle(&order);
+            for (i, &(who, text)) in undos.iter().enumerate() {
+                room.undo(who);
+                assert_eq!(room.line(), raw(text), "{edits:?}, {order:?}, undo {i}");
+            }
+        }
+    }
+}
+
+/// Cells of a table as `text`, with how many rows and columns a merged one
+/// spans, a row to a string.
+fn cells(e: &Editor) -> Vec<String> {
+    let Some(g) = opens(e, TABLE).first().and_then(|&t| e.table_at(t)) else {
+        return Vec::new();
+    };
+    let cell = |&i: &usize| {
+        let c = &g.cells[i];
+        let text = e.text_content(c.open, c.close);
+        match (c.rowspan, c.colspan) {
+            (1, 1) => text,
+            (r, w) => format!("{text}[{r}x{w}]"),
+        }
+    };
+    g.rows.iter().map(|r| r.cells.iter().map(cell).collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// Merges `[top, left, bottom, right]` of the cells of one table by two people
+/// who have not heard of each other's.
+#[test]
+fn a_table_whose_merges_overlap_gets_its_cells_back() {
+    let merges = [
+        ([0, 0, 0, 1], [0, 1, 0, 2]),
+        ([0, 0, 0, 2], [0, 1, 0, 2]),
+        ([0, 0, 1, 1], [0, 1, 1, 2]),
+        ([0, 2, 1, 2], [0, 1, 1, 2]),
+        ([0, 0, 1, 0], [0, 0, 0, 1]),
+        ([1, 0, 1, 1], [1, 0, 1, 2]),
+        ([0, 0, 1, 0], [0, 0, 1, 1]),
+        ([0, 1, 1, 1], [0, 1, 1, 2]),
+    ];
+    let merge = |room: &mut Room, by: [[usize; 4]; 2]| {
+        room.on_tables(|e, t, who, i| {
+            let [top, left, bottom, right] = by[i];
+            e.table_merge_cells(t, top, left, bottom, right, who, 2.0)
+        });
+    };
+    for (a, b) in merges {
+        for by in [[a, b], [b, a]] {
+            for first in [0, 1] {
+                let mut room = Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
+                let before = room.doc();
+                merge(&mut room, by);
+                room.settle(&[]);
+                room.undo(first);
+                room.undo(1 - first);
+                assert_eq!(room.doc(), before, "{by:?}, {first} undoes first");
+            }
+        }
+    }
+    for first in [0, 1] {
+        let mut room = Room::with_table(1, &["A", "B", "C"]);
+        merge(&mut room, [[0, 0, 0, 1], [0, 1, 0, 2]]);
+        room.settle(&[]);
+        room.undo(first);
+        room.undo(1 - first);
+        assert_eq!(cells(&room.people[0]), ["A B C"]);
+    }
+}
+
+#[test]
+fn a_deleted_table_comes_back_without_the_merge_a_peer_made_in_it() {
+    for (rows, texts, [top, left, bottom, right], want) in [
+        (2, &["A", "B", "C", "D"][..], [0, 0, 1, 0], &["A B", "C D"][..]),
+        (1, &["A", "B", "C"][..], [0, 1, 0, 2], &["A B C"][..]),
+    ] {
+        for order in ORDERS {
+            let mut room = Room::with_table(rows, texts);
+            room.on_tables(|e, t, who, i| match i {
+                0 => e.table_merge_cells(t, top, left, bottom, right, who, 2.0),
+                _ => {
+                    let from = at(e, "bef");
+                    let to = at(e, "aft");
+                    e.apply_edit(from, to, "", who, 2.0, None);
+                    Some(from)
+                }
+            });
+            room.settle(&order);
+            assert_eq!(cells(&room.people[0]), [""; 0]);
+            for who in [1, 0] {
+                room.undo(who);
+                assert_eq!(cells(&room.people[0]), want, "{order:?}, {who} undid");
+            }
+        }
+    }
 }
 
 #[test]

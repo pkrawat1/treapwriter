@@ -23,6 +23,9 @@
 //! - text left directly in a CELL gets a paragraph where it is;
 //! - short rows get empty cells, a cell left with nothing a paragraph, and
 //!   span attributes are clipped to what fits;
+//! - what an earlier repair filled up with (`attr::FILLER`) goes once the table
+//!   is whole without it, as it is when both people have undone their part, and
+//!   so does a merged cell's span once the cells it took in are back;
 //! - a table left with no cell becomes a paragraph;
 //! - a table inside a text block moves out, splitting that block around it.
 //!
@@ -138,6 +141,44 @@ impl TableGrid {
         *self.slots.get(row)?.get(col)?
     }
 
+    /// Merged cells, and the spans of each, that leave the table fewer holes
+    /// than it has now. The cells two people merged may come back while the
+    /// merged one still spans their slots, since one of them undid only a
+    /// delete. They are then pushed out of the table's side, and blank cells to
+    /// make up for that would be a column nobody added.
+    fn narrower_spans(&self) -> Vec<(usize, (usize, usize))> {
+        // Enough for any two people's merges, and no table takes long.
+        const TRIED: usize = 64;
+        let mut cells = self.cells.clone();
+        let merged = (0..cells.len()).filter(|&i| cells[i].declared != (1, 1));
+        let merged: Vec<usize> = merged.take(TRIED).collect();
+        let mut left = holes(&self.slots);
+        let mut out = Vec::new();
+        while left > 0 {
+            let mut best: Option<(usize, usize, (usize, usize))> = None;
+            for &i in &merged {
+                let was = cells[i].declared;
+                for less in [(1, was.1), (was.0, 1), (1, 1)] {
+                    if less == was {
+                        continue;
+                    }
+                    cells[i].declared = less;
+                    let holes = holes(&lay_out(&self.rows, &mut cells));
+                    if holes < best.map_or(left, |(fewest, ..)| fewest) {
+                        best = Some((holes, i, less));
+                    }
+                }
+                cells[i].declared = was;
+            }
+            let Some((holes, i, less)) = best else { break };
+            cells[i].declared = less;
+            left = holes;
+            out.retain(|&(cell, _)| cell != i);
+            out.push((i, less));
+        }
+        out
+    }
+
     /// Where a new cell goes in `row` so it lands at grid column `col`:
     /// before the first cell anchored in that row at or past `col`.
     fn insert_pos(&self, row: usize, col: usize) -> usize {
@@ -153,6 +194,53 @@ impl TableGrid {
     fn cell_holding(&self, pos: usize) -> Option<&TableCell> {
         self.cells.iter().find(|c| c.open < pos && pos <= c.close)
     }
+}
+
+/// Lay the cells out, clipping spans that would cover a taken slot. Returns
+/// which cell each slot has.
+fn lay_out(rows: &[TableRow], cells: &mut [TableCell]) -> Vec<Vec<Option<usize>>> {
+    let n = rows.len();
+    let mut slots: Vec<Vec<Option<usize>>> = vec![Vec::new(); n];
+    let free = |slots: &Vec<Vec<Option<usize>>>, r: usize, c: usize| {
+        slots[r].get(c).map_or(true, |s| s.is_none())
+    };
+    for (r, row) in rows.iter().enumerate() {
+        for &i in &row.cells {
+            let mut c = 0;
+            while !free(&slots, r, c) {
+                c += 1;
+            }
+            let (rs, cs) = cells[i].declared;
+            let mut ecs = 1;
+            while ecs < cs && free(&slots, r, c + ecs) {
+                ecs += 1;
+            }
+            let mut ers = 1;
+            while ers < rs && r + ers < n && (c..c + ecs).all(|cc| free(&slots, r + ers, cc)) {
+                ers += 1;
+            }
+            for row in slots.iter_mut().skip(r).take(ers) {
+                if row.len() < c + ecs {
+                    row.resize(c + ecs, None);
+                }
+                for s in &mut row[c..c + ecs] {
+                    *s = Some(i);
+                }
+            }
+            let cell = &mut cells[i];
+            cell.col = c;
+            cell.rowspan = ers;
+            cell.colspan = ecs;
+        }
+    }
+    slots
+}
+
+/// Slots no cell covers.
+fn holes(slots: &[Vec<Option<usize>>]) -> usize {
+    let width = slots.iter().map(Vec::len).max().unwrap_or(0);
+    let covered = slots.iter().flatten().filter(|s| s.is_some()).count();
+    width * slots.len() - covered
 }
 
 /// Where a table change's steps go. A local op records undo entries and
@@ -380,41 +468,7 @@ impl Editor {
             unit += w;
         }
 
-        // Lay the cells out, clipping spans that would cover a taken slot.
-        let n = rows.len();
-        let mut slots: Vec<Vec<Option<usize>>> = vec![Vec::new(); n];
-        let free = |slots: &Vec<Vec<Option<usize>>>, r: usize, c: usize| {
-            slots[r].get(c).map_or(true, |s| s.is_none())
-        };
-        for (r, row) in rows.iter().enumerate() {
-            for &i in &row.cells {
-                let mut c = 0;
-                while !free(&slots, r, c) {
-                    c += 1;
-                }
-                let (rs, cs) = cells[i].declared;
-                let mut ecs = 1;
-                while ecs < cs && free(&slots, r, c + ecs) {
-                    ecs += 1;
-                }
-                let mut ers = 1;
-                while ers < rs && r + ers < n && (c..c + ecs).all(|cc| free(&slots, r + ers, cc)) {
-                    ers += 1;
-                }
-                for row in slots.iter_mut().skip(r).take(ers) {
-                    if row.len() < c + ecs {
-                        row.resize(c + ecs, None);
-                    }
-                    for s in &mut row[c..c + ecs] {
-                        *s = Some(i);
-                    }
-                }
-                let cell = &mut cells[i];
-                cell.col = c;
-                cell.rowspan = ers;
-                cell.colspan = ecs;
-            }
-        }
+        let slots = lay_out(&rows, &mut cells);
         let width = slots.iter().map(Vec::len).max().unwrap_or(0);
         let empty_cells = cells
             .iter()
@@ -546,6 +600,15 @@ impl Editor {
         }
     }
 
+    /// Make the block a repair opened at `open` what it was.
+    pub(super) fn put_back_block(&mut self, open: usize, block: BlockMeta, out: &mut Vec<Step>) {
+        let mut rec = Rec::Repair(out);
+        self.t_kind(&mut rec, open, block.kind);
+        for (key, value) in block.attrs {
+            self.t_attr(&mut rec, open, &key, Some(value));
+        }
+    }
+
     /// Insert `n` empty cells at `at`, kinds included.
     fn t_cells(&mut self, rec: &mut Rec, at: usize, n: usize) {
         if n == 0 {
@@ -612,7 +675,8 @@ impl Editor {
     ) {
         let put = self.collab.next_replace_serial();
         self.put_fragment_over(at, at, frag, author, time);
-        self.collab.name_moved(taken, from, put);
+        let names = self.collab.name_moved(taken, from, put);
+        self.history.dead().came_back(&names);
         for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
             self.collab.note_moved(serial, half);
         }
@@ -678,7 +742,14 @@ impl Editor {
             && self
                 .blocks
                 .attrs_at(c.open + 1)
-                .map_or(true, |a| a.is_empty())
+                .map_or(true, |a| a.keys().all(|k| k == attr::FILLER))
+    }
+
+    /// Whether a repair put in the CELL or paragraph at `open` and nobody has
+    /// styled it since.
+    fn is_filler(&self, open: usize) -> bool {
+        let attrs = self.blocks.attrs_at(open);
+        attrs.is_some_and(|a| a.len() == 1 && a.contains_key(attr::FILLER))
     }
 
     /// End of the last text in `[open, close)`: past every close token
@@ -697,11 +768,26 @@ impl Editor {
     pub(super) fn repair_table(&mut self, rec: &mut Rec, open: usize) {
         let open = self.lift_table(rec, open);
         self.house_strays(rec, open);
-        let Some(g) = self.table_grid(open) else {
+        self.take_out_fillers(rec, open);
+        let Some(mut g) = self.table_grid(open) else {
             return;
         };
         if g.is_tidy() {
             return;
+        }
+        if let Rec::Repair(_) = rec {
+            let less = g.narrower_spans();
+            for &(i, (rows, cols)) in &less {
+                self.t_attr(rec, g.cells[i].open, attr::ROWSPAN, span_value(rows));
+                self.t_attr(rec, g.cells[i].open, attr::COLSPAN, span_value(cols));
+            }
+            if !less.is_empty() {
+                self.take_out_fillers(rec, open);
+                let Some(now) = self.table_grid(open) else {
+                    return;
+                };
+                g = now;
+            }
         }
         if g.width == 0 {
             // No cell is left: an empty paragraph keeps a place for the caret.
@@ -744,11 +830,89 @@ impl Editor {
                 Fix::Para => {
                     let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
                     self.t_replace(rec, at, at, &para, None);
+                    if let Rec::Repair(_) = rec {
+                        self.t_attr(rec, at, attr::FILLER, Some("true".into()));
+                    }
                 }
-                Fix::Cells(n) => self.t_cells(rec, at, n),
+                Fix::Cells(n) => {
+                    self.t_cells(rec, at, n);
+                    if let Rec::Repair(_) = rec {
+                        for i in 0..n {
+                            self.t_attr(rec, at + 4 * i, attr::FILLER, Some("true".into()));
+                        }
+                    }
+                }
                 Fix::Open => drop(self.t_replace(rec, at, at, &SENTINEL_OPEN.to_string(), None)),
                 Fix::Close => drop(self.t_replace(rec, at, at, &SENTINEL_CLOSE.to_string(), None)),
             }
+        }
+    }
+
+    /// Take out the cells repairs filled rows up with where the table is more
+    /// whole without them: whoever made the row short has undone it since.
+    fn take_out_fillers(&mut self, rec: &mut Rec, open: usize) {
+        if !matches!(rec, Rec::Repair(_)) {
+            return;
+        }
+        let Some(end) = self.close_of(open) else {
+            return;
+        };
+        let empty = |p: usize| self.char_at(p + 1) == Some(SENTINEL_CLOSE);
+        let beside = |p: usize| {
+            self.char_at(p - 1) == Some(SENTINEL_CLOSE) || self.char_at(p + 2) == Some(SENTINEL_OPEN)
+        };
+        let paras = self.blocks.in_range(open + 1, end).into_iter().map(|(p, _)| p);
+        let paras: Vec<usize> = paras.filter(|&p| empty(p) && beside(p) && self.is_filler(p)).collect();
+        for &p in paras.iter().rev() {
+            self.t_replace(rec, p, p + 2, "", None);
+        }
+        let Some(g) = self.table_grid(open) else {
+            return;
+        };
+        let filler = |c: &TableCell| self.is_filler(c.open) && self.cell_is_blank(c);
+        let fillers: Vec<usize> = (0..g.cells.len()).filter(|&i| filler(&g.cells[i])).collect();
+        if fillers.is_empty() {
+            return;
+        }
+        let holes_without = |out: &[usize]| {
+            let mut rows = g.rows.clone();
+            for r in &mut rows {
+                r.cells.retain(|i| !out.contains(i));
+            }
+            holes(&lay_out(&rows, &mut g.cells.clone()))
+        };
+        let mut out = fillers.clone();
+        // A span that outlasted its merge can need a filler in the other rows.
+        let mut bare = g.clone();
+        for r in &mut bare.rows {
+            r.cells.retain(|i| !out.contains(i));
+        }
+        bare.slots = lay_out(&bare.rows, &mut bare.cells);
+        let less = bare.narrower_spans();
+        for &(i, span) in &less {
+            bare.cells[i].declared = span;
+        }
+        if fillers.len() < g.cells.len() && holes(&lay_out(&bare.rows, &mut bare.cells)) == 0 {
+            for (i, (rows, cols)) in less {
+                self.t_attr(rec, g.cells[i].open, attr::ROWSPAN, span_value(rows));
+                self.t_attr(rec, g.cells[i].open, attr::COLSPAN, span_value(cols));
+            }
+        } else {
+            out.clear();
+            let mut left = holes_without(&out);
+            for i in fillers {
+                out.push(i);
+                let now = holes_without(&out);
+                if now < left {
+                    left = now;
+                } else {
+                    out.pop();
+                }
+            }
+        }
+        out.sort_unstable();
+        for &i in out.iter().rev() {
+            self.t_replace(rec, g.cells[i].open, g.cells[i].close + 1, "", None);
         }
     }
 

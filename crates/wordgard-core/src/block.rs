@@ -89,6 +89,9 @@ pub mod attr {
     /// (absent reads as false). A table attribute rather than a row kind,
     /// so inserting or deleting rows never has to move it.
     pub const HEADER_ROW: &str = "headerrow";
+    /// "true" on a CELL a repair put in to fill a row up, or a paragraph to fill
+    /// a cell, until a repair finds the table whole without it.
+    pub const FILLER: &str = "filler";
     /// Where an ordered item's numbering starts, "1" to "99999", or
     /// "continue" to go on from the list before it.
     pub const START: &str = "start";

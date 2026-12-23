@@ -3,7 +3,7 @@
 //! usable editor when it accepts one.
 
 use proptest::prelude::*;
-use wordgard_core::names::{By, Named};
+use wordgard_core::names::{By, Named, Stood};
 use wordgard_core::{Batch, ChangeSet, Editor, Section, Step};
 
 const OPEN: char = '\u{FDD0}';
@@ -198,7 +198,7 @@ proptest! {
         init in "[a-z😀]{1,8}(\n[a-z😀]{0,4}){0,2}",
         local in prop::collection::vec((any::<bool>(), 0.0..=1.0f64, 0.0..=1.0f64), 1..5),
         batches in prop::collection::vec(
-            (0.0..=1.0f64, 0.0..=1.0f64, text(6), names(), names(), any::<bool>()),
+            (0.0..=1.0f64, 0.0..=1.0f64, text(6), (names(), names(), names()), any::<bool>()),
             1..5,
         ),
     ) {
@@ -207,7 +207,7 @@ proptest! {
         let mut peer = Editor::new();
         peer.load(&init, 9);
         let mut local = local.into_iter();
-        for (a, b, t, back, also, send) in batches {
+        for (a, b, t, (back, also, stood), send) in batches {
             for (undo, a, b) in local.by_ref().take(2) {
                 if undo {
                     e.undo();
@@ -229,6 +229,8 @@ proptest! {
                 if let Step::Replace(cs) = step {
                     cs.names.back.clone_from(&back);
                     cs.names.also.clone_from(&also);
+                    let behind = |&Named { by, unit, at, len }: &Named| Stood { by, unit, at, len };
+                    cs.names.stood = stood.iter().map(behind).collect();
                 }
             }
             peer.collab_receive(out.batch.clone(), true, &[]);

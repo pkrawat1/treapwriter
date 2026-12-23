@@ -156,7 +156,7 @@ impl CollabClient {
         let renames = self.sent_names(n);
         for step in &mut self.unconfirmed[n..] {
             if let Step::Replace(cs) = step {
-                renames.iter().for_each(|r| names::rename(&mut cs.names.back, r));
+                renames.iter().for_each(|r| cs.names.rename_inserted(r));
             }
         }
         self.gone += n as u64;
@@ -197,17 +197,20 @@ impl CollabClient {
     }
 
     /// Name what the unconfirmed `Replace` with serial `put` inserts as the
-    /// text the one with serial `taken` deleted from `unit` on.
-    pub fn name_moved(&mut self, taken: u64, unit: usize, put: u64) {
+    /// text the one with serial `taken` deleted from `unit` on. Returns the
+    /// names.
+    pub fn name_moved(&mut self, taken: u64, unit: usize, put: u64) -> Vec<Named> {
         let nth = put.checked_sub(self.replaces_gone).map(|n| n as usize);
         let mut texts = self.unconfirmed.iter_mut().filter_map(|s| match s {
             Step::Replace(cs) => Some(cs),
             _ => None,
         });
-        if let Some(cs) = nth.and_then(|n| texts.nth(n)) {
-            let len = cs.inserted_text().len();
-            cs.names.back = vec![Named::new(By::Own(taken), unit, 0, len)];
-        }
+        let Some(cs) = nth.and_then(|n| texts.nth(n)) else {
+            return Vec::new();
+        };
+        let len = cs.inserted_text().len();
+        cs.names.back = vec![Named::new(By::Own(taken), unit, 0, len)];
+        cs.names.back.clone()
     }
 
     /// The names of moved text about to be put in place, `halves` of a step's
@@ -311,14 +314,18 @@ impl CollabClient {
             return None;
         }
         let mut changes = self.unconfirmed.clone();
-        let own = |n: &Named| matches!(n.by, By::Own(_));
-        let refers = |s: &Step| matches!(s, Step::Replace(cs) if cs.names.back.iter().any(own));
+        let own = |by: By| matches!(by, By::Own(_));
+        let refers = |s: &Step| {
+            text_change(s).is_some_and(|cs| {
+                cs.names.back.iter().any(|n| own(n.by)) || cs.names.stood.iter().any(|n| own(n.by))
+            })
+        };
         if changes.iter().any(refers) {
             // Taken at all, the batch is taken as what comes after `version`.
             let renames = self.sent_names(changes.len());
             for step in &mut changes {
                 if let Step::Replace(cs) = step {
-                    renames.iter().for_each(|r| names::rename(&mut cs.names.back, r));
+                    renames.iter().for_each(|r| cs.names.rename_inserted(r));
                 }
             }
         }

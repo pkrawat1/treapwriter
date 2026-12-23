@@ -25,13 +25,13 @@ use crate::authorship::{AuthorTree, Deletion, StyledRun};
 use crate::block::{
     attr, block_name, BlockKind, BULLET, CELL, ORDERED, PARAGRAPH, ROW, TABLE, TASK,
 };
-use crate::block_tree::BlockTree;
+use crate::block_tree::{BlockMeta, BlockTree};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::names::{self, By, Named};
 use crate::rebase::{inserts, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{answers_in, Answer, Entry, History};
+use crate::history::{answers_in, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::{slice_runs, Step};
@@ -323,6 +323,8 @@ struct RepairFrame {
     /// Where a CELL whose own close went ends instead: past the blocks a
     /// merge had put at its end (see `Editor::blocks_for_cell`).
     ends_at: Option<usize>,
+    /// A TABLE the repair puts around rows that have none.
+    made: bool,
 }
 
 impl RepairFrame {
@@ -342,6 +344,8 @@ struct RepairScan {
     /// Just past the previous sentinel: at depth 0, any gap between it and
     /// the next sentinel is text outside every block.
     prev_end: usize,
+    /// Just past the last close.
+    close_end: usize,
     /// Sentinels still to pass over, which an edit already took.
     skip: usize,
     /// Just past a close that matched nothing.
@@ -359,21 +363,53 @@ impl RepairScan {
         self.edits.push((from, to, insert.to_string()));
     }
 
-    /// The text between the previous sentinel and `unit`, if any.
-    fn gap(&mut self, unit: usize) {
+    /// The text between the previous sentinel and `unit`, if any. Returns
+    /// whether it was outside every block and has one of its own now.
+    fn gap(&mut self, unit: usize) -> bool {
         if unit <= self.prev_end {
-            return;
+            return false;
         }
         let from = self.prev_end;
         if self.depth == 0 {
             self.push(from, from, &SENTINEL_OPEN.to_string());
             self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+            return true;
         } else if let Some(f) = self.stack.iter_mut().rev().find(|f| !f.dropped) {
             f.has_content = true;
             if matches!(f.kind, TABLE | ROW) {
                 f.late_text.push((from, unit));
             }
         }
+        false
+    }
+
+    /// End a TABLE the repair made behind its last row, where something else
+    /// follows.
+    fn close_made_table(&mut self) {
+        if let Some(at) = self.stack.last().filter(|f| f.made).and_then(|f| f.fit_end) {
+            self.push(at, at, &SENTINEL_CLOSE.to_string());
+            self.stack.pop();
+            self.depth -= 1;
+        }
+    }
+
+    /// A CELL opening at `unit` in another one, where the close between them has
+    /// moved to the end of what a merge put in the first. That one ends here, and
+    /// the new one where it did, with what follows its own close.
+    fn split_cell(&mut self, unit: usize) -> bool {
+        let [.., row, cell] = self.stack.as_mut_slice() else {
+            return false;
+        };
+        let fits = |f: &RepairFrame, kind| f.kind == kind && !f.dropped;
+        if !fits(cell, CELL) || !fits(row, ROW) || !cell.has_content || cell.closed_early > 0 {
+            return false;
+        }
+        row.fit_end = Some(unit);
+        row.late_text.clear();
+        self.push(unit, unit, &SENTINEL_CLOSE.to_string());
+        self.stack.pop();
+        self.depth -= 1;
+        true
     }
 
     /// A text block ends where the next block opens at `unit`, instead of
@@ -497,7 +533,11 @@ impl RepairScan {
                 }
             }
         }
-        // Every block may have been an empty shell.
+        // Every block may have been an empty shell. The doc's last close is
+        // then the end of the one it keeps, whose undo knows it.
+        if len + added == removed && self.close_end == len && len > 0 {
+            return vec![(0, len - 1, open)];
+        }
         if len + added == removed {
             let para = format!("{open}{close}");
             match out.last_mut() {
@@ -693,6 +733,8 @@ impl Editor {
         let mut sections = Vec::with_capacity(cs.sections.len());
         let mut pos = 0usize; // position in the doc as mutated so far
         let mut changed = false;
+        // The blocks of the opens that go, for `Dead`.
+        let mut gone: Vec<BlockMeta> = Vec::new();
         for s in &cs.sections {
             match s {
                 Section::Retain(n) => {
@@ -720,6 +762,9 @@ impl Editor {
                             .all(|&p| self.doc.snap(p) == p.min(self.doc.len())),
                         "step splits a surrogate pair within [{from}, {to})"
                     );
+                    if *del_len_u16 > 0 {
+                        self.blocks.each_in_range(from, to, &mut |_, block| gone.push(block.clone()));
+                    }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     let removed_text = self.doc.remove(from, to);
                     if !insert.is_empty() {
@@ -787,7 +832,7 @@ impl Editor {
             sections,
             names: cs.names.clone(),
         };
-        self.history.dead().apply(&applied);
+        self.history.dead().apply(&applied, gone);
         applied
     }
 
@@ -1378,6 +1423,7 @@ impl Editor {
                             late_text: Vec::new(),
                             closed_early: 0,
                             ends_at: None,
+                            made: false,
                         });
                     }
                 }
@@ -1431,12 +1477,18 @@ impl Editor {
 
     /// One sentinel of the `structure_repair_in` scan. See `structure_repair`.
     fn repair_visit(&self, s: &mut RepairScan, unit: usize, is_open: bool) {
+        if !is_open {
+            s.close_end = unit + 1;
+        }
         if s.skip > 0 {
             s.skip -= 1;
             s.prev_end = unit + 1;
             return;
         }
-        s.gap(unit);
+        if unit > s.prev_end || !is_open || self.blocks.kind_at(unit) != Some(ROW) {
+            s.close_made_table();
+        }
+        let housed = s.gap(unit);
         s.prev_end = unit + 1;
         if s.stack.last().is_some_and(|f| f.ends_at.is_some_and(|end| end <= unit)) {
             s.push(unit, unit, &SENTINEL_CLOSE.to_string());
@@ -1449,6 +1501,13 @@ impl Editor {
         }
         if !is_open {
             let Some(top) = s.stack.last() else {
+                if housed {
+                    // Its own close, only the open was lost. Another in its
+                    // place would not be the one an undo entry goes before.
+                    s.edits.pop();
+                    s.closed_early = s.closed_early.saturating_sub(1);
+                    return;
+                }
                 s.push(unit, unit + 1, "");
                 if s.closed_early > 0 {
                     s.closed_early -= 1;
@@ -1488,6 +1547,15 @@ impl Editor {
                 s.skip = 1;
                 return;
             }
+            if top.kind == ROW
+                && self.blocks.kind_at(unit + 1) == Some(CELL)
+                && !self.is_blank_cell(unit + 1)
+            {
+                // One close too many inside the row, which goes on. A blank
+                // cell is what a repair put in a row that is gone since.
+                s.push(unit, unit + 1, "");
+                return;
+            }
             let closed = s.stack.pop().map(|f| f.kind);
             s.depth -= 1;
             if s.depth == 0 {
@@ -1517,6 +1585,26 @@ impl Editor {
             RowInText::OfTableAround => s.lift_row(unit),
             RowInText::Neither => s.close_text_before_block(unit),
         }
+        // An undo puts a row back where its table is gone. It has one again,
+        // and once that is undone as well, the table's own ends.
+        if tagged == ROW && s.stack.is_empty() && self.emptied_tables == EmptiedTables::Any {
+            s.push(unit, unit, &SENTINEL_OPEN.to_string());
+            s.depth += 1;
+            s.stack.push(RepairFrame {
+                open: unit,
+                first: false,
+                kind: TABLE,
+                child_parent: Some(TABLE),
+                dropped: false,
+                has_content: true,
+                fit_end: None,
+                late_text: Vec::new(),
+                closed_early: 0,
+                ends_at: None,
+                made: true,
+            });
+        }
+        let split = tagged == CELL && !self.is_blank_cell(unit) && s.split_cell(unit);
         let parent = s.stack.last().and_then(|f| f.child_parent);
         let mut kind = tagged;
         let too_deep = tagged == TABLE && s.depth + TABLE_DEPTH > MAX_DEPTH;
@@ -1545,6 +1633,7 @@ impl Editor {
                         late_text: Vec::new(),
                         closed_early: 0,
                         ends_at: None,
+                        made: false,
                     });
                     return;
                 }
@@ -1574,8 +1663,9 @@ impl Editor {
             has_content: false,
             fit_end: None,
             late_text: Vec::new(),
-            closed_early: 0,
+            closed_early: usize::from(split),
             ends_at: None,
+            made: false,
         });
         s.depth += 1;
     }
@@ -1899,13 +1989,34 @@ impl Editor {
     /// survives outside every block. The repair goes to the server as an
     /// ordinary local step, so its order makes every replica converge on it,
     /// and the server's doc stays balanced: a replica with nothing
-    /// unconfirmed applies an already balanced doc and never repairs. It is
-    /// not an undo entry; history is only rebased over it.
+    /// unconfirmed applies an already balanced doc and never repairs. It is not
+    /// an undo entry; history is only rebased over it. After an undo or redo,
+    /// see `repair_structure_after`.
     ///
     /// `scope`, taken before the steps applied, limits the scan to the
     /// blocks they touched; `None` scans the whole doc. The retags of
     /// `kind_repair_in` follow the balancing change as `Block` steps.
     fn repair_structure(&mut self, scope: Option<RepairScope>) -> Vec<Step> {
+        let (window, mut steps) = self.balance_structure(scope);
+        // Balanced tokens can still leave a ragged table: two peers' row and
+        // column ops each kept their own table whole.
+        self.repair_tables_in(window, &mut steps);
+        #[cfg(test)]
+        if window.is_some() {
+            SCOPED_REPAIRS.with(|n| {
+                let (scoped, repaired) = n.get();
+                n.set((scoped + 1, repaired + !steps.is_empty() as usize));
+            });
+        }
+        self.history.rebase_over(&steps);
+        self.collab.unconfirmed.extend(steps.iter().cloned());
+        steps
+    }
+
+    /// The part of `repair_structure` before its tables, not in history or
+    /// queued yet. Returns the blocks it looked at, `None` for all, and the
+    /// steps it applied.
+    fn balance_structure(&mut self, scope: Option<RepairScope>) -> (Option<(usize, usize)>, Vec<Step>) {
         let mut window = self.repair_window(scope);
         let cs = self.structure_repair_in(window);
         debug_assert!(
@@ -1913,7 +2024,9 @@ impl Editor {
             "scoped repair in {window:?}"
         );
         let mut steps = Vec::new();
-        if let Some(cs) = cs {
+        if let Some(mut cs) = cs {
+            self.collab.name_deleted(&mut cs);
+            let blocks = self.history.dead().name_repair(&mut cs, self.local_author);
             let applied = self.apply_change(&cs, self.local_author, true);
             // Opens the repair adds at the window start and closes at its end
             // belong to the window's blocks.
@@ -1925,6 +2038,9 @@ impl Editor {
             });
             self.push_log_replace(&applied, self.local_author, self.last_time);
             steps.push(Step::Replace(applied));
+            for (open, block) in blocks {
+                self.put_back_block(open, block, &mut steps);
+            }
         }
         let retags = self.kind_repair_in(window);
         debug_assert_eq!(
@@ -1944,37 +2060,54 @@ impl Editor {
                 prev,
             });
         }
-        // Balanced tokens can still leave a ragged table: two peers' row and
-        // column ops each kept their own table whole.
-        self.repair_tables_in(window, &mut steps);
-        #[cfg(test)]
-        if window.is_some() {
-            SCOPED_REPAIRS.with(|n| {
-                let (scoped, repaired) = n.get();
-                n.set((scoped + 1, repaired + !steps.is_empty() as usize));
-            });
-        }
-        self.history.rebase_over(&steps);
-        self.collab.unconfirmed.extend(steps.iter().cloned());
-        steps
+        (window, steps)
     }
 
     /// `repair_structure` for undo and redo, keeping their caret on the
-    /// same character.
-    fn repair_structure_after(&mut self, caret: usize, scope: Option<RepairScope>) -> usize {
+    /// same character. Balancing the tokens is a part of the undo or redo, and
+    /// the way back has to take that out again: only the entries under the one
+    /// replayed are rebased over it, and the steps returned second go into the
+    /// entry the caller records, in the order given. What it made of the tables
+    /// depends on what else is in them and is looked at afresh on the way back,
+    /// so the caller rebases all of history over the steps returned last.
+    fn repair_structure_after(
+        &mut self,
+        caret: usize,
+        scope: Option<RepairScope>,
+        replayed: Replayed,
+    ) -> (usize, Vec<Entry>, Vec<Step>) {
         if !self.history_rebased {
-            return caret;
+            return (caret, Vec::new(), Vec::new());
         }
+        let mut serial = self.collab.next_replace_serial();
         self.emptied_tables = EmptiedTables::Any;
-        let steps = self.repair_structure(scope);
+        let (window, steps) = self.balance_structure(scope);
+        self.history.rebase_under(&steps, replayed);
+        self.collab.unconfirmed.extend(steps.iter().cloned());
+        let mut tables = Vec::new();
+        self.repair_tables_in(window, &mut tables);
+        self.collab.unconfirmed.extend(tables.iter().cloned());
         self.emptied_tables = EmptiedTables::None;
-        self.history.settle();
-        steps
+        let caret = steps
             .iter()
+            .chain(&tables)
             .fold(caret, |p, step| match step {
                 Step::Replace(cs) => cs.map_pos(p, Assoc::After),
                 _ => p,
-            })
+            });
+        let mut back: Vec<Entry> = Vec::with_capacity(steps.len());
+        for step in &steps {
+            let mut inverse = step.invert();
+            let mut link = None;
+            if let Step::Replace(cs) = &mut inverse {
+                cs.fill_insert_author(self.local_author);
+                link = Some(serial);
+                serial += 1;
+            }
+            back.push(Entry::new(inverse, link, Vec::new()));
+        }
+        back.reverse();
+        (caret, back, tables)
     }
 
     /// `scope` in the doc's current coordinates, once its steps applied.
@@ -3117,8 +3250,12 @@ impl Editor {
         // first); reverse it back to forward-application order so a later
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
-        self.history.push_redo_group(id, redo_steps);
-        Some(self.repair_structure_after(caret, scope))
+        let (caret, mut steps, tables) = self.repair_structure_after(caret, scope, Replayed::Undo);
+        steps.extend(redo_steps);
+        self.history.push_redo_group(id, steps);
+        self.history.rebase_over(&tables);
+        self.history.settle();
+        Some(caret)
     }
 
     /// Redo the most recently undone local group. Replays its steps
@@ -3159,9 +3296,13 @@ impl Editor {
             undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
         }
         self.take_back(unsent, &mut undo_steps);
-        self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
-        Some(self.repair_structure_after(caret, scope))
+        let (caret, repair, tables) = self.repair_structure_after(caret, scope, Replayed::Redo);
+        undo_steps.extend(repair.into_iter().rev());
+        self.history.push_undo_group(id, undo_steps);
+        self.history.rebase_over(&tables);
+        self.history.settle();
+        Some(caret)
     }
 
     /// Where on the unconfirmed list the steps start that `group`, about to
@@ -3288,6 +3429,10 @@ impl Editor {
     /// Redo steps for what the undo step `step` is about to set a mark, kind or
     /// attribute over: what is there now, which another edit may have changed
     /// since the entry was recorded. `None` for a `Replace`.
+    ///
+    /// A cell's span is part of a merge and not a style. Where it is off
+    /// already, somebody else has undone the same merge, and a redo that puts the
+    /// cells together again sets it again.
     fn styles_replaced(&self, step: &Step) -> Option<Vec<Step>> {
         let mut out = Vec::new();
         match step {
@@ -3339,13 +3484,18 @@ impl Editor {
                 open_pos,
                 key,
                 value,
-                ..
-            } => out.push(Step::BlockAttr {
-                open_pos: *open_pos,
-                key: key.clone(),
-                value: self.blocks.attrs_at(*open_pos)?.get(key).cloned(),
-                prev: value.clone(),
-            }),
+                prev,
+            } => {
+                let there = self.blocks.attrs_at(*open_pos)?.get(key);
+                let span = matches!(key.as_str(), attr::COLSPAN | attr::ROWSPAN);
+                let again = if span && there == value.as_ref() { prev.as_ref() } else { there };
+                out.push(Step::BlockAttr {
+                    open_pos: *open_pos,
+                    key: key.clone(),
+                    value: again.cloned(),
+                    prev: value.clone(),
+                });
+            }
         }
         Some(out)
     }

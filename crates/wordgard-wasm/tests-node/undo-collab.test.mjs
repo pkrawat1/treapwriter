@@ -251,7 +251,7 @@ test('undoing a join keeps what a peer typed or split meanwhile', () => {
   ins(b, at(b, 'def'), 'X', 2);
   assert.equal(n.sync(), '(0:abcXdef)');
   a.undo();
-  assert.equal(n.sync(), '(0:abcX)(0:def)');
+  assert.equal(n.sync(), '(0:abc)(0:Xdef)');
 
   n = peers('abc\ndef');
   [a, b] = n.es;
@@ -263,7 +263,7 @@ test('undoing a join keeps what a peer typed or split meanwhile', () => {
   assert.equal(n.sync(), '(0:abc)(0:d)(0:ef)');
 });
 
-test('undoing a delete a peer typed into brings the text back beside the typing', () => {
+test('undoing a delete a peer typed into brings the text back around the typing', () => {
   let n = peers('abc\ndef\nghi');
   let [a, b] = n.es;
   const p = at(a, 'def');
@@ -271,7 +271,7 @@ test('undoing a delete a peer typed into brings the text back beside the typing'
   ins(b, at(b, 'ef'), 'X', 2);
   assert.equal(n.sync(), '(0:abc)(0:X)(0:ghi)');
   a.undo();
-  assert.equal(n.sync(), '(0:abc)(0:X)(0:def)(0:ghi)');
+  assert.equal(n.sync(), '(0:abc)(0:dXef)(0:ghi)');
 
   n = peers('hello world');
   [a, b] = n.es;
@@ -279,7 +279,7 @@ test('undoing a delete a peer typed into brings the text back beside the typing'
   ins(b, at(b, ' world'), 'ZZ', 2);
   assert.equal(n.sync(), '(0:hZZrld)');
   a.undo();
-  assert.equal(n.sync(), '(0:hZZello world)');
+  assert.equal(n.sync(), '(0:helloZZ world)');
 });
 
 test('undo of a delete over several blocks restores every character once and the kinds', () => {
@@ -347,7 +347,7 @@ test('redo and undo of a replace land around a peer\'s text', () => {
   ins(b, at(b, 'world', 2), 'Q', 2);
   assert.equal(n.sync(), '(0:hello thereQ)');
   a.undo();
-  assert.equal(n.sync(), '(0:hello worldQ)');
+  assert.equal(n.sync(), '(0:hello woQrld)');
 });
 
 test('an open undo group survives a remote batch', () => {
@@ -410,7 +410,7 @@ test('undoing a row or table delete keeps what a peer did to it', () => {
   ins(b, at(b, 'B'), 'xx', 2);
   assert.equal(n.sync('typed into a deleted table'), '(0:bef)(0:xx)(0:aft)');
   a.undo();
-  assert.equal(n.sync('undo'), `(0:bef)(0:xx)${TABLE_BASE.slice('(0:bef)'.length)}`);
+  assert.equal(n.sync('undo'), TABLE_BASE.replace('B', 'xxB'));
 
   n = withTable();
   [a, b] = n.es;
