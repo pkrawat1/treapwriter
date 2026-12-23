@@ -222,7 +222,7 @@ function tableIdxOf(index, row) {
 // copied, so items taken from deep in a list paste as a list of their own;
 // `keepIndent` is for a reader that wants the document as it is, and
 // `keepSuggestions` for one that can say what is suggested: runs then keep
-// their `ins` and `del`, and a block or table its `sug`.
+// their `ins` and `del`, and blocks and tables come with a `sug` of theirs.
 export function rangeToClipIR(index, from, to, opts = {}) {
   const was = suggestions;
   suggestions = Boolean(opts.keepSuggestions);

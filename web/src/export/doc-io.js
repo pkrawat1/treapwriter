@@ -19,7 +19,7 @@ import { docxToIR, DocxError, MAX_DOCX_BYTES } from './docx-import.js';
 // decide for themselves what to write when they cannot embed it.
 //
 // `suggestions` says what to do with suggested changes (dom/suggest.js):
-// 'keep' leaves `ins` and `del` on the runs and `sug` on blocks and tables,
+// 'keep' leaves `ins` and `del` on the runs and a `sug` on blocks and tables,
 // for a format that can say what is suggested; 'reject' reads the document
 // as it is without any of them, for one that cannot; the default keeps all
 // the text and drops the marks, as a copy does.
