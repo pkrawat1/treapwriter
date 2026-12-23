@@ -30,11 +30,11 @@ export class WholeAtoms {
   note({ remote = false } = {}) {
     const { editor, leaves } = this.view;
     if (!remote) this.settle();
-    if (this.noted || (!remote && editor.undoIsExact())) return;
+    if (this.noted || (remote ? !editor.collabPending() : editor.undoIsExact())) return;
     // A pull can bring several batches, and all of them count as one change.
     if (remote) setTimeout(() => this.settle());
     const drawn = leaves.filter((r) => r.atom);
-    this.noted = { remote, seq: editor.changeSeq(), before: editor.text(0, editor.len()), drawn, base: null };
+    this.noted = { remote, seq: editor.changeSeq(), had: this._lines(editor.text(0, editor.len())), drawn, base: null };
   }
 
   // The authority is about to have what this client sent, after which its
@@ -43,13 +43,21 @@ export class WholeAtoms {
     if (this.noted) this._ours(this.noted);
   }
 
+  // What of the document is this client's alone, when that is not known yet.
   _ours(noted) {
-    const { view } = this;
-    if (noted.base !== null) return;
-    const pending = view.editor.collabPending();
+    const { editor } = this.view;
+    if (noted.base) return;
+    const pending = editor.collabPending();
     if (!pending) return;
-    noted.base = view.editor.collabBaseText();
+    noted.base = this._lines(editor.collabBaseText());
     noted.madeCode = pending.batch.changes.some((c) => c.block?.kind === CODE);
+  }
+
+  // `text` as { all, atoms }: its lines, and those drawn as an atom.
+  _lines(text) {
+    const { atoms } = this.view.index;
+    const all = text.split(EDGES).filter(Boolean);
+    return { all, atoms: all.filter((s) => atomOf({ kind: PARAGRAPH, text: s, attrs: {} }, atoms)) };
   }
 
   settle() {
@@ -60,7 +68,7 @@ export class WholeAtoms {
       // Only edits of this client that the authority had not seen make a line
       // this client's to put right.
       this._ours(noted);
-      if (noted.base === null) return;
+      if (!noted.base) return;
     }
     let mixed = this._mixed(noted);
     if (!mixed) return;
@@ -87,37 +95,34 @@ export class WholeAtoms {
     // A change of kind alone is not among them.
     const places = drawn.length ? (editor.mapPositions(drawn.map((r) => r.start), seq) ?? []) : [];
     for (const p of places) ranges.push([p, p]);
+    const known = [...noted.had.atoms, ...(noted.base ? noted.base.atoms : this.seen)];
     for (const [from, to] of ranges) {
+      // What an undo put back.
+      const back = noted.base ? [] : this._lines(editor.text(from, to)).atoms;
+      const sources = [...new Set([...known, ...back])].sort((a, b) => b.length - a.length);
+      if (!sources.length) continue;
       const last = index.leafAt(to);
       for (let row = index.leafAt(from); row && row.idx <= last.idx; row = index.nextLeaf(row)) {
         // A cell of the mock is one line.
         if (!row.len || row.atom || row.loose || (index.model === 'newline' && index.cellOf(row) !== -1)) continue;
-        const source = this._sourceIn(row, noted.base ?? editor.text(from, to), noted);
+        const source = sources.find((s) => row.text.includes(s) && this._misplaced(s, row, noted));
         if (source) return { row, source };
       }
     }
     return null;
   }
 
-  // The source of an atom that `row` holds. A source inside a line can also be
-  // text someone wrote, so it only counts when it was a whole line before the
-  // change, or is one in `came`: the authority's text, or what an undo put
-  // back.
-  _sourceIn(row, came, { before, base, drawn, madeCode }) {
-    const { atoms } = this.view.index;
-    const whole = (s) => s && row.text.includes(s) && atomOf({ kind: PARAGRAPH, text: s, attrs: {} }, atoms);
-    const had = before.split(EDGES).filter(whole);
-    const known = base === null ? [...this.seen].filter(whole) : [];
-    const sources = [...had, ...came.split(EDGES).filter(whole), ...known].sort((a, b) => b.length - a.length);
-    if (!sources.length) return null;
+  // Whether the source `s` in `row` is an atom's. It can also be text someone
+  // wrote inside a line, so `s` was a whole line before the change, or is one
+  // in the authority's text or in what an undo put back.
+  _misplaced(s, row, { had, base, drawn, madeCode }) {
     // When the authority's text has the two in one line, somebody wrote them
     // so, or somebody else is about to part them, and with two at it the line
     // would be cut twice.
-    const apart = (s) => base === null || base.split(EDGES).every((line) => line === s || !line.includes(s));
+    if (s !== row.text) return !base || base.all.every((line) => line === s || !line.includes(s));
+    if (drawn.some((r) => r.text === s)) return true;
     // In a code block a source is most likely an example of one.
-    const lost = (s) =>
-      drawn.some((r) => r.text === s) || (!had.includes(s) && (row.kind !== CODE || madeCode || known.includes(s)));
-    return sources.find((s) => (s === row.text ? lost(s) : apart(s))) ?? null;
+    return !had.all.includes(s) && (row.kind !== CODE || madeCode || (!base && this.seen.has(s)));
   }
 
   _part(ctx, { row, source }, { drawn }) {
