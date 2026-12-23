@@ -1,11 +1,12 @@
-// The File menu: export to Markdown, HTML and Word, open or insert a
-// Markdown/HTML file, print. `attachExport(getView, button, fileInput)` takes
+// The File menu: export to Markdown, HTML and Word, open or insert a file of
+// one of those types, print. `attachExport(getView, button, fileInput)` takes
 // a getter because the demo replaces its view when it loads the big document.
 // The returned api's destroy() takes the menu and its listeners off the page.
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
-import { documentIR, importTextToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
+import { documentIR, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
+import { DocxError } from './docx-import.js';
 import { PrintPrep } from './print.js';
 import { t } from '../dom/phrases.js';
 
@@ -42,6 +43,32 @@ async function fetchImages(blocks) {
   return got;
 }
 
+// What docxToIR counts, in the order the notice names it.
+const LEFT_OUT = [
+  ['textBoxes', 'docx.textBoxes'],
+  ['drawings', 'docx.drawings'],
+  ['images', 'docx.images'],
+  ['linked', 'docx.linked'],
+  ['footnotes', 'docx.footnotes'],
+  ['margins', 'docx.margins'],
+  ['comments', 'docx.comments'],
+  ['equations', 'docx.equations'],
+  ['embedded', 'docx.embedded'],
+  ['symbols', 'docx.symbols'],
+  ['tableRows', 'docx.tableRows'],
+  ['tableColumns', 'docx.tableColumns'],
+  ['nestedTables', 'docx.nestedTables'],
+  ['fields', 'docx.fields'],
+  ['changes', 'docx.changes'],
+];
+
+// A plugin with an uploadImage(file) hook keeps pictures out of the document;
+// it resolves to the address to show one from.
+function uploaderOf(view) {
+  const plugin = view._plugins?.find((p) => typeof p.uploadImage === 'function');
+  return plugin ? (file) => plugin.uploadImage(file) : null;
+}
+
 export function attachExport(getView, button, fileInput) {
   const view = () => getView();
   const api = {
@@ -75,15 +102,27 @@ export function attachExport(getView, button, fileInput) {
       if (view().readOnly) return false;
       const ext = extensionOf(file.name);
       if (!IMPORT_EXTENSIONS.includes(ext)) {
-        notify(ext === 'docx' ? t('export.docxImport') : t('export.cannotOpen', ext || t('export.unknownType')));
+        notify(t('export.cannotOpen', ext || t('export.unknownType')));
         return false;
       }
-      const ir = importTextToIR(file.name, await file.text());
-      if (!importIR(view(), ir, { replace })) {
+      let read;
+      try {
+        read = await importFileToIR(file, { uploadImage: uploaderOf(view()) });
+      } catch (err) {
+        if (!(err instanceof DocxError)) throw err;
+        console.warn(`${file.name}:`, err);
+        notify(t('export.badDocx'));
+        return false;
+      }
+      // The view can have been locked while the file was read.
+      if (view().readOnly) return false;
+      if (!importIR(view(), read.ir, { replace })) {
         notify(t('export.empty'));
         return false;
       }
       view().focus();
+      const left = LEFT_OUT.filter(([what]) => read.skipped.has(what)).map(([what, phrase]) => t(phrase, read.skipped.get(what)));
+      if (left.length) notify(t('export.skipped', left.join(', ')), 12000);
       return true;
     },
     print: () => window.print(),
@@ -98,11 +137,11 @@ export function attachExport(getView, button, fileInput) {
   toast.hidden = true;
   document.body.appendChild(toast);
   let toastTimer = 0;
-  function notify(message) {
+  function notify(message, ms = 5000) {
     toast.textContent = message;
     toast.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast.hidden = true), 5000);
+    toastTimer = setTimeout(() => (toast.hidden = true), ms);
   }
   api.notify = notify;
 

@@ -8,6 +8,8 @@
 // (their lines read as part of the item's text), HTML blocks.
 
 const esc = (s) => s.replace(/&(?!#?\w+;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// Code shows an entity as it is written.
+const escCode = (s) => esc(s.replace(/&/g, '&amp;'));
 const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
@@ -18,16 +20,98 @@ const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
 const COMMENT = /^ *<!--.*?--> *$/;
 const TABLE_SEP = /^ *\|? *:?-+:?(?: *\| *:?-+:?)* *\|? *$/;
 
-const ALLOWED_TAGS = /<\/?(?:u|sub|sup|br|kbd|mark|ins)\s*\/?>/gi;
+const ALLOWED_TAGS = /<\/?(?:u|sub|sup|br|kbd|mark|ins|strong|em|b|i|s|del)\s*\/?>/gi;
+
+const SPACE = /\s/;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
+
+// Emphasis as CommonMark reads it: a run of * or _ may open when it leans on
+// the text after it and close when it leans on the text before it, and a run
+// of _ inside a word does neither, so snake_case stays as it is. `isSpace(i)`
+// says whether the placeholder at `i` stands for a line break.
+function emphasisToHtml(s, isSpace) {
+  const parts = [];
+  const runs = [];
+  const sideOf = (c, at) => {
+    if (c === undefined || SPACE.test(c)) return 'space';
+    if (c === '\u0000') return isSpace(at) ? 'space' : 'punctuation';
+    return PUNCTUATION.test(c) ? 'punctuation' : 'word';
+  };
+  let from = 0;
+  for (const m of s.matchAll(/\*+|_+/g)) {
+    const at = m.index;
+    const end = at + m[0].length;
+    const lead = at > 1 && /[\udc00-\udfff]/.test(s[at - 1]) ? s.slice(at - 2, at) : s[at - 1];
+    const before = sideOf(lead, lead === '\u0000' ? s.lastIndexOf('\u0000', at - 2) : 0);
+    const after = sideOf(end < s.length ? String.fromCodePoint(s.codePointAt(end)) : undefined, end);
+    const left = after !== 'space' && (after === 'word' || before !== 'word');
+    const right = before !== 'space' && (before === 'word' || after !== 'word');
+    const inWord = m[0][0] === '_';
+    parts.push(s.slice(from, at));
+    const run = {
+      char: m[0][0],
+      size: m[0].length,
+      left: m[0].length,
+      opens: left && (!inWord || !right || before === 'punctuation'),
+      closes: right && (!inWord || !left || after === 'punctuation'),
+      head: '',
+      tail: '',
+      slot: parts.push('') - 1,
+    };
+    runs.push(run);
+    from = end;
+  }
+  if (!runs.length) return s;
+  parts.push(s.slice(from));
+
+  // Runs that can still open, oldest first. `floor` remembers where a search
+  // that found nothing began, so a long line of stray asterisks stays cheap.
+  const open = [];
+  const floor = new Map();
+  for (const run of runs) {
+    while (run.closes && run.left) {
+      const key = `${run.char}${run.opens}${run.size % 3}`;
+      const stop = floor.get(key) ?? 0;
+      let k = open.length - 1;
+      for (; k >= stop; k--) {
+        const o = open[k];
+        if (o.char !== run.char) continue;
+        // `*a**b*` is one emphasis holding two asterisks, not two.
+        const clash = (o.closes || run.opens) && (o.size + run.size) % 3 === 0 && (o.size % 3 !== 0 || run.size % 3 !== 0);
+        if (!clash) break;
+      }
+      if (k < stop) {
+        floor.set(key, open.length);
+        break;
+      }
+      const o = open[k];
+      const strong = o.left > 1 && run.left > 1;
+      open.length = k + 1;
+      for (const [f, at] of floor) if (at > open.length) floor.set(f, open.length);
+      o.tail = (strong ? '<strong>' : '<em>') + o.tail;
+      run.head += strong ? '</strong>' : '</em>';
+      o.left -= strong ? 2 : 1;
+      run.left -= strong ? 2 : 1;
+      if (!o.left) open.pop();
+    }
+    if (run.opens && run.left) open.push(run);
+  }
+  for (const r of runs) parts[r.slot] = r.head + r.char.repeat(r.left) + r.tail;
+  return parts.join('');
+}
 
 // Inline markup. Code spans, escapes, links and raw tags are lifted out into
 // placeholders first so the emphasis rules cannot reach into them.
 export function inlineToHtml(src) {
   const stash = [];
   const hold = (html) => `\u0000${stash.push(html) - 1}\u0000`;
-  let s = src;
-  s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (m, _t, code) => hold(`<code>${esc(code.replace(/^ (.*) $/s, '$1'))}</code>`));
-  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&])/g, (m, c) => hold(esc(c)));
+  // A NUL in the file would read as a placeholder.
+  let s = src.replace(/\u0000/g, '\ufffd');
+  // In one pass, since an escaped backtick opens no code span and a backslash
+  // inside one is itself.
+  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&])|(?<!(?<!\\)`)(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g, (m, c, _t, code) => (
+    hold(c ? esc(c) : `<code>${escCode(code.replace(/^ (.*) $/s, '$1'))}</code>`)
+  ));
   s = s.replace(/<img\b[^>]*>/gi, (m) => hold(m));
   s = s.replace(ALLOWED_TAGS, (m) => hold(m.toLowerCase()));
   s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi, (m, url) => hold(`<a href="${escAttr(url)}">${esc(url)}</a>`));
@@ -36,12 +120,7 @@ export function inlineToHtml(src) {
   s = s.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (m, alt, url) => hold(`<img src="${escAttr(url)}" alt="${escAttr(alt)}">`));
   s = s.replace(/\[([^\]]+)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)/g, (m, text, url) => `${hold(`<a href="${escAttr(decodeURIComponentSafe(url))}">`)}${text}${hold('</a>')}`);
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g, (m, pre, url) => `${pre}${hold(`<a href="${escAttr(url)}">${url}</a>`)}`);
-  s = s.replace(/\*\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*\*/g, '<strong><em>$1</em></strong>');
-  s = s.replace(/\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/(?<![\w*])\*(?=[^\s*])([\s\S]+?)(?<=[^\s*])\*(?![\w*])/g, '<em>$1</em>');
-  s = s.replace(/(?<![\w_])___(?=\S)([\s\S]+?)(?<=\S)___(?![\w_])/g, '<strong><em>$1</em></strong>');
-  s = s.replace(/(?<![\w_])__(?=\S)([\s\S]+?)(?<=\S)__(?![\w_])/g, '<strong>$1</strong>');
-  s = s.replace(/(?<![\w_])_(?=[^\s_])([\s\S]+?)(?<=[^\s_])_(?![\w_])/g, '<em>$1</em>');
+  s = emphasisToHtml(s, (at) => stash[parseInt(s.slice(at + 1), 10)] === '<br>');
   s = s.replace(/~~(?=\S)([\s\S]+?)(?<=\S)~~/g, '<s>$1</s>');
   s = s.replace(/\n/g, ' ');
   // Placeholders can nest (a link around code), so unstash until none remain.
@@ -150,7 +229,7 @@ function listHtml(lines, start) {
     }
     const top = open[open.length - 1];
     if (top.li) out += '</li>';
-    out += it.tag === 'task' ? `<li data-type="taskItem" data-checked="${it.checked}">` : '<li>';
+    out += it.tag === 'task' ? `<li data-type="taskItem"${it.checked ? ' data-checked="true"' : ''}>` : '<li>';
     out += inlineToHtml(it.body);
     top.li = true;
   }
@@ -187,7 +266,7 @@ function blockHtml(lines) {
       }
       i++;
       const cls = lang ? ` class="language-${escAttr(lang)}"` : '';
-      out += `<pre${lang ? ` data-lang="${escAttr(lang)}"` : ''}><code${cls}>${esc(code.join('\n'))}</code></pre>`;
+      out += `<pre${lang ? ` data-lang="${escAttr(lang)}"` : ''}><code${cls}>${escCode(code.join('\n'))}</code></pre>`;
       continue;
     }
     if (HR.test(line)) {

@@ -1,12 +1,12 @@
 /* Comment anchors and the panel of cards. Print draws neither. */
 @media screen {
   .wg-comment.wg-comment-on {
-    background: rgba(255, 212, 0, 0.28);
-    border-bottom: 2px solid rgba(214, 160, 0, 0.55);
+    background: var(--wg-comment);
+    border-bottom: 2px solid var(--wg-comment-line);
   }
 
   .wg-comment.wg-comment-active {
-    background: rgba(255, 196, 0, 0.5);
+    background: var(--wg-comment-active);
   }
 
   /* The panel sits right of the page. A page with that much room beside it
@@ -24,7 +24,7 @@
   left: calc(100% + 16px);
   width: 264px;
   font: 13px/1.4 system-ui, sans-serif;
-  color: #202124;
+  color: var(--wg-text);
 }
 
 .wg-comment-card {
@@ -33,16 +33,16 @@
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  background: #fff;
-  border: 1px solid #dadce0;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
   border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.2);
+  box-shadow: 0 1px 2px var(--wg-shadow);
 }
 
 .wg-comment-card.wg-active,
 .wg-comment-composer {
-  border-color: #f0b400;
-  box-shadow: 0 2px 8px rgba(60, 64, 67, 0.35);
+  border-color: var(--wg-comment-accent);
+  box-shadow: 0 2px 8px var(--wg-shadow);
 }
 
 .wg-comment-card.wg-resolved {
@@ -60,7 +60,7 @@
 }
 
 .wg-cc-time {
-  color: #5f6368;
+  color: var(--wg-text-muted);
   font-size: 11px;
 }
 
@@ -74,17 +74,17 @@
   font: inherit;
   font-size: 12px;
   padding: 1px 6px;
-  border: 1px solid #dadce0;
+  border: 1px solid var(--wg-border);
   border-radius: 4px;
-  background: #f8f9fa;
+  background: var(--wg-control-bg);
   cursor: pointer;
 }
 
 .wg-cc-quote {
   margin: 6px 0 4px;
   padding-left: 8px;
-  border-left: 3px solid #f0b400;
-  color: #5f6368;
+  border-left: 3px solid var(--wg-comment-accent);
+  color: var(--wg-text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -97,7 +97,7 @@
 .wg-cc-reply {
   margin-top: 8px;
   padding-top: 6px;
-  border-top: 1px solid #eceff1;
+  border-top: 1px solid var(--wg-border);
 }
 
 .wg-cc-replyform,
@@ -113,7 +113,7 @@
   font: inherit;
   resize: vertical;
   box-sizing: border-box;
-  border: 1px solid #dadce0;
+  border: 1px solid var(--wg-border);
   border-radius: 4px;
   padding: 3px 6px;
 }

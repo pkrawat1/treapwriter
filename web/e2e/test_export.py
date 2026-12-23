@@ -1,5 +1,6 @@
 """File menu: export to Markdown, HTML and Word, open and insert files as one
 undo step, and the print stylesheet with a virtualized document."""
+import base64
 import io
 import os
 import sys
@@ -7,8 +8,9 @@ import zipfile
 from xml.etree import ElementTree
 
 sys.path.insert(0, os.path.dirname(__file__))
-from harness import test, run, eq  # noqa: E402
+from harness import BASE, test, run, eq  # noqa: E402
 
+DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 
 
@@ -30,7 +32,7 @@ def pick_file(ed, label, name, content, mime='text/plain'):
     open_menu(ed)
     with ed.page.expect_file_chooser() as info:
         ed.page.click(f'.wg-file-menu >> text={label}')
-    info.value.set_files({'name': name, 'mimeType': mime, 'buffer': content.encode()})
+    info.value.set_files({'name': name, 'mimeType': mime, 'buffer': content if isinstance(content, bytes) else content.encode()})
 
 
 def wait_frames(ed, n=3):
@@ -169,6 +171,111 @@ def unsupported_file_is_refused_with_a_notice(ed):
     ed.page.wait_for_selector('.wg-toast:not([hidden])')
     assert 'docx' in ed.page.inner_text('.wg-toast')
     eq(ed.leaves(), before)
+    pick_file(ed, 'Open file', 'letter.pdf', '%PDF', 'application/pdf')
+    ed.page.wait_for_function("document.querySelector('.wg-toast').textContent.includes('.pdf')")
+    eq(ed.leaves(), before)
+
+
+def fixture(name):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'test', 'fixtures', name), 'rb') as f:
+        return f.read()
+
+
+def outside_requests(ed):
+    """Requests to anywhere but the test server, from now on."""
+    seen = []
+    ed.page.on('request', lambda r: None if r.url.startswith((BASE, 'data:', 'blob:')) else seen.append(r.url))
+    return seen
+
+
+@test
+def open_word_file_replaces_the_document_in_one_undo_step(ed):
+    ed.open()
+    before = ed.leaves()
+    outside = outside_requests(ed)
+    pick_file(ed, 'Open file', 'report.docx', fixture('word-lists-table.docx'), DOCX)
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === '\u00dcberschrift')")
+    leaves = ed.leaves()
+    eq(leaves[0][:2], [1, '\u00dcberschrift'])
+    assert 'Wordgard DOM view' not in ed.texts(), 'old content is gone'
+    eq([(k, t) for k, t, d in leaves if t in ('First', 'Nested', 'Bullet')], [(10, 'First'), (10, 'Nested'), (9, 'Bullet')])
+    spans = ed.js("[...document.querySelectorAll('#editor td')].map((td) => [td.innerText.trim(), td.colSpan, td.rowSpan])")
+    # The mock has no merged cells.
+    if ed.backend == 'wasm':
+        assert ['Wide', 2, 1] in spans and ['Tall', 1, 3] in spans, spans
+    eq(ed.js("[...document.querySelectorAll('#editor img')].map((i) => [i.src.slice(0, 15), i.alt])"), [['data:image/png;', 'A dot']])
+    eq(ed.js("[...document.querySelectorAll('#editor a')].map((a) => a.href)"), ['https://example.com/a', 'https://example.com/f'])
+    notice = ed.page.inner_text('.wg-toast')
+    assert ed.page.is_visible('.wg-toast') and 'text boxes (1)' in notice and 'footnotes' in notice, notice
+    eq(outside, [], 'nothing the file links to is fetched')
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    # The mock does not undo block kind changes, so it is held to the text.
+    if ed.backend == 'wasm':
+        eq(ed.leaves(), before)
+    else:
+        eq(ed.texts(), [t for _, t, _ in before])
+    ed.press('Mod+Shift+z')
+    eq(ed.texts()[0], '\u00dcberschrift')
+
+
+@test
+def a_file_opened_on_a_blank_page_is_not_undone(ed):
+    files = [('a.docx', fixture('word-tracked-changes.docx'), 'Kept added end.'), ('a.html', '<h1>Hello</h1><p>there</p>', 'Hello')]
+    for name, content, first in files:
+        ed.open()
+        ed.js("wg.editor.load('', 0); wg.editor.clearHistory(); wg.view.refresh()")
+        eq(ed.texts(), [''])
+        pick_file(ed, 'Open file', name, content, DOCX)
+        ed.page.wait_for_function('(t) => wg.view.leaves[0].text === t', arg=first)
+        eq(ed.js('wg.view.canUndo()'), False)
+        texts = ed.texts()
+        ed.js('wg.view.focus()')
+        ed.press('Mod+z')
+        eq(ed.texts(), texts)
+        ed.type('x')
+        eq(ed.texts()[-1], texts[-1] + 'x', 'the caret is at the end of what was opened')
+        ed.press('Mod+z')
+        eq(ed.texts(), texts)
+
+
+@test
+def insert_word_file_goes_in_at_the_caret(ed):
+    ed.open()
+    before = ed.texts()
+    ed.caret('Type anywhere', None)
+    pick_file(ed, 'Insert file', 'changes.docx', fixture('word-tracked-changes.docx'), DOCX)
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Joined to this.')")
+    texts = ed.texts()
+    eq(texts[:len(before) - 1], before[:-1])
+    assert 'tracked changes' in ed.page.inner_text('.wg-toast')
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+
+
+@test
+def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
+    ed.open()
+    before = ed.leaves()
+    ed.js("""(b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      window.done = wgExport.importFile(new File([bytes], 'a.docx'));
+      wg.view.setReadOnly(true);
+    }""", base64.b64encode(fixture('word-lists-table.docx')).decode())
+    eq(ed.js('window.done'), False)
+    eq(ed.leaves(), before)
+
+
+@test
+def pictures_in_a_word_file_go_through_the_uploader(ed):
+    ed.open()
+    ed.page.route('https://cdn.example/**', lambda route: route.fulfill(status=200, content_type='image/png', body=b''))
+    ed.js("""void wg.view.use({ name: 'up', uploadImage: async (file) => `https://cdn.example/${file.name}` })""")
+    pick_file(ed, 'Open file', 'report.docx', fixture('word-lists-table.docx'), DOCX)
+    ed.page.wait_for_function("document.querySelector('#editor img')?.alt === 'A dot'")
+    eq(ed.js("document.querySelector('#editor img').src"), 'https://cdn.example/image1.png')
+    assert 'data:image' not in ed.js('wg.editor.textContent(0, wg.editor.len())')
 
 
 @test

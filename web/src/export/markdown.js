@@ -32,8 +32,32 @@ function codeSpan(text) {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
+const EMPHASIS = MARK_BOLD | MARK_ITALIC;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
+
+// What a reader finds at the `end` ('first' or 'last') of a run's text when
+// it decides whether asterisks there are emphasis. Other marks put a tag, a
+// tilde or a backtick there.
+function edgeOf(run, end) {
+  if (!run) return 'space';
+  const chars = end === 'first' ? /^./su.exec(run.text) : /.$/su.exec(run.text);
+  if (!chars || /\s/.test(chars[0])) return 'space';
+  if (run.marks & ~EMPHASIS) return 'punctuation';
+  return PUNCTUATION.test(chars[0]) ? 'punctuation' : 'word';
+}
+
+// Whether asterisks work around `run`. Beside a letter they only count when a
+// letter is inside them as well, so `**Note:**text` would show as typed, and
+// next to the asterisks of the run before (`starred`) they would make one
+// longer row that readers split their own way.
+function asterisksWork(run, prev, next, starred) {
+  if (starred && edgeOf(prev, 'last') !== 'space' && edgeOf(run, 'first') !== 'space') return false;
+  const works = (inner, outer) => inner === 'space' || inner === 'word' || outer !== 'word';
+  return works(edgeOf(run, 'first'), edgeOf(prev, 'last')) && works(edgeOf(run, 'last'), edgeOf(next, 'first'));
+}
+
 // Emphasis delimiters cannot hug whitespace, so spaces stay outside them.
-function wrapRun(run, inTable) {
+function wrapRun(run, inTable, tags = false) {
   const m = run.marks | 0;
   const raw = run.text.replace(SB, '\n');
   const [, lead, core, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
@@ -50,7 +74,10 @@ function wrapRun(run, inTable) {
   if (m & MARK_SUB) s = `<sub>${s}</sub>`;
   if (m & MARK_SUP) s = `<sup>${s}</sup>`;
   if (m & MARK_STRIKE) s = `~~${s}~~`;
-  if ((m & MARK_BOLD) && (m & MARK_ITALIC)) s = `***${s}***`;
+  if (tags) {
+    if (m & MARK_ITALIC) s = `<em>${s}</em>`;
+    if (m & MARK_BOLD) s = `<strong>${s}</strong>`;
+  } else if ((m & MARK_BOLD) && (m & MARK_ITALIC)) s = `***${s}***`;
   else if (m & MARK_BOLD) s = `**${s}**`;
   else if (m & MARK_ITALIC) s = `*${s}*`;
   return lead + s + trail;
@@ -60,17 +87,45 @@ function linkTarget(href) {
   return href.replace(/[() <>]/g, (c) => encodeURIComponent(c));
 }
 
-export function inlinesToMarkdown(inlines, inTable = false) {
+// Runs as Markdown sees them: those that differ only in a colour, font or
+// size are one, or the asterisks between them would pair up wrongly.
+function plainRuns(inlines) {
+  const out = [];
+  for (const run of inlines) {
+    if (!run.text) continue;
+    const link = safeLink(run.attrs?.link);
+    const last = out[out.length - 1];
+    if (last && last.marks === (run.marks | 0) && last.link === link) last.text += run.text;
+    else out.push({ text: run.text, marks: run.marks | 0, link });
+  }
+  return out;
+}
+
+export function inlinesToMarkdown(rawInlines, inTable = false) {
+  const inlines = plainRuns(rawInlines);
+  // A link's brackets stand between its text and what is around it.
+  const beside = (i, step) => {
+    const other = inlines[i + step];
+    return other && other.link !== inlines[i].link ? { text: '[', marks: 0 } : other;
+  };
+  let starred = false;
+  const wrap = (i) => {
+    const run = inlines[i];
+    const prev = beside(i, -1);
+    const works = asterisksWork(run, prev, beside(i, 1), starred && prev === inlines[i - 1]);
+    starred = works && (run.marks & EMPHASIS) !== 0;
+    return wrapRun(run, inTable, !works);
+  };
   let out = '';
   let i = 0;
   while (i < inlines.length) {
-    const href = safeLink(inlines[i].attrs?.link);
+    const href = inlines[i].link;
     if (!href) {
-      out += wrapRun(inlines[i++], inTable);
+      out += wrap(i++);
       continue;
     }
     let inner = '';
-    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) inner += wrapRun(inlines[i++], inTable);
+    while (i < inlines.length && inlines[i].link === href) inner += wrap(i++);
     out += inner.trim() ? `[${inner}](${linkTarget(href)})` : inner;
   }
   return out;

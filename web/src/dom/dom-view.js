@@ -414,7 +414,7 @@ export class DomView {
     const seq = editor.changeSeq();
     editor.beginUntracked();
     try {
-      edit(editor);
+      edit(editor, this._ctx());
     } finally {
       editor.endUntracked();
       this._followUntracked(seq, kind);

@@ -22,7 +22,7 @@ import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
 import { KeptCopies, guardUnload, restoreComments } from './ws-recovery.js';
-import { getAuthor, setAuthorName, authorColor, colorWithAlpha } from '../colors.js';
+import { getAuthor, setAuthorName, authorColor } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
@@ -89,7 +89,8 @@ function column(id, name, color, { latency }) {
     <div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div>`;
   const chip = section.querySelector('.author-chip');
   chip.textContent = name;
-  chip.style.background = colorWithAlpha(color, 0.85) || '#eee';
+  // Opaque, so that a dark header does not dim it behind its dark text.
+  chip.style.background = color ? `color-mix(in srgb, ${color} 85%, #fff)` : '#eee';
   const editorEl = section.querySelector('.editor');
   editorEl.setAttribute('aria-label', `${name}'s document`);
   editorEl.id = `${id}-editor`;

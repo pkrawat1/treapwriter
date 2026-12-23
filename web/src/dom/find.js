@@ -18,25 +18,25 @@ const MAX_PAINTED = 5000;
 const MAX_PREFILL = 200;
 
 const STYLE = `
-.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;width:min(460px,calc(100vw - 40px));padding:6px;background:#fff;border:1px solid #d0d7de;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.15);font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328}
+.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--wg-surface, #fff);border:1px solid var(--wg-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--wg-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text, #1f2328)}
 .wg-find[hidden]{display:none}
 .wg-find-row{display:flex;align-items:center;gap:4px}
 .wg-find-row[hidden]{display:none}
-.wg-find input{flex:1;min-width:0;font:inherit;padding:3px 6px;border:1px solid #d0d7de;border-radius:4px}
-.wg-find input.invalid{border-color:#cf222e;outline-color:#cf222e}
-.wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid #d0d7de;border-radius:4px;background:#f6f8fa;color:inherit;cursor:pointer}
+.wg-find input{flex:1;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px}
+.wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
+.wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px;background:var(--wg-control-bg, #f6f8fa);color:inherit;cursor:pointer}
 .wg-find button:disabled{opacity:.45;cursor:default}
-.wg-find button[aria-pressed=true]{background:#dbe9ff;border-color:#5b8def}
+.wg-find button[aria-pressed=true]{background:var(--wg-active-bg, #dbe9ff);border-color:var(--wg-active-border, #5b8def)}
 .wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
-.wg-find-count{min-width:70px;text-align:right;color:#57606a;font-size:12px;white-space:nowrap}
-.wg-find-count.invalid{color:#cf222e}
+.wg-find-count{min-width:70px;text-align:right;color:var(--wg-text-muted, #57606a);font-size:12px;white-space:nowrap}
+.wg-find-count.invalid{color:var(--wg-danger, #cf222e)}
 .wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
-.wg-find-rect{position:absolute;background:rgba(255,200,0,.5);border-radius:2px;mix-blend-mode:multiply}
-.wg-find-rect.current{background:rgba(255,130,0,.65)}
+.wg-find-rect{position:absolute;background:var(--wg-find-rect, rgba(255,200,0,.5));border-radius:2px;mix-blend-mode:var(--wg-find-blend, multiply)}
+.wg-find-rect.current{background:var(--wg-find-rect-current, rgba(255,130,0,.65))}
 `;
 
 const HIGHLIGHTS = {
-  find: 'background:var(--wg-find,#ffe58a);color:inherit',
+  find: 'background:var(--wg-find-bg,#ffe58a);color:var(--wg-find-text,inherit)',
   'find-current': 'background:var(--wg-find-current,#ff9632);color:#000',
 };
 

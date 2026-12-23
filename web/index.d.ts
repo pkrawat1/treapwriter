@@ -163,7 +163,7 @@ export class DomView {
     kind?: ChangeKind,
   ): boolean;
   /** Runs `edit` as a change the user did not make: undo passes it over. */
-  applyUntracked(edit: (editor: WgEditor) => void, kind?: ChangeKind): void;
+  applyUntracked(edit: (editor: WgEditor, ctx: CommandContext) => void, kind?: ChangeKind): void;
   /** Applies steps from the authority. Returns `extra` moved with the text. */
   applyRemote(batch: Batch, own?: boolean, extra?: number[]): number[];
   /** Tells the view that `editor` was changed directly. */

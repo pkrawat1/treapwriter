@@ -1,14 +1,15 @@
 /* The offer to bring back what a reload from the server replaced
-   (src/dom/ws-recovery.js). */
+   (src/dom/ws-recovery.js). collab-ws.html loads this without dom.css, so
+   each colour has its light value to fall back on. */
 .wg-kept-copy {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  background: #fff8c5;
-  border-bottom: 1px solid #d4a72c;
-  color: #1f2328;
+  background: var(--wg-notice-bg, #fff8c5);
+  border-bottom: 1px solid var(--wg-notice-border, #d4a72c);
+  color: var(--wg-text, #1f2328);
   font-size: 13px;
 }
 
@@ -19,8 +20,8 @@
 .wg-kept-copy button {
   font: inherit;
   padding: 3px 10px;
-  border: 1px solid #9a6700;
+  border: 1px solid var(--wg-notice-border, #d4a72c);
   border-radius: 4px;
-  background: #fff;
+  background: var(--wg-surface, #fff);
   cursor: pointer;
 }

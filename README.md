@@ -48,6 +48,8 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 
 It returns `{ view, editor, ui, getJSON, setJSON, getHTML, setHTML, setReadOnly, on, off, focus, destroy }`. Undo never goes back past a load, neither the first one nor a `setJSON` or `setHTML`. Once the editor has exchanged edits in a collaboration session those two throw, because peers would go on editing the old document. Use `importIR(view, htmlToIR(html), { replace: true })` there, which is an edit. `destroy()` removes the view, every part around it and their listeners.
 
+The colours follow the `color-scheme` of the page around the editor. `data-theme="light"` or `"dark"` on the root element picks one.
+
 `web/index.d.ts` has the types of all of this.
 
 ### Changes
