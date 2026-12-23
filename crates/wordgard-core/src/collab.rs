@@ -9,7 +9,7 @@
 //! lives in `Editor::collab_receive`, which needs the doc + author tree.
 
 use crate::change::AuthorId;
-use crate::rebase::{rebase_unconfirmed, Lost, Moved};
+use crate::rebase::{rebase_unconfirmed, Lost, Moved, Neighbours};
 use crate::step::Step;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,14 @@ pub struct CollabClient {
     inverses: Vec<(u64, u64)>,
     /// What the unconfirmed `Replace` with each serial moves.
     moved: Vec<(u64, Moved)>,
+    /// What peers deleted next to the text the unconfirmed `Replace` with each
+    /// serial, an undo or redo, puts back.
+    beside: Vec<(u64, Vec<Neighbours>)>,
+    /// Steps that have left `unconfirmed`, so that a step keeps its number
+    /// (see [`CollabClient::next_step`]) while those before it are confirmed.
+    gone: u64,
+    /// The number the first step has that was never handed to the server.
+    offered: std::cell::Cell<u64>,
 }
 
 impl CollabClient {
@@ -93,9 +101,33 @@ impl CollabClient {
         self.replaces_gone
     }
 
+    /// The number the next step pushed onto `unconfirmed` has.
+    pub fn next_step(&self) -> u64 {
+        self.gone + self.unconfirmed.len() as u64
+    }
+
+    /// Whether every step from number `step` on is still only this client's.
+    /// The server may have taken any other already, sent or not confirmed.
+    pub fn unsent_from(&self, step: u64) -> bool {
+        step >= self.offered.get().max(self.gone)
+    }
+
+    /// Take the steps from number `step` on off the list: the document no
+    /// longer has what they did.
+    pub fn take_back(&mut self, step: u64) {
+        let from = step.saturating_sub(self.gone) as usize;
+        self.unconfirmed.truncate(from);
+        (self.counted, self.counted_replaces) = (0, 0);
+        let next = self.next_replace_serial();
+        self.inverses.retain(|&(later, _)| later < next);
+        self.moved.retain(|&(serial, _)| serial < next);
+        self.beside.retain(|&(serial, _)| serial < next);
+    }
+
     /// Drop the first `n` unconfirmed steps, which the server confirmed.
     pub fn confirm(&mut self, n: usize) {
         let n = n.min(self.unconfirmed.len());
+        self.gone += n as u64;
         self.replaces_gone += replaces(&self.unconfirmed[..n]);
         self.unconfirmed.drain(..n);
         (self.counted, self.counted_replaces) = (0, 0);
@@ -103,15 +135,18 @@ impl CollabClient {
         let first = self.replaces_gone;
         self.inverses.retain(|&(_, earlier)| earlier >= first);
         self.moved.retain(|&(serial, _)| serial >= first);
+        self.beside.retain(|&(serial, _)| serial >= first);
     }
 
     /// Throw every unconfirmed step away.
     pub fn discard(&mut self) {
+        self.gone = self.next_step();
         self.replaces_gone += replaces(&self.unconfirmed);
         self.unconfirmed.clear();
         (self.counted, self.counted_replaces) = (0, 0);
         self.inverses.clear();
         self.moved.clear();
+        self.beside.clear();
     }
 
     /// Note that the `Replace` about to be pushed with serial `later` is an
@@ -128,6 +163,12 @@ impl CollabClient {
         if serial >= self.replaces_gone {
             self.moved.push((serial, moved));
         }
+    }
+
+    /// Note that the `Replace` about to be pushed with serial `serial` puts
+    /// back text peers deleted `beside` next to.
+    pub fn note_beside(&mut self, serial: u64, beside: Vec<Neighbours>) {
+        self.beside.push((serial, beside));
     }
 
     /// Rebase the unconfirmed steps over a peer's batch, and return the batch
@@ -148,20 +189,40 @@ impl CollabClient {
                 of_step.push(m);
             }
         }
+        let mut beside = vec![None; count as usize];
+        for (serial, b) in self.beside.drain(..) {
+            if let Some(of_step) = beside.get_mut(place(serial)) {
+                *of_step = Some(b);
+            }
+        }
         let (ours, theirs, lost) =
-            rebase_unconfirmed(&self.unconfirmed, batch, &inverses, &mut moved);
+            rebase_unconfirmed(&self.unconfirmed, batch, &inverses, &mut moved, &mut beside);
         debug_assert_eq!(replaces(&ours), count);
         self.moved = (first..)
             .zip(moved)
             .flat_map(|(serial, ms)| ms.into_iter().map(move |m| (serial, m)))
             .collect();
+        self.beside = (first..)
+            .zip(beside)
+            .filter_map(|(serial, b)| Some((serial, b?)))
+            .collect();
+        // A peer's batch where ours was to go: the server refused ours.
+        self.gone = self.next_step();
+        self.offered.set(self.gone);
         self.unconfirmed = ours;
         (self.counted, self.counted_replaces) = (0, 0);
         (theirs, lost)
     }
 
-    /// The batch to send, or `None` if there is nothing unconfirmed.
+    /// The batch to send, or `None` if there is nothing unconfirmed. From
+    /// here on it may be the server's, so an undo no longer takes it back.
     pub fn sendable(&self) -> Option<Sendable> {
+        self.offered.set(self.next_step());
+        self.pending()
+    }
+
+    /// [`CollabClient::sendable`] for a look at it, without sending it.
+    pub fn pending(&self) -> Option<Sendable> {
         if self.unconfirmed.is_empty() {
             None
         } else {

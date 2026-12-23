@@ -4,7 +4,7 @@
 
 use proptest::prelude::*;
 use wordgard_core::block::{CELL, H1, TABLE};
-use wordgard_core::{AuthorId, CollabServer, Editor};
+use wordgard_core::{AuthorId, CollabServer, Editor, Marks};
 
 /// One round trip: take what is new, send what is unsent.
 fn sync(e: &mut Editor, server: &mut CollabServer) {
@@ -367,7 +367,7 @@ fn a_copy_two_people_restore_at_once_is_there_once() {
     let mut source = Editor::new();
     source.load("Title\nBody \u{1F600}\nend", 3);
     source.set_block_kind(1, 1, H1, 3, 1.0);
-    source.toggle_mark(8, 12, wordgard_core::Marks::BOLD, true, 3, 2.0);
+    source.toggle_mark(8, 12, Marks::BOLD, true, 3, 2.0);
     source.insert_table(source.len(), 1, 2, 3, 3.0);
     let copy = source.snapshot().unwrap();
 
@@ -437,7 +437,7 @@ fn deleted_text_comes_back_with_the_comment_a_peer_put_on_it_meanwhile() {
         let mut n = Pair::new("hello \u{1F600}brave world");
         let (t, from) = (n.tick(), at(&n.a, "brave", 0));
         n.a.set_mark_attr(from, from + 5, "comment", Some("t1"), A, t);
-        n.a.toggle_mark(from, from + 2, wordgard_core::Marks::BOLD, true, A, t);
+        n.a.toggle_mark(from, from + 2, Marks::BOLD, true, A, t);
         n.a.set_block_kind(from, from, H1, A, t);
         delete(&mut n.b, "\u{1F600}brave ", B, t);
         if undo_before_sync {
@@ -451,7 +451,7 @@ fn deleted_text_comes_back_with_the_comment_a_peer_put_on_it_meanwhile() {
         assert_eq!(dump(&n.b), "(1:hello \u{1F600}brave world)");
         assert_eq!(comment_on(&n.a, "brave").as_deref(), Some("t1"));
         assert_eq!(comment_on(&n.a, "\u{1F600}"), None);
-        assert_eq!(n.a.marks_at(at(&n.a, "brave", 2)), wordgard_core::Marks::BOLD);
+        assert_eq!(n.a.marks_at(at(&n.a, "brave", 2)), Marks::BOLD);
         // Again, now that the text was there when the comment came.
         n.b.redo();
         n.b.undo();
@@ -754,4 +754,116 @@ fn redo_of_a_table_a_host_wrote_over_leaves_what_follows_it_alone() {
     while e.redo().is_some() {}
     assert!(dump(&e).ends_with(")(0:def)(0:ghi)"), "{}", dump(&e));
     assert!(e.check_invariants() && e.tables_valid());
+}
+
+// ---------------------------------------------------------------------------
+// What is undone before it is sent
+
+#[test]
+fn a_delete_undone_before_it_is_sent_does_not_cancel_a_peers_delete_of_the_same_text() {
+    let mut n = Pair::new("hello big world");
+    let t = n.tick();
+    delete(&mut n.a, "big ", A, t);
+    n.a.undo();
+    assert!(n.a.collab_sendable().is_none());
+    delete(&mut n.b, "big ", B, t);
+    n.settle();
+    assert_eq!(dump(&n.a), "(0:hello world)");
+}
+
+#[test]
+fn a_peer_typing_in_a_line_deleted_and_brought_back_unsent_stays_in_it() {
+    let mut n = Pair::new("one\ntwo\nsix");
+    let t = n.tick();
+    delete(&mut n.a, "\u{fdd0}two\u{fdd1}", A, t);
+    assert_eq!(dump(&n.a), "(0:one)(0:six)");
+    n.a.undo();
+    let p = at(&n.b, "wo", 0);
+    n.b.apply_edit(p, p, "X", B, t, None);
+    n.settle_b_first();
+    assert_eq!(dump(&n.a), "(0:one)(0:tXwo)(0:six)");
+}
+
+/// Undo and redo take turns taking each other back, whatever the edit was,
+/// and what is already on its way to the server is not taken back.
+#[test]
+fn undo_and_redo_send_only_what_is_left_of_them() {
+    let edits: [fn(&mut Editor, f64); 6] = [
+        |e, t| delete(e, "TWO", A, t),
+        |e, t| {
+            e.apply_edit(6, 9, "x\ny", A, t, None);
+        },
+        |e, t| {
+            e.toggle_mark(2, 9, Marks::BOLD, true, A, t);
+        },
+        |e, t| {
+            e.set_mark_attr(2, 9, "color", Some("red"), A, t);
+        },
+        |e, t| {
+            e.set_block_kind(2, 7, H1, A, t);
+        },
+        |e, t| {
+            e.insert_table(3, 2, 2, A, t);
+        },
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        for sent in [false, true] {
+            let mut n = Pair::new("one\nTWO\nsix");
+            n.a.toggle_mark(6, 8, Marks::ITALIC, true, A, 0.0);
+            n.a.set_mark_attr(7, 9, "color", Some("blue"), A, 0.0);
+            n.settle();
+            let start = n.a.doc_hash();
+            let t = n.tick();
+            edit(&mut n.a, t);
+            let done = n.a.doc_hash();
+            let on_its_way = sent.then(|| n.a.collab_sendable().unwrap());
+            n.a.undo();
+            assert_eq!(n.a.doc_hash(), start, "{i}");
+            assert_eq!(n.a.collab_pending().is_some(), sent, "{i}");
+            n.a.redo();
+            assert_eq!(n.a.doc_hash(), done, "{i}");
+            n.a.undo();
+            if let Some(out) = on_its_way {
+                n.server.try_receive(out.version, out.batch.clone()).unwrap();
+                n.a.collab_receive(out.batch, true, &[]);
+            } else {
+                assert!(n.a.collab_pending().is_none(), "{i}");
+            }
+            n.settle();
+            assert_eq!(n.b.doc_hash(), start, "{i}");
+            n.a.redo();
+            n.settle();
+            assert_eq!(n.b.doc_hash(), done, "{i}");
+        }
+    }
+}
+
+/// Neither undo has reached the server when the other is made.
+#[test]
+fn neighbouring_words_two_people_bring_back_at_once_keep_their_order() {
+    for (of_a, of_b) in [("two ", "three"), ("three", "two "), ("one ", "two three")] {
+        for b_deletes_first in [false, true] {
+            for b_undoes_first in [false, true] {
+                let mut n = Pair::new("one two three");
+                for b in [b_deletes_first, !b_deletes_first] {
+                    let t = n.tick();
+                    if b {
+                        delete(&mut n.b, of_b, B, t);
+                    } else {
+                        delete(&mut n.a, of_a, A, t);
+                    }
+                    n.settle();
+                }
+                n.a.undo();
+                n.b.undo();
+                if b_undoes_first {
+                    n.settle_b_first();
+                } else {
+                    n.settle();
+                }
+                let case = (of_a, of_b, b_deletes_first, b_undoes_first);
+                assert_eq!(dump(&n.a), "(0:one two three)", "{case:?}");
+            }
+        }
+    }
 }

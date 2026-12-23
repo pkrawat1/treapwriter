@@ -2413,13 +2413,13 @@ impl Editor {
         // back to front, re-inserts the text first and then restores kinds
         // and marks onto it.
         for step in restore {
-            self.history.push_undo(step);
+            self.history.push_restore(step, self.collab.next_step());
         }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
         let link = self.collab.next_replace_serial();
         self.history
-            .push_undo_linked(Step::Replace(inv), link, &behind);
+            .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &behind);
 
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
@@ -2437,7 +2437,7 @@ impl Editor {
                     kind: new_block_kind,
                     prev: PARAGRAPH,
                 };
-                self.history.push_undo(fwd.invert());
+                self.history.push_undo(fwd.invert(), self.collab.next_step());
                 self.collab.unconfirmed.push(fwd);
             }
             for (key, value) in &carried {
@@ -2448,7 +2448,7 @@ impl Editor {
                     value: Some(value.clone()),
                     prev: None,
                 };
-                self.history.push_undo(fwd.invert());
+                self.history.push_undo(fwd.invert(), self.collab.next_step());
                 self.collab.unconfirmed.push(fwd);
             }
         }
@@ -2546,7 +2546,7 @@ impl Editor {
             on,
             prev,
         };
-        self.history.push_undo(fwd.invert());
+        self.history.push_undo(fwd.invert(), self.collab.next_step());
         self.collab.unconfirmed.push(fwd);
         self.local_author = author;
         self.last_time = time_ms;
@@ -2607,7 +2607,7 @@ impl Editor {
             value: value.map(str::to_string),
             prev,
         };
-        self.history.push_undo(fwd.clone());
+        self.history.push_undo(fwd.clone(), self.collab.next_step());
         self.collab.unconfirmed.push(fwd);
         self.collab.author = author;
         self.local_author = author;
@@ -2700,7 +2700,7 @@ impl Editor {
                 kind,
                 prev,
             };
-            self.history.push_undo(fwd.invert());
+            self.history.push_undo(fwd.invert(), self.collab.next_step());
             self.collab.unconfirmed.push(fwd);
         }
         if changed {
@@ -2797,7 +2797,7 @@ impl Editor {
             value,
             prev,
         };
-        self.history.push_undo(fwd.invert());
+        self.history.push_undo(fwd.invert(), self.collab.next_step());
         self.collab.unconfirmed.push(fwd);
         self.collab.author = author;
         self.local_author = author;
@@ -2953,7 +2953,7 @@ impl Editor {
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
         let link = self.collab.next_replace_serial();
-        self.history.push_undo_linked(Step::Replace(inv), link, &[]);
+        self.history.push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &[]);
         self.collab.author = author;
         self.collab.unconfirmed.push(Step::Replace(applied.clone()));
         self.local_author = author;
@@ -2972,7 +2972,7 @@ impl Editor {
                 kind,
                 prev: PARAGRAPH,
             };
-            self.history.push_undo(fwd.invert());
+            self.history.push_undo(fwd.invert(), self.collab.next_step());
             self.collab.unconfirmed.push(fwd);
         }
 
@@ -3070,10 +3070,12 @@ impl Editor {
 
     fn undo_group(&mut self) -> Option<usize> {
         let (id, mut group) = self.history.pop_undo()?;
+        let mut unsent = self.unsent_done_by(group.iter());
         group.reverse();
         if self.history_rebased {
             if let Some(swap) = self.lift_table_out_of_rows(&mut group) {
                 self.history.swap_undo(swap);
+                unsent = None;
             }
         }
         let scope = self
@@ -3085,16 +3087,24 @@ impl Editor {
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
             let link = self.note_replay(&entry);
+            let from = self.collab.next_step();
             let worn = self.styles_to_redo(&entry.step);
-            redo_steps.extend(worn.into_iter().map(Entry::from));
+            redo_steps.extend(worn.into_iter().map(|s| Entry::from(s).taking_back(from, from)));
             let styles = self.styles_replaced(&entry.step);
             let (c, redo_step) = self.apply_undo_step(entry.step);
             caret.record(c, is_text);
-            match styles {
-                Some(styles) => redo_steps.extend(styles.into_iter().map(Entry::from)),
-                None => redo_steps.push(Entry::new(redo_step, link, entry.moved)),
+            let mut redo = match styles {
+                Some(styles) => styles.into_iter().map(Entry::from).collect(),
+                None => vec![Entry::new(redo_step, link, entry.moved)],
+            };
+            // All of them together take back what this entry just did.
+            let to = self.collab.next_step();
+            for (i, e) in redo.iter_mut().enumerate() {
+                e.takes_back = Some((if i == 0 { from } else { to }, to));
             }
+            redo_steps.extend(redo);
         }
+        self.take_back(unsent, &mut redo_steps);
         let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
         // first); reverse it back to forward-application order so a later
@@ -3116,9 +3126,11 @@ impl Editor {
 
     fn redo_group(&mut self) -> Option<usize> {
         let (id, mut group) = self.history.pop_redo()?;
+        let mut unsent = self.unsent_done_by(group.iter().rev());
         if self.history_rebased {
             if let Some(swap) = self.lift_table_out_of_rows(&mut group) {
                 self.history.swap_redo(swap);
+                unsent = None;
             }
         }
         let scope = self
@@ -3130,16 +3142,40 @@ impl Editor {
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
             let link = self.note_replay(&entry);
+            let from = self.collab.next_step();
             let worn = self.styles_to_undo(&entry.step);
-            undo_steps.extend(worn.into_iter().map(Entry::from));
+            undo_steps.extend(worn.into_iter().map(|s| Entry::from(s).taking_back(from, from)));
             let step = self.with_styles_there(entry.step);
             let (c, undo_step) = self.apply_redo_step(step);
             caret.record(c, is_text);
-            undo_steps.push(Entry::new(undo_step, link, entry.moved));
+            let to = self.collab.next_step();
+            undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
         }
+        self.take_back(unsent, &mut undo_steps);
         self.history.push_undo_group(id, undo_steps);
         let caret = caret.get(self.doc.len());
         Some(self.repair_structure_after(caret, scope))
+    }
+
+    /// Where on the unconfirmed list the steps start that `group`, about to
+    /// be undone or redone, takes back exactly, if they are its last ones and
+    /// never left for the server.
+    fn unsent_done_by<'a>(&self, group: impl Iterator<Item = &'a Entry>) -> Option<u64> {
+        let start = Entry::all_taken_back(group, self.collab.next_step())?;
+        self.collab.unsent_from(start).then_some(start)
+    }
+
+    /// Forget the unconfirmed steps from `start` on: a change, and then the
+    /// undo or redo that took it back, whose own inverse is `replayed`. Sent
+    /// as two changes, the text the second puts back would be new to a peer
+    /// who had meanwhile deleted it or typed in it.
+    fn take_back(&mut self, start: Option<u64>, replayed: &mut [Entry]) {
+        let Some(start) = start else { return };
+        self.collab.take_back(start);
+        for entry in replayed {
+            entry.link = None;
+            entry.takes_back = None;
+        }
     }
 
     /// Tell the collab client what the history step about to replay puts
@@ -3155,6 +3191,7 @@ impl Editor {
         for half in &entry.moved {
             self.collab.note_moved(serial, half.clone());
         }
+        self.collab.note_beside(serial, entry.beside.clone());
         Some(serial)
     }
 
@@ -4218,8 +4255,17 @@ impl Editor {
         self.collab.discard();
     }
 
+    /// The unconfirmed steps, to send to the authority. An undo or redo of
+    /// what was returned here is sent as a change of its own; one of anything
+    /// newer takes it off the list instead. To look without sending, use
+    /// [`Editor::collab_pending`].
     pub fn collab_sendable(&self) -> Option<Sendable> {
         self.collab.sendable()
+    }
+
+    /// What [`Editor::collab_sendable`] would return.
+    pub fn collab_pending(&self) -> Option<Sendable> {
+        self.collab.pending()
     }
 
     /// Receive a batch from the hub.

@@ -475,13 +475,13 @@ impl Editor {
             Rec::Local { author, time } => {
                 self.history.clear_redo();
                 for step in restore {
-                    self.history.push_undo(step);
+                    self.history.push_restore(step, self.collab.next_step());
                 }
                 let mut inv = applied.invert();
                 inv.fill_insert_author(*author);
                 let link = self.collab.next_replace_serial();
                 self.history
-                    .push_undo_linked(Step::Replace(inv), link, &behind);
+                    .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link, &behind);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, *author, *time);
             }
@@ -508,7 +508,7 @@ impl Editor {
         };
         match rec {
             Rec::Local { .. } => {
-                self.history.push_undo(fwd.invert());
+                self.history.push_undo(fwd.invert(), self.collab.next_step());
                 self.collab.unconfirmed.push(fwd);
             }
             Rec::Repair(out) => {

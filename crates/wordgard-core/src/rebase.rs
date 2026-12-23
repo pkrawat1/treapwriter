@@ -16,7 +16,9 @@
 //! [`rebase_unconfirmed`] settles these for the steps on the way to the
 //! server and reports the rest per `Replace`, for [`crate::history`].
 
-use crate::change::{ChangeSet, Section};
+use std::hash::{Hash, Hasher};
+
+use crate::change::{slice_spans, AuthorId, ChangeSet, Section};
 use crate::step::{map_over_list, Step};
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 
@@ -37,6 +39,29 @@ pub struct Moved {
 
 /// Units of moved texts: `(id, from, to)`.
 pub(crate) type Units = Vec<(u64, usize, usize)>;
+
+/// Text a peer deleted in one piece around the place a change inserts at:
+/// `before` units of it were in front of that place, the rest behind. The
+/// text itself is known by its hash, since an undo entry may outlive many deletes
+/// of whole documents.
+#[derive(Clone, Copy, Debug)]
+pub struct Neighbours {
+    before: usize,
+    text: u64,
+}
+
+impl Neighbours {
+    /// `text`, deleted from right behind the place.
+    pub fn behind(text: &str) -> Self {
+        Neighbours {
+            before: 0,
+            text: text_hash(text),
+        }
+    }
+}
+
+/// Neighbours a change keeps. A peer who holds Delete makes one per unit.
+const NEIGHBOURS_KEPT: usize = 256;
 
 /// What a peer's batch did to the text one unconfirmed `Replace` deleted.
 /// Ranges are in that text as it was before the rebase, every section's laid
@@ -119,11 +144,16 @@ pub(crate) fn styled(step: &Step, from: usize, to: usize, form: Form) -> Step {
 /// copy this side already put back. A mark, kind or attribute `b` set on the
 /// text moves onto that copy too, as one more step of `a'`, since at the
 /// server the copy is new text.
+///
+/// `beside` has, for each `Replace` that puts deleted text back, what peers
+/// deleted next to it. When `b` puts that back in turn, the two go in the
+/// order they had, which the server's order says nothing about.
 pub fn rebase_unconfirmed(
     a: &[Step],
     b: &[Step],
     inverses: &[(usize, usize)],
     moved: &mut [Vec<Moved>],
+    beside: &mut [Option<Vec<Neighbours>>],
 ) -> (Vec<Step>, Vec<Step>, Vec<Lost>) {
     let replaces = a.iter().filter(|s| matches!(s, Step::Replace(_))).count();
     debug_assert_eq!(moved.len(), replaces);
@@ -257,6 +287,17 @@ pub fn rebase_unconfirmed(
                     }
                 }
             }
+            if let ([Step::Replace(o_cs)], Some(known)) = (over.as_slice(), &mut beside[n]) {
+                let place = insertion_point(l_cs);
+                if let Some((section, before)) = place.and_then(|p| returned_at(o_cs, p, known)) {
+                    let (first, rest) = split_insert(o_cs, section, before);
+                    let between = l_cs.map(&first, false);
+                    a_next.push(Step::Replace(between.map(&rest, true)));
+                    let after = first.map(l_cs, true).compose(&rest.map(&between, false));
+                    over = vec![Step::Replace(after)];
+                    continue;
+                }
+            }
             a_next.extend(map_over_list(l.clone(), &over, false));
             // `l` is authority for `over`.
             over = over.iter().flat_map(|o| o.map(l, true)).collect();
@@ -277,7 +318,7 @@ pub fn rebase_unconfirmed(
 /// Whether both changes put the same text by the same authors in place of the
 /// whole document. Two people who restore the same copy of a lost document
 /// do that, and one copy is what both asked for.
-fn same_rewrite(a: &ChangeSet, b: &ChangeSet) -> bool {
+pub(crate) fn same_rewrite(a: &ChangeSet, b: &ChangeSet) -> bool {
     match (a.sections.as_slice(), b.sections.as_slice()) {
         (
             [Section::Replace {
@@ -363,6 +404,91 @@ pub(crate) fn swallows(over: &ChangeSet, p: usize) -> bool {
         }
     }
     false
+}
+
+/// See how `o` changes what is around the gap `p` a change inserts
+/// at. When it puts
+/// back text an earlier delete took from both sides of `p`, or from behind
+/// it, returns the section that does and how much of its text belongs in
+/// front of the change's. When it deletes there, remembers that.
+pub(crate) fn returned_at(o: &ChangeSet, p: usize, beside: &mut Vec<Neighbours>) -> Option<(usize, usize)> {
+    let mut at = 0usize;
+    for (i, s) in o.sections.iter().enumerate() {
+        if at > p {
+            break;
+        }
+        match s {
+            Section::Retain(n) => at += n,
+            Section::Replace {
+                insert,
+                ins_len_u16,
+                deleted,
+                del_len_u16,
+                ..
+            } => {
+                if at == p && *ins_len_u16 > 0 {
+                    let text = text_hash(insert);
+                    if let Some(known) = beside.iter().rposition(|n| n.text == text) {
+                        return Some((i, beside.remove(known).before.min(*ins_len_u16)));
+                    }
+                }
+                // Text that ended at the gap comes back in front of it anyway.
+                if p < at + del_len_u16 {
+                    if beside.len() >= NEIGHBOURS_KEPT {
+                        beside.remove(0);
+                    }
+                    beside.push(Neighbours {
+                        before: p - at,
+                        text: text_hash(deleted),
+                    });
+                }
+                at += del_len_u16;
+            }
+        }
+    }
+    None
+}
+
+fn text_hash(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// `cs` as two changes in turn: all of it but the inserted text of `section`
+/// after its first `before` units, and then the rest of that text.
+pub(crate) fn split_insert(cs: &ChangeSet, section: usize, before: usize) -> (ChangeSet, ChangeSet) {
+    let mut first = cs.clone();
+    let mut rest_text = (String::new(), None);
+    if let Section::Replace {
+        insert,
+        ins_len_u16,
+        insert_spans,
+        ..
+    } = &mut first.sections[section]
+    {
+        let units: Vec<u16> = insert.encode_utf16().collect();
+        rest_text.0 = String::from_utf16_lossy(&units[before..]);
+        rest_text.1 = insert_spans
+            .as_ref()
+            .map(|s| slice_spans(s, before, units.len()));
+        *insert = String::from_utf16_lossy(&units[..before]);
+        *insert_spans = insert_spans
+            .as_ref()
+            .map(|s: &Vec<(usize, AuthorId)>| slice_spans(s, 0, before));
+        *ins_len_u16 = before;
+    }
+    let at = ChangeSet {
+        sections: first.sections[..=section].to_vec(),
+    }
+    .len_after();
+    let mut rest = ChangeSet::replace(first.len_after(), at, at, &rest_text.0);
+    for s in &mut rest.sections {
+        if let Section::Replace { insert_spans, .. } = s {
+            *insert_spans = rest_text.1.clone();
+        }
+    }
+    (first, rest)
 }
 
 /// `cut`, or all of the text `cs` inserts when `cut` takes the last of what

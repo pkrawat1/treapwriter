@@ -46,13 +46,11 @@
 //!   against the place the entry named, and [`History::swap_undo`] and
 //!   [`History::swap_redo`] carry them to the new one.
 
-use std::hash::{Hash, Hasher};
-
-use crate::change::{AuthorId, ChangeSet, Section, Source, Swap};
+use crate::change::{ChangeSet, Source, Swap};
 use crate::editor::moves_sentinels;
 use crate::rebase::{
-    complement, insertion_point, inserted_places, inserts, places, squeezed, styled, swallows, take_out, union,
-    unlaid, whole_if_spent, Form, Lost, Moved, Ranges, Units,
+    complement, insertion_point, inserted_places, inserts, places, returned_at, same_rewrite, split_insert, squeezed, styled, swallows, take_out, union,
+    unlaid, whole_if_spent, Form, Lost, Moved, Neighbours, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
 
@@ -83,7 +81,11 @@ pub struct Entry {
     /// longer re-inserts, because the other half of a move lost them.
     apart: Ranges,
     /// Peers' deletes on both sides of where this step inserts, oldest first.
-    beside: Vec<Neighbours>,
+    pub beside: Vec<Neighbours>,
+    /// The numbers of the unconfirmed steps this one takes back exactly, from
+    /// the first to past the last (see `CollabClient::next_step`). `None` once
+    /// it is rebased over anything.
+    pub takes_back: Option<(u64, u64)>,
 }
 
 impl Entry {
@@ -94,7 +96,33 @@ impl Entry {
             moved,
             apart: Ranges::new(),
             beside: Vec::new(),
+            takes_back: None,
         }
+    }
+
+    /// This entry, taking back the unconfirmed steps from number `from` to
+    /// before `to`.
+    pub fn taking_back(self, from: u64, to: u64) -> Self {
+        Entry {
+            takes_back: Some((from, to)),
+            ..self
+        }
+    }
+
+    /// The first of the unconfirmed steps `entries` take back between them,
+    /// if those are all steps there are from it up to `next`. `entries` in
+    /// the order of those steps.
+    pub fn all_taken_back<'a>(entries: impl Iterator<Item = &'a Entry>, next: u64) -> Option<u64> {
+        let mut span: Option<(u64, u64)> = None;
+        for entry in entries {
+            let (from, to) = entry.takes_back?;
+            span = match span {
+                None => Some((from, to)),
+                Some((first, end)) if end == from => Some((first, to)),
+                Some(_) => return None,
+            };
+        }
+        span.filter(|s| s.1 == next && s.0 < next).map(|s| s.0)
     }
 }
 
@@ -103,19 +131,6 @@ impl From<Step> for Entry {
         Entry::new(step, None, Vec::new())
     }
 }
-
-/// Text a peer deleted in one piece around the place an entry inserts at:
-/// `before` units of it were in front of that place, the rest behind. The
-/// text itself is known by its hash, since an entry may outlive many deletes
-/// of whole documents.
-#[derive(Clone, Copy, Debug)]
-struct Neighbours {
-    before: usize,
-    text: u64,
-}
-
-/// Neighbours an entry keeps. A peer who holds Delete makes one per unit.
-const NEIGHBOURS_KEPT: usize = 256;
 
 /// What a peer's batch did to the text a linked step deleted, by the step's
 /// serial.
@@ -304,20 +319,24 @@ impl History {
 
     /// Push one forward-application step. While a group is open (between
     /// `begin_group`/`end_group`), buffers into it instead of pushing a new
-    /// top-level entry.
-    pub fn push_undo(&mut self, s: Step) {
-        self.push_item(s.into());
+    /// top-level entry. `next` is the number of the unconfirmed step it is the
+    /// inverse of, which goes on that list after this.
+    pub fn push_undo(&mut self, s: Step, next: u64) {
+        self.push_item(Entry::from(s).taking_back(next, next + 1));
+    }
+
+    /// [`History::push_undo`] for a step that puts back what the `Replace`
+    /// about to be numbered `next` takes with the text it deletes.
+    pub fn push_restore(&mut self, s: Step, next: u64) {
+        self.push_item(Entry::from(s).taking_back(next, next));
     }
 
     /// [`History::push_undo`] for the inverse of a `Replace` going onto the
     /// unconfirmed list with serial `link`. `behind` is what peers had
     /// already deleted right behind the text it deletes.
-    pub fn push_undo_linked(&mut self, s: Step, link: u64, behind: &[String]) {
-        let mut entry = Entry::new(s, Some(link), Vec::new());
-        entry.beside.extend(behind.iter().map(|text| Neighbours {
-            before: 0,
-            text: text_hash(text),
-        }));
+    pub fn push_undo_linked(&mut self, s: Step, next: u64, link: u64, behind: &[String]) {
+        let mut entry = Entry::new(s, Some(link), Vec::new()).taking_back(next, next + 1);
+        entry.beside.extend(behind.iter().map(|text| Neighbours::behind(text)));
         self.push_item(entry);
     }
 
@@ -520,7 +539,15 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
         entries.reverse();
     }
     let lost_by = |e: &Entry| e.link.and_then(lost);
-    if entries.iter().any(|e| lost_by(e).is_some_and(|l| l.void)) {
+    // Undone before it was sent, so no step of ours shows the peer made it.
+    let made_by_peer = replay == Replay::FrontToBack
+        && over
+            .peers
+            .iter()
+            .find_map(text_change)
+            .zip(entries.iter().find_map(|e| text_change(&e.step)))
+            .is_some_and(|(theirs, ours)| same_rewrite(ours, theirs));
+    if made_by_peer || entries.iter().any(|e| lost_by(e).is_some_and(|l| l.void)) {
         // The peer made this change, so it is not ours to take back or
         // repeat. The entries below are over the doc this group led to, and
         // get back from there the way it came.
@@ -561,6 +588,13 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
     rebuilt
 }
 
+fn text_change(step: &Step) -> Option<&ChangeSet> {
+    match step {
+        Step::Replace(cs) => Some(cs),
+        _ => None,
+    }
+}
+
 /// The peer had set these styles before the text came back, so the entries
 /// below are over a doc that has them.
 fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
@@ -591,6 +625,7 @@ fn rebase_text(
         mut moved,
         mut apart,
         mut beside,
+        ..
     } = entry;
     let Step::Replace(mut cs) = step else {
         unreachable!("only a Replace has text")
@@ -692,6 +727,7 @@ fn rebase_text(
         // The linked step no longer deletes what the peer did.
         apart: squeezed(&apart, &lost.cut),
         beside,
+        takes_back: None,
     }
 }
 
@@ -702,10 +738,7 @@ fn rebase_text(
 /// it from a token of that block. What the group no longer does goes on top of
 /// `over`.
 fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
-    let texts = entries.iter().filter_map(|e| match &e.step {
-        Step::Replace(cs) => Some(cs),
-        _ => None,
-    });
+    let texts = entries.iter().filter_map(|e| text_change(&e.step));
     if texts.clone().map(ChangeSet::depth_change).sum::<isize>() == 0 {
         return;
     }
@@ -811,90 +844,6 @@ fn all_gone_at(r: &[Step], mut p: usize) -> bool {
     false
 }
 
-/// See how `o` changes what is around the gap `p` of an entry. When it puts
-/// back text an earlier delete took from both sides of `p`, or from behind
-/// it, returns the section that does and how much of its text belongs in
-/// front of the entry's. When it deletes there, remembers that.
-fn returned_at(o: &ChangeSet, p: usize, beside: &mut Vec<Neighbours>) -> Option<(usize, usize)> {
-    let mut at = 0usize;
-    for (i, s) in o.sections.iter().enumerate() {
-        if at > p {
-            break;
-        }
-        match s {
-            Section::Retain(n) => at += n,
-            Section::Replace {
-                insert,
-                ins_len_u16,
-                deleted,
-                del_len_u16,
-                ..
-            } => {
-                if at == p && *ins_len_u16 > 0 {
-                    let text = text_hash(insert);
-                    if let Some(known) = beside.iter().rposition(|n| n.text == text) {
-                        return Some((i, beside.remove(known).before.min(*ins_len_u16)));
-                    }
-                }
-                // Text that ended at the gap comes back in front of it anyway.
-                if p < at + del_len_u16 {
-                    if beside.len() >= NEIGHBOURS_KEPT {
-                        beside.remove(0);
-                    }
-                    beside.push(Neighbours {
-                        before: p - at,
-                        text: text_hash(deleted),
-                    });
-                }
-                at += del_len_u16;
-            }
-        }
-    }
-    None
-}
-
-fn text_hash(text: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
-}
-
-/// `cs` as two changes in turn: all of it but the inserted text of `section`
-/// after its first `before` units, and then the rest of that text.
-fn split_insert(cs: &ChangeSet, section: usize, before: usize) -> (ChangeSet, ChangeSet) {
-    let mut first = cs.clone();
-    let mut rest_text = (String::new(), None);
-    if let Section::Replace {
-        insert,
-        ins_len_u16,
-        insert_spans,
-        ..
-    } = &mut first.sections[section]
-    {
-        let units: Vec<u16> = insert.encode_utf16().collect();
-        rest_text.0 = String::from_utf16_lossy(&units[before..]);
-        rest_text.1 = insert_spans
-            .as_ref()
-            .map(|s| crate::change::slice_spans(s, before, units.len()));
-        *insert = String::from_utf16_lossy(&units[..before]);
-        *insert_spans = insert_spans
-            .as_ref()
-            .map(|s: &Vec<(usize, AuthorId)>| crate::change::slice_spans(s, 0, before));
-        *ins_len_u16 = before;
-    }
-    let at = ChangeSet {
-        sections: first.sections[..=section].to_vec(),
-    }
-    .len_after();
-    let mut rest = ChangeSet::replace(first.len_after(), at, at, &rest_text.0);
-    for s in &mut rest.sections {
-        if let Section::Replace { insert_spans, .. } = s {
-            *insert_spans = rest_text.1.clone();
-        }
-    }
-    (first, rest)
-}
-
 fn rebase_topdown(stack: &mut Vec<Group>, mut over: Over, replay: Replay, lost: LostTo) {
     let old = std::mem::take(stack);
     let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
@@ -942,6 +891,7 @@ fn swap_topdown(stack: &mut [Group], mut swap: Swap, replay: Replay) {
                 entry.link = None;
                 entry.moved.clear();
                 entry.apart.clear();
+                entry.takes_back = None;
             }
             group.steps.extend(steps.into_iter().map(|step| Entry {
                 step,
