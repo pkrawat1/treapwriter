@@ -27,6 +27,7 @@ import { pasteIR, rangeToClipIR, withComments, pastesAsPlain, urlToLink } from '
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { ImageUploads } from './image-upload.js';
+import { WholeAtoms } from './whole-atoms.js';
 import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
 import { HeightMap } from '../canvas/heightmap.js';
@@ -102,6 +103,7 @@ export class DomView {
     for (const plugin of BUILT_IN_KEYMAPS) if (!leftOut.includes(plugin.name)) this._addPlugin(plugin, 1);
     this.composing = null;
     this.uploads = new ImageUploads(this);
+    this._whole = new WholeAtoms(this);
     // What is being dragged out of this view, set by drag-move.js: {ir, ...}.
     this.dragging = null;
     this.cutComments = new CutComments();
@@ -422,7 +424,10 @@ export class DomView {
   // which rebases the composed text onto whatever peers did to it meanwhile.
   applyRemote(batch, own = false, extra = []) {
     if (this._destroyed) return Array.from(extra);
-    if (own) return Array.from(this.editor.collabReceive(batch, true, extra));
+    if (own) {
+      this._whole.confirming();
+      return Array.from(this.editor.collabReceive(batch, true, extra));
+    }
     const c = this.composing;
     if (!c) this._syncSelFromDom();
     else if (!c.base) this._captureCompositionBase(c);
@@ -432,6 +437,7 @@ export class DomView {
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
     const cellPos = this.cells.positions();
+    this._whole.note({ remote: true });
     const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes, ...cellPos]));
     let i = 2;
     this.sel = { anchor: out[0], head: out[1] };
@@ -606,9 +612,11 @@ export class DomView {
     if (!this._canEdit()) return false;
     this._flushComposition();
     const r = this.history.undo();
+    this._whole.note();
     const pos = this.editor.undo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.before : { anchor: pos, head: pos }, 'undo');
+    this._whole.settle();
     return true;
   }
 
@@ -616,9 +624,11 @@ export class DomView {
     if (!this._canEdit()) return false;
     this._flushComposition();
     const r = this.history.redo();
+    this._whole.note();
     const pos = this.editor.redo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.after : { anchor: pos, head: pos }, 'redo');
+    this._whole.settle();
     return true;
   }
 

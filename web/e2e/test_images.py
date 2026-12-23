@@ -834,6 +834,42 @@ def an_image_deleted_by_a_peer_as_its_upload_ends_leaves_nothing(ed):
         eq(images(p), [f'![shot]({UPLOADED})'])
 
 
+@test
+def an_image_put_on_the_line_a_peer_types_on_stays_an_image(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    place(p, 'alice', 'Move the', None)
+    p.keyboard.press('Enter')
+    wait_converged(p)
+    before = texts_of(p, 'bob')
+    line = before.index(next(t for t in before if t.startswith('Move the'))) + 1
+    eq(before[line], '')
+    caret = """([who, line]) => {
+      const { view } = wgc.clients.get(who);
+      const at = view.leaves[line].start;
+      view.focus();
+      view.setSelection(at, at);
+    }"""
+    p.evaluate("wgc.setOffline('bob', true)")
+    p.evaluate(caret, ['bob', line])
+    p.keyboard.type('typed')
+    p.evaluate(caret, ['alice', line])
+    p.evaluate("""(file) => {
+      const { view } = wgc.clients.get('alice');
+      view.use({ uploadImage: () => Promise.resolve(file.url) });
+      const clipboardData = (%s)(file);
+      view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }""" % MAKE_FILE, {'name': 'shot.png', 'b64': PIXEL, 'url': UPLOADED})
+    p.wait_for_function("(url) => wgc.clients.get('alice').view.leaves.some((r) => r.atom && r.text.includes(url))", arg=UPLOADED)
+    p.evaluate("wgc.setOffline('bob', false)")
+    p.wait_for_function("wgc.clients.get('alice').view.leaves.some((r) => r.text === 'typed')")
+    eq(images(p), [f'![shot]({UPLOADED})'])
+    for who in ['alice', 'bob']:
+        eq(p.evaluate("(who) => wgc.clients.get(who).view.leaves.filter((r) => r.atom).length", who), 1)
+    p.evaluate("wgc.clients.get('bob').view.undo()")
+    p.wait_for_function("!wgc.clients.get('alice').view.leaves.some((r) => r.text === 'typed')")
+    eq(images(p), [f'![shot]({UPLOADED})'])
+
+
 @test(backends=['wasm'])
 def an_image_moved_by_a_peer_as_its_upload_ends_gets_its_address(ed):
     p = open_collab(ed.page, ed.backend, 'latency=300')

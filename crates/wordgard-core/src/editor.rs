@@ -646,6 +646,12 @@ impl Editor {
         self.history.can_undo()
     }
 
+    /// Whether every undo and redo takes the document back to a state it was
+    /// in. False once a peer's or an untracked change came between.
+    pub fn undo_is_exact(&self) -> bool {
+        !self.history_rebased
+    }
+
     /// Whether [`Editor::redo`] has an entry to redo.
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
@@ -4399,6 +4405,13 @@ impl Editor {
             }
         }
         doc
+    }
+
+    /// The raw text the authority has: [`Editor::text`] without the edits it
+    /// has not confirmed.
+    pub fn collab_base_text(&self) -> String {
+        let doc = self.collab_base();
+        doc.raw(0, doc.len())
     }
 
     /// Take back each answer of ours to a suggestion that has not reached the

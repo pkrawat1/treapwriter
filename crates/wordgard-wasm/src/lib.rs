@@ -567,6 +567,13 @@ impl WgEditor {
         sendable_to_js(self.inner.collab_pending())
     }
 
+    /// The raw text the authority has: `text` without the edits it has not
+    /// confirmed.
+    #[wasm_bindgen(js_name = collabBaseText)]
+    pub fn collab_base_text(&self) -> String {
+        self.inner.collab_base_text()
+    }
+
     /// Say that the open undo group accepts or rejects the suggestion with
     /// this id. When a peer's opposite answer reaches the authority first,
     /// `collabReceive` takes the group back, undo entry and all, so that one
@@ -975,6 +982,13 @@ impl WgEditor {
     #[wasm_bindgen(js_name = canUndo)]
     pub fn can_undo(&self) -> bool {
         self.inner.can_undo()
+    }
+
+    /// Whether every `undo()` and `redo()` takes the document back to a state
+    /// it was in. False once a peer's or an untracked change came between.
+    #[wasm_bindgen(js_name = undoIsExact)]
+    pub fn undo_is_exact(&self) -> bool {
+        self.inner.undo_is_exact()
     }
 
     /// Whether `redo()` has anything to redo.

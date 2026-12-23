@@ -775,6 +775,10 @@ export class WgEditor {
     this._typing = null;
   }
 
+  undoIsExact() {
+    return !this._historyShifted;
+  }
+
   canUndo() {
     return this.undoStack.length > 0 || !!this._pendingGroup?.length;
   }
@@ -820,6 +824,7 @@ export class WgEditor {
   // undo skips a change the user did not make. Nestable.
   beginUntracked() {
     this._untracked++;
+    this._historyShifted = true;
   }
 
   endUntracked() {
@@ -1937,7 +1942,7 @@ export class WgEditor {
       }
       // 1. Take the remote change past our still-unconfirmed local edits, which
       //    the remote author's view didn't know about yet, and those past it.
-      const known = this._withoutUnconfirmed().slice(change.from, change.from + change.delLen);
+      const known = this.collabBaseText().slice(change.from, change.from + change.delLen);
       let ops = opsOf(change.from, change.ins, known);
       const rebased = [];
       for (const u of this._unconfirmed) {
@@ -2000,6 +2005,7 @@ export class WgEditor {
         // The remote change stays out of an open group, but the group's own
         // entries shift over it with the rest.
         this._shiftHistory(mFrom, mDelLen, ins.length);
+        this._historyShifted = true;
         this._rebaseTypingRun(mFrom, mDelLen, ins.length);
         mapped = mapped.map(remap);
       }
@@ -2011,7 +2017,7 @@ export class WgEditor {
   }
 
   // The text the server has: the document without the edits it has not seen.
-  _withoutUnconfirmed() {
+  collabBaseText() {
     return this._unconfirmed.reduceRight(
       (text, u) => (u.kind === 'edit' ? text.slice(0, u.from) + u.gone + text.slice(u.from + u.ins.length) : text),
       this.doc,

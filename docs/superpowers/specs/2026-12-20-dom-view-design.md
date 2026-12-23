@@ -136,6 +136,13 @@ it is connected, which a host with a transport of its own says with
 `setConnected`. A connection that is down for longer than the lease loses the
 image even if the upload itself went through.
 
+An image is a paragraph whose whole text is its source, so text a peer types on
+the same line, or an undo brings back to it, would show the source. The view
+then gives each its own paragraph (`whole-atoms.js`), as an edit undo skips.
+Only the view whose edits the server had not seen yet does it, or the line
+would be cut twice. A source somebody wrote inside a line stays text: what
+counts is a source that was a whole line, here or in the server's text.
+
 Text an op moves (the cells of a merge, a tall cell whose first row is deleted)
 is one insert and one delete to the core, which remembers that they belong
 together. When a peer has moved or deleted the same text first, the later move
@@ -176,6 +183,8 @@ once.
 
 - Pure mapping and diff logic: `node --test web/test/*.test.mjs` with the mock
   backend.
+- Everything at once: `web/test/mixed-collab.test.mjs` runs three clients of
+  the wasm core through random edits; `WG_MIX_SEEDS` asks for a longer run.
 - Real browser behaviour: Python Playwright driving the installed Chrome
   (`channel="chrome"`, headless) against the demo server, under `web/e2e/`.
 
