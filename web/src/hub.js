@@ -84,10 +84,10 @@ export class Hub {
 
   // Pushes whatever's in the client's `unconfirmed` toward the server. Safe to
   // call opportunistically (e.g. after every local edit) — a no-op if there's
-  // nothing to send or a submit is already in flight.
+  // nothing to send, a submit is already in flight or the client is offline.
   submit(id) {
     const c = this.clients.get(id);
-    if (!c || c.submitting) return;
+    if (!c || c.submitting || c.offline) return;
     const sendable = c.editor.collabSendable();
     if (!sendable) return;
     c.submitting = true;
@@ -189,7 +189,7 @@ export class Hub {
   // left to submit — the point at which convergence can be meaningfully checked.
   isQuiescent() {
     for (const c of this.clients.values()) {
-      if (c.submitting || c.queue.length > 0 || c.inbox.length > 0 || c.editor.collabSendable()) return false;
+      if (c.submitting || c.queue.length > 0 || c.inbox.length > 0 || c.editor.collabPending()) return false;
     }
     return true;
   }

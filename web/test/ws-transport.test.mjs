@@ -117,6 +117,9 @@ function fakeEditor() {
       return this.v;
     },
     collabSendable() {
+      return this.collabPending();
+    },
+    collabPending() {
       return this.pending.length ? { version: this.v, batch: { author: 1, changes: this.pending } } : null;
     },
     collabReceive(batch, own) {

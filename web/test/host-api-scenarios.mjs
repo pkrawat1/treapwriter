@@ -335,4 +335,29 @@ export const scenarios = [
       text: 'hello',
     },
   },
+  {
+    name: 'an undo takes a change that was never sent off the list, and sends one of its own otherwise',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'hello big world');
+      const count = () => e.collabPending()?.batch.changes.length ?? 0;
+      const seen = [];
+      const big = at(e, 0) + 6;
+      e.beginUndoGroup();
+      e.applyEdit(big, big + 4, '', 1, 1);
+      e.toggleMark(big, big + 2, 1, true, 1, 2);
+      e.endUndoGroup();
+      seen.push(count());
+      e.undo();
+      seen.push(count());
+      e.redo();
+      seen.push(count());
+      const sent = e.collabSendable().batch;
+      e.undo();
+      seen.push(count() > sent.changes.length);
+      e.collabReceive(sent, true, []);
+      seen.push(count() > 0);
+      return { seen, text: text(e) };
+    },
+    expected: { seen: [2, 0, 2, true, true], text: 'hello big world' },
+  },
 ];

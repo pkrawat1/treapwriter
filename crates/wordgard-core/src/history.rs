@@ -132,6 +132,55 @@ impl From<Step> for Entry {
     }
 }
 
+/// A suggestion accepted or rejected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    /// The suggestion's id, the first part of its value.
+    pub suggestion: String,
+    pub accept: bool,
+}
+
+/// The answers `steps` give. Accepting takes the mark off what was suggested
+/// to go in, rejecting off what was suggested to go; the other half of a
+/// suggestion is deleted, which any edit might do.
+pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
+    let mut out: Vec<Answer> = Vec::new();
+    let mut note = |id: Option<&str>, accept: bool| {
+        if let Some(id) = id.filter(|id| !out.iter().any(|a| a.suggestion == *id)) {
+            out.push(Answer {
+                suggestion: id.to_string(),
+                accept,
+            });
+        }
+    };
+    for step in steps {
+        match step {
+            Step::MarkAttr {
+                key,
+                value: None,
+                prev,
+                ..
+            } if key == "ins" || key == "del" => {
+                for value in prev.iter().filter_map(|(_, v)| v.as_deref()) {
+                    note(value.split(':').next(), key == "ins");
+                }
+            }
+            Step::BlockAttr {
+                key,
+                value: None,
+                prev: Some(prev),
+                ..
+            } if key == "sug" => {
+                let mut parts = prev.split(':');
+                let op = parts.next();
+                note(parts.next(), matches!(op, Some("ins" | "split")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// What a peer's batch did to the text a linked step deleted, by the step's
 /// serial.
 pub type LostTo<'a> = &'a dyn Fn(u64) -> Option<&'a Lost>;
@@ -162,6 +211,8 @@ pub struct History {
     untracked: u32,
     /// Whether block tokens moved since the entries were last evened out.
     unsettled: bool,
+    /// By entry id, the suggestions the entry accepted or rejected.
+    answers: Vec<(u64, Vec<Answer>)>,
 }
 
 impl Default for History {
@@ -177,6 +228,7 @@ impl Default for History {
             limit: DEFAULT_UNDO_LIMIT,
             untracked: 0,
             unsettled: false,
+            answers: Vec::new(),
         }
     }
 }
@@ -216,6 +268,7 @@ impl History {
         self.redo.clear();
         self.pending = None;
         self.depth = 0;
+        self.answers.clear();
     }
 
     /// Fold the top undo entry into the one below it, so one press undoes
@@ -310,7 +363,10 @@ impl History {
         }
         if self.depth == 0 {
             if let Some(g) = self.pending.take() {
-                if !g.is_empty() {
+                if g.is_empty() {
+                    let unused = self.next_id;
+                    self.answers.retain(|(id, _)| *id != unused);
+                } else {
                     self.push_new(g);
                 }
             }
@@ -364,6 +420,69 @@ impl History {
             }
         }
         halves
+    }
+
+    /// Note that the open group answers a suggestion. Without one there is
+    /// no entry to give way with, and nothing is noted.
+    pub fn note_answer(&mut self, answer: Answer) {
+        if self.pending.is_none() || self.untracked > 0 {
+            return;
+        }
+        let id = self.next_id;
+        match self.answers.last_mut() {
+            Some((of, answers)) if *of == id => answers.push(answer),
+            _ => {
+                let live: Vec<u64> = self.undo.iter().chain(&self.redo).map(|g| g.id).collect();
+                self.answers.retain(|(id, _)| live.contains(id));
+                self.answers.push((id, vec![answer]));
+            }
+        }
+    }
+
+    /// The undo entries that gave a suggestion the other answer than one of
+    /// `theirs`, and whose deletes, or some of them, are still unconfirmed:
+    /// their serials start at `first`.
+    pub fn outdone(&self, theirs: &[Answer], first: u64) -> Vec<u64> {
+        if self.answers.is_empty() {
+            return Vec::new();
+        }
+        let against = |a: &Answer| {
+            theirs
+                .iter()
+                .any(|t| t.suggestion == a.suggestion && t.accept != a.accept)
+        };
+        let unsent = |g: &Group| g.steps.iter().any(|e| e.link.is_some_and(|l| l >= first));
+        self.answers
+            .iter()
+            .filter(|(_, answers)| answers.iter().any(against))
+            .map(|(id, _)| *id)
+            .filter(|id| self.undo.iter().any(|g| g.id == *id && unsent(g)))
+            .collect()
+    }
+
+    /// What the next undo applies, in that order.
+    pub fn next_undo(&mut self) -> Vec<Step> {
+        self.seal_pending();
+        self.settle();
+        let top = self.undo.last();
+        top.map_or_else(Vec::new, |g| g.steps.iter().rev().map(|e| e.step.clone()).collect())
+    }
+
+    /// Forget the redo entry `id` on top, whose undo applied `undone`, and
+    /// return what it had answered. The entries under it, over the document
+    /// from before that undo, are carried over it.
+    pub fn forget_redo(&mut self, id: u64, undone: &[Step]) -> Vec<Answer> {
+        self.generation += 1;
+        if self.redo_id() == id {
+            self.redo.pop();
+            let over = Over {
+                peers: undone.to_vec(),
+                ..Over::default()
+            };
+            rebase_topdown(&mut self.redo, over, Replay::FrontToBack, &|_| None);
+        }
+        let at = self.answers.iter().position(|(of, _)| *of == id);
+        at.map_or_else(Vec::new, |at| self.answers.remove(at).1)
     }
 
     fn push_item(&mut self, item: Entry) {
@@ -441,7 +560,9 @@ impl History {
     /// rebase first and the remote carries down from them into `undo`. The
     /// group stays open even if every buffered step rebases away.
     pub fn rebase_over(&mut self, remote: &[Step]) {
-        self.rebase_over_lost(remote, &|_| None);
+        if !remote.is_empty() {
+            self.rebase_over_lost(remote, &|_| None);
+        }
     }
 
     /// [`History::rebase_over`] for a peer's batch: `lost` names what the

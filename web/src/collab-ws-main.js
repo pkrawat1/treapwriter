@@ -161,7 +161,7 @@ async function main() {
 
   function updateStatus() {
     $('version').textContent = editor.collabVersion();
-    $('unconfirmed').textContent = editor.collabSendable()?.batch.changes.length ?? 0;
+    $('unconfirmed').textContent = editor.collabPending()?.batch.changes.length ?? 0;
     $('peer-count').textContent = transport.peers.size;
   }
 

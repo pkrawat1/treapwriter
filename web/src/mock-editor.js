@@ -654,6 +654,12 @@ export class WgEditor {
     this.logEntries = [];
     this._collabVersion = 0;
     this._unconfirmed = [];
+    // Mirrors CollabClient: how many steps have left `_unconfirmed`, and the
+    // number of the first one collabSendable() never returned.
+    this._gone = 0;
+    this._offered = 0;
+    // Counts the changes undo skips: a peer's, and untracked ones.
+    this._others = 0;
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
     this._feed.reset();
   }
@@ -716,7 +722,7 @@ export class WgEditor {
     if (this._groupDepth === 0) this._feed.begin();
     this._groupDepth++;
     this._typing = null;
-    if (!this._pendingGroup) this._pendingGroup = [];
+    if (!this._pendingGroup) this._pendingGroup = this._startsHere([]);
   }
 
   // Close the transaction opened by beginUndoGroup().
@@ -775,11 +781,32 @@ export class WgEditor {
   _pushUndo(entry, whole = null) {
     if (this._untracked > 0) {
       // Not the user's: the stacks only move over it, as over a peer's.
+      this._others++;
       if (entry.kind === 'edit') this._shiftHistory(entry.from, entry.deletedText.length, entry.insertedText.length, whole);
       return;
     }
     if (this._pendingGroup) this._pendingGroup.push(entry);
-    else this._pushGroup([entry]);
+    else this._pushGroup(this._startsHere([entry]));
+  }
+
+  // Notes on `group` where the steps it is about to make start.
+  _startsHere(group) {
+    group.start = this._gone + this._unconfirmed.length;
+    group.others = this._others;
+    return group;
+  }
+
+  // Runs `replay`, which undoes or redoes `group`. If the steps it takes back
+  // never left for the server, they and its own are forgotten, as the core
+  // forgets them.
+  _replay(group, replay) {
+    const { start, others } = group;
+    const unsent = others === this._others && start >= Math.max(this._offered, this._gone);
+    this._startsHere(group);
+    replay();
+    if (!unsent) return;
+    this._unconfirmed.length = start - this._gone;
+    group.start = -1;
   }
 
   // Moves every position the undo and redo entries hold over a change that
@@ -841,7 +868,7 @@ export class WgEditor {
   _sealPendingGroup() {
     if (this._pendingGroup && this._pendingGroup.length) {
       this._pushGroup(this._pendingGroup);
-      this._pendingGroup = [];
+      this._pendingGroup = this._startsHere([]);
     }
   }
 
@@ -1297,9 +1324,9 @@ export class WgEditor {
     if (!group) return -1;
     let caret = -1;
     this._feed.begin();
-    for (let i = group.length - 1; i >= 0; i--) {
-      caret = this._applyUndoEntry(group[i]);
-    }
+    this._replay(group, () => {
+      for (let i = group.length - 1; i >= 0; i--) caret = this._applyUndoEntry(group[i]);
+    });
     this._feed.end();
     this.redoStack.push(group);
     return caret;
@@ -1316,9 +1343,9 @@ export class WgEditor {
     if (!group) return -1;
     let caret = -1;
     this._feed.begin();
-    for (let i = 0; i < group.length; i++) {
-      caret = this._applyRedoEntry(group[i]);
-    }
+    this._replay(group, () => {
+      for (const entry of group) caret = this._applyRedoEntry(entry);
+    });
     this._feed.end();
     this.undoStack.push(group);
     this._trimUndo();
@@ -1645,8 +1672,8 @@ export class WgEditor {
       target.line !== undefined
         ? { kind: 'blockAttr', pos: this.lineStarts[target.line], key, value, prev, author, timeMs }
         : { kind: 'blockAttr', table: target.table, slot: target.slot, idx: target.idx, key, value, prev, author, timeMs };
-    this._setBlockAttrRaw(entry, value);
     this._pushUndo(entry);
+    this._setBlockAttrRaw(entry, value);
     this._clearRedo();
     this._typing = null;
   }
@@ -1708,6 +1735,13 @@ export class WgEditor {
   }
 
   collabSendable() {
+    this._offered = this._gone + this._unconfirmed.length;
+    return this.collabPending();
+  }
+
+  // Mirrors Editor::collab_pending: a look at collabSendable(), which an undo
+  // may still take steps off.
+  collabPending() {
     if (this._unconfirmed.length === 0) return null;
     const author = this._unconfirmed[0].author;
     return {
@@ -1742,13 +1776,14 @@ export class WgEditor {
 
   collabReceive(batch, own, positions = []) {
     if (own) {
-      this._unconfirmed.splice(0, batch.changes.length);
+      this._gone += this._unconfirmed.splice(0, batch.changes.length).length;
       this._collabVersion += batch.changes.length;
       this._blockSplice = [0, 0, 0];
       return positions.slice();
     }
     let mapped = positions.slice();
     let splice = null;
+    this._others++;
     this._feed.beginRemote();
     for (const change of batch.changes) {
       if (change.kind === 'markAttr') {

@@ -112,6 +112,12 @@ impl CollabClient {
         step >= self.offered.get().max(self.gone)
     }
 
+    /// The server refused what it was sent last, if anything: a peer's batch
+    /// has the place that was meant for ours.
+    pub fn refused(&mut self) {
+        self.offered.set(self.gone);
+    }
+
     /// Take the steps from number `step` on off the list: the document no
     /// longer has what they did.
     pub fn take_back(&mut self, step: u64) {
@@ -206,9 +212,8 @@ impl CollabClient {
             .zip(beside)
             .filter_map(|(serial, b)| Some((serial, b?)))
             .collect();
-        // A peer's batch where ours was to go: the server refused ours.
         self.gone = self.next_step();
-        self.offered.set(self.gone);
+        self.refused();
         self.unconfirmed = ours;
         (self.counted, self.counted_replaces) = (0, 0);
         (theirs, lost)

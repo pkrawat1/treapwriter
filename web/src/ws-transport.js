@@ -335,7 +335,7 @@ export class WsTransport {
 
   // Whether closing the page now would lose anything.
   hasUnsent() {
-    return this.unsentComments.length > 0 || Boolean(this.editor.collabSendable());
+    return this.unsentComments.length > 0 || Boolean(this.editor.collabPending());
   }
 
   isQuiescent() {
@@ -358,7 +358,7 @@ export class WsTransport {
     // are every key typed so far.
     if (!this.peers.size) return [];
     const version = this.editor.collabVersion();
-    const pending = this.editor.collabSendable()?.batch.changes ?? [];
+    const pending = this.editor.collabPending()?.batch.changes ?? [];
     const len = this.editor.len();
     const out = [];
     for (const p of this.peers.values()) {
@@ -500,7 +500,7 @@ export class WsTransport {
       // halfway does not leave half a document as the copy.
       this.kept ??= {
         snapshot: hasContent(this.editor) ? snapshotOf(this.editor) : null,
-        lostChanges: this.editor.collabSendable()?.batch.changes.length ?? 0,
+        lostChanges: this.editor.collabPending()?.batch.changes.length ?? 0,
         reason:
           this.reloadReason ??
           (lostDoc ? 'the server lost the history of this document' : lostEnd ? 'the server lost the latest changes to this document' : 'first join'),
@@ -636,7 +636,7 @@ export class WsTransport {
 
   _sendPresence() {
     if (!this.joined || !this.localSel) return;
-    const pending = this.editor.collabSendable()?.batch.changes ?? [];
+    const pending = this.editor.collabPending()?.batch.changes ?? [];
     const version = this.editor.collabVersion();
     const anchor = unmapThroughSteps(pending, this.localSel[0]);
     const head = unmapThroughSteps(pending, this.localSel[1]);

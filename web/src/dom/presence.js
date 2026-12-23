@@ -45,7 +45,7 @@ export function unmapThroughChanges(changes, pos) {
 
 // The local selection in confirmed coordinates, ready to send.
 export function confirmedSelection(editor, anchor, head) {
-  const pending = editor.collabSendable()?.batch.changes ?? [];
+  const pending = editor.collabPending()?.batch.changes ?? [];
   return {
     version: editor.collabVersion(),
     anchor: unmapThroughChanges(pending, anchor),
@@ -109,7 +109,7 @@ export class PresenceBook {
   // Peers in `editor`'s local coordinates, for drawing.
   local(editor) {
     const version = editor.collabVersion();
-    const pending = editor.collabSendable()?.batch.changes ?? [];
+    const pending = editor.collabPending()?.batch.changes ?? [];
     const len = editor.len();
     const out = [];
     for (const p of this.peers.values()) {

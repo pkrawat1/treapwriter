@@ -16,6 +16,7 @@
 //! it becomes `Some` for inverted (undo) and composed multi-author changes,
 //! where the insertion must reproduce specific authorship.
 
+use crate::rebase::Ranges;
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use serde::{Deserialize, Serialize};
 
@@ -686,7 +687,7 @@ impl ChangeSet {
     /// in it, when it leaves more opens than closes or the other way round:
     /// the parts of its inserted and of its deleted text, as ascending ranges
     /// in the text of every section laid end to end.
-    pub fn odd_tokens(&self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    pub fn odd_tokens(&self) -> (Ranges, Ranges) {
         // What each token does to the depth of what follows it, and whether
         // it is inserted. An up and a down next to each other cancel, and
         // the partners of what is left are elsewhere in the document.

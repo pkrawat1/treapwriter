@@ -151,7 +151,8 @@ for (const { name, WgEditor } of backends) {
     assert.notEqual(a.redo(), -1);
     assert.deepEqual(again?.after, sel(first + 5));
     assert.equal(a.textContent(0, a.len()).includes('FIRST'), true);
-    exchange(a, b);
+    // The redo took the undo back before either was sent.
+    assert.equal(a.collabSendable(), null);
     assert.equal(a.docHash(), b.docHash());
   });
 }

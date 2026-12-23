@@ -29,7 +29,7 @@ use crate::block_tree::BlockTree;
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{Batch, CollabClient, Sendable};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{Entry, History};
+use crate::history::{answers_in, Answer, Entry, History};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::{slice_runs, Step};
@@ -146,6 +146,8 @@ pub struct Editor {
     authors: AuthorTree,
     blocks: BlockTree,
     history: History,
+    /// See [`Editor::take_unanswered`].
+    unanswered: Vec<Answer>,
     collab: CollabClient,
     log: VecDeque<LogEntry>,
     local_author: AuthorId,
@@ -549,6 +551,7 @@ impl Editor {
             authors: AuthorTree::new(TREE_SEED),
             blocks: BlockTree::new(),
             history: History::new(),
+            unanswered: Vec::new(),
             collab: CollabClient::new(),
             log: VecDeque::new(),
             local_author: 0,
@@ -631,6 +634,7 @@ impl Editor {
             self.feed.end();
         }
         self.history.clear();
+        self.unanswered.clear();
         self.typing = None;
     }
 
@@ -4338,6 +4342,68 @@ impl Editor {
         doc
     }
 
+    /// Take back each answer of ours to a suggestion that has not reached the
+    /// server when `batch`, which has, answers it the other way. Rebased and
+    /// sent, ours would delete the half theirs keeps, and neither the old text
+    /// nor the new would be left. Returns `positions` moved along, or `None`
+    /// when nothing had to go.
+    ///
+    /// What was done here after such an answer is undone with it and done
+    /// again without it.
+    fn give_way(&mut self, batch: &[Step], positions: &[usize]) -> Option<Vec<usize>> {
+        let theirs = answers_in(batch);
+        let first = self.collab.first_replace_serial();
+        let mut ours = self.history.outdone(&theirs, first);
+        if ours.is_empty() {
+            return None;
+        }
+        self.collab.refused();
+        self.history_rebased = true;
+        let mut again = Vec::new();
+        while !ours.is_empty() {
+            let steps = self.history.next_undo();
+            let id = self.history.undo_id();
+            if self.undo().is_none() {
+                break;
+            }
+            let Some(at) = ours.iter().position(|o| *o == id) else {
+                again.push(id);
+                continue;
+            };
+            ours.swap_remove(at);
+            let answers = self.history.forget_redo(id, &steps);
+            let open = |a: &Answer| !theirs.iter().any(|t| t.suggestion == a.suggestion);
+            self.unanswered.extend(answers.into_iter().filter(open));
+        }
+        for id in again.into_iter().rev() {
+            if self.history.redo_id() == id {
+                self.redo();
+            }
+        }
+        let moved = self.feed.open();
+        let mapped = positions
+            .iter()
+            .map(|&p| moved.iter().fold(p, |p, c| c.map_pos(p, Assoc::After)));
+        Some(mapped.collect())
+    }
+
+    /// Note that the open undo group accepts or rejects the suggestion with
+    /// this id. When a peer's opposite answer reaches the server first, ours
+    /// is taken back whole, with the group's undo entry.
+    pub fn note_answer(&mut self, suggestion: &str, accept: bool) {
+        self.history.note_answer(Answer {
+            suggestion: suggestion.to_string(),
+            accept,
+        });
+    }
+
+    /// The answers taken back since the last call only because they shared a
+    /// group with one that had to give way. Nobody else has answered these, so
+    /// a host gives them again.
+    pub fn take_unanswered(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.unanswered)
+    }
+
     fn collab_receive_checked(&mut self, batch: Batch, own: bool, positions: &[usize]) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
@@ -4352,6 +4418,10 @@ impl Editor {
             self.stamp_block_splice((0, 0, 0));
             return positions.to_vec();
         }
+
+        let without_ours = self.give_way(&batch.changes, positions);
+        let gave_way = without_ours.is_some();
+        let positions = without_ours.as_deref().unwrap_or(positions);
 
         // With nothing unconfirmed the doc lands on the server's, which every
         // client keeps balanced, and a sentinel skeleton that neither side
@@ -4419,9 +4489,9 @@ impl Editor {
         }
         self.history.settle();
         self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
-        if repaired {
+        if repaired || gave_way {
             // The splice was folded from the remote steps alone, so it says
-            // nothing about blocks the repair added or dropped; no splice
+            // nothing about blocks anything else added or dropped; no splice
             // makes the view fall back to a full reset.
             self.block_splice = None;
         }

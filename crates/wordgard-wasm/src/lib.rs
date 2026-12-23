@@ -199,6 +199,16 @@ struct WireSendable {
     batch: Batch,
 }
 
+fn sendable_to_js(sendable: Option<wordgard_core::Sendable>) -> Result<JsValue, JsError> {
+    match sendable {
+        None => Ok(JsValue::NULL),
+        Some(s) => to_js(&WireSendable {
+            version: s.version as f64,
+            batch: s.batch,
+        }),
+    }
+}
+
 fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsError> {
     serde_wasm_bindgen::to_value(value).map_err(|e| JsError::new(&e.to_string()))
 }
@@ -530,14 +540,19 @@ impl WgEditor {
         self.inner.collab_join(version as u64);
     }
 
-    /// `{ version, batch }` with the unconfirmed local changes, or null/undefined
-    /// when there is nothing to send.
+    /// `{ version, batch }` with the unconfirmed local changes, or null
+    /// when there is nothing to send. Call it only to send them: undoing a
+    /// change this has returned makes a second change, while one it has not
+    /// is taken off the list.
     #[wasm_bindgen(js_name = collabSendable, unchecked_return_type = "Sendable | null")]
     pub fn collab_sendable(&self) -> Result<JsValue, JsError> {
-        match self.inner.collab_sendable() {
-            None => Ok(JsValue::NULL),
-            Some(s) => to_js(&WireSendable { version: s.version as f64, batch: s.batch }),
-        }
+        sendable_to_js(self.inner.collab_sendable())
+    }
+
+    /// What `collabSendable` would return, for showing it.
+    #[wasm_bindgen(js_name = collabPending, unchecked_return_type = "Sendable | null")]
+    pub fn collab_pending(&self) -> Result<JsValue, JsError> {
+        sendable_to_js(self.inner.collab_pending())
     }
 
     /// Apply a batch from the authority. `own` marks the client's own batch

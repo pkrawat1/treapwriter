@@ -129,6 +129,14 @@ impl ChangeFeed {
         Some(out)
     }
 
+    /// The changes of the open scope so far.
+    pub(crate) fn open(&self) -> &[TextChange] {
+        match self.kept.back() {
+            Some(newest) if self.scopes > 0 && !self.closed.get() => &newest.changes,
+            _ => &[],
+        }
+    }
+
     /// Every change applied after the application `since`, in order. `None`
     /// under the same conditions as [`ChangeFeed::map`].
     pub fn since(&self, since: u64) -> Option<Vec<TextChange>> {

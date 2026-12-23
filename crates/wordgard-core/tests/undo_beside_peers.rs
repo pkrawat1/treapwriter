@@ -812,6 +812,10 @@ fn undo_and_redo_send_only_what_is_left_of_them() {
             n.a.toggle_mark(6, 8, Marks::ITALIC, true, A, 0.0);
             n.a.set_mark_attr(7, 9, "color", Some("blue"), A, 0.0);
             n.settle();
+            // Every undo from here on looks for a structure to repair.
+            let end = n.b.len() - 1;
+            n.b.apply_edit(end, end, " of a peer", B, 0.0, None);
+            n.settle();
             let start = n.a.doc_hash();
             let t = n.tick();
             edit(&mut n.a, t);
@@ -820,9 +824,11 @@ fn undo_and_redo_send_only_what_is_left_of_them() {
             n.a.undo();
             assert_eq!(n.a.doc_hash(), start, "{i}");
             assert_eq!(n.a.collab_pending().is_some(), sent, "{i}");
+            let undone = n.a.collab_pending().map(|s| s.batch.changes.len());
             n.a.redo();
             assert_eq!(n.a.doc_hash(), done, "{i}");
             n.a.undo();
+            assert_eq!(n.a.collab_pending().map(|s| s.batch.changes.len()), undone, "{i}");
             if let Some(out) = on_its_way {
                 n.server.try_receive(out.version, out.batch.clone()).unwrap();
                 n.a.collab_receive(out.batch, true, &[]);
