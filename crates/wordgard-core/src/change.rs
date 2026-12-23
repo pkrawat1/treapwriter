@@ -699,6 +699,13 @@ impl ChangeSet {
         out
     }
 
+    /// Whether all the text `over` puts in goes into the sources of images
+    /// this change deletes whole, and so goes with them.
+    pub(crate) fn deletes_images_filled_by(&self, over: &ChangeSet) -> bool {
+        let gone: usize = self.inserts_in_deleted_images(over).iter().map(|r| r.1 - r.0).sum();
+        gone > 0 && gone == over.inserted_text().len()
+    }
+
     /// What `over` does inside the sources of images this change deletes
     /// whole: which ranges of this change's deleted text, laid end to end,
     /// it takes out, and how many units it puts there. [`ChangeSet::map`]
