@@ -4,16 +4,17 @@
 // insertion and a deletion; a block someone suggested adding, removing,
 // splitting off or merging gets class wg-sug-block and wg-sug-<op>, for each
 // of those. Each carries data-sug=<id> and its author's colour as
-// --wg-sug-color, which web/suggest.css draws with.
+// --wg-sug-color, which web/suggest.css draws with. A host with colours of
+// its own has them put on the root as --wg-sug-author-<id> (see suggest-ui.js),
+// so that no block is drawn again when one changes.
 import { parseSuggestion, blockSuggestions, BLOCK_OPS } from './suggest.js';
 import { authorColor } from '../colors.js';
 
 function paint(el, s) {
   el.dataset.sug = s.id;
   el.dataset.sugAuthor = String(s.author);
-  const color = authorColor(s.author);
-  if (color) el.style.setProperty('--wg-sug-color', color);
-  else el.style.removeProperty('--wg-sug-color');
+  const own = [`--wg-sug-author-${s.author}`, authorColor(s.author)].filter(Boolean);
+  el.style.setProperty('--wg-sug-color', `var(${own.join(', ')})`);
 }
 
 // Wraps a run's node for the suggestion marks in `attrs`. Text both added

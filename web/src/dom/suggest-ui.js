@@ -70,6 +70,7 @@ export class Suggestions {
     this.active = null;
     this.cards = new Map();
     this.heights = new Map();
+    this._colored = new Set();
     this._unhooks = [];
     this._raf = 0;
   }
@@ -98,6 +99,7 @@ export class Suggestions {
     hook('onSelectionChange', () => this._onSelection());
     // Before the browser paints, or a rebuilt block would flash unmarked.
     hook('onRender', () => {
+      this._paintAuthors();
       this._paintActive();
       this._schedule();
     });
@@ -161,6 +163,8 @@ export class Suggestions {
     for (const off of this._unhooks.splice(0)) off();
     this.panel?.remove();
     this.cards.clear();
+    for (const id of this._colored) this.view?.root.style.removeProperty(`--wg-sug-author-${id}`);
+    this._colored.clear();
     this.scroller?.classList.remove('wg-has-suggestions');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
@@ -338,6 +342,10 @@ export class Suggestions {
     return givenName(id) ?? t(id === this.view.authorId() ? 'comments.you' : 'suggest.someone');
   }
 
+  authorColor(id) {
+    return (!isImported(id) && this.authors?.color?.(id)) || authorColor(id);
+  }
+
   // Makes a suggestion the active one and selects what it covers, which
   // also brings it on screen.
   select(id) {
@@ -394,6 +402,19 @@ export class Suggestions {
     }
   }
 
+  // The host's own colours, for what suggest-render.js draws.
+  _paintAuthors(again = false) {
+    if (!this.authors?.color) return;
+    const { root } = this.view;
+    if (again) this._colored.clear();
+    for (const { dataset } of root.querySelectorAll('[data-sug-author]')) {
+      const id = Number(dataset.sugAuthor);
+      if (this._colored.has(id)) continue;
+      this._colored.add(id);
+      root.style.setProperty(`--wg-sug-author-${id}`, this.authorColor(id) ?? '');
+    }
+  }
+
   _paintActive() {
     if (!this.view) return;
     for (const node of this.view.root.querySelectorAll('.wg-sug-active')) {
@@ -426,6 +447,7 @@ export class Suggestions {
     // yet stay as they are until it has.
     if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
     if (this.active && !all.has(this.active)) this.active = null;
+    this._paintAuthors(true);
     this._paintActive();
     this._syncMode();
     this.panel.hidden = all.size === 0;
@@ -518,7 +540,8 @@ export class Suggestions {
     const view = this.view;
     const name = this.authorName(s.author);
     const what = describeSuggestion(s);
-    const sig = `${name}|${s.time}|${what}|${view.readOnly}`;
+    const color = this.authorColor(s.author);
+    const sig = `${name}|${color}|${s.time}|${what}|${view.readOnly}`;
     let card = this.cards.get(s.id);
     if (card && card.sig === sig) return card;
     const doc = this.doc;
@@ -526,7 +549,6 @@ export class Suggestions {
     root.dataset.sug = s.id;
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', t('suggest.by', name));
-    const color = this.authors ? this.authors.color(s.author) : authorColor(s.author);
     if (color) root.style.setProperty('--wg-sug-color', color);
     const head = el(doc, 'div', 'wg-sug-head');
     head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));

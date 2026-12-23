@@ -71,6 +71,39 @@ def suggestions_name_nobody_the_host_has_not_named(ed):
 
 
 @test
+def suggestions_have_the_colours_the_host_gives_its_authors(ed):
+    open_page(ed)
+    ed.js("window.me = 42; window.colours = { 42: 'rgb(200, 0, 0)', 7: 'rgb(0, 0, 200)' }")
+    mount(ed, "author: () => me, doc: '<p>one</p><p>two</p><p>three</p>', mode: 'suggest',"
+              " suggestions: { authors: { name: (id) => 'Person ' + id, color: (id) => colours[id] } }")
+    for me in (42, 7):
+        ed.js(f'window.me = {me}')
+        ed.page.click(f'#host .wg-dom p >> nth={0 if me == 42 else 1}')
+        ed.press('End')
+        ed.type(' new')
+        ed.press('Enter')
+    ed.js('wg.ui.suggestions.refresh()')
+    # A bar, a caret or an underline: all of them are drawn with this colour.
+    colours = '''[...document.querySelectorAll('%s')].map((n) => {
+        const probe = n.appendChild(document.createElement('i'));
+        probe.style.color = 'var(--wg-sug-color)';
+        const { color } = getComputedStyle(probe);
+        probe.remove();
+        return color;
+    })'''
+    both = ['rgb(200, 0, 0)', 'rgb(0, 0, 200)']
+    eq(ed.js(colours % '#host .wg-dom ins'), both)
+    eq(sorted(set(ed.js(colours % '#host .wg-dom .wg-sug-block'))), sorted(both))
+    eq(sorted(set(ed.js(colours % '.wg-sug-card'))), sorted(both))
+    # What the host says later goes for what is already on the page.
+    ed.js("colours[7] = 'rgb(0, 200, 0)'; wg.ui.suggestions.refresh()")
+    both[1] = 'rgb(0, 200, 0)'
+    eq(ed.js(colours % '#host .wg-dom ins'), both)
+    eq(sorted(set(ed.js(colours % '.wg-sug-card'))), sorted(both))
+    ed.js('wg.destroy()')
+
+
+@test
 def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
     open_page(ed)
     snapshot(ed)
