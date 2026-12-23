@@ -4,6 +4,8 @@ import { DomView } from './dom-view.js';
 import { TableToolbar } from './table-ui.js';
 import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
+import { imageUi } from './image-ui.js';
+import { dragMove } from './drag-move.js';
 import { FindBar } from './find.js';
 import { WordCount } from './wordcount.js';
 import { Comments } from './comments.js';
@@ -68,6 +70,8 @@ async function main() {
     view.use(markdownInputRules);
     view.use(blockInputRules);
     view.use(autoformatRules);
+    view.use(imageUi({ host: $('page'), toolbar: formatBar, notify: (message) => files.notify(message) }));
+    view.use(dragMove());
     linkUi.attach(view);
     formatBar.attach(view);
     find.attach(view);
@@ -79,7 +83,7 @@ async function main() {
     syncToolbar();
   };
   mount(editor);
-  attachExport(() => view, $('file-btn'), $('file-input'));
+  const files = attachExport(() => view, $('file-btn'), $('file-input'));
 
   const keepFocus = (id, fn) => {
     $(id).addEventListener('mousedown', (e) => e.preventDefault());

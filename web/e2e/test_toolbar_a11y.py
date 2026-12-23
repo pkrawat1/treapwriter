@@ -237,6 +237,8 @@ def added_items_work_like_built_in_ones(ed):
     # The arrows walk over added items in order.
     ed.page.locator('#format-toolbar [data-cmd="clear"]').focus()
     ed.press('ArrowRight')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'image')
+    ed.press('ArrowRight')
     eq(ed.js('document.activeElement.dataset.cmd'), 'stamp')
     ed.press('ArrowRight')
     eq(ed.js('document.activeElement.dataset.cmd'), 'dialog')

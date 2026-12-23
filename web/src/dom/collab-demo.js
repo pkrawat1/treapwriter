@@ -15,6 +15,8 @@ import { PresenceBook } from './presence.js';
 import { Comments } from './comments.js';
 import { FormatToolbar } from './toolbar.js';
 import { LinkUi } from './link-ui.js';
+import { imageUi } from './image-ui.js';
+import { dragMove } from './drag-move.js';
 import { TableToolbar } from './table-ui.js';
 import { FindBar } from './find.js';
 import { addHook } from './view-hooks.js';
@@ -146,6 +148,8 @@ function mountView(client, extra = {}) {
   }
   client.linkUi.attach(view);
   client.fmt.attach(view);
+  view.use(imageUi({ host: client.ui.page, toolbar: client.fmt }));
+  view.use(dragMove());
   if (!client.comments) {
     client.comments = new Comments({ user: { id: client.userId ?? client.id, name: client.name } });
     const btn = document.createElement('button');

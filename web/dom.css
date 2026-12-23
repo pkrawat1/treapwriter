@@ -572,14 +572,14 @@ body {
   min-width: 0;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .wg-tb-group {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .wg-tb-group + .wg-tb-group,
@@ -800,6 +800,127 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #1155cc;
+}
+
+/* --- images and dragging -------------------------------------------------- */
+
+.wg-image-pop {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 8px);
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.wg-image-pop[hidden],
+.wg-image-pop [hidden],
+.wg-image-handle[hidden],
+.wg-drop-cursor[hidden] {
+  display: none;
+}
+
+.wg-image-pop input {
+  font: inherit;
+  width: 160px;
+  min-width: 60px;
+  padding: 4px 6px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+}
+
+.wg-image-pop input[aria-invalid='true'] {
+  border-color: #cf222e;
+  outline-color: #cf222e;
+}
+
+.wg-image-widths {
+  display: flex;
+}
+
+.wg-image-pop button {
+  font: inherit;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #1a56db;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wg-image-pop button:hover {
+  background: #eef1f5;
+}
+
+.wg-image-pop button[aria-pressed='true'] {
+  background: #dbe9ff;
+}
+
+.wg-image-handle {
+  position: absolute;
+  z-index: 29;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #1a73e8;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.wg-image-handle-left {
+  cursor: nesw-resize;
+}
+
+/* A placeholder for an image that is still being uploaded. */
+.wg-dom .wg-image-missing[data-wg-text*='](wg-upload:']::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: wg-upload-turn 1s linear infinite;
+}
+
+@keyframes wg-upload-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.wg-drop-cursor {
+  position: fixed;
+  z-index: 31;
+  width: 2px;
+  margin-left: -1px;
+  background: #1a73e8;
+  pointer-events: none;
+}
+
+.wg-drop-cursor.wg-drop-block {
+  height: 2px;
+  margin: -1px 0 0;
+}
+
+@media print {
+  .wg-image-pop,
+  .wg-image-handle,
+  .wg-drop-cursor {
+    display: none;
+  }
 }
 
 .wg-fmt-toolbar select[data-cmd='font'] {
