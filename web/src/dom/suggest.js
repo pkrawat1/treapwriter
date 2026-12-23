@@ -21,7 +21,7 @@
 // tracked: they apply directly, as do a host's own edits (applyUntracked).
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
-import { ModelIndex, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind } from './model.js';
+import { ModelIndex, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind, isHeading } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
@@ -528,6 +528,17 @@ function typeAt(ctx, at, text, marks, attrs, V) {
   return head;
 }
 
+// Where text typed over [from, to) goes: behind the text it strikes, and not
+// into a line of its own beside an image the range ends at. Edit mode has it
+// in the first block then.
+function typedOverAt(index, from, to) {
+  const [first, last] = [index.leafAt(from), index.leafAt(to)];
+  if (!last?.atom || first === last) return to;
+  let r = null;
+  for (let up = siblingBefore(index, last); up && up.idx >= first.idx; up = siblingBefore(index, up)) if (!up.atom) r = up;
+  return r ? endOf(r) : to;
+}
+
 export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undefined) {
   if (!text) return suggestDeleteRange(ctx, from, to);
   const { index, editor } = ctx;
@@ -542,7 +553,9 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
       const replaced = commands.internals.replacedFormat(index, from, to);
       if (replaced && marks === -1) marks = replaced.marks;
       if (replaced && attrs === undefined) attrs = replaced.attrs;
-      at = to - strike(ctx, from, to, V).removed;
+      const end = typedOverAt(index, from, to);
+      if (end < to) strike(ctx, end, to, V);
+      at = end - strike(ctx, from, end, V).removed;
     }
     const head = typeAt(ctx, at, text, marks, attrs, V);
     // As in insertText: the core drops a link at its end.
@@ -576,6 +589,11 @@ export function suggestSplitBlock(ctx, from, to) {
     let pos = from;
     const picked = index.leafAt(from);
     const V = valueNear(ctx, from, to, from < to ? ['del', 'ins'] : ['ins', 'del']);
+    // Over several blocks the new one is what edit mode would split it off.
+    const below = from < to ? index.leafAt(to) : null;
+    const over = picked && below && picked.idx !== below.idx && !picked.atom && !below.atom && index.cellOf(picked) === index.cellOf(below);
+    const like = over && (commands.internals.keepsLower(picked, below, from, to) ? below : picked);
+    const atEnd = to === (below && endOf(below));
     let struck = false;
     if (from < to && picked?.atom && from === picked.start && to === endOf(picked)) pos = to;
     else if (from < to) {
@@ -590,11 +608,15 @@ export function suggestSplitBlock(ctx, from, to) {
       return caretAt(typeAt(ctx, pos, SOFT_BREAK, -1, undefined, V));
     }
     const count = editor.blockCount();
-    const res = commands.splitBlock(plainCtx(ctx), pos, pos);
+    // An empty line is not left alone here: what is above it was struck.
+    const res = over && !leaf.len
+      ? caretAt(commands.internals.replace(ctx, pos, pos, '\n', 0))
+      : commands.splitBlock(plainCtx(ctx), pos, pos);
     if (!res) return struck ? caretAt(pos) : null;
     if (editor.blockCount() > count) {
       const made = index.leafAt(res.head);
       if (made && !made.loose && res.head === made.start) {
+        if (over) setKindAndAttrs(ctx, made.start, atEnd && isHeading(like.kind) ? PARAGRAPH : like.kind, like.attrs);
         if (leaf.len && pos <= leaf.start && made.idx === leaf.idx + 1) brokeBefore(ctx, leaf, made.start, V);
         else setBlockSug(ctx, made.start, 'split', V);
       }
@@ -813,6 +835,55 @@ function joinUp(ctx, row, lowerWins, op) {
   else setBlockSug(ctx, row.start, op, null);
 }
 
+// The starts of the blocks in `todo` that keep their kind when they are
+// accepted to merge with the ones above, by the rule of the edit that struck
+// them (see keepsLower in commands.js). A selection over several blocks left
+// a run of them, each but the first and the last struck whole, and the rule
+// is about those two.
+function lowerKept(index, todo, hit) {
+  const kept = new Set();
+  const struck = (r) => r.len > 0 && Boolean(hit(parseSuggestion(attrsAtOff(r, 0)?.del)));
+  const all = (r, ops) => {
+    let off = 0;
+    // The mock's last span of a line has the '\n' behind it.
+    return r.spans.every(([len, , , attrs]) => (off += len) - len >= r.len || ops.some((op) => hit(parseSuggestion(attrs?.[op]))));
+  };
+  const hitOp = (r, op) => Boolean(hit(parseSuggestion(r.attrs[op])));
+  const above = (row) => {
+    let r = siblingBefore(index, row);
+    while (r?.atom && hitOp(r, 'del')) r = siblingBefore(index, r);
+    return r;
+  };
+  let run = null;
+  const end = () => {
+    if (!run) return;
+    const { top, rows } = run;
+    const last = rows[rows.length - 1];
+    // Text typed over the selection is behind what it struck, and an Enter
+    // over it has the rest of the last block in the next one.
+    const next = siblingAfter(index, last);
+    const rest = Boolean(next?.len && hitOp(next, 'split'));
+    const [before, behind] = [siblingBefore(index, top), next].map((r) => Boolean(r?.atom && hitOp(r, 'del')));
+    if (behind && !before) return;
+    const empty = !top.len && (rest || !last.len || !all(last, ['del', 'ins']));
+    if (before || empty || !struck(last)) for (const r of rows) kept.add(r.start);
+  };
+  for (const { start, type, sugs } of todo) {
+    if (type === 'table' || !sugs.some((p) => p.op === 'join' && hit(p))) continue;
+    const row = index.leafAt(start);
+    const prev = row && !row.loose && row.start === start ? above(row) : null;
+    if (!prev || prev.atom) continue;
+    const last = run?.rows[run.rows.length - 1];
+    if (last?.start === prev.start && (!prev.len || all(prev, ['del']))) run.rows.push(row);
+    else {
+      end();
+      run = { top: prev, rows: [row] };
+    }
+  }
+  end();
+  return kept;
+}
+
 // Accepts or rejects the suggestions with `ids` (all of them when null) as
 // one undo step. `entries` is where they are (see SuggestionIndex), read now
 // when not given. Returns the selection to show, or null when there was
@@ -841,6 +912,7 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
     const [goes, stays] = accept ? ['del', 'ins'] : ['ins', 'del'];
     const [merges, parts] = accept ? ['join', 'split'] : ['split', 'join'];
     const hitOp = (row, op) => Boolean(hit(parseSuggestion(row.attrs?.[op])));
+    const lower = accept ? lowerKept(index, todo, hit) : new Set();
     let removed = 0;
     let joins = [];
     for (let k = todo.length - 1; k >= 0; k--) {
@@ -864,10 +936,6 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
       }
       let row = index.leafAt(start);
       if (!row || row.loose || row.start !== start) continue;
-      // Edit mode keeps the upper block's kind when text of both blocks
-      // went in one delete; the struck start of this block says it did.
-      const prev = accept && hitOp(row, 'join') ? siblingBefore(index, row) : null;
-      const cutHere = Boolean(prev) && row.len > 0 && Boolean(hit(parseSuggestion(attrsAtOff(row, 0)?.del)));
       const cut = resolveText(ctx, row, hit, accept);
       removed += cut;
       if (cut) row = index.leafAt(start);
@@ -887,7 +955,7 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
         } else setBlockSug(ctx, start, goes, null);
       }
       for (const op of [stays, parts]) if (hitOp(row, op)) setBlockSug(ctx, start, op, null);
-      if (hitOp(row, merges)) joins.push({ pos: start, at: removed, lowerWins: accept && !(cutHere && prev.len > 0) });
+      if (hitOp(row, merges)) joins.push({ pos: start, at: removed, lowerWins: lower.has(start) });
     }
     const total = removed;
     for (const j of joins) {

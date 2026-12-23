@@ -277,6 +277,54 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(t.leaves().map((r) => [r.kind, r.text]), u.leaves().map((r) => [r.kind, r.text]));
   });
 
+  // Every way to select from one block into another, of blocks that differ.
+  test(`${name}: an edit over several blocks leaves the block it would leave in edit mode`, () => {
+    const KINDS = [[H1, 'center'], [9], [0, 'right'], [7]];
+    const edits = [deleteRange, (ctx, a, b) => insertText(ctx, a, b, 'X'), splitBlock];
+    const fresh = (texts) => {
+      const s = setup(WgEditor, texts.map((x) => (x === 'image' ? SAMPLE_IMAGE_LINE : x)).join('\n'));
+      texts.forEach((x, i) => {
+        if (x === 'image') return;
+        const [kind, align] = KINDS[i];
+        if (kind) s.editor.setBlockKind(s.at(i), s.at(i), kind, 1, 0);
+        if (align) s.editor.setBlockAttr(s.at(i), s.at(i), 'align', align, 1, 0);
+      });
+      return s;
+    };
+    const same = (texts, edit, [i, off], [j, to]) => {
+      const [s, e, r] = [fresh(texts), fresh(texts), fresh(texts)];
+      const range = [s.at(i, off), s.at(j, to)];
+      const before = r.doc();
+      edit(s.sug(), ...range);
+      edit(r.sug(), ...range);
+      edit(e.edit(), ...range);
+      const what = `${edit.name || 'type'} ${texts.join('/')} from ${i}+${off} to ${j}+${to}`;
+      acceptAll(s.edit());
+      const look = (x) => x.leaves().map((r) => [r.kind, r.text, r.attrs]);
+      assert.deepEqual(look(s), look(e), what);
+      rejectAll(r.edit());
+      assert.deepEqual(r.doc(), before, `${what}, rejected`);
+    };
+    let shapes = [[]];
+    for (let n = 1; n <= 4; n++) {
+      shapes = shapes.flatMap((x) => [[...x, ''], [...x, 'ab']]);
+      for (const texts of shapes) {
+        // From the first block to the last, and with one more on each side.
+        for (const [i, j] of [[0, n - 1], [1, n - 2]]) {
+          if (j <= i || (i && n < 4)) continue;
+          for (let off = 0; off <= texts[i].length; off++) {
+            for (let to = 0; to <= texts[j].length; to++) for (const edit of edits) same(texts, edit, [i, off], [j, to]);
+          }
+        }
+      }
+    }
+    // What is typed over an image and text stays text of a block there was.
+    const len = SAMPLE_IMAGE_LINE.length;
+    for (const to of [0, len]) for (const off of [0, 1, 2]) same(['ab', 'image'], edits[1], [0, off], [1, to]);
+    for (const to of [0, len]) same(['', '', 'image'], edits[1], [0, 0], [2, to]);
+    for (const edit of edits.slice(0, 2)) for (const to of [1, 2]) same(['image', 'ab'], edit, [0, 0], [1, to]);
+  });
+
   test(`${name}: undo of each suggested step restores the attributes it changed`, () => {
     const s = setup(WgEditor, 'hello world\nsecond');
     const steps = [

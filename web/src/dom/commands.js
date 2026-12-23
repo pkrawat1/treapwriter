@@ -156,6 +156,14 @@ function cellRuns(index, lo, hi) {
   return runs;
 }
 
+// Whether leaf `b` keeps its kind and attributes when [from, to) between it
+// and leaf `a` goes, and not `a`: when nothing of `a` is left
+// (ProseMirror's joinMaybeClear, and Word's paragraph marks). An image has
+// no kind of its own to leave.
+function keepsLower(a, b, from, to) {
+  return from === a.start && (to === b.start || a.atom || (a.len === 0 && to < endOf(b)));
+}
+
 // Deleting from leaf `a` to leaf `b` of one container. `typing` says text
 // goes in at the caret afterwards.
 function planBlocks(index, a, b, from, to, typing) {
@@ -173,9 +181,7 @@ function planBlocks(index, a, b, from, to, typing) {
   if (b.atom && to === b.start && (typing || from !== a.start)) {
     return { edits: [{ from, to: endOf(a) }, gap], caret: from };
   }
-  // Nothing of the upper block is left, so the lower one keeps its kind and
-  // attributes (ProseMirror's joinMaybeClear, and Word's paragraph marks).
-  if (from === a.start && (to === b.start || (a.len === 0 && to < endOf(b)))) {
+  if (keepsLower(a, b, from, to)) {
     return { edits: [settling(dropUpTo(index, a, b), a, b, from, to), { from: b.start, to }], caret: from };
   }
   return { edits: [settling({ from, to }, a, b)], caret: from };
@@ -509,15 +515,17 @@ export function splitBlock(ctx, from, to) {
       const at = pos >= endOf(leaf) ? endOf(leaf) : leaf.start;
       return { ...caretAt(replace(ctx, at, at, '\n')), format };
     }
-    if (leaf.len === 0 && isListKind(leaf.kind) && indentOf(leaf.attrs)) {
+    // Enter over selected text is a new line in its place, whatever is left.
+    const alone = from === to && leaf.len === 0;
+    if (alone && isListKind(leaf.kind) && indentOf(leaf.attrs)) {
       outdentLeaf(ctx, leaf);
       return { ...caretAt(pos), format };
     }
-    if (leaf.len === 0 && (isListKind(leaf.kind) || leaf.kind === QUOTE)) {
+    if (alone && (isListKind(leaf.kind) || leaf.kind === QUOTE)) {
       setLeafKind(ctx, leaf, PARAGRAPH);
       return { ...caretAt(pos), format };
     }
-    if (from === to && leaf.len === 0 && leaf.kind === CODE) {
+    if (alone && leaf.kind === CODE) {
       const spare = spareCodeLine(index, leaf);
       if (spare) {
         applyEdits(ctx, [dropUpTo(index, spare, leaf)]);
@@ -911,6 +919,6 @@ export function rangeToIR(index, from, to) {
 }
 
 // What suggest.js builds the suggested forms of the commands above from.
-export const internals = { replace, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
+export const internals = { replace, keepsLower, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
 
 export { blockModelOf };
