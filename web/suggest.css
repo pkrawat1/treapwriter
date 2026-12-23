@@ -7,7 +7,6 @@
   --wg-sug-ink: light-dark(color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #fff));
   color: var(--wg-sug-ink);
   text-decoration-color: var(--wg-sug-ink);
-  text-decoration-thickness: from-font;
 }
 
 .wg-dom ins.wg-sug-ins {

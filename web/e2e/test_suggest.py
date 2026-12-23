@@ -115,6 +115,18 @@ def backspace_and_delete_strike_text_and_step_over_it(ed):
 
 
 @test
+def struck_text_has_a_line_drawn_through_it(ed):
+    # Pixels, because a line of no width still has the right computed style.
+    fresh(ed, 'some words')
+    ed.js("wg.view.setSelection(wg.view.leaves[0].start, wg.view.leaves[0].start + 4)")
+    ed.press('Backspace')
+    struck = ed.page.locator('#editor del.wg-sug-del')
+    drawn = struck.screenshot(caret='hide')
+    ed.js("document.querySelector('#editor del.wg-sug-del').style.textDecorationLine = 'none'")
+    assert struck.screenshot(caret='hide') != drawn
+
+
+@test
 def an_emoji_is_struck_whole(ed):
     fresh(ed, 'a\U0001F600b')
     ed.caret('a', 3)
