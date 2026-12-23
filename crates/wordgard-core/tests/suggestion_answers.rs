@@ -1,0 +1,219 @@
+//! Two people answer the same suggestion at once: one accepts it, the other
+//! rejects it. The first answer to reach the server stands.
+
+use wordgard_core::{AuthorId, CollabServer, Editor};
+
+const A: AuthorId = 1;
+const B: AuthorId = 2;
+
+struct Pair {
+    server: CollabServer,
+    a: Editor,
+    b: Editor,
+}
+
+impl Pair {
+    /// Both have `text`, in which `[-old-]` is suggested to go and `[+new+]`
+    /// to take its place, the first pair as suggestion s0, the next as s1.
+    fn new(text: &str) -> Pair {
+        let mut plain = String::new();
+        let mut marks: Vec<(usize, usize, &str, String)> = Vec::new();
+        let (mut dels, mut inss) = (0, 0);
+        let mut rest = text;
+        while let Some(at) = rest.find('[') {
+            plain.push_str(&rest[..at]);
+            let end = rest.find(']').unwrap();
+            let from = plain.len();
+            plain.push_str(&rest[at + 2..end - 1]);
+            let (key, n) = if &rest[at + 1..at + 2] == "-" {
+                ("del", &mut dels)
+            } else {
+                ("ins", &mut inss)
+            };
+            marks.push((from, plain.len(), key, format!("s{n}:9:k")));
+            *n += 1;
+            rest = &rest[end + 1..];
+        }
+        plain.push_str(rest);
+        let mut pair = Pair {
+            server: CollabServer::new(),
+            a: Editor::new(),
+            b: Editor::new(),
+        };
+        for e in [&mut pair.a, &mut pair.b] {
+            e.load(&plain, 0);
+            // The first block's open token comes before its text.
+            for (from, to, key, value) in &marks {
+                e.set_mark_attr(from + 1, to + 1, key, Some(value), 9, 0.0);
+            }
+            e.clear_history();
+            e.collab_join(0);
+        }
+        pair
+    }
+
+    fn sync(&mut self, a: bool) {
+        let e = if a { &mut self.a } else { &mut self.b };
+        for batch in self.server.changes_since(e.collab_version()) {
+            e.collab_receive(batch.clone(), false, &[]);
+        }
+        if let Some(s) = e.collab_sendable() {
+            self.server.try_receive(s.version, s.batch.clone()).unwrap();
+            e.collab_receive(s.batch, true, &[]);
+        }
+    }
+
+    fn settle(&mut self, a_first: bool) {
+        for a in [a_first, !a_first, a_first] {
+            self.sync(a);
+        }
+        assert_eq!(self.a.doc_hash(), self.b.doc_hash());
+    }
+}
+
+/// The runs of text, each with its `ins` and `del` values.
+fn runs(e: &Editor) -> Vec<(usize, usize, [Option<String>; 2])> {
+    let mut at = 1;
+    let spans = e.styled_spans(1, e.len() - 1).into_iter().map(|run| {
+        at += run.len;
+        let of = |key: &str| run.attrs.as_ref().and_then(|a| a.get(key).cloned());
+        (at - run.len, at, [of("ins"), of("del")])
+    });
+    let mut out: Vec<(usize, usize, [Option<String>; 2])> = Vec::new();
+    for (from, to, of) in spans {
+        match out.last_mut() {
+            Some((_, end, before)) if *before == of => *end = to,
+            _ => out.push((from, to, of)),
+        }
+    }
+    out
+}
+
+/// The one line of text, with the suggestions as `Pair::new` takes them.
+fn dump(e: &Editor) -> String {
+    let runs = runs(e).into_iter().map(|(from, to, of)| {
+        let text = e.text_content(from, to);
+        match of {
+            [Some(_), _] => format!("[+{text}+]"),
+            [_, Some(_)] => format!("[-{text}-]"),
+            _ => text,
+        }
+    });
+    runs.collect()
+}
+
+/// Accept or reject `ids` in one undo group, as the web view does.
+fn answer(e: &mut Editor, ids: &[&str], accept: bool, author: AuthorId) {
+    e.begin_undo_group();
+    for id in ids {
+        e.note_answer(id, accept);
+    }
+    let of = |v: &Option<String>| v.as_ref().is_some_and(|v| ids.contains(&v.split(':').next().unwrap()));
+    for (from, to, [ins, del]) in runs(e).into_iter().rev() {
+        let (ins, del) = (of(&ins), of(&del));
+        if if accept { del } else { ins } {
+            e.apply_edit(from, to, "", author, 1.0, None);
+        } else if ins || del {
+            let key = if ins { "ins" } else { "del" };
+            e.set_mark_attr(from, to, key, None, author, 1.0);
+        }
+    }
+    e.end_undo_group();
+}
+
+const WORLD: &str = "hello [-world-][+you+].";
+
+#[test]
+fn the_first_of_two_opposite_answers_stands_and_the_other_leaves_no_trace() {
+    for a_accepts in [true, false] {
+        for a_first in [true, false] {
+            let mut n = Pair::new(WORLD);
+            answer(&mut n.a, &["s0"], a_accepts, A);
+            answer(&mut n.b, &["s0"], !a_accepts, B);
+            n.settle(a_first);
+            let accepted = a_accepts == a_first;
+            let what = format!("a accepts {a_accepts}, a first {a_first}");
+            let expect = if accepted { "hello you." } else { "hello world." };
+            assert_eq!(dump(&n.a), expect, "{what}");
+            let (winner, loser) = if a_first { (&mut n.a, &n.b) } else { (&mut n.b, &n.a) };
+            assert!(!loser.can_undo() && !loser.can_redo(), "{what}");
+            winner.undo();
+            n.settle(a_first);
+            assert_eq!(dump(&n.a), WORLD, "{what}");
+        }
+    }
+}
+
+#[test]
+fn what_was_typed_after_an_answer_that_gives_way_is_kept() {
+    let mut n = Pair::new(WORLD);
+    n.b.apply_edit(1, 1, "oh ", B, 0.5, None);
+    answer(&mut n.b, &["s0"], true, B);
+    let end = n.b.len() - 1;
+    n.b.apply_edit(end, end, " bye", B, 5000.0, None);
+    n.b.undo();
+    answer(&mut n.a, &["s0"], false, A);
+    let caret = n.b.len() - 1;
+    n.sync(true);
+    let batch = n.server.changes_since(n.b.collab_version())[0].clone();
+    assert_eq!(n.b.collab_receive(batch, false, &[1, caret]), [1, n.b.len() - 1]);
+    n.settle(true);
+    assert_eq!(dump(&n.a), "oh hello world.");
+    n.b.redo();
+    n.settle(true);
+    assert_eq!(dump(&n.a), "oh hello world. bye");
+    n.b.undo();
+    n.b.undo();
+    n.settle(true);
+    assert_eq!(dump(&n.a), "hello world.");
+    assert!(!n.b.can_undo());
+}
+
+#[test]
+fn an_answer_to_many_gives_way_whole_and_says_which_nobody_else_answered() {
+    let two = "[-a-][+b+] and [-c-][+d+]";
+    let mut n = Pair::new(two);
+    answer(&mut n.b, &["s0", "s1"], true, B);
+    answer(&mut n.a, &["s1"], false, A);
+    n.settle(true);
+    assert_eq!(dump(&n.b), "[-a-][+b+] and c");
+    let left = n.b.take_unanswered();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].suggestion == "s0" && left[0].accept);
+    assert!(n.b.take_unanswered().is_empty());
+}
+
+#[test]
+fn the_same_answer_twice_or_one_already_sent_does_not_give_way() {
+    let mut n = Pair::new(WORLD);
+    answer(&mut n.a, &["s0"], true, A);
+    answer(&mut n.b, &["s0"], true, B);
+    n.settle(true);
+    assert_eq!(dump(&n.a), "hello you.");
+    n.a.undo();
+    n.settle(true);
+    assert_eq!(dump(&n.a), WORLD);
+    answer(&mut n.b, &["s0"], false, B);
+    n.settle(false);
+    assert_eq!(dump(&n.a), "hello world.");
+}
+
+/// A third person's batch came between ours and the opposite answer, so ours
+/// was already rebased once.
+#[test]
+fn an_answer_rebased_over_other_edits_still_gives_way() {
+    for at in [1, 9, 14, 16] {
+        let mut n = Pair::new(WORLD);
+        answer(&mut n.b, &["s0"], true, B);
+        n.a.apply_edit(at, at, "X", 3, 0.5, None);
+        n.sync(true);
+        for batch in n.server.changes_since(n.b.collab_version()) {
+            n.b.collab_receive(batch.clone(), false, &[]);
+        }
+        answer(&mut n.a, &["s0"], false, A);
+        n.settle(true);
+        let text = dump(&n.a);
+        assert!(text.replace('X', "").starts_with("hello world"), "{at}: {text}");
+        assert!(!n.b.can_undo(), "{at}");
+    }
+}

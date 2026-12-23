@@ -697,6 +697,11 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
   const lead = todo[0];
   const first = hit(lead.sug) ? lead.start : lead.runs.find((r) => hit(r.ins) || hit(r.del)).from;
   return withUndoGroup(editor, () => {
+    const answered = new Set();
+    for (const e of todo) {
+      for (const p of [e.sug, ...e.runs.flatMap((r) => [r.ins, r.del])]) if (hit(p)) answered.add(p.id);
+    }
+    for (const id of answered) editor.noteAnswer(id, accept);
     let removed = 0;
     const joins = [];
     for (let k = todo.length - 1; k >= 0; k--) {

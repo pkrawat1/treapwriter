@@ -170,23 +170,24 @@ function scenario(kind) {
 }
 
 for (const kind of Object.keys(KINDS)) {
-  test(`${kind}: accepted here and rejected there at the same moment, everyone ends with one of the two`, () => {
-    const { k, net, a, b, id } = scenario(kind);
-    acceptSuggestion(edit(a, 1), id);
-    rejectSuggestion(edit(b, 2), id);
-    const got = net.sync('accept against reject');
-    assert.equal(scanSuggestions(a).length, 0, `nothing left to resolve: ${JSON.stringify(got)}`);
-    if (kind === 'a replacement') {
-      // The accept took the old word and the reject the new one: each kept
-      // its deletion, which is all a rebase can do with two of them.
-      assert.deepEqual(got, ['hello ', 'next']);
-    } else {
-      assert.ok(
-        JSON.stringify(got) === JSON.stringify(k.accepted) || JSON.stringify(got) === JSON.stringify(k.rejected),
-        `neither accepted nor rejected: ${JSON.stringify(got)}`,
-      );
-    }
-  });
+  for (const accept of [true, false]) {
+    const [first, second] = accept ? ['accepted', 'rejected'] : ['rejected', 'accepted'];
+    test(`${kind}: ${first} here and ${second} there at the same moment, the first to reach the server stands`, () => {
+      const { k, net, a, b, id } = scenario(kind);
+      const suggested = shape(a);
+      const entries = b.undoStep();
+      (accept ? acceptSuggestion : rejectSuggestion)(edit(a, 1), id);
+      (accept ? rejectSuggestion : acceptSuggestion)(edit(b, 2), id);
+      assert.deepEqual(net.sync('opposite answers'), k[first]);
+      assert.equal(scanSuggestions(a).length, 0);
+      // Whether the second answer is taken back or has nothing left to do,
+      // there is nothing of it to undo or redo.
+      while (b.undoStep() !== entries) assert.notEqual(b.undo(), -1);
+      assert.deepEqual(net.sync('the second answer undone'), k[first]);
+      assert.notEqual(a.undo(), -1);
+      assert.deepEqual(net.sync('the first answer undone'), suggested);
+    });
+  }
 
   test(`${kind}: accepted by two people at once is accepted once`, () => {
     const { k, net, a, b, id } = scenario(kind);
@@ -282,4 +283,21 @@ test('a peer deletes the block a suggested merge is on, and accepting does not j
   deleteRange(edit(b, 2), end(b, 0), end(b, 1));
   acceptSuggestion(edit(a, 1), id);
   assert.deepEqual(net.sync('deleted under an accept'), ['one', 'three']);
+});
+
+test('an "accept all" that meets one rejected suggestion says which others to accept again', () => {
+  const net = peers('one\ntwo\nthree');
+  const [a, b] = net.es;
+  insertText(sug(b, 2), at(b, 0), end(b, 0), 'uno');
+  insertText(sug(b, 2), at(b, 1), end(b, 1), 'dos');
+  insertText(sug(b, 2), end(b, 2), end(b, 2), '!');
+  net.sync();
+  const [, second] = summarize(scanSuggestions(a)).keys();
+  rejectSuggestion(edit(a, 1), second);
+  acceptAll(edit(b, 2));
+  net.sync();
+  const left = b.takeUnanswered();
+  assert.deepEqual(left.map((x) => x.accept), [true, true]);
+  for (const { suggestion } of left) acceptSuggestion(edit(b, 2), suggestion);
+  assert.deepEqual(net.sync(), ['uno', 'two', 'three!']);
 });

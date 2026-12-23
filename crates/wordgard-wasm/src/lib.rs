@@ -88,6 +88,12 @@ export interface Sendable {
   batch: Batch;
 }
 
+/** A suggestion accepted or rejected. */
+export interface Answer {
+  suggestion: string;
+  accept: boolean;
+}
+
 export interface LogEntry {
   author: number;
   timeMs: number;
@@ -197,6 +203,12 @@ struct WireDeletion {
 struct WireSendable {
     version: f64,
     batch: Batch,
+}
+
+#[derive(Serialize)]
+struct WireAnswer {
+    suggestion: String,
+    accept: bool,
 }
 
 fn sendable_to_js(sendable: Option<wordgard_core::Sendable>) -> Result<JsValue, JsError> {
@@ -553,6 +565,29 @@ impl WgEditor {
     #[wasm_bindgen(js_name = collabPending, unchecked_return_type = "Sendable | null")]
     pub fn collab_pending(&self) -> Result<JsValue, JsError> {
         sendable_to_js(self.inner.collab_pending())
+    }
+
+    /// Say that the open undo group accepts or rejects the suggestion with
+    /// this id. When a peer's opposite answer reaches the authority first,
+    /// `collabReceive` takes the group back, undo entry and all, so that one
+    /// of the two answers stands instead of half of each.
+    #[wasm_bindgen(js_name = noteAnswer)]
+    pub fn note_answer(&mut self, suggestion: &str, accept: bool) {
+        self.inner.note_answer(suggestion, accept);
+    }
+
+    /// The answers taken back since the last call that no peer had given:
+    /// they shared an undo group with one that had to go. Give them again.
+    #[wasm_bindgen(js_name = takeUnanswered, unchecked_return_type = "Answer[]")]
+    pub fn take_unanswered(&mut self) -> Result<JsValue, JsError> {
+        let left = self.inner.take_unanswered().into_iter();
+        let left: Vec<WireAnswer> = left
+            .map(|a| WireAnswer {
+                suggestion: a.suggestion,
+                accept: a.accept,
+            })
+            .collect();
+        to_js(&left)
     }
 
     /// Apply a batch from the authority. `own` marks the client's own batch

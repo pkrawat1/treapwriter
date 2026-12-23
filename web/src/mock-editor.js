@@ -1762,6 +1762,14 @@ export class WgEditor {
     };
   }
 
+  // The core takes an unsent answer to a suggestion back when a peer's
+  // opposite one was first. This mock has no such rule: both answers apply.
+  noteAnswer() {}
+
+  takeUnanswered() {
+    return [];
+  }
+
   // Mirrors Editor::last_block_splice: `[first, oldLen, newLen]` for the
   // blocks the last collabReceive changed, null once anything else did.
   lastBlockSplice() {

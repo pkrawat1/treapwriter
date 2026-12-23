@@ -106,7 +106,11 @@ export class Suggestions {
     this.page.appendChild(this.panel);
 
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
-    hook('onChange', () => this._schedule());
+    hook('onChange', (ev) => {
+      this._schedule();
+      // After every other listener has seen the peer's batch.
+      if (ev?.remote) queueMicrotask(() => this._answerAgain());
+    });
     hook('onSelectionChange', () => this._onSelection());
     // Before the browser paints, or a rebuilt block would flash unmarked.
     hook('onRender', () => {
@@ -304,6 +308,16 @@ export class Suggestions {
     if (ids?.includes(this.active)) this.active = null;
     this.refresh();
     return done;
+  }
+
+  // "Accept all" that met one suggestion a peer had just rejected: the core
+  // took the whole of it back, and the rest is still the user's to have.
+  _answerAgain() {
+    const left = this.view?.editor.takeUnanswered() ?? [];
+    for (const accept of [true, false]) {
+      const ids = left.filter((a) => a.accept === accept).map((a) => a.suggestion);
+      if (ids.length) this._resolve(ids, accept);
+    }
   }
 
   next() {
