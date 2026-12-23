@@ -174,12 +174,12 @@ export class DomView {
   selectAll(): boolean;
 
   /**
-   * Runs `fn` over the selection as one undo step. It returns the selection to
-   * show, or null when it changed nothing. False when nothing changed, as in
-   * a read-only view.
+   * Runs `fn` over the selection as one undo step. It may return the selection
+   * to show; without one the selection stays on its text. False when nothing
+   * changed, as in a read-only view.
    */
   command(
-    fn: (ctx: CommandContext, from: number, to: number, selection: Selection) => Selection | null | false | undefined,
+    fn: (ctx: CommandContext, from: number, to: number, selection: Selection) => Selection | null | false | void,
     kind?: ChangeKind,
   ): boolean;
   /** Runs `edit` as a change the user did not make: undo passes it over. */

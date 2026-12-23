@@ -300,15 +300,16 @@ export class DomView {
   }
 
   // Runs `fn(ctx, from, to, sel)` over the current selection as one
-  // undoable step; it returns the selection to show, or null when it
-  // changed nothing. For formatting modules outside this file. False when
-  // nothing changed, which includes a read-only view.
+  // undoable step. It may return the selection to show; without one the
+  // selection stays on its text. For formatting modules outside this file
+  // and for hosts. False when nothing changed, which includes a read-only
+  // view.
   command(fn, kind = 'format') {
     if (!this._canEdit()) return false;
     this._syncSelFromDom();
     const { from, to } = this._range();
     const sel = { ...this.sel };
-    return this._run((ctx) => fn(ctx, from, to, sel), kind);
+    return this._run((ctx) => withUndoGroup(this.editor, () => fn(ctx, from, to, sel)), kind);
   }
 
   // Valued marks (colour, highlight, ...) picked at a caret wait for the
@@ -800,9 +801,35 @@ export class DomView {
     if (!this._canEdit()) return false;
     const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
-    const result = fn(ctx);
+    const was = [this.editor.changeSeq(), this.editor.undoStep()];
+    let result;
+    try {
+      result = fn(ctx);
+    } catch (err) {
+      // What it did before it threw is there to see and to undo.
+      const kept = this._selAfter(was);
+      if (kept) this._show(before, kept, kind);
+      throw err;
+    }
+    if (!Number.isInteger(result?.anchor)) result = this._selAfter(was);
     if (!result) return false;
-    this.sel = { anchor: result.anchor, head: result.head };
+    this._show(before, result, kind);
+    return true;
+  }
+
+  // Where the selection is after what was changed since `changeSeq()` and
+  // `undoStep()` were these, null when nothing was. The first counts changes
+  // to text only.
+  _selAfter([seq, step]) {
+    const { editor, sel } = this;
+    if (editor.changeSeq() === seq && editor.undoStep() === step) return null;
+    const at = editor.mapPositions([sel.anchor, sel.head], seq);
+    return at ? { anchor: at[0], head: at[1] } : { anchor: 0, head: 0 };
+  }
+
+  // Draws, records and tells an edit that is in the core.
+  _show(before, result, kind) {
+    this.sel = { anchor: result.anchor, head: result.head ?? result.anchor };
     this._sync();
     this.sel = this._normalizeSel(this.sel);
     if (!result.selectOnly) {
@@ -814,7 +841,6 @@ export class DomView {
     this._scrollSelectionIntoView();
     if (!result.selectOnly) this._tell(kind);
     this.onSelectionChange(this.getSelection());
-    return true;
   }
 
   // The format waiting for the next typed text, or null. `explicit` when the

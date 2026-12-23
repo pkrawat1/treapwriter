@@ -93,7 +93,7 @@ const words = {
 };
 ```
 
-`command(fn)` runs an edit over the selection as one undo step and does nothing in a read-only view. `applyUntracked(fn)` is for a change the user did not make, which undo passes over.
+`command(fn)` runs an edit over the selection as one undo step and does nothing in a read-only view. `fn` may return the selection to show, `{ anchor, head }`; without one the selection stays on its text. `applyUntracked(fn)` is for a change the user did not make, which undo passes over.
 
 Pasted and dropped content has four hooks. `transformPasted(ir)` returns the content to use instead, `handlePaste(view, event, ir)` and `handleDrop(view, event, ir, pos)` return true when they did the work themselves, and `uploadImage(file)` returns a promise of an address, so that images are stored on your server and not in the document.
 

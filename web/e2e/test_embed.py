@@ -358,6 +358,38 @@ def a_composition_is_given_up_when_another_document_opens(ed):
 
 
 
+@test
+def a_command_need_not_say_where_the_selection_goes(ed):
+    open_page(ed)
+    mount(ed, "doc: '<p>me and you</p>'")
+    ed.js("window.kinds = []; wg.on('change', (e) => kinds.push(e?.kind ?? 'change')); wg.focus(); wg.view.setSelection(wg.view.leaves[0].start + 3, wg.view.leaves[0].start + 6)")
+    picked = lambda: ed.js("(() => { const { anchor, head } = wg.view.getSelection(); return wg.editor.textContent(Math.min(anchor, head), Math.max(anchor, head)); })()")
+    marked = "[...wg.view.root.querySelectorAll('[data-x-mention]')].map((e) => e.textContent)"
+    mark = "ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())"
+    # As the README has it, and with whatever a core call returns.
+    for i, fn in enumerate((f'(ctx, from, to) => {{ {mark}; }}', f'(ctx, from, to) => {mark}', f'(ctx, from, to) => {{ {mark}; return null; }}')):
+        eq(ed.js(f'wg.view.command({fn})'), True, fn)
+        eq([ed.js(marked), picked(), ed.js('kinds.length')], [['and'], 'and', 2 * i + 1], fn)
+        ed.js('wg.view.undo()')
+        eq([ed.js(marked), picked()], [[], 'and'], fn)
+    # The selection stays on its text, and all of it is one step.
+    before = text(ed)
+    eq(ed.js("""wg.view.command((ctx, from) => {
+      ctx.editor.applyEdit(from, from, 'one ', ctx.author, ctx.now());
+      ctx.editor.applyEdit(from, from, 'two ', ctx.author, ctx.now());
+    })"""), True)
+    eq([text(ed), picked()], ['me two one and you', 'and'])
+    ed.js('wg.view.undo()')
+    eq([text(ed), picked()], [before, 'and'])
+    # What was done before an error is there to see and to undo.
+    ed.js("""() => { try { wg.view.command((ctx, from) => { ctx.editor.applyEdit(from, from, 'x', ctx.author, ctx.now()); throw new Error('no'); }); } catch (e) { window.said = e.message; } }""")
+    eq([ed.js('said'), text(ed)], ['no', 'me xand you'])
+    ed.js('wg.view.undo()')
+    eq(text(ed), before)
+    n = ed.js('kinds.length')
+    eq(ed.js('[wg.view.command(() => {}), wg.view.command(() => true), kinds.length]'), [False, False, n])
+
+
 # What Tailwind's preflight and the older reset of Eric Meyer do to the
 # elements a document has.
 PREFLIGHT = """*, ::before, ::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
