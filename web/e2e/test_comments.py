@@ -278,6 +278,58 @@ def copy_and_paste_never_carry_comment_ids(ed):
 
 
 @test
+def a_comment_goes_with_text_that_is_cut_and_pasted(ed):
+    ids = """() => wg.editor.blocks(0, wg.editor.blockCount())
+      .flatMap((b) => { let at = 0; return b.spans.map((s) => [b.text.slice(at, at += s[0]), s[3]?.comment]); }).filter((x) => x[1])"""
+    cut = """() => {
+      window.dt = new DataTransfer();
+      wg.view.root.dispatchEvent(new ClipboardEvent('cut', { clipboardData: dt, bubbles: true, cancelable: true }));
+      return dt.getData('text/html');
+    }"""
+    pasted = "wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))"
+    ed.open()
+    tid = add_comment(ed, FIRST, 5, 4, 'stays with its word')
+    word = ed.js(ids)[0][0]
+    r = ed.leaf(FIRST)
+    ed.select(r['start'] + 2, r['start'] + 12)
+    html = ed.js(cut)
+    assert tid not in html, 'only this page knows'
+    eq(ed.js(ids), [])
+    settle(ed)
+    eq(ed.page.locator('.wg-comment-card').count(), 0)
+    ed.caret('Type anywhere', None)
+    ed.press('Enter')
+    ed.js(pasted)
+    settle(ed)
+    eq(ed.js(ids), [[word, tid]])
+    eq(ed.page.locator('.wg-comment-card').count(), 1)
+    # It has its place now, so the same text pasted again is only text.
+    ed.js(pasted)
+    eq(ed.js(ids), [[word, tid]])
+    for _ in range(3):
+        ed.press('Mod+z')
+    eq(ed.js(ids), [], 'the pastes are taken back, not the cut')
+    ed.press('Mod+z')
+    eq(ed.js(ids), [[word, tid]])
+    ed.js(pasted)
+    eq(ed.js(ids), [[word, tid]], 'the cut was undone, so the comment is where it was')
+
+
+@test
+def a_comment_goes_with_text_cut_through_the_real_clipboard(ed):
+    ed.open()
+    tid = add_comment(ed, FIRST, 5, 4, 'stays with its word')
+    r = ed.leaf(FIRST)
+    ed.select(r['start'] + 2, r['start'] + 12)
+    ed.press('Mod+x')
+    eq(ed.js('wg.comments.anchors.has(' + repr(tid) + ')') and ed.js(f"wg.view.root.querySelector('[data-comment=\"{tid}\"]') !== null"), False)
+    ed.press('End')
+    ed.press('Mod+v')
+    settle(ed)
+    assert ed.js(f"wg.view.root.querySelector('[data-comment=\"{tid}\"]') !== null")
+
+
+@test
 def typing_at_the_edge_of_a_comment_stays_outside_it(ed):
     ed.open()
     tid = add_comment(ed, FIRST, 5, 4, 'edge')

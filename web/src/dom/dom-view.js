@@ -21,8 +21,9 @@ import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
 import { CellSelection } from './cell-selection.js';
+import { CutComments } from './cut-comments.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
-import { pasteIR, rangeToClipIR, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
+import { pasteIR, rangeToClipIR, withComments, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { ImageUploads } from './image-upload.js';
@@ -103,6 +104,7 @@ export class DomView {
     this.uploads = new ImageUploads(this);
     // What is being dragged out of this view, set by drag-move.js: {ir, ...}.
     this.dragging = null;
+    this.cutComments = new CutComments();
     this._lastDomSel = null;
     this._heights = null;
     this._ranges = [];
@@ -487,6 +489,7 @@ export class DomView {
       this.composing = null;
       this.history = new SelectionHistory(this.editor);
       this.cells._clear();
+      this.cutComments.forget();
       this.sel = { anchor: 0, head: 0 };
     }
     this._sync();
@@ -1152,13 +1155,14 @@ export class DomView {
     return ir;
   }
 
-  // What a paste or drop at `pos` carries, after the plugins changed it.
-  _readTransfer(dt, pos, plain = false, fallbackText = '') {
+  // What a paste or drop over [pos, to) carries, after the plugins changed it.
+  _readTransfer(dt, pos, plain = false, fallbackText = '', to = pos) {
     const asPlain = plain || pastesAsPlain(this.index, pos);
     let ir;
     let files = [];
     try {
-      ({ ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
+      ir = asPlain ? null : this.cutComments.read(dt?.getData('text/html'), this.editor, pos, this._suggesting ? pos : to);
+      if (!ir) ({ ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
     } catch (err) {
       // The browser's own paste is already prevented, so a parser bug must
       // not also lose the text.
@@ -1171,7 +1175,7 @@ export class DomView {
   // `e` is the event the data came with. A drop has asked the plugins before
   // it gets here.
   _insertDataTransfer(dt, from, to, fallbackText, plain = false, e = null) {
-    const { ir, files, asPlain } = this._readTransfer(dt, from, plain, fallbackText);
+    const { ir, files, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
     if (e && e.inputType !== 'insertFromDrop' && this._offer('handlePaste', e, ir)) return;
     if (files.length) {
       this.cells.beforePaste();
@@ -1270,11 +1274,12 @@ export class DomView {
     else this._insertIR(ir, pos, pos, read?.asPlain);
   }
 
-  _writeClipboard(e) {
+  _writeClipboard(e, cut = false) {
     this._syncSelFromDom();
     const { from, to } = this._range();
     if (from === to) return false;
-    this._fillTransfer(e.clipboardData, from, to);
+    const ir = this._fillTransfer(e.clipboardData, from, to);
+    if (cut) this.cutComments.remember(withComments(() => rangeToClipIR(this.index, from, to)), irToClipboardHtml(ir));
     e.preventDefault();
     return true;
   }
@@ -1298,7 +1303,7 @@ export class DomView {
       return;
     }
     if (this.cells.clipboard(e, true)) return;
-    if (!this._writeClipboard(e)) return;
+    if (!this._writeClipboard(e, true)) return;
     const { from, to } = this._range();
     this._run((ctx) => deleteRange(ctx, from, to), 'cut');
   }

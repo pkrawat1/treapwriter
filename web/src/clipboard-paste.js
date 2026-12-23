@@ -28,6 +28,8 @@ const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
 // Set while a whole document is read for an export that can say what is
 // suggested (see rangeToClipIR). A copy never carries suggestions.
 let suggestions = false;
+// Set while a cut is read for the document it is from (see dom/cut-comments.js).
+let comments = false;
 
 function runsOf(row, a, b) {
   const inlines = [];
@@ -38,7 +40,8 @@ function runsOf(row, a, b) {
     const e = Math.min(off + len, b, row.len);
     off += len;
     if (e <= s) continue;
-    pushInline(inlines, row.text.slice(s, e), marks | 0, cleanInlineAttrs(attrs, suggestions));
+    const own = cleanInlineAttrs(attrs, suggestions);
+    pushInline(inlines, row.text.slice(s, e), marks | 0, comments && attrs?.comment ? { ...own, comment: attrs.comment } : own);
   }
   return inlines;
 }
@@ -233,6 +236,16 @@ export function rangeToClipIR(index, from, to, opts = {}) {
   }
 }
 
+// What `read` returns with the anchors of comments on the runs.
+export function withComments(read) {
+  comments = true;
+  try {
+    return read();
+  } finally {
+    comments = false;
+  }
+}
+
 function readRange(index, from, to, { keepIndent = false } = {}) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
@@ -338,8 +351,8 @@ function applyRuns(ctx, pos, inlines) {
       for (const key of [...INLINE_ATTRS, ...openKeys(run.attrs)]) {
         if (run.attrs[key] != null) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
-      // Only a file this editor exported has these.
-      for (const key of ['ins', 'del']) {
+      // Only a file this editor exported and what was cut here have these.
+      for (const key of ['ins', 'del', 'comment']) {
         if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
     }
