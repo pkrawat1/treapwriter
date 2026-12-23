@@ -49,8 +49,9 @@
 use crate::change::{ChangeSet, Source, Swap};
 use crate::editor::moves_sentinels;
 use crate::rebase::{
-    complement, insertion_point, inserted_places, inserts, places, returned_at, same_rewrite, split_insert, squeezed, styled, swallows, take_out, union,
-    unlaid, whole_if_spent, Form, Lost, Moved, Neighbours, Ranges, Units,
+    complement, gone_with, inserted_places, insertion_point, inserts, places, respace, returned_at,
+    same_rewrite, split_insert, squeezed, styled, swallows, take_out, union, unlaid,
+    whole_if_spent, Form, Lost, Moved, Neighbours, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
 
@@ -792,7 +793,10 @@ fn rebase_text(
             continue;
         };
         if !moved.is_empty() && place.is_none() {
-            gone.extend(take_out(&mut moved, &cs.deleted_by_both(o_cs)));
+            let rewrites = cs.rewrites_in_deleted_images(o_cs);
+            let both = gone_with(cs, o_cs, &rewrites);
+            gone.extend(take_out(&mut moved, &both));
+            respace(&mut moved, &both, &rewrites);
         }
         let returned = place.and_then(|p| returned_at(o_cs, p, &mut beside));
         // A peer's text goes in front of what the entry inserts at the same
@@ -843,7 +847,7 @@ fn rebase_text(
     }
     Entry {
         step: entry,
-        link,
+        link: link.filter(|_| !lost.rewritten),
         moved,
         // The linked step no longer deletes what the peer did.
         apart: squeezed(&apart, &lost.cut),

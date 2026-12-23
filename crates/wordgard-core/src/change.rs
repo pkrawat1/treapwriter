@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 /// Author identifier. The id→name/color mapping lives on the JS side.
 pub type AuthorId = u16;
 
+const SENTINELS: [char; 2] = [SENTINEL_OPEN, SENTINEL_CLOSE];
+
 /// Which side a mapped position associates with when it sits exactly at an
 /// insertion point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,12 +385,26 @@ impl ChangeSet {
     /// never removes text `over` inserted — it splits around it — and shrinks
     /// where it overlaps text `over` already deleted (the overlapping slice of
     /// `self`'s captured deleted text/spans is dropped).
+    ///
+    /// The source of an image is the exception: it is one thing to the user,
+    /// so what one change puts inside it goes when the other deletes it.
     pub fn map(&self, over: &ChangeSet, before: bool) -> ChangeSet {
         debug_assert_eq!(
             self.len_before(),
             over.len_before(),
             "map: base doc length mismatch"
         );
+        let ours = over.inserts_in_deleted_images(self);
+        let theirs = self.inserts_in_deleted_images(over);
+        if ours.is_empty() && theirs.is_empty() {
+            return self.map_text(over, before);
+        }
+        let (less, _) = self.without_inserted(&ours);
+        let (over_less, drop) = over.without_inserted(&theirs);
+        drop.compose(&less.map_text(&over_less, before))
+    }
+
+    fn map_text(&self, over: &ChangeSet, before: bool) -> ChangeSet {
         let s = flatten(self, TokOrder::InsFirst);
         let o = flatten_over_map(over);
         let mut out = Builder::new();
@@ -546,6 +562,114 @@ impl ChangeSet {
             }
         }
         out
+    }
+
+    /// The parts of `over`'s inserted text that land strictly inside the
+    /// source of an image, `![alt](address)` as a whole block, which this
+    /// change deletes whole. Ranges as for [`ChangeSet::without_inserted`].
+    fn inserts_in_deleted_images(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let (mut at, mut off) = (0usize, 0usize);
+        for s in &over.sections {
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace {
+                    ins_len_u16,
+                    del_len_u16,
+                    ..
+                } => {
+                    let end = at + del_len_u16;
+                    if *ins_len_u16 > 0 && self.deletes_image_around(at, end) {
+                        out.push((off, off + ins_len_u16));
+                    }
+                    off += ins_len_u16;
+                    at = end;
+                }
+            }
+        }
+        out
+    }
+
+    /// What `over` does inside the sources of images this change deletes
+    /// whole: which ranges of this change's deleted text, laid end to end,
+    /// it takes out, and how many units it puts there. [`ChangeSet::map`]
+    /// has this change delete those too.
+    pub(crate) fn rewrites_in_deleted_images(&self, over: &ChangeSet) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0usize;
+        for s in &over.sections {
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace {
+                    ins_len_u16,
+                    del_len_u16,
+                    ..
+                } => {
+                    let end = at + del_len_u16;
+                    if self.deletes_image_around(at, end) {
+                        let from = self.deleted_before(at);
+                        out.push((from, from + del_len_u16, *ins_len_u16));
+                    }
+                    at = end;
+                }
+            }
+        }
+        out
+    }
+
+    /// How much this change deletes in front of `pos`.
+    fn deleted_before(&self, pos: usize) -> usize {
+        let (mut at, mut deleted) = (0usize, 0usize);
+        for s in &self.sections {
+            if at >= pos {
+                break;
+            }
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace { del_len_u16, .. } => {
+                    deleted += (*del_len_u16).min(pos - at);
+                    at += del_len_u16;
+                }
+            }
+        }
+        deleted
+    }
+
+    /// Whether this change deletes whole an image that `[from, to)` is a part
+    /// of, or a place inside of.
+    fn deletes_image_around(&self, from: usize, to: usize) -> bool {
+        let mut at = 0usize;
+        for s in &self.sections {
+            match s {
+                Section::Retain(n) => at += n,
+                Section::Replace {
+                    deleted,
+                    del_len_u16,
+                    ..
+                } => {
+                    if at <= from && to <= at + del_len_u16 {
+                        return deleted.contains("![") && {
+                            let mut start = at;
+                            deleted.split(SENTINELS).any(|block| {
+                                let end = start + block.encode_utf16().count();
+                                let part = start <= from && to <= end && to - from < end - start;
+                                let inside = part && (from < to || (start < from && to < end));
+                                start = end + 1;
+                                inside
+                                    && block.starts_with("![")
+                                    && block.contains("](")
+                                    && block.ends_with(')')
+                            })
+                        };
+                    }
+                    at += del_len_u16;
+                }
+            }
+            if at > from {
+                break;
+            }
+        }
+        false
     }
 
     /// Where the kept units of `ranges` of the document before this change

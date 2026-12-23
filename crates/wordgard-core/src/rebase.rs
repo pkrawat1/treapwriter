@@ -75,6 +75,10 @@ pub struct Lost {
     /// The peer's batch made the same change to the whole document, and this
     /// step makes none any more.
     pub void: bool,
+    /// The peer changed the source of an image this step deletes. The step
+    /// deletes what the peer made of it, and whoever undoes it gets the image
+    /// as it was here, so the two no longer have the same text.
+    pub rewritten: bool,
 }
 
 /// `step`, a mark, kind or attribute, set on `[from, to)` of a text.
@@ -168,6 +172,9 @@ pub fn rebase_unconfirmed(
     // ranges of it the step still deletes, which laid end to end are the
     // deleted text of its current form.
     let mut kept: Vec<Option<(usize, Ranges)>> = vec![None; replaces];
+    // What a peer took out of an image the step deletes, and so did not
+    // delete the image itself.
+    let mut spared: Vec<Ranges> = vec![Ranges::new(); replaces];
     let mut a_cur = a.to_vec();
     let mut b_out = Vec::with_capacity(b.len());
     for b_step in b {
@@ -206,7 +213,8 @@ pub fn rebase_unconfirmed(
                     over.clear();
                     continue;
                 }
-                let both = l_cs.deleted_by_both(o_cs);
+                let rewrites = l_cs.rewrites_in_deleted_images(o_cs);
+                let both = gone_with(l_cs, o_cs, &rewrites);
                 let mut cut: Ranges = undoes[n]
                     .and_then(|earlier| cuts.iter().find(|(i, _)| *i == earlier))
                     .map(|(_, cut)| cut.clone())
@@ -216,14 +224,28 @@ pub fn rebase_unconfirmed(
                     let swallowed = insertion_point(l_cs).is_some_and(|p| swallows(o_cs, p));
                     cut = whole_if_spent(l_cs, &moved[n], cut, swallowed);
                 }
-                if !both.is_empty() {
+                if !both.is_empty() || !rewrites.is_empty() {
                     let (_, left) = kept[n].get_or_insert_with(|| {
                         let total = deleted_len(l_cs);
                         (total, vec![(0, total)])
                     });
-                    *left = without_ranges(left, &both);
+                    for &(from, to, put) in rewrites.iter().rev() {
+                        spared[n].extend(unlaid(left, &[(from, to)]));
+                        let after = unlaid(left, &[(to, usize::MAX)]);
+                        *left = unlaid(left, &[(0, from)]);
+                        left.push((NOT_OURS, NOT_OURS + put));
+                        left.extend(after);
+                    }
+                    *left = without_ranges(left, &both_after(&both, &rewrites));
                     cut_units.extend(take_out(&mut moved[n], &both));
-                    cuts.push((n, both));
+                    respace(&mut moved[n], &both, &rewrites);
+                    if !rewrites.is_empty() {
+                        lost[n].rewritten = true;
+                        undoes.iter_mut().filter(|e| **e == Some(n)).for_each(|e| *e = None);
+                    }
+                    if !both.is_empty() {
+                        cuts.push((n, both));
+                    }
                 }
                 if !cut.is_empty() {
                     take_out(&mut moved[n], &cut);
@@ -275,7 +297,8 @@ pub fn rebase_unconfirmed(
                         let as_found = kept[n]
                             .as_ref()
                             .map_or(vec![(from, to)], |(_, left)| unlaid(left, &[(from, to)]));
-                        lost[n].restyled.extend(as_found.into_iter().map(|(from, to)| Restyle {
+                        let ours = as_found.into_iter().filter(|r| r.0 < NOT_OURS);
+                        lost[n].restyled.extend(ours.map(|(from, to)| Restyle {
                             from,
                             to,
                             step: o.clone(),
@@ -307,12 +330,88 @@ pub fn rebase_unconfirmed(
         a_cur = a_next;
         b_out.extend(over);
     }
-    for (lost, kept) in lost.iter_mut().zip(kept) {
-        if let Some((total, left)) = kept {
-            lost.cut = complement(&left, total);
+    for ((lost, kept), spared) in lost.iter_mut().zip(kept).zip(spared) {
+        if let Some((total, mut left)) = kept {
+            left.retain(|r| r.0 < NOT_OURS);
+            let cut = complement(&left, total);
+            let has = |at: usize| cut.iter().any(|r| r.0 <= at && at < r.1);
+            // An image went whole when what is around the spared part did.
+            let still = spared.into_iter().filter(|r| {
+                r.0 < NOT_OURS && ((r.0 > 0 && !has(r.0 - 1)) || (r.1 < total && !has(r.1)))
+            });
+            lost.cut = without(&cut, &still.collect::<Vec<_>>());
         }
     }
     (a_cur, b_out, lost)
+}
+
+/// Where [`rebase_unconfirmed`] puts text a peer wrote among the ranges of
+/// the text a step used to delete: past any of that.
+const NOT_OURS: usize = usize::MAX / 2;
+
+/// What of the text `l` deletes `o` took away too. An image `o` only gave
+/// another address, alt text or size (`rewrites`, see
+/// [`ChangeSet::rewrites_in_deleted_images`]) is still there to bring back.
+pub(crate) fn gone_with(l: &ChangeSet, o: &ChangeSet, rewrites: &[(usize, usize, usize)]) -> Ranges {
+    let spared: Ranges = rewrites.iter().map(|r| (r.0, r.1)).collect();
+    without(&l.deleted_by_both(o), &spared)
+}
+
+/// `both`, ranges of a deleted text, where they are once `rewrites` are made.
+fn both_after(both: &[(usize, usize)], rewrites: &[(usize, usize, usize)]) -> Ranges {
+    let at = |p: usize| {
+        let before = rewrites.iter().filter(|r| r.1 <= p);
+        before.fold(p, |at, r| at + r.2 - (r.1 - r.0))
+    };
+    both.iter().map(|&(from, to)| (at(from), at(from) + to - from)).collect()
+}
+
+/// Move what is noted of a deleted text, `both` already out of it, along with
+/// `rewrites` of that text. The units they replace are not `gone`: the half
+/// that put them elsewhere keeps them.
+pub(crate) fn respace(moved: &mut Vec<Moved>, both: &[(usize, usize)], rewrites: &[(usize, usize, usize)]) {
+    for &(from, to, put) in rewrites.iter().rev() {
+        let gone: usize = both.iter().filter(|b| b.1 <= from).map(|b| b.1 - b.0).sum();
+        let (from, to) = (from - gone, to - gone);
+        let mut left = Vec::with_capacity(moved.len() + 1);
+        for half in moved.drain(..) {
+            let end = half.at + half.len;
+            let (front, back) = (from.clamp(half.at, end), to.clamp(half.at, end));
+            if front > half.at {
+                left.push(Moved {
+                    len: front - half.at,
+                    ..half.clone()
+                });
+            }
+            if end > back {
+                left.push(Moved {
+                    unit: half.unit + (back - half.at),
+                    at: if back >= to { back - to + from + put } else { back },
+                    len: end - back,
+                    ..half
+                });
+            }
+        }
+        *moved = left;
+    }
+}
+
+/// `ranges` without the parts in `cuts`, all of one text.
+fn without(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
+    let mut out = Ranges::new();
+    for &(from, to) in ranges {
+        let mut at = from;
+        for &(s, e) in cuts.iter().filter(|c| c.0 < to && c.1 > from) {
+            if s > at {
+                out.push((at, s));
+            }
+            at = at.max(e);
+        }
+        if at < to {
+            out.push((at, to));
+        }
+    }
+    out
 }
 
 /// Whether both changes put the same text by the same authors in place of the

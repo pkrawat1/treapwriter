@@ -204,6 +204,8 @@ impl CollabClient {
         let (ours, theirs, lost) =
             rebase_unconfirmed(&self.unconfirmed, batch, &inverses, &mut moved, &mut beside);
         debug_assert_eq!(replaces(&ours), count);
+        let same = |serial: u64| !lost[place(serial)].rewritten;
+        self.inverses.retain(|&(_, earlier)| same(earlier));
         self.moved = (first..)
             .zip(moved)
             .flat_map(|(serial, ms)| ms.into_iter().map(move |m| (serial, m)))

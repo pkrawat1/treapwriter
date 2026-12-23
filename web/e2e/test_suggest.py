@@ -591,5 +591,34 @@ def a_peer_sees_a_suggestion_and_accepts_it(ed):
     eq(page.evaluate("wgc.clients.get('alice').suggestions.ready && wgc.clients.get('alice').suggestions.count()"), 1)
 
 
+@test(backends=['wasm'])
+def accept_all_beside_a_peers_reject_settles_on_one_answer_each(ed):
+    page = open_collab(ed.page, ed.backend)
+    page.evaluate("""() => {
+      const c = wgc.clients.get('alice');
+      c.view.setMode('suggest');
+      const rows = c.view.leaves.filter((x) => x.len > 12 && x.depth === 0 && !x.atom).slice(0, 2);
+      window.were = rows.map((r) => r.text);
+      for (const r of rows.reverse()) {
+        c.view.setSelection(r.start, r.start + 4);
+        c.view.insertText('NEW');
+      }
+    }""")
+    wait_converged(page)
+    page.evaluate("""() => {
+      const [a, b] = ['alice', 'bob'].map((id) => wgc.clients.get(id));
+      wgc.hub.setLatency('bob', 400);
+      for (const c of [a, b]) c.suggestions.refresh();
+      b.suggestions.acceptAll();
+      a.suggestions.reject([...a.suggestions.suggestions.keys()][1]);
+    }""")
+    wait_converged(page)
+    eq(page.evaluate("[...wgc.clients.values()].map((c) => (c.suggestions.refresh(), c.suggestions.count()))")[:2], [0, 0])
+    first, second = page.evaluate('were')
+    texts = page.evaluate("wgc.clients.get('bob').view.leaves.map((r) => r.text)")
+    assert 'NEW' + first[4:] in texts, texts[:8]
+    assert second in texts, texts[:8]
+
+
 if __name__ == '__main__':
     run()
