@@ -5,3 +5,6 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 948b04faac8b391ea4fa1fd2f2fced9a0bfe2d8dabc11ccb6a108fb2c05f8426 # shrinks to ops = [(true, Delete(181)), (false, Address), (false, Delete(2)), (false, Sync), (true, Undo)]
+cc 396b76b2fdbb5ccd3f9acfd982687dddd5e092a4fc2594825b00a3ff0cead667 # shrinks to ops = [(false, Delete(0)), (true, Alt(0)), (false, Send), (false, Undo)]
+cc dc5daa59c301868f688f2bf5e75dcbd6704ae283985682cb0e0e295f7d688e22 # shrinks to ops = [(true, Delete(0)), (true, Send), (false, Address), (true, Undo), (false, Delete(0)), (false, Address)]
+cc c15e305c57ac513031201273d53998ca67079a91fe87f415ad1021fbf2fa1b3b # shrinks to ops = [(true, Address), (false, Delete(1)), (true, Delete(41)), (true, Send), (true, Undo)]

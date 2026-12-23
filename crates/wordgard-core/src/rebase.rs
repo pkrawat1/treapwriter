@@ -161,6 +161,7 @@ pub fn rebase_unconfirmed(
         .flat_map(|(i, cs)| cs.names.back.iter().map(move |n| (i, *n)))
         .collect();
     let mut a_cur = a.to_vec();
+    let spared = holes(a, b);
     let mut b_out = Vec::with_capacity(b.len());
     for (b_at, b_step) in b.iter().enumerate() {
         // Text the same batch puts back, here or somewhere else, was never
@@ -173,7 +174,15 @@ pub fn rebase_unconfirmed(
             names::forget(&mut unwanted, &kept);
             let mut also = cs.names.also.clone();
             names::forget_also(&mut also, &kept);
+            names::forget_also(&mut also, &spared);
             unwanted.extend(also);
+        }
+        // `a` may have come to mean them over an earlier step of `b`.
+        let returning = holes(std::slice::from_ref(b_step), &a_cur);
+        for step in a_cur.iter_mut().filter(|_| !returning.is_empty()) {
+            if let Step::Replace(cs) = step {
+                names::forget_also(&mut cs.names.also, &returning);
+            }
         }
         let known = renames.len();
         // What the `b` step in hand did to the text of the `Replace` steps
@@ -263,7 +272,8 @@ pub fn rebase_unconfirmed(
                     .filter(|&(at, _, len)| whole_chars(&text, at, at + len))
                     .collect();
                 let ranges: Ranges = again.iter().map(|&(at, _, len)| (at, at + len)).collect();
-                let (o_less, mut o_drop) = o_cs.without_inserted(&union(ranges, Ranges::new()));
+                let ranges = glue(union(ranges, Ranges::new()), &text);
+                let (o_less, mut o_drop) = o_cs.without_inserted(&ranges);
                 let mut met = meet(&l_less, &o_less, dead);
                 let ours = By::Own(first + n as u64);
                 for &(at, unit, len) in &again {
@@ -380,6 +390,30 @@ pub(crate) fn take_back_also(steps: &mut [Step], back: &[Named]) {
             names::forget_also(&mut cs.names.also, back);
         }
     }
+}
+
+/// What of the text `back` puts back lies inside the source of an image that
+/// comes back with it, when `gone` means that part to go and not the rest.
+/// Whoever changed an image that a peer deleted took a part of its source out,
+/// and what they put there went with the image: taken out of the image that is
+/// back, the source would have a hole.
+fn holes(back: &[Step], gone: &[Step]) -> Vec<Named> {
+    let mut out = Vec::new();
+    for cs in back.iter().filter_map(text_change).filter(|cs| !cs.names.back.is_empty()) {
+        let also: Vec<Named> = gone.iter().filter_map(text_change).flat_map(|cs| &cs.names.also).copied().collect();
+        let found = names::common(&cs.names.back, &also);
+        if found.is_empty() {
+            continue;
+        }
+        let ranges = union(found.into_iter().map(|(at, _, len)| (at, at + len)).collect(), Ranges::new());
+        let text = String::from_utf16_lossy(&cs.inserted_text());
+        for (from, to) in ranges {
+            if inside_image(&text, from, to) {
+                out.extend(names::slice(&cs.names.back, from, to));
+            }
+        }
+    }
+    out
 }
 
 /// What of the text `cs` puts back is in `dead`, as ranges in what it inserts.

@@ -27,16 +27,20 @@ impl Pair {
         n
     }
 
+    fn sync(&mut self, a: bool) {
+        let e = if a { &mut self.a } else { &mut self.b };
+        for batch in self.server.changes_since(e.collab_version()) {
+            e.collab_receive(batch.clone(), false, &[]);
+        }
+        if let Some(s) = e.collab_sendable() {
+            self.server.try_receive(s.version, s.batch.clone()).unwrap();
+            e.collab_receive(s.batch, true, &[]);
+        }
+    }
+
     fn settle(&mut self, a_first: bool) -> String {
         for a in [a_first, !a_first, a_first] {
-            let e = if a { &mut self.a } else { &mut self.b };
-            for batch in self.server.changes_since(e.collab_version()) {
-                e.collab_receive(batch.clone(), false, &[]);
-            }
-            if let Some(s) = e.collab_sendable() {
-                self.server.try_receive(s.version, s.batch.clone()).unwrap();
-                e.collab_receive(s.batch, true, &[]);
-            }
+            self.sync(a);
         }
         assert_eq!(self.a.doc_hash(), self.b.doc_hash());
         let blocks = self.a.blocks(0, self.a.block_count());
@@ -79,6 +83,36 @@ fn nothing_filled_into_an_image_outlives_it() {
     }
 }
 
+/// The delete and its undo arrive one after the other, over an edit of the
+/// image that has not been sent.
+#[test]
+fn an_image_deleted_and_brought_back_beside_an_edit_of_it_is_whole() {
+    let edits = [("wg-upload:1abc", "https://x.y/a.png"), ("shot", "My cat"), ("=10x20", "=5x10")];
+    let deletes = ["![shot](wg-upload:1abc =10x20)", "\u{fdd0}![shot](wg-upload:1abc =10x20)\u{fdd1}"];
+    for (from, to) in edits {
+        for (gone, apart) in deletes.iter().flat_map(|d| [(d, true), (d, false)]) {
+            let what = format!("{to:?} into {gone:?}, sent apart {apart}");
+            let mut n = Pair::new();
+            swap(&mut n.a, from, to, A);
+            swap(&mut n.b, gone, "", B);
+            // Sent together the two would cancel out, but for what is between.
+            n.b.begin_untracked();
+            swap(&mut n.b, "two", "2", B);
+            n.b.end_untracked();
+            if apart {
+                n.sync(false);
+            }
+            n.b.undo();
+            n.sync(false);
+            let left = DOC.replace('\n', "|").replace("two", "2");
+            assert_eq!(n.settle(true), left, "{what}");
+            // What the edit replaced is there already.
+            n.a.undo();
+            assert_eq!(n.settle(true), left, "{what}, undone");
+        }
+    }
+}
+
 /// Text typed inside a sentence somebody deletes is still kept.
 #[test]
 fn text_that_only_looks_like_part_of_an_image_is_kept() {
@@ -105,7 +139,10 @@ enum Op {
     Type(u8),
     Undo,
     Redo,
+    /// Both hear of everything.
     Sync,
+    /// This one hears of everything, the other only later.
+    Send,
 }
 
 fn op() -> impl Strategy<Value = (bool, Op)> {
@@ -117,7 +154,8 @@ fn op() -> impl Strategy<Value = (bool, Op)> {
         2 => any::<u8>().prop_map(Op::Type),
         3 => Just(Op::Undo),
         1 => Just(Op::Redo),
-        3 => Just(Op::Sync),
+        2 => Just(Op::Sync),
+        2 => Just(Op::Send),
     ];
     (any::<bool>(), op)
 }
@@ -136,9 +174,16 @@ proptest! {
     fn an_image_is_whole_or_gone(ops in prop::collection::vec(op(), 1..14)) {
         let mut n = Pair::new();
         for (a, op) in ops {
-            if let Op::Sync = op {
-                n.settle(a);
-                continue;
+            match op {
+                Op::Sync => {
+                    n.settle(a);
+                    continue;
+                }
+                Op::Send => {
+                    n.sync(a);
+                    continue;
+                }
+                _ => {}
             }
             let (e, author) = if a { (&mut n.a, A) } else { (&mut n.b, B) };
             let part = |open: &str, close: &str, to: String| {
@@ -174,7 +219,7 @@ proptest! {
                     e.redo();
                     None
                 }
-                Op::Sync => None,
+                Op::Sync | Op::Send => None,
             };
             if let Some((from, to, text)) = edit {
                 e.apply_edit(from, to, &text, author, 1.0, None);
@@ -186,6 +231,7 @@ proptest! {
         while let Some(from) = rest.find("![") {
             let end = rest[from..].find(')').filter(|end| rest[from..from + end].contains("]("));
             prop_assert!(end.is_some(), "{}", text);
+            prop_assert!(!rest.contains("![]") && !rest.contains("]()"), "{}", text);
             rest.replace_range(from..=from + end.unwrap_or_default(), "");
         }
         prop_assert!(!rest.contains(['!', '[', ']', '(', ')', '=', ':']) && !rest.contains("cat"), "{}", text);
