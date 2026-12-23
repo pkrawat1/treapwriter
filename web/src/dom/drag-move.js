@@ -46,20 +46,22 @@ export function deleteAtom(ctx, from, to) {
 const clipped = (leaf, from, to) => leaf.text.slice(Math.max(0, from - leaf.start), Math.max(0, Math.min(leaf.len, to - leaf.start)));
 
 // The marks of [from, to) that a clipboard leaves out, being of use in this
-// document only: the anchor of a comment, attributes of the host's.
-function ownMarks(index, from, to) {
+// document only: the anchor of a comment, attributes of the host's. While
+// `suggesting`, not who suggested the text, since the copy is the user's own
+// suggestion.
+function ownMarks(index, from, to, suggesting) {
   const runs = [];
   let text = '';
   for (const leaf of index.leavesIn(from, to)) {
-    const start = Math.max(from, leaf.start);
     let at = leaf.start;
     for (const [len, , , attrs] of leaf.spans) {
       const [a, b] = [Math.max(from, at), Math.min(to, at + len, endOf(leaf))];
-      const own = Object.entries(attrs ?? {}).filter(([key]) => !INLINE_ATTRS.includes(key));
-      if (b > a && own.length) runs.push({ at: text.length + a - start, len: b - a, own });
       at += len;
+      if (b <= a || (suggesting && attrs?.del)) continue;
+      const own = Object.entries(attrs ?? {}).filter(([key]) => !INLINE_ATTRS.includes(key) && !(suggesting && key === 'ins'));
+      if (own.length) runs.push({ at: text.length, len: b - a, own });
+      text += leaf.text.slice(a - leaf.start, b - leaf.start);
     }
-    text += clipped(leaf, from, to);
   }
   return { runs, text };
 }
@@ -80,6 +82,24 @@ function putMarks(ctx, from, to, { runs, text }) {
     }
     off += n;
   }
+}
+
+// Blocks as they are to who moves them: what is struck is left out, and what
+// others suggested is text like any other.
+function withoutStruck(blocks) {
+  return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.startsWith('del:')).map(({ sug, ...block }) => {
+    if (block.table) {
+      const { sug: own, ...table } = block.table;
+      return { ...block, table: { ...table, rows: table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: withoutStruck(cell.blocks) }))) } };
+    }
+    if (!block.inlines) return block;
+    const inlines = block.inlines.filter((run) => !run.attrs?.del).map((run) => {
+      if (!run.attrs?.ins) return run;
+      const { ins, ...attrs } = run.attrs;
+      return { ...run, attrs };
+    });
+    return { ...block, inlines };
+  });
 }
 
 class DragMove {
@@ -248,10 +268,12 @@ class DragMove {
     const { view } = this;
     const { index, editor } = view;
     // Read now, since a peer may have edited it since the drag began.
-    let ir = rangeToClipIR(index, from, to);
+    const suggesting = view._suggesting;
+    let ir = rangeToClipIR(index, from, to, { keepSuggestions: suggesting });
+    if (suggesting) ir = withoutStruck(ir);
     if (pastesAsPlain(index, at.pos)) ir = plainTextToIR(irToText(ir));
     if (!ir.length) return;
-    const marks = ownMarks(index, from, to);
+    const marks = ownMarks(index, from, to, suggesting);
     view.root.focus({ preventScroll: true });
     view.cells.drop();
     // The selection undo brings back.

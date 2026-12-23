@@ -4,6 +4,7 @@ could slip through untracked (IME, cell selections, the table menu, a
 virtualized document, a peer)."""
 from harness import test, eq, run, BASE
 from test_composition import cdp, comp, commit
+from test_images import drag, text_point
 from test_collab import open_collab, wait_converged
 
 # [text, 'ins:<author>' and/or 'del:<author>'] for each stretch of a leaf that
@@ -621,6 +622,40 @@ def accept_all_beside_a_peers_reject_settles_on_one_answer_each(ed):
     texts = page.evaluate("wgc.clients.get('bob').view.leaves.map((r) => r.text)")
     assert 'NEW' + first[4:] in texts, texts[:8]
     assert second in texts, texts[:8]
+
+
+def by(ed, author, prefix, off, n, key):
+    """`author` suggests adding or striking `n` units of a line."""
+    at = ed.leaf(prefix)['start'] + off
+    ed.js("""(a) => {
+      wg.editor.setMarkAttr(a.at, a.at + a.n, a.key, `s${a.key}:${a.author}:a`, a.author, Date.now());
+      wg.view.refresh();
+    }""", {'at': at, 'n': n, 'key': key, 'author': author})
+
+
+@test
+def text_another_author_suggested_is_mine_where_i_drag_it(ed):
+    fresh(ed, 'hello big old world', 'next paragraph')
+    me = ed.js('wg.view.authorId()')
+    other = me + 1
+    by(ed, other, 'hello', 6, 4, 'ins')
+    by(ed, other, 'hello', 10, 4, 'del')
+    before = runs(ed, 'hello')
+    eq(before, [['hello ', ], ['big ', f'ins:{other}'], ['old ', f'del:{other}'], ['world']])
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + r['len'])
+    # The first card makes the page narrower.
+    eq(len(cards(ed)), 2)
+    drag(ed, text_point(ed, 'hello', 16), text_point(ed, 'next', 5))
+    # What was struck stays behind: it is no text any more to who moves it.
+    eq(runs(ed, 'next'), [['next '], ['big world', f'ins:{me}'], ['paragraph']])
+    eq(runs(ed, 'hello')[1:3], [['big ', f'ins:{other}', f'del:{me}'], ['old ', f'del:{other}']])
+    ed.js("""(me) => {
+      wg.suggestions.refresh();
+      for (const s of wg.suggestions.list()) if (s.author === me) wg.suggestions.reject(s.id);
+    }""", me)
+    eq(runs(ed, 'next'), [['next paragraph']])
+    eq(runs(ed, 'hello'), before)
 
 
 if __name__ == '__main__':
