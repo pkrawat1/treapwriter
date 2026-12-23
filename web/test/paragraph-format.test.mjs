@@ -228,6 +228,10 @@ for (const { name, WgEditor } of backends) {
         setCaret(pos) {
           t.pos = pos;
         },
+        command(fn) {
+          t.pos = fn(ctx, t.pos, t.pos).head;
+          return true;
+        },
         leaf,
         type(str) {
           let sticky = -1;

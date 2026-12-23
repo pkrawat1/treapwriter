@@ -4,6 +4,7 @@
 // and Backspace right after brings them back. The view already keeps input
 // rules out of code blocks and inline code.
 import { withUndoGroup } from '../undo-group.js';
+import { insertText } from '../dom/commands.js';
 
 // A quote opens at the start of a line, after a space, a bracket, a dash or
 // another opening quote, and closes anywhere else.
@@ -41,19 +42,19 @@ function replace(view, from, to, typed, text) {
     view._ruleBefore = null;
     return;
   }
-  const end = from + typed.length;
-  withUndoGroup(editor, () => {
-    editor.applyEdit(from, end, text, view.authorId?.() ?? 0, Date.now(), editor.marksAt(from + 1), editor.markAttrsAt(from + 1));
-  });
-  view.setCaret(to - typed.length + text.length);
-  view.refresh();
-  view.notifyChange('edit');
+  view.command((ctx) => withUndoGroup(editor, () => {
+    const len = editor.len();
+    insertText(ctx, from, from + typed.length, text, editor.marksAt(from + 1), editor.markAttrsAt(from + 1));
+    const caret = to + editor.len() - len;
+    return { anchor: caret, head: caret };
+  }), 'edit');
 }
 
 // `enabled` may be flipped at any time, from a settings switch.
 export function typographyRules({ enabled = true } = {}) {
   const rules = RULES.map(([regex, replacement]) => ({
     regex,
+    suggests: true,
     apply: (view, match, from, to) => replace(view, from, to, match[1], replacement(match[1])),
   }));
   return {

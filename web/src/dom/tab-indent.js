@@ -6,7 +6,9 @@
 // commands.js it takes a ctx and model positions only.
 import { withUndoGroup } from '../undo-group.js';
 import { CODE, SOFT_BREAK } from './model.js';
+import { insertText, deleteRange } from './commands.js';
 import { changeIndent } from './format-commands.js';
+import { oneSuggestion } from './suggest.js';
 
 const endOf = (row) => row.start + row.len;
 
@@ -18,16 +20,28 @@ export function spansBlocks(index, from, to) {
   return Boolean(a && b && a.idx !== b.idx);
 }
 
-// Starts of the lines of code leaf `row` that [from, to) selects. A soft
-// break starts a new line inside the leaf. A line the range only reaches
-// the start of is not selected, as for whole blocks below.
+// Starts of the lines of code leaf `row` that [from, to) selects, each with
+// the line's text. A soft break starts a new line inside the leaf. A line
+// the range only reaches the start of is not selected, as for whole blocks
+// below. What is suggested for deletion at the start of a line is no longer
+// part of it, so a second Shift+Tab takes the next tab.
 function selectedLineStarts(row, from, to) {
+  const struck = [];
+  let end = 0;
+  for (const [len, , , attrs] of row.spans) {
+    if (attrs?.del) struck.push([end, end + len]);
+    end += len;
+  }
   const out = [];
   let ls = 0;
   for (;;) {
     const br = row.text.indexOf(SOFT_BREAK, ls);
     const le = br < 0 ? row.len : br;
-    if (row.start + le >= from && row.start + ls < to) out.push([row.start + ls, row.text.slice(ls, le)]);
+    if (row.start + le >= from && row.start + ls < to) {
+      let at = ls;
+      for (const [a, b] of struck) if (a <= at && b > at) at = Math.min(b, le);
+      out.push([row.start + at, row.text.slice(at, le)]);
+    }
     if (br < 0) return out;
     ls = br + 1;
   }
@@ -56,19 +70,23 @@ export function tabIndent(ctx, anchor, head, delta) {
     }
   }
   let changed = tabs.length > 0;
+  const { editor } = ctx;
+  const grew = [];
+  const one = oneSuggestion(ctx);
   withUndoGroup(ctx.editor, () => {
     // Indent levels first: they move no text, so every position above
     // still holds. Then the tabs from the last line up, for the same reason.
     for (const [a, b] of runs) changed = changeIndent({ ...ctx, whole: true }, a, b, delta) || changed;
     for (let i = tabs.length - 1; i >= 0; i--) {
-      if (delta > 0) ctx.editor.applyEdit(tabs[i], tabs[i], '\t', ctx.author, ctx.now(), -1);
-      else ctx.editor.applyEdit(tabs[i], tabs[i] + 1, '', ctx.author, ctx.now());
+      const len = editor.len();
+      if (delta > 0) insertText(one, tabs[i], tabs[i], '\t');
+      else deleteRange(one, tabs[i], tabs[i] + 1);
+      grew[i] = editor.len() - len;
     }
   });
   if (!changed) return null;
   // A selection end at a line's start stays there, so the selection still
   // covers the whole line after an indent.
-  const shift = delta > 0 ? 1 : -1;
-  const moved = (pos) => pos + shift * tabs.filter((at) => at < pos).length;
+  const moved = (pos) => tabs.reduce((p, at, i) => (at < pos ? p + grew[i] : p), pos);
   return { anchor: moved(anchor), head: moved(head) };
 }

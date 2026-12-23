@@ -64,6 +64,11 @@ export interface Decoration {
 /** Runs when the text before the caret, from the start of its block, ends in a match after typing. */
 export interface InputRule {
   regex: RegExp;
+  /**
+   * The rule runs in suggest mode too, because it changes text only through
+   * a command. Without it the rule waits for edit mode.
+   */
+  suggests?: boolean;
   /** `from` to `to` is the matched text. */
   apply(view: DomView, match: RegExpExecArray, from: number, to: number): void;
 }

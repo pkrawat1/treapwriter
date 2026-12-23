@@ -7,7 +7,12 @@
 // included). Blocks are separated by the wasm core's sentinels or the mock's
 // '\n', and no match may contain one, which is what keeps a match inside one
 // block.
+//
+// Text suggested for deletion is searched past, as the word count leaves it
+// out: it is no longer part of what the document says, and a suggested
+// replacement would otherwise find the word it has just struck again.
 import { withUndoGroup } from '../undo-group.js';
+import { insertText } from './commands.js';
 import { PARAGRAPH, atomOf } from './model.js';
 import { NEVER, drain } from './sliced.js';
 
@@ -23,6 +28,11 @@ export function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// The keyboard has the straight quotes only, and what was typed with them is
+// in the document as curly ones, so either finds both (Word, Docs).
+const QUOTES = [/['\u2018\u2019]/g, /["\u201c\u201d]/g];
+const anyQuote = (body) => QUOTES.reduce((s, re) => s.replace(re, re.source), body);
+
 // Builds the matcher. A bad pattern comes back as `error` so the bar can show
 // it instead of throwing. The `u` flag gives `\p{L}` for whole-word checks
 // but rejects some legal non-unicode patterns (`\-`), so the second attempt
@@ -30,7 +40,7 @@ export function escapeRegex(s) {
 export function compileQuery(query, { matchCase = false, wholeWord = false, regex = false } = {}) {
   if (!query) return { re: null, error: null, regex };
   if (!regex && SEP_RE.test(query)) return { re: null, error: null, regex, never: true };
-  const body = regex ? query : escapeRegex(query);
+  const body = regex ? query : anyQuote(escapeRegex(query));
   let error = null;
   for (const u of ['u', '']) {
     try {
@@ -98,11 +108,59 @@ export function atomRanges(raw) {
 }
 
 // The document's text at one moment, plus what is derived from it once.
+// `struck` are the stretches to leave out, as struckRanges() gives them:
+// `raw` is the text without them, and docPos() and rawPos() go between the
+// two.
 export class Snapshot {
-  constructor(editor) {
+  constructor(editor, struck = []) {
     this.len = editor.len();
-    this.raw = editor.text(0, this.len);
+    this.full = editor.text(0, this.len);
+    this.raw = this.full;
+    this.struck = struck;
     this._atoms = null;
+    if (!struck.length) return;
+    let at = 0;
+    let gone = 0;
+    const kept = [];
+    // Where each stretch would be in `raw`.
+    this._cuts = struck.map(([a, b]) => {
+      kept.push(this.full.slice(at, a));
+      at = b;
+      gone += b - a;
+      return b - gone;
+    });
+    this.raw = kept.join('') + this.full.slice(at);
+    this._ends = struck.map(([, b]) => b);
+  }
+
+  // The model position of the character at `i` of `raw`.
+  docPos(i) {
+    if (!this.struck.length) return i;
+    const next = lowerBound(this._cuts, i + 1);
+    const n = (next < 0 ? this._cuts.length : next) - 1;
+    return n < 0 ? i : i - this._cuts[n] + this._ends[n];
+  }
+
+  // Of a character that is not struck.
+  rawPos(pos) {
+    if (!this.struck.length) return pos;
+    const next = lowerBound(this._ends, pos + 1);
+    const n = (next < 0 ? this._ends.length : next) - 1;
+    return n < 0 ? pos : pos - this._ends[n] + this._cuts[n];
+  }
+
+  // The stretches of [from, to) that are not struck.
+  live(from, to) {
+    const out = [];
+    let at = from;
+    let n = this.struck.length ? lowerBound(this._ends, from + 1) : -1;
+    for (; n >= 0 && this.struck[n]?.[0] < to; n++) {
+      const [a, b] = this.struck[n];
+      if (a > at) out.push([at, a]);
+      at = b;
+    }
+    if (at < to) out.push([at, to]);
+    return out;
   }
 
   get atoms() {
@@ -121,7 +179,7 @@ export function* searchGen(snapshot, compiled, { limit = MAX_MATCHES, template =
   const expands = Boolean(compiled.regex && template !== null && template.includes('$'));
   const repl = expands ? [] : null;
   let truncated = false;
-  if (!re) return { starts, ends, repl, truncated };
+  if (!re) return { starts, ends, repl, truncated, snapshot };
   const { raw } = snapshot;
   const atoms = snapshot.atoms;
   let ai = 0;
@@ -136,8 +194,8 @@ export function* searchGen(snapshot, compiled, { limit = MAX_MATCHES, template =
       truncated = true;
       return false;
     }
-    starts.push(s);
-    ends.push(s + m[0].length);
+    starts.push(snapshot.docPos(s));
+    ends.push(snapshot.docPos(s + m[0].length - 1) + 1);
     if (repl) repl.push(expandTemplate(template, m));
     return true;
   };
@@ -152,7 +210,7 @@ export function* searchGen(snapshot, compiled, { limit = MAX_MATCHES, template =
       else if (!add(m, 0)) break;
       if ((++tick & 1023) === 0 && pacer.due()) yield;
     }
-    return { starts, ends, repl, truncated };
+    return { starts, ends, repl, truncated, snapshot };
   }
   // A user pattern can match `\s` or `[^x]` across a separator, so it
   // runs on each block's text alone.
@@ -174,19 +232,20 @@ export function* searchGen(snapshot, compiled, { limit = MAX_MATCHES, template =
     from = end + 1;
     if ((++tick & 255) === 0 && pacer.due()) yield;
   }
-  return { starts, ends, repl, truncated };
+  return { starts, ends, repl, truncated, snapshot };
 }
 
 export function findAll(editor, query, opts = {}, searchOpts = {}) {
   return drain(searchGen(new Snapshot(editor), compileQuery(query, opts), searchOpts));
 }
 
-// The match starting exactly at `start`, with its replacement text. A fresh
+// The match starting exactly at model position `start`, with its replacement text. A fresh
 // exec from `start` finds the same match the scan did, because a regex match
 // depends only on the text and the index it starts at.
 export function replacementAt(snapshot, compiled, start, template) {
   const { re, regex } = compiled;
   if (!regex || !template.includes('$')) return template;
+  start = snapshot.rawPos(start);
   const segFrom = segmentStart(snapshot.raw, start);
   const seg = snapshot.raw.slice(segFrom, segmentEnd(snapshot.raw, start));
   re.lastIndex = start - segFrom;
@@ -197,18 +256,28 @@ export function replacementAt(snapshot, compiled, start, template) {
 // The replacement keeps the formatting of the text it replaces: marks and
 // valued marks come from the match's first character, not from whatever
 // sits left of the match, which is what a plain applyEdit would inherit.
-export function replaceRange(editor, from, to, text, author, time) {
+// In suggest mode the match is struck and the new text suggested. `snapshot`
+// knows what in it somebody else suggested to delete, which stays. Returns
+// the position after the new text.
+export function replaceRange(ctx, from, to, text, snapshot = null) {
+  const { editor } = ctx;
   const marks = typeof editor.marksAt === 'function' ? editor.marksAt(from + 1) : -1;
   const attrs = typeof editor.markAttrsAt === 'function' ? editor.markAttrsAt(from + 1) : undefined;
-  editor.applyEdit(from, to, text, author, time, marks, attrs);
+  if (ctx.suggest) return insertText(ctx, from, to, text, marks, attrs)?.head ?? to;
+  const [first, ...rest] = snapshot?.live(from, to) ?? [[from, to]];
+  withUndoGroup(editor, () => {
+    for (const [a, b] of rest.reverse()) editor.applyEdit(a, b, '', ctx.author, ctx.now());
+    editor.applyEdit(first[0], first[1], text, ctx.author, ctx.now(), marks, attrs);
+  });
+  return first[0] + text.length;
 }
 
-// Maps a position through a replace-all: a position inside a replaced match
-// lands at the start of its replacement.
-function mapThrough(starts, ends, lens, pos) {
+// Maps a position through a replace-all, where each match made the document
+// `grew` units longer: a position inside a replaced match lands at its start.
+function mapThrough(starts, ends, grew, pos) {
   let delta = 0;
   for (let i = 0; i < starts.length; i++) {
-    if (ends[i] <= pos) delta += lens[i] - (ends[i] - starts[i]);
+    if (ends[i] <= pos) delta += grew[i];
     else {
       if (starts[i] < pos) return starts[i] + delta;
       break;
@@ -224,15 +293,18 @@ export function replaceMatches(ctx, res, template, sel) {
   const n = res.starts.length;
   if (!n) return null;
   const time = ctx.now();
-  const lens = new Array(n);
+  ctx = { ...ctx, now: () => time };
+  const grew = new Array(n);
   withUndoGroup(editor, () => {
+    let len = editor.len();
     for (let i = n - 1; i >= 0; i--) {
-      const text = res.repl ? res.repl[i] : template;
-      lens[i] = text.length;
-      replaceRange(editor, res.starts[i], res.ends[i], text, ctx.author, time);
+      replaceRange(ctx, res.starts[i], res.ends[i], res.repl ? res.repl[i] : template, res.snapshot);
+      const now = editor.len();
+      grew[i] = now - len;
+      len = now;
     }
   });
-  const map = (p) => mapThrough(res.starts, res.ends, lens, p);
+  const map = (p) => mapThrough(res.starts, res.ends, grew, p);
   return { anchor: map(sel.anchor), head: map(sel.head) };
 }
 

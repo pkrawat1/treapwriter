@@ -5,7 +5,7 @@
 // true when it changed the document; the view keeps the selection.
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, CODE, isListKind } from './model.js';
-import { selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
+import { insertText, selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import { TASK, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
 import { directionOf } from '../text-direction.js';
@@ -151,10 +151,7 @@ export function linkAt(index, pos) {
 // Inserts `text` at `pos` as a link, keeping the colour and the like that
 // typing there would get. Returns the position after it.
 export function insertLinkedText(ctx, pos, text, href, marks = -1) {
-  const attrs = { ...ctx.editor.markAttrsAt(pos), link: href };
-  const before = ctx.editor.len();
-  ctx.editor.applyEdit(pos, pos, text, ctx.author, ctx.now(), marks, attrs);
-  return pos + (ctx.editor.len() - before);
+  return insertText(ctx, pos, pos, text, marks, { ...ctx.editor.markAttrsAt(pos), link: href }).head;
 }
 
 // Turns the URL ending at `pos` into a link, as a space or Enter after one

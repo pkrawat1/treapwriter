@@ -14,19 +14,38 @@ function marksIn(leaf, a, b) {
   return bits;
 }
 
+// The text of `leaf` before `off` without what is suggested for deletion.
+function liveText(leaf, off) {
+  let text = '';
+  let end = 0;
+  for (const [len, , , attrs] of leaf.spans) {
+    if (end >= off) break;
+    if (!attrs?.del) text += leaf.text.slice(end, Math.min(off, end + len));
+    end += len;
+  }
+  return text;
+}
+
 // The first rule, in plugin order, whose match ends exactly at offset `off`
 // of `leaf`, as {rule, match, from, to} in model positions, or null. A match
 // that rulesAllowed refuses is passed over, so a shorter match of a later
-// rule can still win.
-export function findInputRule(plugins, leaf, off) {
+// rule can still win. In suggest mode only a rule that says it `suggests`
+// what it changes runs. Such a rule reads the line without what is struck in
+// it: a quote typed over a word opens as it would with the word gone.
+export function findInputRule(plugins, leaf, off, suggesting = false) {
   if (!rulesAllowed(leaf)) return null;
-  const text = leaf.text.slice(0, off);
+  const all = leaf.text.slice(0, off);
+  const live = liveText(leaf, off);
   for (const plugin of plugins) {
     for (const rule of plugin.inputRules ?? []) {
+      if (suggesting && !rule.suggests) continue;
+      const text = rule.suggests ? live : all;
       const match = rule.regex.exec(text);
       if (!match || match.index + match[0].length !== text.length) continue;
-      if (!rulesAllowed(leaf, marksIn(leaf, match.index, text.length))) continue;
-      return { rule, match, from: leaf.start + match.index, to: leaf.start + text.length };
+      const at = off - match[0].length;
+      if (text !== all && !all.endsWith(match[0])) continue;
+      if (!rulesAllowed(leaf, marksIn(leaf, at, off))) continue;
+      return { rule, match, from: leaf.start + at, to: leaf.start + off };
     }
   }
   return null;

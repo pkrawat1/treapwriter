@@ -83,7 +83,7 @@ import { insertText } from '/web/src/index.js';
 const words = {
   name: 'words',
   keymap: { 'Mod-Shift-Alt-w': (view) => view.command((ctx, from, to) => insertText(ctx, from, to, 'word')) },
-  inputRules: [{ regex: /->$/, apply: (view, match, from, to) => view.command((ctx) => insertText(ctx, from, to, '→')) }],
+  inputRules: [{ regex: /->$/, suggests: true, apply: (view, match, from, to) => view.command((ctx) => insertText(ctx, from, to, '→')) }],
   highlights: { todo: 'background-color: #fff3a3' },
   decorate: (view, { from, to }) => view.textBlocks(from, to).flatMap(({ text, pos }) =>
     [...text.matchAll(/TODO/g)].map((m) => ({ from: pos + m.index, to: pos + m.index + 4, name: 'todo' }))),

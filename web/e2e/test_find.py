@@ -65,6 +65,18 @@ def mod_f_opens_the_bar_and_highlights_every_match(ed):
 
 
 @test
+def straight_quotes_find_the_curly_ones_typing_makes(ed):
+    ed.open()
+    ed.js("wg.editor.load('', 0); wg.view.refresh(); wg.view.focus(); wg.view.setCaret(wg.view.index.firstLeaf().start)")
+    ed.type('it\'s "fine" today')
+    eq(ed.texts(), ['it\u2019s \u201cfine\u201d today'])
+    for query, found in (("it's", 'it\u2019s'), ('"fine"', '\u201cfine\u201d'), ('it\u2019s', 'it\u2019s')):
+        open_find(ed, query)
+        eq((label(ed), highlighted(ed, 'find-current')), ('1 of 1', [found]))
+        ed.press('Escape')
+
+
+@test
 def browser_find_shortcut_is_taken_and_the_bar_reopens(ed):
     ed.open()
     open_find(ed, 'bold')

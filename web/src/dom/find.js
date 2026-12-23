@@ -7,6 +7,7 @@
 import { keyCombos } from './keymap.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
+import { scanSuggestions, struckRanges, suggestionIndexFor } from './suggest.js';
 import { Highlights } from './decorations.js';
 import { Pacer, runSliced, drain } from './sliced.js';
 import {
@@ -174,6 +175,7 @@ export class FindBar {
       destroy: () => this._unbind(),
     });
     this._syncReadOnly();
+    this._suggested = suggestionIndexFor(view.editor);
     this._docVersion++;
     if (this.isOpen) this._runSearch({ reveal: false });
     return this;
@@ -196,6 +198,8 @@ export class FindBar {
     for (const remove of this._hooks) remove();
     this._hooks = [];
     this._cancel();
+    this._research?.();
+    this._research = null;
     this._clearHighlights();
     this.view = null;
   }
@@ -365,10 +369,24 @@ export class FindBar {
   _snapshot() {
     const len = this.view.editor.len();
     if (!this._snap || this._snapVersion !== this._docVersion || this._snap.len !== len) {
-      this._snap = new Snapshot(this.view.editor);
+      this._snap = new Snapshot(this.view.editor, this._struck());
       this._snapVersion = this._docVersion;
     }
     return this._snap;
+  }
+
+  // What is suggested for deletion. While a long document is still being
+  // read for suggestions nothing is, and the search runs again after that.
+  _struck() {
+    const index = this._suggested;
+    if (!index.update() && !this._research) {
+      this._research = index.listen(() => {
+        this._research?.();
+        this._research = null;
+        if (this.view) this._onDocChange();
+      });
+    }
+    return struckRanges(index.entries);
   }
 
   _runSearch({ reveal = false } = {}) {
@@ -450,7 +468,7 @@ export class FindBar {
     const snap = this._snap;
     // The snapshot predates any edit the view made behind the bar's back,
     // so confirm the match is still there before replacing it.
-    if (view.editor.text(s, e) !== snap.raw.slice(s, e)) {
+    if (view.editor.text(s, e) !== snap.full.slice(s, e)) {
       this._docVersion++;
       this._runSearch({ reveal: true });
       return false;
@@ -458,11 +476,9 @@ export class FindBar {
     const text = replacementAt(snap, this._compiled, s, this.replaceInput.value);
     const focused = this.doc.activeElement;
     view.command((ctx) => {
-      replaceRange(ctx.editor, s, e, text, ctx.author, ctx.now());
-      const p = s + text.length;
-      return { anchor: p, head: p };
+      this._origin = replaceRange(ctx, s, e, text, snap);
+      return { anchor: this._origin, head: this._origin };
     }, 'replace');
-    this._origin = s + text.length;
     this._docVersion++;
     this._notice = '';
     this._runSearch({ reveal: true });
@@ -477,7 +493,8 @@ export class FindBar {
     if (!view || !compiled?.re) return 0;
     const template = this.replaceInput.value;
     const t0 = performance.now();
-    const res = drain(searchGen(new Snapshot(view.editor), compiled, { limit: Infinity, template }));
+    const struck = this._suggested.update() ? this._suggested.entries : scanSuggestions(view.editor);
+    const res = drain(searchGen(new Snapshot(view.editor, struckRanges(struck)), compiled, { limit: Infinity, template }));
     const n = res.starts.length;
     if (!n) return 0;
     const focused = this.doc.activeElement;

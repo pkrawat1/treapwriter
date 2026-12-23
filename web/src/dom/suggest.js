@@ -67,6 +67,14 @@ function mint(ctx) {
   return `${newId()}:${author}:${Math.max(0, Math.floor(time)).toString(36)}`;
 }
 
+// `ctx` for a command that changes several places at once, all of which
+// make one suggestion.
+export function oneSuggestion(ctx) {
+  if (!ctx.suggest) return ctx;
+  const id = (ctx.suggest.newId ?? newSuggestionId)();
+  return { ...ctx, suggest: { ...ctx.suggest, newId: () => id } };
+}
+
 function attrsAtOff(leaf, off) {
   if (!leaf || leaf.atom || off < 0 || off >= leaf.len) return null;
   let end = 0;

@@ -1306,12 +1306,11 @@ export class DomView {
   // --- input rules (markdown shortcuts from the plugin layer)
 
   _runInputRules() {
-    // The host's onChange for the typed text may have locked the view. A
-    // rule rewrites what was typed, which a suggestion must not do.
-    if (!this._canEdit() || this._suggesting || this.sel.anchor !== this.sel.head) return;
+    // The host's onChange for the typed text may have locked the view.
+    if (!this._canEdit() || this.sel.anchor !== this.sel.head) return;
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf) return;
-    const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start);
+    const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start, this._suggesting);
     if (!hit) return;
     // Text typed after a converted **bold** run is plain again, as in
     // ProseMirror's and CKEditor's autoformat.

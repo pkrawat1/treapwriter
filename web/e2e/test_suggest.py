@@ -345,6 +345,37 @@ def a_cell_selection_and_an_open_table_menu_stay_tracked_when_the_mode_turns_on(
 
 
 @test
+def replacing_a_new_link_and_corrected_quotes_are_suggestions(ed):
+    fresh(ed, 'one alpha two alpha', 'last line')
+    ed.press('Mod+f')
+    ed.page.fill('.wg-find-input', 'alpha')
+    ed.page.click('.wg-find-toggle')
+    ed.page.fill('.wg-find-replace', 'beta')
+    ed.page.click('.wg-find-replace-one')
+    eq(runs(ed, 'one'), [['one '], ['alpha', 'del:1'], ['beta', 'ins:1'], [' two alpha']])
+    # The word just struck is not found again.
+    eq(ed.page.inner_text('.wg-find-count'), '1 of 1')
+    ed.page.click('.wg-find-replace-all')
+    eq(runs(ed, 'one'), [['one '], ['alpha', 'del:1'], ['beta', 'ins:1'], [' two '], ['alpha', 'del:1'], ['beta', 'ins:1']])
+    ed.press('Escape')
+
+    ed.caret('last', 5)
+    ed.press('Mod+k')
+    ed.page.fill('.wg-link-text', 'site ')
+    ed.page.fill('.wg-link-url', 'https://a.test')
+    ed.page.press('.wg-link-url', 'Enter')
+    eq(runs(ed, 'last'), [['last '], ['site ', 'ins:1'], ['line']])
+
+    ed.caret('last', 0)
+    ed.type('"so" --')
+    eq(runs(ed, '\u201cso')[0], ['\u201cso\u201d \u2013', 'ins:1'])
+    ed.press('Backspace')
+    eq(runs(ed, '\u201cso')[0], ['\u201cso\u201d --', 'ins:1'])
+    ed.js('wg.suggestions.rejectAll()')
+    eq(ed.texts(), ['one alpha two alpha', 'last line'])
+
+
+@test
 def a_host_edit_is_applied_directly_and_survives_a_reject(ed):
     fresh(ed, 'hello world')
     ed.caret('hello', 5)

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
-import { ModelIndex, fetchRows, runsFromSpans, SOFT_BREAK } from '../src/dom/model.js';
+import { CODE, ModelIndex, fetchRows, runsFromSpans, SOFT_BREAK } from '../src/dom/model.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, insertTableAt, pasteBlocks,
   insertParagraphBeside,
@@ -20,6 +20,15 @@ import { documentIR } from '../src/export/doc-io.js';
 import { parseHtml } from './html-parse.mjs';
 import { NEVER } from '../src/dom/sliced.js';
 import { SAMPLE_IMAGE_LINE } from '../src/plugins/image-widget.js';
+import { markdownInputRules } from '../src/plugins/markdown-input-rules.js';
+import { typographyRules } from '../src/plugins/typography-rules.js';
+import { findInputRule } from '../src/dom/input-rules.js';
+import { tabIndent } from '../src/dom/tab-indent.js';
+import { insertLinkedText } from '../src/dom/format-commands.js';
+import { drain } from '../src/dom/sliced.js';
+import {
+  Snapshot, compileQuery, findAll, replaceMatches, replaceRange, replacementAt, searchGen,
+} from '../src/dom/find-core.js';
 import { graphemeStops } from '../src/dom/commands.js';
 
 const H1 = 1;
@@ -623,6 +632,100 @@ for (const { name, WgEditor } of backends) {
     deleteBackward(s.edit(), s.at(2));
     deleteRange(s.edit(), s.at(0), s.at(1));
     assert.deepEqual(says(s), [['twoth', null], ['ree', 'split:t0']]);
+  });
+
+  const V = (id, who = 2) => `${id}:${who}:1`;
+  // What Reject all and Accept all make of the document.
+  const answers = (s) => [rejectAll, acceptAll].map((answer) => {
+    const copy = new WgEditor();
+    copy.fromJSON(s.editor.toJSON());
+    answer({ editor: copy, index: new ModelIndex(copy), author: 9, now: () => 0 });
+    return fetchRows(copy, 0, copy.blockCount()).filter((r) => r.leaf).map((r) => r.text);
+  });
+
+  test(`${name}: Replace strikes the old word and suggests the new one`, () => {
+    const s = setup(WgEditor, 'one alpha two alpha\nalpha');
+    const before = s.doc();
+    const res = findAll(s.editor, 'alpha');
+    const sel = replaceMatches(s.sug(), res, 'beta', { anchor: s.at(0, 12), head: s.end(1) });
+    assert.deepEqual(marked(s.leaves()[0]), [['one '], ['alpha', 'del:t2'], ['beta', 'ins:t2'], [' two '], ['alpha', 'del:t1'], ['beta', 'ins:t1']]);
+    assert.deepEqual(sel, { anchor: s.at(0, 16), head: s.end(1) });
+    assert.deepEqual(answers(s), [['one alpha two alpha', 'alpha'], ['one beta two beta', 'beta']]);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), before);
+    const caret = replaceRange(s.sug(), s.at(0, 4), s.at(0, 9), 'x');
+    assert.equal(caret, s.at(0, 10));
+    replaceRange(s.sug(), s.at(1), s.end(1), '');
+    assert.deepEqual(answers(s), [['one alpha two alpha', 'alpha'], ['one x two alpha', '']]);
+  });
+
+  test(`${name}: Find passes over struck text, and replacing around it leaves it for whoever answers`, () => {
+    const s = setup(WgEditor, 'one alpha two alphXa\nend');
+    s.editor.setMarkAttr(s.at(0, 4), s.at(0, 9), 'del', V('a'), 2, 0);
+    s.editor.setMarkAttr(s.at(0, 18), s.at(0, 19), 'del', V('b'), 2, 0);
+    const search = (query, opts) => drain(searchGen(new Snapshot(s.editor, struckRanges(scanSuggestions(s.editor))), compileQuery(query, opts), { template: '<$&>' }));
+    const res = search('alpha');
+    assert.deepEqual([res.starts, res.ends], [[s.at(0, 14)], [s.end(0)]]);
+    assert.deepEqual(search('one  two').starts, [s.at(0)]);
+    assert.deepEqual(search('d$', { regex: true }).starts, [s.at(1, 2)]);
+    const snap = res.snapshot;
+    for (let i = 0; i < snap.raw.length; i++) assert.deepEqual([snap.rawPos(snap.docPos(i)), snap.full[snap.docPos(i)]], [i, snap.raw[i]]);
+    assert.equal(replacementAt(snap, compileQuery('a(l)', { regex: true }), s.at(0, 14), '$1'), 'l');
+    const copy = setup(WgEditor, 'x');
+    copy.editor.fromJSON(s.editor.toJSON());
+    // In edit mode the word changes for good, whatever the answer is.
+    replaceMatches(s.edit(), res, 'beta', { anchor: 0, head: 0 });
+    assert.deepEqual(answers(s), [['one alpha two betaX', 'end'], ['one  two beta', 'end']]);
+    replaceMatches(copy.sug(), res, 'beta', { anchor: 0, head: 0 });
+    assert.deepEqual(answers(copy), [['one alpha two alphXa', 'end'], ['one  two beta', 'end']]);
+  });
+
+  test(`${name}: new text for a link is suggested, an address on text that is there is not`, () => {
+    const s = setup(WgEditor, 'see here');
+    const end = insertLinkedText(s.sug(), s.at(0, 4), 'site', 'https://a.test/');
+    assert.equal(end, s.at(0, 8));
+    assert.deepEqual(formats(s.leaves()[0]).map(([text, , attrs]) => [text, attrs.link ?? null, Boolean(attrs.ins)]),
+      [['see ', null, false], ['site', 'https://a.test/', true], ['here', null, false]]);
+    assert.deepEqual(answers(s), [['see here'], ['see sitehere']]);
+  });
+
+  test(`${name}: Tab and Shift+Tab over lines of code are one suggestion`, () => {
+    const s = setup(WgEditor, 'a\n\tb\n\nc');
+    s.editor.setBlockKind(s.at(0), s.at(3), CODE, 1, 0);
+    const before = s.doc();
+    const sel = tabIndent(s.sug(), s.at(0), s.end(3), 1);
+    assert.deepEqual(sel, { anchor: s.at(0), head: s.end(3) });
+    assert.equal(s.sugs().size, 1);
+    assert.deepEqual(answers(s), [['a', '\tb', '', 'c'], ['\ta', '\t\tb', '', '\tc']]);
+    // The tabs just suggested go, then the one that was there is struck, and
+    // after that there is none left to take.
+    tabIndent(s.sug(), s.at(0), s.end(3), -1);
+    assert.deepEqual(s.doc(), before);
+    assert.deepEqual(tabIndent(s.sug(), s.at(0), s.end(3), -1), { anchor: s.at(0), head: s.end(3) });
+    assert.deepEqual(answers(s), [['a', '\tb', '', 'c'], ['a', 'b', '', 'c']]);
+    assert.equal(tabIndent(s.sug(), s.at(0), s.end(3), -1), null);
+  });
+
+  test(`${name}: quotes, dashes and fractions are corrected in suggest mode, as suggestions`, () => {
+    const s = setup(WgEditor, 'the 1/ word');
+    const shortcuts = [markdownInputRules, typographyRules()];
+    const type = (pos, str) => {
+      for (const ch of str) {
+        pos = insertText(s.sug(), pos, pos, ch).head;
+        const row = s.index.leafAt(pos);
+        const hit = findInputRule(shortcuts, row, pos - row.start, true);
+        hit?.rule.apply({ editor: s.editor, index: s.index, command: (fn) => (pos = fn(s.sug()).head) }, hit.match, hit.from, hit.to);
+      }
+      return pos;
+    };
+    // Over a word: the quote opens as if the word were gone.
+    deleteRange(s.sug(), s.at(0, 7), s.at(0, 11));
+    type(s.at(0, 11), '"a" -- **b** ');
+    assert.deepEqual(answers(s), [['the 1/ word'], ['the 1/ \u201ca\u201d \u2013 **b** ']]);
+    // Part of what a rule replaces was there before.
+    const caret = type(s.at(0, 6), '2 ');
+    assert.deepEqual(answers(s), [['the 1/ word'], ['the \u00bd  \u201ca\u201d \u2013 **b** ']]);
+    assert.equal(s.leaves()[0].text.slice(0, caret - s.at(0)), 'the 1/\u00bd ');
   });
 
   test(`${name}: edit mode never hands a suggested deletion on to typed text`, () => {
