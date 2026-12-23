@@ -514,7 +514,7 @@ class Page:
               if (typeof value === 'function') value = value(JSON.parse(arg));
               value = await value;
               if (value instanceof Node || value === window) return undefined;
-              return JSON.stringify(value);
+              return JSON.stringify(value, (_, v) => (v instanceof Node ? undefined : v));
             }''',
             'arguments': [{'type': 'string', 'value': expr}, {'type': 'string', 'value': json.dumps(arg)}],
             'target': {'context': self.id}, 'awaitPromise': True})

@@ -164,18 +164,34 @@ def top_of_leaf(ed, idx):
     return ed.js("(i) => wg.view.leaves.find((l) => l.idx === i)?.el.getBoundingClientRect().top", idx)
 
 
+def wheel(ed, dy, ticks):
+    # The mock core walks the whole document for each tick, which in Firefox
+    # leaves the page seconds behind the wheel.
+    ed.js("""(() => {
+      window.wheeled = 0;
+      window.wheelCount ??= addEventListener('wheel', (e) => { window.wheeled += e.deltaY; }, { passive: true, capture: true }) ?? true;
+    })()""")
+    for _ in range(ticks):
+        ed.page.mouse.wheel(0, dy)
+        ed.page.wait_for_timeout(30)
+    ed.page.wait_for_function(f'Math.abs(window.wheeled - {dy * ticks}) < 1', timeout=20000)
+    still = 0
+    while still < 4:
+        top = top_of(ed)
+        ed.page.wait_for_timeout(250)
+        still = still + 1 if top_of(ed) == top else 0
+
+
 @test
 def the_wheel_moves_a_big_document_by_exactly_its_ticks(ed):
     to_middle(ed)
     start = top_of(ed)
-    ed.page.mouse.wheel(0, 120)
+    wheel(ed, 120, 1)
     ed.page.wait_for_timeout(2000)
     one = top_of(ed) - start
     assert abs(one - 120) <= 2, one
     start = top_of(ed)
-    for _ in range(10):
-        ed.page.mouse.wheel(0, 120)
-        ed.page.wait_for_timeout(30)
+    wheel(ed, 120, 10)
     ed.page.wait_for_timeout(2000)
     ten = top_of(ed) - start
     assert abs(ten - 1200) <= 20, ten
@@ -183,9 +199,7 @@ def the_wheel_moves_a_big_document_by_exactly_its_ticks(ed):
     # how far the text moved on screen.
     for _ in range(4):
         idx, y = line_at(ed, 150)
-        for _ in range(8):
-            ed.page.mouse.wheel(0, -120)
-            ed.page.wait_for_timeout(30)
+        wheel(ed, -120, 8)
         ed.page.wait_for_timeout(300)
         up = top_of_leaf(ed, idx) - y
         assert abs(up - 960) <= 4, up
