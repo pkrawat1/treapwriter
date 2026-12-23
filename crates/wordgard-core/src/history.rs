@@ -50,8 +50,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::change::{AuthorId, ChangeSet, Section, Swap};
 use crate::rebase::{
-    insertion_point, inserted_places, places, shifted, styled, swallows, take_out, union, whole_if_spent,
-    without_ranges, Form, Lost, Moved, Units,
+    complement, insertion_point, inserted_places, places, squeezed, styled, swallows, take_out, union,
+    unlaid, whole_if_spent, Form, Lost, Moved, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, Step};
 
@@ -78,6 +78,9 @@ pub struct Entry {
     pub link: Option<u64>,
     /// What of the step's text another step of the entry moves.
     pub moved: Vec<Moved>,
+    /// The parts of what the linked `Replace` deletes that this step no
+    /// longer re-inserts, because the other half of a move lost them.
+    apart: Ranges,
     /// Peers' deletes on both sides of where this step inserts, oldest first.
     beside: Vec<Neighbours>,
 }
@@ -88,6 +91,7 @@ impl Entry {
             step,
             link,
             moved,
+            apart: Ranges::new(),
             beside: Vec::new(),
         }
     }
@@ -555,6 +559,7 @@ fn rebase_text(
         step,
         link,
         mut moved,
+        mut apart,
         mut beside,
     } = entry;
     let Step::Replace(mut cs) = step else {
@@ -567,7 +572,7 @@ fn rebase_text(
     // entry has that text again, and the entries there were recorded
     // against it.
     let mut place = insertion_point(&cs);
-    let mut cut = lost.cut.clone();
+    let mut cut = squeezed(&lost.cut, &apart);
     if place.is_some() && !gone.is_empty() {
         cut = union(cut, places(&moved, gone));
     }
@@ -575,6 +580,10 @@ fn rebase_text(
         cut = whole_if_spent(&cs, &moved, cut, place.is_some_and(|p| all_gone_at(r, p)));
         let (kept, again) = cs.without_inserted(&cut);
         take_out(&mut moved, &cut);
+        if link.is_some() {
+            let had = complement(&apart, usize::MAX);
+            apart = union(apart, unlaid(&had, &cut));
+        }
         down.push(Step::Replace(again));
         cs = kept;
         place = insertion_point(&cs);
@@ -625,13 +634,8 @@ fn rebase_text(
 
     if let Step::Replace(cs) = &entry {
         for s in &lost.restyled {
-            for (from, to) in without_ranges(&[(s.from, s.to)], &shifted(&lost.cut, s.from)) {
-                let cut_before: usize = lost
-                    .cut
-                    .iter()
-                    .map(|c| c.1.min(from).saturating_sub(c.0))
-                    .sum();
-                for (from, to) in inserted_places(cs, from - cut_before, to - cut_before) {
+            for (from, to) in squeezed(&[(s.from, s.to)], &apart) {
+                for (from, to) in inserted_places(cs, from, to) {
                     held.push(styled(&s.step, from, to, Form::Forward));
                 }
             }
@@ -642,6 +646,8 @@ fn rebase_text(
         step: entry,
         link,
         moved,
+        // The linked step no longer deletes what the peer did.
+        apart: squeezed(&apart, &lost.cut),
         beside,
     }
 }
@@ -774,6 +780,7 @@ fn swap_topdown(stack: &mut [Group], mut swap: Swap, replay: Replay) {
                 // What names parts of the text by their place in it is off.
                 entry.link = None;
                 entry.moved.clear();
+                entry.apart.clear();
             }
             group.steps.extend(steps.into_iter().map(|step| Entry {
                 step,

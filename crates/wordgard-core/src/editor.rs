@@ -316,6 +316,9 @@ struct RepairFrame {
     /// Text blocks directly in this one that the scan closed early: as
     /// many closes still to come are theirs, not this block's.
     closed_early: usize,
+    /// Where a CELL whose own close went ends instead: past the blocks a
+    /// merge had put at its end (see `Editor::blocks_for_cell`).
+    ends_at: Option<usize>,
 }
 
 impl RepairFrame {
@@ -1367,6 +1370,7 @@ impl Editor {
                             fit_end: Some(first - 1),
                             late_text: Vec::new(),
                             closed_early: 0,
+                            ends_at: None,
                         });
                     }
                 }
@@ -1427,6 +1431,15 @@ impl Editor {
         }
         s.gap(unit);
         s.prev_end = unit + 1;
+        if s.stack.last().is_some_and(|f| f.ends_at.is_some_and(|end| end <= unit)) {
+            s.push(unit, unit, &SENTINEL_CLOSE.to_string());
+            s.stack.pop();
+            s.depth -= 1;
+            if let Some(row) = s.stack.iter_mut().rev().find(|f| !f.dropped) {
+                row.fit_end = Some(unit);
+                row.late_text.clear();
+            }
+        }
         if !is_open {
             let Some(top) = s.stack.last() else {
                 s.push(unit, unit + 1, "");
@@ -1453,6 +1466,15 @@ impl Editor {
                 && self.char_at(unit + 1) == Some(SENTINEL_OPEN)
                 && self.is_stray_split(top.kind, unit + 1)
             {
+                let end = match top.kind {
+                    CELL => self.blocks_for_cell(unit + 1),
+                    _ => None,
+                };
+                if let (Some(_), Some(cell)) = (end, s.stack.last_mut()) {
+                    cell.ends_at = end;
+                    s.push(unit, unit + 1, "");
+                    return;
+                }
                 // The container stays open and takes back what the stray
                 // open would have swallowed.
                 s.push(unit, unit + 2, "");
@@ -1515,6 +1537,7 @@ impl Editor {
                         fit_end: None,
                         late_text: Vec::new(),
                         closed_early: 0,
+                        ends_at: None,
                     });
                     return;
                 }
@@ -1537,6 +1560,7 @@ impl Editor {
             fit_end: None,
             late_text: Vec::new(),
             closed_early: 0,
+            ends_at: None,
         });
         s.depth += 1;
     }
@@ -1552,7 +1576,7 @@ impl Editor {
         let Some(block) = block else {
             return RowInText::Neither;
         };
-        let rows_to_the_end = self.rows_only_depth(unit);
+        let rows_to_the_end = self.rows_only(unit).map(|(deepest, _)| deepest);
         if block.has_content {
             // At the end of the block it can still go after the row around
             // it; among text it is what is left of a table deleted there.
@@ -1575,8 +1599,9 @@ impl Editor {
     }
 
     /// How deep the blocks from the ROW opening at `unit` to the close of
-    /// the block around it nest, if they are all ROWs with nothing between.
-    fn rows_only_depth(&self, unit: usize) -> Option<usize> {
+    /// the block around it nest, and where that close is, if they are all
+    /// ROWs with nothing between.
+    fn rows_only(&self, unit: usize) -> Option<(usize, usize)> {
         const STEP: usize = 1024;
         let len = self.doc.len();
         let (mut depth, mut deepest) = (0usize, 0usize);
@@ -1593,7 +1618,7 @@ impl Editor {
                         depth += 1;
                         deepest = deepest.max(depth);
                     }
-                    SENTINEL_CLOSE if depth == 0 => return Some(deepest),
+                    SENTINEL_CLOSE if depth == 0 => return Some((deepest, pos)),
                     SENTINEL_CLOSE => depth -= 1,
                     _ if depth == 0 => return None,
                     _ => {}
@@ -1623,6 +1648,39 @@ impl Editor {
             at = end;
         }
         None
+    }
+
+    /// Where the last of the blocks opening at `open` ends, when they stand
+    /// right behind a cell's close and end with their row or at its next
+    /// cell. A peer who deletes the cell another cell was merged into takes
+    /// that cell's tokens and leaves the merged blocks there. They belong in
+    /// the cell before them, and have to keep their own tokens: the undo of
+    /// the merge finds them by those. `None` for the halves of an Enter,
+    /// which hold nothing.
+    fn blocks_for_cell(&self, open: usize) -> Option<usize> {
+        let (mut at, mut end) = (open, None);
+        loop {
+            match self.char_at(at)? {
+                SENTINEL_CLOSE => return end,
+                SENTINEL_OPEN => {}
+                _ => return None,
+            }
+            let close = match self.blocks.kind_at(at).unwrap_or(PARAGRAPH) {
+                CELL => return end,
+                ROW => return None,
+                TABLE => self.rows_only(at + 1)?.1,
+                _ => match self.next_sentinel(at + 1)? {
+                    (close, false) => close,
+                    _ => return None,
+                },
+            };
+            if close > at + 1 {
+                end = Some(close + 1);
+            } else if end.is_none() {
+                return None;
+            }
+            at = close + 1;
+        }
     }
 
     /// Whether the CELL opening at `open` holds just one empty, plain paragraph.

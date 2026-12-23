@@ -244,7 +244,7 @@ pub fn rebase_unconfirmed(
                     for (from, to) in deleted_pieces(l_cs, from, to) {
                         let as_found = kept[n]
                             .as_ref()
-                            .map_or(vec![(from, to)], |(_, left)| unlaid(left, from, to));
+                            .map_or(vec![(from, to)], |(_, left)| unlaid(left, &[(from, to)]));
                         lost[n].restyled.extend(as_found.into_iter().map(|(from, to)| Restyle {
                             from,
                             to,
@@ -496,7 +496,7 @@ pub(crate) fn take_out(moved: &mut Vec<Moved>, cuts: &[(usize, usize)]) -> Units
 }
 
 /// `ranges` with positions counted from `at` on; what is before it goes.
-pub(crate) fn shifted(ranges: &[(usize, usize)], at: usize) -> Ranges {
+fn shifted(ranges: &[(usize, usize)], at: usize) -> Ranges {
     ranges
         .iter()
         .filter(|r| r.1 > at)
@@ -546,7 +546,7 @@ pub(crate) fn union(a: Ranges, b: Ranges) -> Ranges {
 }
 
 /// What `[0, total)` has besides `ranges`.
-fn complement(ranges: &[(usize, usize)], total: usize) -> Ranges {
+pub(crate) fn complement(ranges: &[(usize, usize)], total: usize) -> Ranges {
     let mut out = Vec::new();
     let mut at = 0usize;
     for &(from, to) in ranges {
@@ -561,25 +561,40 @@ fn complement(ranges: &[(usize, usize)], total: usize) -> Ranges {
     out
 }
 
-/// `[from, to)` of the text the `kept` ranges make laid end to end, as
-/// ranges where they were taken from.
-fn unlaid(kept: &[(usize, usize)], from: usize, to: usize) -> Ranges {
+/// `ranges` of the text the `kept` ranges make laid end to end, as ranges
+/// where they were taken from.
+pub(crate) fn unlaid(kept: &[(usize, usize)], ranges: &[(usize, usize)]) -> Ranges {
     let mut out = Vec::new();
-    let mut start = 0usize;
-    for &(k_from, k_to) in kept {
-        let len = k_to - k_from;
-        let (s, e) = (from.max(start), to.min(start + len));
-        if s < e {
-            out.push((k_from + s - start, k_from + e - start));
+    for &(from, to) in ranges {
+        let mut start = 0usize;
+        for &(k_from, k_to) in kept {
+            let len = k_to - k_from;
+            let (s, e) = (from.max(start), to.min(start + len));
+            if s < e {
+                out.push((k_from + s - start, k_from + e - start));
+            }
+            start += len;
         }
-        start += len;
     }
     out
 }
 
+/// The parts of `ranges` outside `gone`, where the text without `gone` has
+/// them. Both ascending.
+pub(crate) fn squeezed(ranges: &[(usize, usize)], gone: &[(usize, usize)]) -> Ranges {
+    let mut out = Ranges::new();
+    for &(from, to) in ranges {
+        for (s, e) in without_ranges(&[(from, to)], &shifted(gone, from)) {
+            let before: usize = gone.iter().map(|g| g.1.min(s).saturating_sub(g.0)).sum();
+            out.push((s - before, e - before));
+        }
+    }
+    union(out, Ranges::new())
+}
+
 /// `kept` without `cuts`, where `cuts` are ascending ranges in the text
 /// the `kept` ranges make laid end to end.
-pub(crate) fn without_ranges(kept: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
+fn without_ranges(kept: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
     let mut out = Vec::new();
     // `start` is where the current piece begins in the end-to-end text.
     let (mut start, mut c) = (0usize, 0usize);

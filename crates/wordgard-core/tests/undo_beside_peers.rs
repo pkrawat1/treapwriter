@@ -674,3 +674,46 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Undo of a merge whose column a peer deleted
+
+/// B merges "y" and "z" of a one-row table, and before that is sent A deletes
+/// the column of "y" and then does `restyle` to "z". B undoes the merge.
+fn undo_a_merge_in_a_deleted_column(restyle: impl Fn(&mut Editor, usize, f64)) -> Pair {
+    let mut n = Pair::with_table(1, 3, &["x", "y", "z"]);
+    let t = n.tick();
+    let table = opens(&n.b, TABLE)[0];
+    assert!(n.b.table_merge_cells(table, 0, 1, 0, 2, B, t).is_some());
+    let t = n.tick();
+    assert!(n.a.table_delete_column(table, 1, A, t).is_some());
+    sync(&mut n.a, &mut n.server);
+    let z = at(&n.a, "z", 0);
+    let t = n.tick();
+    restyle(&mut n.a, z, t);
+    n.settle();
+    n.b.undo();
+    n.settle();
+    n
+}
+
+#[test]
+fn a_merge_undone_after_a_peer_deleted_one_column_gives_the_other_its_cell_back() {
+    let n = undo_a_merge_in_a_deleted_column(|_, _, _| ());
+    assert_eq!(dump(&n.b), "(0:bef)(11:(12:(13:(0:x))(13:(0:z))))(0:aft)");
+}
+
+#[test]
+fn a_merge_undone_after_a_peer_deleted_one_column_keeps_what_they_made_of_the_other() {
+    let n = undo_a_merge_in_a_deleted_column(|e, z, t| {
+        e.set_block_kind(z, z, H1, A, t);
+    });
+    assert_eq!(dump(&n.b), "(0:bef)(11:(12:(13:(0:x))(13:(1:z))))(0:aft)");
+    let n = undo_a_merge_in_a_deleted_column(|e, z, t| {
+        e.set_block_attr(z, z, "align", Some("center"), A, t);
+    });
+    assert_eq!(dump(&n.b), "(0:bef)(11:(12:(13:(0:x))(13:(0:z))))(0:aft)");
+    let z = n.b.blocks(0, n.b.block_count()).into_iter().find(|b| b.pos == at(&n.b, "z", 0));
+    let align = z.and_then(|b| b.attrs.get("align").cloned());
+    assert_eq!(align.as_deref(), Some("center"));
+}
