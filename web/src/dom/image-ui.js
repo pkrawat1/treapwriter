@@ -6,9 +6,8 @@
 // positioned element around the text and `notify(message)`, when given,
 // replaces the toast.
 import { deleteRange } from './commands.js';
-import { parseImagePattern, serializeImagePattern } from '../plugins/image-widget.js';
+import { parseImagePattern, imageDelta } from '../plugins/image-widget.js';
 import { createPointerDrag } from '../plugins/pointer-drag.js';
-import { textDelta } from '../plugins/table-model.js';
 import { pasteIR } from '../clipboard-paste.js';
 import { safeAlt, safeImageUrl } from '../clipboard-ir.js';
 import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
@@ -307,15 +306,12 @@ class ImageUi {
   _rewrite(target, change) {
     this.view.command((ctx, from, to, sel) => {
       const leaf = this._leaf(target);
-      const image = leaf && parseImagePattern(leaf.text);
-      if (!image) return null;
-      const next = serializeImagePattern({ ...image, ...change });
-      const delta = textDelta(leaf.text, next);
+      const delta = leaf && imageDelta(leaf.text, change);
       if (!delta) return null;
       const { editor } = ctx;
       const seq = editor.changeSeq();
       withUndoGroup(editor, () => editor.applyEdit(leaf.start + delta.from, leaf.start + delta.to, delta.insert, ctx.author, ctx.now(), -1));
-      if (from === leaf.start && to === leaf.start + leaf.len) return { anchor: from, head: from + next.length };
+      if (from === leaf.start && to === leaf.start + leaf.len) return { anchor: from, head: to + delta.insert.length - (delta.to - delta.from) };
       const [anchor, head] = editor.mapPositions([sel.anchor, sel.head], seq);
       return { anchor, head };
     }, 'image');

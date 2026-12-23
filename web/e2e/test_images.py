@@ -740,5 +740,116 @@ def a_file_over_the_limit_shows_why(ed):
     eq(ed.texts(), ['one'])
 
 
+UPLOADED = 'https://cdn.test/pic/a.png'
+
+
+def paste_an_upload(p):
+    """Alice pastes an image after the paragraph 'Move the...'; the upload
+    ends when __up[0] is called."""
+    p.evaluate("""() => {
+      window.__up = [];
+      wgc.clients.get('alice').view.use({ uploadImage: () => new Promise((ok) => window.__up.push(ok)) });
+    }""")
+    place(p, 'alice', 'Move the', None)
+    p.evaluate("""(a) => {
+      const clipboardData = (%s)(a);
+      wgc.clients.get('alice').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }""" % MAKE_FILE, {'name': 'shot.png', 'b64': PIXEL})
+    wait_converged(p)
+    eq([t for t in texts_of(p, 'bob') if 'wg-upload:' in t][0][:7], '![shot]')
+
+
+def select_the_image(p, who):
+    p.evaluate("""(who) => {
+      const { view } = wgc.clients.get(who);
+      const r = view.leaves.find((x) => x.atom);
+      view.focus();
+      view.setSelection(r.start, r.start + r.len);
+    }""", who)
+
+
+def images(p):
+    """Every text with something of an image in it."""
+    wait_converged(p)
+    return [t for t in texts_of(p, 'alice') if re.search(r'wg-upload|cdn\.test|!\[|\]\(', t)]
+
+
+@test(backends=['wasm'])
+def an_image_deleted_by_a_peer_as_its_upload_ends_leaves_nothing(ed):
+    for offline in [True, False]:
+        p = open_collab(ed.page, ed.backend, 'latency=300')
+        paste_an_upload(p)
+        if offline:
+            p.evaluate("wgc.setOffline('bob', true)")
+        select_the_image(p, 'bob')
+        p.keyboard.press('Backspace')
+        p.evaluate('(url) => __up[0](url)', UPLOADED)
+        if offline:
+            p.wait_for_timeout(700)
+            p.evaluate("wgc.setOffline('bob', false)")
+        eq(images(p), [])
+        # Undone, it comes back with the placeholder Bob knew, which Alice's
+        # editor fills in again.
+        p.evaluate("wgc.clients.get('bob').view.undo()")
+        p.wait_for_function("(url) => wgc.clients.get('bob').view.leaves.some((r) => r.text === `![shot](${url})`)", arg=UPLOADED)
+        eq(images(p), [f'![shot]({UPLOADED})'])
+
+
+@test(backends=['wasm'])
+def an_image_moved_by_a_peer_as_its_upload_ends_gets_its_address(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=300')
+    paste_an_upload(p)
+    p.evaluate("""() => {
+      const { view } = wgc.clients.get('bob');
+      const r = view.leaves.find((x) => x.atom);
+      const source = r.text;
+      view.focus();
+      view.setSelection(r.start, r.start + r.len);
+      const data = new DataTransfer();
+      view.root.dispatchEvent(new ClipboardEvent('cut', { clipboardData: data, bubbles: true, cancelable: true }));
+      const last = view.leaves.filter((x) => x.depth === 0 && !x.atom).at(-1);
+      view.setCaret(last.start + last.len);
+      view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      if (!view.leaves.some((x) => x.text === source)) throw new Error('not moved');
+    }""")
+    p.evaluate('(url) => __up[0](url)', UPLOADED)
+    p.wait_for_function("(url) => wgc.clients.get('bob').view.leaves.some((r) => r.text.includes(url))", arg=UPLOADED)
+    eq(images(p), [f'![shot]({UPLOADED})'])
+
+
+@test(backends=['wasm'])
+def of_two_widths_set_at_once_one_counts_and_the_image_stays(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=300')
+    paste_an_upload(p)
+    p.evaluate('(url) => __up[0](url)', IMG)
+    p.wait_for_function("document.querySelectorAll('img[src^=\"data:\"]').length >= 2")
+    def click_width(who, k):
+        select_the_image(p, who)
+        p.wait_for_function("(who) => wgc.clients.get(who).ui.page.querySelector('.wg-image-widths').offsetParent", arg=who)
+        p.evaluate("""([who, k]) => {
+          const b = wgc.clients.get(who).ui.page.querySelectorAll('.wg-image-widths button')[k];
+          b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          b.click();
+        }""", [who, k])
+
+    def widths(text):
+        return re.findall(r' =(\d+)', text)
+
+    # From its own size, and then from a size it has.
+    for a, b in [(0, 1), (2, 3)]:
+        click_width('alice', a)
+        click_width('bob', b)
+        text, = images(p)
+        both = widths(text)
+        eq(len(both), 2)
+        for who in ['alice', 'bob']:
+            shown = p.evaluate("(who) => [...wgc.clients.get(who).view.root.querySelectorAll('img')].map((i) => i.width)", who)
+            eq(shown, [int(both[-1])])
+    # The next change of width leaves one.
+    click_width('alice', 0)
+    text, = images(p)
+    eq(len(widths(text)), 1)
+
+
 if __name__ == '__main__':
     run()

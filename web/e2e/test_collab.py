@@ -53,7 +53,8 @@ def wait_converged(page, timeout=15000):
     page.wait_for_function('wgc.converged()', timeout=timeout)
     hashes = page.evaluate('wgc.hashes()')
     eq(len(set(hashes)), 1, 'every editor has the same document')
-    eq(page.evaluate("document.getElementById('convergence-badge').textContent"), 'converged')
+    # The page repaints its badge on a timer.
+    page.wait_for_function("document.getElementById('convergence-badge').textContent === 'converged'", timeout=2000)
 
 
 def dom_caret(page, client):

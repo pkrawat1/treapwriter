@@ -16,9 +16,10 @@ const endOf = (row) => row.start + row.len;
 export class ImageUploads {
   constructor(view) {
     this.view = view;
-    // Uploads that ended while their placeholder was out of the document. A
-    // redo can bring it back.
-    this.late = new Set();
+    // Uploads that ended. An undo, a redo or a paste can bring a placeholder
+    // back, and so can a peer who had moved or deleted the image before the
+    // address reached them. By placeholder address.
+    this.ended = new Map();
   }
 
   // The host's uploader, or null when images go into the document whole.
@@ -73,7 +74,7 @@ export class ImageUploads {
     const upload = this.uploader();
     const seq = view.editor.changeSeq();
     for (const job of jobs) {
-      const leaf = this._scan(job.src);
+      const leaf = this._scan((text) => text.includes(job.src))?.leaf;
       // A place that takes no image, such as a cell of the mock, has its name.
       if (!leaf) continue;
       Object.assign(job, { seq, pos: leaf.start + leaf.text.indexOf(job.src), paste });
@@ -97,27 +98,52 @@ export class ImageUploads {
   _settle(job) {
     const { view } = this;
     if (view._destroyed) return;
+    this.ended.set(job.src, job);
+    job.file = null;
+    if (!this._watching) {
+      this._watching = true;
+      this._seen = view.editor.touchedSince(0)[0];
+      addHook(view, 'onChange', () => this._watch());
+    }
     const leaf = this._find(job);
-    if (!leaf) {
-      this.late.add(job);
-      this._watching ??= addHook(view, 'onChange', ({ kind }) => {
-        if (kind === 'redo') setTimeout(() => this._settleLate());
-      });
+    if (leaf) view.applyUntracked((editor) => this._fill(editor, job, leaf));
+    // Any other copy is not the paste's.
+    job.paste = { from: 0, head: true, tail: false, blocks: 1 };
+    this._refill();
+  }
+
+  _fill(editor, job, leaf) {
+    if (!job.url || !leaf.text.includes(`](${job.src}`)) {
+      this._remove(job, leaf);
       return;
     }
-    this.late.delete(job);
-    view.applyUntracked((editor) => {
-      if (!job.url) {
-        this._remove(job, leaf);
-        return;
-      }
-      const at = leaf.start + leaf.text.indexOf(job.src);
-      editor.applyEdit(at, at + job.src.length, job.url, view.authorId(), Date.now(), -1);
+    const at = leaf.start + leaf.text.indexOf(job.src);
+    editor.applyEdit(at, at + job.src.length, job.url, this.view.authorId(), Date.now(), -1);
+  }
+
+  // Looks at a change for a placeholder it brought back.
+  _watch() {
+    const { editor } = this.view;
+    const [seq, from, , len] = editor.touchedSince(this._seen);
+    this._seen = seq;
+    if (this._due || (from !== undefined && !editor.text(from, from + len).includes(SCHEME))) return;
+    this._due = true;
+    setTimeout(() => {
+      this._due = false;
+      this._refill();
     });
   }
 
-  _settleLate() {
-    for (const job of [...this.late]) this._settle(job);
+  _refill() {
+    const { view, ended } = this;
+    if (view._destroyed) return;
+    const placeholders = new RegExp(`${SCHEME}\\w+`, 'g');
+    const next = () => this._scan((text) => text.match(placeholders)?.find((src) => ended.has(src)));
+    let hit = next();
+    if (!hit) return;
+    view.applyUntracked((editor) => {
+      for (; hit; hit = next()) this._fill(editor, ended.get(hit.found), hit.leaf);
+    });
   }
 
   // The leaf that has the placeholder, or null.
@@ -127,15 +153,19 @@ export class ImageUploads {
     const leaf = at && index.leafAt(at[0]);
     // Moved or cut and pasted elsewhere, or so long ago that the editor no
     // longer knows what happened since.
-    return leaf?.text.includes(job.src) ? leaf : this._scan(job.src);
+    if (leaf?.text.includes(job.src)) return leaf;
+    return this._scan((text) => text.includes(job.src))?.leaf ?? null;
   }
 
-  _scan(src) {
+  // The first leaf whose text `find` finds something in, and what it found.
+  _scan(find) {
     const { editor, index } = this.view;
     const count = editor.blockCount();
     for (let lo = 0; lo < count; lo += SCAN) {
-      const row = index.rowsBetween(lo, Math.min(count, lo + SCAN)).find((r) => r.leaf && r.text.includes(src));
-      if (row) return row;
+      for (const leaf of index.rowsBetween(lo, Math.min(count, lo + SCAN))) {
+        const found = leaf.leaf && find(leaf.text);
+        if (found) return { leaf, found };
+      }
     }
     return null;
   }

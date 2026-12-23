@@ -595,15 +595,18 @@ def a_peer_sees_a_suggestion_and_accepts_it(ed):
 def accept_all_beside_a_peers_reject_settles_on_one_answer_each(ed):
     page = open_collab(ed.page, ed.backend)
     page.evaluate("""() => {
-      const c = wgc.clients.get('alice');
-      c.view.setMode('suggest');
-      const rows = c.view.leaves.filter((x) => x.len > 12 && x.depth === 0 && !x.atom).slice(0, 2);
-      window.were = rows.map((r) => r.text);
-      for (const r of rows.reverse()) {
-        c.view.setSelection(r.start, r.start + 4);
-        c.view.insertText('NEW');
-      }
+      const { view } = wgc.clients.get('alice');
+      view.setMode('suggest');
+      window.were = view.leaves.filter((x) => x.len > 12 && x.depth === 0 && !x.atom).slice(0, 2).map((r) => r.text);
     }""")
+    for k in [0, 1]:
+        page.evaluate("""(k) => {
+          const { view } = wgc.clients.get('alice');
+          const r = view.leaves.find((x) => x.text === were[k]);
+          view.focus();
+          view.setSelection(r.start, r.start + 4);
+        }""", k)
+        page.keyboard.type('NEW')
     wait_converged(page)
     page.evaluate("""() => {
       const [a, b] = ['alice', 'bob'].map((id) => wgc.clients.get(id));

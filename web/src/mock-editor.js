@@ -27,6 +27,8 @@
 //     OT/CRDT merge — truly overlapping concurrent edits may resolve differently
 //     than the real Rust `ChangeSet::map` would. Real semantics land with the
 //     WASM build.
+//   - What someone puts inside an image's source stays behind when a peer
+//     deletes that image at the same time; the core takes it out too.
 //   - Mark steps over collab use the SAME position-shift approximation as edits,
 //     not the real core's split-around-insertions Mark-over-Replace mapping (spec
 //     §10.5). A remote mark op is folded through local unconfirmed *edits* only

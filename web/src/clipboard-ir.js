@@ -175,7 +175,7 @@ export function imagePattern({ src, alt, width }) {
   return `![${safeAlt(alt)}](${src}${w})`;
 }
 
-const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+=(\d+))?\)$/;
+const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+=(\d+))*\)$/;
 
 export function parseImageText(text) {
   const m = IMAGE_RE.exec(text);

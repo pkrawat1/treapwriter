@@ -27,7 +27,9 @@ import { createPointerDrag } from './pointer-drag.js';
 // for the same reason MATH_RE is (math-widget.js's own doc comment):
 // leading/trailing prose around the pattern must decline, not match a
 // substring.
-export const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+=(\d+))?\)$/;
+//
+// Two people who set a width at once leave both, and the last one counts.
+export const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+=(\d+))*\)$/;
 
 // -> {alt, src, width?} | null. `width` is genuinely ABSENT (not
 // `width: undefined`) when the pattern has no "=N" suffix -- callers
@@ -57,6 +59,18 @@ export function serializeImagePattern({ alt, src, width }) {
   const hasWidth = typeof width === 'number' && Number.isFinite(width) && width >= 1;
   const suffix = hasWidth ? ` =${Math.round(width)}` : '';
   return `![${alt}](${src}${suffix})`;
+}
+
+// `{ from, to, insert }` that gives the image `text` another alt text or
+// width, or null when nothing changes. A width is replaced whole: the changed
+// digits alone, merged with a peer's, would make a number neither of them set.
+export function imageDelta(text, change) {
+  const image = parseImagePattern(text);
+  if (!image) return null;
+  const next = serializeImagePattern({ ...image, ...change });
+  if (!('width' in change) || image.width === change.width) return textDelta(text, next);
+  const width = (s) => s.search(/(?:\s+=\d+)*\)$/);
+  return { from: width(text), to: text.length - 1, insert: next.slice(width(next), -1) };
 }
 
 // Task 2's claims.js contract: entries[i] must itself be the paragraph

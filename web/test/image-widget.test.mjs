@@ -15,11 +15,13 @@ import {
   IMAGE_RE,
   parseImagePattern,
   serializeImagePattern,
+  imageDelta,
   matchImage,
   commitImageWidth,
   safeImageSrc,
   imageWidget,
 } from '../src/plugins/image-widget.js';
+import { parseImageText } from '../src/clipboard-ir.js';
 
 // "before" + an image paragraph + "after" -- gives every test a non-doc-start,
 // non-doc-end entryIdx (1), same fixture shape as math-widget.test.mjs's
@@ -128,6 +130,27 @@ describe('image-widget: parseImagePattern / serializeImagePattern', () => {
     // The >=1 threshold is checked on the RAW value, before rounding -- 0.9
     // stays omitted rather than rounding up to 1 first.
     assert.equal(serializeImagePattern({ alt: 'a', src: 'b', width: 0.9 }), '![a](b)');
+  });
+
+  test('of two widths set at once the last one counts, and the next change leaves one', () => {
+    const both = '![a](b =124 =248)';
+    assert.deepEqual(parseImagePattern(both), { alt: 'a', src: 'b', width: 248 });
+    assert.deepEqual(parseImageText(both), { alt: 'a', src: 'b', width: 248 });
+    const change = (text, to) => {
+      const d = imageDelta(text, to);
+      return d && text.slice(0, d.from) + d.insert + text.slice(d.to);
+    };
+    assert.equal(change(both, { width: 100 }), '![a](b =100)');
+    assert.equal(change(both, { width: undefined }), '![a](b)');
+    assert.equal(change(both, { alt: 'c' }), '![c](b =248)');
+  });
+
+  test('a width is replaced whole, so that two at once cannot mix their digits', () => {
+    assert.deepEqual(imageDelta('![a](b =124)', { width: 128 }), { from: 6, to: 11, insert: ' =128' });
+    assert.deepEqual(imageDelta('![a](b)', { width: 128 }), { from: 6, to: 6, insert: ' =128' });
+    assert.deepEqual(imageDelta('![a](b =128)', { width: undefined }), { from: 6, to: 11, insert: '' });
+    assert.equal(imageDelta('![a](b =128)', { width: 128 }), null);
+    assert.equal(imageDelta('no image', { width: 128 }), null);
   });
 
   test('7. reject: space in src (![a](b c))', () => {
