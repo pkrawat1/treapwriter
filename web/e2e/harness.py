@@ -2,8 +2,10 @@
 
 Each test_*.py registers functions with @test; run.sh starts a server and
 runs every file. A test runs once per backend unless it names its own.
-WG_BASE overrides the server URL, WG_BACKENDS the backend list.
+WG_BASE overrides the server URL, WG_BACKENDS the backend list, and
+WG_BROWSER=firefox runs the same tests in the installed Firefox (firefox.py).
 """
+import contextlib
 import json
 import os
 import sys
@@ -12,9 +14,13 @@ import traceback
 
 from playwright.sync_api import sync_playwright
 
+import firefox
+
 BASE = os.environ.get('WG_BASE', 'http://127.0.0.1:8751')
 BACKENDS = [b for b in os.environ.get('WG_BACKENDS', 'wasm,mock').split(',') if b]
 MOD = 'Meta' if sys.platform == 'darwin' else 'Control'
+
+FIREFOX = os.environ.get('WG_BROWSER') == 'firefox'
 
 _tests = []
 
@@ -112,10 +118,25 @@ def eq(a, b, msg=''):
     assert a == b, f'{msg}\n  got:      {a!r}\n  expected: {b!r}'
 
 
-def run():
-    results = []
+@contextlib.contextmanager
+def launch():
+    if FIREFOX:
+        browser = firefox.Browser()
+        try:
+            yield browser
+        finally:
+            browser.close()
+        return
     with sync_playwright() as p:
         browser = p.chromium.launch(channel='chrome', headless=True)
+        yield browser
+        browser.close()
+
+
+def run():
+    results = []
+    skipped = 0
+    with launch() as browser:
         for fn, only in _tests:
             # A file may import helpers from another test file, not its tests.
             if fn.__module__ != '__main__':
@@ -134,12 +155,14 @@ def run():
                     results.append((name, True, ret))
                     extra = f' {json.dumps(ret)}' if ret is not None else ''
                     print(f'PASS {name} ({time.time() - t0:.1f}s){extra}', flush=True)
+                except firefox.Unsupported as e:
+                    skipped += 1
+                    print(f'SKIP {name}: {e}', flush=True)
                 except Exception:
                     results.append((name, False, None))
                     print(f'FAIL {name}\n{traceback.format_exc()}', flush=True)
                 finally:
                     ctx.close()
-        browser.close()
     failed = [n for n, ok, _ in results if not ok]
-    print(f'{len(results) - len(failed)} passed, {len(failed)} failed', flush=True)
+    print(f'{len(results) - len(failed)} passed, {len(failed)} failed' + (f', {skipped} skipped' if skipped else ''), flush=True)
     sys.exit(1 if failed else 0)

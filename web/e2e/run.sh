@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
 # Runs the DOM view's browser tests in headless Chrome against both
 # backends. Needs web/pkg (./scripts/build-wasm.sh) and Python Playwright.
-# Usage: [WG_JOBS=4] web/e2e/run.sh [test_file.py ...]
+# Usage: [WG_JOBS=4] [WG_BROWSER=firefox] web/e2e/run.sh [test_file.py ...]
+# WG_BROWSER=firefox runs them in the installed Firefox (see firefox.py), on a
+# temporary profile. WG_FIREFOX names another binary.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 web="$(dirname "$here")"
+
+if [ "${WG_BROWSER:-}" = firefox ]; then
+  firefox="${WG_FIREFOX:-/Applications/Firefox.app/Contents/MacOS/firefox}"
+  if [ ! -x "$firefox" ]; then
+    echo "SKIPPED: no Firefox at $firefox (set WG_FIREFOX to its binary)"
+    exit 0
+  fi
+fi
 
 logs="$(mktemp -d)"
 python3 "$here/serve.py" 8750-8799 "$web" "$logs/port" &
