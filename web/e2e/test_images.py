@@ -1036,7 +1036,7 @@ def a_placeholder_a_peer_copied_becomes_the_image_too(ed):
 @test
 def a_document_saved_during_an_upload_gets_rid_of_the_placeholder(ed):
     load(ed, 'one', '![shot](wg-upload:abc12_3 =40)', 'two')
-    ed.js('Object.assign(wg.view.uploads, { leaseMs: 300 })')
+    ed.js('void Object.assign(wg.view.uploads, { leaseMs: 300 })')
     # A change is enough to look, as opening it is.
     ed.caret('two', None)
     ed.type('!')
