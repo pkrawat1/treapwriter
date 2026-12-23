@@ -702,5 +702,24 @@ def canvas_collab_ws_page_still_syncs_with_the_dom_page(ed):
         proc.terminate()
         proc.wait(timeout=5)
 
+
+@test
+def a_peers_caret_shows_on_the_empty_line_it_is_on(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=20')
+    place(p, 'alice', 'Each ', 5)
+    for key in ('Shift+Enter', 'Shift+Enter', 'ArrowLeft'):
+        ed.press(key)
+    wait_converged(p)
+    p.wait_for_timeout(200)
+    y = p.evaluate("""() => {
+      const c = wgc.clients.get('bob');
+      const el = c.view.leaves.find((r) => r.text.startsWith('Each ')).el;
+      const line = parseFloat(getComputedStyle(el).lineHeight);
+      const mark = c.view.root.parentElement.querySelector('.wg-remote-caret').getBoundingClientRect();
+      return (mark.top + mark.height / 2 - el.getBoundingClientRect().top) / line;
+    }""")
+    assert 1 < y < 2, f'on line {y:.2f}'
+
+
 if __name__ == '__main__':
     run()

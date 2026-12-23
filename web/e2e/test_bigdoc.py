@@ -164,18 +164,34 @@ def top_of_leaf(ed, idx):
     return ed.js("(i) => wg.view.leaves.find((l) => l.idx === i)?.el.getBoundingClientRect().top", idx)
 
 
+def wheel(ed, dy, ticks):
+    # The mock core walks the whole document for each tick, which in Firefox
+    # leaves the page seconds behind the wheel.
+    ed.js("""(() => {
+      window.wheeled = 0;
+      window.wheelCount ??= addEventListener('wheel', (e) => { window.wheeled += e.deltaY; }, { passive: true, capture: true }) ?? true;
+    })()""")
+    for _ in range(ticks):
+        ed.page.mouse.wheel(0, dy)
+        ed.page.wait_for_timeout(30)
+    ed.page.wait_for_function(f'Math.abs(window.wheeled - {dy * ticks}) < 1', timeout=20000)
+    still = 0
+    while still < 4:
+        top = top_of(ed)
+        ed.page.wait_for_timeout(250)
+        still = still + 1 if top_of(ed) == top else 0
+
+
 @test
 def the_wheel_moves_a_big_document_by_exactly_its_ticks(ed):
     to_middle(ed)
     start = top_of(ed)
-    ed.page.mouse.wheel(0, 120)
+    wheel(ed, 120, 1)
     ed.page.wait_for_timeout(2000)
     one = top_of(ed) - start
     assert abs(one - 120) <= 2, one
     start = top_of(ed)
-    for _ in range(10):
-        ed.page.mouse.wheel(0, 120)
-        ed.page.wait_for_timeout(30)
+    wheel(ed, 120, 10)
     ed.page.wait_for_timeout(2000)
     ten = top_of(ed) - start
     assert abs(ten - 1200) <= 20, ten
@@ -183,9 +199,7 @@ def the_wheel_moves_a_big_document_by_exactly_its_ticks(ed):
     # how far the text moved on screen.
     for _ in range(4):
         idx, y = line_at(ed, 150)
-        for _ in range(8):
-            ed.page.mouse.wheel(0, -120)
-            ed.page.wait_for_timeout(30)
+        wheel(ed, -120, 8)
         ed.page.wait_for_timeout(300)
         up = top_of_leaf(ed, idx) - y
         assert abs(up - 960) <= 4, up
@@ -265,6 +279,27 @@ def tables_scroll_past_by_their_own_height(ed):
             tables += ed.js("document.querySelectorAll('#editor > table').length")
     assert tables > 0
     return {'tables_seen': tables, 'merged': ed.js("document.querySelectorAll('#editor td[rowspan], #editor td[colspan]').length")}
+
+
+@test
+def find_next_goes_on_while_someone_else_types_in_a_big_document(ed):
+    to_middle(ed)
+    ed.js("""(() => {
+      for (const p of [600, 400, 200]) wg.editor.applyEdit(p, p, 'needle ', 1, 0);
+      wg.view.refresh();
+      wg.view.setCaret(1);
+      wg.find.open();
+    })()""")
+    ed.type('needle')
+    ed.page.wait_for_function('wg.find.res?.starts.length === 3 && !wg.find._run && !wg.find._stale', timeout=20000)
+    ed.page.wait_for_timeout(1500)
+    at = ed.js('wg.find.index')
+    for steps, key in ((1, 'Enter'), (0, 'Shift+Enter')):
+        stale = ed.js("(() => { wg.view.applyUntracked((ed) => { ed.applyEdit(1, 1, 'x', 2, 0); }); return wg.find._stale; })()")
+        eq(stale, True)
+        ed.press(key)
+        ed.page.wait_for_function('!wg.find._stale', timeout=20000)
+        eq(ed.js('wg.find.index'), (at + steps) % 3, key)
 
 
 @test(backends=['wasm'])

@@ -177,6 +177,19 @@ def plain_text_without_tabs_stays_in_the_caret_cell(ed):
 
 
 @test
+def prose_with_a_tab_in_it_stays_in_the_caret_cell(ed):
+    ed.open()
+    fill(ed)
+    ed.caret('b2', 2)
+    paste(ed, text=' says\none\ttwo\nend')
+    rows = grid(ed)
+    eq([len(rows), len(rows[0])], [3, 3])
+    eq([rows[1][0], rows[1][2]], ['b1', 'b3'])
+    for part in ('b2 says', 'one', 'two', 'end'):
+        assert part in rows[1][1], rows
+
+
+@test
 def undo_after_clearing_cells_restores_the_cell_selection(ed):
     ed.open()
     fill(ed)

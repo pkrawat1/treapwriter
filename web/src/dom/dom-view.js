@@ -202,9 +202,12 @@ export class DomView {
     this._syncSelFromDom();
     this._readOnly = on;
     this.stickyMarks = null;
+    // The page can have lost its selection while no caret was needed. Asked
+    // before the text is editable again, since Firefox then puts a caret of
+    // its own at the start.
+    const lost = !on && this.hasFocus() && !this.doc.getSelection()?.rangeCount;
     this._applyReadOnly();
-    // The page can have lost its selection while no caret was needed.
-    if (!on && this.hasFocus() && !this.doc.getSelection()?.rangeCount) this._restoreSelection(true);
+    if (lost) this._restoreSelection(true);
     for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
     for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
     this.onSelectionChange(this.getSelection());
@@ -921,13 +924,17 @@ export class DomView {
       // read-back cannot follow it. In both cases what was composed is
       // committed first and the input is then handled like any other.
       const own = type === 'insertCompositionText' || (e.isComposing !== false && type !== 'insertParagraph');
-      if (own) return;
+      if (own) {
+        this._noteAdrift(e);
+        return;
+      }
       this._flushComposition();
     } else if (type === 'insertCompositionText' || e.isComposing) {
       // Composition input the view is not tracking: no compositionstart
       // came for it, or the view ended its own tracking early. It is
       // tracked from here, so its text is read back once and whole.
       this._onCompositionStart();
+      this._noteAdrift(e);
       return;
     }
     const t0 = performance.now();
@@ -1440,8 +1447,22 @@ export class DomView {
   // so the DOM already holds the committed text. The input rules run on
   // it as on typed text: Android keyboards commit every word through a
   // composition, and "- " has to start a list there too.
-  _onCompositionEnd() {
-    if (this._flushComposition()) this._runInputRules();
+  _onCompositionEnd(e) {
+    const adrift = this.composing?.adrift && e.data;
+    let changed = this._flushComposition();
+    if (adrift && !changed) {
+      const { from, to } = this._range();
+      changed = this._run((ctx) => insertText(ctx, from, to, adrift, this._marksArg(), this._attrsArg()));
+    }
+    if (changed) this._runInputRules();
+  }
+
+  // A peer's edit can take away the text being composed in. Chrome then
+  // composes on at the caret; Firefox writes into the nodes that went, so
+  // the text is read from the end of the composition instead.
+  _noteAdrift(e) {
+    const at = e.getTargetRanges?.()[0]?.startContainer;
+    if (this.composing && e.inputType === 'insertCompositionText') this.composing.adrift = at?.isConnected === false;
   }
 
   // Ends the tracked composition and commits what the DOM holds for it.
@@ -1769,6 +1790,7 @@ export class DomView {
 
   // Where a caret at `pos` draws. A collapsed range has no box on an empty
   // line or beside a break or an image; the first thing after the caret does.
+  // Just after a break Firefox does give it one, on the line before.
   _caretRect(leaf, pos) {
     const p = this.posToDom(pos);
     if (!p) return null;
@@ -1776,7 +1798,8 @@ export class DomView {
     const tall = () => [...range.getClientRects()].find((r) => r.height);
     range.setStart(p.node, p.offset);
     range.collapse(true);
-    const own = tall();
+    const before = pos > leaf.start ? leaf.text[pos - leaf.start - 1] : '';
+    const own = before === SOFT_BREAK || before === '\n' ? null : tall();
     if (own) return own;
     range.setEnd(leaf.el, leaf.el.childNodes.length);
     const next = tall();

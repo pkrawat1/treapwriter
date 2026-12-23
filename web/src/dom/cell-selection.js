@@ -203,7 +203,7 @@ export class CellSelection {
     if (st || !plain || dir === 'left' || dir === 'right') this._goal = null;
     if (!st) {
       if (plain) return dir === 'up' || dir === 'down' ? this._moveVertically(dir === 'up') : this._moveSideways(dir === 'right');
-      if (dir && e.shiftKey && !mod && !e.altKey) return this._extendOutOfCell(dir);
+      if (dir && e.shiftKey && !mod && !e.altKey) return this._extendOutOfCell(dir) || ((dir === 'left' || dir === 'right') && this._moveSideways(dir === 'right', true));
       return false;
     }
     if (dir && !mod && !e.altKey) {
@@ -274,40 +274,37 @@ export class CellSelection {
   // Where a caret at `pos` is drawn, or null when it is not rendered.
   _caretBox(pos) {
     const v = this.view;
-    const p = v.posToDom(pos);
-    if (!p) return null;
-    const range = v.doc.createRange();
-    range.setStart(p.node, p.offset);
-    range.collapse(true);
-    let box = range.getClientRects()[0];
-    // Chrome has no box for a caret on an empty line. The line break that
-    // ends the line has one, and on the last line its filler <br>.
-    if (!box && p.node.nodeType === 3 && p.offset < p.node.length) {
-      range.setEnd(p.node, p.offset + 1);
-      box = range.getClientRects()[0];
-    }
-    if (box) return box;
-    const el = v._leafRowAt(pos).el;
-    return (el.querySelector('br') ?? el).getBoundingClientRect();
+    const leaf = v._leafRowAt(pos);
+    if (!leaf?.el || !v.posToDom(pos)) return null;
+    return (leaf.atom ? null : v._caretRect(leaf, pos)) ?? (leaf.el.querySelector('br') ?? leaf.el).getBoundingClientRect();
   }
 
-  // --- plain arrows out of a cell. The browser moves the caret through a
-  // table in document order, so Up and Down would go sideways, and it stops
-  // twice at a table's edge.
+  // --- arrows out of a cell and past an image. The browser moves the caret
+  // through a table in document order, so Up and Down would go sideways, and
+  // it stops twice at a table's edge.
 
-  // Left or Right at the end of a block in or beside a table. True when
-  // handled.
-  _moveSideways(forward) {
+  // Left or Right at the end of a block beside an image or formula, or in or
+  // beside a table. `extend` keeps the anchor (Shift). True when handled.
+  _moveSideways(forward, extend = false) {
     const v = this.view;
     v._syncSelFromDom();
     const { anchor, head } = v.sel;
-    const leaf = anchor === head ? v._leafRowAt(head) : null;
-    if (!leaf || head !== (forward ? leaf.start + leaf.len : leaf.start)) return false;
+    const leaf = anchor === head || extend ? v._leafRowAt(head) : null;
+    if (!leaf) return false;
+    const go = (pos) => {
+      if (extend) v.setSelection(anchor, pos);
+      else v.setCaret(pos);
+      return true;
+    };
+    const edge = forward ? leaf.start + leaf.len : leaf.start;
+    if (head !== edge) return Boolean(leaf.atom) && go(edge);
     // Arrows follow what is on screen, so Right may well be backward here.
-    if (RTL.test(leaf.text)) return false;
+    if (!leaf.atom && RTL.test(leaf.text)) return false;
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
-    if (leaf.depth === 0 && !(next?.depth > 0)) return false;
-    if (next) v.setCaret(forward ? next.start : next.start + next.len);
+    // Chrome stops on both sides of an image. Firefox passes over it.
+    const byAtom = Boolean(next) && (leaf.atom || next.atom) && v.index.cellOf(next) === v.index.cellOf(leaf);
+    if (!byAtom && leaf.depth === 0 && !(next?.depth > 0)) return false;
+    if (next) go(forward ? next.start : next.start + next.len);
     return true;
   }
 
@@ -330,13 +327,16 @@ export class CellSelection {
     const grid = leaf.depth > 0 ? editor.tableAt(pos) : null;
     const cell = grid && cellHolding(grid, pos);
     const block = cell ? cellContent(index, cell) : { from: leaf.start, to: leaf.start + leaf.len };
-    if (!this._onEdgeLine(pos, block, up)) return false;
-    const beyond = () => (up ? index.prevLeaf(leaf) : index.nextLeaf(leaf));
-    const target = cell ? this._leafBeyondCell(grid, cell, up, goal.x) : this._leafAtX(beyond(), up, goal.x);
-    if (!cell) {
+    const beside = up ? index.prevLeaf(leaf) : index.nextLeaf(leaf);
+    // Browsers pass over an image or a formula, each its own way.
+    const byAtom = Boolean(beside) && (leaf.atom || beside.atom) && index.cellOf(beside) === index.cellOf(leaf);
+    if (!this._onEdgeLine(pos, byAtom ? { from: leaf.start, to: leaf.start + leaf.len } : block, up)) return false;
+    let target = beside;
+    if (!byAtom) {
+      target = cell ? this._leafBeyondCell(grid, cell, up, goal.x) : this._leafAtX(beside, up, goal.x);
       // The browser moves between plain blocks, unless this one was reached
       // from a table: it would aim for the caret's own x and not the goal's.
-      if (!target || (target.depth === 0 && (goal.at !== pos || target.atom))) return false;
+      if (!cell && (!target || (target.depth === 0 && goal.at !== pos))) return false;
     }
     if (target) this._caretAtX(target, goal.x, up);
     // A table that ends the document leaves no place to go on typing.

@@ -353,7 +353,7 @@ def composition_ends_when_its_block_leaves_the_document(ed):
     # An edit that deletes the composing block (a peer's, say) takes the
     # composition with it at once.
     ed.caret('Type anywhere', 4)
-    comp(s, 'abc')
+    comp(s, 'xyz')
     assert composing(ed)
     ed.js("""(() => {
       const r = wg.view.leaves.find((r) => r.text.startsWith('Type anywhere'));
@@ -619,6 +619,45 @@ def a_peer_edit_while_the_composition_is_scrolled_away_does_not_double_the_word(
         ed.js(FRAMES)
         words = ed.js("wg.editor.blocks(0, 12).map((b) => b.text).filter((t) => /ni/i.test(t.slice(4, 8)))")
         eq([w for w in words if not w.startswith('line ')], ['lineNI 4 short'], (kind, at))
+
+
+def drop_the_last_block(ed):
+    ed.js("""(() => {
+      const r = wg.view.index.lastLeaf();
+      const sentinel = wg.view.index.model === 'newline' ? 0 : 1;
+      wg.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
+      wg.view.refresh();
+    })()""")
+
+
+@test
+def text_composed_on_after_a_peer_takes_the_block_goes_in_at_the_caret(ed):
+    """Firefox goes on composing in the nodes that were taken out."""
+    fresh(ed, 'one', 'two')
+    ed.caret('two', 3)
+    s = cdp(ed)
+    comp(s, 'ab')
+    drop_the_last_block(ed)
+    eq(ed.texts(), ['one'])
+    comp(s, 'abc')
+    commit(s, 'xyz')
+    eq(ed.texts()[0][-3:], 'xyz')
+    eq(ed.js("document.querySelector('#editor').textContent"), ed.texts()[0])
+
+
+@test
+def a_composition_outside_the_document_is_read_from_its_end(ed):
+    """What Firefox sends there, so that Chrome's run covers it too."""
+    fresh(ed, 'one', 'two')
+    ed.caret('one', 3)
+    ed.js("""(() => {
+      const gone = document.createTextNode('ab');
+      const range = new StaticRange({ startContainer: gone, startOffset: 0, endContainer: gone, endOffset: 2 });
+      wg.view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: 'xyz', isComposing: true, bubbles: true, targetRanges: [range] }));
+      wg.view.root.dispatchEvent(new CompositionEvent('compositionend', { data: 'xyz', bubbles: true }));
+    })()""")
+    eq(ed.texts(), ['onexyz', 'two'])
+    eq(composing(ed), False)
 
 
 if __name__ == '__main__':

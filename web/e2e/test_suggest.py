@@ -646,7 +646,8 @@ def a_suggestion_far_outside_the_window_of_a_long_document(ed):
     ed.page.wait_for_function("document.querySelector('#editor .wg-sug-join') !== null")
     assert ['Bob', 'Merge paragraphs'] in cards(ed)
     # Typing here, far from them, leaves both where they are.
-    ed.caret(ed.js('wg.view.leaves[2].text'), 3)
+    # In one call: the window may still be moving to the card.
+    ed.js('wg.view.setCaret(wg.view.leaves[2].start + 3)')
     ed.type('xy')
     eq(ed.js('wg.suggestions.count()'), 3)
     # Everything is resolved from wherever the window is.

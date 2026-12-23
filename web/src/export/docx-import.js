@@ -20,7 +20,7 @@ import {
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { newSuggestionId } from '../dom/suggest.js';
 import { importedAuthor } from '../colors.js';
-import { imageInfo, FORMULA } from './docx.js';
+import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
 
@@ -53,6 +53,10 @@ const SYMBOLS = {
   symbol: { b7: '\u2022', ae: '\u2192', ac: '\u2190', b0: '\u00b0', b1: '\u00b1', b4: '\u00d7', a3: '\u2264', b3: '\u2265', b9: '\u2260' },
   wingdings: { fc: '\u2713', fb: '\u2717', fe: '\u2611', fd: '\u2612', a8: '\u2610', '6f': '\u2610', e0: '\u2192', df: '\u2190', a7: '\u25aa', '4a': '\u263a', '4c': '\u2639' },
 };
+
+// The signs macOS offers for a list, and numbers of up to four digits,
+// repeated letters or Roman numerals, with what may close them.
+const TYPED_MARKER = /^\t(?:[•◦▪■□◆◇⁃–✓●○‣-]|\(?(\d{1,4}|([a-z])\2{0,2}|[ivxlc]{1,7})[.)]?)\t/i;
 
 export class DocxError extends Error {}
 
@@ -116,6 +120,11 @@ function readParaProps(pPr) {
   const ind = child(pPr, 'ind');
   const left = twips(ind?.attrs.start ?? ind?.attrs.left);
   if (left !== null) out.left = left;
+  // macOS spells it first-line, for a hanging indent too.
+  const first = twips(ind?.attrs.firstLine ?? ind?.attrs['first-line']);
+  const hanging = twips(ind?.attrs.hanging);
+  if (hanging !== null) out.first = -hanging;
+  else if (first !== null) out.first = first;
   const spacing = child(pPr, 'spacing')?.attrs ?? {};
   for (const side of ['before', 'after']) {
     // Automatic spacing is what a browser would give the paragraph.
@@ -314,12 +323,13 @@ function fieldBalance(node) {
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, own, authorId }) {
+  constructor(doc, { styles, numbering, rels, own, byMac, authorId }) {
     this.styles = styles;
     this.numbering = numbering;
     this.rels = rels;
     // Written by our own exporter: what it put on a run, someone chose.
     this.own = own;
+    this.byMac = byMac;
     this.skipped = new Map();
     this.pictures = [];
     this.fields = [];
@@ -334,6 +344,8 @@ class Importer {
     this.moves = new Map();
     // Who added or removed the whole table being read, by op.
     this.within = {};
+    // The last number of each level of a list written as text.
+    this.typed = [];
   }
 
   skip(what, n = 1) {
@@ -433,18 +445,21 @@ class Importer {
       parts: [{ inlines: [] }],
     };
     this._inline(p, at);
+    if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
 
     let list = null;
     if (para.numId !== undefined && para.numId !== '0') {
       const level = para.level ?? (ownList ? 0 : this.numbering.levelOfStyle(para.numId, para.numStyle));
       list = this.numbering.next(para.numId, level);
     }
+    if (!list && isText) list = this._typedList(para, at.parts[0].inlines);
+    else this.typed = [];
     let kind = style.kind ?? list?.kind ?? PARAGRAPH;
     if (isHeadingKind(kind)) list = null;
     else if (list) kind = list.kind;
 
     const attrs = {};
-    const align = alignOf(para);
+    const align = alignOf(para, this.byMac);
     if (align) attrs.align = align;
     if (para.bidi) attrs.dir = 'rtl';
     if (list) attrs.indent = list.level ? String(list.level) : undefined;
@@ -500,6 +515,34 @@ class Importer {
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+  }
+
+  // TextEdit, Pages and textutil write a list as text: a tab, the marker,
+  // another tab, on a paragraph whose later lines hang below the item. Such
+  // an item, taken out of `inlines`, or null.
+  _typedList({ first, left }, inlines) {
+    const m = first < 0 ? TYPED_MARKER.exec(inlines.map((r) => r.text).join('')) : null;
+    if (!m) {
+      this.typed = [];
+      return null;
+    }
+    for (let n = m[0].length; n > 0;) {
+      const run = inlines[0];
+      const cut = Math.min(n, run.text.length);
+      run.text = run.text.slice(cut);
+      if (!run.text) inlines.shift();
+      n -= cut;
+    }
+    const level = Math.max(0, Math.min(MAX_INDENT, Math.round((left ?? 0) / INDENT_TWIPS) - 1));
+    this.typed.length = Math.min(this.typed.length, level + 1);
+    if (!m[1]) return { kind: BULLET, level };
+    // An i is the ninth letter or the first Roman number: whichever goes on
+    // from the item before, or starts a list.
+    const readings = readMarker(m[1].toLowerCase());
+    const due = (this.typed[level] ?? 0) + 1;
+    const number = readings.find((n) => n === due) ?? readings.find((n) => n === 1) ?? readings[0];
+    this.typed[level] = number;
+    return { kind: ORDERED, level, number };
   }
 
   // What is suggested about the break a paragraph ends with. It counts with
@@ -898,6 +941,18 @@ class Importer {
   }
 }
 
+// What a list marker can count as, the likelier first.
+function readMarker(text) {
+  if (/^\d/.test(text)) return [Number(text)];
+  const out = [];
+  if (/^[ivxlc]+$/.test(text)) {
+    const n = [...text].map((c) => ({ i: 1, v: 5, x: 10, l: 50, c: 100 })[c]);
+    out.push(n.reduce((sum, v, i) => sum + (v < n[i + 1] ? -v : v), 0));
+  }
+  if (/^([a-z])\1*$/.test(text)) out.push(text.charCodeAt(0) - 96 + 26 * (text.length - 1));
+  return text.length > 1 ? out : out.reverse();
+}
+
 function choiceOf(el) {
   return child(el, 'Choice') ?? child(el, 'Fallback') ?? { kids: [] };
 }
@@ -929,8 +984,8 @@ function closeSpan({ cell, rs }) {
 const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs && !b.sug;
 
 // Word's left and right are the start and end of the line, so they swap in a
-// right-to-left paragraph.
-function alignOf({ jc, bidi }) {
+// right-to-left paragraph. macOS writes the side it means.
+function alignOf({ jc, bidi }, sides) {
   switch (jc) {
     case 'center':
       return 'center';
@@ -939,7 +994,7 @@ function alignOf({ jc, bidi }) {
       return 'justify';
     case 'right':
     case 'end':
-      return bidi ? 'left' : 'right';
+      return bidi && !(sides && jc === 'right') ? 'left' : 'right';
     default:
       return null;
   }
@@ -1075,10 +1130,13 @@ async function readDocx(bytes, { uploadImage, authorId }) {
   const core = await readPart(zip, targetOf(packageRels, 'core-properties') ?? 'docProps/core.xml').catch(() => null);
   const own = descendants(core, 'creator')[0]?.kids.join('') === 'Wordgard';
 
-  const importer = new Importer(body, { styles, numbering, rels, own, authorId });
+  const meta = await readPart(zip, 'docProps/meta.xml').catch(() => null);
+  const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');
+
+  const importer = new Importer(body, { styles, numbering, rels, own, byMac, authorId });
   let blocks = importer.blocks(body);
-  // The paragraph our exporter puts after a table keeps two from merging.
-  if (own) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
+  // Our exporter once put a plain empty paragraph after every table.
+  if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);

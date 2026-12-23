@@ -1,7 +1,7 @@
 """Copy and paste on the DOM view through real ClipboardEvent, DragEvent and
 DataTransfer objects: Word and Google Docs HTML, plain-text paste, code
 blocks, table cells, tables, images and the one-undo-step rule."""
-from harness import test, eq, run
+from harness import test, eq, run, MOD
 
 PASTE = """(a) => {
   const dt = new DataTransfer();
@@ -487,6 +487,27 @@ def large_paste_is_fast(ed):
     assert 'Line 1999 with bold and a link' in texts
     assert ms < 2000, f'paste took {ms:.0f} ms'
     return {'paste_2000_blocks_ms': round(ms)}
+
+
+@test
+def what_another_page_copied_pastes_with_its_formats(ed):
+    """Both ends through the system clipboard, by the keys."""
+    ed.open()
+    other = ed.page.context.new_page()
+    other.set_content('<h2>Head</h2><p>Plain <b>bold</b> <a href="https://a.example/x">link</a></p><ul><li>one<ul><li>two</li></ul></li></ul>'
+                      '<table><tr><td>a</td><td>b</td></tr></table>')
+    other.keyboard.press(f'{MOD}+a')
+    other.keyboard.press(f'{MOD}+c')
+    other.wait_for_timeout(100)
+    other.close()
+    ed.page.bring_to_front()
+    end_paragraph(ed)
+    n = len(ed.leaves()) - 1
+    ed.press('Mod+v')
+    ed.page.wait_for_function("wg.editor.textContent(0, wg.editor.len()).includes('Head')", timeout=5000)
+    eq(ed.leaves()[n:][:6], [[2, 'Head', 0], [0, 'Plain bold link', 0], [9, 'one', 0], [9, 'two', 0], [0, 'a', 3], [0, 'b', 3]])
+    html = ed.html()
+    assert '<strong>bold</strong>' in html and 'href="https://a.example/x"' in html
 
 
 if __name__ == '__main__':

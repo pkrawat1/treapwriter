@@ -353,17 +353,36 @@ function piece(author, len, marks, attrs) {
 
 // --- authorship+marks piece list --------------------------------------------
 
+// Where the last search in a piece list stopped, as [index of a live piece,
+// its live position]. Opening a file sets marks run by run down the document,
+// and searching from the top for each made that quadratic. Everything that
+// changes a list before this place has to go through the functions below.
+const reached = new WeakMap();
+
+function nearestTo(pieces, pos) {
+  let [i, live] = reached.get(pieces) ?? [0, 0];
+  while (i > 0 && live >= pos) {
+    i -= 1;
+    if (!pieces[i].dead) live -= pieces[i].len;
+  }
+  return [i, live];
+}
+
 // Mutates `pieces` so a boundary exists at live-position `pos`; returns its index.
 // Convention: a new boundary is placed *after* any pre-existing tombstones already
 // sitting exactly at `pos` (so typing where you just deleted text renders the
 // strikethrough-style tombstone before your new text, matching track-changes UIs).
 function ensureBoundary(pieces, pos) {
-  let live = 0;
-  for (let i = 0; i < pieces.length; i++) {
+  let [i, live] = nearestTo(pieces, pos);
+  for (; i < pieces.length; i++) {
     const p = pieces[i];
     if (p.dead) continue;
-    if (live === pos) return i;
+    if (live === pos) {
+      reached.set(pieces, [i, live]);
+      return i;
+    }
     if (live + p.len > pos) {
+      reached.set(pieces, [i, live]);
       const offset = pos - live;
       pieces.splice(i, 1, piece(p.author, offset, p.marks, p.attrs), piece(p.author, p.len - offset, p.marks, p.attrs));
       return i + 1;
@@ -379,6 +398,9 @@ function coalesceAround(pieces, idx) {
   const a = pieces[idx];
   const b = pieces[idx + 1];
   if (!a.dead && !b.dead && a.author === b.author && a.marks === b.marks && attrsEq(a.attrs, b.attrs)) {
+    const at = reached.get(pieces);
+    if (at?.[0] === idx + 1) reached.set(pieces, [idx, at[1] - a.len]);
+    else if (at?.[0] > idx) reached.set(pieces, [at[0] - 1, at[1]]);
     a.len += b.len;
     pieces.splice(idx + 1, 1);
   }
@@ -395,6 +417,7 @@ function spliceRuns(pieces, from, to, deletedText, insertRuns) {
   const idxFrom = ensureBoundary(pieces, from);
   const idxTo = ensureBoundary(pieces, to);
   const removed = pieces.splice(idxFrom, idxTo - idxFrom);
+  reached.delete(pieces);
   const deletedSpans = [];
   const tombstones = [];
   let consumed = 0;
@@ -1131,8 +1154,9 @@ export class WgEditor {
   // undo data for a setMarkAttr.
   _captureAttrRuns(from, to, key) {
     const runs = [];
-    let live = 0;
-    for (const p of this.pieces) {
+    let [i, live] = nearestTo(this.pieces, from);
+    for (; i < this.pieces.length; i++) {
+      const p = this.pieces[i];
       if (p.dead) continue;
       const s = Math.max(live, from);
       const e = Math.min(live + p.len, to);
@@ -1482,6 +1506,7 @@ export class WgEditor {
   _walkEntries() {
     const out = [];
     const total = this.lineStarts.length;
+    const rows = this._rows(0, total);
     const add = (kind, text, spans, depth, pos, target) => {
       const attrs = { ...this._targetAttrs(target) };
       out.push({ entry: { kind, text, spans, depth, pos, attrs }, target });
@@ -1491,7 +1516,7 @@ export class WgEditor {
       const table = this.tables.find((t) => t.startLine === l);
       if (table) {
         const n = table.rows * table.cols;
-        const cellRows = this._rows(l, Math.min(l + n, total));
+        const cellRows = rows.slice(l, l + n);
         add(BLOCK_KINDS.TABLE, '', [], 0, this.lineStarts[l], { table, slot: 'table' });
         let ci = 0;
         for (let r = 0; r < table.rows; r++) {
@@ -1510,7 +1535,7 @@ export class WgEditor {
         l += n;
         continue;
       }
-      const [row] = this._rows(l, l + 1);
+      const row = rows[l];
       const kind = l >= 0 && l < this.kinds.length ? this.kinds[l] : BLOCK_KINDS.PARAGRAPH;
       add(kind, row.text, row.spans, 0, this.lineStarts[l], { line: l });
       l += 1;
@@ -1614,6 +1639,7 @@ export class WgEditor {
       });
     }
     let live = 0;
+    let first = 0;
     for (const p of this.pieces) {
       if (p.dead) continue;
       const pStart = live;
@@ -1621,7 +1647,9 @@ export class WgEditor {
       live = pEnd;
       if (pStart >= endPos) break; // pieces are position-ordered; nothing further overlaps
       if (pEnd <= startPos) continue;
-      for (const line of result) {
+      while (first < result.length && result[first].end <= pStart) first++;
+      for (let l = first; l < result.length; l++) {
+        const line = result[l];
         const ovStart = Math.max(pStart, line.start);
         const ovEnd = Math.min(pEnd, line.end);
         if (ovEnd > ovStart) line.spans.push([ovEnd - ovStart, p.author, p.marks | 0, p.attrs]);

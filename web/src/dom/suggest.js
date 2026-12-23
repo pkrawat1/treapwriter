@@ -441,9 +441,7 @@ export function suggestDeleteBackward(ctx, pos, hint = null) {
   pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
   if (pos > leaf.start) {
     if (leaf.atom) return suggestDeleteRange(ctx, leaf.start, endOf(leaf));
-    const a = hint && hint[1] === pos && hint[0] < pos
-      ? Math.max(hint[0], leaf.start)
-      : leaf.start + commands.prevGrapheme(leaf.text, pos - leaf.start);
+    const a = commands.backspaceFrom(leaf, pos, hint);
     return suggestDeleteRange(ctx, a, pos);
   }
   if (leaf.loose) return null;

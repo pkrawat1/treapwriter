@@ -440,7 +440,7 @@ def a_reset_on_the_host_page_leaves_the_document_as_it_is(ed):
       <ol><li>one<ol><li>two<ol><li>three</li></ol></li></ol></li></ol><table><tr><th>h</th></tr><tr><td>c</td></tr></table><p>$$x_1^2$$</p>"""
     looks = """() => [...document.querySelectorAll('#host :is(.wg-dom :not(tbody, tr), .wg-fmt-row :is(b, i, u, s, sub, sup))')].map((e) => {
       const s = getComputedStyle(e);
-      return [e.nodeName, ...['fontSize', 'fontWeight', 'fontStyle', 'listStyle', 'verticalAlign', 'textDecorationLine', 'color', 'position', 'marginTop', 'marginBottom', 'paddingLeft'].map((k) => s[k])].join(' ');
+      return [e.nodeName, ...['fontSize', 'fontWeight', 'fontStyle', 'listStyleType', 'listStylePosition', 'verticalAlign', 'textDecorationLine', 'color', 'position', 'marginTop', 'marginBottom', 'paddingLeft'].map((k) => s[k])].join(' ');
     })"""
     seen = {}
     for name, css in {'none': '/**/', 'preflight': PREFLIGHT, 'layer': '@layer base {' + PREFLIGHT + '}', 'meyer': MEYER}.items():

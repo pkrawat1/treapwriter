@@ -19,6 +19,9 @@ import {
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
+// U+20E3 is the box of a keycap, as in 1 in a box.
+const EMOJI = /\p{Extended_Pictographic}|\u20e3/u;
+
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 const endOf = (row) => row.start + row.len;
 
@@ -31,6 +34,17 @@ export function prevGrapheme(text, off) {
     last = index;
   }
   return last;
+}
+
+// Where Backspace at `pos` deletes from. The browser's range for one press can
+// be part of a character: a vowel sign or an accent goes before its letter,
+// as people who write with them expect. Firefox also takes an emoji made of
+// several apart, which leaves another emoji behind, so those go whole.
+export function backspaceFrom(leaf, pos, hint) {
+  const whole = leaf.start + prevGrapheme(leaf.text, pos - leaf.start);
+  if (!hint || hint[1] !== pos || hint[0] >= pos) return whole;
+  const from = Math.max(hint[0], leaf.start);
+  return from > whole && EMOJI.test(leaf.text.slice(whole - leaf.start, pos - leaf.start)) ? whole : from;
 }
 
 export function nextGrapheme(text, off) {
@@ -386,9 +400,7 @@ export function deleteBackward(ctx, pos, hint = null) {
   pos = Math.min(Math.max(pos, leaf.start), endOf(leaf));
   if (pos > leaf.start) {
     if (leaf.atom) return deleteRange(ctx, leaf.start, endOf(leaf));
-    const a = hint && hint[1] === pos && hint[0] < pos
-      ? Math.max(hint[0], leaf.start)
-      : leaf.start + prevGrapheme(leaf.text, pos - leaf.start);
+    const a = backspaceFrom(leaf, pos, hint);
     return deleteText(ctx, leaf, a, pos, pos);
   }
   // Loose text has no boundary to join over.
