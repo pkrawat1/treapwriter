@@ -5,7 +5,7 @@
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
-  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
+  NBSP_ATTR, safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
 } from './clipboard-ir.js';
 import { blockAttrValid, suggestionValid } from './format-attrs.js';
 import { numberBlocks } from './list-numbering.js';
@@ -194,9 +194,11 @@ function bodyHtml(block) {
 
 function imageHtml(image) {
   const src = safeImageUrl(image.src);
-  if (!src) return '';
+  // Not an address of the page's: another program shows the alternative text.
+  const upload = src ? null : uploadAddress(image.src);
+  if (!src && !upload) return '';
   const w = typeof image.width === 'number' && image.width >= 1 ? ` width="${Math.round(image.width)}"` : '';
-  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(safeAlt(image.alt))}"${w}>`;
+  return `<img ${src ? 'src' : UPLOAD_ATTR}="${escapeAttr(src ?? upload)}" alt="${escapeAttr(safeAlt(image.alt))}"${w}>`;
 }
 
 function listTag(kind) {

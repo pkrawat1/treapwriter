@@ -98,6 +98,15 @@ export function safeImageUrl(src) {
   return null;
 }
 
+// The address of an image that is on its way to the host's storage (see
+// dom/image-upload.js), which means something in a document only.
+export const UPLOAD_SCHEME = 'wg-upload:';
+export const UPLOAD_ATTR = 'data-wg-upload';
+
+export function uploadAddress(src) {
+  return typeof src === 'string' && /^wg-upload:[a-z0-9]+(_\d+)?$/.test(src) ? src : null;
+}
+
 // Alt text sits inside the `![alt](src)` pattern, which ends at the first
 // ']' and is one line.
 export function safeAlt(alt) {

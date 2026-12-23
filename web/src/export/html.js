@@ -26,6 +26,9 @@ export function documentTitle(blocks) {
 // line of alt text.
 function withAltForUnsafeImages(blocks) {
   return blocks.map((b) => {
+    if (b.table) {
+      return { ...b, table: { ...b.table, rows: b.table.rows.map((row) => row.map((c) => ({ ...c, blocks: withAltForUnsafeImages(c.blocks) }))) } };
+    }
     if (!b.image || safeImageUrl(b.image.src)) return b;
     const alt = safeAlt(b.image.alt);
     return { kind: 0, inlines: [{ text: alt ? `[image: ${alt}]` : '[image]', marks: 2 }] };

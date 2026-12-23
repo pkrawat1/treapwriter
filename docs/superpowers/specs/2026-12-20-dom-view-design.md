@@ -115,10 +115,26 @@ Remote steps apply to the model, the view re-renders the touched blocks and
 restores the local selection mapped through the change. Remote carets and
 selections are an overlay positioned from `Range.getClientRects()`.
 
-Text two peers both deleted has one undo that brings it back: the peer whose
-delete reached the server second keeps an undo entry only for what its own
-delete still removed, also when it had undone or redone that delete before
-the other one arrived.
+Text two peers both deleted comes back with the first undo of either, all of
+what that person deleted, in its place and once. A later undo of the other
+leaves out what is back already, and goes on to the next step when nothing is
+left. ProseMirror gives the text to whoever's delete reached the server first,
+so the other person's undo does nothing they can see, and the text is lost when
+the first one has gone. To know what is back, each deleted unit has a name, the
+delete that took it and its place in that delete, and steps that bring text
+back carry the names. A delete that was undone before the peer's arrived came
+to nothing, so the text stays deleted until the peer undoes theirs. A redo is
+a new delete of whoever redid it. Texts from one place go back in the order
+they had, whichever comes first.
+
+An image on its way to the host's storage is a placeholder in the document,
+and only the view that uploads it can swap it. That view takes it out when it
+is destroyed or its page closes. For a page that crashes there is a lease: the
+view counts the placeholder's address up once a minute, and every view that has
+seen one address for five minutes takes the image out. A view counts only while
+it is connected, which a host with a transport of its own says with
+`setConnected`. A connection that is down for longer than the lease loses the
+image even if the upload itself went through.
 
 Text an op moves (the cells of a merge, a tall cell whose first row is deleted)
 is one insert and one delete to the core, which remembers that they belong
@@ -192,9 +208,9 @@ What the keys do in suggest mode:
 - Paste, Insert table and the table menu's paragraph above or below a table mark what they add. The paragraph it went in at stays as it was, with its kind and formatting: what lands ahead of its text gets `ins`, what lands behind gets `split`. An empty line that a paste would take over is kept below what was pasted with `join`, so accepting leaves no spare line and rejecting gives the line back.
 - Replace and Replace all strike each match and suggest its replacement, new text for a link is suggested, and Tab over lines of code is one suggestion. Find leaves struck text out, as the word count does, so a replaced word is not found again.
 
-Formatting is not tracked: marks, block kinds and attributes, list lifting and indenting, an image's width and alternative text, a link put on text that is there, and table rows, columns and merges apply directly. So do a host's `applyUntracked` edits, which are not the user's, and opening a file. Markdown shortcuts wait for edit mode, since they change the paragraph they are typed in. Quotes, dashes and the other typographic corrections go on, as in Word: a rule that says it `suggests` runs, and what it replaces is the author's own typing or is struck. A word being composed belongs to the mode it is committed in: one begun before suggest mode was turned on becomes a suggestion, and one begun in suggest mode is committed before the mode ends.
+Formatting is not tracked: marks, block kinds and attributes, list lifting and indenting (also with Backspace, Enter and Tab: Docs and Word record those as a change of format, and tracking the keys but not the list button would show a reviewer half of what was done), an image's width and alternative text, a link put on text that is there, and table rows, columns and merges apply directly. So do a host's `applyUntracked` edits, which are not the user's, and opening a file. Markdown shortcuts wait for edit mode, since they change the paragraph they are typed in. Quotes, dashes and the other typographic corrections go on, as in Word: a rule that says it `suggests` runs, and what it replaces is the author's own typing or is struck. A word being composed belongs to the mode it is committed in: one begun before suggest mode was turned on becomes a suggestion, and one begun in suggest mode is committed before the mode ends.
 
-Accepting and rejecting are ordinary edits in one undo group. Accept keeps suggested text and blocks and takes struck ones out; reject is the reverse. A join deletes exactly the boundary between the two blocks, so two people resolving the same suggestion make one join. When nothing is left of the upper block, that block goes and the lower one keeps its kind, as the same delete does in edit mode. Blocks are handled last first, and the joins after everything else, when the text that decides how two blocks merge is settled.
+Accepting and rejecting are ordinary edits in one undo group. Accept keeps suggested text and blocks and takes struck ones out; reject is the reverse. A join deletes exactly the boundary between the two blocks, so two people resolving the same suggestion make one join. Which of the blocks a selection covered keeps its kind is worked out from what is struck in the first and the last of them, by the rule edit mode has for the same selection. Blocks are handled last first, and the joins after everything else, when the text that decides how two blocks merge is settled.
 
 Of two people who answer one suggestion in opposite ways at the same moment, the one whose answer reaches the server first is right. `noteAnswer` ties an undo group to the suggestions it answers, and a client whose answer met an opposite one takes its own back; an accept all or reject all is then given again for the suggestions nobody else answered. Two people who strike the same text keep one `del`, the later one.
 

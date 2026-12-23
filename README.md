@@ -95,7 +95,7 @@ const words = {
 
 `command(fn)` runs an edit over the selection as one undo step and does nothing in a read-only view. `fn` may return the selection to show, `{ anchor, head }`; without one the selection stays on its text. `applyUntracked(fn)` is for a change the user did not make, which undo passes over.
 
-Pasted and dropped content has four hooks. `transformPasted(ir)` returns the content to use instead, `handlePaste(view, event, ir)` and `handleDrop(view, event, ir, pos)` return true when they did the work themselves, and `uploadImage(file)` returns a promise of an address, so that images are stored on your server and not in the document.
+Pasted and dropped content has four hooks. `transformPasted(ir)` returns the content to use instead, `handlePaste(view, event, ir)` and `handleDrop(view, event, ir, pos)` return true when they did the work themselves, and `uploadImage(file)` returns a promise of an address, so that images are stored on your server and not in the document. Until then the document has a placeholder, which goes if the upload fails or its page closes; `view.uploading` counts those under way, for a page that wants to ask before it closes.
 
 `decorate` returns ranges to paint in the text near the window. They go through the CSS Custom Highlight API, so they add no nodes to the text and can only change colours, underlines and shadows. A browser without the API shows the text plain. The names `find`, `find-current` and `comment-pending` are taken. `codeHighlight()` is a plugin of this kind that colours code blocks in JavaScript and languages like it. Call `view.redecorate()` when the answer changes and the document has not.
 

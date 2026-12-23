@@ -379,6 +379,7 @@ export class WsTransport {
   _setStatus(status) {
     if (this.status === status) return;
     this.status = status;
+    this.editor.collabStatus?.(status);
     this._emit('status', { status });
   }
 

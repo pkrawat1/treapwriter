@@ -890,5 +890,126 @@ def of_two_widths_set_at_once_one_counts_and_the_image_stays(ed):
     eq(len(widths(text)), 1)
 
 
+def give_up_after(p, who, ms):
+    """How long a peer's upload may say nothing in this view."""
+    p.evaluate('([who, ms]) => { wgc.clients.get(who).view.uploads.leaseMs = ms; }', [who, ms])
+
+
+def go_on(p, who, ms):
+    """Uploads say this often that they go on. Set once one is under way, as
+    nothing here can wait for quiet while they do."""
+    p.evaluate("""([who, ms]) => {
+      const { uploads } = wgc.clients.get(who).view;
+      clearInterval(uploads._renewing);
+      uploads._renewing = setInterval(() => uploads._renew(), ms);
+    }""", [who, ms])
+
+
+def crash(p, who):
+    """What a page that crashes leaves: no word more of its uploads."""
+    p.evaluate("""(who) => {
+      const { uploads } = wgc.clients.get(who).view;
+      clearInterval(uploads._renewing);
+      uploads.pending.clear();
+    }""", who)
+
+
+@test
+def an_upload_whose_view_goes_leaves_no_image_with_the_peers(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    before = texts_of(p, 'bob')
+    paste_an_upload(p)
+    eq(p.evaluate("wgc.clients.get('alice').view.uploading"), 1)
+    p.evaluate("wgc.clients.get('alice').view.destroy()")
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+    eq(texts_of(p, 'bob'), before)
+
+
+@test
+def an_upload_nobody_goes_on_with_is_taken_out_and_one_that_takes_long_is_not(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    before = texts_of(p, 'bob')
+    for who in ('alice', 'bob'):
+        give_up_after(p, who, 1000)
+    paste_an_upload(p)
+    go_on(p, 'alice', 100)
+    p.wait_for_timeout(2500)
+    eq(len([t for t in texts_of(p, 'bob') if 'wg-upload:' in t]), 1, 'the upload goes on')
+    p.evaluate('(url) => __up[0](url)', UPLOADED)
+    eq(images(p), [f'![shot]({UPLOADED})'])
+    p.evaluate("wgc.clients.get('alice').view.undo()")
+    wait_converged(p)
+    eq(texts_of(p, 'bob'), before)
+    # Both notice, and what they do about it is one thing.
+    paste_an_upload(p)
+    crash(p, 'alice')
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+    wait_converged(p)
+    eq(texts_of(p, 'alice'), before)
+    eq(texts_of(p, 'bob'), before)
+
+
+@test
+def a_view_that_cannot_hear_its_peers_gives_up_nothing(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    give_up_after(p, 'bob', 400)
+    p.evaluate("wgc.clients.get('bob').view.setConnected(false)")
+    paste_an_upload(p)
+    crash(p, 'alice')
+    p.wait_for_timeout(900)
+    eq(len([t for t in texts_of(p, 'bob') if 'wg-upload:' in t]), 1)
+    p.evaluate("wgc.clients.get('bob').view.setConnected(true)")
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+
+
+@test
+def a_placeholder_a_peer_copied_becomes_the_image_too(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    paste_an_upload(p)
+    select_the_image(p, 'bob')
+    got = p.evaluate("""() => {
+      const dt = new DataTransfer();
+      wgc.clients.get('bob').view.root.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+      window.__copy = { 'text/html': dt.getData('text/html'), 'text/plain': dt.getData('text/plain') };
+      return window.__copy;
+    }""")
+    # Elsewhere the address means nothing, so there it is a name.
+    eq(got['text/plain'].strip(), 'shot')
+    assert '![' not in got['text/html'] and 'src=' not in got['text/html'], got['text/html']
+    paste = """(at) => {
+      const { view } = wgc.clients.get('bob');
+      const leaf = view.leaves.find((r) => r.text.startsWith(at));
+      view.focus();
+      view.setCaret(leaf.start + leaf.len);
+      const clipboardData = new DataTransfer();
+      for (const [type, text] of Object.entries(__copy)) clipboardData.setData(type, text);
+      view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }"""
+    p.evaluate(paste, 'Each ')
+    wait_converged(p)
+    eq(len(images(p)), 2)
+    p.evaluate('(url) => __up[0](url)', UPLOADED)
+    p.wait_for_function("wgc.clients.get('bob').view.leaves.every((r) => !r.text.includes('wg-upload'))")
+    eq(images(p), [f'![shot]({UPLOADED})'] * 2)
+    # And when whoever uploaded it has gone.
+    p.evaluate("wgc.clients.get('alice').view.uploads.ended.clear()")
+    p.evaluate(paste, 'Each ')
+    eq(images(p), [f'![shot]({UPLOADED})'] * 3)
+
+
+@test
+def a_document_saved_during_an_upload_gets_rid_of_the_placeholder(ed):
+    load(ed, 'one', '![shot](wg-upload:abc12_3 =40)', 'two')
+    ed.js('Object.assign(wg.view.uploads, { leaseMs: 300 })')
+    # A change is enough to look, as opening it is.
+    ed.caret('two', None)
+    ed.type('!')
+    ed.page.wait_for_function("wg.view.leaves.length === 2")
+    eq(ed.texts(), ['one', 'two!'])
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', 'two'], 'it was no edit of the user')
+
+
+
 if __name__ == '__main__':
     run()

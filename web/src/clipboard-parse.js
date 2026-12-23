@@ -8,7 +8,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
+  safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
@@ -611,7 +611,7 @@ class Walker {
   }
 
   image(node, ctx) {
-    const src = safeImageUrl(attr(node, 'src'));
+    const src = safeImageUrl(attr(node, 'src')) ?? uploadAddress(attr(node, UPLOAD_ATTR));
     if (!src || ctx.noImages) return;
     const st = styleOf(node);
     const w = intAttr(attr(node, 'width') ?? (/px$/.test(st.width ?? '') ? st.width : ''), 1, 4000);

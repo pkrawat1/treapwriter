@@ -12,7 +12,7 @@ import { isEmptyPara } from './clipboard-parse.js';
 import { blockAttrValid } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
-  cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
+  cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, uploadAddress, safeLink, safeAlt,
   isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
@@ -56,7 +56,7 @@ function withSuggestions(ir, attrs) {
 function leafBlock(row, attrs, a = 0, b = row.len) {
   if (row.atom?.type === 'image' && a === 0 && b === row.len) {
     const img = parseImageText(row.text);
-    const src = img && safeImageUrl(img.src);
+    const src = img && (safeImageUrl(img.src) ?? uploadAddress(img.src));
     if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src } }, attrs, ATOM_ATTRS);
   }
   return withAttrs({ kind: row.kind, inlines: runsOf(row, a, b) }, attrs);

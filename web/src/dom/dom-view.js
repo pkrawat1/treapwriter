@@ -127,6 +127,7 @@ export class DomView {
     this._observer.observe(root, { childList: true, characterData: true, subtree: true });
     const first = this.leaves[0];
     if (first) this.sel = { anchor: first.start, head: first.start };
+    this.uploads.begin();
   }
 
   // --- public surface (also what the input-rule and table-ops plugins call)
@@ -511,6 +512,12 @@ export class DomView {
   destroy() {
     if (this._destroyed) return;
     this._flushComposition();
+    try {
+      this.uploads.giveUp();
+    } catch (error) {
+      // The host may have freed the editor already.
+      console.error(error);
+    }
     for (const entry of [...this._entries].reverse()) this._removePlugin(entry);
     this._destroyed = true;
     this._observer.disconnect();
@@ -539,6 +546,19 @@ export class DomView {
     const { from, to } = this._range();
     if (from === to) return this.stickyMarks ?? this.editor.marksAt(from);
     return marksInRanges(this.index, this.selectionRanges());
+  }
+
+  // How many images are on their way to the host's storage. A page that closes
+  // now loses them.
+  get uploading() {
+    return this.uploads.pending.size;
+  }
+
+  // Whether changes reach the peers and theirs reach this view. Say false
+  // while they do not: what peers have said nothing about for a while, such
+  // as an upload of theirs, is given up as lost.
+  setConnected(on) {
+    this.uploads.connected = Boolean(on);
   }
 
   // The ranges a formatting command covers: one per selected cell, since the
@@ -1213,6 +1233,7 @@ export class DomView {
 
   _insertIR(ir, from, to, asPlain = false) {
     if (!ir.length) return;
+    ir = this.uploads.known(ir);
     let jobs = [];
     if (this.uploads.uploader()) ({ ir, jobs } = this.uploads.takeOver(ir));
     if (pasteIntoCells(this, ir)) {

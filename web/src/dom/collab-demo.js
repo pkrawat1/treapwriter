@@ -526,7 +526,7 @@ function setupWs({ WgEditor, clients, api }) {
     clients.set(id, client);
   }
 
-  guardUnload(() => [...clients.values()].some((c) => c.transport.hasUnsent() || c.copies.hasUnsaved()));
+  guardUnload(() => [...clients.values()].some((c) => c.view?.uploading > 0 || c.transport.hasUnsent() || c.copies.hasUnsaved()));
   setInterval(() => {
     for (const c of clients.values()) if (c.transport.isQuiescent()) c.copies.settle(c.editor);
   }, 1000);

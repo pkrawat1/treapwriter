@@ -427,6 +427,24 @@ def closing_with_unsent_work_asks_first(ctx, server, _shots):
     assert ann.closes_silently(), "asked with nothing unsent"
 
 
+def a_page_that_closes_takes_its_upload_with_it(ctx, server, _shots):
+    doc = f"upload{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    bea = DomPage(ctx, server, doc, "Bea", 12)
+    ann.type_at_start("a picture:")
+    wait_until(lambda: "a picture:" in bea.text(), "the text to reach the other page")
+    before = bea.text()
+    ann.js("""(c.view.use({ uploadImage: () => new Promise(() => {}) }),
+        c.view._insertImageFiles([new File([new Uint8Array(8)], 'shot.png', { type: 'image/png' })]))""")
+    wait_until(lambda: "wg-upload:" in bea.text(), "the placeholder to reach the other page")
+    wait_until(ann.quiet, "the placeholder to be sent")
+    # The page asks first, and is told to close all the same.
+    ann.page.once("dialog", lambda d: d.accept())
+    ann.page.close(run_before_unload=True)
+    wait_until(lambda: bea.text() == before, "the placeholder to go")
+    assert not bea.errors, bea.errors
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
@@ -439,6 +457,7 @@ def main():
         (typing_and_reconnects, data),
         (comments_are_shared_and_kept, data),
         (closing_with_unsent_work_asks_first, data),
+        (a_page_that_closes_takes_its_upload_with_it, data),
         (an_emptied_server_offers_the_copies, None),
         (a_comment_only_one_page_has_survives_the_restore, None),
         (the_canvas_page_offers_its_copy_too, None),

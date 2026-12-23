@@ -21,6 +21,7 @@ import { parseXml } from '../src/export/docx-xml.js';
 import { seed } from '../src/dom/demo-seed.js';
 import { seedFormatting } from '../src/dom/format-seed.js';
 import { parseClipboardHtml } from '../src/clipboard-parse.js';
+import { irToClipboardHtml } from '../src/clipboard-html.js';
 import { ModelIndex } from '../src/dom/model.js';
 import { suggestionValid } from '../src/format-attrs.js';
 import { authorName } from '../src/colors.js';
@@ -658,6 +659,19 @@ for (const { name, WgEditor } of backends) {
       assert.ok(!all.some((b) => b.kind === TABLE), 'old table gone');
       assert.equal(all[0].kind, H2);
       assert.equal(all[0].text, 'Second');
+    });
+
+    test('a picture that is still on its way to the storage is a name in every file', () => {
+      const editor = new WgEditor();
+      editor.load('one\n![shot](wg-upload:abc12_3 =40)\ntwo', 0);
+      const ir = documentIR(new ModelIndex(editor));
+      const docx = text(unzipStore(irToDocx(ir)), 'word/document.xml');
+      for (const file of [irToHtmlDocument(ir), irToMarkdown(ir), docx]) {
+        assert.match(file, /shot/);
+        assert.doesNotMatch(file, /wg-upload|!\[/);
+      }
+      const back = parseClipboardHtml(irToClipboardHtml(ir), parseHtml);
+      assert.deepEqual(back.map((x) => x.image?.src), [undefined, 'wg-upload:abc12_3', undefined]);
     });
 
     test('a picture someone put in an empty paragraph leaves that paragraph when it is rejected', async () => {

@@ -160,6 +160,13 @@ export class DomView {
   readonly readOnly: boolean;
   readonly index: ModelIndex;
   readonly mode: Mode;
+  /** How many images are on their way to the storage of `uploadImage`. A page that closes now loses them. */
+  readonly uploading: number;
+  /**
+   * Whether this view hears its peers, for a transport of your own. While it
+   * does not, an upload of a peer's that says nothing is not given up.
+   */
+  setConnected(on: boolean): void;
   setReadOnly(on: boolean): void;
   setMode(mode: Mode): void;
   /** Returns a function that takes the plugin out. High priority puts its keys before the built-in ones. */
