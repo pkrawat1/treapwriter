@@ -296,6 +296,26 @@ for (const { name, WgEditor } of backends) {
     assert.equal(sel.head, s.at(2, 1));
   });
 
+  test(`${name}: Backspace and Delete between text and an atom keep both`, () => {
+    for (const atom of [IMG, MATH]) {
+      const s = setup(WgEditor, `text\n${atom}\nmore`);
+      const before = s.doc();
+      let sel = deleteBackward(s.ctx, s.at(1));
+      assert.deepEqual(s.doc(), before, 'Backspace in front of the atom');
+      assert.equal(sel.head, s.end(0));
+      sel = deleteForward(s.ctx, s.end(1));
+      assert.deepEqual(s.doc(), before, 'Delete behind the atom');
+      assert.equal(sel.head, s.at(2));
+      // An empty line beside it goes.
+      s.editor.applyEdit(s.end(0), s.end(0), '\n', 1, 0);
+      deleteBackward(s.ctx, s.at(2));
+      assert.deepEqual(s.texts(), ['text', atom, 'more']);
+      s.editor.applyEdit(s.end(1), s.end(1), '\n', 1, 0);
+      deleteForward(s.ctx, s.end(1));
+      assert.deepEqual(s.texts(), ['text', atom, 'more']);
+    }
+  });
+
   test(`${name}: Enter with an atom selected opens a paragraph after it`, () => {
     for (const atom of [IMG, MATH]) {
       const s = setup(WgEditor, `a\n${atom}\nb`);

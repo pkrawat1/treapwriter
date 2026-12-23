@@ -436,6 +436,8 @@ export function deleteBackward(ctx, pos, hint = null) {
     // user can see is selected (ProseMirror's node selection).
     return { anchor: endOf(prev), head: prev.start, selectOnly: true };
   }
+  // Text in front of an image or formula would turn it into its source.
+  if (leaf.atom && prev.len) return { ...caretAt(endOf(prev)), selectOnly: true };
   if (prev.len === 0) {
     withUndoGroup(editor, () => applyEdits(ctx, [settling(dropUpTo(index, prev, leaf), prev, leaf, prev.start, leaf.start)]));
     return { ...caretAt(prev.start), format };
@@ -477,6 +479,7 @@ export function deleteForward(ctx, pos, hint = null) {
     return caretAt(next.start - (b - a));
   }
   if (next.atom) return { anchor: next.start, head: endOf(next), selectOnly: true };
+  if (leaf.atom && next.len) return { ...caretAt(next.start), selectOnly: true };
   joinLeaves(ctx, leaf, next);
   return { ...caretAt(endOf(leaf)), format: nextFormat(ctx, null, true) };
 }
