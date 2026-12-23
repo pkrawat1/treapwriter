@@ -54,8 +54,18 @@ def cards(ed):
 
 
 def pick_mode(ed, choice):
-    """Picks a mode, or one of the actions, in the mode select."""
     ed.page.select_option('[data-cmd="mode"]', choice)
+
+
+def actions(ed):
+    """Opens the menu beside the mode select. Which of its entries work."""
+    ed.page.click('.wg-sug-menu-btn')
+    return ed.js("[...document.querySelectorAll('.wg-popup-menu:not([hidden]) [role=menuitem]')].filter((b) => !b.disabled).map((b) => b.textContent)")
+
+
+def pick_action(ed, name):
+    actions(ed)
+    ed.page.click(f'.wg-popup-menu:not([hidden]) [data-action="{name}"]')
 
 
 @test
@@ -182,7 +192,7 @@ def a_card_accepts_and_rejects_its_suggestion(ed):
 
 
 @test
-def accept_all_reject_all_and_next_are_in_the_mode_menu(ed):
+def accept_all_reject_all_and_next_are_in_a_menu_beside_the_mode(ed):
     fresh(ed, 'one', 'two', 'three')
     ed.caret('one', 3)
     ed.type('!')
@@ -193,9 +203,8 @@ def accept_all_reject_all_and_next_are_in_the_mode_menu(ed):
     # The struck paragraph mark is drawn at the start of the block that would merge.
     eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-join'), '::before').content"), '"\u00b6"')
     ed.caret('one', 0)
-    pick_mode(ed, 'next')
+    pick_action(ed, 'next')
     eq(ed.js('wg.suggestions.active !== null && wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!')
-    eq(ed.page.locator('[data-cmd="mode"]').input_value(), 'suggest', 'the select shows the mode again')
     assert ed.js('document.activeElement === wg.view.root')
     ed.js('wg.suggestions.next()')
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
@@ -203,16 +212,46 @@ def accept_all_reject_all_and_next_are_in_the_mode_menu(ed):
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!', 'round the end')
     ed.js('wg.suggestions.previous()')
     eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
-    actions = "[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"
-    ed.page.focus('[data-cmd="mode"]')
-    eq(ed.js(actions), [False, False, False, False])
-    pick_mode(ed, 'rejectAll')
+    # By the keys: the last entry, chosen with Enter.
+    eq(actions(ed), ['Next suggestion', 'Previous suggestion', 'Accept all suggestions', 'Reject all suggestions'])
+    ed.press('ArrowUp')
+    eq(ed.js('document.activeElement.textContent'), 'Reject all suggestions')
+    ed.press('Enter')
     eq(ed.js(BLOCKS), [[0, 0, '', 'one'], [0, 0, '', 'two'], [0, 0, '', 'three']])
     ed.press('Mod+z')
-    pick_mode(ed, 'acceptAll')
+    pick_action(ed, 'acceptAll')
     eq(ed.js(BLOCKS), [[0, 0, '', 'one!'], [0, 0, '', 'twothree']])
-    ed.page.focus('[data-cmd="mode"]')
-    eq(ed.js(actions), [True, True, True, True], 'nothing to act on')
+    eq(actions(ed), [], 'nothing to act on')
+    ed.press('Escape')
+    assert ed.js('document.activeElement === wg.view.root')
+
+
+@test
+def a_letter_typed_in_the_mode_select_changes_at_most_the_mode(ed):
+    fresh(ed, 'hello')
+    ed.caret('hello', None)
+    ed.type(' big')
+    before = ed.js(BLOCKS), runs(ed, 'hello')
+    # A key in a focused select picks what starts with it, from the closed
+    # select too, so none of its choices may answer the suggestions.
+    for key in 'arnpsev':
+        ed.page.focus('[data-cmd="mode"]')
+        ed.press(key)
+        eq((ed.js(BLOCKS), runs(ed, 'hello')), before, key)
+    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] option')].map((o) => o.value)"), ['edit', 'suggest', 'view'])
+
+
+@test
+def the_mode_select_looks_like_the_other_controls_wherever_it_is(ed):
+    look = """(s) => { const c = getComputedStyle(document.querySelector(s));
+      return [c.height, c.borderRadius, c.borderTopColor, c.backgroundColor, c.fontSize, c.fontFamily, c.color]; }"""
+    ed.open()
+    style = ed.js(look, '[data-cmd="style"]')
+    eq(ed.js(look, '.wg-mode-select')[1:], style[1:])
+    eq(ed.js(look, '.wg-sug-menu-btn')[1:], style[1:])
+    ed.page.goto(f'{BASE}/dom-collab.html')
+    ed.page.wait_for_selector('.wg-mode-select')
+    eq(ed.js(look, '.wg-mode-select')[1:], style[1:])
 
 
 @test
@@ -237,8 +276,8 @@ def the_shortcut_toggles_suggesting_and_viewing_locks_the_document(ed):
     eq(ed.js('wg.suggestions.acceptAll()'), False)
     sel = ed.page.locator('[data-cmd="mode"]')
     eq([sel.is_disabled(), sel.input_value()], [False, 'view'])
-    ed.page.focus('[data-cmd="mode"]')
-    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"), [False, False, True, True], 'a reader can still step through them')
+    eq(actions(ed), ['Next suggestion', 'Previous suggestion'], 'a reader can still step through them')
+    ed.press('Escape')
     eq(ed.js("document.querySelector('#format-toolbar [data-cmd=bold]').disabled"), True)
     pick_mode(ed, 'suggest')
     eq([ed.js('wg.view.mode'), ed.js('wg.view.readOnly')], ['suggest', False])

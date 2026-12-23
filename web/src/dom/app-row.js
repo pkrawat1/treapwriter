@@ -1,7 +1,7 @@
 // Narrow-viewport version of dom.html's top row. The page links become a
 // select and the action buttons an overflow menu, so the row stays one line
 // at phone widths. The full controls stay in the DOM (CSS hides them below
-// 600px); the compact ones forward to them, so there is one set of handlers.
+// 760px); the compact ones forward to them, so there is one set of handlers.
 const row = document.querySelector('.wg-app-row');
 
 if (row) {

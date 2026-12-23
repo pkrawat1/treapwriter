@@ -9,6 +9,7 @@ import { documentIR, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } 
 import { DocxError } from './docx-import.js';
 import { authorName } from '../colors.js';
 import { PrintPrep } from './print.js';
+import { popupMenu } from '../dom/popup-menu.js';
 import { t } from '../dom/phrases.js';
 
 const MIME = {
@@ -150,16 +151,20 @@ export function attachExport(getView, button, fileInput) {
 
   // --- menu
 
-  const items = [
-    [t('export.markdown'), () => api.exportAs('md')],
-    [t('export.html'), () => api.exportAs('html')],
-    [t('export.docx'), () => api.exportAs('docx')],
+  const failed = (e) => notify(String(e.message ?? e));
+  const item = (key, run, enabled) => ({ label: t(key), enabled, run: () => Promise.resolve(run()).catch(failed) });
+  // What changes the document is off where nobody can type.
+  const editable = () => !view().readOnly;
+  const menu = popupMenu(button, [
+    item('export.markdown', () => api.exportAs('md')),
+    item('export.html', () => api.exportAs('html')),
+    item('export.docx', () => api.exportAs('docx')),
     null,
-    [t('export.open'), () => pick(true), true],
-    [t('export.insert'), () => pick(false), true],
+    item('export.open', () => pick(true), editable),
+    item('export.insert', () => pick(false), editable),
     null,
-    [t('export.print'), () => api.print()],
-  ];
+    item('export.print', () => api.print()),
+  ], { label: t('export.label'), className: 'wg-file-menu', done: () => view().focus() });
   let replaceNext = true;
   function pick(replace) {
     replaceNext = replace;
@@ -169,78 +174,7 @@ export function attachExport(getView, button, fileInput) {
   fileInput.accept = IMPORT_EXTENSIONS.map((e) => `.${e}`).join(',');
   fileInput.addEventListener('change', () => {
     const file = fileInput.files?.[0];
-    if (file) api.importFile(file, { replace: replaceNext }).catch((e) => notify(String(e.message ?? e)));
-  }, { signal });
-
-  const menu = document.createElement('div');
-  menu.className = 'wg-file-menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', t('export.label'));
-  menu.hidden = true;
-  const buttons = [];
-  // The items that change the document.
-  const imports = [];
-  for (const item of items) {
-    if (!item) {
-      const sep = document.createElement('div');
-      sep.className = 'wg-file-sep';
-      sep.setAttribute('role', 'separator');
-      menu.appendChild(sep);
-      continue;
-    }
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.setAttribute('role', 'menuitem');
-    b.textContent = item[0];
-    b.tabIndex = -1;
-    b.addEventListener('click', () => {
-      close(true);
-      Promise.resolve(item[1]()).catch((e) => notify(String(e.message ?? e)));
-    });
-    menu.appendChild(b);
-    buttons.push(b);
-    if (item[2]) imports.push(b);
-  }
-  document.body.appendChild(menu);
-
-  function open() {
-    for (const b of imports) b.disabled = view().readOnly;
-    const r = button.getBoundingClientRect();
-    menu.style.left = `${Math.max(4, r.left)}px`;
-    menu.style.top = `${r.bottom + 2}px`;
-    menu.hidden = false;
-    button.setAttribute('aria-expanded', 'true');
-    buttons[0].focus();
-  }
-  function close(refocus) {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    button.setAttribute('aria-expanded', 'false');
-    if (refocus) view().focus();
-  }
-  button.setAttribute('aria-haspopup', 'menu');
-  button.setAttribute('aria-expanded', 'false');
-  // The editor keeps its selection when the button is pressed, as with the toolbar's.
-  button.addEventListener('mousedown', (e) => e.preventDefault(), { signal });
-  button.addEventListener('click', () => (menu.hidden ? open() : close(true)), { signal });
-  menu.addEventListener('keydown', (e) => {
-    const list = buttons.filter((b) => !b.disabled);
-    const i = list.indexOf(document.activeElement);
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close(true);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].focus();
-    } else if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault();
-      list[e.key === 'Home' ? 0 : list.length - 1].focus();
-    } else if (e.key === 'Tab') {
-      close(false);
-    }
-  });
-  document.addEventListener('mousedown', (e) => {
-    if (!menu.hidden && !menu.contains(e.target) && e.target !== button) close(false);
+    if (file) api.importFile(file, { replace: replaceNext }).catch(failed);
   }, { signal });
 
   const printPrep = new PrintPrep(getView);
@@ -250,9 +184,7 @@ export function attachExport(getView, button, fileInput) {
     clearTimeout(toastTimer);
     printPrep.destroy();
     toast.remove();
-    menu.remove();
-    button.removeAttribute('aria-haspopup');
-    button.removeAttribute('aria-expanded');
+    menu.destroy();
   };
   window.wgExport = api;
   return api;

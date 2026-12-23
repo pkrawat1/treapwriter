@@ -1071,6 +1071,52 @@
   min-width: 58px;
 }
 
+/* A menu that opens under a button (popup-menu.js). */
+.wg-popup-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 180px;
+  padding: 4px;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px var(--wg-shadow);
+}
+
+.wg-popup-menu[hidden] {
+  display: none;
+}
+
+.wg-popup-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wg-text);
+  font: 13px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wg-popup-menu button:hover,
+.wg-popup-menu button:focus-visible {
+  background: var(--wg-active-bg);
+  outline: none;
+}
+
+.wg-popup-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wg-popup-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--wg-border);
+}
+
 /* The page row stays one line: the stats shrink first, then the page links
    scroll, and the buttons keep their size. */
 .toolbar.wg-app-row {
@@ -1091,8 +1137,9 @@
   white-space: nowrap;
 }
 
-/* Below 600px the page row swaps its links for a select and its buttons for
-   an overflow menu (app-row.js), so it never needs horizontal scrolling. */
+/* Below 760px the page row swaps its links for a select and its buttons for
+   an overflow menu (app-row.js), so it never needs horizontal scrolling and
+   the mode select always has its place. */
 .wg-nav-select,
 .wg-overflow {
   display: none;
@@ -1134,7 +1181,7 @@
   background: var(--wg-hover-bg);
 }
 
-@media (max-width: 599px) {
+@media (max-width: 759.98px) {
   .toolbar.wg-app-row {
     gap: 4px;
   }
@@ -1154,5 +1201,11 @@
   .wg-app-row > .wg-overflow {
     display: block;
     flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .wg-app-row > .badge {
+    display: none;
   }
 }

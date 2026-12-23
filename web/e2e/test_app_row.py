@@ -1,4 +1,4 @@
-"""The dom.html page row collapses below 600px: links into a select, buttons
+"""The dom.html page row collapses below 760px: links into a select, buttons
 into an overflow menu, and the page never scrolls sideways."""
 from harness import test, eq, run
 
@@ -13,7 +13,7 @@ def at_width(ed, width):
 
 @test
 def wide_rows_keep_links_and_buttons(ed):
-    for width in (600, 1211):
+    for width in (760, 1211):
         at_width(ed, width)
         assert ed.js(VISIBLE, '.wg-app-row .wg-nav'), width
         assert ed.js(VISIBLE, '#table-btn') and ed.js(VISIBLE, '#find-btn') and ed.js(VISIBLE, '#big-btn'), width
@@ -21,6 +21,21 @@ def wide_rows_keep_links_and_buttons(ed):
         assert ed.js(OVERFLOW) <= 0, f'{width}px scrolls sideways by {ed.js(OVERFLOW)}'
         row = ed.js("document.querySelector('.wg-app-row').getBoundingClientRect().height")
         assert row < 50, f'{width}px page row wrapped ({row}px tall)'
+
+
+@test
+def the_mode_can_be_picked_at_every_width(ed):
+    for width in (320, 375, 480, 600, 759, 760, 1000):
+        at_width(ed, width)
+        assert ed.js(VISIBLE, '.wg-mode-select') and ed.js(VISIBLE, '.wg-sug-menu-btn'), width
+        row = ed.js("(() => { const r = document.querySelector('.wg-app-row'); return [r.scrollWidth - r.clientWidth, r.offsetHeight < 50]; })()")
+        eq(row, [0, True], f'{width}px')
+        # Neither runs into what is beside it.
+        boxes = ed.js("[...document.querySelector('.wg-app-row').children].map((c) => c.getBoundingClientRect()).filter((r) => r.width).map((r) => [r.left, r.right])")
+        assert all(a[1] <= b[0] for a, b in zip(boxes, boxes[1:])), (width, boxes)
+    at_width(ed, 375)
+    ed.page.select_option('.wg-mode-select', 'suggest')
+    eq(ed.js('wg.view.mode'), 'suggest')
 
 
 @test

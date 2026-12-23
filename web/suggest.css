@@ -80,10 +80,37 @@
   outline-offset: 2px;
 }
 
-/* The mode select says which mode is on. */
-.wg-mode-select {
+.wg-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The mode select says which mode is on. These two can be put in any host,
+   so their look does not come from the toolbar's rules. */
+.wg-mode-select,
+.wg-sug-menu-btn {
+  box-sizing: border-box;
   height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--wg-border);
+  border-radius: 4px;
+  background: var(--wg-control-bg);
+  color: var(--wg-text);
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  cursor: pointer;
+}
+
+.wg-mode-select {
   max-width: 9.5em;
+}
+
+.wg-sug-menu-btn {
+  padding: 3px 6px;
+}
+
+.wg-sug-menu-btn svg {
+  display: block;
 }
 
 .wg-mode-select[data-mode='suggest'] {
@@ -93,14 +120,6 @@
 
 .wg-mode-select[data-mode='view'] {
   color: var(--wg-text-muted);
-}
-
-/* The demo page's top row has no room for it below this width; the keys
-   still switch the mode there. */
-@media (max-width: 759.98px) {
-  .wg-app-row .wg-mode-select {
-    display: none;
-  }
 }
 
 @media screen {

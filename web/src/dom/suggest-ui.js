@@ -1,9 +1,11 @@
 // Suggestion mode for the DOM view as the user sees it, in the style of
 // Docs: a mode select (Editing, Suggesting, Viewing) with Docs' keys
-// (Mod-Shift-Alt-X suggesting on and off, -Z editing, -C viewing), and a card in the margin for
-// every suggestion, aligned to its text, that says who suggested what and
-// accepts or rejects it. The suggestions themselves are attributes in the
-// document (see suggest.js); this file only finds and shows them.
+// (Mod-Shift-Alt-X suggesting on and off, -Z editing, -C viewing), a menu
+// that steps through the suggestions or answers all of them, and a card in
+// the margin for every suggestion, aligned to its text, that says who
+// suggested what and accepts or rejects it. The suggestions themselves are
+// attributes in the document (see suggest.js); this file only finds and
+// shows them.
 //
 //   const suggestions = attachSuggestions(view, { modeHost: element });
 //   suggestions.accept(id); suggestions.rejectAll(); suggestions.next();
@@ -14,6 +16,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import { layoutCards } from './comments-core.js';
+import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { authorName, authorColor } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
@@ -23,10 +26,7 @@ const CARD_ESTIMATE = 96;
 // Cards further than this from the viewport are not built.
 const BAND = 900;
 const MODES = [['edit', 'suggest.modeEdit'], ['suggest', 'suggest.modeSuggest'], ['view', 'suggest.modeView']];
-// Methods of Suggestions the mode select offers.
-const ACTIONS = [
-  ['next', 'suggest.next'], ['previous', 'suggest.previous'], ['acceptAll', 'suggest.acceptAll'], ['rejectAll', 'suggest.rejectAll'],
-];
+const MENU_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5l1.8 1.8 3-3.6M9 4.5h5.5M1.5 11.5l1.8 1.8 3-3.6M9 11.5h5.5"/></svg>';
 const ADDED = { table: 'suggest.addTable', image: 'suggest.addImage', math: 'suggest.addFormula' };
 const REMOVED = { table: 'suggest.removeTable', image: 'suggest.removeImage', math: 'suggest.removeFormula' };
 const SOFT_BREAKS = new RegExp(SOFT_BREAK, 'g');
@@ -75,8 +75,8 @@ function stackAround(items, taken) {
 }
 
 export class Suggestions {
-  // `modeHost` is the element the mode select goes into; without one the
-  // host switches modes itself (view.setMode). `authors.name(id)` and
+  // `modeHost` is the element the mode select and the menu go into; without
+  // one the host switches modes itself (view.setMode). `authors.name(id)` and
   // `authors.color(id)` say how an author id shows.
   constructor({ modeHost = null, authors = { name: authorName, color: authorColor } } = {}) {
     this.modeHost = modeHost;
@@ -200,55 +200,58 @@ export class Suggestions {
     this.view?.setMode(mode);
   }
 
-  // The mode select, which also holds what acts on every suggestion at once,
-  // since the cards scroll away with the text. It is no part of the
-  // formatting toolbar: that one is off in a read-only view, where this is
-  // the way back out.
+  // The mode select, and beside it the menu of what acts on every suggestion
+  // at once, since the cards scroll away with the text. Those are no choices
+  // of the select: a letter typed in a select picks what starts with it, and
+  // that must not answer everything in the document. The two are no part of
+  // the formatting toolbar: that one is off in a read-only view, where the
+  // select is the way back out.
   _mountMode() {
     const host = this.modeHost;
     if (!host) return;
     const doc = this.doc;
+    const box = el(doc, 'span', 'wg-mode');
     const select = el(doc, 'select', 'wg-mode-select');
     select.dataset.cmd = 'mode';
     select.setAttribute('aria-label', t('suggest.mode'));
     select.title = `${t('suggest.mode')} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '\u2325\u21e7\u2318X' : 'Ctrl+Alt+Shift+X'})`;
-    const option = (parent, value, key) => {
+    for (const [mode, key] of MODES) {
       const o = el(doc, 'option', null, t(key));
-      o.value = value;
-      parent.appendChild(o);
-      return o;
-    };
-    for (const [mode, key] of MODES) option(select, mode, key);
-    const group = el(doc, 'optgroup');
-    group.label = t('suggest.label');
-    this._actions = ACTIONS.map(([name, key]) => option(group, name, key));
-    select.appendChild(group);
+      o.value = mode;
+      select.appendChild(o);
+    }
     select.addEventListener('change', () => {
-      const { value } = select;
-      const view = this.view;
-      if (!view) return;
-      if (MODES.some(([mode]) => mode === value)) view.setMode(value);
-      else this[value]();
-      this._syncMode();
-      view.focus();
+      this.view?.setMode(select.value);
+      this.view?.focus();
     });
-    // The choices that need a suggestion are off while there is none.
-    select.addEventListener('pointerdown', () => this._syncMode());
-    select.addEventListener('focus', () => this._syncMode());
-    host.appendChild(select);
-    this._unhooks.push(() => select.remove());
     this._modeSelect = select;
+
+    const button = el(doc, 'button', 'wg-sug-menu-btn');
+    button.type = 'button';
+    button.innerHTML = MENU_ICON;
+    button.title = t('suggest.label');
+    button.setAttribute('aria-label', t('suggest.label'));
+    box.append(select, button);
+    host.appendChild(box);
+    const any = () => this.count() > 0;
+    const answers = () => any() && !this.view.readOnly;
+    const action = (name, key, enabled) => ({ name, label: t(key), enabled, run: () => this[name]() });
+    const menu = popupMenu(button, [
+      action('next', 'suggest.next', any),
+      action('previous', 'suggest.previous', any),
+      null,
+      action('acceptAll', 'suggest.acceptAll', answers),
+      action('rejectAll', 'suggest.rejectAll', answers),
+    ], { label: t('suggest.label'), done: () => this.view?.focus() });
+    this._unhooks.push(() => menu.destroy(), () => box.remove());
     this._syncMode();
   }
 
   _syncMode() {
     const select = this._modeSelect;
     if (!select || !this.view) return;
-    const { mode, readOnly } = this.view;
-    select.value = mode;
-    select.dataset.mode = mode;
-    const any = this.count() > 0;
-    for (const o of this._actions) o.disabled = !any || (readOnly && /All$/.test(o.value));
+    select.value = this.view.mode;
+    select.dataset.mode = this.view.mode;
   }
 
   // --- the suggestions
