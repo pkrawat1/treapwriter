@@ -1243,3 +1243,28 @@ describe('undo coalescing and limit (core parity)', () => {
     assert.equal(ed.text(0, ed.len()), 'abc');
   });
 });
+
+describe('the place a piece search stopped at', () => {
+  test('is right after any edit, so searching from the top finds the same pieces', () => {
+    let seed = 11;
+    const rand = (n) => (seed = (seed * 48271) % 0x7fffffff) % n;
+    const kept = new WgEditor();
+    const fresh = new WgEditor();
+    for (const ed of [kept, fresh]) ed.load('abcdefghij'.repeat(6), 0);
+    for (let step = 0; step < 3000; step++) {
+      const len = kept.len();
+      const from = rand(len + 1);
+      const to = Math.min(len, from + rand(9));
+      const [op, bit, value, author] = [rand(8), 1 << rand(3), ['a', 'b', null][rand(3)], rand(3)];
+      for (const ed of [kept, fresh]) {
+        // A new array has no place kept for it.
+        if (ed === fresh) ed.pieces = [...ed.pieces];
+        if (op < 2) ed.applyEdit(from, len > 80 ? to : from, 'xyz\n', author, step, 0);
+        else if (op < 4) ed.toggleMark(from, to, bit, op === 2, author, step);
+        else if (op < 7) ed.setMarkAttr(from, to, bit & 1 ? 'color' : 'font', value, author, step);
+        else ed.undo();
+      }
+      assert.deepEqual(kept.pieces, fresh.pieces, `step ${step}`);
+    }
+  });
+});

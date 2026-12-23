@@ -651,6 +651,24 @@ for (const { name, WgEditor } of backends) {
     });
     const kinds = (editor) => editor.blocks(0, editor.blockCount()).map((b) => [b.kind, b.depth, b.text]);
 
+    test('opening a file takes time in step with its length', () => {
+      const open = (n) => {
+        const ir = Array.from({ length: n }, (_, i) => ({
+          kind: P,
+          inlines: [run('plain text '), run('bold', BOLD), run(` coloured ${i}`, 0, { color: '#cc0000', font: 'Georgia' })],
+        }));
+        const ed = new WgEditor();
+        ed.load('', 0);
+        const from = performance.now();
+        importIR(viewFor(ed), ir, { replace: true });
+        assert.equal(ed.blockCount(), n);
+        return performance.now() - from;
+      };
+      open(200);
+      const small = open(1000);
+      assert.ok(open(6000) < small * 12 + 300);
+    });
+
     test('whole-document IR carries kinds, marks and tables', () => {
       const ed = new WgEditor();
       ed.load('x', 0);
