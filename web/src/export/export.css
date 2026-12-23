@@ -22,13 +22,16 @@
   display: none;
 }
 
-@page {
+/* The paper is the choice of the page that is printed, so this is only for an
+   app that fills it. */
+@page wg-app {
   size: A4;
   margin: 20mm 18mm;
 }
 
 @media print {
   .wg-app {
+    page: wg-app;
     height: auto;
     display: block;
     background: #fff;
@@ -36,7 +39,7 @@
   }
 
   /* Chrome, the controls and every overlay the editor draws over the text. */
-  .toolbar,
+  .wg-toolbar,
   .wg-statusbar,
   .wg-popup-menu,
   .wg-toast,

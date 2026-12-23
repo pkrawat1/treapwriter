@@ -1,5 +1,6 @@
 """The entry point: a page that imports web/src/index.js and nothing else."""
 import json
+import re
 
 from harness import BASE, eq, run, test
 
@@ -239,13 +240,13 @@ def the_toolbar_works_and_can_be_left_out_or_placed(ed):
     ed.js('void (wg.focus(), wg.view.setSelection(wg.view.leaves[0].start, wg.view.leaves[0].start + 5))')
     ed.page.click('#host [data-cmd="bold"]')
     eq(ed.js("wg.getHTML().includes('<strong>words') || wg.getHTML()"), True)
-    ed.page.click('#host .toolbar button >> text=Undo')
+    ed.page.click('#host .wg-toolbar button >> text=Undo')
     eq(ed.js('wg.editor.canUndo()'), False)
     ed.js("wg.ui.toolbar.buttons.table.click()")
     eq(ed.js("wg.view.root.querySelectorAll('td').length"), 9)
     ed.js('wg.destroy()')
     mount(ed, "doc: 'words', toolbar: false, find: false")
-    eq(ed.js("document.querySelectorAll('#host .toolbar, #host .wg-find').length"), 0)
+    eq(ed.js("document.querySelectorAll('#host .wg-toolbar, #host .wg-find').length"), 0)
     ed.js('wg.destroy()')
     mount(ed, "doc: 'words', toolbar: document.getElementById('second')")
     eq(ed.js("[document.querySelectorAll('#host .wg-fmt-row').length, document.querySelectorAll('#second .wg-fmt-row').length]"), [0, 1])
@@ -260,7 +261,7 @@ def plugins_and_phrases_are_taken_and_destroyed(ed):
       phrases: { 'toolbar.undo': 'Zurück', 'editor.label': 'Dokument' },
       keymap: { 'Mod-b': (view) => view.command((ctx, from, to) => wordgard.insertText(ctx, from, to, 'KEY')) },
       plugins: [wordgard.codeHighlight(), { name: 'p', init() { window.p = 'in'; }, destroy() { window.p = 'out'; } }]""")
-    eq(ed.js("[wg.view.root.getAttribute('aria-label'), document.querySelector('#host .toolbar button').textContent, p]"), ['Dokument', 'Zurück', 'in'])
+    eq(ed.js("[wg.view.root.getAttribute('aria-label'), document.querySelector('#host .wg-toolbar button').textContent, p]"), ['Dokument', 'Zurück', 'in'])
     ed.js('wg.focus()')
     ed.press('Mod+b')
     assert 'KEY' in text(ed), text(ed)
@@ -385,6 +386,78 @@ def a_reset_on_the_host_page_leaves_the_document_as_it_is(ed):
     assert any('disc' in s for s in seen['none']) and any(s.startswith('H1') and ' 700 ' in s for s in seen['none'])
     for name in ('preflight', 'layer', 'meyer'):
         eq([(a, b) for a, b in zip(seen['none'], seen[name]) if a != b], [], name)
+
+
+
+def paper(ed):
+    """The size of the sheets a print of the page comes out on."""
+    ed.page.emulate_media(media='print')
+    data = ed.page.pdf(prefer_css_page_size=True)
+    ed.page.emulate_media(media='screen')
+    return {tuple(round(float(x)) for x in m.split()) for m in re.findall(rb'/MediaBox ?\[ ?([^\]]*?) ?\]', data)}
+
+
+@test
+def the_stylesheet_leaves_the_host_page_alone(ed):
+    looks = """() => ['bar', 'button', 'badge', 'stats'].map((id) => {
+      const s = getComputedStyle(document.getElementById(id));
+      return [...s].filter((k) => !k.startsWith('--')).map((k) => `${id} ${k}: ${s.getPropertyValue(k)}`);
+    })"""
+    seen = {}
+    for name in ('with', 'without'):
+        open_page(ed)
+        ed.js("""() => document.body.insertAdjacentHTML('afterbegin', `<div class="toolbar" id="bar"><button id="button" class="active">Host</button>
+          <select><option>a</option></select><span class="sep">x</span></div><span class="badge wasm" id="badge">new</span><p class="stats" id="stats">numbers of the host</p>`)""")
+        if name == 'without':
+            ed.js("""document.querySelector('link[href$="wordgard.css"]').remove()""")
+        seen[name] = {}
+        for media in ('screen', 'print'):
+            ed.page.emulate_media(media=media)
+            seen[name][media] = ed.js(looks)
+        seen[name]['paper'] = paper(ed)
+    for media in ('screen', 'print'):
+        eq([(a, b) for x, y in zip(seen['with'][media], seen['without'][media]) for a, b in zip(x, y) if a != b], [], media)
+    eq(seen['with']['paper'], seen['without']['paper'])
+    # A page the editor fills is printed on A4 as before.
+    ed.open()
+    eq(paper(ed), {(0, 0, 595, 842)})
+
+
+@test
+def every_rule_of_the_stylesheet_is_for_the_editor(ed):
+    open_page(ed)
+    eq(ed.js("""() => {
+      const bad = [];
+      const walk = (rules) => {
+        for (const r of rules) {
+          if (r.styleSheet) walk(r.styleSheet.cssRules);
+          else if (r instanceof CSSPageRule) r.selectorText.includes('wg-') || bad.push('@page');
+          else if (r.selectorText) bad.push(...r.selectorText.split(/,(?![^(]*\\))/).filter((s) => !/\\.wg-|^ *:root/.test(s)));
+          else if (r.cssRules && !(r instanceof CSSKeyframesRule)) walk(r.cssRules);
+        }
+      };
+      walk([...document.styleSheets].find((s) => s.href?.endsWith('wordgard.css')).cssRules);
+      return bad;
+    }"""), [])
+
+
+@test
+def print_is_dark_on_white_on_a_dark_page(ed):
+    doc = '<p>text <a href="https://a.example">link</a> <code>x</code></p><blockquote>quote</blockquote><pre>code</pre>'
+    looks = """() => [...document.querySelectorAll('#host .wg-dom, #host .wg-dom *')].map((e) => {
+      const s = getComputedStyle(e);
+      return [e.nodeName, s.color, s.backgroundColor, s.borderLeftColor].join(' ');
+    })"""
+    seen = {}
+    for how, css in {'light': '/**/', 'root': ':root { color-scheme: dark; }', 'wrapper': '#host { color-scheme: dark; }', 'system': ':root { color-scheme: light dark; }'}.items():
+        ed.page.emulate_media(media='screen', color_scheme='dark')
+        open_page(ed)
+        ed.page.add_style_tag(content=css)
+        mount(ed, f'doc: {json.dumps(doc)}')
+        ed.page.emulate_media(media='print')
+        seen[how] = ed.js(looks)
+    for how in ('root', 'wrapper', 'system'):
+        eq(seen[how], seen['light'], how)
 
 
 if __name__ == '__main__':

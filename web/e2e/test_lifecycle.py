@@ -219,7 +219,7 @@ MOUNT = """async (cycles) => {
   const [{ DomView }, { FormatToolbar }, { LinkUi }, { TableToolbar }, { FindBar }, { Comments }, { WordCount }, { attachExport }] =
     await Promise.all(['dom/dom-view.js', 'dom/toolbar.js', 'dom/link-ui.js', 'dom/table-ui.js', 'dom/find.js', 'dom/comments.js', 'dom/wordcount.js', 'export/index.js'].map(load));
   const box = document.createElement('div');
-  box.innerHTML = '<div class="toolbar"><div class="bar"></div><button class="c"></button><button class="f"></button><input type="file" hidden><span class="n"></span></div><div class="page"><div class="root" aria-label="Second" tabindex="3"></div></div>';
+  box.innerHTML = '<div class="wg-toolbar"><div class="bar"></div><button class="c"></button><button class="f"></button><input type="file" hidden><span class="n"></span></div><div class="page"><div class="root" aria-label="Second" tabindex="3"></div></div>';
   document.body.append(box);
   const q = (s) => box.querySelector(s);
   window.count = { init: 0, destroy: 0 };
@@ -264,7 +264,7 @@ def mounting_and_destroying_leaves_nothing_behind(ed):
     ed.page.evaluate(MOUNT, 20)
     ed.page.wait_for_timeout(100)
     eq([listeners(ed, s, x) for x in ('document', 'window', 'document.body')], before)
-    eq([listeners(ed, s, f"box.querySelector('{x}')") for x in ('.root', '.page', '.bar', '.toolbar', '.c', '.f', '.n')], [0] * 7)
+    eq([listeners(ed, s, f"box.querySelector('{x}')") for x in ('.root', '.page', '.bar', '.wg-toolbar', '.c', '.f', '.n')], [0] * 7)
     eq(ed.js('count'), {'init': 20, 'destroy': 20}, 'plugin.destroy ran once per view')
     eq(ed.js("box.querySelector('.root').getAttributeNames().sort()"), ['aria-label', 'class', 'tabindex'])
     eq(ed.js("[box.querySelector('.root').className, box.querySelector('.root').childNodes.length, box.querySelector('.root').tabIndex]"), ['root', 0, 3])

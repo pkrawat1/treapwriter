@@ -89,7 +89,7 @@ function column(id, name, color, { latency }) {
       <span class="collab-mode"></span>
       <span class="client-status"></span>
     </header>
-    <div class="toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
+    <div class="wg-toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
     <div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div>`;
   const chip = section.querySelector('.author-chip');
   chip.textContent = name;

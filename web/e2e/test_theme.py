@@ -223,7 +223,7 @@ def the_collab_page_is_dark_too_and_names_on_carets_are_readable(ed):
     ed.page.keyboard.type('hi')
     ed.page.wait_for_selector('.wg-remote-flag', state='attached')
     ed.js(HELPERS)
-    lum = ed.js("(list) => list.map((s) => [s, theme.bg(s)])", ['.collab-client', '.collab-client-header', '.wg-page', '.collab-log', '.toolbar'])
+    lum = ed.js("(list) => list.map((s) => [s, theme.bg(s)])", ['.collab-client', '.collab-client-header', '.wg-page', '.collab-log', '.wg-toolbar'])
     assert all(v < 0.05 for _, v in lum), lum
     low = ed.js("""['.wg-remote-flag', '.author-chip', '.client-status', '.convergence-badge', '.collab-client-header button', '.collab-client .wg-dom p', '.collab-log']
       .flatMap((s) => [...document.querySelectorAll(s)].map((e) => [s, theme.contrast(e)]))""")

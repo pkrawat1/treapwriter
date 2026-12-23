@@ -195,7 +195,7 @@ export async function createEditor({
 // The toolbar row createEditor builds when the host brings none of its own:
 // undo and redo, the formatting controls and what can be inserted.
 function buildToolbar(into, el, cleanups) {
-  const row = el('div', 'toolbar wg-fmt-row', into);
+  const row = el('div', 'wg-toolbar wg-fmt-row', into);
   cleanups.push(() => row.remove());
   const button = (label) => {
     const b = el('button', '', row);

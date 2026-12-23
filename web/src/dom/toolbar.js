@@ -101,7 +101,7 @@ export class FormatToolbar {
     host.addEventListener('keydown', (e) => this._onKeyDown(e), { signal });
     // A press on the row itself, or on a disabled button (see dom.css), must
     // not take focus from the text.
-    (host.closest('.toolbar') ?? host).addEventListener('mousedown', (e) => {
+    (host.closest('.wg-toolbar') ?? host).addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, select, input, a')) e.preventDefault();
     }, { signal });
     // A palette closes when the user presses anywhere else.

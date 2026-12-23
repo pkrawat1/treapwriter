@@ -84,8 +84,10 @@
 }
 
 @media print {
-  :root,
-  :root[data-theme] {
+  :root:has(> body.wg-app),
+  .wg-editor,
+  .wg-page,
+  .wg-dom {
     color-scheme: light;
   }
 }
@@ -96,8 +98,8 @@
 .wg-app *,
 .wg-editor,
 .wg-editor *,
-.toolbar,
-.toolbar * {
+.wg-toolbar,
+.wg-toolbar * {
   box-sizing: border-box;
 }
 
@@ -111,7 +113,7 @@
   background: var(--wg-app-bg);
 }
 
-.toolbar {
+.wg-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -121,8 +123,8 @@
   border-bottom: 1px solid var(--wg-border);
 }
 
-.toolbar button,
-.toolbar select {
+.wg-toolbar button,
+.wg-toolbar select {
   font: inherit;
   min-width: 30px;
   padding: 3px 8px;
@@ -133,7 +135,7 @@
   cursor: pointer;
 }
 
-.toolbar button.active {
+.wg-toolbar button.active {
   background: var(--wg-active-bg);
   border-color: var(--wg-active-border);
 }
@@ -141,38 +143,38 @@
 /* A press on a disabled button reaches no listener at all, and the browser
    then takes focus from the text. Letting it through to the row gives
    FormatToolbar the chance to stop that. */
-.toolbar button:disabled {
+.wg-toolbar button:disabled {
   opacity: 0.4;
   cursor: default;
   pointer-events: none;
 }
 
-.toolbar .sep {
+.wg-toolbar .sep {
   width: 1px;
   height: 20px;
   background: var(--wg-border);
 }
 
-.toolbar .spacer {
+.wg-toolbar .spacer {
   flex: 1;
 }
 
-.badge {
+.wg-app .badge {
   padding: 2px 8px;
   border-radius: 10px;
   background: var(--wg-hover-bg);
   font-size: 12px;
 }
 
-.badge.wasm {
+.wg-app .badge.wasm {
   background: var(--wg-good-bg);
 }
 
-.badge.mock {
+.wg-app .badge.mock {
   background: var(--wg-warn-bg);
 }
 
-.stats {
+.wg-app .stats {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--wg-text-muted);
   /* The diagnostics give way first, so the buttons beside them never wrap. */
@@ -1167,7 +1169,7 @@
 
 /* The page row stays one line: the stats shrink first, then the page links
    scroll, and the buttons keep their size. */
-.toolbar.wg-app-row {
+.wg-toolbar.wg-app-row {
   flex-wrap: nowrap;
 }
 
@@ -1216,7 +1218,7 @@
   display: none;
 }
 
-.toolbar .wg-overflow-menu button {
+.wg-toolbar .wg-overflow-menu button {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1224,13 +1226,13 @@
   padding: 7px 14px;
 }
 
-.toolbar .wg-overflow-menu button:hover,
-.toolbar .wg-overflow-menu button:focus-visible {
+.wg-toolbar .wg-overflow-menu button:hover,
+.wg-toolbar .wg-overflow-menu button:focus-visible {
   background: var(--wg-hover-bg);
 }
 
 @media (max-width: 759.98px) {
-  .toolbar.wg-app-row {
+  .wg-toolbar.wg-app-row {
     gap: 4px;
   }
 
