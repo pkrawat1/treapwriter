@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
-import { CODE, ModelIndex, fetchRows, runsFromSpans, SOFT_BREAK } from '../src/dom/model.js';
+import { CODE, TABLE, ModelIndex, fetchRows, runsFromSpans, SOFT_BREAK } from '../src/dom/model.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, insertTableAt, pasteBlocks,
   insertParagraphBeside,
@@ -278,6 +278,36 @@ for (const { name, WgEditor } of backends) {
   });
 
   // Every way to select from one block into another, of blocks that differ.
+  test(`${name}: a merge that ended up on a table is answered like any other`, () => {
+    for (const op of ['join', 'split']) {
+      for (const answer of [acceptAll, rejectAll]) {
+        const s = setup(WgEditor, 'a\nb');
+        insertTableAt(s.edit(), s.at(1), 1, 1);
+        const before = s.doc();
+        const table = s.rows().find((r) => r.kind === TABLE);
+        s.editor.setBlockAttrAt(table.idx, op, 's1:1:a', 1, 0);
+        assert.equal(s.sugs().size, 1);
+        answer(s.edit());
+        assert.deepEqual(s.doc(), before);
+      }
+    }
+  });
+
+  test(`${name}: rejecting the table an image was put behind keeps the image`, () => {
+    const image = '![p](https://x.test/a.png)';
+    for (const kind of [0, 9, 14]) {
+      const s = setup(WgEditor, 'a\nitem\nz');
+      if (kind) s.editor.setBlockKind(s.at(1), s.at(1), kind, 1, 0);
+      splitBlock(s.sug(), s.end(1), s.end(1));
+      insertTableAt(s.sug(), s.at(2), 1, 1);
+      const line = s.leaves().length - 2;
+      assert.equal(s.leaves()[line].text, '');
+      s.editor.applyEdit(s.at(line), s.at(line), image, 1, 0);
+      rejectAll(s.edit());
+      assert.deepEqual(s.leaves().map((r) => [r.kind, r.text]), [[0, 'a'], [kind, 'item'], [0, image], [0, 'z']]);
+    }
+  });
+
   test(`${name}: an edit over several blocks leaves the block it would leave in edit mode`, () => {
     const KINDS = [[H1, 'center'], [9], [0, 'right'], [7]];
     const edits = [deleteRange, (ctx, a, b) => insertText(ctx, a, b, 'X'), splitBlock];

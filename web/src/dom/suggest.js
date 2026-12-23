@@ -825,7 +825,8 @@ function joinUp(ctx, row, lowerWins, op) {
   const { dropUpTo, applyEdits } = commands.internals;
   const prev = siblingBefore(index, row);
   if (canJoin(prev, row)) {
-    if (lowerWins && prev.len === 0) {
+    // An image that took over the line above would be text of that kind.
+    if ((lowerWins || row.atom) && prev.len === 0) {
       applyEdits(ctx, [dropUpTo(index, prev, row)]);
       // The break in front of the block that goes may be waiting to merge
       // upwards itself, which the one that stays then has to do for it.
@@ -930,7 +931,9 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
           joins = joins.filter((j) => now(j) < start || now(j) >= start + gone);
           removed += gone;
         } else {
-          for (const op of [goes, stays]) if (hitOp(row, op)) editor.setBlockAttrAt(row.idx, op, null, author, ctx.now());
+          // A merge or a split means nothing on a table, but a peer's delete
+          // can leave one there, and no answer would ever take it off.
+          for (const op of BLOCK_OPS) if (hitOp(row, op)) editor.setBlockAttrAt(row.idx, op, null, author, ctx.now());
         }
         continue;
       }
