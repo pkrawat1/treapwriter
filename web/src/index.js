@@ -97,6 +97,9 @@ export async function createEditor({
   const WgEditor = editor ? editor.constructor : await editorClass(backend);
   const authorId = typeof author === 'function' ? author : () => author;
   const convert = { atoms: new AtomRegistry(atoms), author: authorId() };
+  // An editor of the host's may be waiting for its text from a server. One made
+  // here has nobody else to give it the line that everything goes into.
+  if (!editor) doc ??= '';
   editor ??= new WgEditor();
   if (doc !== undefined) editor.fromJSON(toSnapshot(WgEditor, doc, convert));
 

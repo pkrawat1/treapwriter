@@ -98,6 +98,28 @@ def doc_is_a_snapshot_html_or_plain_text(ed):
 
 
 @test
+def without_a_doc_the_editor_starts_with_an_empty_line(ed):
+    open_page(ed)
+    for change in [
+        "wordgard.importIR(wg.view, wordgard.htmlToIR('<h1>T</h1><p>b</p>'), { replace: true })",
+        """(() => {
+          wg.focus();
+          const clipboardData = new DataTransfer();
+          clipboardData.setData('text/html', '<h1>T</h1><p>b</p>');
+          wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+        })()""",
+    ]:
+        mount(ed)
+        eq(ed.js('[wg.editor.blockCount(), wg.view.leaves.length, wg.editor.canUndo()]'), [1, 1, False])
+        ed.js(change)
+        eq(ed.js('wg.view.leaves.map((r) => r.text)'), ['T', 'b'])
+        ed.js('wg.destroy()')
+    mount(ed)
+    ed.js('wg.view.insertTable(2, 2)')
+    eq(ed.js("wg.view.root.querySelectorAll('td').length"), 4)
+
+
+@test
 def html_comes_back_as_it_went_in(ed):
     open_page(ed)
     mount(ed, """doc: '<h1 style="text-align:center">T</h1><p><span style="font-family:Arial;font-size:18pt">big</span> <span data-x-mention="u1">@Ann</span></p>'
