@@ -265,6 +265,7 @@
 .wg-dom h6 {
   margin: 0.9em 0 0.35em;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-weight: bold;
   line-height: 1.25;
 }
 
@@ -280,10 +281,57 @@
   font-size: 1.25em;
 }
 
+.wg-dom h4 {
+  font-size: 1em;
+}
+
+.wg-dom h5 {
+  font-size: 0.83em;
+}
+
+.wg-dom h6 {
+  font-size: 0.67em;
+}
+
+/* What a browser gives these by itself is said here too, since the resets
+   many pages start from take it away. */
+.wg-dom b,
+.wg-dom strong,
+.wg-fmt-row b {
+  font-weight: bolder;
+}
+
+.wg-dom i,
+.wg-dom em,
+.wg-fmt-row i {
+  font-style: italic;
+}
+
+:is(.wg-dom, .wg-fmt-row) :is(sub, sup) {
+  position: static;
+  font-size: smaller;
+}
+
+:is(.wg-dom, .wg-fmt-row) sub {
+  vertical-align: sub;
+}
+
+:is(.wg-dom, .wg-fmt-row) sup {
+  vertical-align: super;
+}
+
 .wg-dom ul,
 .wg-dom ol {
   margin: 0 0 0.5em;
   padding-inline-start: 1.6em;
+}
+
+.wg-dom ul {
+  list-style: disc;
+}
+
+.wg-dom ol {
+  list-style: decimal;
 }
 
 .wg-dom ul > li,

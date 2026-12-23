@@ -1,4 +1,6 @@
 """The entry point: a page that imports web/src/index.js and nothing else."""
+import json
+
 from harness import BASE, eq, run, test
 
 def open_page(ed):
@@ -352,6 +354,37 @@ def a_composition_is_given_up_when_another_document_opens(ed):
     got = text(ed)
     assert 'next' in got and 'に' not in got, got
     eq(ed.js('wg.editor.textContent(0, wg.editor.len()).trim()'), got)
+
+
+
+# What Tailwind's preflight and the older reset of Eric Meyer do to the
+# elements a document has.
+PREFLIGHT = """*, ::before, ::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
+  h1, h2, h3, h4, h5, h6 { font-size: inherit; font-weight: inherit; } a { color: inherit; text-decoration: inherit; }
+  ol, ul, menu { list-style: none; } sub, sup { font-size: 75%; line-height: 0; position: relative; vertical-align: baseline; }
+  sub { bottom: -0.25em; } sup { top: -0.5em; } button, input, select { font: inherit; }"""
+MEYER = """div, span, h1, h2, h3, h4, h5, h6, p, blockquote, pre, a, code, del, em, img, ins, s, strong, sub, sup, b, u, i, ol, ul, li,
+  table, tbody, thead, tr, th, td { margin: 0; padding: 0; border: 0; font-size: 100%; font: inherit; vertical-align: baseline; } ol, ul { list-style: none; }"""
+
+
+@test
+def a_reset_on_the_host_page_leaves_the_document_as_it_is(ed):
+    doc = ''.join(f'<h{n}>Heading</h{n}>' for n in range(1, 7)) + """<p>a <b>b</b> <i>c</i> <u>d</u> <s>e</s> <code>f</code> <a href="https://a.example">g</a></p>
+      <blockquote>quote</blockquote><pre>code</pre><ul><li>one<ul><li>two<ul><li>three<ul><li>four</li></ul></li></ul></li></ul></li></ul>
+      <ol><li>one<ol><li>two<ol><li>three</li></ol></li></ol></li></ol><table><tr><th>h</th></tr><tr><td>c</td></tr></table><p>$$x_1^2$$</p>"""
+    looks = """() => [...document.querySelectorAll('#host :is(.wg-dom :not(tbody, tr), .wg-fmt-row :is(b, i, u, s, sub, sup))')].map((e) => {
+      const s = getComputedStyle(e);
+      return [e.nodeName, ...['fontSize', 'fontWeight', 'fontStyle', 'listStyle', 'verticalAlign', 'textDecorationLine', 'color', 'position', 'marginTop', 'marginBottom', 'paddingLeft'].map((k) => s[k])].join(' ');
+    })"""
+    seen = {}
+    for name, css in {'none': '/**/', 'preflight': PREFLIGHT, 'layer': '@layer base {' + PREFLIGHT + '}', 'meyer': MEYER}.items():
+        open_page(ed)
+        ed.page.add_style_tag(content=css)
+        mount(ed, f'doc: {json.dumps(doc)}')
+        seen[name] = ed.js(looks)
+    assert any('disc' in s for s in seen['none']) and any(s.startswith('H1') and ' 700 ' in s for s in seen['none'])
+    for name in ('preflight', 'layer', 'meyer'):
+        eq([(a, b) for a, b in zip(seen['none'], seen[name]) if a != b], [], name)
 
 
 if __name__ == '__main__':
