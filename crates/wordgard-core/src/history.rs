@@ -480,23 +480,16 @@ impl History {
             .collect()
     }
 
-    /// What the next undo applies, in that order.
-    pub fn next_undo(&mut self) -> Vec<Step> {
-        self.seal_pending();
-        self.settle();
-        let top = self.undo.last();
-        top.map_or_else(Vec::new, |g| g.steps.iter().rev().map(|e| e.step.clone()).collect())
-    }
-
-    /// Forget the redo entry `id` on top, whose undo applied `undone`, and
-    /// return what it had answered. The entries under it, over the document
-    /// from before that undo, are carried over it.
-    pub fn forget_redo(&mut self, id: u64, undone: &[Step]) -> Vec<Answer> {
+    /// Forget the redo entry `id` on top, and return what it had answered. The
+    /// entries under it are over the document it would lead to, and are
+    /// carried back over it. What its undo applied does not say how far: the
+    /// repair of a table after it has moved them too.
+    pub fn forget_redo(&mut self, id: u64) -> Vec<Answer> {
         self.generation += 1;
         if self.redo_id() == id {
-            self.redo.pop();
+            let group = self.redo.pop().map_or_else(Vec::new, |g| g.steps);
             let over = Over {
-                peers: undone.to_vec(),
+                peers: group.iter().rev().map(|e| e.step.invert()).collect(),
                 ..self.over()
             };
             rebase_topdown(&mut self.redo, over, Replay::FrontToBack, &|_| None);

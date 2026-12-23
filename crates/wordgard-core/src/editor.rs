@@ -4420,7 +4420,6 @@ impl Editor {
         self.history_rebased = true;
         let mut again = Vec::new();
         while !ours.is_empty() {
-            let steps = self.history.next_undo();
             let id = self.history.undo_id();
             if self.undo().is_none() {
                 break;
@@ -4430,7 +4429,7 @@ impl Editor {
                 continue;
             };
             ours.swap_remove(at);
-            let answers = self.history.forget_redo(id, &steps);
+            let answers = self.history.forget_redo(id);
             let open = |a: &Answer| !theirs.iter().any(|t| t.suggestion == a.suggestion);
             self.unanswered.extend(answers.into_iter().filter(open));
         }

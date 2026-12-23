@@ -247,3 +247,79 @@ fn a_mark_that_moves_to_another_block_answers_nothing() {
     let texts: Vec<_> = texts.iter().map(|b| b.text.as_str()).collect();
     assert_eq!(texts, ["onetwo", "three"], "the rejection was not taken back");
 }
+
+/// One edit of someone's, picked by three numbers.
+fn edit(e: &mut Editor, (kind, x, y): (u8, usize, usize), author: AuthorId) {
+    let len = e.len();
+    let (mut from, mut to) = (x % (len + 1), y % (len + 1));
+    if from > to {
+        std::mem::swap(&mut from, &mut to);
+    }
+    let t = 1.0;
+    match kind {
+        0 => drop(e.apply_edit(from, from, "x", author, t, None)),
+        1 => drop(e.apply_edit(from, from, "y\nz", author, t, None)),
+        2 | 3 => drop(e.apply_edit(from, to, "", author, t, None)),
+        4 => drop(e.insert_table(from, 1 + x % 2, 1 + y % 2, author, t)),
+        5 => drop(e.table_insert_row(from, 0, y % 2 == 0, author, t)),
+        6 => drop(e.table_delete_row(from, y % 2, author, t)),
+        7 | 8 => drop(e.undo()),
+        _ => drop(e.redo()),
+    }
+}
+
+/// What `edit` takes, `n` of them at most.
+fn edits(kinds: std::ops::Range<u8>, n: usize) -> impl proptest::strategy::Strategy<Value = Vec<(u8, usize, usize)>> {
+    proptest::collection::vec((kinds, 0usize..99, 0usize..99), 0..=n)
+}
+
+proptest::proptest! {
+    /// An answer done again, with more to redo, gives way like any other,
+    /// also when what it takes back has to be put right around a table.
+    #[test]
+    fn an_answer_gives_way_from_over_steps_to_redo(
+        table in 0usize..99,
+        with in edits(0..7, 2),
+        after in edits(0..7, 3),
+        theirs in edits(0..7, 3),
+        last in edits(7..10, 2),
+    ) {
+        let mut n = Pair::new("hello [-world-][+you+].\ntwo\nthree");
+        edit(&mut n.a, (4, table, 1), A);
+        n.settle(true);
+        n.b.begin_undo_group();
+        answer(&mut n.b, &["s0"], true, B);
+        for &op in &with {
+            edit(&mut n.b, op, B);
+        }
+        n.b.end_undo_group();
+        for &op in &after {
+            edit(&mut n.b, op, B);
+        }
+        for _ in 0..=after.len() {
+            n.b.undo();
+        }
+        for &op in &theirs {
+            edit(&mut n.a, op, A);
+        }
+        n.sync(true);
+        for batch in n.server.changes_since(n.b.collab_version()) {
+            n.b.collab_receive(batch.clone(), false, &[]);
+        }
+        n.b.redo();
+        for &op in &last {
+            edit(&mut n.b, op, B);
+        }
+        answer(&mut n.a, &["s0"], false, A);
+        n.settle(true);
+        while n.b.can_redo() {
+            n.b.redo();
+        }
+        while n.b.can_undo() {
+            n.b.undo();
+        }
+        n.settle(false);
+        proptest::prop_assert_eq!(n.a.doc_hash(), n.b.doc_hash());
+        proptest::prop_assert!(n.b.tables_valid());
+    }
+}
