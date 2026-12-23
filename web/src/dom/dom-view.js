@@ -891,13 +891,17 @@ export class DomView {
       // read-back cannot follow it. In both cases what was composed is
       // committed first and the input is then handled like any other.
       const own = type === 'insertCompositionText' || (e.isComposing !== false && type !== 'insertParagraph');
-      if (own) return;
+      if (own) {
+        this._noteAdrift(e);
+        return;
+      }
       this._flushComposition();
     } else if (type === 'insertCompositionText' || e.isComposing) {
       // Composition input the view is not tracking: no compositionstart
       // came for it, or the view ended its own tracking early. It is
       // tracked from here, so its text is read back once and whole.
       this._onCompositionStart();
+      this._noteAdrift(e);
       return;
     }
     const t0 = performance.now();
@@ -1409,8 +1413,22 @@ export class DomView {
   // so the DOM already holds the committed text. The input rules run on
   // it as on typed text: Android keyboards commit every word through a
   // composition, and "- " has to start a list there too.
-  _onCompositionEnd() {
-    if (this._flushComposition()) this._runInputRules();
+  _onCompositionEnd(e) {
+    const adrift = this.composing?.adrift && e.data;
+    let changed = this._flushComposition();
+    if (adrift && !changed) {
+      const { from, to } = this._range();
+      changed = this._run((ctx) => insertText(ctx, from, to, adrift, this._marksArg(), this._attrsArg()));
+    }
+    if (changed) this._runInputRules();
+  }
+
+  // A peer's edit can take away the text being composed in. Chrome then
+  // composes on at the caret; Firefox writes into the nodes that went, so
+  // the text is read from the end of the composition instead.
+  _noteAdrift(e) {
+    const at = e.getTargetRanges?.()[0]?.startContainer;
+    if (this.composing && e.inputType === 'insertCompositionText') this.composing.adrift = at?.isConnected === false;
   }
 
   // Ends the tracked composition and commits what the DOM holds for it.
