@@ -149,6 +149,7 @@ cargo test --workspace
 node --test web/test/*.test.mjs                          # set TSC to a TypeScript compiler to check index.d.ts too
 node --test crates/wordgard-wasm/tests-node/*.test.mjs   # the core through its bindings
 bash web/e2e/run.sh                                      # Chrome through Playwright for Python
+WG_BROWSER=firefox bash web/e2e/run.sh                   # the same tests in an installed Firefox, over WebDriver BiDi
 python3 scripts/e2e-collab-ws.py                         # editors on the WebSocket server
 ```
 
