@@ -577,8 +577,7 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.doc(), plain.doc());
   });
 
-  // The mock keeps the line, as it does when the same line is deleted by hand.
-  test(`${name}: Enter in the first cell of a table with nothing above it is taken back whole`, { skip: name === 'mock' }, () => {
+  test(`${name}: Enter in the first cell of a table with nothing above it is taken back whole`, () => {
     for (const above of ['nothing', 'a table']) {
       const s = setup(WgEditor, 'x');
       const table = '<table><tr><td>aa</td><td>bb</td></tr></table>';

@@ -19,16 +19,10 @@
 // KNOWN SIMPLIFICATIONS vs. the real Rust core (documented per the task brief):
 //   - Piece-list ops are O(P) array scans/splices, not O(log P) treap ops. Fine at
 //     demo edit-counts; will not scale to huge edit histories.
-//   - Collab rebase (`collabReceive`) does position-shift OT only: it folds a
-//     remote change's (from, delLen) through this client's unconfirmed local
-//     changes to find where it lands locally, then shifts stored local positions
-//     over the remote change the same way. This converges correctly for
-//     non-overlapping concurrent edits (the common demo case) but is not a full
-//     OT/CRDT merge — truly overlapping concurrent edits may resolve differently
-//     than the real Rust `ChangeSet::map` would. Real semantics land with the
-//     WASM build.
-//   - What someone puts inside an image's source stays behind when a peer
-//     deletes that image at the same time; the core takes it out too.
+//   - Collab rebase (`collabReceive`) takes text edits past each other as the
+//     core's `ChangeSet::map` does, but undo and redo entries only have their
+//     positions shifted over a remote change. Text two people delete at once
+//     comes back with each of their undos, where the core knows it is one text.
 //   - Mark steps over collab use the SAME position-shift approximation as edits,
 //     not the real core's split-around-insertions Mark-over-Replace mapping (spec
 //     §10.5). A remote mark op is folded through local unconfirmed *edits* only
@@ -432,6 +426,87 @@ function mapPos(pos, from, delLen, insLen, bias) {
   if (pos <= from) return bias === 'right' && pos === from ? from + insLen : pos;
   if (pos >= to) return pos + (insLen - delLen);
   return from; // was strictly inside the replaced range: collapse to the edit start
+}
+
+// A text edit as a list of numbers (units kept), strings (put in) and `{ gone }`
+// (text deleted), up to the last unit it changes.
+const opsOf = (from, ins, gone) => [from, ins, gone && { gone }].filter(Boolean);
+const unitsOf = (op) => (op.gone ?? op).length ?? op;
+
+// The edits `ops` makes, each over the text the one before it leaves.
+function editsOf(ops) {
+  const out = [];
+  let at = 0;
+  let edit = null;
+  for (const op of ops) {
+    if (typeof op === 'number') {
+      at += op;
+      edit = null;
+      continue;
+    }
+    if (!edit) out.push(edit = { from: at, delLen: 0, ins: '', gone: '' });
+    if (typeof op === 'string') {
+      edit.ins += op;
+      at += op.length;
+    } else {
+      edit.gone += op.gone;
+      edit.delLen += op.gone.length;
+    }
+  }
+  return out;
+}
+
+// Two edits of one text, each as it is after the other. Where both put text
+// in at one place, that of `a` is first.
+function crossOps(a, b) {
+  const [a2, b2, x, y] = [[], [], a.slice(), b.slice()];
+  const shorten = (ops, n) => {
+    const op = ops.shift();
+    if (op === undefined || unitsOf(op) === n) return;
+    ops.unshift(typeof op === 'number' ? op - n : { gone: op.gone.slice(n) });
+  };
+  while (x.length || y.length) {
+    if (typeof x[0] === 'string') {
+      b2.push(x[0].length);
+      a2.push(x.shift());
+    } else if (typeof y[0] === 'string') {
+      a2.push(y[0].length);
+      b2.push(y.shift());
+    } else {
+      const n = Math.min(...[x[0], y[0]].filter((op) => op !== undefined).map(unitsOf));
+      if (!y[0]?.gone) a2.push(x[0]?.gone ? { gone: x[0].gone.slice(0, n) } : n);
+      if (!x[0]?.gone) b2.push(y[0]?.gone ? { gone: y[0].gone.slice(0, n) } : n);
+      shorten(x, n);
+      shorten(y, n);
+    }
+  }
+  return [a2, b2];
+}
+
+// `outer` with what `inner` does inside an image that `outer` deletes, whose
+// source is no text anyone reads: it goes with the image. Null when `inner`
+// does anything else.
+function swallowed(outer, inner) {
+  const [edit, ...more] = editsOf(inner);
+  if (!edit || more.length) return null;
+  const { from, delLen, ins } = edit;
+  let base = 0;
+  for (const [i, op] of outer.entries()) {
+    if (typeof op === 'number') base += op;
+    if (!op.gone) continue;
+    let start = base;
+    for (const line of op.gone.split('\n')) {
+      const end = start + line.length;
+      const part = start <= from && from + delLen <= end && delLen < line.length;
+      if (part && (delLen || (start < from && from < end)) && /^!\[[^]*\]\([^]*\)$/.test(line)) {
+        const gone = op.gone.slice(0, from - base) + ins + op.gone.slice(from - base + delLen);
+        return [...outer.slice(0, i), { gone }, ...outer.slice(i + 1)];
+      }
+      start = end + 1;
+    }
+    base += op.gone.length;
+  }
+  return null;
 }
 
 // Remaps the position(s) an undo/redo/unconfirmed entry carries. Edit entries
@@ -962,7 +1037,7 @@ export class WgEditor {
 
   _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview, insAttrs) {
     this._blockSplice = null;
-    const change = { kind: 'edit', from, delLen, ins: insText, author, timeMs };
+    const change = { kind: 'edit', from, delLen, ins: insText, gone: deletedTextForPreview, author, timeMs };
     // Peers set the inserted text's valued marks from this, as the core's
     // follow-up MarkAttr steps do, rather than inheriting their own.
     if (insAttrs && insText.length) change.attrs = insAttrs;
@@ -1860,58 +1935,74 @@ export class WgEditor {
         });
         continue;
       }
-      // 1. Fold the remote change through our still-unconfirmed local edits (which
-      //    the remote author's view didn't know about yet) to find where it lands
-      //    in *our* current live doc.
-      let mFrom = change.from;
-      let mDelLen = change.delLen;
+      // 1. Take the remote change past our still-unconfirmed local edits, which
+      //    the remote author's view didn't know about yet, and those past it.
+      const known = this._withoutUnconfirmed().slice(change.from, change.from + change.delLen);
+      let ops = opsOf(change.from, change.ins, known);
+      const rebased = [];
       for (const u of this._unconfirmed) {
-        if (u.kind !== 'edit') continue;
-        const newFrom = mapPos(mFrom, u.from, u.delLen, u.ins.length, 'left');
-        const newEnd = mapPos(mFrom + mDelLen, u.from, u.delLen, u.ins.length, 'left');
-        mFrom = newFrom;
-        mDelLen = newEnd - newFrom;
+        if (u.kind !== 'edit') {
+          for (const e of editsOf(ops)) {
+            const map = (bias) => (pos) => mapPos(pos, e.from, e.delLen, e.ins.length, bias);
+            remapEntry(u, map('right'), map('left'));
+          }
+          rebased.push(u);
+          continue;
+        }
+        const ours = opsOf(u.from, u.ins, u.gone);
+        const [taken, takes] = [swallowed(ours, ops), swallowed(ops, ours)];
+        if (taken) {
+          rebased.push({ ...u, ...editsOf(taken)[0] });
+          ops = [];
+        } else if (takes) {
+          ops = takes;
+        } else {
+          const [theirs, left] = crossOps(ops, ours);
+          rebased.push(...editsOf(left).map((e) => ({ ...u, ...e })));
+          ops = theirs;
+        }
       }
-      if (mDelLen) this._dropDeletedFromHistory(mFrom, mFrom + mDelLen);
-      // 2. Apply it there, attributed to the batch author; inserted text inherits
-      //    marks the same way a local insert would (marksAt at the mapped point).
-      const effMarks = change.ins.length ? this.marksAt(mFrom) : 0;
-      const insAttrs = change.attrs ? canonAttrs(Object.entries(change.attrs)) : undefined;
-      const insertRuns = change.ins.length ? [piece(batch.author, change.ins.length, effMarks, insAttrs)] : [];
-      // A line's '\n' belongs to it, so the line holding `mFrom` keeps its
-      // start and anchors both sides of the splice.
-      const countBefore = this.blockCount();
-      const first = this.blockAt(mFrom);
-      const lastOld = this.blockAt(mFrom + mDelLen);
-      this._spliceDocAndPieces(mFrom, mFrom + mDelLen, change.ins, insertRuns);
-      const lastNew = this.blockAt(mFrom + change.ins.length);
-      if (mDelLen || change.ins.length) {
-        const step =
-          lastOld >= first && lastNew >= first
-            ? [first, lastOld - first + 1, lastNew - first + 1]
-            : [0, countBefore, this.blockCount()];
-        splice = composeSplice(splice, step);
+      this._unconfirmed = rebased;
+      for (const { from: mFrom, delLen: mDelLen, ins } of editsOf(ops)) {
+        if (mDelLen) this._dropDeletedFromHistory(mFrom, mFrom + mDelLen);
+        // 2. Apply it there, attributed to the batch author; inserted text inherits
+        //    marks the same way a local insert would (marksAt at the mapped point).
+        const effMarks = ins.length ? this.marksAt(mFrom) : 0;
+        const insAttrs = change.attrs ? canonAttrs(Object.entries(change.attrs)) : undefined;
+        const insertRuns = ins.length ? [piece(batch.author, ins.length, effMarks, insAttrs)] : [];
+        // A line's '\n' belongs to it, so the line holding `mFrom` keeps its
+        // start and anchors both sides of the splice.
+        const countBefore = this.blockCount();
+        const first = this.blockAt(mFrom);
+        const lastOld = this.blockAt(mFrom + mDelLen);
+        this._spliceDocAndPieces(mFrom, mFrom + mDelLen, ins, insertRuns);
+        const lastNew = this.blockAt(mFrom + ins.length);
+        if (mDelLen || ins.length) {
+          const step =
+            lastOld >= first && lastNew >= first
+              ? [first, lastOld - first + 1, lastNew - first + 1]
+              : [0, countBefore, this.blockCount()];
+          splice = composeSplice(splice, step);
+        }
+        this.logEntries.push({
+          kind: 'edit',
+          author: batch.author,
+          timeMs: change.timeMs,
+          from: mFrom,
+          insLen: ins.length,
+          delLen: mDelLen,
+          preview: makePreview(ins, ''),
+        });
+        // 3. Shift every locally-stored position over the change we just applied.
+        //    Bias to the right: the remote (authority, during a rebase) text wins
+        //    position ties, matching the Rust `ChangeSet::map` tie-break in §4.
+        const remap = (pos) => mapPos(pos, mFrom, mDelLen, ins.length, 'right');
+        // The remote change stays out of an open group, but the group's own
+        // entries shift over it with the rest.
+        this._shiftHistory(mFrom, mDelLen, ins.length);
+        this._rebaseTypingRun(mFrom, mDelLen, ins.length);
+        mapped = mapped.map(remap);
       }
-      this.logEntries.push({
-        kind: 'edit',
-        author: batch.author,
-        timeMs: change.timeMs,
-        from: mFrom,
-        insLen: change.ins.length,
-        delLen: mDelLen,
-        preview: makePreview(change.ins, ''),
-      });
-      // 3. Shift every locally-stored position over the change we just applied.
-      //    Bias to the right: the remote (authority, during a rebase) text wins
-      //    position ties, matching the Rust `ChangeSet::map` tie-break in §4.
-      const remap = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'right');
-      const remapStart = (pos) => mapPos(pos, mFrom, mDelLen, change.ins.length, 'left');
-      for (const u of this._unconfirmed) remapEntry(u, remap, remapStart);
-      // The remote change stays out of an open group, but the group's own
-      // entries shift over it with the rest.
-      this._shiftHistory(mFrom, mDelLen, change.ins.length);
-      this._rebaseTypingRun(mFrom, mDelLen, change.ins.length);
-      mapped = mapped.map(remap);
     }
     this._feed.endRemote();
     this._collabVersion += batch.changes.length;
@@ -1919,18 +2010,33 @@ export class WgEditor {
     return mapped;
   }
 
+  // The text the server has: the document without the edits it has not seen.
+  _withoutUnconfirmed() {
+    return this._unconfirmed.reduceRight(
+      (text, u) => (u.kind === 'edit' ? text.slice(0, u.from) + u.gone + text.slice(u.from + u.ins.length) : text),
+      this.doc,
+    );
+  }
+
   // An undo entry gives up the part of its typed text a peer is deleting
   // over [from, to), as the core's does: undoing it would otherwise delete
   // whatever now sits where the text was. An entry left with nothing goes,
   // and so does a group left with no entries. Only text still where the
   // entry put it counts; an entry buried under later local edits keeps its
-  // length (the mock shifts positions and does not replay states).
+  // length (the mock shifts positions and does not replay states). An entry
+  // about an image's source goes with the image.
   _dropDeletedFromHistory(from, to) {
+    const gone = [{ gone: this.doc.slice(from, to) }];
     const trim = (group) => {
       for (let i = group.length - 1; i >= 0; i--) {
         const e = group[i];
-        if (e.kind !== 'edit' || !e.insertedText.length) continue;
+        if (e.kind !== 'edit') continue;
         const end = e.from + e.insertedText.length;
+        if (e.from > from && swallowed(gone, opsOf(e.from - from, e.deletedText, e.insertedText))) {
+          group.splice(i, 1);
+          continue;
+        }
+        if (!e.insertedText.length) continue;
         const [lo, hi] = [Math.max(from, e.from), Math.min(to, end)];
         if (lo >= hi || this.doc.slice(e.from, end) !== e.insertedText) continue;
         e.insertedText = e.insertedText.slice(0, lo - e.from) + e.insertedText.slice(hi - e.from);
