@@ -12,10 +12,10 @@
 //
 // The panel lives in the page next to the contentEditable root, never inside
 // it, so the view's mutation observer never sees it. It shares the margin
-// with the comment panel and keeps its cards clear of the comment cards.
+// with the comment panel (see margin-cards.js).
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
-import { layoutCards } from './comments-core.js';
+import { MarginCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { authorName, authorColor } from '../colors.js';
@@ -56,22 +56,6 @@ export function describeSuggestion(s) {
   if (s.added.length) return t(ADDED[s.added[0]] ?? 'suggest.split');
   if (s.removed.length) return t(REMOVED[s.removed[0]] ?? 'suggest.join');
   return t(s.splits ? 'suggest.split' : 'suggest.join');
-}
-
-// Tops for cards that want to sit at `y` and are `h` tall, in order, none
-// overlapping another or one of `taken` ({top, bottom}, sorted by top).
-function stackAround(items, taken) {
-  const tops = new Map();
-  let bottom = -GAP;
-  for (const it of [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1))) {
-    let top = Math.max(it.y, bottom + GAP, 0);
-    for (const box of taken) {
-      if (box.bottom + GAP > top && box.top < top + it.h + GAP) top = box.bottom + GAP;
-    }
-    tops.set(it.id, top);
-    bottom = top + it.h;
-  }
-  return tops;
 }
 
 export class Suggestions {
@@ -137,11 +121,8 @@ export class Suggestions {
       ro.observe(this.page);
       this._unhooks.push(() => ro.disconnect());
     }
-    // The comment cards move without telling anyone, and these make room.
-    // Their panel is watched once it is there (see _watchComments).
-    this._comments = null;
-    this._commentsWatch = win.MutationObserver ? new win.MutationObserver(again) : null;
-    this._unhooks.push(() => this._commentsWatch?.disconnect());
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._unhooks.push(() => this._margin.remove());
 
     this._mountMode();
     this._remove = view.use({
@@ -446,6 +427,7 @@ export class Suggestions {
     if (this.panel.hidden) {
       for (const c of this.cards.values()) c.el.remove();
       this.cards.clear();
+      this._margin.clear();
       return;
     }
 
@@ -474,11 +456,7 @@ export class Suggestions {
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
     if (over) items = items.filter((it) => it.id === this.active);
-    const comments = this._watchComments();
-    const taken = over || !comments || comments.hidden ? [] : [...comments.querySelectorAll('.wg-comment-card')]
-      .map((c) => c.getBoundingClientRect())
-      .map((r) => ({ top: r.top - pageTop, bottom: r.bottom - pageTop }))
-      .sort((a, b) => a.top - b.top);
+    if (over) this._margin.clear();
 
     const shown = view._viewport();
     const lo = shown.top - pageTop - BAND;
@@ -487,8 +465,7 @@ export class Suggestions {
     for (let pass = 0; pass < 3; pass++) {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
       if (over) tops = new Map(sized.map((it) => [it.id, it.bottom + GAP]));
-      else if (taken.length) tops = stackAround(sized, taken);
-      else tops = layoutCards(sized, { gap: GAP, pinned: this.active });
+      else tops = this._margin.layout(sized, this.active, shown.bottom - shown.top);
       let moved = false;
       const keep = new Set();
       for (const it of items) {
@@ -524,15 +501,11 @@ export class Suggestions {
     }
   }
 
-  // The comment panel of this page, if it has one, watched for its cards
-  // moving. Only that panel: the page's subtree holds the whole document.
-  _watchComments() {
-    if (this._comments?.isConnected) return this._comments;
-    const panel = [...this.page.children].find((c) => c.classList.contains('wg-comments')) ?? null;
-    this._commentsWatch?.disconnect();
-    this._comments = panel;
-    if (panel) this._commentsWatch?.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'hidden'] });
-    return panel;
+  // The comment cards made these move.
+  _moved(tops) {
+    for (const [id, card] of this.cards) if (tops.has(id)) card.el.style.top = `${Math.round(tops.get(id))}px`;
+    this.layout = tops;
+    this._schedule();
   }
 
   _card(s) {

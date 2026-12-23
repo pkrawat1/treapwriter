@@ -531,6 +531,43 @@ COPY = """() => {
 
 
 @test
+def suggestion_and_comment_cards_stand_in_the_order_of_their_text(ed):
+    fresh(ed, *[f'line {i} some words here' for i in range(8)])
+    for i in range(8):
+        r = ed.leaf(f'line {i} ')
+        if i % 2 == 0:
+            ed.js("(a) => wg.comments.addComment('note', a, a + 4)", r['start'])
+        ed.caret(f'line {i} ', None)
+        ed.type(f' add{i}')
+    column = """() => {
+      const text = (r) => r.y + r.height / 2;
+      const of = (sel, at) => [...document.querySelectorAll(sel)].filter((c) => c.offsetWidth)
+        .map((c) => { const r = c.getBoundingClientRect(); return { y: r.top, h: r.height, text: at(c), active: c.classList.contains('wg-active') }; });
+      const cards = [
+        ...of('.wg-comment-card', (c) => text(document.querySelector(`#editor .wg-comment[data-comment="${c.dataset.thread}"]`).getBoundingClientRect())),
+        ...of('.wg-sug-card', (c) => text(document.querySelector(`#editor [data-sug="${c.dataset.sug}"]`).getBoundingClientRect())),
+      ];
+      return cards.sort((a, b) => a.y - b.y);
+    }"""
+    ed.js("wg.view.setCaret(wg.view.index.firstLeaf().start + 6)")
+    ed.js('wg.comments.setActive(null); wg.suggestions.setActive(null)')
+    ed.page.wait_for_timeout(200)
+    got = ed.js(column)
+    eq(len(got), 12)
+    assert all(a['y'] + a['h'] <= b['y'] for a, b in zip(got, got[1:])), got
+    assert all(a['text'] <= b['text'] + 1 for a, b in zip(got, got[1:])), got
+    # The one the caret is in is by its text, whatever is above it.
+    for line in ('line 5', 'line 7', 'line 2'):
+        ed.caret(line, None)
+        ed.page.wait_for_timeout(200)
+        got = ed.js(column)
+        assert all(a['y'] + a['h'] <= b['y'] for a, b in zip(got, got[1:])), got
+        [card] = [c for c in got if c['active']]
+        assert -20 <= card['y'] - card['text'] <= 400, (line, card)
+        assert card['y'] + card['h'] <= 900, (line, card)
+
+
+@test
 def exports_say_what_is_suggested_and_a_copy_does_not(ed):
     fresh(ed, 'hello world', 'second', 'third')
     r = ed.leaf('hello')

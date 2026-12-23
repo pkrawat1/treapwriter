@@ -563,41 +563,40 @@ export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) 
 
 // Top offsets for cards that want to sit at `y` and are `h` tall: sorted by
 // y, none overlapping, none above 0. With `pinned` (a card id) that card
-// stays on its anchor and the others make room around it, like Docs; when
-// that cannot fit above the page top the plain top-down stack is used.
-export function layoutCards(items, { gap = 8, pinned = null } = {}) {
+// stays on its anchor and the others make room around it, like Docs. Cards
+// anchored above it that have no room there push it down, but no further than
+// `reach`: past that the first of them go below it instead.
+export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity } = {}) {
   const sorted = [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
   const tops = new Map();
-  const stack = (from, startBottom) => {
-    let bottom = startBottom;
-    for (let i = from; i < sorted.length; i++) {
-      const it = sorted[i];
+  const stack = (cards, bottom) => {
+    for (const it of cards) {
       const top = Math.max(it.y, bottom + gap, 0);
       tops.set(it.id, top);
       bottom = top + it.h;
     }
   };
   const k = pinned == null ? -1 : sorted.findIndex((it) => it.id === pinned);
-  if (k >= 0) {
-    const pin = sorted[k];
-    const mapped = new Map([[pin.id, Math.max(0, pin.y)]]);
-    let nextTop = mapped.get(pin.id);
-    let fits = true;
-    for (let i = k - 1; i >= 0; i--) {
-      const top = Math.min(sorted[i].y, nextTop - gap - sorted[i].h);
-      if (top < 0) {
-        fits = false;
-        break;
-      }
-      mapped.set(sorted[i].id, top);
-      nextTop = top;
-    }
-    if (fits) {
-      for (const [id, top] of mapped) tops.set(id, top);
-      stack(k + 1, mapped.get(pin.id) + pin.h);
-      return tops;
-    }
+  if (k < 0) {
+    stack(sorted, -gap);
+    return tops;
   }
-  stack(0, -gap);
+  const pin = sorted[k];
+  const y = Math.max(0, pin.y);
+  let first = 0;
+  let room = sorted.slice(0, k).reduce((sum, it) => sum + it.h + gap, 0);
+  if (room - y > reach) {
+    while (room > y + pin.h) room -= sorted[first++].h + gap;
+  }
+  let next = Math.max(y, room);
+  tops.set(pin.id, next);
+  const below = next + pin.h;
+  for (let i = k - 1; i >= first; i--) {
+    // No higher than the ones above it still need.
+    room -= sorted[i].h + gap;
+    next = Math.min(Math.max(room, sorted[i].y), next - gap - sorted[i].h);
+    tops.set(sorted[i].id, next);
+  }
+  stack([...sorted.slice(0, first), ...sorted.slice(k + 1)], below);
   return tops;
 }

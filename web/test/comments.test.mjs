@@ -6,6 +6,7 @@ import {
   CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, isThreadId,
   AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
+import { MarginCards } from '../src/dom/margin-cards.js';
 import { restoreComments } from '../src/dom/ws-recovery.js';
 import { markAttrValid, markAttrInclusive } from '../src/format-attrs.js';
 import { rangeToClipIR } from '../src/clipboard-paste.js';
@@ -537,6 +538,40 @@ describe('layoutCards', () => {
     noOverlap(items, layoutCards(items, { pinned: 'c' }));
   });
 
+  test('a pinned card with more above it than fits stays beside its text, and the first of them go below it', () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: `c${i}`, y: i * 25, h: 90 }));
+    const sorted = (tops) => [...tops].sort();
+    assert.deepEqual(sorted(layoutCards(items, { pinned: 'c5' })), sorted(layoutCards(items)), 'however far it goes');
+    const tops = layoutCards(items, { pinned: 'c5', reach: 300 });
+    noOverlap(items, tops);
+    assert.ok(tops.get('c5') >= 125 && tops.get('c5') <= 125 + 90, `${tops.get('c5')}`);
+    const order = [...items].sort((a, b) => tops.get(a.id) - tops.get(b.id)).map((i) => i.id);
+    assert.deepEqual(order, ['c3', 'c4', 'c5', 'c0', 'c1', 'c2', 'c6', 'c7']);
+  });
+
+  test('two panels beside one page make one column', () => {
+    const page = {};
+    const moves = [];
+    const a = new MarginCards(page, { moved: (tops) => moves.push(['a', tops]) });
+    const b = new MarginCards(page, { moved: (tops) => moves.push(['b', tops]) });
+    const notes = [{ id: 'x', y: 0, h: 50 }, { id: 'z', y: 40, h: 50 }];
+    const edits = [{ id: 'x', y: 20, h: 50 }];
+    assert.deepEqual([...a.layout(notes)], [['x', 0], ['z', 58]]);
+    assert.deepEqual([...b.layout(edits)], [['x', 58]], 'between the two, by its text');
+    assert.deepEqual(moves.map(([who, tops]) => [who, [...tops]]), [['a', [['x', 0], ['z', 116]]]]);
+    // Nothing moves again once both have been told.
+    a.layout(notes);
+    b.layout(edits);
+    assert.equal(moves.length, 1);
+    // The card picked last is the one beside its text.
+    a.layout([{ id: 'x', y: 100, h: 50 }, { id: 'z', y: 140, h: 50 }], 'z');
+    b.layout([{ id: 'x', y: 120, h: 50 }], 'x');
+    assert.deepEqual([[...a.tops], [...b.tops]], [[['x', 62], ['z', 178]], [['x', 120]]]);
+    b.remove();
+    assert.deepEqual([...a.tops], [['x', 82], ['z', 140]]);
+    assert.equal(moves.at(-1)[0], 'a');
+  });
+
   test('random layouts never overlap, with or without a pinned card', () => {
     let seed = 7;
     const rnd = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
@@ -545,6 +580,7 @@ describe('layoutCards', () => {
       const items = Array.from({ length: n }, (_, i) => ({ id: `i${i}`, y: Math.floor(rnd() * 400), h: 20 + Math.floor(rnd() * 120) }));
       const pinned = rnd() < 0.5 ? `i${Math.floor(rnd() * n)}` : null;
       noOverlap(items, layoutCards(items, { pinned }));
+      noOverlap(items, layoutCards(items, { pinned, reach: 150 }));
     }
   });
 });

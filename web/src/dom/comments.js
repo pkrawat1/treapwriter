@@ -13,8 +13,9 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import {
-  COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId, layoutCards,
+  COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId,
 } from './comments-core.js';
+import { MarginCards } from './margin-cards.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 120;
@@ -95,6 +96,8 @@ export class Comments {
     this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
     this.page.appendChild(this.panel);
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._unhooks.push(() => this._margin.remove());
     this.toggle = el(doc, 'button', 'wg-cc-toggle');
     this.toggle.type = 'button';
     this.toggle.addEventListener('click', () => {
@@ -406,6 +409,14 @@ export class Comments {
 
   // --- the panel
 
+  // The suggestion cards made these move.
+  _moved(tops) {
+    for (const [id, card] of this.cards) if (tops.has(id)) card.el.style.top = `${Math.round(tops.get(id))}px`;
+    if (this.pending && tops.has(NEW_ID)) this.composer.style.top = `${Math.round(tops.get(NEW_ID))}px`;
+    this.layout = tops;
+    this._schedule();
+  }
+
   refresh() {
     const view = this.view;
     if (!view) return;
@@ -437,6 +448,7 @@ export class Comments {
     if (this.panel.hidden) {
       for (const c of this.cards.values()) c.el.remove();
       this.cards.clear();
+      this._margin.clear();
       return;
     }
 
@@ -472,7 +484,10 @@ export class Comments {
       if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop });
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
-    if (over) items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
+    if (over) {
+      items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
+      this._margin.clear();
+    }
 
     // Build only the cards near the viewport. Heights of the rest are the
     // last measured or an estimate, so the stack above a built card stays put.
@@ -485,7 +500,7 @@ export class Comments {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
       tops = over
         ? new Map(sized.map((it) => [it.id, topOver(it, lo + BAND, hi - BAND)]))
-        : layoutCards(sized, { gap: GAP, pinned: this.pending ? NEW_ID : this.active });
+        : this._margin.layout(sized, this.pending ? NEW_ID : this.active, shownPart.bottom - shownPart.top);
       let moved = false;
       const keep = new Set();
       for (const it of items) {
