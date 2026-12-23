@@ -582,6 +582,43 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(levels(rangeToClipIR(idx, at(ed, 1), at(ed, 2, 1), { keepIndent: true })), ['1', '2'], 'an export keeps the levels');
     });
 
+    test('a line copied with its line break stays a line of its own', () => {
+      const make = () => {
+        const ed = new WgEditor();
+        ed.load('aaa\nbbb\nccc\nddd', 0);
+        ed.setBlockKind(at(ed, 1), at(ed, 1), H1, 0, 0);
+        ed.setBlockAttr(at(ed, 1), at(ed, 1), 'align', 'center', 0, 0);
+        ed.setBlockKind(at(ed, 3), at(ed, 3), TASK, 0, 0);
+        ed.setBlockAttr(at(ed, 3), at(ed, 3), 'checked', 'true', 0, 0);
+        return ed;
+      };
+      const B = [H1, 'bbb', { align: 'center' }];
+      const D = [TASK, 'ddd', { checked: 'true' }];
+      const src = make();
+      const ir = rangeToClipIR(new ModelIndex(src), at(src, 1), at(src, 2));
+      const html = irToClipboardHtml(ir);
+      assert.equal(irToText(ir), 'bbb\n');
+      for (const content of [ir, parse(html)]) {
+        const start = make();
+        const sel = pasteIR(ctxFor(start), at(start, 3), at(start, 3), content);
+        assert.deepEqual(leaves(start), [[P, 'aaa', null], B, [P, 'ccc', null], B, D]);
+        assert.equal(sel.head, at(start, 4), 'the caret stands before what was there');
+        const inside = make();
+        pasteIR(ctxFor(inside), at(inside, 2, 1), at(inside, 2, 1), content);
+        assert.deepEqual(leaves(inside).slice(2), [[P, 'cbbb', null], [P, 'cc', null], D]);
+        const none = new WgEditor();
+        none.load('aaa\n\nccc', 0);
+        pasteIR(ctxFor(none), at(none, 1), at(none, 1), content);
+        assert.deepEqual(leaves(none), [[P, 'aaa', null], B, [P, '', null], [P, 'ccc', null]]);
+      }
+      // Part of a line with its break is the end of that line, in its format.
+      assert.deepEqual(rangeToClipIR(new ModelIndex(src), at(src, 1, 1), at(src, 2))[0], { kind: H1, inlines: [{ text: 'bb', marks: 0 }], attrs: { align: 'center' } });
+      // Without the break it is text.
+      const text = make();
+      pasteIR(ctxFor(text), at(text, 3), at(text, 3), rangeToClipIR(new ModelIndex(text), at(text, 1), at(text, 1, 3)));
+      assert.deepEqual(leaves(text)[3], [TASK, 'bbbddd', { checked: 'true' }]);
+    });
+
     test('a header row survives paste and copy; its body rows alone carry none', () => {
       const ed = new WgEditor();
       ed.load('', 0);

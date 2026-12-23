@@ -189,6 +189,45 @@ def dragging_across_blocks_moves_their_kinds(ed):
 
 
 @test
+def a_line_moved_with_its_break_stays_a_line(ed):
+    def lines():
+        return ed.js("wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.text, b.attrs ?? {}])")
+    start = [[1, 'AAA', {}], [0, 'BBB', {'lineheight': '2', 'spacebefore': '12'}], [0, 'CCC', {}], [9, 'DDD', {}]]
+    moved = [start[0], start[2], start[1], start[3]]
+    for how in ('drag', 'cut and paste', 'suggest'):
+        load(ed, 'AAA', 'BBB', 'CCC', 'DDD')
+        ed.js("""() => {
+          const [a, b, , d] = wg.view.leaves;
+          wg.editor.setBlockKind(a.start, a.start, 1, 1, 0);
+          wg.editor.setBlockKind(d.start, d.start, 9, 1, 0);
+          wg.editor.setBlockAttr(b.start, b.start, 'lineheight', '2', 1, 0);
+          wg.editor.setBlockAttr(b.start, b.start, 'spacebefore', '12', 1, 0);
+          wg.view.refresh();
+        }""")
+        eq(lines(), start)
+        if how == 'suggest':
+            ed.js("wg.view.setMode('suggest')")
+        ed.caret('BBB')
+        ed.press('Shift+ArrowDown')
+        eq(ed.sel(), {'anchor': ed.leaf('BBB')['start'], 'head': ed.leaf('CCC')['start']})
+        if how == 'cut and paste':
+            ed.js("""() => {
+              window.dt = new DataTransfer();
+              wg.view.root.dispatchEvent(new ClipboardEvent('cut', { clipboardData: dt, bubbles: true, cancelable: true }));
+            }""")
+            eq(ed.texts(), ['AAA', 'CCC', 'DDD'])
+            ed.caret('DDD')
+            ed.js("wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))")
+        else:
+            drag(ed, text_point(ed, 'BBB', 2), text_point(ed, 'DDD', 0))
+        if how == 'suggest':
+            eq(ed.texts(), ['AAA', 'BBB', 'CCC', 'BBB', 'DDD'])
+            ed.js('wg.suggestions.acceptAll()')
+        eq(lines(), moved, how)
+        ed.js("wg.view.setMode('edit')")
+
+
+@test
 def text_dropped_on_an_image_goes_after_it(ed):
     load(ed, 'hello world', image(), 'end')
     a = select_word(ed, 'hello', 'world')

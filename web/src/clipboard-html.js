@@ -5,7 +5,7 @@
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
-  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf,
+  NBSP_ATTR, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
 } from './clipboard-ir.js';
 import { blockAttrValid, suggestionValid } from './format-attrs.js';
 import { numberBlocks } from './list-numbering.js';
@@ -323,7 +323,11 @@ function blocksHtml(blocks) {
   let i = 0;
   while (i < blocks.length) {
     const b = blocks[i];
-    if (b.image) {
+    if (isLineEnd(b)) {
+      // What Chrome and Safari write for it.
+      parts.push('<br class="Apple-interchange-newline">');
+      i++;
+    } else if (b.image) {
       const img = imageHtml(b.image);
       if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${blockMark(b)}${blockWrap(b.sug, img)}</p>`);
       i++;

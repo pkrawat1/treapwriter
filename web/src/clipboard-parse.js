@@ -8,7 +8,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText,
+  safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
@@ -492,9 +492,15 @@ class Walker {
     if (dir) ctx = { ...ctx, dir };
 
     if (tag === 'br') {
-      // Chrome and Safari end a copied range with this marker; it is not
-      // part of the selection.
-      if (/Apple-interchange-newline/.test(attr(node, 'class') ?? '')) return;
+      // Chrome and Safari end a copied range with this marker, also where
+      // the selection did not take the line break in. Ours means it.
+      if (/Apple-interchange-newline/.test(attr(node, 'class') ?? '')) {
+        if (this.source === 'wordgard') {
+          this.flush();
+          this.out.push(lineEnd());
+        }
+        return;
+      }
       return this.lineBreak(ctx);
     }
     if (tag === 'img') return this.image(node, ctx);

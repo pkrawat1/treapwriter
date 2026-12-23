@@ -105,6 +105,12 @@ export function safeAlt(alt) {
   return clean.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
 }
 
+// What a copy ends with when the selection took in the break after its last
+// line: a block of no kind, as plain text has after its last line break. A
+// paste puts the rest of the line it lands on there.
+export const lineEnd = () => ({ kind: undefined, inlines: [] });
+export const isLineEnd = (b) => b.kind === undefined && !b.image && !b.table && !b.inlines?.length;
+
 // `suggestions` also keeps the marks of suggested insertions and deletions,
 // which only a whole-document export and its re-import carry: a copy leaves
 // them behind.

@@ -13,7 +13,7 @@ import { blockAttrValid } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, safeLink, safeAlt,
-  isListKind, indentOf, shiftIndent, ORDERED,
+  isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
 
@@ -238,8 +238,14 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
   if (from === to) return [];
   const editor = index.editor;
   let leaves = index.leavesIn(from, to);
-  // A selection ending exactly at a block's start does not include it.
-  if (leaves.length > 1 && leaves[leaves.length - 1].start === to && leaves[leaves.length - 1].len > 0) leaves = leaves.slice(0, -1);
+  // A selection ending exactly at a block's start does not include it, only
+  // the break before it.
+  const [prev, last] = leaves.slice(-2);
+  let toNext = false;
+  if (last && last.start === to) {
+    toNext = !keepIndent && !prev.atom && prev.depth === last.depth && index.cellOf(prev) === index.cellOf(last);
+    if (toNext || last.len > 0) leaves = leaves.slice(0, -1);
+  }
   if (!leaves.length) return [];
   const attrsOf = new Map();
   const raw = editor.blocks(leaves[0].idx, leaves[leaves.length - 1].idx + 1);
@@ -276,7 +282,7 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
   }
   // Part of one block copies as plain inline text: no list marker, and
   // pasting it never changes the target block's kind.
-  if (out.length === 1 && !out[0].table && !out[0].image) {
+  if (out.length === 1 && !toNext && !out[0].table && !out[0].image) {
     const r = leaves[0];
     if (from > r.start || to < endOf(r)) {
       out[0].kind = PARAGRAPH;
@@ -286,6 +292,7 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
   keepNumbers(editor, leaves[0], out);
   const levels = keepIndent ? [] : out.filter((b) => isListKind(b.kind)).map(indentOf);
   const base = levels.length ? Math.min(...levels) : 0;
+  if (toNext) out.push(lineEnd());
   return base ? out.map((b) => (isListKind(b.kind) ? shiftIndent(b, -base) : b)) : out;
 }
 
@@ -340,7 +347,6 @@ function applyRuns(ctx, pos, inlines) {
   }
 }
 
-const EMPTY = () => ({ kind: undefined, inlines: [] });
 
 // An image or formula: its paragraph can hold nothing else, or its pattern
 // reads as source text.
@@ -364,9 +370,9 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   blocks = blocks.slice();
   // An empty first or last block splits the line, so no text joins an atom.
   const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0], index));
-  const tailSplit = host.atom ? pos <= host.start : pos < endOf(host) && isAtom(blocks[blocks.length - 1], index);
-  if (headSplit) blocks.unshift(EMPTY());
-  if (tailSplit) blocks.push(EMPTY());
+  const tailSplit = host.atom ? pos <= host.start && !isLineEnd(blocks[blocks.length - 1]) : pos < endOf(host) && isAtom(blocks[blocks.length - 1], index);
+  if (headSplit) blocks.unshift(lineEnd());
+  if (tailSplit) blocks.push(lineEnd());
 
   const [hostEntry] = editor.blocks(host.idx, host.idx + 1);
   const hostKind = host.atom ? PARAGRAPH : hostEntry.kind;
@@ -382,6 +388,8 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const shift = firstItem ? indentOf(hostEntry) - indentOf(firstItem) : 0;
   if (shift) blocks = blocks.map((b) => (isListKind(b.kind) ? shiftIndent(b, shift) : b));
   const n = blocks.length;
+  // Whole lines in front of the host, which stays as it is.
+  const ahead = n > 1 && !hostEmpty && pos === host.start && isLineEnd(blocks[n - 1]);
   const texts = blocks.map(blockText);
   editor.applyEdit(pos, pos, texts.join('\n'), ctx.author, ctx.now(), 0, {});
 
@@ -393,6 +401,8 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     const b = blocks[i];
     starts.push(i === 0 ? pos : rows[i].pos);
     if (isAtom(b, index)) wants.push({ kind: PARAGRAPH, attrs: cleanBlockAttrs(b.attrs, ATOM_ATTRS) });
+    else if (ahead && i === n - 1) wants.push({ kind: hostKind, attrs: hostEntry.attrs });
+    else if (ahead && i === 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) {
       // The number the empty item was given stays, unless the paste brings one.
@@ -400,6 +410,13 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     } else wants.push(null);
   }
   applyBlockShapes(ctx, rows, starts, texts, wants);
+  // The break in front of the host is in front of the new lines now, and the
+  // rest of what is suggested about it is its own.
+  for (const op of ahead ? ['ins', 'del'] : []) {
+    if (!hostEntry.attrs?.[op]) continue;
+    editor.setBlockAttr(starts[0], starts[0], op, null, ctx.author, ctx.now());
+    editor.setBlockAttr(starts[n - 1], starts[n - 1], op, hostEntry.attrs[op], ctx.author, ctx.now());
+  }
   // A block the file said was suggested, unless it merged into the line
   // the paste landed on.
   for (let i = 0; i < starts.length; i++) {
@@ -563,6 +580,7 @@ function pasteTable(ctx, pos, table) {
 // Everything as one run of inline content: blocks joined by line breaks,
 // table cells by tabs. An image leaves its name, linked where it can be.
 export function flattenToBlock(ir) {
+  if (ir.length > 1 && isLineEnd(ir[ir.length - 1])) ir = ir.slice(0, -1);
   const inlines = [];
   const lineBreak = () => {
     if (inlines.length) pushInline(inlines, SOFT_BREAK, 0, null);
@@ -663,7 +681,7 @@ export function pasteIR(ctx, from, to, ir) {
       // line's start, and pasteTable splits the line behind it; a blank one
       // would be the empty paragraph a table takes the place of.
       const last = flow[flow.length - 1];
-      if (beforeTable && last && (afterTable || flow.length > 1 || !blockText(last))) flow.push(EMPTY());
+      if (beforeTable && last && (afterTable || flow.length > 1 || !blockText(last))) flow.push(lineEnd());
       if (flow.length) pos = pasteFlow(ctx, pos, flow, afterTable);
       flow = [];
     };
