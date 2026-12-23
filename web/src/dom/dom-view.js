@@ -2050,6 +2050,7 @@ export class DomView {
     }
     this.rows = next;
     this.leaves = next.filter((r) => r.leaf);
+    this._whole.see(this.leaves);
     // A render that dropped the composing block (a peer deleted it) ended
     // the composition; the browser sends no compositionend for it.
     if (composingEl && !composingEl.isConnected) this.composing = null;

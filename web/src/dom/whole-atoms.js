@@ -15,9 +15,13 @@ export class WholeAtoms {
   constructor(view) {
     this.view = view;
     this.noted = null;
-    // Every source drawn as an atom so far. An undo can bring two back in one
-    // line when a peer took out the table between them.
     this.seen = new Set();
+  }
+
+  // Remembers what was drawn as an atom. An undo can bring a source back in
+  // one line with what was next to it, when a peer took out what was between.
+  see(leaves) {
+    for (const r of leaves) if (r.atom) this.seen.add(r.text);
   }
 
   // Called before an undo or a peer's batch goes in, and `settle` after. An
@@ -26,11 +30,10 @@ export class WholeAtoms {
   note({ remote = false } = {}) {
     const { editor, leaves } = this.view;
     if (!remote) this.settle();
-    const drawn = leaves.filter((r) => r.atom);
-    for (const { text } of drawn) this.seen.add(text);
     if (this.noted || (!remote && editor.undoIsExact())) return;
     // A pull can bring several batches, and all of them count as one change.
     if (remote) setTimeout(() => this.settle());
+    const drawn = leaves.filter((r) => r.atom);
     this.noted = { remote, seq: editor.changeSeq(), before: editor.text(0, editor.len()), drawn, base: null };
   }
 

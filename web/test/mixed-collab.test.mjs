@@ -279,6 +279,7 @@ function run(lib, seed) {
       const what = `step ${k}, ${p.name}: ${op}${suggesting ? ' as a suggestion' : ''}`;
       const [before, hash] = [show(p), p.editor.docHash()];
       ops[op](p, suggesting);
+      p.whole.see(leavesOf(p.editor));
       check(p, what);
       if (!/undo|redo|uploaded|renew/.test(op) && p.editor.docHash() !== hash && rand() < 0.25) {
         replay(p, 'undo');
@@ -291,6 +292,7 @@ function run(lib, seed) {
         else if (rand() < 0.04) q.offline = 8 + int(15);
         else if (rand() < 0.35) {
           push(q);
+          q.whole.see(leavesOf(q.editor));
           check(q, `${q.name} in touch after ${what}`);
         }
       }

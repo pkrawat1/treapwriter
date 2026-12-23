@@ -46,6 +46,13 @@ for (const { name, WgEditor } of backends) {
         lines: () => leaves().map((r) => (r.atom ? `<${r.text[2]}>` : r.text)),
         kinds: () => leaves().map((r) => r.kind),
         type: (line, off, text) => put(leaves()[line].start + off, leaves()[line].start + off, text),
+        see: () => whole.see(leaves()),
+        // As an undo that brings `text` back would.
+        bring(line, text) {
+          whole.note();
+          put(leaves()[line].start, leaves()[line].start, text);
+          whole.settle();
+        },
         cut: (line, from, to) => put(leaves()[line].start + from, leaves()[line].start + to, ''),
         kind: (line, kind) => editor.setBlockKind(leaves()[line].start, leaves()[line].start, kind, i + 1, (time += 5000)),
         undo() {
@@ -138,6 +145,19 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.people[0].lines(), ['<a>']);
     s.people[0].undo();
     assert.deepEqual(s.people[0].lines(), [`see ${A}`]);
+  });
+
+  test(`${name}: an image that comes back in one line with text gets its own when it was drawn before`, () => {
+    // A peer's change to a table can take out what was between the two.
+    const r = room(`one\n${A}\n\ntwo`);
+    r.people[0].see();
+    r.people[0].cut(1, 0, A.length);
+    r.people[1].type(0, 0, 'x');
+    r.settle(0, 1);
+    r.people[0].bring(1, `word${A}`);
+    assert.deepEqual(r.settle(0, 1), ['xone', 'word', '<a>', '', 'two']);
+    r.people[0].bring(3, `word${B}`);
+    assert.deepEqual(r.settle(0, 1), ['xone', 'word', '<a>', `word${B}`, 'two']);
   });
 
   if (name === 'mock') continue; // Its block kinds do not reach peers.
