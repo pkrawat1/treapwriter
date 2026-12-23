@@ -1738,6 +1738,7 @@ export class DomView {
 
   // Where a caret at `pos` draws. A collapsed range has no box on an empty
   // line or beside a break or an image; the first thing after the caret does.
+  // Just after a break Firefox does give it one, on the line before.
   _caretRect(leaf, pos) {
     const p = this.posToDom(pos);
     if (!p) return null;
@@ -1745,7 +1746,8 @@ export class DomView {
     const tall = () => [...range.getClientRects()].find((r) => r.height);
     range.setStart(p.node, p.offset);
     range.collapse(true);
-    const own = tall();
+    const before = pos > leaf.start ? leaf.text[pos - leaf.start - 1] : '';
+    const own = before === SOFT_BREAK || before === '\n' ? null : tall();
     if (own) return own;
     range.setEnd(leaf.el, leaf.el.childNodes.length);
     const next = tall();

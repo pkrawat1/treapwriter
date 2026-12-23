@@ -208,5 +208,44 @@ def clicking_an_image_or_formula_selects_it(ed):
     eq(ed.js(selected), [])
 
 
+@test
+def arrows_stop_at_a_formula_and_an_image(ed):
+    """Each browser passes over them its own way, so the view moves here."""
+    ed.open()
+    atoms = ed.js("wg.view.leaves.filter((r) => r.atom).map((r) => [r.start, r.start + r.len])")
+    formula, image = atoms
+    after = ed.leaf('const')['start']
+    before = ed.js('(p) => { const l = wg.view.index.prevLeaf(wg.view.index.leafAt(p)); return l.start + l.len; }', formula[0])
+
+    def walk(key, start, n):
+        ed.select(start, start)
+        out = []
+        for _ in range(n):
+            ed.press(key)
+            out.append(ed.sel()['head'])
+        return out
+    stops = [*formula, *image]
+    eq(walk('ArrowRight', before, 5), [*stops, after])
+    eq(walk('ArrowLeft', after, 5), [*reversed(stops), before])
+    eq(walk('Shift+ArrowRight', before, 5), [*stops, after])
+    eq(ed.sel()['anchor'], before)
+    eq(walk('Shift+ArrowLeft', after, 5), [*reversed(stops), before])
+    eq(walk('ArrowDown', before, 3)[:2], [formula[0], image[0]])
+    ed.select(after + 6, after + 6)
+    up = walk('ArrowUp', after + 6, 2)
+    eq(up, [image[0], formula[0]])
+
+
+@test
+def shift_and_an_arrow_never_stands_still_at_a_table_edge(ed):
+    ed.open()
+    ed.caret('A quote', None)
+    seen = []
+    for _ in range(8):
+        ed.press('Shift+ArrowRight')
+        seen.append(ed.sel()['head'])
+    eq(len(set(seen)), 8, seen)
+
+
 if __name__ == '__main__':
     run()

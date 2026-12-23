@@ -152,7 +152,8 @@ export class RemoteCursors {
     const head = view.posToDom(p.head);
     if (!head) return null;
     const doc = this.host.ownerDocument;
-    const caret = this._caretRect(head, doc);
+    const leaf = view._leafRowAt(p.head);
+    const caret = (leaf?.el && !leaf.atom && view._caretRect(leaf, p.head)) || this._blockLine(head, doc);
     if (!caret) return null;
     const rel = (r) => ({ x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height });
     const rects = [];
@@ -169,13 +170,8 @@ export class RemoteCursors {
     return { caret: { x: caret.left - origin.left, y: caret.top - origin.top, h: caret.height }, rects };
   }
 
-  _caretRect(point, doc) {
-    const range = doc.createRange();
-    range.setStart(point.node, point.offset);
-    range.collapse(true);
-    const r = range.getClientRects()[0];
-    if (r && r.height) return r;
-    // An empty block has no text to measure: use the block's own line box.
+  // A block with nothing to measure: its own line box.
+  _blockLine(point, doc) {
     const el = point.node.nodeType === 1 ? point.node : point.node.parentElement;
     if (!el) return null;
     const box = el.getBoundingClientRect();
