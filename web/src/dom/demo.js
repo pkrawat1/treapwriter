@@ -29,12 +29,14 @@ async function main() {
       toolbar: { host: $('format-toolbar'), undo: $('undo-btn'), redo: $('redo-btn') },
       find: { container: document.body, scope: document, highlightApi: !params.has('findOverlay') },
       comments: { user: { id: 'you', name: 'You' } },
+      suggestions: { modeHost: $('mode-host') },
       wordCount: $('wordcount'),
       // The File menu below prepares the page for print.
       print: false,
+      notify: (message) => files.notify(message),
     });
     const { view, ui } = ed;
-    const { toolbar: formatBar, linkUi, find, comments, wordCount } = ui;
+    const { toolbar: formatBar, linkUi, find, comments, wordCount, suggestions } = ui;
     const offCode = view.use(codeHighlight());
     ed.on('change', syncPage);
     ed.on('selectionChange', syncPage);
@@ -42,11 +44,11 @@ async function main() {
     // The ids the tests address.
     for (const [part, id] of [[ui.scroller, 'scroller'], [ui.page, 'page'], [ui.root, 'editor'], [formatBar.styleSelect, 'block-select']]) part.id = id;
     for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) formatBar.buttons[cmd].id = id;
-    window.wg = { ed, offCode, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments };
+    window.wg = { ed, offCode, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments, suggestions };
     syncPage();
   };
   await mount(seed(new WgEditor()));
-  attachExport(() => ed.view, $('file-btn'), $('file-input'));
+  const files = attachExport(() => ed.view, $('file-btn'), $('file-input'));
 
   const keepFocus = (id, fn) => {
     $(id).addEventListener('mousedown', (e) => e.preventDefault());

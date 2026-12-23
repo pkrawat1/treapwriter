@@ -75,6 +75,7 @@ export interface Plugin {
   init?(view: DomView): void;
   destroy?(view: DomView): void;
   readOnlyChanged?(view: DomView, readOnly: boolean): void;
+  modeChanged?(view: DomView, mode: Mode): void;
   /**
    * CSS declarations for each name `decorate` returns. Only what
    * `::highlight()` takes has an effect: colours, text-decoration and
@@ -127,9 +128,13 @@ export interface ModelIndex {
   readonly model: unknown;
 }
 
+/** In 'suggest' edits become suggestions that someone accepts or rejects. 'view' is read-only. */
+export type Mode = 'edit' | 'suggest' | 'view';
+
 export interface DomViewOptions {
   authorId?: () => number;
   readOnly?: boolean;
+  mode?: Mode;
   /** False leaves every built-in shortcut out, a list the keymaps it names. */
   keymap?: false | string[];
   atoms?: Record<string, AtomType>;
@@ -149,7 +154,9 @@ export class DomView {
   readonly editor: WgEditor;
   readonly readOnly: boolean;
   readonly index: ModelIndex;
+  readonly mode: Mode;
   setReadOnly(on: boolean): void;
+  setMode(mode: Mode): void;
   /** Returns a function that takes the plugin out. High priority puts its keys before the built-in ones. */
   use(plugin: Plugin, options?: { priority?: 'high' }): () => void;
   destroy(): void;
@@ -218,6 +225,7 @@ export interface EditorOptions {
   /** Who the user's edits belong to, 1 by default. */
   author?: number | (() => number);
   readOnly?: boolean;
+  mode?: Mode;
   /** The accessible name of the text. */
   label?: string;
   plugins?: Plugin[];
@@ -230,10 +238,14 @@ export interface EditorOptions {
   toolbar?: boolean | HTMLElement | { host: HTMLElement; undo?: HTMLButtonElement; redo?: HTMLButtonElement };
   find?: boolean | { container?: HTMLElement; scope?: Document | HTMLElement; highlightApi?: boolean };
   comments?: boolean | { store?: CommentStore; user?: CommentUser };
+  /** Cards for suggested changes and a control for the mode, which goes into `modeHost`. */
+  suggestions?: boolean | { modeHost?: HTMLElement; authors?: { name(id: number): string; color(id: number): string } };
   /** True adds a line below the text, an element gets the count. */
   wordCount?: boolean | HTMLElement;
   /** Markdown shortcuts and typographic replacements while typing. */
   inputRules?: boolean;
+  /** Shows a message to the user, such as an image that is too big. Without it the editor shows its own. */
+  notify?: (message: string) => void;
   /** Renders all of a long document while the page prints. */
   print?: boolean;
   onChange?: EditorEvents['change'];
@@ -272,6 +284,7 @@ export interface EditorUi {
   table: object;
   find: { open(options?: { replace?: boolean }): void; close(): void; readonly isOpen: boolean } | null;
   comments: { store: CommentStore; beginComment(): boolean; bindButton(button: HTMLButtonElement): HTMLButtonElement } | null;
+  suggestions: { accept(id: string): boolean; reject(id: string): boolean; acceptAll(): boolean; rejectAll(): boolean; next(): void; previous(): void } | null;
   wordCount: object | null;
 }
 
@@ -373,7 +386,7 @@ export interface IRCell {
 export function htmlToIR(html: string): IRBlock[];
 export function irToHtml(blocks: IRBlock[]): string;
 /** The whole document. Pass `view.index`. */
-export function documentIR(index: ModelIndex): IRBlock[];
+export function documentIR(index: ModelIndex, options?: { suggestions?: 'keep' | 'reject' | 'strip' }): IRBlock[];
 /** Pastes `ir` over the selection, or over the whole document, as one undo step. */
 export function importIR(view: DomView, ir: IRBlock[], options?: { replace?: boolean }): boolean;
 

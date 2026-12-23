@@ -31,6 +31,7 @@ import { withUndoGroup } from '../undo-group.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
+import { suggestContext } from './suggest.js';
 
 export { isMac };
 
@@ -60,8 +61,9 @@ function inWidgetControl(node) {
 }
 
 export class DomView {
-  // `opts.readOnly` starts the view read-only (see setReadOnly). `opts.keymap`
-  // false leaves the built-in shortcuts out; a list of names leaves out those
+  // `opts.readOnly` starts the view read-only (see setReadOnly) and
+  // `opts.mode` in 'suggest' or 'view' (see setMode). `opts.keymap` false
+  // leaves the built-in shortcuts out; a list of names leaves out those
   // ('base-keymap', 'formatting-keymap', 'format-keymap'). `opts.atoms` adds
   // kinds of paragraph drawn as one object (atoms.js).
   constructor(root, editor, opts = {}) {
@@ -89,7 +91,8 @@ export class DomView {
     this._untold = [];
     this._telling = false;
     this._destroyed = false;
-    this._readOnly = Boolean(opts.readOnly);
+    this._readOnly = Boolean(opts.readOnly) || opts.mode === 'view';
+    this._suggesting = opts.mode === 'suggest';
     this._entries = [];
     this._plugins = [];
     this.highlights = new Highlights(this);
@@ -198,6 +201,37 @@ export class DomView {
     // The page can have lost its selection while no caret was needed.
     if (!on && this.hasFocus() && !this.doc.getSelection()?.rangeCount) this._restoreSelection(true);
     for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
+    for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
+    this.onSelectionChange(this.getSelection());
+  }
+
+  // 'edit', 'suggest' or 'view'.
+  get mode() {
+    return this._readOnly ? 'view' : this._suggesting ? 'suggest' : 'edit';
+  }
+
+  // In 'suggest' mode typing, deleting, Enter and paste do not change the
+  // text for good: they leave suggestions for someone to accept or reject
+  // (see suggest.js). Formatting, table structure and a host's own
+  // applyUntracked edits apply directly, as in 'edit'. 'view' is read-only,
+  // and a view unlocked with setReadOnly(false) is back in the mode it was
+  // in. A word being composed belongs to the mode it is committed in, so
+  // one begun before suggest mode was turned on becomes a suggestion, and
+  // one begun in suggest mode is committed before that mode ends. Plugins
+  // hear of every change through modeChanged(view, mode).
+  setMode(mode) {
+    if (this._destroyed || !['edit', 'suggest', 'view'].includes(mode) || mode === this.mode) return;
+    if (mode === 'view') {
+      this.setReadOnly(true);
+      return;
+    }
+    if (this._suggesting && mode === 'edit') this._flushComposition();
+    this._suggesting = mode === 'suggest';
+    if (this._readOnly) {
+      this.setReadOnly(false);
+      return;
+    }
+    for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, mode);
     this.onSelectionChange(this.getSelection());
   }
 
@@ -739,7 +773,9 @@ export class DomView {
 
   _ctx() {
     const time = Date.now();
-    return { editor: this.editor, index: this.index, author: this.authorId(), time, now: () => time };
+    const author = this.authorId();
+    const suggest = this._suggesting ? suggestContext(author, time) : null;
+    return { editor: this.editor, index: this.index, author, time, now: () => time, suggest };
   }
 
   _range() {
@@ -1270,8 +1306,9 @@ export class DomView {
   // --- input rules (markdown shortcuts from the plugin layer)
 
   _runInputRules() {
-    // The host's onChange for the typed text may have locked the view.
-    if (!this._canEdit() || this.sel.anchor !== this.sel.head) return;
+    // The host's onChange for the typed text may have locked the view. A
+    // rule rewrites what was typed, which a suggestion must not do.
+    if (!this._canEdit() || this._suggesting || this.sel.anchor !== this.sel.head) return;
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf) return;
     const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start);
@@ -1519,7 +1556,9 @@ export class DomView {
         const { row, delta } = ed;
         const len = this.editor.len();
         const res = this._insertComposed(row.start + delta.from, row.start + delta.to, delta.insert);
-        if (row.atom) ed.head = res.head;
+        // In suggest mode too: what the browser took out is still there,
+        // struck, so the DOM's caret is not where the text went in.
+        if (row.atom || this._suggesting) ed.head = res.head;
         ed.done = res;
         ed.grow = this.editor.len() - len;
       }

@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `(from, old_len, new_len)`: text `[from, from + old_len)` became
-/// `[from, from + new_len)`. Text outside kept its content and valued marks.
+/// `[from, from + new_len)`. Text outside kept its content and valued marks,
+/// and a block whose open token is outside kept its attributes.
 pub type TextSplice = (usize, usize, usize);
 
 /// Every edit since the last question folds into one entry, so an entry ends

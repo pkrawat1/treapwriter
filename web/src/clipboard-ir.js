@@ -57,6 +57,7 @@ export const FLOW_BLOCK_ATTRS = [
   'indent', 'align', 'checked', 'lang', 'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir',
 ];
 export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
+const SUGGESTED_INLINE_ATTRS = [...INLINE_ATTRS, 'ins', 'del'];
 
 // A host's own attributes, in HTML as data-x-<name>. Any page's are taken:
 // a host may well load HTML some other program wrote. That also means a
@@ -104,11 +105,14 @@ export function safeAlt(alt) {
   return clean.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
 }
 
-export function cleanInlineAttrs(attrs) {
+// `suggestions` also keeps the marks of suggested insertions and deletions,
+// which only a whole-document export and its re-import carry: a copy leaves
+// them behind.
+export function cleanInlineAttrs(attrs, suggestions = false) {
   if (!attrs) return null;
   const out = {};
   let any = false;
-  for (const key of [...INLINE_ATTRS, ...openKeys(attrs)]) {
+  for (const key of [...(suggestions ? SUGGESTED_INLINE_ATTRS : INLINE_ATTRS), ...openKeys(attrs)]) {
     const v = attrs[key];
     if (v == null) continue;
     const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;

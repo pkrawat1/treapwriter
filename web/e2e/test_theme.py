@@ -200,6 +200,21 @@ def the_image_popover_is_dark_too(ed):
 
 
 @test
+def suggestions_are_readable_on_both(ed):
+    for scheme in ('light', 'dark'):
+        ed.page.emulate_media(color_scheme=scheme)
+        ed.open()
+        ed.js(HELPERS)
+        row = ed.leaf('This page edits')
+        ed.js("([a, b]) => { wg.view.setMode('suggest'); wg.view.setSelection(a, b); }", [row['start'], row['start'] + 4])
+        ed.press('Backspace')
+        ed.type('That')
+        ed.page.wait_for_selector('.wg-sug-card')
+        got = ed.js("['ins.wg-sug-ins', 'del.wg-sug-del', '.wg-sug-card', '.wg-sug-card .wg-sug-accept', '.wg-sug-card .wg-sug-reject'].map((q) => [q, theme.contrast(q)])")
+        assert all(c >= 4.5 for _, c in got), (scheme, got)
+
+
+@test
 def the_collab_page_is_dark_too_and_names_on_carets_are_readable(ed):
     ed.page.emulate_media(color_scheme='dark')
     ed.page.goto(f'{BASE}/dom-collab.html?backend={ed.backend}')

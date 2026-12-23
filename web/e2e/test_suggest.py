@@ -1,0 +1,583 @@
+"""Suggestion mode (track changes): the mode menu, struck and underlined
+text, the cards that accept and reject, and the places where a suggestion
+could slip through untracked (IME, cell selections, the table menu, a
+virtualized document, a peer)."""
+from harness import test, eq, run, BASE
+from test_composition import cdp, comp, commit
+from test_collab import open_collab, wait_converged
+
+# [text, 'ins:<author>' and/or 'del:<author>'] for each stretch of a leaf that
+# looks the same, from the model.
+RUNS = """(prefix) => {
+  const r = wg.view.index.leavesIn(0, wg.editor.len()).find((x) => x.text.startsWith(prefix));
+  if (!r) return null;
+  const out = [];
+  let pos = 0;
+  for (const [len, , , attrs] of r.spans) {
+    const text = r.text.slice(pos, pos + len);
+    pos += len;
+    if (!text) continue;
+    const tags = ['ins', 'del'].filter((k) => attrs && attrs[k]).map((k) => k + ':' + attrs[k].split(':')[1]);
+    const last = out[out.length - 1];
+    if (last && last.slice(1).join() === tags.join()) last[0] += text;
+    else out.push([text, ...tags]);
+  }
+  return out;
+}"""
+
+BLOCKS = """() => wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.depth, (b.attrs && b.attrs.sug || '').split(':')[0], b.text.length > 20 ? b.text.slice(0, 20) : b.text])"""
+
+
+def fresh(ed, *lines, mode='suggest', query=''):
+    ed.open(query)
+    ed.js("""(a) => {
+      wg.editor.load(a.text, 0);
+      wg.view.refresh();
+      wg.view.setMode(a.mode);
+      wg.view.focus();
+      wg.view.setCaret(wg.view.index.firstLeaf().start);
+    }""", {'text': '\n'.join(lines), 'mode': mode})
+    return ed
+
+
+def runs(ed, prefix):
+    return ed.js(RUNS, prefix)
+
+
+def cards(ed):
+    """[author, what] of every card, top to bottom, once the panel is drawn."""
+    ed.js('wg.suggestions.refresh()')
+    return ed.js("""[...document.querySelectorAll('.wg-suggestions .wg-sug-card')]
+      .sort((a, b) => a.offsetTop - b.offsetTop)
+      .map((c) => [c.querySelector('.wg-sug-author').textContent, c.querySelector('.wg-sug-what').textContent])""")
+
+
+def pick_mode(ed, choice):
+    """Picks a mode, or one of the actions, in the mode select."""
+    ed.page.select_option('[data-cmd="mode"]', choice)
+
+
+@test
+def the_toolbar_switches_the_mode_and_typing_becomes_a_suggestion(ed):
+    fresh(ed, 'hello world', 'second line', mode='edit')
+    sel = ed.page.locator('[data-cmd="mode"]')
+    eq([sel.input_value(), sel.get_attribute('aria-label')], ['edit', 'Editing mode'])
+    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] > option')].map((o) => o.textContent)"), ['Editing', 'Suggesting', 'Viewing'])
+    pick_mode(ed, 'suggest')
+    eq([ed.js('wg.view.mode'), sel.input_value(), sel.get_attribute('data-mode')], ['suggest', 'suggest', 'suggest'])
+    assert ed.js('document.activeElement === wg.view.root'), 'the text has the focus again'
+    ed.caret('hello', 5)
+    ed.type(' big')
+    eq(runs(ed, 'hello'), [['hello'], [' big', 'ins:1'], [' world']])
+    eq(ed.texts(), ['hello big world', 'second line'])
+    # Underlined, in a colour of its own, and announced as an insertion.
+    look = ed.js("""(() => {
+      const el = document.querySelector('#editor ins.wg-sug-ins');
+      const cs = getComputedStyle(el);
+      return [el.textContent, cs.textDecorationLine, cs.color !== getComputedStyle(el.parentElement).color, el.dataset.sug.length > 0];
+    })()""")
+    eq(look, [' big', 'underline', True, True])
+    eq(cards(ed), [['Alice', 'Add \u201c big\u201d']])
+    pick_mode(ed, 'edit')
+    ed.caret('second', 6)
+    ed.type('!')
+    eq(runs(ed, 'second'), [['second! line']])
+
+
+@test
+def backspace_and_delete_strike_text_and_step_over_it(ed):
+    fresh(ed, 'hello world')
+    ed.caret('hello', 11)
+    for _ in range(5):
+        ed.press('Backspace')
+    eq(runs(ed, 'hello'), [['hello '], ['world', 'del:1']])
+    eq(ed.sel(), {'anchor': ed.leaf('hello')['start'] + 6, 'head': ed.leaf('hello')['start'] + 6})
+    look = ed.js("""(() => {
+      const el = document.querySelector('#editor del.wg-sug-del');
+      return [el.textContent, getComputedStyle(el).textDecorationLine];
+    })()""")
+    eq(look, ['world', 'line-through'])
+    # The DOM caret is where the model's is, left of the struck word.
+    eq(ed.dom_sel()['head'], ed.sel()['head'])
+    ed.type('all')
+    eq(runs(ed, 'hello'), [['hello '], ['all', 'ins:1'], ['world', 'del:1']])
+    eq(cards(ed), [['Alice', 'Replace \u201cworld\u201d with \u201call\u201d']])
+    # Delete walks right over the struck word, then strikes nothing more at the end.
+    for _ in range(6):
+        ed.press('Delete')
+    eq(runs(ed, 'hello'), [['hello '], ['all', 'ins:1'], ['world', 'del:1']])
+    eq(ed.sel()['head'], ed.leaf('hello')['start'] + 14)
+    # Undo takes the typed word back, then the struck letters.
+    ed.press('Mod+z')
+    eq(runs(ed, 'hello'), [['hello '], ['world', 'del:1']])
+    ed.js('for (let i = 0; i < 8 && wg.view.canUndo(); i++) wg.view.undo()')
+    eq(runs(ed, 'hello'), [['hello world']])
+
+
+@test
+def an_emoji_is_struck_whole(ed):
+    fresh(ed, 'a\U0001F600b')
+    ed.caret('a', 3)
+    ed.press('Backspace')
+    eq(runs(ed, 'a'), [['a'], ['\U0001F600', 'del:1'], ['b']])
+    eq(ed.sel()['head'], ed.leaf('a')['start'] + 1)
+    ed.type('\U0001F680')
+    eq(runs(ed, 'a'), [['a'], ['\U0001F680', 'ins:1'], ['\U0001F600', 'del:1'], ['b']])
+
+
+@test
+def typing_over_a_selection_strikes_it_and_adds_the_text_behind(ed):
+    fresh(ed, 'hello world', 'next')
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + 11)
+    ed.type('you')
+    eq(runs(ed, 'hello'), [['hello '], ['world', 'del:1'], ['you', 'ins:1']])
+    eq(ed.sel()['head'], r['start'] + 14)
+    eq(cards(ed), [['Alice', 'Replace \u201cworld\u201d with \u201cyou\u201d']])
+
+
+@test
+def a_card_accepts_and_rejects_its_suggestion(ed):
+    fresh(ed, 'alpha beta gamma', 'second')
+    ed.caret('alpha', 6)
+    ed.type('NEW ')
+    r = ed.leaf('alpha')
+    ed.select(r['start'] + 15, r['start'] + 20)
+    ed.press('Delete')
+    ed.caret('second', 6)
+    ed.press('Enter')
+    ed.type('third')
+    eq(cards(ed), [['Alice', 'Add \u201cNEW \u201d'], ['Alice', 'Delete \u201cgamma\u201d'], ['Alice', 'Add \u201cthird\u201d']])
+    # A click on a card selects what it covers.
+    ed.page.click('.wg-sug-card:has-text("Delete")')
+    eq(ed.sel(), {'anchor': r['start'] + 15, 'head': r['start'] + 20})
+    eq(ed.js("document.querySelector('.wg-sug-card.wg-active .wg-sug-what').textContent"), 'Delete \u201cgamma\u201d')
+    assert ed.js("document.querySelector('#editor del.wg-sug-del').classList.contains('wg-sug-active')")
+    ed.page.click('.wg-sug-card:has-text("Delete") .wg-sug-accept')
+    eq(ed.texts(), ['alpha NEW beta ', 'second', 'third'])
+    eq(len(cards(ed)), 2)
+    ed.page.click('.wg-sug-card:has-text("NEW") .wg-sug-reject')
+    eq(ed.texts(), ['alpha beta ', 'second', 'third'])
+    ed.page.click('.wg-sug-card:has-text("third") .wg-sug-reject')
+    eq(ed.texts(), ['alpha beta ', 'second'])
+    eq(cards(ed), [])
+    assert ed.js("document.querySelector('.wg-suggestions').hidden"), 'no suggestions, no panel'
+    # Each was one undo step.
+    ed.press('Mod+z')
+    eq(ed.texts(), ['alpha beta ', 'second', 'third'])
+    eq(cards(ed), [['Alice', 'Add \u201cthird\u201d']])
+
+
+@test
+def accept_all_reject_all_and_next_are_in_the_mode_menu(ed):
+    fresh(ed, 'one', 'two', 'three')
+    ed.caret('one', 3)
+    ed.type('!')
+    ed.caret('three', 0)
+    ed.press('Backspace')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'one!'], [0, 0, '', 'two'], [0, 0, 'join', 'three']])
+    eq(cards(ed), [['Alice', 'Add \u201c!\u201d'], ['Alice', 'Merge paragraphs']])
+    # The struck paragraph mark is drawn at the start of the block that would merge.
+    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-join'), '::before').content"), '"\u00b6"')
+    ed.caret('one', 0)
+    pick_mode(ed, 'next')
+    eq(ed.js('wg.suggestions.active !== null && wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!')
+    eq(ed.page.locator('[data-cmd="mode"]').input_value(), 'suggest', 'the select shows the mode again')
+    assert ed.js('document.activeElement === wg.view.root')
+    ed.js('wg.suggestions.next()')
+    eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
+    ed.js('wg.suggestions.next()')
+    eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!', 'round the end')
+    ed.js('wg.suggestions.previous()')
+    eq(ed.js('wg.suggestions.suggestions.get(wg.suggestions.active).joins'), 1)
+    actions = "[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js(actions), [False, False, False, False])
+    pick_mode(ed, 'rejectAll')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'one'], [0, 0, '', 'two'], [0, 0, '', 'three']])
+    ed.press('Mod+z')
+    pick_mode(ed, 'acceptAll')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'one!'], [0, 0, '', 'twothree']])
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js(actions), [True, True, True, True], 'nothing to act on')
+
+
+@test
+def the_shortcut_toggles_suggesting_and_viewing_locks_the_document(ed):
+    fresh(ed, 'hello world', mode='edit')
+    ed.press('Mod+Alt+Shift+x')
+    eq(ed.js('wg.view.mode'), 'suggest')
+    ed.caret('hello', 5)
+    ed.type('!')
+    ed.press('Mod+Alt+Shift+x')
+    eq(ed.js('wg.view.mode'), 'edit')
+    # Mod+Shift+E stays what it was, centred text.
+    ed.press('Mod+Shift+e')
+    eq([ed.js('wg.view.mode'), ed.js("wg.view.index.leafAt(wg.view.sel.head).attrs.align")], ['edit', 'center'])
+    pick_mode(ed, 'view')
+    eq([ed.js('wg.view.mode'), ed.js('wg.view.readOnly')], ['view', True])
+    ed.type('no')
+    eq(ed.texts(), ['hello! world'])
+    # The cards stay to read but offer nothing to press, and the menu is the way out.
+    eq(cards(ed), [['Alice', 'Add \u201c!\u201d']])
+    eq(ed.js("document.querySelectorAll('.wg-sug-card button').length"), 0)
+    eq(ed.js('wg.suggestions.acceptAll()'), False)
+    sel = ed.page.locator('[data-cmd="mode"]')
+    eq([sel.is_disabled(), sel.input_value()], [False, 'view'])
+    ed.page.focus('[data-cmd="mode"]')
+    eq(ed.js("[...document.querySelectorAll('[data-cmd=mode] optgroup option')].map((o) => o.disabled)"), [False, False, True, True], 'a reader can still step through them')
+    eq(ed.js("document.querySelector('#format-toolbar [data-cmd=bold]').disabled"), True)
+    pick_mode(ed, 'suggest')
+    eq([ed.js('wg.view.mode'), ed.js('wg.view.readOnly')], ['suggest', False])
+    # A host that locks and unlocks the view gets the mode back that was on.
+    ed.js('wg.view.setReadOnly(true)')
+    eq(ed.js('wg.view.mode'), 'view')
+    ed.js('wg.view.setReadOnly(false)')
+    eq([ed.js('wg.view.mode'), sel.input_value()], ['suggest', 'suggest'])
+
+
+@test
+def enter_and_backspace_at_a_block_start(ed):
+    fresh(ed, 'hello world', 'next')
+    ed.caret('hello', 5)
+    ed.press('Enter')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'hello'], [0, 0, 'split', ' world'], [0, 0, '', 'next']])
+    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-split'), '::before').content"), '"\u00b6"')
+    eq(cards(ed), [['Alice', 'New paragraph']])
+    # The same author's Backspace takes the Enter back, leaving nothing to resolve.
+    ed.press('Backspace')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'hello world'], [0, 0, '', 'next']])
+    eq(cards(ed), [])
+    # Markdown shortcuts stay text in suggest mode.
+    ed.caret('next', 0)
+    ed.type('- ')
+    eq(ed.leaves()[1], [0, '- next', 0])
+    eq(runs(ed, '- next'), [['- ', 'ins:1'], ['next']])
+
+
+@test
+def composition_in_suggest_mode_is_a_suggestion(ed):
+    fresh(ed, 'hello world', 'next')
+    s = cdp(ed)
+    ed.caret('hello', 5)
+    comp(s, 'ni')
+    comp(s, 'nih')
+    assert ed.js('!!wg.view.composing')
+    commit(s, '\u65e5\u672c')
+    eq(runs(ed, 'hello'), [['hello'], ['\u65e5\u672c', 'ins:1'], [' world']])
+    eq(ed.sel()['head'], ed.leaf('hello')['start'] + 7)
+    eq(ed.dom_sel()['head'], ed.sel()['head'])
+    # Composing over a selection strikes it and adds the word behind it.
+    r = ed.leaf('next')
+    ed.select(r['start'] + 1, r['start'] + 3)
+    comp(s, 'a')
+    commit(s, '\u00e4')
+    eq(runs(ed, 'n'), [['n'], ['ex', 'del:1'], ['\u00e4', 'ins:1'], ['t']])
+    eq(ed.sel()['head'], r['start'] + 4)
+    # One undo step for the composed word.
+    ed.press('Mod+z')
+    eq(runs(ed, 'n'), [['next']])
+
+
+@test
+def a_word_being_composed_when_the_mode_turns_on_becomes_a_suggestion(ed):
+    fresh(ed, 'hello world', mode='edit')
+    s = cdp(ed)
+    ed.caret('hello', 5)
+    comp(s, 'ka')
+    seq = ed.js('wg.editor.changeSeq()')
+    ed.js("wg.view.setMode('suggest')")
+    eq(ed.js('wg.editor.changeSeq()'), seq, 'turning the mode on edits nothing')
+    assert ed.js('!!wg.view.composing'), 'and leaves the composition alone'
+    commit(s, '\u304b')
+    eq(runs(ed, 'hello'), [['hello'], ['\u304b', 'ins:1'], [' world']])
+    # Leaving suggest mode commits the word under way as a suggestion first.
+    ed.caret('hello', 0)
+    comp(s, 'x')
+    ed.js("wg.view.setMode('edit')")
+    eq(runs(ed, 'x'), [['x', 'ins:1'], ['hello'], ['\u304b', 'ins:1'], [' world']])
+
+
+@test
+def a_cell_selection_and_an_open_table_menu_stay_tracked_when_the_mode_turns_on(ed):
+    ed.open()
+    ed.js("wg.view.setMode('edit')")
+    cells = ed.js("wg.view.leaves.filter((r) => r.depth > 0).map((r) => [r.start, r.text])")
+    first, second = cells[0], cells[1]
+    ed.js("(a) => { wg.view.focus(); wg.view.cells.select(a[0], a[1]); }", [first[0], second[0]])
+    assert ed.js('wg.view.cells.active'), 'two cells are selected'
+    seq = ed.js('wg.editor.changeSeq()')
+    ed.js("wg.view.setMode('suggest')")
+    eq(ed.js('wg.editor.changeSeq()'), seq)
+    assert ed.js('wg.view.cells.active'), 'the cells stay selected'
+    ed.press('Delete')
+    eq(ed.js("wg.view.leaves.filter((r) => r.depth > 0).slice(0, 2).map((r) => r.text)"), [first[1], second[1]], 'the text is struck, not gone')
+    eq([runs(ed, first[1]), runs(ed, second[1])], [[[first[1], 'del:1']], [[second[1], 'del:1']]])
+    ed.js('wg.suggestions.rejectAll()')
+    # The table menu, opened in edit mode and used after the mode turned on.
+    ed.js("wg.view.setMode('edit')")
+    ed.js("(p) => { wg.view.focus(); wg.view.setCaret(p); }", first[0])
+    ed.page.click('#editor td', button='right')
+    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    blocks = ed.js('wg.editor.blockCount()')
+    ed.js("wg.view.setMode('suggest')")
+    eq(ed.js('wg.editor.blockCount()'), blocks)
+    ed.page.click('.wg-table-menu >> text=Insert paragraph below')
+    made = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.text, r.depth, (r.attrs.sug || '').split(':')[0]]; })()")
+    eq(made, ['', 0, 'split'])
+    eq(cards(ed), [['Alice', 'New paragraph']])
+    ed.js('wg.suggestions.rejectAll()')
+    eq(ed.js('wg.editor.blockCount()'), blocks)
+    assert ed.js('wg.editor.tablesValid()')
+
+
+@test
+def a_host_edit_is_applied_directly_and_survives_a_reject(ed):
+    fresh(ed, 'hello world')
+    ed.caret('hello', 5)
+    ed.type('!')
+    ed.js("wg.view.applyUntracked((e) => e.applyEdit(1, 1, 'HOST ', 9, Date.now(), 0))" if ed.backend == 'wasm'
+          else "wg.view.applyUntracked((e) => e.applyEdit(0, 0, 'HOST ', 9, Date.now(), 0))")
+    eq(runs(ed, 'HOST'), [['HOST hello'], ['!', 'ins:1'], [' world']])
+    ed.js('wg.suggestions.rejectAll()')
+    eq(ed.texts(), ['HOST hello world'])
+
+
+@test
+def suggestions_survive_a_snapshot_round_trip(ed):
+    fresh(ed, 'hello world', 'second', 'third')
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + 11)
+    ed.type('you')
+    ed.caret('second', 0)
+    ed.press('Backspace')
+    ed.caret('third', 5)
+    ed.press('Enter')
+    before = ed.js(BLOCKS)
+    marks = runs(ed, 'hello')
+    ed.js("""(() => {
+      const json = wg.editor.toJSON();
+      const copy = new wg.editor.constructor();
+      copy.fromJSON(json);
+      wg.copy = copy;
+      wg.editor.fromJSON(json);
+      wg.view.refresh();
+    })()""")
+    eq(ed.js(BLOCKS), before)
+    eq(runs(ed, 'hello'), marks)
+    eq(ed.js('wg.copy.docHash() === wg.editor.docHash()'), True)
+    eq(cards(ed), [['Alice', 'Replace \u201cworld\u201d with \u201cyou\u201d'], ['Alice', 'Merge paragraphs'], ['Alice', 'New paragraph']])
+
+
+@test
+def tables_and_images_are_suggested_as_blocks(ed):
+    fresh(ed, 'above', 'below')
+    ed.caret('above', 5)
+    ed.js('wg.view.insertTable(2, 2)')
+    eq(ed.js("document.querySelector('#editor table').classList.contains('wg-sug-ins')"), True)
+    eq(cards(ed), [['Alice', 'Add table']])
+    ed.type('in a cell')
+    eq(len(cards(ed)), 1, 'what is typed into the suggested table belongs to no second suggestion')
+    ed.js('wg.suggestions.rejectAll()')
+    eq(ed.js(BLOCKS), [[0, 0, '', 'above'], [0, 0, '', 'below']])
+    # A table already there, struck with the text around it.
+    ed.js("wg.view.setMode('edit')")
+    ed.caret('above', 5)
+    ed.js('wg.view.insertTable(1, 2)')
+    ed.js("wg.view.setMode('suggest')")
+    a, b = ed.leaf('above'), ed.leaf('below')
+    ed.select(a['start'] + 2, b['start'] + 3)
+    ed.press('Backspace')
+    eq(ed.js("document.querySelector('#editor table').classList.contains('wg-sug-del')"), True)
+    eq(cards(ed), [['Alice', 'Delete \u201covebel\u201d']])
+    ed.js('wg.suggestions.acceptAll()')
+    eq(ed.texts(), ['abow'])
+    assert ed.js('wg.editor.tablesValid()')
+
+
+@test
+def lists_in_table_cells_and_merged_cells_keep_their_shape(ed):
+    ed.open()
+    ed.js("wg.view.setMode('edit')")
+    cell = ed.js("wg.view.leaves.find((r) => r.depth > 0).start")
+    ed.select(cell, cell)
+    ed.js('wg.formatBar.buttons["list-bullet"].click()')
+    kind = ed.js("wg.view.index.leafAt(%d).kind" % cell)
+    ed.js("wg.view.setMode('suggest')")
+    ed.js("(p) => { const r = wg.view.index.leafAt(p); wg.view.setCaret(r.start + r.len); }", cell)
+    ed.type(' more')
+    ed.press('Enter')
+    ed.type('item')
+    item = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.kind, r.text, r.depth > 0, (r.attrs.sug || '').split(':')[0]]; })()")
+    if ed.backend == 'wasm':
+        eq(item, [9, 'item', True, 'split'])
+        eq(ed.js("document.querySelectorAll('#editor td li').length"), 2, 'both are list items in the cell')
+    before = ed.js('wg.editor.tablesValid()')
+    ed.js('wg.suggestions.rejectAll()')
+    eq([before, ed.js('wg.editor.tablesValid()')], [True, True])
+    eq(ed.js("wg.view.index.leafAt(%d).kind" % cell), kind)
+    eq(cards(ed), [])
+
+
+@test
+def suggestion_cards_keep_clear_of_comment_cards(ed):
+    fresh(ed, 'hello world', 'second')
+    r = ed.leaf('hello')
+    ed.js("(a) => wg.comments.addComment('a note', a, a + 5)", r['start'])
+    ed.caret('hello', 11)
+    ed.type('!')
+    eq(runs(ed, 'hello'), [['hello world'], ['!', 'ins:1']])
+    boxes = ed.js("""(() => {
+      wg.comments.refresh();
+      wg.suggestions.refresh();
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const c = box('.wg-comment-card'), g = box('.wg-sug-card');
+      return { comment: [c.top, c.bottom], card: [g.top, g.bottom], sameColumn: Math.abs(c.left - g.left) < 2 };
+    })()""")
+    assert boxes['sameColumn'], boxes
+    assert boxes['card'][0] >= boxes['comment'][1] or boxes['card'][1] <= boxes['comment'][0], boxes
+    # The comment's own mark was no suggestion.
+    eq(ed.js('wg.suggestions.count()'), 1)
+
+
+COPY = """() => {
+  const dt = new DataTransfer();
+  document.getElementById('editor').dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+  return { html: dt.getData('text/html'), text: dt.getData('text/plain') };
+}"""
+
+
+@test
+def exports_say_what_is_suggested_and_a_copy_does_not(ed):
+    fresh(ed, 'hello world', 'second', 'third')
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + 11)
+    ed.type('you')
+    ed.caret('third', 0)
+    ed.press('Backspace')
+    html = ed.js('wgExport.toHtml()')
+    assert '<del data-wg-sug=' in html and '>world</del>' in html, html
+    assert '<ins data-wg-sug=' in html and '>you</ins>' in html, html
+    assert 'data-wg-block="join"' in html, html
+    eq(ed.js('wgExport.toMarkdown()').strip(), 'hello world\n\nsecond\n\nthird')
+    xml = ed.js("wgExport.toDocx().then((zip) => new TextDecoder().decode(zip))")
+    assert '<w:delText xml:space="preserve">world</w:delText>' in xml and '<w:ins w:id=' in xml and 'w:author="Alice"' in xml, xml[:400]
+    # Opening the exported file brings the suggestions back, and replaces the
+    # document for good even in suggest mode.
+    ed.js("(html) => wgExport.importFile(new File([html], 'doc.html', { type: 'text/html' }), { replace: true })", html)
+    eq(runs(ed, 'hello'), [['hello '], ['world', 'del:1'], ['you', 'ins:1']])
+    eq(cards(ed), [['Alice', 'Replace \u201cworld\u201d with \u201cyou\u201d'], ['Alice', 'Merge paragraphs']])
+    eq(ed.texts(), ['hello worldyou', 'second', 'third'])
+    ed.js('wg.view.selectAll()')
+    copied = ed.js(COPY)
+    assert '<ins' not in copied['html'] and '<del' not in copied['html'] and 'data-wg-sug' not in copied['html'], copied['html']
+    eq(copied['text'], 'hello worldyou\nsecond\nthird')
+
+
+@test
+def the_word_count_leaves_struck_text_out(ed):
+    fresh(ed, 'one two three four', mode='edit')
+    # The text was loaded behind the view's back, which no counter hears of.
+    ed.js('wg.wordCount.updateDoc()')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '4'")
+    ed.js("wg.view.setMode('suggest')")
+    r = ed.leaf('one')
+    ed.select(r['start'] + 4, r['start'] + 14)
+    ed.press('Delete')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '2'")
+    ed.type('2 3 4 5 ')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '6'")
+    # A selection counts what is not struck in it.
+    ed.js('wg.view.selectAll()')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.selWords === '6'")
+    ed.js('wg.suggestions.rejectAll()')
+    ed.page.wait_for_function("document.getElementById('wordcount').dataset.words === '4'")
+
+
+@test
+def a_suggestion_far_outside_the_window_of_a_long_document(ed):
+    ed.open()
+    ed.js("""(() => {
+      const text = Array.from({ length: 3000 }, (_, i) => 'paragraph number ' + i).join('\\n');
+      wg.editor.load(text, 0);
+      wg.view.refresh();
+      wg.view.setMode('suggest');
+      wg.view.focus();
+    })()""")
+    assert ed.js("document.querySelectorAll('#editor > .wg-spacer').length") >= 1, 'the document is virtualized'
+    ed.page.wait_for_function('wg.suggestions.ready', timeout=20000)
+    # Someone else's suggestions, far below what is drawn: struck text, and a merge on a block of its own.
+    far = ed.js("""(() => {
+      const e = wg.editor, ix = wg.view.index;
+      const a = ix.rowAt(2500), b = ix.rowAt(2800);
+      wg.view.applyUntracked(() => {
+        e.setMarkAttr(a.start + 10, a.start + 16, 'del', 'far1:2:' + Date.now().toString(36), 2, Date.now());
+        e.setBlockAttr(b.start, b.start, 'sug', 'join:far2:2:' + Date.now().toString(36), 2, Date.now());
+      });
+      return [a.start, b.start];
+    })()""")
+    ed.page.wait_for_function('wg.suggestions.ready && wg.suggestions.count() === 2', timeout=20000)
+    eq(ed.js('!!wg.view.posToDom(%d)' % far[0]), False, 'nothing of it is drawn')
+    ed.js('wg.suggestions.next()')
+    eq(ed.sel(), {'anchor': far[0] + 10, 'head': far[0] + 16})
+    ed.page.wait_for_function("document.querySelector('#editor del.wg-sug-del') !== null")
+    eq(cards(ed), [['Bob', 'Delete \u201cnumber\u201d']])
+    ed.js('wg.suggestions.next()')
+    ed.page.wait_for_function("document.querySelector('#editor .wg-sug-join') !== null")
+    assert ['Bob', 'Merge paragraphs'] in cards(ed)
+    # Typing here, far from them, leaves both where they are.
+    ed.caret(ed.js('wg.view.leaves[2].text'), 3)
+    ed.type('xy')
+    eq(ed.js('wg.suggestions.count()'), 3)
+    # Everything is resolved from wherever the window is.
+    ed.js('wg.view.setCaret(wg.view.index.firstLeaf().start)')
+    ed.page.wait_for_function("document.querySelector('#editor .wg-sug-join') === null")
+    ed.js('wg.suggestions.acceptAll()')
+    eq(ed.js('wg.suggestions.count()'), 0)
+    eq(ed.js('wg.editor.blockCount()'), 2999)
+    eq(ed.js('wg.view.index.rowAt(2500).text'), 'paragraph  2500')
+    eq(ed.js('wg.view.index.rowAt(2799).text'), 'paragraph number 2799paragraph number 2800')
+
+
+@test
+def a_peer_sees_a_suggestion_and_accepts_it(ed):
+    page = open_collab(ed.page, ed.backend)
+    row = page.evaluate("""() => {
+      const c = wgc.clients.get('alice');
+      c.view.setMode('suggest');
+      const r = c.view.leaves.find((x) => x.len > 12 && x.depth === 0 && !x.atom);
+      c.view.focus();
+      c.view.setSelection(r.start + 2, r.start + 6);
+      return { start: r.start, text: r.text };
+    }""")
+    page.keyboard.type('NEW')
+    wait_converged(page)
+    seen = page.evaluate("""() => {
+      const c = wgc.clients.get('bob');
+      c.suggestions.refresh();
+      const el = c.view.root.querySelector('ins.wg-sug-ins');
+      return { ins: el && el.textContent, del: c.view.root.querySelector('del.wg-sug-del')?.textContent, n: c.suggestions.count(),
+        mode: c.view.mode, who: [...c.suggestions.suggestions.values()].map((s) => s.author) };
+    }""")
+    eq([seen['ins'], seen['del'], seen['n'], seen['mode']], ['NEW', row['text'][2:6], 1, 'edit'])
+    eq(seen['who'], [page.evaluate("wgc.clients.get('alice').author")])
+    # The peer types beside it at the same moment as it accepts.
+    page.evaluate("""() => {
+      const b = wgc.clients.get('bob');
+      b.suggestions.acceptAll();
+    }""")
+    wait_converged(page)
+    eq(page.evaluate("[...wgc.clients.values()].map((c) => (c.suggestions.refresh(), c.suggestions.count()))")[:2], [0, 0])
+    want = row['text'][:2] + 'NEW' + row['text'][6:]
+    eq(page.evaluate("(p) => wgc.clients.get('alice').view.index.leafAt(p).text", row['start']), want)
+    # The accept was the peer's one undo step. The mock sends a peer the text
+    # an undo puts back without its marks, whatever the marks are.
+    if ed.backend == 'mock':
+        return
+    page.evaluate("wgc.clients.get('bob').view.undo()")
+    wait_converged(page)
+    eq(page.evaluate("wgc.clients.get('alice').suggestions.ready && wgc.clients.get('alice').suggestions.count()"), 1)
+
+
+if __name__ == '__main__':
+    run()

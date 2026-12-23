@@ -74,6 +74,7 @@ const NOT_UI = new Set([
 const FILES = [
   'dom/toolbar.js', 'dom/link-ui.js', 'dom/find.js', 'dom/comments.js', 'dom/wordcount.js', 'dom/table-ui.js', 'dom/table-menu.js',
   'dom/table-actions.js', 'dom/table-resize.js', 'dom/remote-cursors.js', 'export/index.js', 'export/print.js', 'index.js',
+  'dom/suggest-ui.js',
 ];
 
 test('the scan finds the kinds of literal it is meant to', () => {

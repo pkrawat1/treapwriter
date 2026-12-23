@@ -14,6 +14,7 @@ import { dragMove } from './dom/drag-move.js';
 import { FindBar } from './dom/find.js';
 import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
+import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
@@ -87,8 +88,8 @@ function toSnapshot(WgEditor, doc, { atoms, author }) {
 }
 
 export async function createEditor({
-  parent, doc, editor, backend, author = 1, readOnly = false, label, plugins = [], atoms, phrases, keymap,
-  toolbar = true, find = true, comments = false, wordCount = false, inputRules = true, print = true,
+  parent, doc, editor, backend, author = 1, readOnly = false, mode, label, plugins = [], atoms, phrases, keymap,
+  toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, inputRules = true, print = true, notify = null,
   onChange, onTransaction, onSelectionChange, onFocus, onBlur,
 } = {}) {
   if (!parent?.ownerDocument) throw new TypeError('wordgard: createEditor needs a `parent` element');
@@ -133,10 +134,10 @@ export async function createEditor({
   root.style.whiteSpace = 'pre-wrap';
   parent.append(box);
 
-  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, wordCount: null };
+  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null };
   try {
     const view = new DomView(root, editor, {
-      authorId, readOnly, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
+      authorId, readOnly, mode, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
     });
     cleanups.push(() => view.destroy());
     const typography = inputRules ? typographyRules() : null;
@@ -150,7 +151,7 @@ export async function createEditor({
       addParagraphItems(ui.toolbar, typography);
       ui.toolbar.attach(view);
     }
-    view.use(imageUi({ host: sheet, toolbar: ui.toolbar }));
+    view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify }));
     view.use(dragMove());
     if (find) {
       ui.find = keep(new FindBar({ container: box, scope: box, ...(find === true ? {} : find) }));
@@ -159,6 +160,9 @@ export async function createEditor({
     if (comments) {
       ui.comments = keep(new Comments(comments === true ? {} : comments));
       ui.comments.attach(view);
+    }
+    if (suggestions) {
+      ui.suggestions = attachSuggestions(view, { modeHost: bar?.modeHost ?? null, ...(suggestions === true ? {} : suggestions) });
     }
     if (wordCount) {
       ui.wordCount = keep(new WordCount(wordCount === true ? el('span', '', el('div', 'wg-statusbar', box)) : wordCount));
@@ -201,6 +205,7 @@ function buildToolbar(into, el, cleanups) {
   el('div', 'sep', row);
   return {
     host: el('div', '', row),
+    modeHost: el('span', '', row),
     undo,
     redo,
     wire(view, { toolbar, comments }) {
@@ -255,9 +260,10 @@ function handle(view, ui, convert, destroy) {
     ui,
     getJSON: () => editor.toJSON(),
     setJSON: (snapshot) => load(snapshot),
-    // The marker in front makes setHTML and a paste keep the fonts and sizes
+    // Suggested changes stay marked, or the text would read as if each had
+    // been both accepted and rejected. The marker in front makes setHTML and a paste keep the fonts and sizes
     // that they drop from any other page.
-    getHTML: () => irToClipboardHtml(rangeToClipIR(view.index, 0, editor.len(), { keepIndent: true })),
+    getHTML: () => irToClipboardHtml(rangeToClipIR(view.index, 0, editor.len(), { keepIndent: true, keepSuggestions: true })),
     setHTML: (html) => load({ html: String(html) }),
     setReadOnly: (on) => view.setReadOnly(on),
     on,

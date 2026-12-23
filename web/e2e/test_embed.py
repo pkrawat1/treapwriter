@@ -31,6 +31,24 @@ def snapshot(ed):
 
 
 @test
+def suggested_changes_can_be_embedded_and_html_keeps_them_marked(ed):
+    open_page(ed)
+    mount(ed, "doc: '<p>Hello world</p>', mode: 'suggest', suggestions: true")
+    eq(ed.js("wg.ui.box.querySelectorAll('.wg-mode-select').length"), 1)
+    ed.js('wg.focus()')
+    ed.js("wg.view.setSelection(wg.view.leaves[0].start + 5, wg.view.leaves[0].start + 11)")
+    ed.press('Backspace')
+    ed.type('!')
+    html = ed.js('wg.getHTML()')
+    assert '<del' in html and '<ins' in html, html
+    ed.js('wg.setHTML(wg.getHTML())')
+    ed.js('wg.ui.suggestions.rejectAll()')
+    eq(text(ed), 'Hello world')
+    ed.js('wg.setReadOnly(true); wg.destroy()')
+    eq(ed.js("document.querySelectorAll('.wg-suggestions, .wg-mode-select').length"), 0)
+
+
+@test
 def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
     open_page(ed)
     snapshot(ed)
@@ -38,7 +56,7 @@ def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
     targets = ('document', 'window', 'document.body', "document.getElementById('host')")
     before = [listeners(ed, s, x) for x in targets]
     children = ed.js('document.body.childElementCount')
-    mount(ed, 'doc: saved, comments: true, wordCount: true')
+    mount(ed, 'doc: saved, comments: true, suggestions: true, wordCount: true')
     eq(ed.js('wg.view.leaves.map((r) => r.text)'), ['Title', 'Hello world 😀'])
     eq(ed.js('wg.editor.canUndo()'), False)
     ed.js('wg.focus()')

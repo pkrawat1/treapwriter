@@ -38,11 +38,11 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | `doc` | A snapshot from `getJSON()`, an HTML string or plain text. A string counts as HTML when it holds markup. `{ html }` and `{ text }` say which it is. |
 | `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. |
 | `author` | The number edits are attributed to, or a function that returns it. Default 1. |
-| `readOnly`, `label` | Start read-only. The accessible name of the text. |
+| `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
 | `toolbar` | `true` by default. An element puts the row there, `{ host, undo, redo }` uses your own buttons, `false` leaves it out. |
 | `find`, `inputRules`, `print` | On by default. |
-| `comments`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
+| `comments`, `suggestions`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
 | `phrases` | UI strings by the keys in `src/dom/phrases.js`. They hold for the whole page. |
 | `onChange`, `onTransaction`, `onSelectionChange`, `onFocus`, `onBlur` | The events below. |
 

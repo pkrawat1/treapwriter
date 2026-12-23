@@ -339,6 +339,47 @@ def one_comment_does_not_slow_typing_in_a_big_document(ed):
     return out
 
 
+@test(backends=['wasm'])
+def one_suggestion_does_not_slow_typing_in_a_big_document(ed):
+    to_middle(ed)
+    ed.page.wait_for_function('wg.suggestions.ready', timeout=60000)
+    out = {}
+    for name in ('edit', 'suggest'):
+        idx, _ = line_at(ed, 450)
+        ed.js("(i) => { const l = wg.view.leaves.find((x) => x.idx >= i && x.len > 12); wg.view.focus(); wg.view.setCaret(l.start + 1); wg.at = l.start; }", idx)
+        if name == 'suggest':
+            # One suggestion beside the caret, and every key typed adds to it.
+            ed.js("wg.view.setMode('suggest'); wg.view.setSelection(wg.at + 3, wg.at + 8)")
+            ed.press('Delete')
+            ed.js('wg.view.setCaret(wg.at + 3)')
+        # From the key event to the end of the frame that shows it.
+        ed.js("""(() => {
+          wg.frames = [];
+          if (wg.timer) return;
+          wg.timer = true;
+          document.addEventListener('keydown', () => {
+            const t = performance.now();
+            requestAnimationFrame(() => {
+              const c = new MessageChannel();
+              const waited = performance.now();
+              c.port1.onmessage = () => wg.frames.push({ work: performance.now() - waited, input: wg.view.stats.lastInputMs, all: performance.now() - t });
+              c.port2.postMessage(0);
+            });
+          }, true);
+        })()""")
+        ed.type('typing beside a suggestion, forty letters', delay=30)
+        ed.page.wait_for_timeout(200)
+        frames = ed.js('wg.frames')
+        times = sorted(f['work'] + f['input'] for f in frames)
+        out[name] = round(times[len(times) // 2], 2)
+        out[name + '_all'] = round(sorted(f['all'] for f in frames)[len(frames) // 2], 2)
+    eq(ed.js('wg.suggestions.count()'), 1)
+    eq(ed.js("[...wg.suggestions.suggestions.values()][0].ins.length"), 41)
+    assert ed.js("document.querySelectorAll('.wg-suggestions .wg-sug-card').length") == 1
+    assert out['suggest'] < 16, out
+    return out
+
+
 # A long document of short and wrapped lines, a peer that edits it, and a
 # reader somewhere in the middle. `top()` is the line at the window's top.
 READING = r"""async ({ n, kind }) => {

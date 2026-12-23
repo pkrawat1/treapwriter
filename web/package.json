@@ -25,6 +25,7 @@
     "wordgard.css",
     "dom.css",
     "comments.css",
+    "suggest.css",
     "src",
     "pkg/wordgard_wasm.js",
     "pkg/wordgard_wasm.d.ts",

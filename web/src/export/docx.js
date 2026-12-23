@@ -13,6 +13,7 @@ import {
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
+import { suggestionValid } from '../format-attrs.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -126,6 +127,8 @@ class Package {
     this.media = []; // { name, bytes }
     this.mediaBySrc = new Map();
     this.orderedStarts = [];
+    this.revisions = 1;
+    this.authorName = opts.authorName ?? ((id) => `Author ${id}`);
     this.drawingId = 0;
   }
 
@@ -179,16 +182,63 @@ function runProps(run) {
   return x;
 }
 
-function textRuns(text, rPr) {
+function textRuns(text, rPr, deleted = false) {
   const props = rPr ? `<w:rPr>${rPr}</w:rPr>` : '';
+  // Word keeps text that is tracked as deleted in an element of its own.
+  const t = deleted ? 'w:delText' : 'w:t';
   let out = '';
   for (const piece of text.split(/(\t|\n|\u2028)/)) {
     if (piece === '') continue;
     if (piece === '\t') out += `<w:r>${props}<w:tab/></w:r>`;
     else if (piece === '\n' || piece === SOFT_BREAK) out += `<w:r>${props}<w:br/></w:r>`;
-    else out += `<w:r>${props}<w:t xml:space="preserve">${xmlEscape(piece)}</w:t></w:r>`;
+    else out += `<w:r>${props}<${t} xml:space="preserve">${xmlEscape(piece)}</${t}></w:r>`;
   }
   return out;
+}
+
+// --- tracked changes
+//
+// A suggestion (dom/suggest.js) is written as Word's own track changes, so
+// Word shows it in its review pane and can accept or reject it: w:ins and
+// w:del around runs, in a paragraph's mark properties for a suggested Enter
+// or merge, and in the row properties of a table.
+
+// The attributes of one tracked change, or null for a value no editor wrote.
+function revision(pkg, value) {
+  if (!suggestionValid(value)) return null;
+  const [, author, time] = value.split(':');
+  const when = new Date(parseInt(time, 36));
+  const date = Number.isNaN(when.getTime()) ? '' : ` w:date="${when.toISOString().replace(/\.\d+Z$/, 'Z')}"`;
+  return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date}`;
+}
+
+function runsXml(run, rPr, pkg) {
+  const del = run.attrs?.del ? revision(pkg, run.attrs.del) : null;
+  const ins = run.attrs?.ins ? revision(pkg, run.attrs.ins) : null;
+  let xml = textRuns(run.text, rPr, Boolean(del));
+  if (del) xml = `<w:del ${del}>${xml}</w:del>`;
+  if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
+  return xml;
+}
+
+// `sug` as [op, revision attributes], or null.
+function blockRevision(pkg, sug) {
+  const [op, ...rest] = String(sug ?? '').split(':');
+  const rev = ['ins', 'del', 'split', 'join'].includes(op) ? revision(pkg, rest.join(':')) : null;
+  return rev ? [op, rev] : null;
+}
+
+// The paragraph in `xml` with `mark` in the properties of its paragraph
+// mark, which come last in w:pPr.
+function withParaMark(xml, mark) {
+  if (xml.startsWith('<w:p><w:pPr>')) return xml.replace('</w:pPr>', `<w:rPr>${mark}</w:rPr></w:pPr>`);
+  return xml.replace('<w:p>', `<w:p><w:pPr><w:rPr>${mark}</w:rPr></w:pPr>`);
+}
+
+// The paragraph in `xml` with its runs inside `tag`.
+function withRunsIn(xml, tag, rev) {
+  const at = xml.startsWith('<w:p><w:pPr>') ? xml.indexOf('</w:pPr>') + 8 : 5;
+  return `${xml.slice(0, at)}<${tag} ${rev}>${xml.slice(at, -6)}</${tag}></w:p>`;
 }
 
 function inlinesXml(inlines, pkg) {
@@ -197,14 +247,14 @@ function inlinesXml(inlines, pkg) {
   while (i < inlines.length) {
     const href = safeLink(inlines[i].attrs?.link);
     if (!href) {
-      out += textRuns(inlines[i].text, runProps(inlines[i]));
+      out += runsXml(inlines[i], runProps(inlines[i]), pkg);
       i++;
       continue;
     }
     let inner = '';
     while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) {
       const run = inlines[i++];
-      inner += textRuns(run.text, `<w:rStyle w:val="Hyperlink"/>${runProps(run)}`);
+      inner += runsXml(run, `<w:rStyle w:val="Hyperlink"/>${runProps(run)}`, pkg);
     }
     out += `<w:hyperlink r:id="${pkg.link(href)}" w:history="1">${inner}</w:hyperlink>`;
   }
@@ -313,8 +363,14 @@ function tableXml(table, pkg, availTwips) {
 
   let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
+  // A table someone suggested adding or removing is tracked row by row.
+  const tracked = blockRevision(pkg, table.sug);
   for (let r = 0; r < rows.length; r++) {
-    out += r === 0 && table.headerrow ? '<w:tr><w:trPr><w:tblHeader/></w:trPr>' : '<w:tr>';
+    const props = r === 0 && table.headerrow ? ['<w:tblHeader/>'] : [];
+    if (tracked && (tracked[0] === 'ins' || tracked[0] === 'del')) {
+      props.push(`<w:${tracked[0]} ${revision(pkg, table.sug.slice(4))}/>`);
+    }
+    out += props.length ? `<w:tr><w:trPr>${props.join('')}</w:trPr>` : '<w:tr>';
     for (let c = 0; c < cols; c++) {
       const o = owner[r][c];
       if (!o) {
@@ -380,6 +436,7 @@ function blocksXml(blocks, pkg, availTwips) {
   const ordered = orderedNumbering(pkg);
   const numbers = numberBlocks(blocks);
   for (const [i, b] of blocks.entries()) {
+    const from = out.length;
     const level = indentOf(b);
     const text = b.inlines?.map((r) => r.text).join('') ?? '';
     if (b.image) {
@@ -403,6 +460,15 @@ function blocksXml(blocks, pkg, availTwips) {
       out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(b.inlines, pkg));
     }
     if (!isListKind(b.kind) || b.image) ordered.end();
+    // Word tracks a new paragraph and a merge on the paragraph mark before
+    // them, which is the end of this block when the next one carries either.
+    const own = b.table ? null : blockRevision(pkg, b.sug);
+    if (own && (own[0] === 'ins' || own[0] === 'del')) out = out.slice(0, from) + withRunsIn(out.slice(from), `w:${own[0]}`, own[1]);
+    const next = blocks[i + 1];
+    const after = b.table || !next || next.table ? null : blockRevision(pkg, next.sug);
+    if (after && (after[0] === 'split' || after[0] === 'join')) {
+      out = out.slice(0, from) + withParaMark(out.slice(from), `<w:${after[0] === 'split' ? 'ins' : 'del'} ${after[1]}/>`);
+    }
   }
   return out;
 }

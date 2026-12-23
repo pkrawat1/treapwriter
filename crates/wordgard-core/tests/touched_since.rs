@@ -5,7 +5,8 @@ use wordgard_core::editor::Editor;
 
 const DOC: &str = "one two\nthree \u{1F600} four\nfive\n\nsix seven eight";
 
-/// Every UTF-16 unit with the valued marks on it.
+/// Every UTF-16 unit with the valued marks on it, and with a block's
+/// attributes on its open token.
 fn units(e: &Editor) -> Vec<(u16, String)> {
     let text: Vec<u16> = e.text(0, e.len()).encode_utf16().collect();
     let mut out = Vec::new();
@@ -15,6 +16,11 @@ fn units(e: &Editor) -> Vec<(u16, String)> {
         }
     }
     assert_eq!(out.len(), text.len());
+    for block in e.blocks(0, e.block_count()) {
+        if !block.attrs.is_empty() {
+            out[block.pos - 1].1 = format!("{:?}", block.attrs);
+        }
+    }
     out
 }
 
@@ -22,6 +28,10 @@ fn units(e: &Editor) -> Vec<(u16, String)> {
 enum Op {
     Replace(usize, usize, &'static str),
     Comment(usize, usize, bool),
+    /// A suggested join on the blocks of a range, set or taken off.
+    Suggest(usize, usize, bool),
+    /// The same from the peer.
+    PeerSuggest(usize, bool),
     Table(usize),
     Undo,
     Redo,
@@ -33,6 +43,8 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (0..60usize, 0..12usize, text.clone()).prop_map(|(a, n, t)| Op::Replace(a, n, t)),
         2 => (0..60usize, 1..20usize, any::<bool>()).prop_map(|(a, n, on)| Op::Comment(a, n, on)),
+        2 => (0..60usize, 0..20usize, any::<bool>()).prop_map(|(a, n, on)| Op::Suggest(a, n, on)),
+        1 => (0..60usize, any::<bool>()).prop_map(|(a, on)| Op::PeerSuggest(a, on)),
         1 => (0..60usize).prop_map(Op::Table),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
@@ -74,6 +86,15 @@ proptest! {
                     let (from, to) = (clamp(*a, &e), clamp(a + n, &e));
                     e.set_mark_attr(from, to, "comment", on.then_some("c1"), 1, t);
                 }
+                Op::Suggest(a, n, on) => {
+                    let (from, to) = (clamp(*a, &e), clamp(a + n, &e));
+                    e.set_block_attr(from, to, "sug", on.then_some("join:s1:1:0"), 1, t);
+                }
+                Op::PeerSuggest(a, on) => {
+                    let at = clamp(*a, &peer);
+                    peer.set_block_attr(at, at, "sug", on.then_some("split:s2:2:0"), 2, t);
+                    exchange(&mut e, &mut peer);
+                }
                 Op::Table(a) => {
                     e.insert_table(clamp(*a, &e), 2, 2, 1, t);
                 }
@@ -113,4 +134,21 @@ fn typing_reports_the_typed_text_and_a_load_forgets_the_rest() {
     assert_eq!(splice, Some((3, 0, 2)));
     e.load(DOC, 1);
     assert_eq!(e.touched_since(seq).1, None);
+}
+
+#[test]
+fn a_block_attribute_names_the_open_token_of_its_block() {
+    let mut e = Editor::new();
+    e.load(DOC, 1);
+    let second = e.blocks(1, 2)[0].pos;
+    let (seq, _) = e.touched_since(0);
+    e.set_block_attr(second, second, "sug", Some("join:s1:1:0"), 1, 0.0);
+    let (seq, splice) = e.touched_since(seq);
+    assert_eq!(splice, Some((second - 1, 1, 1)));
+    // Setting what is already there changes nothing.
+    e.set_block_attr(second, second, "sug", Some("join:s1:1:0"), 1, 0.0);
+    let (seq, splice) = e.touched_since(seq);
+    assert_eq!(splice, Some((0, 0, 0)));
+    e.undo();
+    assert_eq!(e.touched_since(seq).1, Some((second - 1, 1, 1)));
 }

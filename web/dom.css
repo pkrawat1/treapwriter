@@ -36,6 +36,7 @@
   --wg-focus: light-dark(#1a73e8, #58a6ff);
   --wg-link: light-dark(#1155cc, #7db0ff);
   --wg-check: light-dark(#1a56db, #3574e0);
+  --wg-good: light-dark(#137333, #56d364);
   --wg-danger: light-dark(#cf222e, #ff7b72);
   --wg-danger-bg: light-dark(#ffe1e1, #5a1e22);
   --wg-good-bg: light-dark(#d8f5df, #1b4329);

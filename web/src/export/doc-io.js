@@ -5,6 +5,8 @@ import { parseClipboardHtml } from '../clipboard-parse.js';
 import { parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
+import { rejectedCopy } from '../dom/suggest.js';
+import { ModelIndex } from '../dom/model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
 import { markdownToHtml } from './md-import.js';
@@ -15,8 +17,24 @@ import { docxToIR, DocxError, MAX_DOCX_BYTES } from './docx-import.js';
 // (SVG is not), and turns the rest into a paragraph of its markup. An export
 // still wants a picture there, so the exporters get the image block and
 // decide for themselves what to write when they cannot embed it.
-export function documentIR(index) {
-  const ir = rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true });
+//
+// `suggestions` says what to do with suggested changes (dom/suggest.js):
+// 'keep' leaves `ins` and `del` on the runs and `sug` on blocks and tables,
+// for a format that can say what is suggested; 'reject' reads the document
+// as it is without any of them, for one that cannot; the default keeps all
+// the text and drops the marks, as a copy does.
+export function documentIR(index, { suggestions = 'strip' } = {}) {
+  if (suggestions === 'reject') {
+    const copy = rejectedCopy(index.editor);
+    if (copy !== index.editor) {
+      try {
+        return documentIR(new ModelIndex(copy, index.atoms));
+      } finally {
+        copy.free?.();
+      }
+    }
+  }
+  const ir = rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true, keepSuggestions: suggestions === 'keep' });
   for (const b of ir) {
     if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1) continue;
     const img = parseImageText(b.inlines[0].text);
@@ -102,6 +120,8 @@ export function importIR(view, ir, { replace = false } = {}) {
   }
   return view.command((ctx, from, to) => withUndoGroup(ctx.editor, () => {
     let at = from;
+    // Opening a file is no suggestion, whatever mode the view is in.
+    if (replace) ctx = { ...ctx, suggest: null };
     if (replace) {
       clearDocument(ctx);
       at = textBounds(ctx.index).from;
