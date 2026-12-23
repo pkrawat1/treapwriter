@@ -116,6 +116,17 @@ function readParaProps(pPr) {
   const ind = child(pPr, 'ind');
   const left = twips(ind?.attrs.start ?? ind?.attrs.left);
   if (left !== null) out.left = left;
+  const spacing = child(pPr, 'spacing')?.attrs ?? {};
+  for (const side of ['before', 'after']) {
+    // Automatic spacing is what a browser would give the paragraph.
+    if (/^(1|true|on)$/.test(spacing[`${side}Autospacing`] ?? '')) out[side] = null;
+    else if (twips(spacing[side]) !== null) out[side] = Math.round(twips(spacing[side]) / 20);
+  }
+  // An absolute height says nothing about the spacing someone picked.
+  const line = twips(spacing.line);
+  if (line !== null) out.line = (spacing.lineRule ?? 'auto') === 'auto' ? Math.round((line / 240) * 100) / 100 : null;
+  const contextual = isOn(pPr, 'contextualSpacing');
+  if (contextual !== null) out.contextual = contextual;
   const num = child(pPr, 'numPr');
   if (num) {
     const id = valOf(num, 'numId');
@@ -439,6 +450,7 @@ class Importer {
     if (list) attrs.indent = list.level ? String(list.level) : undefined;
     // Quotes and code are set in by their style, which ours are as well.
     else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
+    Object.assign(attrs, this._spacing(para, direct, style, isText && !list));
 
     if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
     const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
@@ -447,7 +459,7 @@ class Importer {
     for (const part of parts) {
       if (part.picture) {
         const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
-        const clean = cleanBlockAttrs(attrs, ['align', 'indent']);
+        const clean = cleanBlockAttrs(attrs, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
         this._put(block, flow);
@@ -505,6 +517,25 @@ class Importer {
     if (last?.picture) return;
     if (last && all('del') && FORMULA.test(blockText(last))) last.sug = { ...last.sug, del };
     else flow.next = { ...flow.next, join: del };
+  }
+
+  // The spacing someone gave a paragraph, rather than what Word gives any:
+  // where it is not that of the document's plain paragraphs, or for a heading,
+  // quote or list item not that of its style, which has a look of its own
+  // here. A whole document set further apart than Word's own is a choice too.
+  _spacing(para, direct, style, isText) {
+    const usual = { before: 0, after: 0, line: 1 };
+    const base = isText ? this.styles.para().para : style.para;
+    const out = {};
+    for (const [key, name, max] of [['before', 'spacebefore', 96], ['after', 'spaceafter', 96], ['line', 'lineheight', 3]]) {
+      const value = this.own ? direct[key] : para[key];
+      if (value == null) continue;
+      const chosen = this.own || value !== (base[key] ?? usual[key]) || (key === 'line' && value >= 1.3);
+      // Between items of one list Word leaves this space out.
+      if (!chosen || (para.contextual && !isText && key !== 'line')) continue;
+      out[name] = String(Math.max(usual[key], Math.min(max, value)));
+    }
+    return out;
   }
 
   // Text that reads as our image pattern would load its address.

@@ -501,6 +501,40 @@ describe('docx reader', () => {
     assert.equal(skipped.size, 0);
   });
 
+  test('spacing someone chose is kept, and what Word gives any paragraph is not', async () => {
+    const styles = (normal = '') => ({
+      rels: '<Relationship Id="s" Type="http://x/styles" Target="styles.xml"/>',
+      parts: [{ name: 'word/styles.xml', data: `<w:styles xmlns:w="w">
+        <w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr>${normal}</w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="240" w:after="0"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Tight"><w:name w:val="No Spacing"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>
+      </w:styles>` }],
+    });
+    const spacing = (attrs) => para('x', `<w:spacing ${attrs}/>`);
+    const styled = (id, more = '') => para('x', `<w:pStyle w:val="${id}"/>${more}`);
+    const read = async (body, normal) => (await docxToIR(docxOf(body, styles(normal)))).ir.map((b) => b.attrs ?? {});
+    assert.deepEqual(await read([
+      spacing('w:before="240" w:after="240" w:line="480"'),
+      spacing('w:before="240" w:after="240" w:line="480" w:lineRule="auto"'),
+      para('x'),
+      spacing('w:before="0" w:after="160" w:line="259"'),
+      spacing('w:after="0"'),
+      spacing('w:line="360" w:lineRule="exact"'),
+      spacing('w:beforeAutospacing="1" w:before="100"'),
+      spacing('w:line="1200" w:before="9000"'),
+      styled('H1'),
+      styled('H1', '<w:spacing w:before="480"/>'),
+      styled('Tight'),
+    ].join('')), [
+      { spacebefore: '12', spaceafter: '12', lineheight: '2' }, { spacebefore: '12', spaceafter: '12', lineheight: '2' },
+      {}, {}, { spaceafter: '0' }, {}, {}, { lineheight: '3', spacebefore: '96' },
+      {}, { spacebefore: '24' }, { spaceafter: '0', lineheight: '1' },
+    ]);
+    // A paper that is double-spaced throughout.
+    assert.deepEqual(await read(para('x') + styled('H1') + styled('Tight'), '<w:spacing w:line="480" w:lineRule="auto"/>'), [{ lineheight: '2' }, { lineheight: '2' }, { spaceafter: '0', lineheight: '1' }]);
+  });
+
   test('text that reads as an image pattern loads nothing', async () => {
     const { ir, skipped } = await docxToIR(docxOf(`${para('![x](https://tracker.example/a.png)')}<w:tbl><w:tr><w:tc>${para('![](http://t.example/b)')}</w:tc></w:tr></w:tbl>`));
     assert.ok(!/tracker|t\.example/.test(JSON.stringify(ir)));
@@ -771,6 +805,9 @@ for (const { name, WgEditor } of backends) {
         } },
         blk(P, ''),
         blk(P, 'after', { align: 'right', indent: '2' }),
+        blk(P, 'apart', { lineheight: '1.5', spacebefore: '12', spaceafter: '0' }),
+        blk(H1, 'heading', { lineheight: '2', spaceafter: '24' }),
+        blk(BULLET, 'item', { spacebefore: '6' }),
       ];
       const { ir } = await docxToIR(irToDocx(doc));
       const ed = new WgEditor();
