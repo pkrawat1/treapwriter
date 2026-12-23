@@ -47,6 +47,7 @@ for (const { name, WgEditor } of backends) {
         kinds: () => leaves().map((r) => r.kind),
         type: (line, off, text) => put(leaves()[line].start + off, leaves()[line].start + off, text),
         see: () => whole.see(leaves()),
+        clear: (a, b) => put(leaves()[a].start, leaves()[b].start + leaves()[b].len, ''),
         // As an undo that brings `text` back would.
         bring(line, text) {
           whole.note();
@@ -169,6 +170,13 @@ for (const { name, WgEditor } of backends) {
       r.people[1].type(1, 0, A);
       assert.deepEqual(r.settle(1, 0), ['one', '<a>', 'two']);
     }
+    // The line joined one that is code already.
+    const joined = room('code\nmid\n\ntwo');
+    joined.people[0].kind(0, 8);
+    joined.settle(0, 1);
+    joined.people[0].clear(0, 2);
+    joined.people[1].type(2, 0, A);
+    assert.deepEqual(joined.settle(1, 0), ['<a>', 'two']);
     const r = room('one\n\ntwo');
     r.people[0].kind(1, 8);
     r.settle(0, 1);

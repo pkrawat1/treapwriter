@@ -50,7 +50,9 @@ export class WholeAtoms {
     const pending = editor.collabPending();
     if (!pending) return;
     noted.base = this._lines(editor.collabBaseText());
-    noted.madeCode = pending.batch.changes.some((c) => c.block?.kind === CODE);
+    // A line becomes code by name, or by joining one that is.
+    const joins = (c) => c.replace?.sections.some((x) => EDGES.test(x.replace?.deleted ?? ''));
+    noted.madeCode = pending.batch.changes.some((c) => c.block?.kind === CODE || joins(c));
   }
 
   // `text` as { all, atoms }: its lines, and those drawn as an atom.
