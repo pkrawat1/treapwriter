@@ -582,6 +582,34 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(levels(rangeToClipIR(idx, at(ed, 1), at(ed, 2, 1), { keepIndent: true })), ['1', '2'], 'an export keeps the levels');
     });
 
+    test('left stays left where the text reads right to left', () => {
+      const he = '\u05e9\u05dc\u05d5\u05dd';
+      const doc = [
+        [P, he, { align: 'left' }], [P, he, { align: 'left', dir: 'rtl' }], [P, he, null], [H1, he, { align: 'center' }],
+        [BULLET, he, { align: 'left' }], [P, 'abc', { align: 'left', dir: 'rtl' }], [P, 'abc', { align: 'right' }],
+      ];
+      const ed = new WgEditor();
+      ed.load(doc.map((d) => d[1]).join('\n'), 0);
+      doc.forEach(([kind, , attrs], i) => {
+        if (kind) ed.setBlockKind(at(ed, i), at(ed, i), kind, 0, 0);
+        for (const key of Object.keys(attrs ?? {})) ed.setBlockAttr(at(ed, i), at(ed, i), key, attrs[key], 0, 0);
+      });
+      const html = irToClipboardHtml(rangeToClipIR(new ModelIndex(ed), 0, ed.len(), { keepIndent: true }));
+      const back = new WgEditor();
+      back.load('', 0);
+      pasteIR(ctxFor(back), at(back, 0), at(back, 0), parse(html));
+      const formats = back.blocks(0, back.blockCount()).map((b) => {
+        const { align, dir } = b.attrs ?? {};
+        return [b.kind, b.text, align || dir ? { ...(align && { align }), ...(dir && { dir }) } : null];
+      });
+      assert.deepEqual(formats, doc);
+      // From another page, where nothing need say that the text reads so.
+      const aligned = (s) => parse(s).map((b) => b.attrs?.align ?? null);
+      assert.deepEqual(aligned(`<p style="text-align:left">${he}</p><p dir="auto" style="text-align:left">${he}</p><p dir="auto" style="text-align:end">${he}</p>`), ['left', 'left', 'left']);
+      assert.deepEqual(aligned('<p style="text-align:left">abc</p><div align="center"><p align="left">abc</p><p>abc</p></div>'), [null, null, 'center']);
+      assert.deepEqual(aligned(`<div style="text-align:left"><p>abc</p><p>${he}</p></div>`), [null, 'left']);
+    });
+
     test('a line copied with its line break stays a line of its own', () => {
       const make = () => {
         const ed = new WgEditor();

@@ -130,13 +130,13 @@ function indentFromMargin(style) {
   return Math.min(MAX_INDENT, Math.round(pt / 36) || 1);
 }
 
-// Left is where text starts unless it reads right to left.
-function alignOf(node, rtl = false) {
+// Left says nothing where text starts there, which is known once the text is
+// (see flush).
+function alignOf(node, dir) {
   const style = styleOf(node);
-  let a = (style['text-align'] ?? attr(node, 'align') ?? '').toLowerCase().trim();
-  if (a === 'end') a = rtl ? 'left' : 'right';
-  if (a === 'center' || a === 'right' || a === 'justify' || (rtl && a === 'left')) return a;
-  return null;
+  const a = (style['text-align'] ?? attr(node, 'align') ?? '').toLowerCase().trim();
+  if (a !== 'end') return ['left', 'center', 'right', 'justify'].includes(a) ? a : null;
+  return dir === 'rtl' || (dir === 'auto' && directionOf(null, textOf(node)) === 'rtl') ? 'left' : 'right';
 }
 
 // The direction an element sets for itself: 'ltr', 'rtl', 'auto' or null.
@@ -280,9 +280,10 @@ class Walker {
     }
     // Word writes an empty paragraph as a lone &nbsp;.
     if (this.foreign && b.inlines.length === 1 && b.inlines[0].text === '\u00a0') b.inlines = [];
-    // Google Docs marks every paragraph left to right.
-    if (this.foreign && b.attrs?.dir === 'ltr' && directionOf(null, blockText(b)) === 'ltr') {
-      delete b.attrs.dir;
+    if (this.foreign && b.attrs) {
+      if (b.attrs.align === 'left' && directionOf(b.attrs, blockText(b)) === 'ltr') delete b.attrs.align;
+      // Google Docs marks every paragraph left to right.
+      if (b.attrs.dir === 'ltr' && directionOf(null, blockText(b)) === 'ltr') delete b.attrs.dir;
       if (!Object.keys(b.attrs).length) delete b.attrs;
     }
     this.add(b);
@@ -304,6 +305,7 @@ class Walker {
     if (width) image.width = width;
     const block = { kind: PARAGRAPH, inlines: [], image };
     // A foreign page's indent is its layout, not the author's.
+    if (this.foreign && attrs?.align === 'left') attrs = { ...attrs, align: undefined };
     const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent', 'spacebefore', 'spaceafter', 'lineheight']);
     if (clean) block.attrs = clean;
     if (sug) block.sug = sug;
@@ -459,8 +461,9 @@ class Walker {
   cellCtx(td, ctx) {
     const dir = dirOf(td) ?? ctx.dir;
     const attrs = {};
-    const align = alignOf(td, dir === 'rtl');
-    if (align) attrs.align = align;
+    const align = alignOf(td, dir);
+    // On a header cell of ours left is only its look too.
+    if (align && (this.foreign || align !== 'left')) attrs.align = align;
     return { ...this.inlineCtx(td, tagOf(td), ctx), kind: PARAGRAPH, blockAttrs: Object.keys(attrs).length ? attrs : null, dir };
   }
 
@@ -530,7 +533,7 @@ class Walker {
     // The host's attributes are this element's own, never an outer one's.
     for (const key of openKeys(attrs)) delete attrs[key];
     Object.assign(attrs, openAttrsOf(node));
-    const align = alignOf(node, ctx.dir === 'rtl');
+    const align = alignOf(node, ctx.dir);
     if (align) attrs.align = align;
     if (ctx.dir === 'rtl' || ctx.dir === 'ltr') attrs.dir = ctx.dir;
     // A container's line height is inherited, its margins are its own.
