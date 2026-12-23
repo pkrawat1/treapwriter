@@ -148,7 +148,7 @@ def collab_columns_have_toolbars(ed):
     ed.page.goto(f'{BASE}/dom-collab.html')
     ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
     eq(ed.js("document.querySelectorAll('.collab-client .wg-fmt-toolbar').length"), 2, 'one toolbar per column')
-    for w in WIDTHS:
+    for w in [*WIDTHS, 620]:
         ed.page.set_viewport_size({'width': w, 'height': 900})
         ed.page.wait_for_timeout(200)
         rows = ed.js("""[...document.querySelectorAll('.collab-client .wg-fmt-toolbar')].map((h) => {
@@ -157,6 +157,13 @@ def collab_columns_have_toolbars(ed):
         })""")
         for n, h in rows:
             assert n <= 1 and h < 45, f'{w}px: each column toolbar is one row {rows}'
+        # The Comment button is the page's own, and has to be given room too.
+        cut = ed.js("""[...document.querySelectorAll('.collab-client .wg-fmt-toolbar')].flatMap((h) =>
+          [...h.children].filter((c) => c.scrollWidth > c.clientWidth + 1 || c.getBoundingClientRect().right > h.getBoundingClientRect().right + 1)
+            .map((c) => [c.className, c.clientWidth, c.scrollWidth]))""")
+        eq(cut, [], f'{w}px: every control in the row shows whole')
+        bold = ed.js("[...document.querySelectorAll('.collab-client .wg-fmt-toolbar > .wg-tb-group [data-cmd=bold]')].length")
+        eq(bold, 2, f'{w}px: Bold stays in both rows')
     # Bold in Bob's column formats Bob's text only, then reaches Alice.
     ed.page.set_viewport_size({'width': 1600, 'height': 900})
     ed.page.wait_for_timeout(200)

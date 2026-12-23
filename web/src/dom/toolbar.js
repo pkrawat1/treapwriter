@@ -80,7 +80,7 @@ const LISTS = [['bullet', BULLET, 'style.bullet', '8'], ['ordered', ORDERED, 'st
 
 // The groups a narrow row keeps, the most used first. A host's own groups go
 // into the menu before any of these.
-const KEEP = ['marks', 'lists', 'style', 'insert', 'align', 'font'];
+const KEEP = ['marks', 'lists', 'style', 'script', 'insert', 'align', 'font'];
 
 export class FormatToolbar {
   // `undo` and `redo` are the host's own buttons, which sit outside this
@@ -311,7 +311,7 @@ export class FormatToolbar {
       this.addItem({ id, group, label, title: shortcut ? withShortcut(label, shortcut) : label, icon: face, ...rest });
     };
     for (const [id, bit, key, face, shortcut] of MARK_BUTTONS) {
-      add(id, 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
+      add(id, ['sub', 'sup', 'code'].includes(id) ? 'script' : 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
       this.buttons[id].dataset.bit = String(bit);
     }
     add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link) });
@@ -393,7 +393,9 @@ export class FormatToolbar {
     wrap.hidden = true;
     const gap = parseFloat(getComputedStyle(this.host).columnGap) || 0;
     const widths = this.groups.map((g) => g.offsetWidth);
-    const total = widths.reduce((a, w) => a + w, 0) + gap * (widths.length - 1);
+    // Controls the page put in the row itself stay in it, so they take room.
+    const others = [...this.host.children].filter((el) => el !== wrap && !this.groups.includes(el));
+    const total = [...widths, ...others.map((el) => el.offsetWidth)].reduce((a, w) => a + w, 0) + gap * (widths.length + others.length - 1);
     const out = new Set();
     if (total > avail) {
       wrap.hidden = false;

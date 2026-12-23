@@ -764,6 +764,10 @@
   gap: 2px;
 }
 
+.wg-fmt-toolbar > * {
+  flex: none;
+}
+
 .wg-tb-group {
   display: inline-flex;
   flex: none;
