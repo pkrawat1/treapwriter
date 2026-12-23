@@ -281,6 +281,27 @@ def tables_scroll_past_by_their_own_height(ed):
     return {'tables_seen': tables, 'merged': ed.js("document.querySelectorAll('#editor td[rowspan], #editor td[colspan]').length")}
 
 
+@test
+def find_next_goes_on_while_someone_else_types_in_a_big_document(ed):
+    to_middle(ed)
+    ed.js("""(() => {
+      for (const p of [600, 400, 200]) wg.editor.applyEdit(p, p, 'needle ', 1, 0);
+      wg.view.refresh();
+      wg.view.setCaret(1);
+      wg.find.open();
+    })()""")
+    ed.type('needle')
+    ed.page.wait_for_function('wg.find.res?.starts.length === 3 && !wg.find._run && !wg.find._stale', timeout=20000)
+    ed.page.wait_for_timeout(1500)
+    at = ed.js('wg.find.index')
+    for steps, key in ((1, 'Enter'), (0, 'Shift+Enter')):
+        stale = ed.js("(() => { wg.view.applyUntracked((ed) => { ed.applyEdit(1, 1, 'x', 2, 0); }); return wg.find._stale; })()")
+        eq(stale, True)
+        ed.press(key)
+        ed.page.wait_for_function('!wg.find._stale', timeout=20000)
+        eq(ed.js('wg.find.index'), (at + steps) % 3, key)
+
+
 @test(backends=['wasm'])
 def find_next_shows_every_match_in_a_big_document(ed):
     to_middle(ed)

@@ -78,6 +78,8 @@ export class FindBar {
     this._docVersion = 0;
     this._snapVersion = -1;
     this._stale = false;
+    // Steps asked for while the results were stale.
+    this._owed = 0;
     this._origin = 0;
     this._run = null;
     this._timer = 0;
@@ -355,6 +357,7 @@ export class FindBar {
     clearTimeout(this._timer);
     this._run?.cancel();
     this._run = null;
+    if (opts.reveal) this._owed = 0;
     const big = (this.view?.editor.len() ?? 0) > BIG_DOC_LEN;
     if (!big) {
       this._runSearch(opts);
@@ -417,6 +420,12 @@ export class FindBar {
       this._stale = false;
       this.index = res.starts.length ? lowerBound(res.starts, this._origin) : -1;
       if (this.index < 0 && res.starts.length) this.index = 0;
+      const owed = this._owed;
+      this._owed = 0;
+      if (owed && res.starts.length) {
+        this.step(owed);
+        return;
+      }
       this._updateLabel();
       this._paint();
       if (reveal && this.index >= 0) this._reveal(this.index);
@@ -448,8 +457,13 @@ export class FindBar {
 
   step(dir) {
     const n = this.res?.starts.length ?? 0;
-    if (!n || this._stale) return;
-    this.index = (this.index + dir + n) % n;
+    if (!n) return;
+    // A peer's typing keeps a long document's results stale for a while.
+    if (this._stale) {
+      this._owed += dir;
+      return;
+    }
+    this.index = (((this.index + dir) % n) + n) % n;
     this._origin = this.res.starts[this.index];
     this._notice = '';
     this._updateLabel();
