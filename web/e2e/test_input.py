@@ -701,5 +701,21 @@ def anything_after_an_autoformat_makes_backspace_plain(ed):
     eq(ed.texts(), ['top', ''], 'deleting a line or word')
 
 
+@test
+def backspace_takes_a_joined_emoji_whole_and_a_vowel_sign_alone(ed):
+    ed.open()
+    end = ed.leaf('Type any')
+    n = end['len']
+    for text, left in [('\U0001F469\u200d\U0001F469\u200d\U0001F467', ''), ('1\ufe0f\u20e3', ''), ('\u0928\u093f', '\u0928')]:
+        ed.js("""([p, text]) => {
+          const l = wg.view.index.lastLeaf();
+          wg.editor.applyEdit(p, l.start + l.len, text, 1, 0, 0);
+          wg.view.refresh();
+          wg.view.setCaret(p + text.length);
+        }""", [end['start'] + n, text])
+        ed.press('Backspace')
+        eq(ed.texts()[-1][n:], left, ascii(text))
+
+
 if __name__ == '__main__':
     run()
