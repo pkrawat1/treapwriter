@@ -284,6 +284,21 @@ describe('header rows and captions', () => {
     assert.match(html, /<thead><tr><th scope="col"[^>]*><p>N<\/p><\/th>.*<\/thead><tbody><tr><td/);
     assert.deepEqual(parse(html), ir);
   });
+  test('a table whose columns go from right to left comes back so', () => {
+    const he = '\u05e9\u05dc\u05d5\u05dd';
+    const ir = [{ kind: TABLE, inlines: [], table: { dir: 'rtl', rows: grid([he, 'latin'], ['', he]) } }];
+    const html = irToClipboardHtml(ir);
+    assert.match(html, /^[^]*<table dir="rtl"/);
+    assert.deepEqual(parse(html), ir);
+    const table = (s) => parse(s)[0].table;
+    assert.equal(table(`<table dir="rtl"><tr><td>${he}</td><td>b</td></tr></table>`).dir, 'rtl');
+    assert.equal(table(`<div dir="rtl"><table><tr><td>${he}</td><td>b</td></tr></table></div>`).dir, 'rtl');
+    assert.equal(table(`<table dir="auto"><tr><td>${he}</td><td>b</td></tr></table>`).dir, 'rtl');
+    assert.equal(table(`<div dir="rtl"><table dir="ltr"><tr><td>${he}</td></tr><tr><td>b</td></tr></table></div>`).dir, undefined);
+    assert.equal(table(`<table><tr><td dir="rtl">${he}</td><td>b</td></tr></table>`).dir, undefined);
+    // Elsewhere what a cell holds reads the way its table does.
+    assert.deepEqual(table('<table dir="rtl"><tr><td>a</td><td><p>b</p></td><td dir="ltr">c</td></tr></table>').rows[0].map((c) => c.blocks[0].attrs?.dir), ['rtl', 'rtl', undefined]);
+  });
   test('a header cell that spans into the body stays in one row group', () => {
     const rows = grid(['tall', 'b'], ['', 'd']);
     rows[0][0].attrs = { rowspan: '2' };

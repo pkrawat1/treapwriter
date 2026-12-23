@@ -9,8 +9,9 @@
 //   Inline = { text, marks, attrs? }   attrs: link, color, highlight, font, size
 //            A host's own attributes (`x-...`) go in either `attrs` too.
 //   image  = { src, alt, width? }      an image paragraph, inlines empty
-//   table  = { rows: Cell[][], colwidths?, headerrow?, attrs? } on a kind
-//            TABLE block; headerrow is true or absent, attrs the host's own
+//   table  = { rows: Cell[][], colwidths?, headerrow?, dir?, attrs? } on a
+//            kind TABLE block; headerrow is true or absent, dir 'rtl' where
+//            the first column is the rightmost, attrs the host's own
 //   Cell   = { blocks: Block[], attrs?, covered? }
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its

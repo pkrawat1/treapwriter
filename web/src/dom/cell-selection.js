@@ -13,6 +13,7 @@
 // head cell, so code that only knows text ranges still sees the cells. When
 // view.sel moves away from that mirror (a click, an edit, undo), the cell
 // selection is over.
+import { blockDirection } from './format-commands.js';
 import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
 import { insertText, marksAllOn, insertParagraphBeside, graphemeStops } from './commands.js';
 import { clearCells, cellAfter } from './table-commands.js';
@@ -246,9 +247,10 @@ export class CellSelection {
     const h = cellHolding(grid, head);
     if (!a || !h || a !== h) return false;
     const c = cellContent(v.index, h);
-    const atEdge = dir === 'right' ? head >= c.to
-      : dir === 'left' ? head <= c.from
-        : this._onEdgeLine(head, c, dir === 'up');
+    const leaf = v.index.leafAt(head);
+    const ends = leaf && blockDirection(leaf) === 'rtl' ? 'left' : 'right';
+    const atEdge = dir === 'up' || dir === 'down' ? this._onEdgeLine(head, c, dir === 'up')
+      : dir === ends ? head >= c.to : head <= c.from;
     if (!atEdge) return false;
     const next = stepCell(grid, h, dir);
     if (!next) return false;

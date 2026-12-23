@@ -287,7 +287,8 @@ function quoteHtml(blocks, i) {
 
 function tableHtml(table) {
   const widths = typeof table.colwidths === 'string' ? table.colwidths.split(',').map(Number) : null;
-  let out = `<table style="border-collapse:collapse"${blockOpenHtml(table.attrs)}>`;
+  const rtl = table.dir === 'rtl';
+  let out = `<table${rtl ? ' dir="rtl"' : ''} style="border-collapse:collapse"${blockOpenHtml(table.attrs)}>`;
   if (widths && widths.every((w) => w > 0)) {
     out += `<colgroup>${widths.map((w) => `<col style="width:${w}px" width="${w}">`).join('')}</colgroup>`;
   }
@@ -301,7 +302,8 @@ function tableHtml(table) {
     out += '<tr>';
     for (const cell of row) {
       if (cell.covered) continue;
-      let span = '';
+      // Only the columns go from right to left; a block that does says so.
+      let span = rtl ? ' dir="ltr"' : '';
       const cs = Number(cell.attrs?.colspan ?? 1);
       const rs = Number(cell.attrs?.rowspan ?? 1);
       if (cs > 1) span += ` colspan="${cs}"`;

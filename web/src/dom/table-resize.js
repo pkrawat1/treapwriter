@@ -30,17 +30,21 @@ export class ColumnResizer {
     this.handle.addEventListener('mousedown', (e) => this._start(e));
   }
 
-  // The border under the pointer: { table, i } for the border right of
-  // column i, or null.
+  // The border under the pointer: { table, i } for the border between
+  // column i and the next, or null.
   _borderAt(e) {
     const view = this.host.view;
     const table = e.target.closest?.('table.wg-table');
     if (!table || !view.root.contains(table)) return this.hit && e.target === this.handle ? this.hit : null;
-    const cols = [...table.wgColgroup.children].map((c) => c.getBoundingClientRect());
-    for (let i = 0; i + 1 < cols.length; i++) {
-      if (Math.abs(e.clientX - cols[i].right) <= EDGE_PX) return { table, i };
+    for (let i = 0; i + 1 < table.wgColgroup.children.length; i++) {
+      if (Math.abs(e.clientX - this._borderX(table, i)) <= EDGE_PX) return { table, i };
     }
     return null;
+  }
+
+  _borderX(table, i) {
+    const box = table.wgColgroup.children[i].getBoundingClientRect();
+    return table.dir === 'rtl' ? box.left : box.right;
   }
 
   _hover(e) {
@@ -55,7 +59,7 @@ export class ColumnResizer {
       return;
     }
     this.hit = hit;
-    this._place(hit.table, hit.table.wgColgroup.children[hit.i].getBoundingClientRect().right);
+    this._place(hit.table, this._borderX(hit.table, hit.i));
   }
 
   _place(table, x) {
@@ -103,12 +107,12 @@ export class ColumnResizer {
   _move(e) {
     const d = this.drag;
     e.preventDefault();
-    d.next = resizeColumns(d.widths, d.i, e.clientX - d.x);
+    d.next = resizeColumns(d.widths, d.i, d.table.dir === 'rtl' ? d.x - e.clientX : e.clientX - d.x);
     const pct = columnPercents(d.next.join(','), d.next.length);
     d.cols.forEach((c, k) => {
       c.style.width = `${pct[k]}%`;
     });
-    this._place(d.table, d.cols[d.i].getBoundingClientRect().right);
+    this._place(d.table, this._borderX(d.table, d.i));
   }
 
   _stopDrag() {

@@ -159,9 +159,10 @@ function readTable(index, tableIdx) {
     }
   }
   const table = { rows: grid };
-  const own = cleanBlockAttrs(rows[0].attrs, ['colwidths', 'headerrow']);
+  const own = cleanBlockAttrs(rows[0].attrs, ['colwidths', 'headerrow', 'dir']);
   if (own?.colwidths) table.colwidths = own.colwidths;
   if (own?.headerrow === 'true') table.headerrow = true;
+  if (own?.dir === 'rtl') table.dir = 'rtl';
   const host = cleanBlockAttrs(rows[0].attrs, []);
   if (host) table.attrs = host;
   if (suggestions) withSuggestions(table, rows[0].attrs);
@@ -505,6 +506,7 @@ function insertTableBefore(ctx, before, table) {
   const { tableIdx, model } = findFreshTable(editor, at, rows, cols, 'paste');
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
   if (canAttrAt && table.headerrow) editor.setBlockAttrAt(tableIdx, 'headerrow', 'true', ctx.author, ctx.now());
+  if (canAttrAt && table.dir) editor.setBlockAttrAt(tableIdx, 'dir', table.dir, ctx.author, ctx.now());
   if (canAttrAt && table.colwidths) editor.setBlockAttrAt(tableIdx, 'colwidths', table.colwidths, ctx.author, ctx.now());
   const setOwn = (idx, attrs) => {
     if (canAttrAt) for (const key of openKeys(attrs)) editor.setBlockAttrAt(idx, key, attrs[key], ctx.author, ctx.now());

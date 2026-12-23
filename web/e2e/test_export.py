@@ -221,7 +221,7 @@ def open_word_file_replaces_the_document_in_one_undo_step(ed):
 
 @test
 def a_file_opened_on_a_blank_page_is_not_undone(ed):
-    files = [('a.docx', fixture('word-tracked-changes.docx'), 'Kept added end.'), ('a.html', '<h1>Hello</h1><p>there</p>', 'Hello')]
+    files = [('a.docx', fixture('word-tracked-changes.docx'), 'Kept added removed end.'), ('a.html', '<h1>Hello</h1><p>there</p>', 'Hello')]
     for name, content, first in files:
         ed.open()
         ed.js("wg.editor.load('', 0); wg.editor.clearHistory(); wg.view.refresh()")
@@ -245,8 +245,10 @@ def insert_word_file_goes_in_at_the_caret(ed):
     before = ed.texts()
     ed.caret('Type anywhere', None)
     pick_file(ed, 'Insert file', 'changes.docx', fixture('word-tracked-changes.docx'), DOCX)
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Joined to this.')")
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'to this.')")
     texts = ed.texts()
+    marked = "(tag) => [...wg.view.root.querySelectorAll(tag)].map((e) => e.textContent)"
+    eq([ed.js(marked, 'ins'), ed.js(marked, 'del')], [['added '], ['removed ']], 'its tracked changes are suggestions')
     eq(texts[:len(before) - 1], before[:-1])
     assert 'tracked changes' in ed.page.inner_text('.wg-toast')
     ed.js('wg.view.focus()')

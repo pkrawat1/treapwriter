@@ -631,6 +631,7 @@ class Importer {
     if (!cols) return;
     const table = { rows: grid.map((row) => Array.from({ length: cols }, (_, c) => row[c] ?? { blocks: [] })) };
     if (isOn(child(rows[0], 'trPr'), 'tblHeader')) table.headerrow = true;
+    if (isOn(child(tbl, 'tblPr'), 'bidiVisual')) table.dir = 'rtl';
     const widths = this._colWidths(tbl, cols);
     if (widths) table.colwidths = widths;
     if (Object.keys(sug).length) table.sug = sug;

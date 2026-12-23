@@ -64,9 +64,15 @@ export function cellsInRect(grid, rect) {
     .sort((x, y) => x.open - y.open);
 }
 
-// The cell one step from `cell` in `dir`, or null at the table's edge.
+// Whether the table's first column is its rightmost.
+export const columnsFromRight = (grid) => grid.attrs?.dir === 'rtl';
+
+const MIRROR = { left: 'right', right: 'left' };
+
+// The cell one step from `cell` in `dir` on screen, or null at the table's
+// edge.
 export function stepCell(grid, cell, dir) {
-  switch (dir) {
+  switch ((columnsFromRight(grid) && MIRROR[dir]) || dir) {
     case 'left': return cellAtSlot(grid, cell.row, cell.col - 1);
     case 'right': return cellAtSlot(grid, cell.row, cell.col + cell.colspan);
     case 'up': return cellAtSlot(grid, cell.row - 1, cell.col);

@@ -372,7 +372,7 @@ function tableXml(table, pkg, availTwips) {
   };
   const widthOf = (c, n) => widths.slice(c, c + n).reduce((a, b) => a + b, 0);
 
-  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
+  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   // A table someone suggested adding or removing is tracked row by row.
   for (let r = 0; r < rows.length; r++) {

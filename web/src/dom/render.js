@@ -285,6 +285,11 @@ function placeTable(rows, i, opts, usedLists) {
   }
   if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
   else delete table.dataset.headerRow;
+  // Which side the columns start from. What is in a cell has a direction of
+  // its own, as in Word.
+  const rtl = attrs.dir === 'rtl';
+  if (rtl) table.dir = 'rtl';
+  else table.removeAttribute('dir');
   suggestedBlock(table, attrs);
   syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
@@ -294,6 +299,8 @@ function placeTable(rows, i, opts, usedLists) {
       const rs = spanned ? Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0) : 1;
       if (td.el.colSpan !== cs) td.el.colSpan = cs;
       if (td.el.rowSpan !== rs) td.el.rowSpan = rs;
+      if (rtl) td.el.dir = 'ltr';
+      else if (td.el.dir) td.el.removeAttribute('dir');
       syncChildren(td.el, td.blocks, opts.pin);
     }
   }

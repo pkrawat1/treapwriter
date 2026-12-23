@@ -1,6 +1,6 @@
 // What the table toolbar and the right-click menu offer, computed from the
 // selection each time so both always act on the cells the user sees.
-import { tableHere } from './table-grid.js';
+import { tableHere, columnsFromRight } from './table-grid.js';
 import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit } from './table-commands.js';
 import { insertParagraphBeside } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
@@ -48,11 +48,13 @@ export function tableActions(view) {
   const { grid, cell } = here;
   const rect = st?.rect ?? { top: cell.row, left: cell.col, bottom: cell.row + cell.rowspan - 1, right: cell.col + cell.colspan - 1 };
   const merges = canMerge(view.editor);
+  // Left and right are as on screen.
+  const [left, right] = columnsFromRight(grid) ? [rect.right + 1, rect.left] : [rect.left, rect.right + 1];
   return [
     { id: 'row-above', ...labels('row-above'), run: () => view.tableOp('insertRow', rect.top, rect.left) },
     { id: 'row-below', ...labels('row-below'), run: () => view.tableOp('insertRow', rect.bottom + 1, rect.left) },
-    { id: 'col-left', ...labels('col-left'), run: () => view.tableOp('insertCol', rect.left, rect.top) },
-    { id: 'col-right', ...labels('col-right'), run: () => view.tableOp('insertCol', rect.right + 1, rect.top) },
+    { id: 'col-left', ...labels('col-left'), run: () => view.tableOp('insertCol', left, rect.top) },
+    { id: 'col-right', ...labels('col-right'), run: () => view.tableOp('insertCol', right, rect.top) },
     { id: 'delete-row', ...labels('delete-row', rect.bottom > rect.top), run: () => deleteLines(view, grid, 'deleteRow', rect.top, rect.bottom, rect.left) },
     { id: 'delete-col', ...labels('delete-col', rect.right > rect.left), run: () => deleteLines(view, grid, 'deleteCol', rect.left, rect.right, rect.top) },
     { id: 'delete-table', ...labels('delete-table'), run: () => view.tableOp('deleteTable', 0) },

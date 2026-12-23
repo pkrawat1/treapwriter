@@ -672,7 +672,7 @@ for (const { name, WgEditor } of backends) {
     const cellShape = (c) => (c.covered ? 'covered' : [c.attrs ?? null, c.blocks.map(blockShape)]);
     const blockShape = (b) => {
       if (b.image) return ['image', b.image, b.attrs ?? null];
-      if (b.table) return ['table', b.table.headerrow ?? false, b.table.colwidths ?? null, b.table.rows.map((r) => r.map(cellShape))];
+      if (b.table) return ['table', b.table.dir ?? 'ltr', b.table.headerrow ?? false, b.table.colwidths ?? null, b.table.rows.map((r) => r.map(cellShape))];
       // Word has no place for a code block's language.
       const { lang, ...attrs } = b.attrs ?? {};
       return [b.kind, attrs, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
@@ -805,6 +805,7 @@ for (const { name, WgEditor } of backends) {
         } },
         blk(P, ''),
         blk(P, 'after', { align: 'right', indent: '2' }),
+        { kind: TABLE, inlines: [], table: { dir: 'rtl', rows: [[cell(blk(P, 'first')), cell(blk(P, 'second'))]] } },
         blk(P, 'apart', { lineheight: '1.5', spacebefore: '12', spaceafter: '0' }),
         blk(H1, 'heading', { lineheight: '2', spaceafter: '24' }),
         blk(BULLET, 'item', { spacebefore: '6' }),

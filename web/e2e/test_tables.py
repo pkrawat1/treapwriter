@@ -460,6 +460,64 @@ def dragging_a_column_border_resizes_columns(ed):
 
 
 @test
+def a_right_to_left_table_starts_at_the_right(ed):
+    ed.open()
+    fill(ed)
+    ed.js("""() => {
+      const { view, editor } = wg;
+      const at = editor.tableAt(view.leaves.find((l) => l.text === 'b2').start).index;
+      view.applyUntracked((e, ctx) => e.setBlockAttrAt(at, 'dir', 'rtl', ctx.author, ctx.now()));
+    }""")
+    xs = [cell_center(ed, t)[0] for t in ('b1', 'b2', 'b3')]
+    assert xs[0] > xs[1] > xs[2], xs
+    # What is in a cell has a direction of its own.
+    eq(ed.js("getComputedStyle([...document.querySelectorAll('#editor td p')].find((p) => p.textContent === 'b1')).direction"), 'ltr')
+    # Shift and an arrow go to the cell on that side.
+    ed.caret('b2', 2)
+    ed.press('Shift+ArrowRight')
+    eq(selected(ed), ['b1', 'b2'])
+    ed.press('Shift+ArrowLeft')
+    ed.press('Shift+ArrowLeft')
+    eq(selected(ed), ['b2', 'b3'])
+    # A border follows the pointer.
+    before = col_widths(ed)
+    x, y = ed.js("""(() => {
+      const td = [...document.querySelectorAll('#editor td')].find((td) => td.textContent === 'b1').getBoundingClientRect();
+      return [td.left, td.top + td.height / 2];
+    })()""")
+    m = ed.page.mouse
+    m.move(x + 1, y)
+    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    m.down()
+    m.move(x - 30, y, steps=3)
+    m.move(x - 60, y, steps=3)
+    m.up()
+    after = col_widths(ed)
+    assert abs((after[0] - before[0]) - 60) < 3 and abs((before[1] - after[1]) - 60) < 3, (before, after)
+    # A column goes in on the side that is asked for.
+    ed.caret('b2', 1)
+    for label, want in (('Insert column left', ['b1', 'b2', '', 'b3']), ('Insert column right', ['b1', '', 'b2', '', 'b3'])):
+        ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
+        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        eq(grid(ed)[1], want)
+
+
+@test
+def shift_and_an_arrow_leave_a_cell_where_its_text_ends(ed):
+    ed.open()
+    fill(ed)
+    ed.caret('b2', 2)
+    ed.press('Backspace')
+    ed.press('Backspace')
+    ed.type('\u05e9\u05dc\u05d5\u05dd')
+    ed.press('Shift+ArrowLeft')
+    eq(selected(ed), ['b1', '\u05e9\u05dc\u05d5\u05dd'], 'Hebrew ends on the left')
+    ed.caret('\u05e9\u05dc\u05d5\u05dd', 0)
+    ed.press('Shift+ArrowRight')
+    eq(selected(ed), ['\u05e9\u05dc\u05d5\u05dd', 'b3'])
+
+
+@test
 def header_row_toggles_from_the_toolbar(ed):
     ed.open()
     ed.caret('Role', 1)

@@ -459,11 +459,13 @@ class Walker {
   // Context for a cell's content. Sheets sets marks, colour and alignment on
   // the <td> itself; a <th>'s default bold and centring are only its look.
   cellCtx(td, ctx) {
-    const dir = dirOf(td) ?? ctx.dir;
+    // A block of ours names its own direction.
+    const dir = this.foreign ? dirOf(td) ?? ctx.dir : null;
     const attrs = {};
     const align = alignOf(td, dir);
     // On a header cell of ours left is only its look too.
     if (align && (this.foreign || align !== 'left')) attrs.align = align;
+    if (dir === 'rtl') attrs.dir = dir;
     return { ...this.inlineCtx(td, tagOf(td), ctx), kind: PARAGRAPH, blockAttrs: Object.keys(attrs).length ? attrs : null, dir };
   }
 
@@ -740,7 +742,7 @@ class Walker {
         if (c >= MAX_TABLE_COLS) break;
         const cs = Math.min(intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1, MAX_TABLE_COLS - c);
         const rs = Math.min(intAttr(attr(td, 'rowspan'), 1, MAX_TABLE_ROWS) ?? 1, rowCount - r);
-        const cell = { blocks: cellBlocks(td, this.source) };
+        const cell = { blocks: cellBlocks(td, this.source, ctx.dir) };
         const attrs = {};
         if (cs > 1) attrs.colspan = String(cs);
         if (rs > 1) attrs.rowspan = String(rs);
@@ -764,6 +766,7 @@ class Walker {
     const own = openAttrsOf(node);
     if (Object.keys(own).length) table.attrs = own;
     if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
+    if (ctx.dir === 'rtl' || (ctx.dir === 'auto' && directionOf(null, textOf(node)) === 'rtl')) table.dir = 'rtl';
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
     if (ctx.blockSug) table.sug = ctx.blockSug;
@@ -814,9 +817,9 @@ function isHeaderRow(tr) {
   return cells.length > 0 && cells.every((t) => t === 'th');
 }
 
-function cellBlocks(td, source) {
+function cellBlocks(td, source, dir) {
   const w = new Walker(source);
-  const ctx = w.cellCtx(td, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true });
+  const ctx = w.cellCtx(td, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true, dir });
   for (const c of childrenOf(td)) w.walk(c, ctx);
   w.flush();
   const out = w.out.filter((b) => b.kind !== TABLE);
