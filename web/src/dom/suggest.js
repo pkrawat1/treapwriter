@@ -1007,28 +1007,3 @@ export function summarize(entries) {
   }
   return out;
 }
-
-// --- reading a document as if its suggestions were resolved
-
-// `row`'s text and spans without what `drop` ('ins' to read as rejected,
-// 'del' as accepted) marks, and without the suggestion marks on the rest:
-// what copying, plain-text export and the word count read.
-export function withoutSuggested(row, drop) {
-  let text = '';
-  const spans = [];
-  let pos = 0;
-  let changed = false;
-  for (const sp of row.spans) {
-    const [len, author, marks, attrs] = sp;
-    const piece = row.text.slice(pos, pos + len);
-    pos += len;
-    if (attrs && (attrs.ins != null || attrs.del != null)) {
-      changed = true;
-      if (attrs[drop] != null) continue;
-      const { ins, del, ...rest } = attrs;
-      if (piece) spans.push(Object.keys(rest).length ? [piece.length, author, marks, rest] : [piece.length, author, marks]);
-    } else if (piece) spans.push(sp.length > 3 ? [piece.length, author, marks, attrs] : [piece.length, author, marks]);
-    text += piece;
-  }
-  return changed ? { ...row, text, spans, len: text.length } : row;
-}

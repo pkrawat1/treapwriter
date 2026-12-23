@@ -8,7 +8,7 @@ import {
 } from '../src/dom/commands.js';
 import {
   parseSuggestion, parseBlockSuggestion, acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions,
-  SuggestionIndex, summarize, withoutSuggested, struckRanges, rejectedCopy,
+  SuggestionIndex, summarize, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
 import { pasteIR, rangeToClipIR } from '../src/clipboard-paste.js';
 import { parseClipboardHtml } from '../src/clipboard-parse.js';
@@ -571,17 +571,6 @@ for (const { name, WgEditor } of backends) {
     index.update();
     s.editor.blocks = blocks;
     assert.ok(read > 0 && read < 20, `read ${read} blocks for one keystroke`);
-  });
-
-  test(`${name}: text is read without suggestions as rejected or as accepted`, () => {
-    const s = setup(WgEditor, 'hello world');
-    insertText(s.sug(), s.at(0, 6), s.end(0), 'you');
-    const row = s.leaves()[0];
-    assert.equal(withoutSuggested(row, 'ins').text, 'hello world');
-    assert.equal(withoutSuggested(row, 'del').text, 'hello you');
-    assert.deepEqual(formats(withoutSuggested(row, 'del')), [['hello you', 0, {}]]);
-    const plain = setup(WgEditor, 'plain').leaves()[0];
-    assert.equal(withoutSuggested(plain, 'ins'), plain);
   });
 }
 
