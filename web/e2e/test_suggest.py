@@ -26,7 +26,7 @@ RUNS = """(prefix) => {
   return out;
 }"""
 
-BLOCKS = """() => wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.depth, (b.attrs && b.attrs.sug || '').split(':')[0], b.text.length > 20 ? b.text.slice(0, 20) : b.text])"""
+BLOCKS = """() => wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.depth, ['ins', 'del', 'split', 'join'].filter((op) => b.attrs?.[op]).join(), b.text.length > 20 ? b.text.slice(0, 20) : b.text])"""
 
 
 def fresh(ed, *lines, mode='suggest', query=''):
@@ -336,7 +336,7 @@ def a_cell_selection_and_an_open_table_menu_stay_tracked_when_the_mode_turns_on(
     ed.js("wg.view.setMode('suggest')")
     eq(ed.js('wg.editor.blockCount()'), blocks)
     ed.page.click('.wg-table-menu >> text=Insert paragraph below')
-    made = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.text, r.depth, (r.attrs.sug || '').split(':')[0]]; })()")
+    made = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.text, r.depth, ['ins', 'del', 'split', 'join'].filter((op) => r.attrs[op]).join()]; })()")
     eq(made, ['', 0, 'split'])
     eq(cards(ed), [['Alice', 'New paragraph']])
     ed.js('wg.suggestions.rejectAll()')
@@ -421,7 +421,7 @@ def lists_in_table_cells_and_merged_cells_keep_their_shape(ed):
     ed.type(' more')
     ed.press('Enter')
     ed.type('item')
-    item = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.kind, r.text, r.depth > 0, (r.attrs.sug || '').split(':')[0]]; })()")
+    item = ed.js("(() => { const r = wg.view.index.leafAt(wg.view.sel.head); return [r.kind, r.text, r.depth > 0, ['ins', 'del', 'split', 'join'].filter((op) => r.attrs[op]).join()]; })()")
     if ed.backend == 'wasm':
         eq(item, [9, 'item', True, 'split'])
         eq(ed.js("document.querySelectorAll('#editor td li').length"), 2, 'both are list items in the cell')
@@ -525,7 +525,7 @@ def a_suggestion_far_outside_the_window_of_a_long_document(ed):
       const a = ix.rowAt(2500), b = ix.rowAt(2800);
       wg.view.applyUntracked(() => {
         e.setMarkAttr(a.start + 10, a.start + 16, 'del', 'far1:2:' + Date.now().toString(36), 2, Date.now());
-        e.setBlockAttr(b.start, b.start, 'sug', 'join:far2:2:' + Date.now().toString(36), 2, Date.now());
+        e.setBlockAttr(b.start, b.start, 'join', 'far2:2:' + Date.now().toString(36), 2, Date.now());
       });
       return [a.start, b.start];
     })()""")

@@ -15,7 +15,7 @@ import {
   insertText, deleteRange, deleteBackward, splitBlock, insertTableAt,
 } from '../../../web/src/dom/commands.js';
 import {
-  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, parseSuggestion, parseBlockSuggestion,
+  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, parseSuggestion, blockSuggestions,
 } from '../../../web/src/dom/suggest.js';
 
 const require = createRequire(import.meta.url);
@@ -66,7 +66,7 @@ const end = (e, n) => leaves(e)[n].start + leaves(e)[n].len;
 // {- -}, behind the op of its own suggestion, plus 'T' per table.
 function shape(e) {
   return fetchRows(e, 0, e.blockCount()).filter((r) => r.leaf || r.kind === 11).map((r) => {
-    const op = parseBlockSuggestion(r.attrs.sug)?.op;
+    const op = blockSuggestions(r.attrs).map((p) => p.op).join('+');
     if (!r.leaf) return `${op ? `${op}:` : ''}T`;
     let text = '';
     let pos = 0;

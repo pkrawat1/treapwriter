@@ -217,3 +217,33 @@ fn an_answer_rebased_over_other_edits_still_gives_way() {
         assert!(!n.b.can_undo(), "{at}");
     }
 }
+
+#[test]
+fn a_mark_that_moves_to_another_block_answers_nothing() {
+    let mut n = Pair::new("one\ntwo\nthree");
+    let at = |e: &Editor, line: usize| e.blocks(line, line + 1)[0].pos;
+    for e in [&mut n.a, &mut n.b] {
+        let two = at(e, 1);
+        e.set_block_attr(two, two, "split", Some("s9:9:k"), 9, 0.0);
+        e.clear_history();
+        e.collab_join(0);
+    }
+    // One rejects the suggested line break while the other puts a line in
+    // front of it, which takes the mark along.
+    let two = at(&n.b, 1);
+    n.b.begin_undo_group();
+    n.b.note_answer("s9", false);
+    n.b.apply_edit(two - 2, two, "", B, 1.0, None);
+    n.b.end_undo_group();
+    let (two, three) = (at(&n.a, 1), at(&n.a, 2));
+    n.a.set_block_attr(three, three, "split", Some("s9:9:k"), A, 1.0);
+    n.a.set_block_attr(two, two, "split", None, A, 1.0);
+    n.sync(true);
+    n.sync(false);
+    n.sync(true);
+    assert_eq!(n.b.doc_hash(), n.a.doc_hash());
+    assert_eq!(n.b.take_unanswered(), vec![]);
+    let texts = n.a.blocks(0, n.a.block_count());
+    let texts: Vec<_> = texts.iter().map(|b| b.text.as_str()).collect();
+    assert_eq!(texts, ["onetwo", "three"], "the rejection was not taken back");
+}

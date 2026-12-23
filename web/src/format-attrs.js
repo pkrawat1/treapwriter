@@ -6,7 +6,7 @@ export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'co
 
 export const BLOCK_ATTR_KEYS = [
   'indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow',
-  'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir', 'sug',
+  'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir', 'ins', 'del', 'split', 'join',
 ];
 
 const utf8 = new TextEncoder();
@@ -131,11 +131,12 @@ export function blockAttrValid(key, value) {
       return intIn(0, 96);
     case 'dir':
       return ['ltr', 'rtl', 'auto'].includes(value);
-    // A suggested change to the block itself: `<op>:<suggestion>`.
-    case 'sug': {
-      const m = /^(?:ins|del|split|join):(.*)$/s.exec(value);
-      return m !== null && suggestionValid(m[1]);
-    }
+    // Suggested changes to the block itself and to the break in front of it.
+    case 'ins':
+    case 'del':
+    case 'split':
+    case 'join':
+      return suggestionValid(value);
     default:
       return false;
   }

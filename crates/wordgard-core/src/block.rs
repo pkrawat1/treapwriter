@@ -101,16 +101,23 @@ pub mod attr {
     pub const SPACE_AFTER: &str = "spaceafter";
     /// Text direction: "ltr", "rtl" or "auto".
     pub const DIR: &str = "dir";
-    /// A suggested change to the block itself, `<op>:<suggestion>`: the op is
-    /// "ins", "del", "split" or "join", the suggestion is named as the text
-    /// marks name theirs ([`crate::marks::attr::valid_suggestion`]).
-    pub const SUGGESTION: &str = "sug";
+    /// The suggestion that added the block, named as the text marks name
+    /// theirs ([`crate::marks::attr::valid_suggestion`]).
+    pub const INSERTED: &str = "ins";
+    /// The suggestion that would take the block out.
+    pub const DELETED: &str = "del";
+    /// The suggestion that made the break in front of the block.
+    pub const SPLIT: &str = "split";
+    /// The suggestion that would merge the block into the one before it.
+    /// One key for each, since a block can be part of several at once, made
+    /// by people who do not see each other's yet.
+    pub const JOIN: &str = "join";
 
     /// Every named key the editor's own setters accept; they also take the
     /// open namespace ([`crate::marks::attr::is_open`]). A peer's step with
     /// any other key still applies, so a newer client's keys survive a round
     /// trip through an older one.
-    pub const KEYS: [&str; 14] = [
+    pub const KEYS: [&str; 17] = [
         INDENT,
         ALIGN,
         CHECKED,
@@ -124,7 +131,10 @@ pub mod attr {
         SPACE_BEFORE,
         SPACE_AFTER,
         DIR,
-        SUGGESTION,
+        INSERTED,
+        DELETED,
+        SPLIT,
+        JOIN,
     ];
 
     /// Whether the editor's own setters accept `key` at all.
@@ -186,10 +196,7 @@ pub mod attr {
             }
             SPACE_BEFORE | SPACE_AFTER => int_in(0, 96),
             DIR => matches!(value, "ltr" | "rtl" | "auto"),
-            SUGGESTION => value.split_once(':').is_some_and(|(op, v)| {
-                matches!(op, "ins" | "del" | "split" | "join")
-                    && crate::marks::attr::valid_suggestion(v)
-            }),
+            INSERTED | DELETED | SPLIT | JOIN => crate::marks::attr::valid_suggestion(value),
             _ => crate::marks::attr::is_open(key) && crate::marks::attr::valid_open(value),
         }
     }
@@ -217,7 +224,7 @@ mod tests {
 
     #[test]
     fn paragraph_format_and_suggestion_values_are_validated() {
-        let cases: [(&str, &[&str], &[&str]); 7] = [
+        let cases: [(&str, &[&str], &[&str]); 10] = [
             (attr::START, &["1", "99999", "continue"], &["0", "100000", "+3", "", "Continue"]),
             (
                 attr::LINE_HEIGHT,
@@ -227,11 +234,10 @@ mod tests {
             (attr::SPACE_BEFORE, &["0", "12", "96"], &["97", "-1", "6.5", "6pt", ""]),
             (attr::SPACE_AFTER, &["0", "8", "96"], &["97", "+1", "1e1", ""]),
             (attr::DIR, &["ltr", "rtl", "auto"], &["LTR", "left", ""]),
-            (
-                attr::SUGGESTION,
-                &["ins:a1:7:mb2k3j4f", "split:q:0:0", "join:q:1:z", "del:q:1:z"],
-                &["merge:a1:7:mb2k3j4f", "ins", "ins:a1:7", "ins:A:7:0", ":a:1:0", ""],
-            ),
+            (attr::INSERTED, &["a1:7:mb2k3j4f", "q:0:0"], &["ins:a1:7:0", "a1:7", "A:7:0", ""]),
+            (attr::DELETED, &["a1:7:mb2k3j4f", "q:0:0"], &["ins:a1:7:0", "a1:7", "A:7:0", ""]),
+            (attr::SPLIT, &["a1:7:mb2k3j4f", "q:0:0"], &["ins:a1:7:0", "a1:7", "A:7:0", ""]),
+            (attr::JOIN, &["a1:7:mb2k3j4f", "q:0:0"], &["ins:a1:7:0", "a1:7", "A:7:0", ""]),
             ("x-ref", &["", "a b", "7"], &["a\tb", "\u{0}", "\u{85}"]),
         ];
         for (key, good, bad) in cases {
@@ -244,6 +250,6 @@ mod tests {
             }
         }
         assert!(attr::valid("x-ref", &"v".repeat(256)) && !attr::valid("x-ref", &"v".repeat(257)));
-        assert!(!attr::known("x-") && !attr::known("ins"));
+        assert!(!attr::known("x-") && !attr::known("sug"));
     }
 }

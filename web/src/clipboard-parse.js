@@ -394,7 +394,7 @@ class Walker {
     if (suggested) {
       const op = attr(node, 'data-wg-block');
       if (!op) set(tag, sug);
-      else if ((op === 'split' || op === 'join') && this.cur) this.cur.sug = `${op}:${sug}`;
+      else if (['ins', 'split', 'join'].includes(op) && this.cur) this.cur.sug = { ...this.cur.sug, [op]: sug };
     }
     if (tag === 'mark') set('highlight', 'yellow');
     if (tag === 'font') {

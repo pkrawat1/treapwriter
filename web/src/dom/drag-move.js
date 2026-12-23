@@ -87,7 +87,7 @@ function putMarks(ctx, from, to, { runs, text }) {
 // Blocks as they are to who moves them: what is struck is left out, and what
 // others suggested is text like any other.
 function withoutStruck(blocks) {
-  return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.startsWith('del:')).map(({ sug, ...block }) => {
+  return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.del).map(({ sug, ...block }) => {
     if (block.table) {
       const { sug: own, ...table } = block.table;
       return { ...block, table: { ...table, rows: table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: withoutStruck(cell.blocks) }))) } };

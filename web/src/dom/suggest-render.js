@@ -2,13 +2,11 @@
 // text sits in <ins class="wg-sug-ins"> and struck text in
 // <del class="wg-sug-del">, which assistive technology announces as an
 // insertion and a deletion; a block someone suggested adding, removing,
-// splitting off or merging gets class wg-sug-block and wg-sug-<op>. Each
-// carries data-sug=<id> and its author's colour as --wg-sug-color, which
-// web/suggest.css draws with.
-import { parseSuggestion, parseBlockSuggestion } from './suggest.js';
+// splitting off or merging gets class wg-sug-block and wg-sug-<op>, for each
+// of those. Each carries data-sug=<id> and its author's colour as
+// --wg-sug-color, which web/suggest.css draws with.
+import { parseSuggestion, blockSuggestions, BLOCK_OPS } from './suggest.js';
 import { authorColor } from '../colors.js';
-
-const OPS = ['ins', 'del', 'split', 'join'];
 
 function paint(el, s) {
   el.dataset.sug = s.id;
@@ -34,13 +32,15 @@ export function suggestedRun(doc, node, attrs) {
   return node;
 }
 
-// Sets or clears what a block element shows of its `sug` attribute. A
-// reused element keeps whatever the previous render left on it.
+// Sets or clears what a block element shows of the suggestions about it. A
+// reused element keeps whatever the previous render left on it. It has room
+// for one colour and one card: of what would go before what came.
 export function suggestedBlock(el, attrs) {
-  const s = parseBlockSuggestion(attrs?.sug);
+  const all = blockSuggestions(attrs);
+  const s = ['del', 'join', 'ins', 'split'].map((op) => all.find((x) => x.op === op)).find(Boolean);
   if (!s && el.dataset.sug === undefined) return;
   el.classList.toggle('wg-sug-block', Boolean(s));
-  for (const op of OPS) el.classList.toggle(`wg-sug-${op}`, s?.op === op);
+  for (const op of BLOCK_OPS) el.classList.toggle(`wg-sug-${op}`, all.some((x) => x.op === op));
   if (s) paint(el, s);
   else {
     delete el.dataset.sug;

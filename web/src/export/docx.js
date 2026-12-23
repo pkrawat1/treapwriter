@@ -221,11 +221,10 @@ function runsXml(run, rPr, pkg) {
   return xml;
 }
 
-// `sug` as [op, revision attributes], or null.
-function blockRevision(pkg, sug) {
-  const [op, ...rest] = String(sug ?? '').split(':');
-  const rev = ['ins', 'del', 'split', 'join'].includes(op) ? revision(pkg, rest.join(':')) : null;
-  return rev ? [op, rev] : null;
+// The tracked change `tag` for the suggestion `value`, or ''.
+function change(pkg, tag, value) {
+  const rev = value ? revision(pkg, value) : null;
+  return rev ? `<w:${tag} ${rev}/>` : '';
 }
 
 // The paragraph in `xml` with `mark` in the properties of its paragraph
@@ -364,12 +363,9 @@ function tableXml(table, pkg, availTwips) {
   let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   // A table someone suggested adding or removing is tracked row by row.
-  const tracked = blockRevision(pkg, table.sug);
   for (let r = 0; r < rows.length; r++) {
     const props = r === 0 && table.headerrow ? ['<w:tblHeader/>'] : [];
-    if (tracked && (tracked[0] === 'ins' || tracked[0] === 'del')) {
-      props.push(`<w:${tracked[0]} ${revision(pkg, table.sug.slice(4))}/>`);
-    }
+    for (const op of ['ins', 'del']) if (table.sug?.[op]) props.push(change(pkg, op, table.sug[op]));
     out += props.length ? `<w:tr><w:trPr>${props.join('')}</w:trPr>` : '<w:tr>';
     for (let c = 0; c < cols; c++) {
       const o = owner[r][c];
@@ -460,15 +456,21 @@ function blocksXml(blocks, pkg, availTwips) {
       out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(b.inlines, pkg));
     }
     if (!isListKind(b.kind) || b.image) ordered.end();
-    // Word tracks a new paragraph and a merge on the paragraph mark before
-    // them, which is the end of this block when the next one carries either.
-    const own = b.table ? null : blockRevision(pkg, b.sug);
-    if (own && (own[0] === 'ins' || own[0] === 'del')) out = out.slice(0, from) + withRunsIn(out.slice(from), `w:${own[0]}`, own[1]);
-    const next = blocks[i + 1];
-    const after = b.table || !next || next.table ? null : blockRevision(pkg, next.sug);
-    if (after && (after[0] === 'split' || after[0] === 'join')) {
-      out = out.slice(0, from) + withParaMark(out.slice(from), `<w:${after[0] === 'split' ? 'ins' : 'del'} ${after[1]}/>`);
+    if (b.table) continue;
+    const { ins, del } = b.sug ?? {};
+    let para = out.slice(from);
+    if (b.image) {
+      for (const [op, value] of [['del', del], ['ins', ins]]) {
+        const rev = value ? revision(pkg, value) : null;
+        if (rev) para = withRunsIn(para, `w:${op}`, rev);
+      }
     }
+    // Word tracks a break on the paragraph mark before it. That is this
+    // block's own when the block came in, or would go, whole.
+    const next = blocks[i + 1]?.table ? null : blocks[i + 1]?.sug;
+    const mark = change(pkg, 'ins', ins ?? next?.split) + change(pkg, 'del', del ?? next?.join);
+    if (mark) para = withParaMark(para, mark);
+    out = out.slice(0, from) + para;
   }
   return out;
 }

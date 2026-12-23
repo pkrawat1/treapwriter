@@ -7,7 +7,7 @@ import {
   insertParagraphBeside,
 } from '../src/dom/commands.js';
 import {
-  parseSuggestion, parseBlockSuggestion, acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions,
+  parseSuggestion, blockSuggestions, acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions,
   SuggestionIndex, summarize, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
 import { pasteIR, rangeToClipIR } from '../src/clipboard-paste.js';
@@ -60,10 +60,8 @@ const marked = (r) => formats(r).map(([text, , attrs]) => {
   const del = parseSuggestion(attrs.del)?.id;
   return [text, ...(ins ? [`ins:${ins}`] : []), ...(del ? [`del:${del}`] : [])];
 });
-const blockSug = (r) => {
-  const p = parseBlockSuggestion(r.attrs.sug);
-  return p ? `${p.op}:${p.id}` : null;
-};
+// 'ins:<id>', 'split:<id>' and so on, of a block.
+const blockSug = (r) => blockSuggestions(r.attrs).map((p) => `${p.op}:${p.id}`).join(' ') || null;
 
 function typeText(s, text, pos, who) {
   for (const ch of text) pos = insertText(s.sug(who), pos, pos, ch).head;
@@ -188,7 +186,7 @@ for (const { name, WgEditor } of backends) {
     const other = deleteBackward(s.sug(2), s.at(1));
     assert.equal(other.head, s.end(0));
     assert.deepEqual(s.texts(), ['hello', ' world', 'next']);
-    assert.equal(parseBlockSuggestion(s.leaves()[1].attrs.sug).op, 'join');
+    assert.equal(blockSug(s.leaves()[1]), 'split:t2 join:t3');
   });
 
   test(`${name}: Enter at the end of a heading suggests a paragraph, and typing goes on in one suggestion`, () => {
@@ -517,6 +515,74 @@ for (const { name, WgEditor } of backends) {
     assert.equal(s.editor.tablesValid(), true);
   });
 
+  test(`${name}: a second suggestion on a block leaves the first one there`, () => {
+    for (const how of ['Delete', 'a selection']) {
+      const s = setup(WgEditor, `one\n${SAMPLE_IMAGE_LINE}\ntwo`);
+      const before = s.doc();
+      splitBlock(s.sug(), s.at(1), s.at(1));
+      const image = s.leaves().findIndex((r) => r.atom);
+      if (how === 'Delete') deleteForward(s.sug(), s.at(image));
+      else deleteRange(s.sug(), s.at(image), s.end(image));
+      assert.deepEqual([...s.sugs().values()].map((x) => [x.splits, x.removed]), [[1, ['image']]], how);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before, how);
+    }
+    // Each is answered by itself, in either order.
+    const s = setup(WgEditor, `one\n${SAMPLE_IMAGE_LINE}\ntwo`);
+    splitBlock(s.sug(), s.at(1), s.at(1));
+    deleteForward(s.sug(2), s.at(s.leaves().findIndex((r) => r.atom)));
+    acceptSuggestion(s.edit(), 't1');
+    assert.deepEqual(s.leaves().map((r) => r.text), ['one', '', 'two']);
+    rejectSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.leaves().map((r) => [r.text, r.attrs]), [['one', {}], ['two', {}]]);
+  });
+
+  test(`${name}: what is pasted at the start of a paragraph, on an empty line or over a line is rejected whole`, () => {
+    const pasted = {
+      image: `<p><img src="${SAMPLE_PNG_LINE.slice(9, -1)}" alt="n"></p>`,
+      heading: '<h1>HH</h1>',
+      'heading and text': '<h1>HH</h1><p>tail</p>',
+      list: '<ul><li>L1</li><li>L2</li></ul>',
+      table: '<table><tr><td>T1</td><td>T2</td></tr></table>',
+    };
+    const places = { start: (s) => [s.at(1), s.at(1)], line: (s) => [s.at(1), s.end(1)], empty: (s) => [s.at(2), s.at(2)] };
+    for (const [what, html] of Object.entries(pasted)) {
+      for (const [where, range] of Object.entries(places)) {
+        const s = setup(WgEditor, 'one\ntwo\n\nend');
+        s.editor.setBlockAttr(s.at(1), s.at(2), 'align', 'center', 1, 0);
+        const before = s.doc();
+        pasteIR(s.sug(), ...range(s), parseClipboardHtml(html, parseHtml));
+        assert.ok(s.sugs().size, `${what}, ${where}: nothing is suggested`);
+        rejectAll(s.edit());
+        assert.deepEqual(s.doc(), before, `${what}, ${where}`);
+      }
+    }
+  });
+
+  test(`${name}: accepting what was pasted on an empty line leaves no spare line`, () => {
+    const s = setup(WgEditor, 'one\n\nend');
+    pasteIR(s.sug(), s.at(1), s.at(1), parseClipboardHtml('<ul><li>L1</li><li>L2</li></ul>', parseHtml));
+    const plain = setup(WgEditor, 'one\n\nend');
+    pasteIR(plain.edit(), plain.at(1), plain.at(1), parseClipboardHtml('<ul><li>L1</li><li>L2</li></ul>', parseHtml));
+    acceptAll(s.edit());
+    assert.deepEqual(s.doc(), plain.doc());
+  });
+
+  // The mock keeps the line, as it does when the same line is deleted by hand.
+  test(`${name}: Enter in the first cell of a table with nothing above it is taken back whole`, { skip: name === 'mock' }, () => {
+    for (const above of ['nothing', 'a table']) {
+      const s = setup(WgEditor, 'x');
+      const table = '<table><tr><td>aa</td><td>bb</td></tr></table>';
+      pasteIR(s.edit(), s.at(0), s.at(0), parseClipboardHtml(above === 'nothing' ? table : `${table}${table}`, parseHtml));
+      const before = s.doc();
+      const cell = s.leaves().filter((r) => r.text === 'aa').at(-1);
+      splitBlock(s.sug(), cell.start, cell.start);
+      assert.equal(s.sugs().size, 1);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before, `below ${above}`);
+    }
+  });
+
   test(`${name}: edit mode never hands a suggested deletion on to typed text`, () => {
     const s = setup(WgEditor, 'abcdef');
     deleteRange(s.sug(), s.at(0, 2), s.at(0, 4));
@@ -654,7 +720,8 @@ for (const { name, WgEditor } of backends) {
     assert.match(html, /<p><del data-wg-sug="t1:1:[a-z0-9]+"[^>]* data-wg-block="del"><img /);
     const xml = new TextDecoder().decode(irToDocx(ir)).match(/<w:body>.*<\/w:body>/s)[0];
     assert.match(xml, /<w:tr><w:trPr><w:ins w:id="\d+" w:author="Author 1"[^>]*\/><\/w:trPr>/);
-    assert.match(xml, /<w:p><w:del w:id="\d+" w:author="Author 1"[^>]*><w:r><w:drawing>/);
+    // Its paragraph goes with it, or accepting would leave an empty one.
+    assert.match(xml, /<w:p><w:pPr><w:rPr><w:del w:id="\d+"[^>]*\/><\/w:rPr><\/w:pPr><w:del w:id="\d+" w:author="Author 1"[^>]*><w:r><w:drawing>/);
     ir.find((b) => b.table).table.headerrow = true;
     const withHeader = new TextDecoder().decode(irToDocx(ir));
     assert.match(withHeader, /<w:tr><w:trPr><w:tblHeader\/><w:ins [^>]*\/><\/w:trPr>/);
@@ -719,7 +786,7 @@ function acceptedPlace(leaves, n, off) {
   let base = 0;
   for (let i = 0; i <= n; i++) {
     const r = leaves[i];
-    const merged = block >= 0 && parseBlockSuggestion(r.attrs.sug)?.op === 'join';
+    const merged = block >= 0 && r.attrs.join != null;
     if (!merged) {
       block++;
       base = 0;
@@ -747,7 +814,7 @@ function acceptedTexts(leaves) {
       if (!attrs?.del) text += r.text.slice(pos, pos + len);
       pos += len;
     }
-    if (out.length && parseBlockSuggestion(r.attrs.sug)?.op === 'join') out[out.length - 1] += text;
+    if (out.length && r.attrs.join != null) out[out.length - 1] += text;
     else out.push(text);
   }
   return out;

@@ -119,19 +119,21 @@ function suggestedHtml(tag, value, html, block = '') {
   return `<${tag} data-wg-sug="${escapeAttr(value)}" data-author="${author}"${date}${what}>${html}</${tag}>`;
 }
 
-// What a block with a suggestion of its own starts with: an empty <ins> for
-// a suggested new paragraph, an empty <del> for one suggested to merge into
-// the paragraph before it.
-function blockMark(block) {
-  const [op, ...rest] = String(block.sug ?? '').split(':');
-  if (op !== 'split' && op !== 'join') return '';
-  return suggestedHtml(op === 'split' ? 'ins' : 'del', rest.join(':'), '', op);
+// What a block with suggestions of its own starts with: an empty <ins> for a
+// suggested new paragraph, an empty <del> for one suggested to merge into the
+// paragraph before it.
+function blockMark({ sug, image }) {
+  let html = '';
+  if (sug?.ins && !image) html += suggestedHtml('ins', sug.ins, '', 'ins');
+  if (sug?.split) html += suggestedHtml('ins', sug.split, '', 'split');
+  if (sug?.join) html += suggestedHtml('del', sug.join, '', 'join');
+  return html;
 }
 
 // An image or table someone suggested adding or removing, wrapped whole.
 function blockWrap(sug, html) {
-  const [op, ...rest] = String(sug ?? '').split(':');
-  return op === 'ins' || op === 'del' ? suggestedHtml(op, rest.join(':'), html, op) : html;
+  for (const op of ['ins', 'del']) if (sug?.[op]) html = suggestedHtml(op, sug[op], html, op);
+  return html;
 }
 
 // Consecutive runs that share a link share one <a>, so a link with a bold
@@ -322,7 +324,7 @@ function blocksHtml(blocks) {
     const b = blocks[i];
     if (b.image) {
       const img = imageHtml(b.image);
-      if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${blockWrap(b.sug, img)}</p>`);
+      if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${blockMark(b)}${blockWrap(b.sug, img)}</p>`);
       i++;
     } else if (b.kind === TABLE && b.table) {
       parts.push(blockWrap(b.table.sug, tableHtml(b.table)));

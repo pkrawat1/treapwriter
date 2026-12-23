@@ -354,7 +354,7 @@ export const scenarios = [
         spacebefore: [['0', '12', '96'], ['97', '-1', '6pt']],
         spaceafter: [['0', '12', '96'], ['97', '1.5', '']],
         dir: [['ltr', 'rtl', 'auto'], ['LTR', 'left', '']],
-        sug: [['ins:a:1:0', 'split:a:1:0', 'join:a:1:0', 'del:a:1:0'], ['merge:a:1:0', 'ins', 'ins:a:1', 'ins:a:1:0\n']],
+        ...Object.fromEntries(['ins', 'del', 'split', 'join'].map((op) => [op, [['a:1:0'], ['ins:a:1:0', 'a:1', 'a:1:0\n']]])),
         'x-ref': [['', 'any; <text>', long], [`${long}x`, 'a\nb', '\u0085']],
         'x_ref': [[], ['a']],
       };

@@ -7,7 +7,7 @@ import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
 import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
-import { suggestPaste } from './dom/suggest.js';
+import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import { blockAttrValid } from './format-attrs.js';
 import {
@@ -43,6 +43,13 @@ function runsOf(row, a, b) {
   return inlines;
 }
 
+// Puts what is suggested about a block, `{ ins, del, split, join }`, in its IR.
+function withSuggestions(ir, attrs) {
+  for (const op of BLOCK_OPS) {
+    if (blockAttrValid(op, attrs?.[op])) ir.sug = { ...ir.sug, [op]: attrs[op] };
+  }
+}
+
 function leafBlock(row, attrs, a = 0, b = row.len) {
   if (row.atom?.type === 'image' && a === 0 && b === row.len) {
     const img = parseImageText(row.text);
@@ -55,7 +62,7 @@ function leafBlock(row, attrs, a = 0, b = row.len) {
 function withAttrs(block, attrs, keys) {
   const clean = cleanBlockAttrs(attrs, keys);
   if (clean) block.attrs = clean;
-  if (suggestions && blockAttrValid('sug', attrs?.sug)) block.sug = attrs.sug;
+  if (suggestions) withSuggestions(block, attrs);
   return block;
 }
 
@@ -154,7 +161,7 @@ function readTable(index, tableIdx) {
   if (own?.headerrow === 'true') table.headerrow = true;
   const host = cleanBlockAttrs(rows[0].attrs, []);
   if (host) table.attrs = host;
-  if (suggestions && blockAttrValid('sug', rows[0].attrs?.sug)) table.sug = rows[0].attrs.sug;
+  if (suggestions) withSuggestions(table, rows[0].attrs);
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
 }
 
@@ -396,7 +403,9 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   // A block the file said was suggested, unless it merged into the line
   // the paste landed on.
   for (let i = 0; i < starts.length; i++) {
-    if (blocks[i].sug && (i > 0 || wants[0])) editor.setBlockAttr(starts[i], starts[i], 'sug', blocks[i].sug, ctx.author, ctx.now());
+    const { sug } = blocks[i];
+    if (!sug || (i === 0 && !wants[0])) continue;
+    for (const op of BLOCK_OPS) if (sug[op]) editor.setBlockAttr(starts[i], starts[i], op, sug[op], ctx.author, ctx.now());
   }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
@@ -471,7 +480,9 @@ function insertTableBefore(ctx, before, table) {
     if (canAttrAt) for (const key of openKeys(attrs)) editor.setBlockAttrAt(idx, key, attrs[key], ctx.author, ctx.now());
   };
   setOwn(tableIdx, table.attrs);
-  if (canAttrAt && table.sug) editor.setBlockAttrAt(tableIdx, 'sug', table.sug, ctx.author, ctx.now());
+  for (const op of ['ins', 'del']) {
+    if (canAttrAt && table.sug?.[op]) editor.setBlockAttrAt(tableIdx, op, table.sug[op], ctx.author, ctx.now());
+  }
   const cells = [];
   const spans = [];
   for (let r = 0; r < rows; r++) {

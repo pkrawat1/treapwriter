@@ -380,7 +380,7 @@ export class Suggestions {
       else {
         const run = e.runs.find((r) => r.from <= pos && pos <= r.to);
         if (run) return (run.ins ?? run.del).id;
-        return e.sug && pos === e.start ? e.sug.id : null;
+        return (pos === e.start && e.sugs[0]?.id) || null;
       }
     }
     return null;

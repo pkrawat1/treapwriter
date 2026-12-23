@@ -88,11 +88,11 @@ proptest! {
                 }
                 Op::Suggest(a, n, on) => {
                     let (from, to) = (clamp(*a, &e), clamp(a + n, &e));
-                    e.set_block_attr(from, to, "sug", on.then_some("join:s1:1:0"), 1, t);
+                    e.set_block_attr(from, to, "join", on.then_some("s1:1:0"), 1, t);
                 }
                 Op::PeerSuggest(a, on) => {
                     let at = clamp(*a, &peer);
-                    peer.set_block_attr(at, at, "sug", on.then_some("split:s2:2:0"), 2, t);
+                    peer.set_block_attr(at, at, "split", on.then_some("s2:2:0"), 2, t);
                     exchange(&mut e, &mut peer);
                 }
                 Op::Table(a) => {
@@ -142,11 +142,11 @@ fn a_block_attribute_names_the_open_token_of_its_block() {
     e.load(DOC, 1);
     let second = e.blocks(1, 2)[0].pos;
     let (seq, _) = e.touched_since(0);
-    e.set_block_attr(second, second, "sug", Some("join:s1:1:0"), 1, 0.0);
+    e.set_block_attr(second, second, "join", Some("s1:1:0"), 1, 0.0);
     let (seq, splice) = e.touched_since(seq);
     assert_eq!(splice, Some((second - 1, 1, 1)));
     // Setting what is already there changes nothing.
-    e.set_block_attr(second, second, "sug", Some("join:s1:1:0"), 1, 0.0);
+    e.set_block_attr(second, second, "join", Some("s1:1:0"), 1, 0.0);
     let (seq, splice) = e.touched_since(seq);
     assert_eq!(splice, Some((0, 0, 0)));
     e.undo();

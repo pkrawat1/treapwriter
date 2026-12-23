@@ -46,6 +46,8 @@
 //!   against the place the entry named, and [`History::swap_undo`] and
 //!   [`History::swap_redo`] carry them to the new one.
 
+use std::collections::HashSet;
+
 use crate::change::{ChangeSet, Source, Swap};
 use crate::editor::moves_sentinels;
 use crate::rebase::{
@@ -144,12 +146,29 @@ pub struct Answer {
 /// The answers `steps` give. Accepting takes the mark off what was suggested
 /// to go in, rejecting off what was suggested to go; the other half of a
 /// suggestion is deleted, which any edit might do.
+///
+/// A block's mark taken off one block and put on another has only moved.
 pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
+    let of_block = |key: &str| matches!(key, "ins" | "del" | "split" | "join");
+    let id_of = |value: &str| value.split(':').next().unwrap_or_default().to_string();
+    // Whose answer is not to be noted: it was noted before, or there is none.
+    let mut known: HashSet<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::BlockAttr {
+                key,
+                value: Some(value),
+                ..
+            } if of_block(key) => Some(id_of(value)),
+            _ => None,
+        })
+        .collect();
     let mut out: Vec<Answer> = Vec::new();
-    let mut note = |id: Option<&str>, accept: bool| {
-        if let Some(id) = id.filter(|id| !out.iter().any(|a| a.suggestion == *id)) {
+    let mut note = |value: &str, accept: bool| {
+        let id = id_of(value);
+        if known.insert(id.clone()) {
             out.push(Answer {
-                suggestion: id.to_string(),
+                suggestion: id,
                 accept,
             });
         }
@@ -163,7 +182,7 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
                 ..
             } if key == "ins" || key == "del" => {
                 for value in prev.iter().filter_map(|(_, v)| v.as_deref()) {
-                    note(value.split(':').next(), key == "ins");
+                    note(value, key == "ins");
                 }
             }
             Step::BlockAttr {
@@ -171,11 +190,7 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
                 value: None,
                 prev: Some(prev),
                 ..
-            } if key == "sug" => {
-                let mut parts = prev.split(':');
-                let op = parts.next();
-                note(parts.next(), matches!(op, Some("ins" | "split")));
-            }
+            } if of_block(key) => note(prev, matches!(key.as_str(), "ins" | "split")),
             _ => {}
         }
     }

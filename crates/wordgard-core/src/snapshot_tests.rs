@@ -460,7 +460,7 @@ fn run(e: &mut Editor, op: &Op) {
     const BLOCKS: [(&str, &str); 4] = [
         (attr::ALIGN, "right"),
         (attr::LINE_HEIGHT, "1.5"),
-        (attr::SUGGESTION, "split:s:1:0"),
+        (attr::SPLIT, "s:1:0"),
         ("x-id", "a b"),
     ];
     let len = e.len();
