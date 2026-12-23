@@ -2,8 +2,8 @@
 //! and edits that undo skips (`begin_untracked`).
 
 use proptest::prelude::*;
-use wordgard_core::block::TABLE;
-use wordgard_core::{Applied, Assoc, CollabServer, Editor, TextChange};
+use wordgard_core::block::{H1, H2, TABLE};
+use wordgard_core::{Applied, Assoc, CollabServer, Editor, Marks, TextChange};
 
 fn editor(text: &str) -> Editor {
     let mut e = Editor::new();
@@ -354,6 +354,55 @@ fn undo_takes_a_hosts_text_inside_the_users_own_with_it() {
     assert_eq!(paragraphs(&e), ["one", done[1], " two"]);
     e.redo();
     assert_eq!(paragraphs(&e), done);
+}
+
+/// Text the user had deleted by then comes back beside the host's, and that
+/// does not put the host's inside what the user typed.
+#[test]
+fn undo_leaves_a_hosts_text_that_followed_all_the_user_had_left() {
+    let mut e = Editor::new();
+    e.load("", 7);
+    e.apply_edit(1, 1, "see page twelve", 1, 10_000.0, None);
+    e.apply_edit(10, 16, "12", 1, 20_000.0, None);
+    e.apply_edit(10, 12, "", 1, 30_000.0, None);
+    e.begin_untracked();
+    e.apply_edit(10, 10, "[host note]", 1, 40_000.0, None);
+    e.end_untracked();
+    let text = |e: &Editor| e.text(1, e.len() - 1);
+    assert_eq!(text(&e), "see page [host note]");
+    while e.undo().is_some() {
+        assert!(text(&e).contains("[host note]"), "{}", text(&e));
+    }
+    assert_eq!(text(&e), "[host note]");
+    while e.redo().is_some() {}
+    assert_eq!(text(&e), "see page [host note]");
+}
+
+/// What a host made of the user's styled text is there again after undo and
+/// redo, as it was before them.
+#[test]
+fn redo_brings_back_the_styles_a_host_left_and_not_those_it_took_off() {
+    let mut e = Editor::new();
+    e.load("one\ntwo", 7);
+    e.begin_undo_group();
+    e.apply_edit(4, 4, "XY", 1, 10_000.0, None);
+    e.set_mark_attr(4, 6, "color", Some("red"), 1, 10_000.0);
+    e.end_undo_group();
+    e.toggle_mark(4, 6, Marks::BOLD, true, 1, 20_000.0);
+    e.set_block_attr(8, 8, "align", Some("center"), 1, 30_000.0);
+    e.set_block_kind(8, 8, H1, 1, 40_000.0);
+    e.begin_untracked();
+    e.set_mark_attr(4, 5, "color", None, 1, 50_000.0);
+    e.toggle_mark(4, 5, Marks::BOLD, false, 1, 50_000.0);
+    e.set_block_attr(8, 8, "align", Some("right"), 1, 50_000.0);
+    e.set_block_kind(8, 8, H2, 1, 50_000.0);
+    e.end_untracked();
+    let (before, start) = (e.doc_hash(), e.styled_spans(0, e.len()));
+    while e.undo().is_some() {}
+    assert_eq!(paragraphs(&e), ["one", "two"]);
+    while e.redo().is_some() {}
+    assert_eq!(e.styled_spans(0, e.len()), start);
+    assert_eq!(e.doc_hash(), before);
 }
 
 /// At the edge of the user's text it is the host's own, and so is a peer's

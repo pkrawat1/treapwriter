@@ -717,3 +717,41 @@ fn a_merge_undone_after_a_peer_deleted_one_column_keeps_what_they_made_of_the_ot
     let align = z.and_then(|b| b.attrs.get("align").cloned());
     assert_eq!(align.as_deref(), Some("center"));
 }
+
+// ---------------------------------------------------------------------------
+// Undo of an insert of which another edit took one half of a block
+
+#[test]
+fn undo_and_redo_of_a_cell_half_joined_to_the_next_leave_what_follows_the_table_alone() {
+    let mut e = Editor::new();
+    e.load("abc\ndef\nghi\nlast line", 7);
+    e.insert_table(4, 1, 1, A, 10_000.0);
+    let table = opens(&e, TABLE)[0];
+    e.table_insert_column(table, 0, false, A, 20_000.0);
+    let cells = cells(&e);
+    e.begin_untracked();
+    e.apply_edit(cells[0], cells[1], "H", A, 30_000.0, None);
+    e.end_untracked();
+    let joined = dump(&e);
+    assert_eq!(joined, "(0:abc)(11:(12:(13:(0:H))))(0:def)(0:ghi)(0:last line)");
+    while e.undo().is_some() {}
+    assert_eq!(dump(&e), "(0:abc)(0:def)(0:ghi)(0:last line)");
+    while e.redo().is_some() {}
+    assert_eq!(dump(&e), joined);
+}
+
+#[test]
+fn redo_of_a_table_a_host_wrote_over_leaves_what_follows_it_alone() {
+    let mut e = Editor::new();
+    e.load("abc\ndef\nghi", 7);
+    e.insert_table(3, 1, 1, A, 10_000.0);
+    let (row, end) = (opens(&e, TABLE)[0] + 1, at(&e, "c", 1));
+    e.begin_untracked();
+    e.apply_edit(row, end, "X", A, 20_000.0, None);
+    e.end_untracked();
+    assert_eq!(dump(&e), "(0:ab)(11:(12:(13:(0:X))))(0:def)(0:ghi)");
+    while e.undo().is_some() {}
+    while e.redo().is_some() {}
+    assert!(dump(&e).ends_with(")(0:def)(0:ghi)"), "{}", dump(&e));
+    assert!(e.check_invariants() && e.tables_valid());
+}

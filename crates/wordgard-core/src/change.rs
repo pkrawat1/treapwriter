@@ -16,6 +16,7 @@
 //! it becomes `Some` for inverted (undo) and composed multi-author changes,
 //! where the insertion must reproduce specific authorship.
 
+use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use serde::{Deserialize, Serialize};
 
 /// Author identifier. The id→name/color mapping lives on the JS side.
@@ -273,6 +274,35 @@ impl ChangeSet {
         new
     }
 
+    /// Where the unit at `at` of the document this change leaves is from.
+    pub fn source_of(&self, at: usize) -> Source {
+        let (mut old, mut new, mut off) = (0usize, 0usize, 0usize);
+        for s in &self.sections {
+            match s {
+                Section::Retain(n) => {
+                    if at < new + n {
+                        break;
+                    }
+                    old += n;
+                    new += n;
+                }
+                Section::Replace {
+                    ins_len_u16,
+                    del_len_u16,
+                    ..
+                } => {
+                    if at < new + ins_len_u16 {
+                        return Source::Inserted(off + at - new);
+                    }
+                    old += del_len_u16;
+                    new += ins_len_u16;
+                    off += ins_len_u16;
+                }
+            }
+        }
+        Source::Kept(old + at - new)
+    }
+
     /// Compose `self` (applied first) with `other` (applied second). Both must
     /// be *filled*. Result maps `self`'s old doc directly to `other`'s new doc.
     ///
@@ -465,8 +495,13 @@ impl ChangeSet {
     /// The parts of `over`'s inserted text that land strictly inside a range
     /// this change deletes, both built over the same document: ascending
     /// ranges for [`ChangeSet::without_inserted`]. [`ChangeSet::map`] keeps
-    /// such text and splits around it.
-    pub fn inserts_inside_deletes(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
+    /// such text and splits around it. The ranges `absent` of the document
+    /// do not count as text to be inside of.
+    pub fn inserts_inside_deletes(
+        &self,
+        over: &ChangeSet,
+        absent: &[(usize, usize)],
+    ) -> Vec<(usize, usize)> {
         let mut deleted: Vec<(usize, usize)> = Vec::new();
         let mut at = 0usize;
         for s in &self.sections {
@@ -483,6 +518,10 @@ impl ChangeSet {
                 }
             }
         }
+        let present = |from: usize, to: usize| {
+            let out = absent.iter().map(|a| a.1.min(to).saturating_sub(a.0.max(from)));
+            to > from && out.sum::<usize>() < to - from
+        };
         let mut out = Vec::new();
         let (mut at, mut off) = (0usize, 0usize);
         for s in &over.sections {
@@ -494,11 +533,52 @@ impl ChangeSet {
                     ..
                 } => {
                     let end = at + del_len_u16;
-                    if *ins_len_u16 > 0 && deleted.iter().any(|d| d.0 < at && end < d.1) {
+                    let within = |d: &(usize, usize)| {
+                        d.0 < at && end < d.1 && present(d.0, at) && present(end, d.1)
+                    };
+                    if *ins_len_u16 > 0 && deleted.iter().any(within) {
                         out.push((off, off + ins_len_u16));
                     }
                     off += ins_len_u16;
                     at = end;
+                }
+            }
+        }
+        out
+    }
+
+    /// Where the kept units of `ranges` of the document before this change
+    /// are after it, and with them, if `inserted`, what it inserts.
+    pub fn map_ranges(&self, ranges: &[(usize, usize)], inserted: bool) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        let mut push = |from: usize, to: usize| match out.last_mut() {
+            Some(last) if last.1 == from => last.1 = to,
+            _ if to > from => out.push((from, to)),
+            _ => {}
+        };
+        let (mut old, mut new) = (0usize, 0usize);
+        for s in &self.sections {
+            match s {
+                Section::Retain(n) => {
+                    for r in ranges {
+                        let (from, to) = (r.0.max(old), r.1.min(old + n));
+                        if from < to {
+                            push(new + from - old, new + to - old);
+                        }
+                    }
+                    old += n;
+                    new += n;
+                }
+                Section::Replace {
+                    ins_len_u16,
+                    del_len_u16,
+                    ..
+                } => {
+                    if inserted {
+                        push(new, new + ins_len_u16);
+                    }
+                    old += del_len_u16;
+                    new += ins_len_u16;
                 }
             }
         }
@@ -602,6 +682,107 @@ impl ChangeSet {
         (ChangeSet { sections: kept }, ChangeSet { sections: cut })
     }
 
+    /// The block tokens this change puts in or takes out that have no partner
+    /// in it, when it leaves more opens than closes or the other way round:
+    /// the parts of its inserted and of its deleted text, as ascending ranges
+    /// in the text of every section laid end to end.
+    pub fn odd_tokens(&self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+        // What each token does to the depth of what follows it, and whether
+        // it is inserted. An up and a down next to each other cancel, and
+        // the partners of what is left are elsewhere in the document.
+        let mut odd: Vec<(isize, bool, usize)> = Vec::new();
+        let (mut ins, mut del) = (0usize, 0usize);
+        for s in &self.sections {
+            let Section::Replace {
+                insert,
+                ins_len_u16,
+                deleted,
+                del_len_u16,
+                ..
+            } = s
+            else {
+                continue;
+            };
+            for (text, inserted, off) in [(insert, true, ins), (deleted, false, del)] {
+                let mut unit = off;
+                for ch in text.chars() {
+                    let way = if inserted { depth_step(ch) } else { -depth_step(ch) };
+                    if way != 0 && odd.last().is_some_and(|last| last.0 == -way) {
+                        odd.pop();
+                    } else if way != 0 {
+                        odd.push((way, inserted, unit));
+                    }
+                    unit += ch.len_utf16();
+                }
+            }
+            ins += ins_len_u16;
+            del += del_len_u16;
+        }
+        let of = |inserted: bool| {
+            let mine = odd.iter().filter(|o| o.1 == inserted);
+            mine.map(|o| (o.2, o.2 + 1)).collect()
+        };
+        (of(true), of(false))
+    }
+
+    /// How many more opens than closes this change leaves.
+    pub fn depth_change(&self) -> isize {
+        let of = |text: &str| text.chars().map(depth_step).sum::<isize>();
+        self.sections
+            .iter()
+            .map(|s| match s {
+                Section::Retain(_) => 0,
+                Section::Replace { insert, deleted, .. } => of(insert) - of(deleted),
+            })
+            .sum()
+    }
+
+    /// This change without the parts `not_inserted` of its inserted text and
+    /// `not_deleted` of its deleted text (ranges as in
+    /// [`ChangeSet::odd_tokens`]), and the change from the document this one
+    /// leaves to the one that does.
+    pub fn without(
+        &self,
+        not_inserted: &[(usize, usize)],
+        not_deleted: &[(usize, usize)],
+    ) -> (ChangeSet, ChangeSet) {
+        let (mut change, mut rest) = (Builder::new(), Builder::new());
+        let (mut ins, mut del) = (0usize, 0usize);
+        for t in flatten(self, TokOrder::InsFirst) {
+            match &t {
+                Tok::Keep(n) => {
+                    change.retain(*n);
+                    rest.retain(*n);
+                }
+                Tok::Ins { text, spans } => {
+                    for (from, to, out) in cut_up(ins, text.len(), not_inserted) {
+                        let spans = spans.as_ref().map(|s| slice_spans(s, from, to));
+                        if out {
+                            rest.delete(&text[from..to], spans.as_deref().unwrap_or_default());
+                        } else {
+                            change.insert(&text[from..to], spans.as_deref());
+                            rest.retain(to - from);
+                        }
+                    }
+                    ins += text.len();
+                }
+                Tok::Del { text, spans } => {
+                    for (from, to, out) in cut_up(del, text.len(), not_deleted) {
+                        let spans = slice_spans(spans, from, to);
+                        if out {
+                            change.retain(to - from);
+                            rest.insert(&text[from..to], Some(&spans));
+                        } else {
+                            change.delete(&text[from..to], &spans);
+                        }
+                    }
+                    del += text.len();
+                }
+            }
+        }
+        (change.finish(), rest.finish())
+    }
+
     /// This change over the document `swap` leaves, and `swap` over the
     /// document this change leaves; doing either pair in turn gives the same
     /// text. An insert at `swap.from` stays before both stretches and one at
@@ -702,6 +883,46 @@ impl Swap {
         }
         out
     }
+}
+
+/// Where a unit of a changed document is from (see [`ChangeSet::source_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// This unit of the inserted text of every section laid end to end.
+    Inserted(usize),
+    /// This unit of the document before the change.
+    Kept(usize),
+}
+
+fn depth_step(ch: char) -> isize {
+    match ch {
+        SENTINEL_OPEN => 1,
+        SENTINEL_CLOSE => -1,
+        _ => 0,
+    }
+}
+
+/// `[0, len)` cut where `cuts`, counted from `len` starting at `off`, begin
+/// and end, with whether each piece is in one of them.
+fn cut_up(off: usize, len: usize, cuts: &[(usize, usize)]) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for &(from, to) in cuts {
+        let (from, to) = (from.max(off) - off, to.max(off) - off);
+        let (from, to) = (from.min(len), to.min(len));
+        if from >= to {
+            continue;
+        }
+        if from > at {
+            out.push((at, from, false));
+        }
+        out.push((from, to, true));
+        at = to;
+    }
+    if at < len {
+        out.push((at, len, false));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

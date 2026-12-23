@@ -32,7 +32,7 @@ use crate::feed::{Applied, ChangeFeed, TextChange};
 use crate::history::{Entry, History};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
-use crate::step::Step;
+use crate::step::{slice_runs, Step};
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
@@ -1545,6 +1545,14 @@ impl Editor {
                 _ => kind = PARAGRAPH,
             }
         }
+        if tagged == TABLE && s.depth == 0 && s.after_stray_close == Some(unit) {
+            // The open half of an Enter a peer's table came to stand in for:
+            // as a table it would take in the rows of every table below it.
+            let child = self.next_sentinel(unit + 1).filter(|c| c.1);
+            if child.and_then(|c| self.blocks.kind_at(c.0)) != Some(ROW) {
+                kind = PARAGRAPH;
+            }
+        }
         let holder = s.stack.iter_mut().rev().find(|f| !f.dropped);
         let first = holder.map_or(true, |f| !std::mem::replace(&mut f.has_content, true));
         if s.depth == 0 && s.after_stray_close == Some(unit) {
@@ -1953,6 +1961,7 @@ impl Editor {
         self.emptied_tables = EmptiedTables::Any;
         let steps = self.repair_structure(scope);
         self.emptied_tables = EmptiedTables::None;
+        self.history.settle();
         steps
             .iter()
             .fold(caret, |p, step| match step {
@@ -3078,9 +3087,13 @@ impl Editor {
             let link = self.note_replay(&entry);
             let worn = self.styles_to_redo(&entry.step);
             redo_steps.extend(worn.into_iter().map(Entry::from));
+            let styles = self.styles_replaced(&entry.step);
             let (c, redo_step) = self.apply_undo_step(entry.step);
             caret.record(c, is_text);
-            redo_steps.push(Entry::new(redo_step, link, entry.moved));
+            match styles {
+                Some(styles) => redo_steps.extend(styles.into_iter().map(Entry::from)),
+                None => redo_steps.push(Entry::new(redo_step, link, entry.moved)),
+            }
         }
         let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
@@ -3119,7 +3132,8 @@ impl Editor {
             let link = self.note_replay(&entry);
             let worn = self.styles_to_undo(&entry.step);
             undo_steps.extend(worn.into_iter().map(Entry::from));
-            let (c, undo_step) = self.apply_redo_step(entry.step);
+            let step = self.with_styles_there(entry.step);
+            let (c, undo_step) = self.apply_redo_step(step);
             caret.record(c, is_text);
             undo_steps.push(Entry::new(undo_step, link, entry.moved));
         }
@@ -3213,6 +3227,108 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// Redo steps for what the undo step `step` is about to set a mark, kind or
+    /// attribute over: what is there now, which another edit may have changed
+    /// since the entry was recorded. `None` for a `Replace`.
+    fn styles_replaced(&self, step: &Step) -> Option<Vec<Step>> {
+        let mut out = Vec::new();
+        match step {
+            Step::Replace(_) => return None,
+            Step::Mark {
+                from,
+                to,
+                mark,
+                prev,
+                ..
+            } => {
+                let mut at = *from;
+                for (len, on) in self.authors.bit_runs(*from, *to, *mark) {
+                    out.push(Step::Mark {
+                        from: at,
+                        to: at + len,
+                        mark: *mark,
+                        on,
+                        prev: slice_runs(prev, at - from, at + len - from, false),
+                    });
+                    at += len;
+                }
+            }
+            Step::MarkAttr {
+                from,
+                to,
+                key,
+                prev,
+                ..
+            } => {
+                let mut at = *from;
+                for (len, value) in self.authors.attr_runs(*from, *to, key) {
+                    out.push(Step::MarkAttr {
+                        from: at,
+                        to: at + len,
+                        key: key.clone(),
+                        value,
+                        prev: slice_runs(prev, at - from, at + len - from, None),
+                    });
+                    at += len;
+                }
+            }
+            Step::Block { open_pos, kind, .. } => out.push(Step::Block {
+                open_pos: *open_pos,
+                kind: self.blocks.kind_at(*open_pos)?,
+                prev: *kind,
+            }),
+            Step::BlockAttr {
+                open_pos,
+                key,
+                value,
+                ..
+            } => out.push(Step::BlockAttr {
+                open_pos: *open_pos,
+                key: key.clone(),
+                value: self.blocks.attrs_at(*open_pos)?.get(key).cloned(),
+                prev: value.clone(),
+            }),
+        }
+        Some(out)
+    }
+
+    /// The redo step `step`, with what it replaces read from the doc: another
+    /// edit may have changed that since the entry was recorded, and the undo
+    /// of this redo has to put back what was there.
+    fn with_styles_there(&self, mut step: Step) -> Step {
+        match &mut step {
+            Step::Replace(_) => {}
+            Step::Mark {
+                from,
+                to,
+                mark,
+                prev,
+                ..
+            } => *prev = self.authors.bit_runs(*from, *to, *mark),
+            Step::MarkAttr {
+                from,
+                to,
+                key,
+                prev,
+                ..
+            } => *prev = self.authors.attr_runs(*from, *to, key),
+            Step::Block { open_pos, prev, .. } => {
+                *prev = self.blocks.kind_at(*open_pos).unwrap_or(*prev);
+            }
+            Step::BlockAttr {
+                open_pos,
+                key,
+                prev,
+                ..
+            } => {
+                if let Some(attrs) = self.blocks.attrs_at(*open_pos) {
+                    *prev = attrs.get(key).cloned();
+                }
+            }
+        }
+        step
     }
 
     /// An undo or redo that puts a whole table back where a peer's edit has
@@ -4255,6 +4371,7 @@ impl Editor {
             repaired = !repair.is_empty();
             applied.extend(repair);
         }
+        self.history.settle();
         self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
         if repaired {
             // The splice was folded from the remote steps alone, so it says
@@ -4652,7 +4769,7 @@ fn change_end_pos(cs: &ChangeSet) -> usize {
 
 /// Whether `step` may have moved a sentinel. A delete whose text was not
 /// captured counts, since what it took is unknown.
-fn moves_sentinels(step: &Step) -> bool {
+pub(crate) fn moves_sentinels(step: &Step) -> bool {
     let Step::Replace(cs) = step else {
         return false;
     };

@@ -600,7 +600,7 @@ fn map_range_over_replace<T: Clone + PartialEq>(
 
 /// Slice a run list to `[start, end)`, coalesced; pads a missing tail with
 /// `pad` (a range never styled falls outside recorded runs).
-fn slice_runs<T: Clone + PartialEq>(
+pub(crate) fn slice_runs<T: Clone + PartialEq>(
     runs: &[(usize, T)],
     start: usize,
     end: usize,

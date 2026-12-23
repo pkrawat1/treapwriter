@@ -321,7 +321,7 @@ fn unchanged(len: usize) -> Step {
     })
 }
 
-fn inserts(cs: &ChangeSet) -> bool {
+pub(crate) fn inserts(cs: &ChangeSet) -> bool {
     cs.sections
         .iter()
         .any(|s| matches!(s, Section::Replace { ins_len_u16, .. } if *ins_len_u16 > 0))
