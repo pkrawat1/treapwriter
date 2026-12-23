@@ -491,6 +491,15 @@ class Importer {
       made.push(block);
     }
     this._paragraphMark(child(pPr, 'rPr'), made, flow);
+    // An empty line that only a picture went into was there before it. As when
+    // one is put in here, the line stays below, suggested to go.
+    const came = made.at(-1)?.sug?.ins;
+    if (came && made.every((b) => b.picture && b.sug?.ins) && !this._changeIn(child(pPr, 'rPr'), 'ins')) {
+      const block = { kind, inlines: [], sug: { join: came } };
+      const clean = cleanBlockAttrs(attrs, PARA_ATTRS);
+      if (clean) block.attrs = clean;
+      this._put(block, flow);
+    }
   }
 
   // What is suggested about the break a paragraph ends with. It counts with
@@ -514,7 +523,10 @@ class Importer {
     }
     if (!del) return;
     const last = made.at(-1);
-    if (last?.picture) return;
+    if (last?.picture) {
+      if (ins) flow.next = { ...flow.next, join: del };
+      return;
+    }
     if (last && all('del') && FORMULA.test(blockText(last))) last.sug = { ...last.sug, del };
     else flow.next = { ...flow.next, join: del };
   }

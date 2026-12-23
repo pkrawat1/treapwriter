@@ -660,6 +660,28 @@ for (const { name, WgEditor } of backends) {
       assert.equal(all[0].text, 'Second');
     });
 
+    test('a picture someone put in an empty paragraph leaves that paragraph when it is rejected', async () => {
+      const who = 'w:author="Ada" w:date="2026-02-03T04:05:00Z"';
+      const pic = `<w:ins ${who}>${pictureOf('r:embed="i"')}</w:ins>`;
+      const { ir } = await docxToIR(docxOf(`${para('top')}<w:p>${pic}</w:p>${para('mid')}
+        <w:p><w:pPr><w:rPr><w:ins ${who}/></w:rPr></w:pPr>${pic}</w:p>${para('end')}`, {
+        rels: '<Relationship Id="i" Target="media/a.png"/>',
+        parts: [{ name: 'word/media/a.png', data: Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)) }],
+      }));
+      const said = (blocks) => blocks.map((b) => [b.image ? 'image' : words(b), Object.keys(b.sug ?? {}).join()]);
+      const doc = [['top', ''], ['image', 'ins'], ['', 'join'], ['mid', ''], ['image', 'ins'], ['end', '']];
+      assert.deepEqual(said(ir), doc);
+      const again = await docxToIR(irToDocx(ir));
+      assert.deepEqual(said(again.ir), doc, 'the same in a file of ours');
+      for (const [accept, left] of [[false, ['top', '', 'mid', 'end']], [true, ['top', 'image', 'mid', 'image', 'end']]]) {
+        const ed = new WgEditor();
+        ed.load('x', 0);
+        importIR(viewFor(ed), ir, { replace: true });
+        (accept ? acceptAll : rejectAll)({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
+        assert.deepEqual(said(documentIR(new ModelIndex(ed))).map((b) => b[0]), left);
+      }
+    });
+
     // The demo's document, its sample picture swapped for one Word can show.
     const demoIR = () => {
       const ed = new WgEditor();
