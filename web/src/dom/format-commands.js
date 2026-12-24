@@ -6,6 +6,7 @@
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, CODE, isListKind } from './model.js';
 import { insertText, selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
+import { formatting, setBlockFormat, setMark, setTextFormat } from './format-changes.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import { TASK, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
 import { directionOf } from '../text-direction.js';
@@ -16,36 +17,15 @@ const ALL_BITS = 0x7f;
 
 const leavesIn = (ctx, from, to) => ctx.index.leavesIn(Math.min(from, to), Math.max(from, to));
 
-// `key` = `value` (null removes it) on every selected block. The core's
-// range form skips table containers and is one undo press.
+// `key` = `value` (null removes it) on every selected block.
 export function setBlockAttrIn(ctx, from, to, key, value) {
-  const leaves = selectedBlocks(ctx, from, to);
-  if (!leaves.length || leaves.every((r) => (r.attrs[key] ?? null) === value)) return false;
-  const last = leaves[leaves.length - 1];
-  ctx.editor.setBlockAttr(leaves[0].start, last.start + last.len, key, value, ctx.author, ctx.now());
-  return true;
+  return setBlockAttrBy(ctx, from, to, key, () => value);
 }
 
 // `key` set on each selected block to what `valueOf` says of it, undefined
-// leaving it as it is. Neighbours that get the same value share one call, as
-// each costs the core a pass over its block tree.
+// leaving it as it is.
 export function setBlockAttrBy(ctx, from, to, key, valueOf) {
-  const runs = [];
-  let changed = false;
-  withUndoGroup(ctx.editor, () => {
-    for (const r of selectedBlocks(ctx, from, to)) {
-      const value = valueOf(r);
-      if (value === undefined || (r.attrs[key] ?? null) === value) continue;
-      const run = runs.at(-1);
-      if (run && run.value === value && run.last.idx + 1 === r.idx && run.last.depth === r.depth) run.last = r;
-      else runs.push({ first: r, last: r, value });
-    }
-    for (const { first, last, value } of runs) {
-      ctx.editor.setBlockAttr(first.start, last.start + last.len, key, value, ctx.author, ctx.now());
-      changed = true;
-    }
-  });
-  return changed;
+  return setBlockFormat(formatting(ctx, [{ from, to, whole: ctx.whole }]), selectedBlocks(ctx, from, to), key, valueOf);
 }
 
 // Which way a block on screen reads. Code reads left to right unless told
@@ -63,7 +43,7 @@ export function setAlignIn(ctx, from, to, align) {
 // with everything nested under it. `listsOnly` limits it to list items,
 // which is what Tab does.
 export function changeIndent(ctx, from, to, delta, listsOnly = false) {
-  return shiftIndent(ctx, selectedBlocks(ctx, from, to).filter((r) => !listsOnly || isListKind(r.kind)), delta);
+  return shiftIndent(formatting(ctx, [{ from, to, whole: ctx.whole }]), selectedBlocks(ctx, from, to).filter((r) => !listsOnly || isListKind(r.kind)), delta);
 }
 
 const listable = (ctx, from, to) => selectedBlocks(ctx, from, to).filter((r) => !r.atom);
@@ -82,6 +62,7 @@ export function allOfKind(ctx, from, to, kind) {
 export function toggleList(ctx, from, to, kind, off = allOfKind(ctx, from, to, kind)) {
   const leaves = listable(ctx, from, to);
   if (!leaves.length) return false;
+  ctx = formatting(ctx, [{ from, to, whole: ctx.whole }]);
   withUndoGroup(ctx.editor, () => {
     for (const r of leaves) setLeafKind(ctx, r, off ? PARAGRAPH : kind);
   });
@@ -92,9 +73,7 @@ export function toggleList(ctx, from, to, kind, off = allOfKind(ctx, from, to, k
 export function toggleChecked(ctx, pos) {
   const leaf = ctx.index.leafAt(pos);
   if (!leaf || leaf.kind !== TASK) return false;
-  const value = leaf.attrs.checked === 'true' ? null : 'true';
-  ctx.editor.setBlockAttr(leaf.start, leaf.start, 'checked', value, ctx.author, ctx.now());
-  return true;
+  return setBlockFormat(ctx, [leaf], 'checked', () => (leaf.attrs.checked === 'true' ? null : 'true'));
 }
 
 // What formatting the range carries: OR of mark bits and the set of valued
@@ -124,11 +103,10 @@ export function clearInline(ctx, from, to) {
   const { bits, keys } = formatsIn(ctx, from, to);
   const styleKeys = STYLE_KEYS.filter((k) => keys.has(k));
   if (!(bits & ALL_BITS) && !styleKeys.length) return false;
+  ctx = formatting(ctx, [{ from, to }]);
   withUndoGroup(ctx.editor, () => {
-    for (let bit = 1; bit <= 64; bit <<= 1) {
-      if (bits & bit) ctx.editor.toggleMark(from, to, bit, false, ctx.author, ctx.now());
-    }
-    for (const k of styleKeys) ctx.editor.setMarkAttr(from, to, k, null, ctx.author, ctx.now());
+    for (let bit = 1; bit <= 64; bit <<= 1) if (bits & bit) setMark(ctx, from, to, bit, false);
+    for (const k of styleKeys) setTextFormat(ctx, from, to, k, null);
   });
   return true;
 }
@@ -136,7 +114,7 @@ export function clearInline(ctx, from, to) {
 export function setMarkAttrIn(ctx, from, to, key, value) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return false;
-  ctx.editor.setMarkAttr(from, to, key, value, ctx.author, ctx.now());
+  setTextFormat(ctx, from, to, key, value);
   return true;
 }
 
@@ -151,7 +129,8 @@ export function linkAt(index, pos) {
 // Inserts `text` at `pos` as a link, keeping the colour and the like that
 // typing there would get. Returns the position after it.
 export function insertLinkedText(ctx, pos, text, href, marks = -1) {
-  return insertText(ctx, pos, pos, text, marks, { ...ctx.editor.markAttrsAt(pos), link: href }).head;
+  const { 'was-link': was, ...attrs } = ctx.editor.markAttrsAt(pos);
+  return insertText(ctx, pos, pos, text, marks, { ...attrs, link: href }).head;
 }
 
 // Turns the URL ending at `pos` into a link, as a space or Enter after one
@@ -166,7 +145,7 @@ export function autolinkAt(ctx, pos) {
     if (off < found.end && off + len > found.start && ((marks & MARK_CODE) || attrs?.link)) return false;
     off += len;
   }
-  ctx.editor.setMarkAttr(leaf.start + found.start, leaf.start + found.end, 'link', found.href, ctx.author, ctx.now());
+  setTextFormat(ctx, leaf.start + found.start, leaf.start + found.end, 'link', found.href);
   return true;
 }
 

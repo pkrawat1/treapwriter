@@ -65,7 +65,7 @@ function wrapMarks(doc, node, marks, attrs) {
     span.appendChild(node);
     node = span;
   }
-  return suggestedRun(doc, node, attrs);
+  return suggestedRun(doc, node, marks, attrs);
 }
 
 // Consecutive runs with the same link share one <a>, so a link reads as
@@ -145,7 +145,7 @@ function applyBlockAttrs(el, row) {
   if (lang) el.dataset.lang = lang;
   else delete el.dataset.lang;
   applyOpenAttrs(el, attrs);
-  suggestedBlock(el, attrs);
+  suggestedBlock(el, row);
 }
 
 // Moves the selected look from the atom in `was` (what the last call returned)
@@ -297,7 +297,7 @@ function placeTable(rows, i, opts, usedLists) {
   const rtl = attrs.dir === 'rtl';
   if (rtl) table.dir = 'rtl';
   else table.removeAttribute('dir');
-  suggestedBlock(table, attrs);
+  suggestedBlock(table, { attrs });
   syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
     syncChildren(tr.el, tr.tds.map((td) => td.el), opts.pin);

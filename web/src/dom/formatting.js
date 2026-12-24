@@ -60,6 +60,8 @@ export function setStyle(view, key, value) {
   const next = { ...(view.stickyAttrs ?? view.editor.markAttrsAt(head)) };
   if (value === null) delete next[key];
   else next[key] = value;
+  // What a suggestion made of the text here is not what the user chose.
+  delete next[`was-${key}`];
   view.stickyAttrs = next;
   view.onSelectionChange(view.getSelection());
   return true;

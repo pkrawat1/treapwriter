@@ -15,9 +15,9 @@
 // selection is over.
 import { blockDirection } from './format-commands.js';
 import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
-import { insertText, marksAllOn, insertParagraphBeside, graphemeStops } from './commands.js';
+import { insertText, marksAllOn, insertParagraphBeside, graphemeStops, overRanges } from './commands.js';
+import { setMark } from './format-changes.js';
 import { clearCells, cellAfter } from './table-commands.js';
-import { withUndoGroup } from '../undo-group.js';
 import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { isMac } from './keymap.js';
@@ -528,9 +528,7 @@ export class CellSelection {
     const on = !ranges.every((r) => marksAllOn(v.index, r.from, r.to, bit));
     const sel = { ...v.sel };
     const done = v._run((ctx) => {
-      withUndoGroup(ctx.editor, () => {
-        for (const r of ranges) ctx.editor.toggleMark(r.from, r.to, bit, on, ctx.author, ctx.now());
-      });
+      overRanges(ctx, ranges, (c, from, to) => setMark(c, from, to, bit, on));
       return sel;
     }, 'mark');
     if (done) this.rememberAfter();

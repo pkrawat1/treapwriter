@@ -15,6 +15,7 @@
 // with the comment panel (see margin-cards.js).
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
+import { describeFormats } from './format-words.js';
 import { MarginCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
@@ -50,6 +51,8 @@ function fmtTime(ms) {
 // What a suggestion does, in a line (see summarize in suggest.js).
 export function describeSuggestion(s) {
   const show = (text) => text.replace(SOFT_BREAKS, ' ');
+  const other = s.ins || s.del || s.splits || s.joins || s.added.length || s.removed.length;
+  if (s.formats.length && !other) return describeFormats(s.formats);
   if (s.ins && s.del) return t('suggest.replace', show(s.del), show(s.ins));
   if (s.ins) return t('suggest.add', show(s.ins));
   if (s.del) return t('suggest.delete', show(s.del));
@@ -379,7 +382,9 @@ export class Suggestions {
       else {
         const run = e.runs.find((r) => r.from <= pos && pos <= r.to);
         if (run) return (run.ins ?? run.del).id;
-        return (pos === e.start && e.sugs[0]?.id) || null;
+        if (pos === e.start && e.sugs.length) return e.sugs[0].id;
+        const within = e.formats.filter((f) => f.from <= pos && pos <= f.to);
+        return (within.find((f) => !f.block) ?? within[0])?.id ?? null;
       }
     }
     return null;

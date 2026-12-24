@@ -4,7 +4,7 @@
 // accepts but one line per block cannot hold (merged cells, several blocks
 // in a cell, any other nesting) is refused too, rather than flattened.
 import {
-  MARK_ATTR_KEYS, BLOCK_ATTR_KEYS, isOpenAttr, markAttrValid, blockAttrValid,
+  markAttrKnown, blockAttrKnown, markAttrValid, blockAttrValid,
 } from './format-attrs.js';
 
 const TABLE = 11;
@@ -26,13 +26,13 @@ const natural = (n, max = Number.MAX_SAFE_INTEGER) => Number.isInteger(n) && n >
 
 // A known key must hold a value the editor's setters take; an unknown one
 // may come from a newer client, so it only has to be small.
-function checkAttrs(i, attrs, keys, valid) {
+function checkAttrs(i, attrs, known, valid) {
   if (attrs === undefined) return;
   if (attrs === null || typeof attrs !== 'object') fail(i, 'attrs are not an object');
   for (const [key, value] of Object.entries(attrs)) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(i, `attribute key ${JSON.stringify(key)} is malformed`);
     if (typeof value !== 'string' || utf8.encode(value).length > MAX_VALUE) fail(i, `value for ${key} is not a short string`);
-    if ((keys.includes(key) || isOpenAttr(key)) && !valid(key, value)) fail(i, `value ${JSON.stringify(value)} not allowed for ${key}`);
+    if (known(key) && !valid(key, value)) fail(i, `value ${JSON.stringify(value)} not allowed for ${key}`);
   }
 }
 
@@ -40,7 +40,7 @@ function checkStyle(i, s) {
   if (!natural(s?.author, MAX_AUTHOR)) fail(i, 'author is not an author id');
   if (!natural(s.marks ?? 0, 255)) fail(i, 'marks are not a bit set');
   if (s.marks & ~ALL_MARKS) fail(i, `marks ${s.marks} hold an unknown bit`);
-  checkAttrs(i, s.attrs, MARK_ATTR_KEYS, markAttrValid);
+  checkAttrs(i, s.attrs, markAttrKnown, markAttrValid);
 }
 
 // Whether cells of `[rowspan, colspan]`, laid out row by row the way HTML
@@ -82,7 +82,7 @@ function check(snap) {
     const wants = { [ROW]: TABLE, [CELL]: ROW }[b.kind];
     if (wants !== undefined && parent?.kind !== wants) fail(i, `kind ${b.kind} does not go there`);
     if (!parent && b.tail?.length) fail(i, 'text outside every block');
-    checkAttrs(i, b.attrs, BLOCK_ATTR_KEYS, blockAttrValid);
+    checkAttrs(i, b.attrs, blockAttrKnown, blockAttrValid);
     for (const token of [b.open, b.close]) if (token) checkStyle(i, token);
     for (const run of [...(b.runs ?? []), ...(b.tail ?? [])]) {
       checkStyle(i, run);

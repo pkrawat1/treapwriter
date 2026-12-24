@@ -9,7 +9,7 @@ import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { isEmptyPara } from './clipboard-parse.js';
-import { blockAttrValid } from './format-attrs.js';
+import { blockAttrValid, blockWas } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, uploadAddress, safeLink, safeAlt,
@@ -369,7 +369,8 @@ export function setKindAndAttrs(ctx, pos, kind, attrs) {
   if (kind !== undefined && cur.kind !== kind) editor.setBlockKind(pos, pos, kind, ctx.author, ctx.now());
   if (typeof editor.setBlockAttr !== 'function') return;
   const have = cur.attrs ?? {};
-  for (const key of new Set([...FLOW_BLOCK_ATTRS, ...openKeys(have), ...openKeys(attrs)])) {
+  const suggested = [have, attrs ?? {}].flatMap((of) => Object.keys(of).filter(blockWas));
+  for (const key of new Set([...FLOW_BLOCK_ATTRS, ...openKeys(have), ...openKeys(attrs), ...suggested])) {
     const want = attrs?.[key] ?? null;
     if ((have[key] ?? null) !== want) editor.setBlockAttr(pos, pos, key, want, ctx.author, ctx.now());
   }

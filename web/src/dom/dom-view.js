@@ -13,6 +13,7 @@ import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
   marksInRanges, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
 } from './commands.js';
+import { setMarkAttrIn } from './format-commands.js';
 import { SelectionHistory } from './history.js';
 import { formatKeymap, runFormat, taskMouseDown, linkClick, EXCLUSIVE } from './formatting.js';
 import { findInputRule } from './input-rules.js';
@@ -1294,7 +1295,7 @@ export class DomView {
       const link = asPlain ? null : urlToLink(this.index, from, to, ir);
       if (link) {
         this._run((ctx) => {
-          ctx.editor.setMarkAttr(from, to, 'link', link, ctx.author, ctx.now());
+          setMarkAttrIn(ctx, from, to, 'link', link);
           return { anchor: from, head: to };
         }, 'paste');
         return;

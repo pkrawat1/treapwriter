@@ -216,8 +216,6 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
     assert.equal(ed.blockKind(1), 0);
   });
 
-  // The mock does not record setBlockKind for undo, so this pins the grouping
-  // by call order; the wasm lane checks the real undo.
   test('the prefix delete and the kind change share one undo group', () => {
     const ed = new WgEditor();
     ed.load('# hello', 1);

@@ -39,11 +39,9 @@
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
 //     picks the first entry's author. Not exercised by the collab demo, which
 //     dedicates one WgEditor per author.
-//   - `setBlockKind` (v0.2 blocks) mutates `kinds` directly and is NOT wired into
-//     undo/redo/changeLog/collab — out of scope for this mock (matches the web
-//     lane's brief: only the kinds-array-in-sync-with-line-splits rule needs to
-//     mirror the real core exactly; the real Rust `Editor` does record block
-//     changes as a full `Step::Block` for those, this mock does not).
+//   - `setBlockKind` (v0.2 blocks) is undone and redone, but not wired into
+//     changeLog or collab; the real Rust `Editor` records it there too, as a
+//     `Step::Block`.
 //   - `spliceKinds` mirrors the real core's opening-token model (block kind
 //     rides each line's OPENING newline char; line 0 rides a
 //     position-independent scalar instead — see block.rs/authorship.rs) for the
@@ -537,7 +535,7 @@ function swallowed(outer, inner) {
 // A block attribute entry stores its line's start, which must stay on that
 // line when text is typed right at it, so it maps with `remapStart`.
 function remapEntry(e, remap, remapStart) {
-  if (e.kind === 'blockAttr' || e.kind === 'table') {
+  if (e.kind === 'blockAttr' || e.kind === 'blockKind' || e.kind === 'table') {
     if (e.pos !== undefined) e.pos = remapStart(e.pos);
     return;
   }
@@ -1092,6 +1090,7 @@ export class WgEditor {
   // redo, collabReceive) each decide what to record.
   _applyMarkBit(from, to, mark, on) {
     if (to <= from) return;
+    this._touched.push([from, to - from, to - from]);
     const idxFrom = ensureBoundary(this.pieces, from);
     const idxTo = ensureBoundary(this.pieces, to);
     for (let i = idxFrom; i < idxTo; i++) {
@@ -1332,6 +1331,7 @@ export class WgEditor {
   // caret position. Shared by undo()'s per-group loop.
   _applyUndoEntry(entry) {
     if (entry.kind === 'table') return entry.on === 'undo' ? this._restoreTable(entry) : -1;
+    if (entry.kind === 'blockKind') return this._setKindRaw(entry.pos, entry.prev);
     if (entry.kind === 'blockAttr') {
       this._setBlockAttrRaw(entry, entry.prev);
       return this._blockAttrCaret(entry);
@@ -1394,6 +1394,7 @@ export class WgEditor {
   // caret position. Shared by redo()'s per-group loop.
   _applyRedoEntry(entry) {
     if (entry.kind === 'table') return entry.on === 'redo' ? this._restoreTable(entry) : -1;
+    if (entry.kind === 'blockKind') return this._setKindRaw(entry.pos, entry.value);
     if (entry.kind === 'blockAttr') {
       this._setBlockAttrRaw(entry, entry.value);
       return this._blockAttrCaret(entry);
@@ -1703,21 +1704,34 @@ export class WgEditor {
 
   // setBlockKind(from, to, kind, author, timeMs) — v0.2 blocks: sets every
   // line touched by [from, to) to `kind` (whole lines, like the real core —
-  // see set_block_kind in editor.rs). `author`/`timeMs` are accepted to match
-  // the frozen call signature but unused here (see file header: not wired
-  // into undo/redo/changeLog/collab in this mock). As in the core, a kind
-  // past the last known one is ignored, and table, row or cell sets
+  // see set_block_kind in editor.rs), as one undo press. As in the core, a
+  // kind past the last known one is ignored, and table, row or cell sets
   // paragraph: only insertTable builds those.
-  setBlockKind(from, to, kind, _author, _timeMs) {
+  setBlockKind(from, to, kind, author, timeMs) {
     [from, to] = this._clampRange(from, to);
     kind = kind | 0;
     if (kind < 0 || kind > BLOCK_KINDS.TASK) return;
     if (kind === BLOCK_KINDS.TABLE || kind === BLOCK_KINDS.ROW || kind === BLOCK_KINDS.CELL) kind = BLOCK_KINDS.PARAGRAPH;
     this._typing = null;
-    this._blockSplice = null;
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
-    for (let l = l0; l <= l1; l++) this.kinds[l] = kind;
+    if (l1 > l0) this.beginUndoGroup();
+    for (let l = l0; l <= l1; l++) {
+      if (this.kinds[l] === kind) continue;
+      const pos = this.lineStarts[l];
+      this._pushUndo({ kind: 'blockKind', pos, value: kind, prev: this.kinds[l], author, timeMs });
+      this._clearRedo();
+      this._setKindRaw(pos, kind);
+    }
+    if (l1 > l0) this.endUndoGroup();
+  }
+
+  // Returns where undo and redo put the caret.
+  _setKindRaw(pos, kind) {
+    this._blockSplice = null;
+    this.kinds[lineIndexOf(this.lineStarts, pos)] = kind;
+    this._touchLine(pos);
+    return pos;
   }
 
   // setBlockAttr(from, to, key, value|null, author, timeMs) — mirrors
@@ -1794,17 +1808,21 @@ export class WgEditor {
     const target = entry.pos !== undefined ? { line: lineIndexOf(this.lineStarts, entry.pos) } : entry;
     this._setTargetAttrs(target, withAttr(this._targetAttrs(target), entry.key, value));
     this._blockSplice = null;
-    // As the core does for the block's open token: the newline that opens
-    // the line, or the first unit of the document's first line.
-    const opens = Math.max(0, this._blockAttrCaret(entry) - 1);
-    const unit = Math.min(1, this.doc.length - opens);
-    this._touched.push([opens, unit, unit]);
+    this._touchLine(this._blockAttrCaret(entry));
     const timeMs = Date.now();
     if (entry.pos !== undefined) {
       this._unconfirmed.push({ kind: 'blockAttr', pos: entry.pos, key: entry.key, value, author: entry.author, timeMs });
     }
     const preview = attrPreview(entry.key, value, '');
     this.logEntries.push({ kind: 'block', author: entry.author, timeMs, from: this._blockAttrCaret(entry), preview });
+  }
+
+  // As the core does for the block's open token: the newline that opens the
+  // line at `start`, or the first unit of the document's first line.
+  _touchLine(start) {
+    const opens = Math.max(0, start - 1);
+    const unit = Math.min(1, this.doc.length - opens);
+    this._touched.push([opens, unit, unit]);
   }
 
   _blockAttrCaret(entry) {

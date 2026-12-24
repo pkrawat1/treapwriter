@@ -15,6 +15,8 @@ import {
   suggestInsertText, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
   suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside, blockSuggestions, joinedSugs, setBlockSugs,
 } from './suggest.js';
+import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
+import { markWas } from '../format-attrs.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -67,9 +69,18 @@ export function graphemeStops(text) {
 // right for a range the core deletes whole; planDelete splits up the others.
 function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
   const before = ctx.editor.len();
+  if (text && (marks !== -1 || attrs)) attrs = settled(ctx.editor, from, marks, attrs);
   if (attrs) ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks, attrs);
   else ctx.editor.applyEdit(from, to, text, ctx.author, ctx.now(), marks);
   return from + (ctx.editor.len() - before) + (to - from);
+}
+
+// The valued marks for text that goes in at `pos` with a format of its own:
+// what a suggestion changed about the text around it is not about that.
+function settled(editor, pos, marks, attrs) {
+  const given = attrs ?? editor.markAttrsAt(pos);
+  if (!Object.keys(given).some(markWas)) return attrs;
+  return withoutStale(marks === -1 ? editor.marksAt(pos) : marks, given);
 }
 
 // A selection edge inside an atom's text moves to the atom's edge, so an
@@ -260,7 +271,7 @@ export function clearRange(ctx, from, to) {
 // A link, a comment or a suggested deletion marks particular text; colours,
 // fonts and marks carry on.
 function lasting(attrs) {
-  const { link, comment, del, ...rest } = attrs ?? {};
+  const { link, 'was-link': was, comment, del, ...rest } = attrs ?? {};
   return rest;
 }
 
@@ -416,12 +427,12 @@ export function deleteBackward(ctx, pos, hint = null) {
   // Code below an empty line stays code and the line goes (ProseMirror,
   // CKEditor).
   if (indentOf(leaf.attrs)) {
-    outdentLeaf(ctx, leaf);
+    outdentLeaf(ctx.tracked ?? ctx, leaf);
     return { ...caretAt(pos), format };
   }
   const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
   if (isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
-    setLeafKind(ctx, leaf, PARAGRAPH);
+    setLeafKind(ctx.tracked ?? ctx, leaf, PARAGRAPH);
     return { ...caretAt(pos), format };
   }
   if (!prev) return null;
@@ -533,11 +544,11 @@ export function splitBlock(ctx, from, to) {
     // Enter over selected text is a new line in its place, whatever is left.
     const alone = from === to && leaf.len === 0;
     if (alone && isListKind(leaf.kind) && indentOf(leaf.attrs)) {
-      outdentLeaf(ctx, leaf);
+      outdentLeaf(ctx.tracked ?? ctx, leaf);
       return { ...caretAt(pos), format };
     }
     if (alone && (isListKind(leaf.kind) || leaf.kind === QUOTE)) {
-      setLeafKind(ctx, leaf, PARAGRAPH);
+      setLeafKind(ctx.tracked ?? ctx, leaf, PARAGRAPH);
       return { ...caretAt(pos), format };
     }
     if (alone && leaf.kind === CODE) {
@@ -554,6 +565,7 @@ export function splitBlock(ctx, from, to) {
     if (editor.blockKind(editor.blockAt(newStart)) !== desired) {
       editor.setBlockKind(newStart, newStart, desired, ctx.author, ctx.now());
     }
+    carryRecords(ctx, leaf, index.leafAt(newStart));
     // A heading's own formatting is not the body text's, as in Docs.
     if (demote) format = nextFormat(ctx, { marks: 0, attrs: {} });
     return { ...caretAt(newStart), format };
@@ -639,12 +651,8 @@ export function shiftIndent(ctx, leaves, delta) {
     if (by) for (const r of all) changes.push([r, indentOf(r.attrs) + by]);
   }
   if (!changes.length) return false;
-  withUndoGroup(ctx.editor, () => {
-    for (const [r, next] of changes) {
-      ctx.editor.setBlockAttr(r.start, r.start, 'indent', next ? String(next) : null, ctx.author, ctx.now());
-    }
-  });
-  return true;
+  const to = new Map(changes);
+  return setBlockFormat(ctx, [...to.keys()], 'indent', (r) => (to.get(r) ? String(to.get(r)) : null));
 }
 
 const outdentLeaf = (ctx, leaf) => shiftIndent(ctx, [leaf], -1);
@@ -652,13 +660,11 @@ const outdentLeaf = (ctx, leaf) => shiftIndent(ctx, [leaf], -1);
 // Retags one leaf. A task's state means nothing on another kind and would
 // come back stale if the block became a task again.
 export function setLeafKind(ctx, leaf, kind) {
-  const { editor, author } = ctx;
-  withUndoGroup(editor, () => {
+  ctx = formatting(ctx, [{ from: leaf.start, to: leaf.start }]);
+  withUndoGroup(ctx.editor, () => {
     if (leaf.kind === ORDERED && kind !== ORDERED) keepNumbering(ctx, leaf);
-    if (leaf.kind !== kind) editor.setBlockKind(leaf.start, leaf.start, kind, author, ctx.now());
-    if (kind !== TASK && leaf.attrs.checked != null) {
-      editor.setBlockAttr(leaf.start, leaf.start, 'checked', null, author, ctx.now());
-    }
+    setBlockFormat(ctx, [leaf], 'kind', () => String(kind));
+    if (kind !== TASK) setBlockFormat(ctx, [leaf], 'checked', () => null);
   });
 }
 
@@ -686,6 +692,7 @@ export function softBreak(ctx, from, to) {
 // text: the later ranges would be off.
 export function overRanges(ctx, ranges, fn) {
   let changed = false;
+  ctx = formatting(ctx, ranges);
   withUndoGroup(ctx.editor, () => {
     for (const { from, to, whole } of ranges) changed = Boolean(fn({ ...ctx, whole }, from, to)) || changed;
   });
@@ -697,6 +704,7 @@ export function overRanges(ctx, ranges, fn) {
 export function setKind(ctx, from, to, kind) {
   const leaves = selectedBlocks(ctx, from, to).filter((r) => !r.atom && r.kind !== kind);
   if (!leaves.length) return null;
+  ctx = formatting(ctx, [{ from, to, whole: ctx.whole }]);
   withUndoGroup(ctx.editor, () => {
     for (const r of leaves) setLeafKind(ctx, r, kind);
   });
@@ -750,8 +758,7 @@ export function marksInRanges(index, ranges) {
 export function toggleMarkRange(ctx, from, to, bit) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return null;
-  const on = !marksAllOn(ctx.index, from, to, bit);
-  ctx.editor.toggleMark(from, to, bit, on, ctx.author, ctx.now());
+  setMark(ctx, from, to, bit, !marksAllOn(ctx.index, from, to, bit));
   return { anchor: from, head: to };
 }
 

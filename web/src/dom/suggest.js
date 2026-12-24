@@ -12,13 +12,17 @@
 //   block attr split=V      the break in front of this block is a suggested Enter
 //   block attr join=V       this block is suggested to merge into the one before
 //
+//   was-<format>=V[:old]    a suggested change of format, on text or a block,
+//                           which has the new format already
+//                           (see format-changes.js)
+//
 // One attribute for each, as for text, so that no suggestion takes the place
 // of another one, whoever made it.
 //
 // In suggest mode the view's command context carries `suggest: { author,
-// time }` and the commands in commands.js hand over to the functions here.
-// Mark toggles, block kinds, block attributes and table structure are not
-// tracked: they apply directly, as do a host's own edits (applyUntracked).
+// time }` and the commands in commands.js hand over to the functions here,
+// or write through format-changes.js. Table structure is not tracked: it
+// changes directly, as do a host's own edits (applyUntracked).
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
 import { ModelIndex, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind, isHeading } from './model.js';
@@ -27,6 +31,8 @@ import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
+import { blockChanges, resolveFormats, textChanges } from './format-changes.js';
+import { blockDirection } from './format-commands.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 const endOf = (row) => row.start + row.len;
@@ -62,7 +68,7 @@ export function suggestContext(author, time) {
 
 const plainCtx = (ctx) => ({ ...ctx, suggest: null });
 
-function mint(ctx) {
+export function mint(ctx) {
   const { author, time, newId = newSuggestionId } = ctx.suggest;
   return `${newId()}:${author}:${Math.max(0, Math.floor(time)).toString(36)}`;
 }
@@ -448,11 +454,11 @@ export function suggestDeleteBackward(ctx, pos, hint = null) {
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
   const sameContainer = prev && index.cellOf(prev) === cell;
-  // Outdenting and lifting out of a list, quote or code are formatting,
-  // which is not tracked.
+  // Outdenting and lifting out of a list, quote or code are changes of
+  // format.
   const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
   if (indentOf(leaf.attrs) || isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
-    return commands.deleteBackward(plainCtx(ctx), pos, hint);
+    return commands.deleteBackward({ ...plainCtx(ctx), tracked: ctx }, pos, hint);
   }
   if (!prev) return null;
   if (!sameContainer) {
@@ -578,7 +584,7 @@ export function suggestSoftBreak(ctx, from, to) {
 
 // Enter: the split is real, and the block it makes carries the suggestion.
 // What Enter does instead of splitting (an empty list item becomes a
-// paragraph, a nested one moves out) is formatting and applies directly.
+// paragraph, a nested one moves out) is a suggested change of format.
 export function suggestSplitBlock(ctx, from, to) {
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
@@ -609,7 +615,7 @@ export function suggestSplitBlock(ctx, from, to) {
     // An empty line is not left alone here: what is above it was struck.
     const res = over && !leaf.len
       ? caretAt(commands.internals.replace(ctx, pos, pos, '\n', 0))
-      : commands.splitBlock(plainCtx(ctx), pos, pos);
+      : commands.splitBlock({ ...plainCtx(ctx), tracked: ctx }, pos, pos);
     if (!res) return struck ? caretAt(pos) : null;
     if (editor.blockCount() > count) {
       const made = index.leafAt(res.head);
@@ -897,17 +903,19 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
   const { editor, index, author } = ctx;
   const want = ids ? new Set(ids) : null;
   const hit = (p) => (p && (!want || want.has(p.id)) ? p : null);
-  const todo = entries.filter((e) => e.sugs.some(hit) || e.runs.some((r) => hit(r.ins) || hit(r.del)));
+  const partsOf = (e) => [
+    ...e.sugs.map((p) => [e.start, p]), ...e.runs.flatMap((r) => [[r.from, r.ins], [r.from, r.del]]),
+    ...e.formats.map((f) => [f.from, f]),
+  ].filter(([, p]) => hit(p));
+  const todo = entries.filter((e) => e.sugs.some(hit) || e.formats.some(hit) || e.runs.some((r) => hit(r.ins) || hit(r.del)));
   if (!todo.length) return null;
   // Where the first of them starts, for the caret.
-  const lead = todo[0];
-  const first = lead.sugs.some(hit) ? lead.start : lead.runs.find((r) => hit(r.ins) || hit(r.del)).from;
+  const first = Math.min(...partsOf(todo[0]).map(([at]) => at));
   return withUndoGroup(editor, () => {
-    const answered = new Set();
-    for (const e of todo) {
-      for (const p of [...e.sugs, ...e.runs.flatMap((r) => [r.ins, r.del])]) if (hit(p)) answered.add(p.id);
-    }
+    const answered = new Set(todo.flatMap((e) => partsOf(e).map(([, p]) => p.id)));
     for (const id of answered) editor.noteAnswer(id, accept);
+    // No text moves for these, so they go first.
+    resolveFormats(ctx, todo, hit, accept);
     const [goes, stays] = accept ? ['del', 'ins'] : ['ins', 'del'];
     const [merges, parts] = accept ? ['join', 'split'] : ['split', 'join'];
     const hitOp = (row, op) => Boolean(hit(parseSuggestion(row.attrs?.[op])));
@@ -979,18 +987,35 @@ const TEXT_MAX = 80;
 const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
-// runs }. `type` is 'text', 'image', 'math' or 'table'; `sugs` are those
-// about the block (see blockSuggestions), `runs` the stretches of suggested
-// text as { from, to, ins, del, text }.
+// runs, formats }. `type` is 'text', 'image', 'math' or 'table'; `sugs` are
+// those about the block (see blockSuggestions), `runs` the stretches of
+// suggested text as { from, to, ins, del, text }, `formats` the changes of
+// format as { from, to, block, key, was, now, id, ... } (see textChanges),
+// with `block` true for one of the block itself.
 function entryOf(row) {
   if (row.loose || (!row.leaf && row.kind !== TABLE)) return null;
   const sugs = blockSuggestions(row.attrs);
   const runs = [];
-  if (row.leaf && !row.atom && row.len) {
+  const formats = row.leaf ? blockChanges(row).map((c) => ({ ...c, from: row.start, to: endOf(row), block: true })) : [];
+  for (const f of formats) {
+    // No alignment is the side the text starts on.
+    if (f.key === 'align') f.side = blockDirection(row) === 'rtl' ? 'right' : 'left';
+  }
+  if (row.leaf && row.len) {
     let pos = 0;
     for (const sp of row.spans) {
       if (pos >= row.len) break;
       const end = Math.min(row.len, pos + sp[0]);
+      for (const c of textChanges(sp[2], sp[3])) {
+        const last = formats.findLast((f) => f.key === c.key);
+        if (last && !last.block && last.to === row.start + pos && last.value === c.value && last.was === c.was && last.now === c.now) {
+          last.to = row.start + end;
+        } else formats.push({ ...c, from: row.start + pos, to: row.start + end, block: false });
+      }
+      if (row.atom) {
+        pos += sp[0];
+        continue;
+      }
       const ins = parseSuggestion(sp[3]?.ins);
       const del = parseSuggestion(sp[3]?.del);
       if (ins || del) {
@@ -1004,9 +1029,9 @@ function entryOf(row) {
       pos += sp[0];
     }
   }
-  if (!sugs.length && !runs.length) return null;
+  if (!sugs.length && !runs.length && !formats.length) return null;
   const type = !row.leaf ? 'table' : row.atom ? row.atom.type : 'text';
-  return { start: row.start, end: row.leaf ? endOf(row) : row.start, type, sugs, runs };
+  return { start: row.start, end: row.leaf ? endOf(row) : row.start, type, sugs, runs, formats };
 }
 
 // The blocks that hold suggestions, kept up to date through every edit
@@ -1187,7 +1212,8 @@ export function rejectedCopy(editor, entries = scanSuggestions(editor)) {
 }
 
 function shifted(e, d) {
-  return { ...e, start: e.start + d, end: e.end + d, runs: e.runs.map((r) => ({ ...r, from: r.from + d, to: r.to + d })) };
+  const move = (r) => ({ ...r, from: r.from + d, to: r.to + d });
+  return { ...e, start: e.start + d, end: e.end + d, runs: e.runs.map(move), formats: e.formats.map(move) };
 }
 
 // Every block of the document that holds a suggestion, read now.
@@ -1199,16 +1225,17 @@ export function scanSuggestions(editor) {
 }
 
 // id -> { id, author, time, from, to, ins, del, splits, joins, added,
-// removed }, in document order. `from` and `to` span everything the
+// removed, formats }, in document order. `from` and `to` span everything the
 // suggestion touches; `ins` and `del` are its added and struck text,
 // shortened; `added` and `removed` name the blocks it adds or removes
-// ('image', 'math', 'table').
+// ('image', 'math', 'table'); `formats` are its changes of format, each
+// different one once.
 export function summarize(entries) {
   const out = new Map();
   const of = (p, pos, end) => {
     let s = out.get(p.id);
     if (!s) {
-      s = { id: p.id, author: p.author, time: p.time, from: pos, to: end, ins: '', del: '', splits: 0, joins: 0, added: [], removed: [] };
+      s = { id: p.id, author: p.author, time: p.time, from: pos, to: end, ins: '', del: '', splits: 0, joins: 0, added: [], removed: [], formats: [] };
       out.set(p.id, s);
     }
     s.to = Math.max(s.to, end);
@@ -1230,6 +1257,10 @@ export function summarize(entries) {
     for (const r of e.runs) {
       if (r.ins) add(of(r.ins, r.from, r.to), 'ins', r.text);
       if (r.del) add(of(r.del, r.from, r.to), 'del', r.text);
+    }
+    for (const f of e.formats) {
+      const { formats } = of(f, f.from, f.to);
+      if (!formats.some((x) => x.key === f.key && x.now === f.now)) formats.push(f);
     }
   }
   return out;

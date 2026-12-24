@@ -4,6 +4,7 @@
 import { ListNumbering } from '../list-numbering.js';
 import { ORDERED, isListKind } from './model.js';
 import { indentOf } from './format.js';
+import { setBlockFormat } from './format-changes.js';
 import { t } from './phrases.js';
 
 const blockAt = (editor, idx) => (idx >= 0 && idx < editor.blockCount() ? editor.blocks(idx, idx + 1)[0] : null);
@@ -38,17 +39,15 @@ export function numberingBefore(editor, idx, level) {
 
 // Called before ordered item `leaf` turns into something else: the items
 // below keep their place in the count, as in Word and Docs.
-export function keepNumbering({ editor, index, author, now }, leaf) {
+export function keepNumbering(ctx, leaf) {
+  const { editor, index } = ctx;
   const level = indentOf(leaf.attrs);
   const start = blockAt(editor, leaf.idx).attrs?.start ?? null;
   const next = sibling(editor, leaf.idx, level, 1);
   // With no item above, the one below takes over where this one started.
   const carried = sibling(editor, leaf.idx, level, -1) ? 'continue' : start;
-  if (next && carried && !next[1].attrs?.start) {
-    const at = index.rowAt(next[0]).start;
-    editor.setBlockAttr(at, at, 'start', carried, author, now());
-  }
-  if (start) editor.setBlockAttr(leaf.start, leaf.start, 'start', null, author, now());
+  if (next && carried && !next[1].attrs?.start) setBlockFormat(ctx, [index.rowAt(next[0])], 'start', () => carried);
+  if (start) setBlockFormat(ctx, [index.rowAt(leaf.idx)], 'start', () => null);
 }
 
 // The block "Continue numbering" goes on: the last restart at or above item
@@ -65,8 +64,7 @@ function listStart(editor, idx, level) {
 
 function setStart(view, idx, value) {
   return view.command((ctx, from, to, sel) => {
-    const at = ctx.index.rowAt(idx).start;
-    ctx.editor.setBlockAttr(at, at, 'start', value, ctx.author, ctx.now());
+    setBlockFormat(ctx, [ctx.index.rowAt(idx)], 'start', () => value);
     return sel;
   }, 'block');
 }

@@ -28,11 +28,61 @@ export function suggestionValid(value) {
   return m !== null && Number(m[1]) <= 0xffffffff;
 }
 
+// The names the core gives the mark bits, as `was-` keys use them.
+export const MARK_BITS = { bold: 1, italic: 2, underline: 4, code: 8, strike: 16, sub: 32, superscript: 64 };
+
+// `was-<what>` names the suggestion that changed a format and what it was:
+// `<suggestion>` for text or a block that did not have it, else
+// `<suggestion>:<old value>`, with '1' for a mark, the number of a kind and
+// `<width>:<alternative text>` for an image. The text or block itself has the
+// new format.
+const WAS = 'was-';
+export const WAS_ON_TEXT = [...Object.keys(MARK_BITS), 'link', 'color', 'highlight', 'font', 'size'];
+export const WAS_ON_BLOCK = [
+  'kind', 'image', 'indent', 'align', 'checked', 'lang', 'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir',
+];
+
+export function markWas(key) {
+  const of = key.startsWith(WAS) ? key.slice(WAS.length) : '';
+  return WAS_ON_TEXT.includes(of) ? of : null;
+}
+
+export function blockWas(key) {
+  const of = key.startsWith(WAS) ? key.slice(WAS.length) : '';
+  return WAS_ON_BLOCK.includes(of) ? of : null;
+}
+
+// The suggestion and the old value in the value of a `was-` key. The old
+// value can have colons of its own.
+export function splitWas(value) {
+  const m = /^([^:]*:[^:]*:[^:]*):([^]*)$/.exec(value);
+  return m ? [m[1], m[2]] : [value, null];
+}
+
+function markWasValid(of, value) {
+  const [suggestion, old] = splitWas(value);
+  if (!suggestionValid(suggestion)) return false;
+  return old === null || (MARK_BITS[of] ? old === '1' : markAttrValid(of, old));
+}
+
+function blockWasValid(of, value) {
+  const [suggestion, old] = splitWas(value);
+  if (!suggestionValid(suggestion)) return false;
+  if (of === 'kind') return /^\d\d?$/.test(old ?? '') && Number(old) <= 14 && !['11', '12', '13'].includes(String(Number(old)));
+  if (of === 'image') {
+    const m = /^\d{0,5}:([^\]]*)$/.exec(old ?? '');
+    return m !== null && byteLen(m[1]) <= 1024 && !CONTROL.test(m[1]);
+  }
+  return old === null || blockAttrValid(of, old);
+}
+
 // A link is ProseMirror's `inclusive: false`: text typed at either edge of
 // it stays plain. A comment or a suggestion covers exactly the text it was
 // made on, and nobody but the host knows what an open key means. Every other
-// valued mark extends like bold.
+// valued mark extends like bold, and what a format was goes wherever the
+// format does.
 export function markAttrInclusive(key) {
+  key = markWas(key) ?? key;
   return !['link', 'comment', 'ins', 'del'].includes(key) && !isOpenAttr(key);
 }
 
@@ -48,6 +98,8 @@ export function markAttrValid(key, value) {
   if (typeof value !== 'string') return false;
   if (isOpenAttr(key)) return openAttrValid(value);
   if (value === '') return false;
+  const was = markWas(key);
+  if (was) return markWasValid(was, value);
   switch (key) {
     case 'link': {
       // Browsers ignore whitespace and control characters inside a scheme.
@@ -88,8 +140,12 @@ export function markAttrValid(key, value) {
 
 // What the editor's own setters accept: a known key, and a removal (null)
 // or a well-formed value.
+export function markAttrKnown(key) {
+  return MARK_ATTR_KEYS.includes(key) || isOpenAttr(key) || markWas(key) !== null;
+}
+
 export function markAttrAllowed(key, value) {
-  return (MARK_ATTR_KEYS.includes(key) || isOpenAttr(key)) && (value === null || markAttrValid(key, value));
+  return markAttrKnown(key) && (value === null || markAttrValid(key, value));
 }
 
 // A paragraph's formatting and code language carry to the block Enter splits
@@ -104,6 +160,8 @@ export function carriesOnSplit(key) {
 export function blockAttrValid(key, value) {
   if (typeof value !== 'string') return false;
   if (isOpenAttr(key)) return openAttrValid(value);
+  const was = blockWas(key);
+  if (was) return blockWasValid(was, value);
   const intIn = (lo, hi) => /^\d{1,4}$/.test(value) && Number(value) >= lo && Number(value) <= hi;
   switch (key) {
     case 'indent':
@@ -142,6 +200,10 @@ export function blockAttrValid(key, value) {
   }
 }
 
+export function blockAttrKnown(key) {
+  return BLOCK_ATTR_KEYS.includes(key) || isOpenAttr(key) || blockWas(key) !== null;
+}
+
 export function blockAttrAllowed(key, value) {
-  return (BLOCK_ATTR_KEYS.includes(key) || isOpenAttr(key)) && (value === null || blockAttrValid(key, value));
+  return blockAttrKnown(key) && (value === null || blockAttrValid(key, value));
 }

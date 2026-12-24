@@ -1,0 +1,372 @@
+// Suggested changes of format (format-changes.js): what is stored, what a
+// card says, and what accepting and rejecting leave.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { backends } from './dom-backends.mjs';
+import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
+import { insertText, deleteBackward, splitBlock, toggleMarkRange, setKind, overRanges } from '../src/dom/commands.js';
+import {
+  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText,
+} from '../src/dom/format-commands.js';
+import {
+  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
+} from '../src/dom/suggest.js';
+import { describeSuggestion } from '../src/dom/suggest-ui.js';
+import { NEVER } from '../src/dom/sliced.js';
+
+const say = (s) => [...summarize(scanSuggestions(s.editor)).values()].map(describeSuggestion);
+const [BOLD, ITALIC, SUB, SUP] = [1, 2, 32, 64];
+const [PARA, H1, QUOTE, BULLET, ORDERED, TASK] = [0, 1, 7, 9, 10, 14];
+
+function setup(WgEditor, text) {
+  const editor = new WgEditor();
+  editor.load(text, 0);
+  const index = new ModelIndex(editor);
+  let ids = 0;
+  let time = 1000;
+  const sug = (who = 1) => {
+    const t = time++;
+    return { editor, index, author: who, now: () => t, suggest: { author: who, time: t, newId: () => `t${ids++}` } };
+  };
+  const edit = (who = 1) => {
+    const t = time++;
+    return { editor, index, author: who, now: () => t };
+  };
+  const rows = () => fetchRows(editor, 0, editor.blockCount());
+  const leaves = () => rows().filter((r) => r.leaf);
+  const at = (n, off = 0) => leaves()[n].start + off;
+  const end = (n) => at(n, leaves()[n].len);
+  const runs = (r) => runsFromSpans(r.text, r.spans).map((x) => [x.text, x.marks, x.attrs ?? {}]);
+  const doc = () => rows().map((r) => [r.kind, r.depth, r.leaf ? r.text : '', r.attrs, r.leaf ? runs(r) : []]);
+  // 'bold: null -> 1' and so on, by suggestion.
+  const cards = () => [...summarize(scanSuggestions(editor)).values()]
+    .map((s) => [s.id, s.author, ...s.formats.map((f) => `${f.key} ${f.was} > ${f.now}`)]);
+  return { editor, index, sug, edit, rows, leaves, at, end, runs, doc, cards };
+}
+
+for (const { name, WgEditor } of backends) {
+  test(`${name}: bold in suggest mode is there at once, and says what suggested it`, () => {
+    const s = setup(WgEditor, 'one two three');
+    const before = s.doc();
+    toggleMarkRange(s.sug(), s.at(0, 4), s.at(0, 7), BOLD);
+    assert.deepEqual(s.runs(s.leaves()[0]).map(([t, m]) => [t, m]), [['one ', 0], ['two', BOLD], [' three', 0]]);
+    assert.deepEqual(s.cards(), [['t0', 1, 'bold null > 1']]);
+    const bold = s.doc();
+    assert.ok(rejectSuggestion(s.edit(), 't0'));
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), bold);
+    assert.ok(acceptSuggestion(s.edit(), 't0'));
+    assert.deepEqual(s.runs(s.leaves()[0]), [['one ', 0, {}], ['two', BOLD, {}], [' three', 0, {}]]);
+    s.editor.undo();
+    s.editor.undo();
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: rejecting gives mixed text back exactly, over several blocks and a table`, () => {
+    const s = setup(WgEditor, 'aaa bbb ccc\nddd\n\neee fff');
+    s.editor.insertTable(s.end(3), 1, 2, 0, 0);
+    insertText(s.edit(), s.at(4), s.at(4), 'cell');
+    s.editor.toggleMark(s.at(0, 4), s.at(0, 7), BOLD, true, 0, 0);
+    s.editor.toggleMark(s.at(0, 2), s.at(0, 5), SUP, true, 0, 0);
+    s.editor.setMarkAttr(s.at(0, 5), s.at(1, 2), 'color', 'red', 0, 0);
+    s.editor.setMarkAttr(s.at(3, 1), s.at(3, 3), 'link', 'https://a.example/x:y:z', 0, 0);
+    const before = s.doc();
+    const last = s.leaves().length - 1;
+    const range = () => [s.at(0, 1), s.end(last)];
+    toggleMarkRange(s.sug(), ...range(), BOLD);
+    setMarkAttrIn(s.sug(), ...range(), 'color', 'blue');
+    setMarkAttrIn(s.sug(), ...range(), 'link', 'https://b.example/');
+    toggleMarkRange(s.sug(), ...range(), SUB);
+    assert.deepEqual(s.cards().map((c) => c.slice(0, 2)), [['t0', 1]], 'four changes to one range are one suggestion');
+    assert.ok(rejectAll(s.edit()));
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.ok(acceptAll(s.edit()));
+    assert.deepEqual(s.cards(), []);
+    const all = s.leaves().flatMap((r, i) => s.runs(r).slice(i ? 0 : 1));
+    for (const run of all) assert.deepEqual(run.slice(1), [BOLD | SUB, { color: 'blue', link: 'https://b.example/' }]);
+  });
+
+  test(`${name}: a change back to what it was leaves no suggestion`, () => {
+    const s = setup(WgEditor, 'one two');
+    s.editor.setMarkAttr(s.at(0), s.at(0, 3), 'color', 'red', 0, 0);
+    const before = s.doc();
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
+    assert.deepEqual(s.doc(), before);
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'color', 'blue');
+    setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'color', 'red');
+    assert.deepEqual(s.cards(), [['t1', 1, 'color null > blue']]);
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'color', null);
+    assert.deepEqual(s.cards().map((c) => c.slice(2)), [['color red > null']]);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), SUP);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), SUB);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), SUB);
+    setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'color', 'red');
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: which changes share a suggestion`, () => {
+    const s = setup(WgEditor, 'one two three four');
+    s.editor.toggleMark(s.at(0, 4), s.at(0, 7), BOLD, true, 0, 0);
+    // "two" was bold before, and the range is one all the same.
+    toggleMarkRange(s.sug(), s.at(0), s.at(0, 13), BOLD);
+    toggleMarkRange(s.sug(), s.at(0), s.at(0, 13), ITALIC);
+    assert.deepEqual(s.cards(), [['t0', 1, 'bold null > 1', 'italic null > 1']]);
+    // Another range, inside it or beyond it, is another suggestion.
+    setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'color', 'red');
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'font', 'Georgia');
+    // And so is another author's change to the same one.
+    setMarkAttrIn(s.sug(2), s.at(0), s.at(0, 3), 'size', '20px');
+    const sorted = s.cards().sort((a, b) => a[0].localeCompare(b[0]));
+    assert.deepEqual(sorted.slice(1), [['t1', 1, 'color null > red'], ['t2', 1, 'font null > Georgia'], ['t3', 2, 'size null > 20px']]);
+    rejectSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.runs(s.leaves()[0]).map(([t, m]) => [t, m]), [['one', 0], [' ', 0], ['two', BOLD], [' three four', 0]]);
+    assert.equal(s.cards().length, 3);
+  });
+
+  test(`${name}: text the author suggested is formatted without another suggestion`, () => {
+    const s = setup(WgEditor, 'one two');
+    insertText(s.sug(), s.at(0, 3), s.at(0, 3), ' new');
+    toggleMarkRange(s.sug(), s.at(0, 4), s.at(0, 7), BOLD);
+    assert.deepEqual(s.cards(), [['t0', 1]]);
+    // For somebody else it is text like any other.
+    toggleMarkRange(s.sug(2), s.at(0, 4), s.at(0, 7), ITALIC);
+    assert.deepEqual(s.cards(), [['t0', 1], ['t1', 2, 'italic null > 1']]);
+    // Over both, only the text that was there is a suggestion.
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'color', 'red');
+    assert.deepEqual(s.cards().find(([id]) => id === 't2'), ['t2', 1, 'color null > red']);
+    assert.ok(!JSON.stringify(s.runs(s.leaves()[0]).filter(([t]) => ' new'.includes(t))).includes('was-color'));
+    rejectAll(s.edit());
+    assert.deepEqual(s.runs(s.leaves()[0]), [['one two', 0, {}]]);
+  });
+
+  test(`${name}: typing in reformatted text goes with it, and an armed format does not`, () => {
+    const s = setup(WgEditor, 'one two');
+    toggleMarkRange(s.sug(), s.at(0), s.at(0, 3), BOLD);
+    setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'color', 'red');
+    insertText(s.edit(2), s.at(0, 3), s.at(0, 3), 'X');
+    insertText(s.edit(2), s.at(0, 4), s.at(0, 4), 'Y', 0, { color: 'red' });
+    rejectSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.runs(s.leaves()[0]), [['oneX', 0, {}], ['Y', 0, { color: 'red' }], [' two', 0, {}]]);
+  });
+
+  test(`${name}: a link typed inside a relinked one has no record of it`, () => {
+    const s = setup(WgEditor, 'one');
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'link', 'https://a.example/');
+    insertLinkedText(s.edit(2), s.at(0, 1), 'X', 'https://b.example/');
+    rejectAll(s.edit());
+    assert.deepEqual(s.runs(s.leaves()[0]), [['o', 0, {}], ['X', 0, { link: 'https://b.example/' }], ['ne', 0, {}]]);
+  });
+
+  test(`${name}: formatting in edit mode settles what was suggested about that format`, () => {
+    const s = setup(WgEditor, 'one two');
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), SUP);
+    toggleMarkRange(s.edit(2), s.at(0), s.at(0, 3), BOLD);
+    assert.deepEqual(s.cards(), [['t0', 1, 'superscript null > 1', 'bold null > 1']]);
+    toggleMarkRange(s.edit(2), s.at(0), s.end(0), SUB);
+    clearInline(s.edit(2), s.at(0, 3), s.end(0));
+    assert.deepEqual(s.cards(), []);
+    assert.deepEqual(s.runs(s.leaves()[0]), [['one', SUB, {}], [' two', 0, {}]]);
+  });
+
+  test(`${name}: clearing the format of mixed text is one suggestion`, () => {
+    const s = setup(WgEditor, 'one two three');
+    s.editor.toggleMark(s.at(0), s.at(0, 3), BOLD, true, 0, 0);
+    s.editor.setMarkAttr(s.at(0, 4), s.at(0, 7), 'color', 'red', 0, 0);
+    const before = s.doc();
+    clearInline(s.sug(), s.at(0), s.end(0));
+    assert.deepEqual(s.cards(), [['t0', 1, 'bold 1 > null', 'color red > null']]);
+    assert.deepEqual(s.runs(s.leaves()[0]).map(([t, m, a]) => [t, m, a.color]), [['one', 0, undefined], [' ', 0, undefined], ['two', 0, undefined], [' three', 0, undefined]]);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: the index follows a change of marks`, () => {
+    const s = setup(WgEditor, 'one\ntwo\nthree');
+    const idx = new SuggestionIndex(s.editor, { pacer: NEVER });
+    idx.update();
+    toggleMarkRange(s.sug(), s.at(1), s.end(1), BOLD);
+    idx.update();
+    assert.deepEqual([...idx.suggestions.keys()], ['t0']);
+    insertText(s.edit(), s.at(0), s.at(0), 'xx');
+    idx.update();
+    assert.deepEqual(idx.entries, scanSuggestions(s.editor));
+    s.editor.toggleMark(s.at(1), s.end(1), BOLD, false, 0, 0);
+    idx.update();
+    assert.deepEqual(idx.entries, []);
+  });
+
+  test(`${name}: a paragraph made a centred heading is one suggestion, and goes back`, () => {
+    const s = setup(WgEditor, 'title\ntext');
+    s.editor.setBlockAttr(s.at(0), s.at(0), 'align', 'right', 0, 0);
+    const before = s.doc();
+    setKind(s.sug(), s.at(0, 2), s.at(0, 2), H1);
+    setAlignIn(s.sug(), s.at(0, 1), s.at(0, 1), 'center');
+    assert.deepEqual(s.cards(), [['t0', 1, 'kind 0 > 1', 'align right > center']]);
+    assert.deepEqual([s.leaves()[0].kind, s.leaves()[0].attrs.align], [H1, 'center']);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    acceptAll(s.edit());
+    assert.deepEqual([s.leaves()[0].kind, s.leaves()[0].attrs], [H1, { align: 'center' }]);
+    // Back to what it was, there is nothing left to answer.
+    setKind(s.sug(), s.at(1), s.at(1), QUOTE);
+    setKind(s.sug(), s.at(1), s.at(1), PARA);
+    assert.deepEqual(s.cards(), []);
+    assert.deepEqual(s.leaves()[1].attrs, {});
+  });
+
+  test(`${name}: a whole paragraph made bold and then a heading is one suggestion, a word in it another`, () => {
+    const s = setup(WgEditor, 'one two\nthree');
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
+    setKind(s.sug(), s.at(0), s.end(0), H1);
+    toggleMarkRange(s.sug(), s.at(0), s.end(0), ITALIC);
+    assert.equal(s.cards().length, 1);
+    toggleMarkRange(s.sug(), s.at(0), s.at(0, 3), SUB);
+    assert.deepEqual(s.cards().at(-1), ['t1', 1, 'sub null > 1']);
+    setAlignIn(s.sug(), s.at(1), s.at(1), 'center');
+    toggleMarkRange(s.sug(), s.at(1), s.at(1, 2), BOLD);
+    assert.deepEqual(s.cards().slice(-2).map((c) => c[0]), ['t2', 't3']);
+  });
+
+  test(`${name}: list changes over mixed blocks go back, numbering, ticks and indents with them`, () => {
+    const s = setup(WgEditor, 'a\nb\nc\nd\ne');
+    const kinds = [PARA, ORDERED, TASK, ORDERED, ORDERED];
+    kinds.forEach((k, i) => s.editor.setBlockKind(s.at(i), s.at(i), k, 0, 0));
+    s.editor.setBlockAttr(s.at(1), s.at(1), 'start', '4', 0, 0);
+    s.editor.setBlockAttr(s.at(2), s.at(2), 'checked', 'true', 0, 0);
+    s.editor.setBlockAttr(s.at(3), s.at(3), 'indent', '2', 0, 0);
+    const before = s.doc();
+    toggleList(s.sug(), s.at(0), s.end(3), BULLET);
+    assert.deepEqual(s.leaves().map((r) => r.kind), [BULLET, BULLET, BULLET, BULLET, ORDERED]);
+    assert.equal(s.cards().length, 1);
+    changeIndent(s.sug(), s.at(0), s.end(3), 1);
+    assert.equal(s.cards().length, 1);
+    const id = s.cards()[0][0];
+    rejectSuggestion(s.edit(), id);
+    assert.deepEqual(s.doc(), before);
+    toggleChecked(s.sug(), s.at(2));
+    assert.deepEqual(s.cards().map((c) => c.slice(2)), [['checked true > null']]);
+    toggleChecked(s.sug(), s.at(2));
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: an item that leaves a numbered list gives the one below its number back`, () => {
+    const s = setup(WgEditor, 'a\nb\nc');
+    s.editor.setBlockKind(s.at(0), s.at(2), ORDERED, 0, 0);
+    s.editor.setBlockAttr(s.at(0), s.at(0), 'start', '3', 0, 0);
+    const before = s.doc();
+    toggleList(s.sug(), s.at(0), s.at(0), ORDERED);
+    assert.equal(s.leaves()[1].attrs.start, '3');
+    toggleList(s.sug(), s.at(1), s.at(1), ORDERED);
+    assert.equal(s.cards().length, 2);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: Backspace and Enter that take a line out of a list are suggestions`, () => {
+    const s = setup(WgEditor, 'a\nb\n');
+    s.editor.setBlockKind(s.at(0), s.at(2), BULLET, 0, 0);
+    s.editor.setBlockAttr(s.at(1), s.at(1), 'indent', '1', 0, 0);
+    const before = s.doc();
+    deleteBackward(s.sug(), s.at(1));
+    deleteBackward(s.sug(), s.at(1));
+    assert.deepEqual([s.leaves()[1].kind, s.leaves()[1].attrs.indent], [PARA, undefined]);
+    splitBlock(s.sug(), s.at(2), s.at(2));
+    assert.equal(s.leaves()[2].kind, PARA);
+    assert.deepEqual(s.cards().map((c) => c.slice(2)), [['kind 9 > 0', 'indent 1 > null'], ['kind 9 > 0']]);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    // A line this author has just suggested leaves the list with no more ado.
+    splitBlock(s.sug(), s.end(0), s.end(0));
+    splitBlock(s.sug(), s.at(1), s.at(1));
+    assert.deepEqual([s.leaves()[1].kind, s.cards().length], [PARA, 1]);
+  });
+
+  test(`${name}: both halves of a paragraph split in two go back`, () => {
+    const s = setup(WgEditor, 'one two');
+    setKind(s.sug(), s.at(0), s.at(0), QUOTE);
+    setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
+    splitBlock(s.edit(2), s.at(0, 3), s.at(0, 3));
+    assert.equal(s.leaves().length, 2);
+    rejectAll(s.edit());
+    assert.deepEqual(s.leaves().map((r) => [r.kind, r.attrs]), [[PARA, {}], [PARA, {}]]);
+  });
+
+  test(`${name}: spacing, direction and indent of several paragraphs`, () => {
+    const s = setup(WgEditor, 'a\nb\nc');
+    s.editor.setBlockAttr(s.at(1), s.at(1), 'lineheight', '2', 0, 0);
+    s.editor.setBlockAttr(s.at(2), s.at(2), 'dir', 'rtl', 0, 0);
+    const before = s.doc();
+    const all = () => [s.at(0), s.end(2)];
+    for (const [key, value] of [['lineheight', '1.5'], ['spacebefore', '12'], ['spaceafter', '6'], ['dir', 'ltr']]) {
+      setBlockAttrIn(s.sug(), ...all(), key, value);
+    }
+    changeIndent(s.sug(), ...all(), 1);
+    assert.equal(s.cards().length, 1);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a format no block can have is no suggestion`, () => {
+    const s = setup(WgEditor, 'a');
+    setBlockAttrIn(s.sug(), s.at(0), s.at(0), 'align', 'sideways');
+    setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'size', 'huge');
+    assert.deepEqual(s.doc(), [[0, 0, 'a', {}, [['a', 0, {}]]]]);
+  });
+
+  test(`${name}: selected cells reformatted are one suggestion`, () => {
+    const s = setup(WgEditor, 'x\n');
+    s.editor.insertTable(s.end(1), 2, 2, 0, 0);
+    const cells = () => s.leaves().filter((r) => r.depth > 0);
+    for (let i = 0; i < 4; i++) insertText(s.edit(), cells()[i].start, cells()[i].start, `cell${i}`);
+    const before = s.doc();
+    const ranges = () => cells().slice(0, 3).map((r) => ({ from: r.start, to: r.start + r.len, whole: true }));
+    overRanges(s.sug(), ranges(), (c, from, to) => setMarkAttrIn(c, from, to, 'color', 'red'));
+    overRanges(s.sug(), ranges(), (c, from, to) => setAlignIn(c, from, to, 'center'));
+    assert.deepEqual(s.cards(), [['t0', 1, 'align null > center', 'color null > red']]);
+    overRanges(s.sug(), ranges().slice(0, 1), (c, from, to) => setMarkAttrIn(c, from, to, 'size', '20px'));
+    assert.equal(s.cards().length, 2);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a copy with every suggestion rejected has the formats from before`, () => {
+    const s = setup(WgEditor, 'one\ntwo');
+    const before = s.doc();
+    toggleMarkRange(s.sug(), s.at(0), s.end(1), BOLD);
+    setKind(s.sug(), s.at(1), s.at(1), H1);
+    const copy = rejectedCopy(s.editor);
+    assert.deepEqual(fetchRows(copy, 0, copy.blockCount()).map((r) => [r.kind, r.depth, r.text, r.attrs, s.runs(r)]), before);
+  });
+
+  test(`${name}: what the cards say`, () => {
+    const s = setup(WgEditor, 'one\ntwo');
+    const over = (fn, ...args) => fn(s.sug(), s.at(0), s.end(0), ...args);
+    over(toggleMarkRange, BOLD);
+    assert.deepEqual(say(s), ['Format: bold']);
+    over(toggleMarkRange, ITALIC);
+    over(setMarkAttrIn, 'color', '#cc0000');
+    over(setMarkAttrIn, 'size', '14pt');
+    over(setKind, H1);
+    over(setAlignIn, 'center');
+    assert.deepEqual(say(s), ['Format: heading 1, centered, bold, italic, text colour red, size 14 pt']);
+    acceptAll(s.edit());
+    over(clearInline);
+    over(setMarkAttrIn, 'link', 'https://a.example/');
+    over(toggleList, ORDERED);
+    over(setAlignIn, 'left');
+    over(changeIndent, 1);
+    assert.deepEqual(say(s), [
+      'Format: numbered list, more indent, align left, not bold, not italic, link to https://a.example/, automatic text colour, default size',
+    ]);
+    // What a block loses with its kind is not worth a word.
+    acceptAll(s.edit());
+    setBlockAttrIn(s.edit(), s.at(0), s.at(0), 'start', '7');
+    over(toggleList, ORDERED);
+    assert.deepEqual(say(s), ['Format: normal text']);
+  });
+}

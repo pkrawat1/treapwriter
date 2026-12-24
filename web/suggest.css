@@ -23,6 +23,12 @@
   text-decoration-line: underline line-through;
 }
 
+/* The text shows its new format, so the mark is a line of dots under it that
+   no format looks like. */
+.wg-dom span.wg-sug-format {
+  border-bottom: 2px dotted var(--wg-sug-color, #188038);
+}
+
 .wg-dom [data-sug].wg-sug-active {
   background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
 }
@@ -42,6 +48,11 @@
   width: 3px;
   border-radius: 2px;
   background: var(--wg-sug-color, #188038);
+}
+
+/* Clear of the bullet or number, which is in the list's padding. */
+.wg-dom li.wg-sug-block:not([data-kind='14'])::after {
+  inset-inline-start: calc(-14px - 1.6em);
 }
 
 /* The paragraph mark that a suggested Enter adds and a suggested merge takes
