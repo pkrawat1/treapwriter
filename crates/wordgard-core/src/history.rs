@@ -1192,12 +1192,7 @@ fn rebase_text(
             over.peers.extend(o.map(entry.step(), true).into_iter().map(Passing::from));
             continue;
         };
-        if !moved.is_empty() && !inserts(cs) {
-            let rewrites = cs.rewrites_in_deleted_images(o_cs);
-            let both = gone_with(cs, o_cs, &rewrites);
-            gone.extend(take_out(&mut moved, &both));
-            respace(&mut moved, &both, &rewrites);
-        }
+        less_moved(&mut moved, cs, o_cs, gone);
         let met = meet(cs, o_cs, &over.dead);
         if let Some(same) = &met.same {
             take_out(&mut moved, same);
@@ -1231,6 +1226,7 @@ fn rebase_text(
         parts.push_front((first, false));
         for (part, before) in parts {
             let Step::Replace(cs) = &entry else { break };
+            less_moved(&mut moved, cs, &part, gone);
             // `moved` counts in the entry's deleted text, which has to stay.
             let inside = if moved.is_empty() && !repair {
                 cs.inserts_inside_deletes(&part, &absent)
@@ -1271,6 +1267,19 @@ fn rebase_text(
         repair,
         takes_back: None,
     }
+}
+
+/// `other`, over the same document as `cs`, comes before it, and `moved` is what
+/// of the text `cs` deletes another entry puts back somewhere else. What `other`
+/// deletes of that goes to `gone`, and `moved` counts in the text left to `cs`.
+fn less_moved(moved: &mut Vec<Moved>, cs: &ChangeSet, other: &ChangeSet, gone: &mut Units) {
+    if moved.is_empty() || inserts(cs) {
+        return;
+    }
+    let rewrites = cs.rewrites_in_deleted_images(other);
+    let both = gone_with(cs, other, &rewrites);
+    gone.extend(take_out(moved, &both));
+    respace(moved, &both, &rewrites);
 }
 
 /// Take the block tokens out of `entries`, a group in replay order, that have

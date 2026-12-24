@@ -203,87 +203,104 @@ fn units(e: &Editor) -> Vec<u16> {
     e.text(0, e.len()).encode_utf16().collect()
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+/// The user's edits, the host's and a peer's as `(kind, place, span, token)`.
+/// Whatever one call changes, the feed's changes turn the text from before the
+/// call into the text after it, and `map_positions` puts every surviving unit
+/// where it really is.
+fn feed_accounts_for(ops: Vec<(u8, u16, usize, usize)>) -> Result<(), TestCaseError> {
+    let tokens = ["a", "\u{1F600}", "\n", "bc", "x\ny"];
+    let initial = "one\ntwo \u{1F680}\nthree";
+    let mut e = editor(initial);
+    let mut peer = editor(initial);
+    let mut server = CollabServer::new();
+    for (t, (kind, raw, span, token)) in ops.into_iter().enumerate() {
+        let seq = e.change_seq();
+        let old = units(&e);
+        let from = raw as usize % (e.len() + 1);
+        let to = (from + span).min(e.len());
+        let time = t as f64;
+        match kind {
+            0..=2 => drop(e.apply_edit(from, from, tokens[token], 1, time, None)),
+            3 => drop(e.apply_edit(from, to, "", 1, time, None)),
+            4 => drop(e.apply_edit(from, to, tokens[token], 1, time, None)),
+            5 => drop(e.undo()),
+            6 => drop(e.redo()),
+            7 => drop(e.insert_table(from, 2, 2, 1, time)),
+            8 => {
+                let table = e.blocks(0, e.block_count()).into_iter().find(|b| b.kind == TABLE);
+                if let Some(t) = table {
+                    match token {
+                        0 => drop(e.table_insert_row(t.pos, span, true, 1, time)),
+                        1 => drop(e.table_delete_row(t.pos, span, 1, time)),
+                        2 => drop(e.table_insert_column(t.pos, span, false, 1, time)),
+                        3 => drop(e.table_merge_cells(t.pos, 0, 0, 1, 1, 1, time)),
+                        _ => drop(e.table_delete(t.pos, 1, time)),
+                    }
+                }
+            }
+            9 => {
+                e.begin_untracked();
+                e.apply_edit(from, to, tokens[token], 1, time, None);
+                e.end_untracked();
+            }
+            _ => {
+                // The peer edits, and its batch reaches us through the
+                // server, rebased over whatever we have not sent.
+                let pf = raw as usize % (peer.len() + 1);
+                peer.apply_edit(pf, (pf + span).min(peer.len()), tokens[token], 2, time, None);
+                for _ in 0..4 {
+                    for batch in server.changes_since(peer.collab_version()) {
+                        let own = batch.author == 2;
+                        peer.collab_receive(batch, own, &[]);
+                    }
+                    match peer.collab_sendable() {
+                        Some(s) => drop(server.try_receive(s.version, s.batch)),
+                        None => break,
+                    }
+                }
+                for batch in server.changes_since(e.collab_version()) {
+                    let own = batch.author != 2;
+                    // One batch, one application: check each on its own.
+                    let (seq, old) = (e.change_seq(), units(&e));
+                    e.collab_receive(batch, own, &[]);
+                    prop_assert!(e.change_seq() <= seq + 1);
+                    check(&e, seq, &old, !own)?;
+                }
+                if kind == 11 {
+                    if let Some(s) = e.collab_sendable() {
+                        let _ = server.try_receive(s.version, s.batch);
+                    }
+                }
+                continue;
+            }
+        }
+        prop_assert!(e.change_seq() <= seq + 1, "one call made {} applications", e.change_seq() - seq);
+        check(&e, seq, &old, false)?;
+        prop_assert!(e.check_invariants());
+    }
+    Ok(())
+}
 
-    // Whatever one call changes, the feed's changes turn the text from
-    // before the call into the text after it, and `map_positions` puts
-    // every surviving unit where it really is.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases / 2))]
+
     #[test]
     fn the_feed_accounts_for_every_unit(
         ops in prop::collection::vec((0u8..12, any::<u16>(), 0usize..7, 0usize..5), 1..40),
     ) {
-        let tokens = ["a", "\u{1F600}", "\n", "bc", "x\ny"];
-        let initial = "one\ntwo \u{1F680}\nthree";
-        let mut e = editor(initial);
-        let mut peer = editor(initial);
-        let mut server = CollabServer::new();
-        for (t, (kind, raw, span, token)) in ops.into_iter().enumerate() {
-            let seq = e.change_seq();
-            let old = units(&e);
-            let from = raw as usize % (e.len() + 1);
-            let to = (from + span).min(e.len());
-            let time = t as f64;
-            match kind {
-                0..=2 => drop(e.apply_edit(from, from, tokens[token], 1, time, None)),
-                3 => drop(e.apply_edit(from, to, "", 1, time, None)),
-                4 => drop(e.apply_edit(from, to, tokens[token], 1, time, None)),
-                5 => drop(e.undo()),
-                6 => drop(e.redo()),
-                7 => drop(e.insert_table(from, 2, 2, 1, time)),
-                8 => {
-                    let table = e.blocks(0, e.block_count()).into_iter().find(|b| b.kind == TABLE);
-                    if let Some(t) = table {
-                        match token {
-                            0 => drop(e.table_insert_row(t.pos, span, true, 1, time)),
-                            1 => drop(e.table_delete_row(t.pos, span, 1, time)),
-                            2 => drop(e.table_insert_column(t.pos, span, false, 1, time)),
-                            3 => drop(e.table_merge_cells(t.pos, 0, 0, 1, 1, 1, time)),
-                            _ => drop(e.table_delete(t.pos, 1, time)),
-                        }
-                    }
-                }
-                9 => {
-                    e.begin_untracked();
-                    e.apply_edit(from, to, tokens[token], 1, time, None);
-                    e.end_untracked();
-                }
-                _ => {
-                    // The peer edits, and its batch reaches us through the
-                    // server, rebased over whatever we have not sent.
-                    let pf = raw as usize % (peer.len() + 1);
-                    peer.apply_edit(pf, (pf + span).min(peer.len()), tokens[token], 2, time, None);
-                    for _ in 0..4 {
-                        for batch in server.changes_since(peer.collab_version()) {
-                            let own = batch.author == 2;
-                            peer.collab_receive(batch, own, &[]);
-                        }
-                        match peer.collab_sendable() {
-                            Some(s) => drop(server.try_receive(s.version, s.batch)),
-                            None => break,
-                        }
-                    }
-                    for batch in server.changes_since(e.collab_version()) {
-                        let own = batch.author != 2;
-                        // One batch, one application: check each on its own.
-                        let (seq, old) = (e.change_seq(), units(&e));
-                        e.collab_receive(batch, own, &[]);
-                        prop_assert!(e.change_seq() <= seq + 1);
-                        check(&e, seq, &old, !own)?;
-                    }
-                    if kind == 11 {
-                        if let Some(s) = e.collab_sendable() {
-                            let _ = server.try_receive(s.version, s.batch);
-                        }
-                    }
-                    continue;
-                }
-            }
-            prop_assert!(e.change_seq() <= seq + 1, "one call made {} applications", e.change_seq() - seq);
-            check(&e, seq, &old, false)?;
-            prop_assert!(e.check_invariants());
-        }
+        feed_accounts_for(ops)?;
     }
+}
+
+/// The merge moves the smiley. With that gone, what the peer deletes of the
+/// block around it was taken for one half of the smiley in the undo of the
+/// merge, and the core ended with a panic.
+#[test]
+fn a_peers_delete_around_moved_text_that_the_host_deleted() {
+    let (host, merge) = ((9, 12, 5, 0), (8, 0, 0, 3));
+    let table = [(11, 0, 0, 0), (7, 10, 0, 0), (0, 11, 0, 1), merge, (11, 0, 0, 0)];
+    let around = [(10, 0, 1, 1), (10, 0, 0, 1), (8, 0, 0, 1), host, (10, 14, 1, 0)];
+    feed_accounts_for([table, around].concat()).unwrap();
 }
 
 fn check(e: &Editor, seq: u64, old: &[u16], remote: bool) -> Result<(), TestCaseError> {

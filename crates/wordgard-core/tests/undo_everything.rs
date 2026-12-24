@@ -337,6 +337,34 @@ fn there_and_back(table: bool, rounds: &[Round], turns: &[bool], apart: bool) ->
     Ok(())
 }
 
+fn letters_there_and_back(rounds: &[Round], turns: &[bool], apart: bool) -> Result<(), TestCaseError> {
+    let mut room = Room::new(true);
+    let before = letters(&room.people[0]);
+    room.all_edits(rounds);
+    let after = letters(&room.people[0]);
+    let mut turns = turns.iter().copied().cycle();
+    room.press_all(false, &mut turns, apart);
+    prop_assert_eq!(&letters(&room.people[0]), &before, "undone");
+    room.press_all(true, &mut turns, apart);
+    prop_assert_eq!(&letters(&room.people[0]), &after, "redone");
+    Ok(())
+}
+
+/// Both merge the same cells twice over. The text of one cell was not in it
+/// any more once all of that was undone and redone.
+#[test]
+fn merges_of_the_same_cells_keep_their_text() {
+    let (first, second, third) = (0, 21846, 43691);
+    let below = |cols| (Edit::Merge([32768; 2], cols), false);
+    let above = |cols, sent| (Edit::Merge([0; 2], cols), sent);
+    let rounds = [
+        [below([first, third]), below([second, third])],
+        [above([first, second], false), above([third, second], true)],
+        [(Edit::Delete(28494, 28494), false), (Edit::Merge([0, 32768], [second; 2]), true)],
+    ];
+    letters_there_and_back(&rounds, &[false], true).unwrap();
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(
@@ -370,15 +398,7 @@ proptest! {
         turns in turns(),
         apart in any::<bool>(),
     ) {
-        let mut room = Room::new(true);
-        let before = letters(&room.people[0]);
-        room.all_edits(&rounds);
-        let after = letters(&room.people[0]);
-        let mut turns = turns.iter().copied().cycle();
-        room.press_all(false, &mut turns, apart);
-        prop_assert_eq!(&letters(&room.people[0]), &before, "undone");
-        room.press_all(true, &mut turns, apart);
-        prop_assert_eq!(&letters(&room.people[0]), &after, "redone");
+        letters_there_and_back(&rounds, &turns, apart)?;
     }
 
     #[test]
