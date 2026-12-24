@@ -5,6 +5,15 @@ import { layoutCards } from './comments-core.js';
 
 const columns = new WeakMap();
 
+// Where cards that lie over the page go: below their text, or above it, or
+// at worst over it, but on screen while the text is.
+function topOver({ y, bottom, h }, lo, hi, gap) {
+  const below = bottom + gap;
+  if (below + h <= hi - gap || bottom < lo || y > hi) return below;
+  const above = y - gap - h;
+  return above >= lo + gap ? above : Math.max(lo + gap, hi - gap - h);
+}
+
 // A panel's part of the column beside `page`. `moved(tops)` is called when
 // what the other panel shows puts this one's cards elsewhere, `dropped()`
 // when the user picks a card there.
@@ -17,6 +26,7 @@ export class MarginCards {
     this._watch = null;
     this.items = [];
     this.pinned = null;
+    this.floating = null;
     this.tops = new Map();
     let column = columns.get(page);
     if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, floor: 0, pressed: false }));
@@ -61,6 +71,7 @@ export class MarginCards {
   // most half a `screen` below it.
   layout(items, pinned = null, screen = Infinity) {
     const { column } = this;
+    this.floating = null;
     column.reach = screen / 2;
     if (pinned !== null && pinned !== this.pinned) column.pinnedBy = this;
     this.items = items;
@@ -74,6 +85,32 @@ export class MarginCards {
     for (const part of this.column.parts) if (part !== this) part.dropped?.();
   }
 
+  // As layout(), where there is no room for a column: `item` ({ id, y, bottom,
+  // h }) is this panel's card in use, if any, and `lo` to `hi` the part of the
+  // page on screen. Text can have a comment and a suggestion, so the cards of
+  // two panels go one below the other.
+  float(item, lo, hi) {
+    this.clear();
+    this.floating = item ?? null;
+    if (!item) this.tops = new Map();
+    const on = this.column.parts.filter((p) => p.floating);
+    const { gap } = this;
+    const all = {
+      y: Math.min(...on.map((p) => p.floating.y)),
+      bottom: Math.max(...on.map((p) => p.floating.bottom)),
+      h: on.reduce((sum, p) => sum + p.floating.h + gap, -gap),
+    };
+    let top = topOver(all, lo, hi, gap);
+    for (const part of on) {
+      const { id, h } = part.floating;
+      const same = part.tops.get(id) === top;
+      part.tops = new Map([[id, top]]);
+      if (part !== this && !same) part.moved(part.tops);
+      top += h + gap;
+    }
+    return this.tops;
+  }
+
   // Keeps the top `px` of the column free of cards.
   setFloor(px) {
     if (px === this.column.floor) return;
@@ -83,6 +120,7 @@ export class MarginCards {
 
   // This panel's cards are not in the column.
   clear() {
+    this.floating = null;
     if (this.items.length || this.pinned !== null) this.layout([]);
   }
 
@@ -101,6 +139,7 @@ export class MarginCards {
     const all = parts.flatMap((p) => p.items.map((it) => ({ id: key(p, it.id), y: it.y, h: it.h, at: it.at })));
     const tops = layoutCards(all, { gap: this.gap, pinned: by ? key(by, by.pinned) : null, reach, floor });
     for (const part of parts) {
+      if (part.floating) continue;
       const next = new Map(part.items.map((it) => [it.id, tops.get(key(part, it.id))]));
       const same = next.size === part.tops.size && [...next].every(([id, top]) => part.tops.get(id) === top);
       part.tops = next;

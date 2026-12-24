@@ -54,15 +54,6 @@ function idsAtLeaf(leaf, off) {
   return [];
 }
 
-// Where a card that lies over the page goes: below its text, or above it, or
-// at worst over it, but on screen while the text is.
-function topOver({ y, bottom, h }, lo, hi) {
-  const below = bottom + GAP;
-  if (below + h <= hi - GAP || bottom < lo || y > hi) return below;
-  const above = y - GAP - h;
-  return above >= lo + GAP ? above : Math.max(lo + GAP, hi - GAP - h);
-}
-
 export class Comments {
   constructor({ store = new CommentStore(), user = { id: 'you', name: t('comments.you') } } = {}) {
     this.store = store;
@@ -517,7 +508,6 @@ export class Comments {
     this._margin.setFloor(resolvedCount && !over ? this.toggle.offsetHeight + GAP : 0);
     if (over) {
       items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
-      this._margin.clear();
     }
 
     // Build only the cards near the viewport. Heights of the rest are the
@@ -530,7 +520,7 @@ export class Comments {
     for (let pass = 0; pass < 3; pass++) {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
       tops = over
-        ? new Map(sized.map((it) => [it.id, topOver(it, lo + BAND, hi - BAND)]))
+        ? this._margin.float(sized[0], lo + BAND, hi - BAND)
         : this._margin.layout(sized, this.pending ? NEW_ID : this.active, shownPart.bottom - shownPart.top);
       let moved = false;
       const keep = new Set();

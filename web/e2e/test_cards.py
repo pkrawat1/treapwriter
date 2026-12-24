@@ -99,6 +99,44 @@ def undo_works_right_after_a_button_on_a_comment(ed):
 
 
 @test
+def cards_over_a_narrow_page_do_not_cover_each_other_and_stay_on_screen(ed):
+    fresh(ed, 'Title', *[f'Line {i} with a budget word' for i in range(14)], *['More'] * 30)
+    ed.page.set_viewport_size({'width': 390, 'height': 700})
+    boxes = """[...document.querySelectorAll('.wg-sug-card, .wg-comment-card')].map((c) => {
+      const r = c.getBoundingClientRect(), s = wg.view.scroller.getBoundingClientRect();
+      return [r.top, r.bottom, r.top >= s.top && r.bottom <= s.bottom];
+    }).sort((a, b) => a[0] - b[0])"""
+    pick(ed, 'Line 3', 'budget')
+    ed.press('Backspace')
+    pick(ed, 'Line 3', 'budget')
+    ed.js('wg.comments.beginComment()')
+    ed.type('Really?')
+    ed.press('Mod+Enter')
+    ed.caret('Title')
+    settle(ed)
+    eq(ed.js(boxes), [])
+    ed.caret('Line 3', 16)
+    settle(ed)
+    got = ed.js(boxes)
+    eq(len(got), 2, 'its comment and its suggestion')
+    assert got[0][1] <= got[1][0], f'one below the other: {got}'
+    pick(ed, 'Line 12', 'budget')
+    ed.press('Backspace')
+    ed.caret('Title')
+    ed.js("""(() => {
+      const mark = [...document.querySelectorAll('#editor del')].at(-1).getBoundingClientRect();
+      const { scroller } = wg.view;
+      scroller.scrollTop += mark.bottom - scroller.getBoundingClientRect().bottom + 70;
+    })()""")
+    settle(ed)
+    x, y = ed.js("(() => { const r = [...document.querySelectorAll('#editor del')].at(-1).getBoundingClientRect(); return [r.left + 9, r.top + 9]; })()")
+    ed.page.mouse.click(x, y)
+    settle(ed)
+    got = ed.js(boxes)
+    eq([on for _, _, on in got], [True], 'whole on screen, above its text when there is no room below')
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':

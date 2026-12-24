@@ -511,7 +511,6 @@ export class Suggestions {
     }
     const over = this._over();
     if (over) items = items.filter((it) => it.id === this.active);
-    if (over) this._margin.clear();
 
     const shown = view._viewport();
     const lo = shown.top - pageTop - BAND;
@@ -519,7 +518,7 @@ export class Suggestions {
     let tops = null;
     for (let pass = 0; pass < 3; pass++) {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
-      if (over) tops = new Map(sized.map((it) => [it.id, it.bottom + GAP]));
+      if (over) tops = this._margin.float(sized[0], lo + BAND, hi - BAND);
       else tops = this._margin.layout(sized, this.active, shown.bottom - shown.top);
       let moved = false;
       const keep = new Set();
