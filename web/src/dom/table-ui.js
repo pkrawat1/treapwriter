@@ -1,13 +1,16 @@
 // Row, column, merge and header controls for the table holding the
 // selection. The bar sits in the margin the stylesheet reserves above every
-// table, positioned from the table's offsetTop inside the same scrolling
-// page, so it moves with the table and never covers the text being edited.
+// table. When that is scrolled out of sight it stays at the top of what shows
+// of the table, or just under the row being edited when that row is there.
 // The same actions fill the right-click menu (table-menu.js); the bar also
 // owns column resizing (table-resize.js).
 import { tableActions } from './table-actions.js';
 import { TableMenu } from './table-menu.js';
 import { ColumnResizer } from './table-resize.js';
+import { shownBox, keepPlaced } from './place.js';
 import { t } from './phrases.js';
+
+const GAP = 4;
 
 export class TableToolbar {
   constructor(view, page) {
@@ -43,7 +46,13 @@ export class TableToolbar {
       this.buttons.set(a.id, b);
       this.el.appendChild(b);
     }
-    page.appendChild(this.el);
+    // As tall as the table and the bar over it. The bar sticks inside, which
+    // the browser does without the lag of a scroll handler.
+    this.track = doc.createElement('div');
+    this.track.className = 'wg-table-track';
+    this.track.append(this.el);
+    page.append(this.track);
+    keepPlaced(this.el, () => this._place(), this.signal);
     this.el.addEventListener('scroll', () => this._showMore(), { signal: this.signal });
     // A plain mouse wheel only goes up and down, and the bar has no scrollbar.
     this.el.addEventListener('wheel', (e) => {
@@ -82,7 +91,7 @@ export class TableToolbar {
   destroy() {
     this.detach();
     this._abort.abort();
-    for (const el of [this.el, this.menu.el, this.resizer.handle]) el.remove();
+    for (const el of [this.track, this.menu.el, this.resizer.handle]) el.remove();
   }
 
   _close() {
@@ -111,14 +120,47 @@ export class TableToolbar {
       b.disabled = Boolean(a.disabled);
       if ('checked' in a) b.setAttribute('aria-pressed', String(a.checked));
     }
-    const table = at.table.el;
-    const pageBox = this.page.getBoundingClientRect();
-    const box = table.getBoundingClientRect();
+    this.table = at.table.el;
     this.el.hidden = false;
-    const top = box.top - pageBox.top - this.el.offsetHeight - 4;
-    this.el.style.top = `${Math.round(top)}px`;
-    this.el.style.left = `${Math.round(box.left - pageBox.left)}px`;
+    this._place();
     this._showMore();
+  }
+
+  _place() {
+    if (!this.table?.isConnected) return;
+    const pageBox = this.page.getBoundingClientRect();
+    const box = this.table.getBoundingClientRect();
+    const height = this.el.offsetHeight;
+    const top = box.top - height - GAP;
+    const { style } = this.track;
+    style.top = `${Math.round(top - pageBox.top)}px`;
+    style.left = `${Math.round(box.left - pageBox.left)}px`;
+    style.height = `${Math.round(box.bottom - top)}px`;
+    const seen = shownBox(this.page);
+    const stuck = Math.min(seen.top + GAP, box.bottom - height);
+    let at = Math.max(top, stuck);
+    if (at > top) at = this._clearOfText(at, height, seen.bottom);
+    // Sticking needs a box of ours that scrolls. In an editor that grows with
+    // its text the host's page scrolls.
+    const { scroller } = this.view;
+    const sticks = at === stuck && scroller?.contains(this.page) && scroller.scrollHeight > scroller.clientHeight + 1;
+    this.el.style.position = at === top || sticks ? '' : 'absolute';
+    this.el.style.top = this.el.style.position ? `${Math.round(at - top)}px` : '';
+  }
+
+  // Where a bar `height` tall goes instead of `at`, if there it would cover
+  // the row being edited: under that row, or under the caret's line in a row
+  // that reaches the `bottom` of the window.
+  _clearOfText(at, height, bottom) {
+    const { view } = this;
+    const leaf = view._leafRowAt(view.sel.head);
+    const row = leaf?.el?.closest('tr')?.getBoundingClientRect();
+    const covers = (r) => r && r.top < at + height && r.bottom > at;
+    const under = (r) => r.bottom + GAP;
+    if (!covers(row)) return at;
+    if (under(row) + height <= bottom) return under(row);
+    const caret = view._caretRect(leaf, view.sel.head) ?? leaf.el.getBoundingClientRect();
+    return covers(caret) ? under(caret) : at;
   }
 
   // Names the ends that have buttons past them, which the stylesheet fades.

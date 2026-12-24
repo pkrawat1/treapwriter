@@ -283,5 +283,65 @@ def a_comment_in_a_narrow_column_keeps_its_buttons(ed):
     fits(ed, '.wg-comment-card:has(.wg-cc-head)')
 
 
+ROWS = ''.join(f'<tr><td>r{r}a</td><td>r{r}b</td></tr>' for r in range(40))
+TALL = '<br>'.join(f'line {i}' for i in range(60))
+# Where the table bar is: whether all of it shows, below the toolbar and over
+# the table, and how much of the row holding the caret it covers.
+BAR = """() => {
+  const bar = document.querySelector('.wg-table-toolbar:not([hidden])').getBoundingClientRect();
+  const { view, ui } = wg;
+  const leaf = view._leafRowAt(view.sel.head);
+  const row = leaf.el.closest('tr').getBoundingClientRect();
+  const table = leaf.el.closest('table').getBoundingClientRect();
+  const top = Math.max(0, ui.scroller.getBoundingClientRect().top);
+  const over = (r) => Math.max(0, Math.min(bar.bottom, r.bottom) - Math.max(bar.top, r.top));
+  const line = view._caretRect(leaf, view.sel.head);
+  return { shows: bar.top >= top && bar.bottom <= innerHeight, beside: bar.bottom <= table.bottom + bar.height + 8, row: over(row), line: over(line) };
+}"""
+
+
+def caret_at(ed, text):
+    ed.js('(text) => { const l = wg.view.leaves.find((x) => x.text.includes(text)); wg.view.focus(); wg.view.setCaret(l.start + l.text.indexOf(text)); }', text)
+    ed.page.wait_for_timeout(60)
+
+
+@test
+def the_table_bar_stays_in_reach_beside_a_tall_table(ed):
+    open_page(ed)
+    ed.page.set_viewport_size({'width': 800, 'height': 600})
+    # In an editor that scrolls, and in one that grows and has the page scroll.
+    for css in ('#host { width: 700px; height: 500px; }', '#host { width: 700px; height: auto; }'):
+        ed.page.add_style_tag(content=css)
+        mount(ed, f"doc: {{ html: '<p>above</p><table>{ROWS}</table><p>below</p>' }}")
+        caret_at(ed, 'r20a')
+        eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, css)
+        # The row being edited goes up behind where the bar was.
+        row = "[...document.querySelectorAll('tr')][20].getBoundingClientRect()"
+        top = ed.js('Math.max(0, wg.ui.scroller.getBoundingClientRect().top)')
+        for gone in (60, 25, 10, 0, -10, -25, -40, -200):
+            by = ed.js(f'{row}.top') - top - gone
+            ed.js("""(by) => {
+              for (const el of [wg.ui.scroller, document.scrollingElement]) if (el.scrollHeight > el.clientHeight + 1) { el.scrollTop += by; break; }
+            }""", by)
+            ed.page.wait_for_timeout(60)
+            eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, (css, gone))
+        # Coming from below, line by line.
+        caret_at(ed, 'r30a')
+        for _ in range(28):
+            ed.press('ArrowUp')
+        ed.page.wait_for_timeout(60)
+        eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, css)
+        # A row taller than the window leaves no other place: not over the line.
+        ed.js('wg.destroy()')
+        mount(ed, f"doc: {{ html: '<table><tr><td>{TALL}</td></tr></table><p>below</p>' }}")
+        caret_at(ed, 'line 40')
+        for _ in range(30):
+            ed.press('ArrowUp')
+            ed.page.wait_for_timeout(20)
+            at = ed.js(BAR)
+            eq((at['shows'], at['line']), (True, 0), (css, ed.sel()))
+        ed.js('wg.destroy()')
+
+
 if __name__ == '__main__':
     run()
