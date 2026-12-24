@@ -58,7 +58,20 @@ const SYMBOLS = {
 // repeated letters or Roman numerals, with what may close them.
 const TYPED_MARKER = /^\t(?:[•◦▪■□◆◇⁃–✓●○‣-]|\(?(\d{1,4}|([a-z])\2{0,2}|[ivxlc]{1,7})[.)]?)\t/i;
 
-export class DocxError extends Error {}
+// A file that cannot be opened. `why` is what the File menu tells who picked
+// it (see WHY in index.js).
+export class FileError extends Error {
+  constructor(message, { why, cause } = {}) {
+    super(message, { cause });
+    this.why = why;
+  }
+}
+
+export class DocxError extends FileError {
+  constructor(message, { why = 'badDocx', cause } = {}) {
+    super(message, { why, cause });
+  }
+}
 
 const isOn = (node, name) => {
   const el = child(node, name);
@@ -1034,7 +1047,7 @@ function fieldLink(code) {
 async function readPart(zip, name) {
   if (!name || !zip.has(name)) return null;
   const bytes = await zip.read(name, MAX_PART_BYTES);
-  if (!bytes) throw new DocxError(`${name} is too large`);
+  if (!bytes) throw new DocxError(`${name} is too large`, { why: 'tooLarge' });
   return parseXml(decodeXml(bytes));
 }
 
@@ -1122,7 +1135,7 @@ async function readDocx(bytes, { uploadImage, authorId }) {
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
   const root = await readPart(zip, main);
   const body = child(child(root, 'document'), 'body');
-  if (!body) throw new DocxError('no document in the file');
+  if (!body) throw new DocxError('no document in the file', { why: 'notWord' });
   const folder = main.slice(0, main.lastIndexOf('/') + 1);
   const rels = readRels(await readPart(zip, `${folder}_rels/${main.slice(folder.length)}.rels`), folder);
   const styles = new Styles(await readPart(zip, targetOf(rels, 'styles') ?? `${folder}styles.xml`));
@@ -1152,7 +1165,12 @@ async function readDocx(bytes, { uploadImage, authorId }) {
 // change gets, or null for one made up for that name. Throws a DocxError for
 // a file it cannot read.
 export async function docxToIR(bytes, { uploadImage = null, authorId = null } = {}) {
-  if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
+  if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
+  // Word keeps a document with a password in the container of its old .doc, so
+  // from here the two are the same.
+  if ([0xd0, 0xcf, 0x11, 0xe0].every((b, i) => bytes[i] === b)) throw new DocxError('an OLE container', { why: 'oldWord' });
+  if (!bytes.length) throw new DocxError('an empty file', { why: 'empty' });
+  if (!(bytes[0] === 0x50 && bytes[1] === 0x4b)) throw new DocxError('not a ZIP file', { why: 'notWord' });
   try {
     return await readDocx(bytes, { uploadImage, authorId });
   } catch (err) {

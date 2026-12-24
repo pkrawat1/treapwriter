@@ -8,7 +8,7 @@ import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
 import { documentIR, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
-import { DocxError } from './docx-import.js';
+import { FileError } from './docx-import.js';
 import { givenName, isImported } from '../colors.js';
 import { PrintPrep } from './print.js';
 import { popupMenu } from '../dom/popup-menu.js';
@@ -73,6 +73,12 @@ function uploaderOf(view) {
   return plugin ? (file) => plugin.uploadImage(file) : null;
 }
 
+// What to say of a file that cannot be opened, by a FileError's `why`.
+const WHY = {
+  badDocx: 'export.badDocx', oldWord: 'export.oldWord', notWord: 'export.notWord', tooLarge: 'export.tooLarge',
+  encoding: 'export.encoding', empty: 'export.empty',
+};
+
 export function attachExport(getView, button, fileInput, { authors = null } = {}) {
   const view = () => getView();
   const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : givenName(id));
@@ -110,16 +116,16 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       if (view().readOnly) return false;
       const ext = extensionOf(file.name);
       if (!IMPORT_EXTENSIONS.includes(ext)) {
-        notify(t('export.cannotOpen', ext || t('export.unknownType')));
+        notify(ext ? t('export.cannotOpen', ext) : t('export.noType'));
         return false;
       }
       let read;
       try {
         read = await importFileToIR(file, { uploadImage: uploaderOf(view()), authorId });
       } catch (err) {
-        if (!(err instanceof DocxError)) throw err;
+        if (!(err instanceof FileError)) throw err;
         console.warn(`${file.name}:`, err);
-        notify(t('export.badDocx'));
+        notify(t(WHY[err.why]));
         return false;
       }
       // The view can have been locked while the file was read.

@@ -10,7 +10,7 @@ import { ModelIndex } from '../dom/model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
 import { markdownToHtml } from './md-import.js';
-import { docxToIR, DocxError, MAX_DOCX_BYTES } from './docx-import.js';
+import { docxToIR, DocxError, FileError, MAX_DOCX_BYTES } from './docx-import.js';
 
 // The whole document as clipboard IR, the shape every exporter reads. The
 // clipboard reader keeps an image only when its address is safe to paste
@@ -63,12 +63,42 @@ export function importTextToIR(name, text, parse) {
   throw new Error(`Unsupported file type: .${ext || '?'}`);
 }
 
+const decode = (bytes, encoding, fatal = false) => new TextDecoder(encoding, { fatal }).decode(bytes);
+
+// The text of a file, which does not say what encoding it is in unless it is
+// HTML or starts with a byte order mark. What is not UTF-8 is most often from
+// an older Windows program, in the encoding of western Europe. There an
+// accented letter is the exception, and in any other nearly every letter is.
+export function decodeText(bytes, name = '') {
+  const [a, b] = bytes;
+  if (a === 0xff && b === 0xfe) return decode(bytes, 'utf-16le');
+  if (a === 0xfe && b === 0xff) return decode(bytes, 'utf-16be');
+  if (/\.html?$/i.test(name)) {
+    const label = /<meta\b[^>]*charset\s*=\s*["']?([\w:-]+)/i.exec(decode(bytes.subarray(0, 4096), 'latin1'))?.[1];
+    try {
+      if (label && !/^utf-?16/i.test(label)) return decode(bytes, label);
+    } catch {
+      // Not the name of an encoding.
+    }
+  }
+  if (!bytes.includes(0)) {
+    try {
+      return decode(bytes, 'utf-8', true);
+    } catch {
+      const high = bytes.reduce((n, c) => n + (c > 0x7f), 0);
+      const undefinedByte = [0x81, 0x8d, 0x8f, 0x90, 0x9d].some((c) => bytes.includes(c));
+      if (!undefinedByte && high < bytes.length / 3) return decode(bytes, 'windows-1252');
+    }
+  }
+  throw new FileError('no known encoding', { why: 'encoding' });
+}
+
 // A File to { ir, skipped }: any type above, `skipped` as docxToIR gives it.
 // `uploadImage` is for the pictures stored in a .docx; the other types only
 // ever name an address. `authorId(name)` says whose a .docx's tracked change is.
 export async function importFileToIR(file, { parse, uploadImage, authorId } = {}) {
-  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, await file.text(), parse), skipped: new Map() };
-  if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large');
+  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map() };
+  if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId });
 }
 

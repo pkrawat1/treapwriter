@@ -176,6 +176,43 @@ def unsupported_file_is_refused_with_a_notice(ed):
     eq(ed.leaves(), before)
 
 
+@test
+def a_file_that_is_not_what_its_name_says_is_refused_with_the_reason(ed):
+    ed.open()
+    before = ed.leaves()
+    sheet = io.BytesIO()
+    with zipfile.ZipFile(sheet, 'w') as z:
+        z.writestr('xl/workbook.xml', '<x/>')
+    for name, data, why in [
+        ('locked.docx', b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + bytes(600), 'has a password or is in the old .doc format'),
+        ('scan.docx', b'%PDF-1.7 ' + b'x' * 100, 'not a Word document'),
+        ('sheet.docx', sheet.getvalue(), 'not a Word document'),
+        ('blank.docx', b'', 'nothing to import'),
+        ('japanese.txt', 'こんにちは世界'.encode('shift_jis'), 'Save it as UTF-8'),
+        ('program.txt', bytes(range(256)), 'Save it as UTF-8'),
+        ('letter.doc', b'\xd0\xcf', '.docx'),
+        ('letter', b'text', 'no type in its name'),
+    ]:
+        ed.js("document.querySelector('.wg-toast').textContent = ''")
+        pick_file(ed, 'Open file', name, data, 'application/octet-stream')
+        ed.page.wait_for_function("document.querySelector('.wg-toast').textContent")
+        assert why in ed.js("document.querySelector('.wg-toast').textContent"), (name, ed.js("document.querySelector('.wg-toast').textContent"))
+        eq(ed.leaves(), before, name)
+
+
+@test
+def text_in_an_older_encoding_opens_with_its_letters(ed):
+    ed.open()
+    for name, data in [
+        ('a.txt', 'Où est le café déjà vu ? Première ligne'.encode('cp1252')),
+        ('b.html', '<meta http-equiv="Content-Type" content="text/html; charset=windows-1251"><p>Привет, мир</p>'.encode('cp1251')),
+        ('c.txt', 'Größe 12 €'.encode('utf-16')),
+    ]:
+        want = {'a.txt': 'Où est le café déjà vu ? Première ligne', 'b.html': 'Привет, мир', 'c.txt': 'Größe 12 €'}[name]
+        pick_file(ed, 'Open file', name, data, 'application/octet-stream')
+        ed.page.wait_for_function('(t) => wg.view.leaves[0].text === t', arg=want)
+
+
 def fixture(name):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'test', 'fixtures', name), 'rb') as f:
         return f.read()
