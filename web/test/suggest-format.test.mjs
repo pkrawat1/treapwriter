@@ -527,6 +527,17 @@ for (const { name, WgEditor } of backends) {
 
   const CAT = '![a cat](https://a.example/c.png)';
 
+  test(`${name}: an Enter in front of an image, taken back, leaves the card for its size`, () => {
+    const s = setup(WgEditor, 'one\n![a cat](https://a.example/c.png)\nthree');
+    const image = () => s.leaves().find((r) => r.atom);
+    splitBlock(s.sug(1), image().start, image().start);
+    changeImage(s.sug(2), image(), { width: 300 });
+    deleteBackward(s.sug(1), image().start);
+    assert.deepEqual(say(s), ['Format: image 300 px wide']);
+    rejectAll(s.edit());
+    assert.deepEqual(s.leaves().map((r) => r.text), ['one', '![a cat](https://a.example/c.png)', 'three']);
+  });
+
   test(`${name}: the size and the alt text of an image are one suggestion, which goes either way`, () => {
     const s = setup(WgEditor, `one\n${CAT}\ntwo`);
     const before = s.doc();

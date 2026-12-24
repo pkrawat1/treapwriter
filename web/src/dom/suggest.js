@@ -240,9 +240,12 @@ export function takeBreakAfterTable(ctx, pos, id) {
 
 // Merges `row` into `prev` by deleting exactly the boundary between the two,
 // so two people resolving the same suggestion make one join. The upper block
-// keeps its kind and attributes.
+// keeps its kind and attributes, unless it is a blank line above an image:
+// what an image was before someone resized it is on its own block.
 function mergeUp(ctx, prev, row) {
-  commands.internals.replace(ctx, endOf(prev), row.start, '');
+  const { replace, applyEdits, dropUpTo } = commands.internals;
+  if (row.atom && !prev.len) applyEdits(ctx, [dropUpTo(ctx.index, prev, row)]);
+  else replace(ctx, endOf(prev), row.start, '');
   if (row.len) setBlockSugs(ctx, prev.start, joinedSugs(prev, row));
   return row.start - endOf(prev);
 }
