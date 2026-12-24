@@ -157,9 +157,11 @@ function strikeLines(ctx, from, to, pos, { mine, strike, remove }) {
 
 // Marks the cells of the new row `r` as the columns they are in are marked.
 export function carryColumns(ctx, open, r) {
-  const cells = partsAt(ctx.editor, open).cells.filter((c) => c.colspan === 1);
+  const all = partsAt(ctx.editor, open).cells;
+  const ragged = raggedRows(all);
+  const cells = all.filter((c) => c.colspan === 1);
   for (const op of ['ins', 'del']) {
-    const value = new Map(cells.filter((c) => c.attrs[op]).map((c) => [c.col, c.attrs[op]]));
+    const value = new Map(cells.filter((c) => c.attrs[op] && !ragged.has(c.row)).map((c) => [c.col, c.attrs[op]]));
     for (const cell of cells) if (cell.row === r && value.has(cell.col) && !cell.attrs[op]) setPart(ctx, cell, op, value.get(cell.col));
   }
 }
@@ -241,14 +243,22 @@ export function columnsOf(editor, entries) {
   return Math.max(...rows.values());
 }
 
+// The rows with a cell that a repair put in at the end, for want of one in a
+// column that came in as they did. Their cells after the gap are not in the
+// columns they were made in, so these rows say nothing about a column. The
+// core's table_delete_cells knows them too.
+const raggedRows = (cells) => new Set(cells.filter((c) => c.attrs.filler).map((c) => c.row));
+
 // Of the cells `marked`, those that make up columns. A cell that was marked
 // and has been merged with one beside it since is wider than its column, and
 // taking it out would take the other column too.
 function wholeColumns(cells, marked) {
-  const alone = (list) => new Set(list.filter((c) => c.colspan === 1).map((c) => c.col));
+  const ragged = raggedRows(cells);
+  const alone = (list) => new Set(list.filter((c) => c.colspan === 1 && !ragged.has(c.row)).map((c) => c.col));
   const yes = alone(marked);
   const no = alone(cells.filter((c) => !marked.includes(c)));
   return marked.filter((cell) => {
+    if (ragged.has(cell.row)) return cell.colspan === 1;
     for (let c = cell.col; c < cell.col + cell.colspan; c++) if (!yes.has(c) && no.has(c)) return false;
     return true;
   });
