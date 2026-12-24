@@ -286,6 +286,54 @@ fn a_delete_stands_beside_an_undo_that_did_not_know_of_it() {
 /// A delete across paragraphs and one inside them: the joined text parts again
 /// around what is back already.
 #[test]
+fn text_two_people_deleted_is_back_once_all_have_undone_everything() {
+    type Case = (&'static str, fn(&mut Room));
+    let cases: [Case; 3] = [
+        ("abcd\nefgh\nijkl", |room| {
+            room.delete(0, "d");
+            room.delete(1, "d");
+            room.sync(0);
+            room.undo_unsent(0);
+            room.sync(1);
+            // The end of the line that the letter was in.
+            room.edit(1, 4, 5, "");
+            room.delete(2, "b");
+        }),
+        ("abcd\nefgh\nijkl", |room| {
+            // All of the last line, with one and the letter alone.
+            room.edit(1, 17, 18, "");
+            room.sync(1);
+            room.delete(0, "l");
+            room.sync(0);
+            room.undo_unsent(1);
+            room.sync(1);
+            room.sync(2);
+            room.edit(2, 11, 12, "");
+        }),
+        ("the cat\nate the\nhat", |room| {
+            room.edit(2, 8, 9, "");
+            room.delete(0, " c");
+            room.delete(1, "c");
+            room.sync(0);
+            room.sync(1);
+            room.undo_unsent(0);
+            room.edit(1, 3, 4, "");
+        }),
+    ];
+    for (text, edits) in cases {
+        let mut room = Room::new(3, text);
+        let start = room.doc();
+        edits(&mut room);
+        room.settle(&[]);
+        while room.people.iter().any(Editor::can_undo) {
+            room.people.iter_mut().for_each(|e| while e.undo().is_some() {});
+            room.settle(&[]);
+        }
+        assert_eq!(room.doc(), start);
+    }
+}
+
+#[test]
 fn a_join_undone_around_text_that_is_back_already() {
     for order in ORDERS {
         let mut room = Room::new(2, "abcd\nefgh\nijkl");

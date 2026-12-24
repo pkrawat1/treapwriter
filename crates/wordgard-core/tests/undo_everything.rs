@@ -68,7 +68,7 @@ fn selected(e: &Editor, from: usize, to: usize) -> Vec<(usize, usize)> {
 }
 
 struct Room {
-    people: [Editor; 2],
+    people: Vec<Editor>,
     server: CollabServer,
     time: f64,
     /// Whether the second person's client is one that does not say which edits
@@ -82,13 +82,17 @@ fn author(i: usize) -> AuthorId {
 
 impl Room {
     fn new(table: bool) -> Self {
+        Room::of(2, table)
+    }
+
+    fn of(people: usize, table: bool) -> Self {
         let person = || {
             let mut e = Editor::new();
             e.load(if table { "abcd\n\nefgh" } else { "abcd\nefgh\nijkl" }, 99);
             e
         };
         let mut room = Room {
-            people: [person(), person()],
+            people: (0..people).map(|_| person()).collect(),
             server: CollabServer::new(),
             time: 0.0,
             silent: false,
@@ -127,11 +131,13 @@ impl Room {
     }
 
     fn settle(&mut self) {
-        for i in [0, 1, 0, 1] {
+        for i in (0..self.people.len()).cycle().take(2 * self.people.len()) {
             self.send(i);
         }
-        let [a, b] = &self.people;
-        assert_eq!(page(a), page(b), "the copies differ");
+        let a = &self.people[0];
+        for b in &self.people[1..] {
+            assert_eq!(page(a), page(b), "the copies differ");
+        }
         assert!(a.check_invariants() && a.tables_valid(), "{}", page(a).0);
     }
 
@@ -249,6 +255,42 @@ fn turns() -> impl Strategy<Value = Vec<bool>> {
 }
 
 /// All of it undone, redone and undone and redone once more.
+/// What one of three people does, and who of them is in touch right after.
+#[derive(Clone, Debug)]
+enum Press {
+    Edit(Edit),
+    Undo,
+    Redo,
+}
+
+fn presses() -> impl Strategy<Value = Vec<(usize, Press, [bool; 3])>> {
+    let edit = || prop_oneof![3 => delete(), 1 => merge()].prop_map(Press::Edit);
+    let press = prop_oneof![3 => edit(), 2 => Just(Press::Undo), 1 => Just(Press::Redo)];
+    let in_touch = [(); 3].map(|_| prop::bool::weighted(0.3));
+    prop::collection::vec((0usize..3, press, in_touch), 1..30)
+}
+
+/// The letters once everyone has undone all they can, whoever is out of touch
+/// when. Each has to be there, and once.
+fn letters_with_all_undone(table: bool, presses: &[(usize, Press, [bool; 3])]) -> (Vec<char>, Vec<char>) {
+    let mut room = Room::of(3, table);
+    let before = letters(&room.people[0]);
+    for (i, press, in_touch) in presses {
+        match press {
+            Press::Edit(edit) => room.edit(*i, edit),
+            Press::Undo => drop(room.people[*i].undo()),
+            Press::Redo => drop(room.people[*i].redo()),
+        }
+        (0..3).filter(|&i| in_touch[i]).for_each(|i| room.send(i));
+    }
+    room.settle();
+    while room.people.iter().any(Editor::can_undo) {
+        room.people.iter_mut().for_each(|e| while e.undo().is_some() {});
+        room.settle();
+    }
+    (letters(&room.people[0]), before)
+}
+
 fn there_and_back(table: bool, rounds: &[Round], turns: &[bool], apart: bool) -> Result<(), TestCaseError> {
     let mut room = Room::new(table);
     let before = page(&room.people[0]);
@@ -306,6 +348,12 @@ proptest! {
         prop_assert_eq!(&letters(&room.people[0]), &before, "undone");
         room.press_all(true, &mut turns, apart);
         prop_assert_eq!(&letters(&room.people[0]), &after, "redone");
+    }
+
+    #[test]
+    fn no_letter_is_lost_or_there_twice(table in any::<bool>(), presses in presses()) {
+        let (after, before) = letters_with_all_undone(table, &presses);
+        prop_assert_eq!(after, before);
     }
 
     /// Beside a client that does not say what its undos are about the copies

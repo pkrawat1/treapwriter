@@ -44,7 +44,7 @@ pub(crate) struct Content {
 
 impl Content {
     /// Put `with` in place of `len` units at `at`.
-    fn splice(&mut self, at: usize, len: usize, with: &Content) {
+    pub fn splice(&mut self, at: usize, len: usize, with: &Content) {
         let end = at + len;
         self.text.splice(at..end, with.text.iter().copied());
         let old = std::mem::take(&mut self.runs);
@@ -253,9 +253,6 @@ pub(crate) struct Past {
 pub(crate) struct Before {
     pub from: usize,
     pub to: usize,
-    /// Whether a peer's delete stands that found its text gone. Some of what is
-    /// not there now may be its author's to put back.
-    pub unsure: bool,
     /// In turn: the place in the stretch, how much goes, and the event that
     /// has what comes back.
     back: Vec<(usize, usize, usize)>,
@@ -558,7 +555,6 @@ impl Past {
         // Whether all, and whether some, of what they are about stands.
         let (mut all_stand, mut some_stand) = (true, false);
         let mut edits = false;
-        let mut unsure = false;
         for (i, e) in self.events.iter().enumerate().rev() {
             let grown = e.old.text.len() as isize - e.new as isize;
             let shift = |p: usize| (p as isize + grown) as usize;
@@ -577,7 +573,6 @@ impl Past {
                 // That text may be back by now, and looks as the edit has it.
                 return Walk::None;
             }
-            unsure = unsure || e.at.is_none() && *e.role == Role::Edit && standing.stands(e.id);
             if let Some(at) = e.at {
                 let end = at + e.new;
                 let edit = *e.role == Role::Edit;
@@ -655,7 +650,7 @@ impl Past {
                     *e.role == Role::Repair
                         || passed.iter().filter_map(|r| r.of()).any(|of| e.is_about(of))
                 });
-                let before = Before { from: now_from, to: now_to, unsure, back };
+                let before = Before { from: now_from, to: now_to, back };
                 return Walk::Found(before, reach.unwrap_or((now_from, now_to)));
             }
         }

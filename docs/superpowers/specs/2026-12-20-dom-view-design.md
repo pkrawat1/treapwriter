@@ -134,12 +134,18 @@ merges or two deletes across line ends share cells and lines, and the halves lef
 to each side need not add up. So every undo and redo says which edits it is about,
 and a client keeps its last 4,096 changes with what each took away. After an undo
 or redo it looks for the last time the same edits stood there and puts back what
-differs, as part of that undo or redo. An edit that others' undos left with
+differs, as part of that undo or redo. Letters only change places then, as moves
+that a peer's delete follows. It never adds one, as whoever deleted it still has
+an entry that does, and only a redo may take one away, as nothing would bring back
+what an undo took once every edit is undone. An edit that others' undos left with
 nothing to do stays on the stack, and a press passes it by unless there is
 something to put back. Beside a client on older code, which does not say what its
 undo is about, only the names apply. When people have two or more overlapping
 merges and deletes each, about one run in several thousand still ends with an
-extra empty cell, two cells' text in one, or a lost cell span. No text is lost.
+extra empty cell, two cells' text in one, or a lost cell span. When three people
+delete across lines, undo and redo while out of touch, about one run in 200 ends
+with a line break too many or too few, or with letters in another order. Every
+letter is there, and once.
 
 An image on its way to the host's storage is a placeholder in the document,
 and only the view that uploads it can swap it. That view takes it out when it

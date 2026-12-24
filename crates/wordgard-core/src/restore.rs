@@ -5,13 +5,16 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::past::{Before, Content, Own, Role, What};
+use crate::past::{is_token, Before, Content, Own, Role, What};
+use crate::rebase::Moved;
 
 /// Longest text put right, so that an undo of a change all over a long document
 /// does not compare all of it.
 const MAX_TEXT: usize = 1 << 18;
 /// Most cells of the table that compares two texts.
 const MAX_COMPARED: usize = 1 << 21;
+/// Most stretches of text moved to put one right.
+const MAX_MOVED: usize = 256;
 
 /// The last are steps that an undo or redo is about to be made of, so that there
 /// is something left of them.
@@ -118,7 +121,7 @@ impl Editor {
             return Vec::new();
         };
         self.past.paid(role);
-        let Some((now, then)) = self.differs(&before, on_top) else {
+        let Some((now, then)) = self.differs(&before, replayed, on_top) else {
             return Vec::new();
         };
         let grown = then.text.len() as isize - now.text.len() as isize;
@@ -134,14 +137,18 @@ impl Editor {
     }
 
     /// The text of `before` as it is and as it was, if it is to be put right.
-    fn differs(&self, before: &Before, on_top: bool) -> Option<(Content, Content)> {
+    fn differs(&self, before: &Before, replayed: Replayed, on_top: bool) -> Option<(Content, Content)> {
         if before.to > self.doc.len() || before.to - before.from > MAX_TEXT {
             return None;
         }
         let now = self.content(before.from, before.to);
         let then = self.past.content(before, &now);
-        // Without an entry to give it back, no text may go.
-        let allowed = (on_top || !loses_text(&now, &then)) && !(before.unsure && loses_text(&then, &now));
+        // Letters only change places. One that is missing has an entry of its own
+        // to come back with, and would be there twice then. One that an undo took
+        // away would come back with a redo only, and be gone with every edit
+        // undone. What a redo takes away, the entry on top gives back.
+        let may_go = on_top && replayed == Replayed::Redo;
+        let allowed = (may_go || !loses_text(&now, &then)) && !loses_text(&then, &now);
         let differs = now != then && allowed && self.has_room_for(before.from, &now, &then);
         differs.then_some((now, then))
     }
@@ -154,7 +161,7 @@ impl Editor {
         let role = self.role_for(of, replayed);
         let own = OwnSteps(&self.collab, &self.history, of);
         let before = self.past.same_edits(&role, &own);
-        before.is_some_and(|b| self.differs(&b, true).is_some())
+        before.is_some_and(|b| self.differs(&b, replayed, true).is_some())
     }
 
     pub(super) fn emptied_has_more(&self, replayed: Replayed) -> bool {
@@ -180,7 +187,7 @@ impl Editor {
         let mut steps = Vec::new();
         let mut entries = Vec::new();
         let (author, time) = (self.local_author, self.last_time);
-        if let Some(mut cs) = difference(from, now, then, self.doc.len()) {
+        for (mut cs, moved) in self.text_changes(from, now, then) {
             let step = Step::Replace(cs.clone());
             let next = self.collab.next_step();
             let worn = match replayed {
@@ -190,11 +197,13 @@ impl Editor {
             entries.extend(worn.into_iter().map(|s| Entry::restoring(s, next)));
             let serial = self.collab.next_replace_serial();
             self.collab.name_deleted(&mut cs);
+            cs.names.back = self.collab.moved_names(&moved);
+            moved.iter().for_each(|half| self.collab.note_moved(serial, half.clone()));
             let applied = self.apply_change(&cs, author, true);
             self.push_log_replace(&applied, author, time);
             let mut back = applied.invert();
             back.fill_insert_author(author);
-            entries.push(Entry::new(Step::Replace(back), Some(serial), Vec::new()));
+            entries.push(Entry::new(Step::Replace(back), Some(serial), moved));
             self.collab.unconfirmed.push(Step::Replace(applied.clone()));
             steps.push(Step::Replace(applied));
         }
@@ -221,6 +230,48 @@ impl Editor {
             steps.push(step);
         }
         (steps, entries)
+    }
+
+    /// The changes that make `now`, the text at `from`, into the text of `then`,
+    /// and what of each one's text another of them moves.
+    ///
+    /// The first takes out the letters that `then` has somewhere else, and the
+    /// last ones put them in there by the names they were taken by. So whoever
+    /// deletes one of them meanwhile, or has and undoes it later, still means the
+    /// same letter.
+    fn text_changes(&mut self, from: usize, now: &Content, then: &Content) -> Vec<(ChangeSet, Vec<Moved>)> {
+        let Some(runs) = moved_runs(now, then) else { return Vec::new() };
+        let mut len = self.doc.len();
+        let mut out = Vec::new();
+        let mut at = 0;
+        let mut halves = Vec::new();
+        for r in &runs {
+            halves.push(Moved { id: self.history.next_move(), unit: 0, at, len: r.len });
+            at += r.len;
+        }
+        if at > 0 {
+            out.push((taking(from, &runs, len), halves.clone()));
+            len -= at;
+        }
+        let mut placed: Vec<(&Run, &Moved)> = runs.iter().zip(&halves).collect();
+        placed.sort_by_key(|(r, _)| r.to);
+        let (mut now, mut rest) = (now.clone(), then.clone());
+        runs.iter().rev().for_each(|r| now.splice(r.from, r.len, &Content::default()));
+        placed.iter().rev().for_each(|(r, _)| rest.splice(r.to, r.len, &Content::default()));
+        out.extend(difference(from, &now, &rest, len).map(|cs| (cs, Vec::new())));
+        len = len + rest.text.len() - now.text.len();
+        for (r, half) in placed {
+            let to = r.to + r.len;
+            let mut sections = Vec::new();
+            push_kept(&mut sections, from + r.to);
+            let text = String::from_utf16_lossy(&then.text[r.to..to]);
+            push_replace(&mut sections, 0, &text, Some(authors_in(&then.runs, r.to, to)));
+            push_kept(&mut sections, len - from - r.to);
+            let put = ChangeSet { sections, names: Default::default() };
+            out.push((put, vec![Moved { at: 0, ..half.clone() }]));
+            len += r.len;
+        }
+        out
     }
 
     /// The steps that make the block that opens at `open` into `block`.
@@ -281,7 +332,7 @@ fn style_differences(from: usize, there: &[StyledRun], want: &[StyledRun], out: 
 fn loses_text(now: &Content, then: &Content) -> bool {
     let letters = |c: &Content| {
         let text = String::from_utf16_lossy(&c.text);
-        let mut letters: Vec<char> = text.chars().filter(|&c| !crate::past::is_token(c)).collect();
+        let mut letters: Vec<char> = text.chars().filter(|&c| !is_token(c)).collect();
         letters.sort_unstable();
         letters
     };
@@ -289,52 +340,122 @@ fn loses_text(now: &Content, then: &Content) -> bool {
     letters(now).into_iter().any(|c| !there.any(|t| t == c))
 }
 
+/// Letters at `from` of one text and at `to` of another.
+struct Run {
+    from: usize,
+    to: usize,
+    len: usize,
+}
+
+/// The letters of `now` that `then` has somewhere else, in the order of `now`.
+/// `None` if they are in too many pieces.
+fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
+    let (old, new) = (glyphs(now), glyphs(then));
+    let mut free: Vec<bool> = old.iter().map(|g| !is_token(g.1.c)).collect();
+    let mut wanted: Vec<bool> = new.iter().map(|g| !is_token(g.1.c)).collect();
+    for (i, j) in kept(&old, &new) {
+        (free[i], wanted[j]) = (false, false);
+    }
+    let mut runs = Vec::new();
+    let mut j = 0;
+    while j < new.len() {
+        let same = |i: usize, j: usize| {
+            free.get(i) == Some(&true) && wanted.get(j) == Some(&true) && old[i].1 == new[j].1
+        };
+        let run = |i: usize| (0..).take_while(|n| same(i + n, j + n)).count();
+        let starts = (0..old.len()).filter(|&i| wanted[j] && same(i, j));
+        let Some((n, i)) = starts.map(|i| (run(i), i)).max_by_key(|&(n, i)| (n, std::cmp::Reverse(i))) else {
+            j += 1;
+            continue;
+        };
+        if runs.len() == MAX_MOVED {
+            return None;
+        }
+        free[i..i + n].fill(false);
+        let last = &old[i + n - 1];
+        runs.push(Run { from: old[i].0, to: new[j].0, len: last.0 + last.1.c.len_utf16() - old[i].0 });
+        j += n;
+    }
+    runs.sort_by_key(|r| r.from);
+    Some(runs)
+}
+
+/// The change to a document of `len` units that takes out `runs`, which count
+/// from `from`.
+fn taking(from: usize, runs: &[Run], len: usize) -> ChangeSet {
+    let mut sections = Vec::new();
+    let mut at = 0;
+    for r in runs {
+        push_kept(&mut sections, from + r.from - at);
+        push_replace(&mut sections, r.len, "", None);
+        at = from + r.from + r.len;
+    }
+    push_kept(&mut sections, len - at);
+    ChangeSet { sections, names: Default::default() }
+}
+
+fn push_kept(sections: &mut Vec<Section>, len: usize) {
+    if len > 0 {
+        sections.push(Section::Retain(len));
+    }
+}
+
+fn push_replace(sections: &mut Vec<Section>, gone: usize, insert: &str, spans: Option<Vec<(usize, AuthorId)>>) {
+    if let (Some(Section::Replace { del_len_u16, .. }), "") = (sections.last_mut(), insert) {
+        *del_len_u16 += gone;
+        return;
+    }
+    sections.push(Section::Replace {
+        insert: insert.to_string(),
+        ins_len_u16: insert.encode_utf16().count(),
+        deleted: String::new(),
+        del_len_u16: gone,
+        deleted_spans: Vec::new(),
+        insert_spans: spans,
+    });
+}
+
 /// The change to a document of `len` units that makes `now`, the text at
 /// `from`, into the text of `then`. `None` if they have the same.
 fn difference(from: usize, now: &Content, then: &Content, len: usize) -> Option<ChangeSet> {
     let (old, new) = (glyphs(now), glyphs(then));
-    let same = |a: &(usize, Glyph), b: &(usize, Glyph)| a.1 == b.1;
-    let start = old.iter().zip(&new).take_while(|(a, b)| same(a, b)).count();
-    let rest = old.len().min(new.len()) - start;
-    let end = old.iter().rev().zip(new.iter().rev()).take(rest).take_while(|(a, b)| same(a, b)).count();
-    let (old_end, new_end) = (old.len() - end, new.len() - end);
-    if start == old_end && start == new_end {
+    let mut pairs = kept(&old, &new);
+    if pairs.len() == old.len() && pairs.len() == new.len() {
         return None;
     }
-    let mut pairs = in_common(&old[start..old_end], &new[start..new_end]);
-    pairs.iter_mut().for_each(|p| *p = (p.0 + start, p.1 + start));
-    pairs.push((old_end, new_end));
-
+    pairs.push((old.len(), new.len()));
     let place = |glyphs: &[(usize, Glyph)], i: usize, all: usize| glyphs.get(i).map_or(all, |g| g.0);
     let mut sections = Vec::new();
-    let mut kept = from + place(&old, start, now.text.len());
-    let (mut i, mut j) = (start, start);
+    let mut stays = from;
+    let (mut i, mut j) = (0, 0);
     for (a, b) in pairs {
         if i < a || j < b {
             let (s, e) = (place(&old, i, now.text.len()), place(&old, a, now.text.len()));
             let (p, q) = (place(&new, j, then.text.len()), place(&new, b, then.text.len()));
-            if kept > 0 {
-                sections.push(Section::Retain(std::mem::take(&mut kept)));
-            }
-            sections.push(Section::Replace {
-                insert: String::from_utf16_lossy(&then.text[p..q]),
-                ins_len_u16: q - p,
-                deleted: String::new(),
-                del_len_u16: e - s,
-                deleted_spans: Vec::new(),
-                insert_spans: (p < q).then(|| authors_in(&then.runs, p, q)),
-            });
+            push_kept(&mut sections, std::mem::take(&mut stays));
+            let spans = (p < q).then(|| authors_in(&then.runs, p, q));
+            push_replace(&mut sections, e - s, &String::from_utf16_lossy(&then.text[p..q]), spans);
         }
-        if a < old_end {
-            kept += old[a].1.c.len_utf16();
-        }
+        stays += old.get(a).map_or(0, |g| g.1.c.len_utf16());
         (i, j) = (a + 1, b + 1);
     }
-    kept += len - from - place(&old, old_end, now.text.len());
-    if kept > 0 {
-        sections.push(Section::Retain(kept));
-    }
+    push_kept(&mut sections, stays + len - from - now.text.len());
     Some(ChangeSet { sections, names: Default::default() })
+}
+
+/// The characters of `old` that stay as those of `new`, by their places in the
+/// lists.
+fn kept(old: &[(usize, Glyph)], new: &[(usize, Glyph)]) -> Vec<(usize, usize)> {
+    let same = |a: &(usize, Glyph), b: &(usize, Glyph)| a.1 == b.1;
+    let start = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let rest = old.len().min(new.len()) - start;
+    let end = old.iter().rev().zip(new.iter().rev()).take(rest).take_while(|(a, b)| same(a, b)).count();
+    let (old_end, new_end) = (old.len() - end, new.len() - end);
+    let between = in_common(&old[start..old_end], &new[start..new_end]);
+    let mut out: Vec<_> = (0..start).map(|i| (i, i)).collect();
+    out.extend(between.into_iter().map(|p| (p.0 + start, p.1 + start)));
+    out.extend((0..end).map(|i| (old_end + i, new_end + i)));
+    out
 }
 
 /// Each character with its place.
@@ -377,7 +498,7 @@ fn in_common(a: &[(usize, Glyph)], b: &[(usize, Glyph)]) -> Vec<(usize, usize)> 
     if n == 0 || m == 0 || n.saturating_mul(m) > MAX_COMPARED {
         return Vec::new();
     }
-    let worth = |g: &Glyph| if crate::past::is_token(g.c) { 1u32 } else { 16 };
+    let worth = |g: &Glyph| if is_token(g.c) { 1u32 } else { 16 };
     let at = |i: usize, j: usize| i * (m + 1) + j;
     // The most worth that the rest from here on can have in common.
     let mut best = vec![0u32; (n + 1) * (m + 1)];

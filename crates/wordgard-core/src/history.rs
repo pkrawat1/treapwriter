@@ -450,12 +450,17 @@ impl History {
         self.push_item(Entry::new(s, Some(link), Vec::new()).taking_back(next, next + 1));
     }
 
+    /// What to call the next text to be moved.
+    pub fn next_move(&mut self) -> u64 {
+        self.next_move += 1;
+        self.next_move - 1
+    }
+
     /// Note that the open group's step linked to `taken` deleted `len` units
     /// at `at` of its text which the one linked to `put` inserted elsewhere,
     /// as its whole text. Returns what to call each half to the peers' side.
     pub fn note_move(&mut self, taken: u64, at: usize, put: u64, len: usize) -> [(u64, Moved); 2] {
-        let id = self.next_move;
-        self.next_move += 1;
+        let id = self.next_move();
         let halves = [(taken, at), (put, 0)].map(|(link, at)| {
             (
                 link,
