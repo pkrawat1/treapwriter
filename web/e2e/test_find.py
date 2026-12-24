@@ -324,7 +324,8 @@ def finds_and_scrolls_to_a_match_in_an_unrendered_block(ed):
     info = ed.js("""(() => {
       for (let idx = 150000; idx < 150200; idx++) {
         const t = wg.editor.blocks(idx, idx + 1)[0].text;
-        if (t.length > 60) return { idx, phrase: t.slice(10, 58) };
+        // The sample's one long line of code is there thousands of times.
+        if (t.length > 60 && !t.startsWith('class Node')) return { idx, phrase: t.slice(10, 58) };
       }
     })()""")
     assert ed.js('(i) => !wg.view.leaves.some((l) => l.idx === i)', info['idx']), 'the block starts out unrendered'
@@ -348,6 +349,40 @@ def finds_and_scrolls_to_a_match_in_an_unrendered_block(ed):
     eq(len(shown), 1)
     eq(shown[0].lower(), info['phrase'].lower())
     return {'matches': n, 'search_ms': round(ed.js('wg.find.stats.lastSearchMs'), 1)}
+
+
+@test(backends=['wasm'])
+def a_search_made_again_still_brings_the_match_into_view(ed):
+    load_big(ed)
+    # A peer's edit, or the end of the read for suggestions, searches again.
+    # Here that comes while the first search waits, and while it scrolls.
+    for idx, again in ((150000, 'find._timer'), (60000, 'find._unrevealed && !find._timer && !find._run')):
+        phrase = ed.js("""(from) => {
+          for (let idx = from; ; idx++) {
+            const t = wg.editor.blocks(idx, idx + 1)[0].text;
+            if (t.length > 60 && !t.startsWith('class Node')) return t.slice(10, 58);
+          }
+        }""", idx)
+        open_find(ed)
+        ed.js("""([phrase, when]) => new Promise((done) => {
+          const { find } = wg, ready = new Function('find', `return ${when}`);
+          find.input.value = phrase;
+          find.input.dispatchEvent(new Event('input', { bubbles: true }));
+          const wait = () => {
+            if (!ready(find)) return void requestAnimationFrame(wait);
+            find._onDocChange();
+            done();
+          };
+          wait();
+        })""", [phrase, again])
+        ed.page.wait_for_function("""() => {
+          const { find } = wg;
+          if (!find.res || find._stale || find._run || find.index < 0) return false;
+          const q = wg.view.highlights.rangeOf(find.res.starts[find.index], find.res.ends[find.index])?.getClientRects()[0];
+          const b = document.getElementById('scroller').getBoundingClientRect();
+          return Boolean(q) && q.top >= b.top && q.bottom <= b.bottom;
+        }""", timeout=8000)
+        eq([s.lower() for s in highlighted(ed, 'find-current')], [phrase.lower()])
 
 
 @test(backends=['wasm'])

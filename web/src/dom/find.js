@@ -90,6 +90,10 @@ export class FindBar {
     this._timer = 0;
     this._notice = '';
     this._revealToken = 0;
+    // Set from a search or a step that asks to show its match until the match
+    // is in view. A search that only follows a change to the document takes
+    // the place of the one before it, and has to show the match for it.
+    this._unrevealed = false;
     this._hooks = [];
     this._layer = null;
     ensureStyle(this.doc);
@@ -371,6 +375,7 @@ export class FindBar {
     this._run?.cancel();
     this._run = null;
     this._revealToken++;
+    this._unrevealed = false;
   }
 
   // Typing in a 10 MB document waits for a pause before it searches again.
@@ -378,7 +383,11 @@ export class FindBar {
     clearTimeout(this._timer);
     this._run?.cancel();
     this._run = null;
-    if (opts.reveal) this._owed = 0;
+    if (opts.reveal) {
+      this._owed = 0;
+      this._revealToken++;
+      this._unrevealed = true;
+    }
     const big = (this.view?.editor.len() ?? 0) > BIG_DOC_LEN;
     if (!big) {
       this._runSearch(opts);
@@ -415,6 +424,7 @@ export class FindBar {
 
   _runSearch({ reveal = false } = {}) {
     if (!this.view) return;
+    if (reveal) this._unrevealed = true;
     clearTimeout(this._timer);
     this._run?.cancel();
     this._run = null;
@@ -449,7 +459,8 @@ export class FindBar {
       }
       this._updateLabel();
       this._paint();
-      if (reveal && this.index >= 0) this._reveal(this.index);
+      if (this.index < 0) this._unrevealed = false;
+      else if (this._unrevealed) this._reveal(this.index);
     });
     if (!run.finished) {
       this._run = run;
@@ -626,6 +637,7 @@ export class FindBar {
     const view = this.view;
     const sc = view?.scroller;
     if (!sc || !this.res) return;
+    this._unrevealed = true;
     const { starts, ends } = this.res;
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -639,12 +651,16 @@ export class FindBar {
         // there counts as hidden.
         const margin = 48;
         const head = Math.max(margin, this.el.getBoundingClientRect().bottom - box.top + 8);
-        if (rect.top >= box.top + head && rect.bottom <= box.bottom - margin) return;
+        if (rect.top >= box.top + head && rect.bottom <= box.bottom - margin) {
+          this._unrevealed = false;
+          return;
+        }
         const before = sc.scrollTop;
         sc.scrollTop += (rect.top + rect.bottom - (box.top + head) - box.bottom) / 2;
         if (sc.scrollTop === before) {
           // An editor that grows with its text has the page scroll instead.
           view._scrollIntoView({ top: rect.top - head, bottom: rect.bottom + margin });
+          this._unrevealed = false;
           return;
         }
       } else {
@@ -657,5 +673,6 @@ export class FindBar {
       await frame();
       await frame();
     }
+    if (token === this._revealToken) this._unrevealed = false;
   }
 }
