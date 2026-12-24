@@ -1,0 +1,291 @@
+// Suggested changes to the shape of a table (suggest-tables.js): what is
+// stored, what a card says, and what accepting and rejecting leave.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { backends } from './dom-backends.mjs';
+import { ModelIndex, fetchRows, runsFromSpans, TABLE, ROW, CELL } from '../src/dom/model.js';
+import { insertText, insertTableAt, deleteRange } from '../src/dom/commands.js';
+import { changeTable } from '../src/dom/table-commands.js';
+import {
+  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, parseSuggestion,
+} from '../src/dom/suggest.js';
+import { describeSuggestion } from '../src/dom/suggest-ui.js';
+import { NEVER } from '../src/dom/sliced.js';
+
+const LETTERS = 'abcdefgh';
+
+// 'above', a table of `rows` by `cols` that says a1 a2 / b1 b2 ..., 'below'.
+export function setup(WgEditor, rows = 3, cols = 2) {
+  const editor = new WgEditor();
+  editor.load('above\nbelow', 0);
+  const index = new ModelIndex(editor);
+  let ids = 0;
+  let time = 1000;
+  const edit = (who = 1) => {
+    const t = time++;
+    return { editor, index, author: who, now: () => t };
+  };
+  const sug = (who = 1) => {
+    const ctx = edit(who);
+    return { ...ctx, suggest: { author: who, time: ctx.now(), newId: () => `t${ids++}` } };
+  };
+  insertTableAt(edit(), index.firstLeaf().start, rows, cols);
+  const grid = () => {
+    const open = fetchRows(editor, 0, editor.blockCount()).find((r) => r.kind === TABLE);
+    return open && editor.tableAt(index.nextLeaf(open).start);
+  };
+  const pos = (r, c) => grid().cells.find((x) => r >= x.row && r < x.row + x.rowspan && c >= x.col && c < x.col + x.colspan).pos;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) insertText(edit(), pos(r, c), pos(r, c), `${LETTERS[r]}${c + 1}`);
+  editor.clearHistory?.();
+  const run = (ctx, op, from, to = from, cross = 0) => changeTable(ctx, op, grid().cells[0].pos, from, to, cross);
+  const all = () => fetchRows(editor, 0, editor.blockCount());
+  // Everything a user could see: every entry with its attributes and runs.
+  const doc = () => all().map((r) => [
+    r.kind, r.depth, r.leaf ? r.text : '', r.attrs, r.leaf ? runsFromSpans(r.text, r.spans).map((x) => [x.text, x.marks, x.attrs ?? {}]) : [],
+  ]);
+  // The rows of the table as text, '+t0|a1|a2' for a row suggestion t0 added
+  // and '-t0|...' for one it would take out, and likewise for a cell.
+  const mark = (attrs) => ['ins', 'del'].map((op) => (attrs[op] ? `${op === 'ins' ? '+' : '-'}${parseSuggestion(attrs[op]).id}` : '')).join('');
+  const show = () => {
+    const out = [];
+    for (const r of all()) {
+      if (r.kind === TABLE) out.push(mark(r.attrs));
+      else if (r.kind === ROW) out.push(mark(r.attrs));
+      else if (r.kind === CELL) out[out.length - 1] += `|${mark(r.attrs)}`;
+      else if (r.depth > 0) out[out.length - 1] += r.text;
+    }
+    return out.slice(1);
+  };
+  const say = () => [...summarize(scanSuggestions(editor)).values()].map(describeSuggestion);
+  const texts = () => all().filter((r) => r.leaf).map((r) => r.text);
+  return { editor, index, edit, sug, grid, pos, run, doc, show, say, texts, all };
+}
+
+for (const { name, WgEditor } of backends) {
+  const merges = WgEditor === backends.at(-1).WgEditor && name !== 'mock';
+
+  test(`${name}: a row inserted in suggest mode is there, marked, and goes when it is rejected`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    const { caret } = s.run(s.sug(), 'insertRow', 1, 1, 1);
+    assert.deepEqual(s.show(), ['|a1|a2', '+t0||', '|b1|b2', '|c1|c2']);
+    assert.equal(caret, s.pos(1, 1), 'the caret is in the new row, in its column');
+    assert.deepEqual(s.say(), ['Add row']);
+    const suggested = s.doc();
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['|a1|a2', '||', '|b1|b2', '|c1|c2']);
+    assert.equal(scanSuggestions(s.editor).length, 0);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested, 'one undo step');
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a row deleted in suggest mode stays, struck, until that is accepted`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    const at = s.pos(0, 0);
+    assert.deepEqual(s.run(s.sug(), 'deleteRow', 1), { caret: at, keep: true });
+    assert.deepEqual(s.show(), ['|a1|a2', '-t0|b1|b2', '|c1|c2']);
+    assert.deepEqual(s.say(), ['Remove row']);
+    assert.equal(s.run(s.sug(2), 'deleteRow', 1), null, 'a struck row is as good as gone');
+    const suggested = s.doc();
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['|a1|a2', '|c1|c2']);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+  });
+
+  test(`${name}: rows side by side make one suggestion, others one each`, () => {
+    const s = setup(WgEditor, 4);
+    s.run(s.sug(), 'deleteRow', 1, 2);
+    assert.deepEqual(s.show(), ['|a1|a2', '-t0|b1|b2', '-t0|c1|c2', '|d1|d2']);
+    assert.deepEqual(s.say(), ['Remove 2 rows']);
+    s.run(s.sug(), 'insertRow', 4);
+    s.run(s.sug(), 'insertRow', 5);
+    s.run(s.sug(), 'insertRow', 0);
+    assert.deepEqual(s.show(), ['+t2||', '|a1|a2', '-t0|b1|b2', '-t0|c1|c2', '|d1|d2', '+t1||', '+t1||']);
+    assert.deepEqual(s.say(), ['Add row', 'Remove 2 rows', 'Add 2 rows']);
+    // Another person's is another suggestion, and each is answered by itself.
+    s.run(s.sug(2), 'insertRow', 6);
+    acceptSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.show(), ['+t2||', '|a1|a2', '|d1|d2', '+t1||', '+t3||', '+t1||']);
+    rejectSuggestion(s.edit(), 't1');
+    assert.deepEqual(s.show(), ['+t2||', '|a1|a2', '|d1|d2', '+t3||']);
+    rejectAll(s.edit());
+    assert.deepEqual(s.show(), ['|a1|a2', '|d1|d2']);
+  });
+
+  test(`${name}: what the author types in a suggested row is part of it, and what someone else types goes with it`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    s.run(s.sug(), 'insertRow', 3);
+    insertText(s.sug(), s.pos(3, 0), s.pos(3, 0), 'new');
+    insertText(s.sug(2), s.pos(3, 1), s.pos(3, 1), 'theirs');
+    insertText(s.sug(), s.pos(2, 1), s.pos(2, 1), 'x');
+    assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|xc2', '+t0|new|theirs']);
+    assert.deepEqual(s.say(), ['Add \u201cx\u201d', 'Add row\nAdd \u201cnew\u201d', 'Add \u201ctheirs\u201d']);
+    const suggested = s.doc();
+    acceptSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.say(), ['Add \u201cx\u201d', 'Add \u201ctheirs\u201d']);
+    assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|xc2', '|new|theirs']);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    rejectSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.say(), ['Add \u201cx\u201d']);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a row the author suggested adding really goes, whatever is in it`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    s.run(s.sug(), 'insertRow', 1);
+    insertText(s.sug(), s.pos(1, 0), s.pos(1, 0), 'new');
+    const { caret, keep } = s.run(s.sug(), 'deleteRow', 1);
+    assert.equal(keep, undefined);
+    assert.equal(caret, s.pos(1, 0));
+    assert.deepEqual(s.doc(), before);
+    // Of several, theirs is struck.
+    s.run(s.sug(), 'insertRow', 1);
+    s.run(s.sug(2), 'deleteRow', 1, 2);
+    assert.deepEqual(s.show(), ['|a1|a2', '+t2-t3||', '-t3|b1|b2', '|c1|c2']);
+    s.run(s.sug(1), 'deleteRow', 1, 2);
+    assert.deepEqual(s.show(), ['|a1|a2', '-t3|b1|b2', '|c1|c2']);
+  });
+
+  test(`${name}: a row one person added and another struck goes either way`, () => {
+    for (const answer of [acceptAll, rejectAll]) {
+      const s = setup(WgEditor);
+      s.run(s.sug(1), 'insertRow', 1);
+      s.run(s.sug(2), 'deleteRow', 1);
+      assert.deepEqual(s.show(), ['|a1|a2', '+t0-t1||', '|b1|b2', '|c1|c2']);
+      answer(s.edit());
+      assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|c2']);
+      assert.equal(scanSuggestions(s.editor).length, 0);
+    }
+  });
+
+  test(`${name}: deleting the table, or every row of it, suggests that the table goes`, () => {
+    for (const change of [(s, who) => s.run(s.sug(who), 'deleteTable', 0), (s, who) => s.run(s.sug(who), 'deleteRow', 0, 2)]) {
+      const s = setup(WgEditor);
+      const before = s.doc();
+      assert.equal(change(s).keep, true);
+      const table = s.all().find((r) => r.kind === TABLE);
+      assert.equal(parseSuggestion(table.attrs.del)?.id, 't0');
+      assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|c2']);
+      assert.deepEqual(s.say(), ['Remove table']);
+      assert.equal(change(s, 2), null);
+      const suggested = s.doc();
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before);
+      s.editor.undo();
+      acceptAll(s.edit());
+      assert.deepEqual(s.texts(), ['above', '', 'below']);
+      s.editor.undo();
+      assert.deepEqual(s.doc(), suggested);
+    }
+  });
+
+  test(`${name}: a table the author suggested adding is changed for real, and its deletion leaves nothing behind`, () => {
+    const s = setup(WgEditor);
+    s.run(s.edit(), 'deleteTable', 0);
+    s.editor.clearHistory?.();
+    const before = s.doc();
+    insertTableAt(s.sug(), s.index.firstLeaf().start, 2, 2);
+    insertText(s.sug(), s.pos(0, 0), s.pos(0, 0), 'x');
+    s.run(s.sug(), 'insertRow', 1);
+    assert.deepEqual(s.show(), ['|x|', '||', '||']);
+    s.run(s.sug(), 'deleteRow', 1);
+    assert.deepEqual(s.show(), ['|x|', '||']);
+    assert.deepEqual(s.say(), ['Add table\nAdd \u201cx\u201d']);
+    // Someone else's row in it is a suggestion of theirs.
+    s.run(s.sug(2), 'insertRow', 1);
+    assert.deepEqual(s.show(), ['|x|', '+t2||', '||']);
+    const { caret } = s.run(s.sug(), 'deleteTable', 0);
+    assert.deepEqual(s.doc(), before);
+    assert.equal(caret, s.index.firstLeaf().start + 'above'.length);
+  });
+
+  test(`${name}: every answer to rows and the text around and in them comes out right at once`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    const leaf = (text) => s.all().find((r) => r.leaf && r.text === text);
+    // Joins above, in and below the table, and rows between them.
+    insertText(s.sug(), leaf('b1').start, leaf('b1').start, s.index.model === 'newline' ? 'x' : 'x\ny');
+    s.run(s.sug(2), 'deleteRow', 0);
+    s.run(s.sug(3), 'insertRow', 2);
+    insertText(s.sug(3), s.pos(2, 0), s.pos(2, 0), 'z');
+    const below = s.all().find((r) => r.leaf && r.text === 'below');
+    deleteRange(s.sug(4), below.start - (s.index.model === 'newline' ? 1 : 2), below.start + 2);
+    insertText(s.sug(4), 2, 2, '\n');
+    const suggested = s.doc();
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    acceptAll(s.edit());
+    assert.equal(scanSuggestions(s.editor).length, 0);
+    const rows = s.show();
+    assert.deepEqual([rows.length, rows[1], rows[2]], [3, '|z|', '|c1|c2']);
+    assert.equal(s.texts().at(-1), 'low');
+    assert.equal(s.editor.tablesValid(), true);
+  });
+
+  test(`${name}: the index of suggestions follows rows as they change`, () => {
+    const s = setup(WgEditor, 6);
+    const index = new SuggestionIndex(s.editor, { pacer: NEVER });
+    const same = (what) => {
+      index.update();
+      assert.deepEqual(index.entries, scanSuggestions(s.editor), what);
+    };
+    same('at first');
+    s.run(s.sug(), 'insertRow', 4);
+    same('a row went in');
+    s.run(s.sug(), 'deleteRow', 1);
+    same('a row was struck');
+    insertText(s.sug(), s.pos(4, 1), s.pos(4, 1), 'word');
+    same('text in the new row');
+    insertText(s.sug(2), s.pos(0, 0) + 1, s.pos(0, 0) + 1, 'word');
+    same('text in the first cell');
+    s.run(s.sug(3), 'deleteTable', 0);
+    insertText(s.sug(2), s.pos(0, 0) + 6, s.pos(0, 0) + 6, 'word');
+    same('text in the first cell of a struck table');
+    rejectSuggestion(s.edit(), 't0');
+    same('the new row was rejected');
+    s.editor.undo();
+    same('undone');
+    acceptAll(s.edit());
+    same('all accepted');
+  });
+
+  test(`${name}: rows that merged cells go through come back as they were`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor, 4, 3);
+    // a1 takes in b1, and b3 takes in c3 and d3.
+    s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 0, 1, 0);
+    s.editor.tableMergeCells(s.pos(0, 0), 1, 2, 3, 2, 1, 0);
+    s.editor.clearHistory();
+    const before = s.doc();
+    s.run(s.sug(), 'insertRow', 1);
+    assert.equal(s.show()[1], '+t0||', 'the merged cell goes through it');
+    s.run(s.sug(), 'deleteRow', 0);
+    s.run(s.sug(2), 'deleteRow', 2);
+    const suggested = s.doc();
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    acceptAll(s.edit());
+    assert.equal(s.editor.tablesValid(), true);
+    assert.deepEqual(s.show().map((row) => row.replace(/\|/g, ' ').trim().split(/ +/).filter(Boolean)), [['a1b1'], ['c1', 'c2', 'b3c3d3'], ['d1', 'd2']]);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+  });
+}

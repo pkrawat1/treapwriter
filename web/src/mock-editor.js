@@ -1856,7 +1856,10 @@ export class WgEditor {
   }
 
   _blockAttrCaret(entry) {
-    return entry.pos !== undefined ? entry.pos : this.lineStarts[entry.table.startLine] ?? 0;
+    if (entry.pos !== undefined) return entry.pos;
+    const { table, slot, idx } = entry;
+    const line = slot === 'row' ? idx * table.cols : slot === 'cell' ? idx : 0;
+    return this.lineStarts[table.startLine + line] ?? 0;
   }
 
   text(from, to) {

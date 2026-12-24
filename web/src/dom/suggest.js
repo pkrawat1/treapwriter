@@ -16,16 +16,18 @@
 //                           which has the new format already
 //                           (see format-changes.js)
 //
+// A row of a table has the ins and del of a block too (see suggest-tables.js).
+//
 // One attribute for each, as for text, so that no suggestion takes the place
 // of another one, whoever made it.
 //
 // In suggest mode the view's command context carries `suggest: { author,
 // time }` and the commands in commands.js hand over to the functions here,
-// or write through format-changes.js. Table structure is not tracked: it
-// changes directly, as do a host's own edits (applyUntracked).
+// or write through format-changes.js and suggest-tables.js. A host's own
+// edits (applyUntracked) change the document directly.
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
-import { ModelIndex, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, isListKind, isHeading } from './model.js';
+import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, isListKind, isHeading } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
@@ -33,6 +35,7 @@ import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
 import { blockChanges, carryRecords, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
+import { gridOfEntry, resolveTable } from './suggest-tables.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 const endOf = (row) => row.start + row.len;
@@ -135,13 +138,29 @@ function valueNear(ctx, from, to, order = ['ins', 'del']) {
     const v = next && ownOf(next.attrs);
     if (v) return v;
   }
-  // Inside a table this author suggested adding, where everything is part
-  // of that suggestion.
+  // Inside a table or row this author suggested adding, where everything is
+  // part of that suggestion.
   if (a && a.depth > 0 && typeof index.editor.tableAt === 'function') {
-    const v = ownOf(index.editor.tableAt(from)?.attrs);
+    const v = own(parseSuggestion(rowAttrsOf(index, a)?.ins)) ?? ownOf(index.editor.tableAt(from)?.attrs);
     if (v) return v;
   }
   return mint(ctx);
+}
+
+// The attributes of the table row `leaf` is in, or null.
+function rowAttrsOf(index, leaf) {
+  let { depth } = leaf;
+  for (let hi = leaf.idx; hi > 0 && depth > 0;) {
+    const lo = Math.max(0, hi - 64);
+    const blocks = index.editor.blocks(lo, hi);
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].depth >= depth) continue;
+      if (blocks[i].kind === ROW) return blocks[i].attrs ?? {};
+      ({ depth } = blocks[i]);
+    }
+    hi = lo;
+  }
+  return null;
 }
 
 function setBlockSug(ctx, pos, op, value) {
@@ -202,6 +221,17 @@ function takeOut(ctx, row, settled = false) {
   if (row.len) commands.internals.replace(ctx, row.start, endOf(row), '');
   setBlockSugs(ctx, row.start, { split });
   return row.len;
+}
+
+// The caret after a table that was suggestion `id` went, which `pos` is. The
+// line that was made below the table goes with it unless it is in use.
+export function takeBreakAfterTable(ctx, pos, id) {
+  const { index } = ctx;
+  const row = index.leafAt(pos);
+  if (!row || row.loose || row.len || parseSuggestion(row.attrs.split)?.id !== id || !hasSibling(index, row)) return pos;
+  const prev = siblingBefore(index, row);
+  removeBlock(ctx, row);
+  return prev ? endOf(prev) : index.leafAt(Math.min(row.start, ctx.editor.len())).start;
 }
 
 // Merges `row` into `prev` by deleting exactly the boundary between the two,
@@ -820,6 +850,9 @@ function tableRowAt(index, start) {
   return null;
 }
 
+// Whether an entry of `type` is part of a table.
+const inGrid = (type) => type === 'row';
+
 // Merges `row` into the leaf before it. With `lowerWins` and nothing left of
 // the upper block, that block goes instead and the lower one keeps its kind,
 // as when the range is deleted in edit mode. A block with no text leaf
@@ -875,7 +908,7 @@ function lowerKept(index, todo, hit) {
     if (before || empty || !struck(last)) for (const r of rows) kept.add(r.start);
   };
   for (const { start, type, sugs } of todo) {
-    if (type === 'table' || !sugs.some((p) => p.op === 'join' && hit(p))) continue;
+    if (inGrid(type) || type === 'table' || !sugs.some((p) => p.op === 'join' && hit(p))) continue;
     const row = index.leafAt(start);
     const prev = row && !row.loose && row.start === start ? above(row) : null;
     if (!prev || prev.atom) continue;
@@ -923,13 +956,29 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
     const lower = accept ? lowerKept(index, todo, hit) : new Set();
     let removed = 0;
     let joins = [];
+    // Tables with rows to answer about, last first. They wait for everything
+    // in them, and get their turn among the joins.
+    let grids = [];
+    for (let k = todo.length - 1, grid = null; k >= 0; k--) {
+      if (!inGrid(todo[k].type)) continue;
+      grid = gridOfEntry(editor, todo[k], grid);
+      if (grid && !grids.includes(grid.open)) grids.push(grid.open);
+    }
+    grids.sort((a, b) => b - a);
+    const passed = (start) => {
+      while (grids.length && grids[0] > start) joins.push({ pos: grids.shift(), at: removed, grid: true });
+    };
     for (let k = todo.length - 1; k >= 0; k--) {
       const { start, type, formats } = todo[k];
+      if (inGrid(type)) continue;
+      passed(start);
       if (type === 'table') {
         const row = tableRowAt(index, start);
         if (!row) continue;
         const inside = index.nextLeaf(row);
         if (hitOp(row, goes) && inside) {
+          const { open } = editor.tableAt(inside.start);
+          grids = grids.filter((at) => at !== open);
           const before = editor.len();
           editor.tableDelete(inside.start, author, ctx.now());
           const gone = before - editor.len();
@@ -972,9 +1021,14 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
       for (const op of [stays, parts]) if (hitOp(row, op)) setBlockSug(ctx, start, op, null);
       if (hitOp(row, merges)) joins.push({ pos: start, at: removed, lowerWins: lower.has(start) });
     }
+    passed(-1);
     const total = removed;
     for (const j of joins) {
       const pos = j.pos - (total - j.at);
+      if (j.grid) {
+        resolveTable(ctx, pos, hit, accept);
+        continue;
+      }
       const row = index.leafAt(pos);
       if (row && !row.loose && row.start === pos && hitOp(row, merges)) joinUp(ctx, row, j.lowerWins, merges);
     }
@@ -990,16 +1044,18 @@ export const rejectAll = (ctx, entries) => resolveSuggestions(ctx, null, false, 
 // --- where the suggestions are
 
 const TEXT_MAX = 80;
+const CONTAINERS = { [TABLE]: 'table', [ROW]: 'row' };
 const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
-// runs, formats }. `type` is 'text', 'image', 'math' or 'table'; `sugs` are
+// runs, formats }. `type` is 'text', 'image', 'math', 'table' or 'row'; `sugs` are
 // those about the block (see blockSuggestions), `runs` the stretches of
 // suggested text as { from, to, ins, del, text }, `formats` the changes of
 // format as { from, to, block, key, was, now, id, ... } (see textChanges),
 // with `block` true for one of the block itself.
 function entryOf(row) {
-  if (row.loose || (!row.leaf && row.kind !== TABLE)) return null;
+  const type = row.leaf ? row.atom?.type ?? 'text' : CONTAINERS[row.kind];
+  if (row.loose || !type) return null;
   const sugs = blockSuggestions(row.attrs);
   const runs = [];
   const formats = row.leaf ? blockChanges(row).map((c) => ({ ...c, from: row.start, to: endOf(row), block: true })) : [];
@@ -1036,7 +1092,6 @@ function entryOf(row) {
     }
   }
   if (!sugs.length && !runs.length && !formats.length) return null;
-  const type = !row.leaf ? 'table' : row.atom ? row.atom.type : 'text';
   return { start: row.start, end: row.leaf ? endOf(row) : row.start, type, sugs, runs, formats };
 }
 
@@ -1138,7 +1193,7 @@ export class SuggestionIndex {
       const len = editor.len();
       // One block more on each side: a change at a block's edge can be
       // named by either neighbour.
-      const first = Math.max(0, editor.blockAt(Math.max(0, Math.min(region[0], len) - 1)) - 1);
+      const first = withContainers(editor, Math.max(0, editor.blockAt(Math.max(0, Math.min(region[0], len) - 1)) - 1));
       const end = Math.min(count, editor.blockAt(Math.min(region[1], len)) + 2);
       const want = Math.min(SCAN_BLOCKS, Math.max(1, end - first));
       const rows = fetchRows(editor, first, Math.min(count, first + want + 4)).filter((r) => !r.loose);
@@ -1174,6 +1229,16 @@ export class SuggestionIndex {
     this._summary ??= summarize(this.entries);
     return this._summary;
   }
+}
+
+// `idx`, or the table, row or cell it is the first block of when they start
+// where it does, as in the mock: what starts at one place is read as one.
+function withContainers(editor, idx) {
+  if (blockModelOf(editor) !== 'newline') return idx;
+  const rows = fetchRows(editor, Math.max(0, idx - 3), idx + 1);
+  let k = rows.length - 1;
+  while (k > 0 && !rows[k - 1].leaf && rows[k - 1].start === rows[k].start) k--;
+  return rows[k]?.idx ?? idx;
 }
 
 const shared = new WeakMap();
@@ -1250,18 +1315,23 @@ export function summarize(entries) {
   const add = (s, key, text) => {
     if (s[key].length < TEXT_MAX) s[key] = (s[key] + text).slice(0, TEXT_MAX);
   };
+  // Those with a new paragraph since their last added text: a line break in
+  // the summary, if more text comes.
+  const broken = new Set();
   for (const e of entries) {
     for (const p of e.sugs) {
       const s = of(p, e.start, e.end);
       if (p.op === 'split' || (p.op === 'ins' && e.type === 'text')) {
         s.splits++;
-        // A line break in the summary, where the new paragraph starts.
-        if (s.ins) add(s, 'ins', ' ');
+        if (s.ins) broken.add(s);
       } else if (p.op === 'join') s.joins++;
       else (p.op === 'ins' ? s.added : s.removed).push(e.type);
     }
     for (const r of e.runs) {
-      if (r.ins) add(of(r.ins, r.from, r.to), 'ins', r.text);
+      if (r.ins) {
+        const s = of(r.ins, r.from, r.to);
+        add(s, 'ins', broken.delete(s) ? ` ${r.text}` : r.text);
+      }
       if (r.del) add(of(r.del, r.from, r.to), 'del', r.text);
     }
     for (const f of e.formats) {

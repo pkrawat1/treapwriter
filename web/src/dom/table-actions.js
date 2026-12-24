@@ -1,10 +1,8 @@
 // What the table toolbar and the right-click menu offer, computed from the
 // selection each time so both always act on the cells the user sees.
 import { tableHere, columnsFromRight } from './table-grid.js';
-import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit } from './table-commands.js';
+import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit, changeTable } from './table-commands.js';
 import { insertParagraphBeside } from './commands.js';
-import { nativeTableOp } from '../table-native.js';
-import { withUndoGroup } from '../undo-group.js';
 import { t } from './phrases.js';
 
 // Action id to phrase keys: the bar's short label, the menu's long one, and
@@ -24,16 +22,10 @@ const KEYS = {
 
 const labels = (id, several = false) => ({ short: t(KEYS[id][0]), label: t(KEYS[id][several ? 2 : 1]) });
 
-// Deletes rows (or columns) from..to as one undo step, last first so the
-// indexes still to go stay put. The table's open position survives every
-// delete but the one that takes the table.
+// Deletes rows (or columns) from..to as one undo step.
 function deleteLines(view, grid, op, from, to, cross) {
   if (from === to) return view.tableOp(op, from, cross);
-  return runTableEdit(view, (ctx) => withUndoGroup(ctx.editor, () => {
-    let caret = null;
-    for (let k = to; k >= from; k--) caret = nativeTableOp(ctx.editor, op, grid.open, k, cross, ctx.author, ctx.now());
-    return caret;
-  }));
+  return runTableEdit(view, (ctx) => changeTable(ctx, op, grid.open, from, to, cross));
 }
 
 // What the table UI offers at the selection: rows and columns go around

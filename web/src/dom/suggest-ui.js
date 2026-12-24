@@ -28,8 +28,14 @@ const CARD_ESTIMATE = 96;
 const BAND = 900;
 const MODES = [['edit', 'suggest.modeEdit'], ['suggest', 'suggest.modeSuggest'], ['view', 'suggest.modeView']];
 const MENU_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5l1.8 1.8 3-3.6M9 4.5h5.5M1.5 11.5l1.8 1.8 3-3.6M9 11.5h5.5"/></svg>';
-const ADDED = { table: 'suggest.addTable', image: 'suggest.addImage', math: 'suggest.addFormula' };
-const REMOVED = { table: 'suggest.removeTable', image: 'suggest.removeImage', math: 'suggest.removeFormula' };
+const ADDED = { image: 'suggest.addImage', math: 'suggest.addFormula' };
+const REMOVED = { image: 'suggest.removeImage', math: 'suggest.removeFormula' };
+// What gets a line of its own whatever else the suggestion does: for one, and
+// for several.
+const LINES = {
+  added: { table: ['suggest.addTable'], row: ['suggest.addRow', 'suggest.addRows'] },
+  removed: { table: ['suggest.removeTable'], row: ['suggest.removeRow', 'suggest.removeRows'] },
+};
 const SOFT_BREAKS = new RegExp(SOFT_BREAK, 'g');
 
 const el = (doc, tag, cls, text) => {
@@ -48,8 +54,25 @@ function fmtTime(ms) {
   }
 }
 
-// What a suggestion does, in a line (see summarize in suggest.js).
+// What a suggestion does (see summarize in suggest.js): a line for each thing
+// it does to tables and their rows, and one for the rest.
 export function describeSuggestion(s) {
+  const lines = [];
+  const rest = { ...s };
+  for (const [way, kinds] of Object.entries(LINES)) {
+    for (const [kind, [one, several]] of Object.entries(kinds)) {
+      const n = s[way].filter((x) => x === kind).length;
+      if (n) lines.push(n > 1 && several ? t(several, n) : t(one));
+      rest[way] = rest[way].filter((x) => x !== kind);
+    }
+  }
+  const { ins, del, added, removed, formats } = rest;
+  // A table comes with the line below it, which is not worth a word.
+  if (!lines.length || ins || del || added.length || removed.length || formats.length) lines.push(describeRest(rest));
+  return lines.join('\n');
+}
+
+function describeRest(s) {
   const show = (text) => text.replace(SOFT_BREAKS, ' ');
   const other = s.ins || s.del || s.splits || s.joins || s.added.length || s.removed.length;
   if (s.formats.length && !other) return describeFormats(s.formats);
@@ -384,10 +407,15 @@ export class Suggestions {
         if (run) return (run.ins ?? run.del).id;
         if (pos === e.start && e.sugs.length) return e.sugs[0].id;
         const within = e.formats.filter((f) => f.from <= pos && pos <= f.to);
-        return (within.find((f) => !f.block) ?? within[0])?.id ?? null;
+        const format = within.find((f) => !f.block) ?? within[0];
+        if (format) return format.id;
+        break;
       }
     }
-    return null;
+    // A table or row that is suggested is all around the caret.
+    const { root } = this.view;
+    const around = this.view._leafRowAt(pos)?.el?.closest('[data-sug]');
+    return around && root.contains(around) ? around.dataset.sug : null;
   }
 
   _onSelection() {

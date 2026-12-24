@@ -15,6 +15,7 @@ import { columnPercents, spanWidth } from './table-grid.js';
 import { commentIds } from './comments-core.js';
 import { openKeys } from '../clipboard-ir.js';
 import { suggestedRun, suggestedBlock } from './suggest-render.js';
+import { parseSuggestion } from './suggest.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -298,6 +299,7 @@ function placeTable(rows, i, opts, usedLists) {
   if (rtl) table.dir = 'rtl';
   else table.removeAttribute('dir');
   suggestedBlock(table, { attrs });
+  showSuggestedRows(trs, tableRows);
   syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
     syncChildren(tr.el, tr.tds.map((td) => td.el), opts.pin);
@@ -312,6 +314,20 @@ function placeTable(rows, i, opts, usedLists) {
     }
   }
   return end;
+}
+
+// What rows show of the suggestions about them. A cell that goes on past the
+// rows that would go moves down when they do, so it is not struck with them.
+function showSuggestedRows(trs, rows) {
+  const goes = rows.map(({ row }) => Boolean(row && parseSuggestion(row.attrs?.del)));
+  trs.forEach((tr, r) => {
+    if (rows[r].row) suggestedBlock(tr.el, rows[r].row);
+    for (const td of tr.tds) {
+      const span = Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0);
+      const stays = goes[r] && goes.slice(r, r + span).includes(false);
+      if (stays || td.el.classList.contains('wg-sug-stays')) td.el.classList.toggle('wg-sug-stays', stays);
+    }
+  });
 }
 
 // The table cell or row around content that has none in the document. The

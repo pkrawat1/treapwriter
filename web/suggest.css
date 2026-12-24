@@ -35,11 +35,11 @@
 
 /* A change bar in the margin beside a block that was added, split off, is
    to merge into the one above, or is to go. */
-.wg-dom .wg-sug-block:not(table) {
+.wg-dom .wg-sug-block:not(table, tr) {
   position: relative;
 }
 
-.wg-dom .wg-sug-block:not(table)::after {
+.wg-dom .wg-sug-block:not(table, tr)::after {
   content: '';
   position: absolute;
   top: 0;
@@ -89,6 +89,29 @@
   opacity: 0.55;
   outline: 2px dashed var(--wg-sug-color, #d93025);
   outline-offset: 2px;
+}
+
+/* Rows are drawn inside the table, which clips what is outside it when it
+   scrolls sideways. An image and not a colour, so that it goes over the tint
+   of a header row and under that of a selected cell. */
+.wg-dom tr.wg-sug-ins > td {
+  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 14%, transparent);
+  background-image: linear-gradient(var(--wg-sug-tint), var(--wg-sug-tint));
+  border-block-color: var(--wg-sug-color, #188038);
+}
+
+.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) {
+  text-decoration: line-through;
+  text-decoration-color: var(--wg-sug-color, #d93025);
+  background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--wg-sug-color, #d93025) 16%, transparent) 0 2px, transparent 2px 7px);
+}
+
+.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) > * {
+  opacity: 0.55;
+}
+
+.wg-dom tr.wg-sug-active > td {
+  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
 }
 
 .wg-mode {

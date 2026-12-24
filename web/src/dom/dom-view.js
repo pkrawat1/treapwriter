@@ -20,7 +20,7 @@ import { findInputRule } from './input-rules.js';
 import { spansBlocks, tabIndent } from './tab-indent.js';
 import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
-import { nativeTableOp } from '../table-native.js';
+import { changeTable } from './table-commands.js';
 import { CellSelection } from './cell-selection.js';
 import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
@@ -700,6 +700,7 @@ export class DomView {
   // Row and column ops through the editor's native table API when it has
   // one, which keeps marks and attributes; otherwise through table-ops.js,
   // whose rebuild splits each cell's '\n'-joined text back into paragraphs.
+  // Null when nothing changed.
   tableOp(op, at, cross) {
     if (!this._canEdit()) return null;
     this._syncSelFromDom();
@@ -714,11 +715,17 @@ export class DomView {
     const before = this._selBefore();
     const crossDefault = /Row$/.test(op) ? here.c : here.r;
     const index = at ?? (/Row$/.test(op) ? here.r : here.c);
-    const native = nativeTableOp(this.editor, op, this.sel.head, index, cross ?? crossDefault, this.authorId(), Date.now());
-    const res = native === null ? tableOps[op](this, model, t.table.idx, index, cross ?? crossDefault) : { caretPos: native };
-    this.history.record({ before, after: { anchor: res.caretPos, head: res.caretPos } });
-    this._afterHistory({ anchor: res.caretPos, head: res.caretPos }, 'block');
-    return res;
+    let caret;
+    let keep = false;
+    if (this.editor.tableAt?.(this.sel.head)) {
+      const change = changeTable(this._ctx(), op, this.sel.head, index, index, cross ?? crossDefault);
+      if (!change) return null;
+      ({ caret, keep = false } = change);
+    } else caret = tableOps[op](this, model, t.table.idx, index, cross ?? crossDefault).caretPos;
+    const after = keep ? before : { anchor: caret, head: caret };
+    this.history.record({ before, after });
+    this._afterHistory(after, 'block');
+    return { caretPos: caret };
   }
 
   // --- events
