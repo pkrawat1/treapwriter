@@ -366,7 +366,8 @@ proptest! {
 // everybody goes on at a caret of their own, and the carets start together.
 // Every other kind of edit happens around them.
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    // Of the 256 there are by default, 96: `PROPTEST_CASES` asks for a long run.
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 3 / 8))]
 
     #[test]
     fn clients_that_type_at_one_place_converge(

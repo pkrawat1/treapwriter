@@ -6,7 +6,8 @@
 //! rest of a word could end up behind the peer's text.
 
 use proptest::prelude::*;
-use wordgard_core::{AuthorId, Batch, CollabServer, Editor};
+use wordgard_core::names::Stood;
+use wordgard_core::{AuthorId, Batch, CollabServer, Editor, Step};
 
 const INITIAL: &str = "x";
 const INIT_AUTHOR: AuthorId = 100;
@@ -122,7 +123,8 @@ impl Person {
                 if let Some(s) = self.e.collab_sendable() {
                     // What is not sent has to be of no matter to the others.
                     let sent = serde_json::to_string(&s.batch).unwrap();
-                    let batch = serde_json::from_str(&sent).unwrap();
+                    let batch: Batch = serde_json::from_str(&sent).unwrap();
+                    assert_eq!(stood(&s.batch), stood(&batch), "a host may send it as it is");
                     server.log.try_receive(s.version, batch).expect("it is up to date");
                     server.from.push(i);
                     if self.client == Client::Old {
@@ -140,6 +142,14 @@ impl Person {
 struct Server {
     log: CollabServer,
     from: Vec<usize>,
+}
+
+fn stood(batch: &Batch) -> Vec<&[Stood]> {
+    let of_text = batch.changes.iter().filter_map(|step| match step {
+        Step::Replace(cs) => Some(&cs.names.stood[..]),
+        _ => None,
+    });
+    of_text.collect()
 }
 
 fn text(e: &Editor) -> String {
@@ -338,6 +348,36 @@ fn a_letter_brought_back_goes_ahead_of_what_stood_behind_its_word() {
     in_every_order(&[(Client::New, &a), (Client::New, &b[..2]), (Client::New, &[Key('0')])]);
 }
 
+/// "a" is undone before the "l" that goes ahead of it is heard of, and is back
+/// when the "l" has gone and "01" is behind the two.
+#[test]
+fn a_letter_undone_before_a_peer_was_heard_comes_back_behind_their_text() {
+    let a = [Key('0'), Key('1'), Pull, Undo, Push, Redo, Pull];
+    let b = [Key('a'), Pull, Undo, Push, Redo, Push];
+    let c = [Key('k'), Push, Key('l'), Push, Undo, Push];
+    let order = [2, 2, 1, 0, 1, 2, 2, 2, 0, 1, 1, 2, 1, 0, 0, 0, 0, 1, 0];
+    let people = play(&[(Client::New, &a), (Client::New, &b), (Client::New, &c)], &order);
+    assert_whole(&people, &order);
+}
+
+/// "0" was gone when the peer typed the "a", and "1" goes after that. Only that
+/// "1" was the nearer one is not enough for "0" to come back before the "a".
+#[test]
+fn a_word_undone_and_redone_letter_by_letter_as_a_peer_types_stays_whole() {
+    let a = [Key('1'), Key('0'), Push, Undo, Push, Undo, Push, Redo, Redo];
+    in_every_order(&[(Client::New, &a), (Client::New, &[Pull, Key('a')])]);
+    in_every_order(&[(Client::New, &a), (Client::New, &[Pull, Key('a'), Push, Key('b')])]);
+}
+
+/// The undo and the redo of the "0" reach the peer together, and their own "a",
+/// undone and redone as well, was ahead of it.
+#[test]
+fn a_letter_undone_and_redone_in_one_batch_comes_back_to_its_place() {
+    let a = [Key('0'), Push, Undo, Pull, Redo, Push, Key('1')];
+    let b = [Key('a'), Push, Undo, Push, Redo];
+    in_every_order(&[(Client::New, &a), (Client::New, &b)]);
+}
+
 /// Two windows of one person have text of one author before either caret, and
 /// neither may split what goes on in the other.
 #[test]
@@ -400,7 +440,7 @@ fn play_turns(clients: &[Client], turns: &[(usize, Do)]) -> (Vec<Person>, Vec<us
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::default())]
 
     #[test]
     fn whatever_is_typed_at_one_place_stays_whole(

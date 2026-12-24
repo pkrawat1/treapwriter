@@ -2651,7 +2651,9 @@ impl Editor {
     /// text each puts in goes right behind text of `author` (see
     /// [`By::Nobody`]). A new block does not: where it goes among others says
     /// nothing of whose they are, and a table's column has to have the same
-    /// place in every row.
+    /// place in every row. Text typed behind that of others stood behind what
+    /// they deleted there: should what is before it go too and all come back,
+    /// it is still the last.
     fn note_own_before(&mut self, applied: &mut ChangeSet, inverse: &mut ChangeSet, author: AuthorId) {
         let (mut own, mut own_inverse) = (Vec::new(), Vec::new());
         let known = !applied.names.back.is_empty() || !applied.names.stood.is_empty();
@@ -2666,17 +2668,17 @@ impl Editor {
                     (insert, *ins_len_u16, deleted, *del_len_u16)
                 }
             };
+            let inline = |text: &str| !text.is_empty() && !text.starts_with(SENTINEL_OPEN);
+            let typed = inline(insert) && del == 0 && !known;
             if self.wrote_before(at, author) {
-                let behind = |text: &str, at, len| {
-                    let inline = len > 0 && !text.starts_with(SENTINEL_OPEN);
-                    inline.then_some(Stood::behind_own(at, len))
-                };
-                let put_in = behind(insert, ins_at, ins);
-                if put_in.is_some() && del == 0 && !known {
+                if typed {
                     self.history.dead().goes_on(at, ins, author);
                 }
-                own.extend(put_in);
-                own_inverse.extend(behind(deleted, del_at, del));
+                own.extend(inline(insert).then(|| Stood::behind_own(ins_at, ins)));
+                own_inverse.extend(inline(deleted).then(|| Stood::behind_own(del_at, del)));
+            } else if typed {
+                let dead = self.history.dead().others_before(at, author);
+                own.extend(dead.map(|(by, unit)| Stood { by, unit, ..Stood::behind_own(ins_at, ins) }));
             }
             (at, ins_at, del_at) = (at + ins, ins_at + ins, del_at + del);
         }
@@ -5129,7 +5131,11 @@ impl Editor {
     /// filled step for history rebasing.
     fn apply_step_remote(&mut self, step: Step, author: AuthorId) -> Step {
         match step {
-            Step::Replace(cs) => Step::Replace(self.apply_change(&cs, author, true)),
+            Step::Replace(cs) => {
+                let applied = self.apply_change(&cs, author, true);
+                self.history.dead().came_ahead(&applied);
+                Step::Replace(applied)
+            }
             Step::Mark {
                 from,
                 to,

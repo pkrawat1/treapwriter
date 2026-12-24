@@ -283,6 +283,41 @@ impl Dead {
         here.skip_while(|r| r.author == author).for_each(|r| r.name.at += len);
     }
 
+    /// Have what `cs`, a peer's step that was just followed, put in right
+    /// ahead of text of ours be ahead of it here too. The peer had not heard
+    /// that we deleted or brought back that text, so unless their own says
+    /// that it stood behind some of it, it was in front.
+    pub fn came_ahead(&mut self, cs: &ChangeSet) {
+        let (mut at, mut ins_at) = (0usize, 0usize);
+        for s in &cs.sections {
+            let len = match s {
+                Section::Retain(n) => {
+                    at += n;
+                    continue;
+                }
+                Section::Replace { ins_len_u16, .. } => *ins_len_u16,
+            };
+            let end = ins_at + len;
+            let known = |n: &Stood| n.at < end && ins_at < n.at + n.len;
+            let names = &cs.names;
+            if names::slice(&names.back, ins_at, end).is_empty() && !names.stood.iter().any(known) {
+                let here = self.runs.iter_mut().filter(|r| r.name.at == at);
+                let ours = |r: &Run| r.back || matches!(r.name.by, By::Own(_));
+                here.skip_while(|r| !ours(r)).for_each(|r| r.name.at += len);
+            }
+            (at, ins_at) = (at + len, end);
+        }
+    }
+
+    /// The deleted unit of somebody else's right ahead of what `author` just
+    /// put in at `at`. What they type over again of their own goes where that
+    /// was.
+    pub fn others_before(&self, at: usize, author: AuthorId) -> Option<(By, usize)> {
+        let others = |r: &&Run| r.name.at == at && !r.back && r.author != author;
+        let last = self.runs.iter().rfind(others)?;
+        Some((last.name.by, last.name.unit + last.name.len - 1))
+    }
+
     pub fn rename(&mut self, renames: &[Rename]) {
         for r in renames {
             if !self.runs.iter().any(|run| run.name.by == r.from) {
