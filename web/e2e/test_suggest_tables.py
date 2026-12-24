@@ -2,7 +2,7 @@
 look, their cards, and answers from two people."""
 from harness import test, eq, run
 from test_suggest import cards
-from test_tables import selected
+from test_tables import copy, selected
 
 SRC = ('<p>Above</p><table>' + ''.join(
     '<tr>' + ''.join(f'<td>{r}{c}</td>' for c in range(1, 4)) + '</tr>' for r in 'abcd') + '</table><p>Below</p>')
@@ -154,6 +154,23 @@ def a_suggested_column_the_author_deletes_is_gone(ed):
     ed.type('x')
     tool(ed, 'delete-col')
     eq([ed.js(COLUMNS)[1], cards(ed)], ['b1 b2 b3', []])
+
+
+@test
+def struck_rows_and_columns_are_not_counted_found_or_copied(ed):
+    table(ed)
+    words = lambda n: ed.page.wait_for_function(f"document.getElementById('wordcount').textContent.startsWith('{n} words')")
+    words(14)
+    ed.caret('b2')
+    tool(ed, 'delete-row')
+    ed.caret('c3')
+    tool(ed, 'delete-col')
+    # Two words of the text around, and two in each of three rows.
+    words(8)
+    ed.js("wg.view.setSelection(0, wg.editor.len())")
+    text = copy(ed)
+    eq([line.split() for line in text['text'].split('\n') if line.strip()], [['Above'], ['a1', 'a2'], ['c1', 'c2'], ['d1', 'd2'], ['Below']])
+    eq('data-wg-del' in text['html'], False)
 
 
 @test
