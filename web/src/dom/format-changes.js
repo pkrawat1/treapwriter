@@ -178,7 +178,7 @@ function joined(ctx, ofText) {
       const list = blockChanges(row);
       if (!ownBlock(ctx, row)) blocks.push({ row, list });
       for (const c of list) if (c.key !== 'start') note(c, 'block');
-      for (const r of textOf(row)) {
+      for (const r of row.atom ? [] : textOf(row)) {
         const [a, b] = [Math.max(r.from, from), Math.min(r.to, to)];
         if (a > r.from || b < r.to) {
           allText = false;
@@ -254,7 +254,9 @@ function trackText(ctx, from, to, key, value) {
   // unchanged one between two changed ones shows.
   let n = 0;
   for (const row of ctx.index.leavesIn(from, to)) {
-    for (const r of textOf(row)) {
+    // An image or a formula would look no different.
+    if (row.atom) n++;
+    for (const r of row.atom ? [] : textOf(row)) {
       const [a, b] = [Math.max(r.from, from), Math.min(r.to, to)];
       if (b <= a) continue;
       n++;

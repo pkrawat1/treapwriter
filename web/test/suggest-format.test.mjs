@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
-import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, setKind, overRanges, exitCode } from '../src/dom/commands.js';
+import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, activeMarksIn, setKind, overRanges, exitCode } from '../src/dom/commands.js';
 import {
-  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText,
+  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState,
 } from '../src/dom/format-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
@@ -381,6 +381,29 @@ for (const { name, WgEditor } of backends) {
     setBlockAttrIn(s.edit(), s.at(0), s.at(0), 'start', '7');
     over(toggleList, ORDERED);
     assert.deepEqual(say(s), ['Format: normal text']);
+    acceptAll(s.edit());
+    over(setMarkAttrIn, 'font', '"Courier New", Courier, monospace');
+    assert.deepEqual(say(s), ['Format: font Courier New']);
+  });
+
+  test(`${name}: an image or a formula has no part in the format of the text around it`, () => {
+    const s = setup(WgEditor, 'one\n![cat](https://a.example/c.png)\n$$x^2$$\ntwo');
+    const before = s.doc();
+    const over = (a, b, bit) => toggleMarkRange(s.sug(), s.at(a), s.end(b), bit);
+    for (const atom of [1, 2]) {
+      over(atom, atom, BOLD);
+      setMarkAttrIn(s.sug(), s.at(atom), s.end(atom), 'color', '#cc0000');
+      assert.deepEqual(say(s), [], 'nothing to see, so nothing to answer');
+    }
+    over(0, 3, BOLD);
+    assert.deepEqual(say(s), ['Format: bold']);
+    assert.equal(activeMarksIn(s.index, s.at(0), s.end(3)), BOLD);
+    setMarkAttrIn(s.sug(), s.at(0), s.end(3), 'color', '#cc0000');
+    const all = { anchor: s.at(0), head: s.end(3) };
+    assert.equal(formatState(s.index, s.editor, all).color, '#cc0000', 'the picker shows it');
+    setMarkAttrIn(s.sug(), s.at(0), s.end(3), 'color', null);
+    over(0, 3, BOLD);
+    assert.deepEqual(s.doc(), before, 'the second press takes it off');
   });
 
   // A document with a suggestion of each kind, some of them over the same text.

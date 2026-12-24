@@ -719,10 +719,12 @@ export function setKind(ctx, from, to, kind) {
   return { anchor: from, head: to };
 }
 
+// Images and formulas show no format of text, so they have no say here.
 export function marksAllOn(index, from, to, bit) {
   if (from >= to) return false;
   let any = false;
   for (const r of index.leavesIn(from, to)) {
+    if (r.atom) continue;
     let off = r.start;
     for (const [len, , marks] of r.spans) {
       const a = Math.max(off, from);
@@ -748,6 +750,7 @@ export function marksInRanges(index, ranges) {
   let any = false;
   for (const { from, to } of ranges) {
     for (const r of from < to ? index.leavesIn(from, to) : []) {
+      if (r.atom) continue;
       let off = r.start;
       for (const [len, , marks] of r.spans) {
         const a = Math.max(off, from);

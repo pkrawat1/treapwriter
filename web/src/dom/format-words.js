@@ -58,7 +58,8 @@ function words({ key, was, now, side }) {
     case 'highlight':
       return now ? t('suggest.highlight', color(now, HIGHLIGHT_COLORS)) : t('suggest.highlightOff');
     case 'font':
-      return now ? t('suggest.font', now) : t('suggest.fontOff');
+      // Text from a web page names the fonts to fall back on too.
+      return now ? t('suggest.font', now.split(',')[0].replace(/["']/g, '').trim()) : t('suggest.fontOff');
     case 'size':
       return now ? t('suggest.size', now.replace(/(pt|px)$/, ' $1')) : t('suggest.sizeOff');
     case 'link':

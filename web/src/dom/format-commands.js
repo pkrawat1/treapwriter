@@ -82,6 +82,7 @@ function formatsIn(ctx, from, to) {
   let bits = 0;
   const keys = new Set();
   for (const r of leavesIn(ctx, from, to)) {
+    if (r.atom) continue;
     let off = r.start;
     for (const [len, , marks, attrs] of r.spans) {
       const a = Math.max(off, from);
@@ -179,7 +180,7 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
       for (const r of index.leavesIn(range.from, range.to)) {
         const a = Math.max(range.from, r.start) - r.start;
         const b = Math.min(range.to, r.start + r.len) - r.start;
-        if (b > a) pieces.push([r, a, b]);
+        if (b > a && !r.atom) pieces.push([r, a, b]);
       }
     }
   }
