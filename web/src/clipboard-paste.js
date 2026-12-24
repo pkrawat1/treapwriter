@@ -382,9 +382,13 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const host = index.leafAt(pos);
   if (!host || !blocks.length) return pos;
   blocks = blocks.slice();
-  // An empty first or last block splits the line, so no text joins an atom.
-  const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0], index));
-  const tailSplit = host.atom ? pos <= host.start && !isLineEnd(blocks[blocks.length - 1]) : pos < endOf(host) && isAtom(blocks[blocks.length - 1], index);
+  // An empty first or last block splits the line, so no text joins an atom,
+  // and no line of a listing leaves the others for a sentence.
+  const inProse = !host.atom && editor.blocks(host.idx, host.idx + 1)[0].kind !== CODE;
+  const listing = (a, b) => inProse && blocks[a]?.kind === CODE && blocks[b]?.kind === CODE;
+  const last = blocks.length - 1;
+  const headSplit = pos > host.start && (host.atom ? pos >= endOf(host) : isAtom(blocks[0], index) || listing(0, 1));
+  const tailSplit = host.atom ? pos <= host.start && !isLineEnd(blocks[last]) : pos < endOf(host) && (isAtom(blocks[last], index) || listing(last - 1, last));
   if (headSplit) blocks.unshift(lineEnd());
   if (tailSplit) blocks.push(lineEnd());
 
