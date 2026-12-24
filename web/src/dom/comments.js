@@ -593,6 +593,8 @@ export class Comments {
     reply.rows = 1;
     reply.placeholder = t('comments.reply');
     reply.setAttribute('aria-label', t('comments.reply'));
+        // The button is gone, and Undo is a key of the text.
+        this.view?.focus();
     reply.value = keepReply;
     const send = el(doc, 'button', 'wg-cc-reply-send', t('comments.reply'));
     send.type = 'submit';
