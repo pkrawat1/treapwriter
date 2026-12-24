@@ -167,7 +167,8 @@ function runProps(run) {
   const m = run.marks | 0;
   const a = run.attrs ?? {};
   let x = '';
-  const font = (m & MARK_CODE) ? 'Courier New' : a.font;
+  // Word takes the whole of a CSS list for the name of one font.
+  const font = (m & MARK_CODE) ? 'Courier New' : a.font?.split(',')[0].replace(/["']/g, '').trim();
   if (font) x += `<w:rFonts w:ascii="${xmlEscape(font)}" w:hAnsi="${xmlEscape(font)}" w:cs="${xmlEscape(font)}"/>`;
   if (m & MARK_BOLD) x += '<w:b/>';
   if (m & MARK_ITALIC) x += '<w:i/>';
@@ -374,7 +375,7 @@ function tableXml(table, pkg, availTwips) {
   };
   const widthOf = (c, n) => widths.slice(c, c + n).reduce((a, b) => a + b, 0);
 
-  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
+  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="${table.headerrow ? 'HeaderGrid' : 'TableGrid'}"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="${table.headerrow ? '0620' : '0600'}" w:firstRow="${table.headerrow ? 1 : 0}" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   // A table someone suggested adding or removing is tracked row by row.
   for (let r = 0; r < rows.length; r++) {
@@ -541,6 +542,9 @@ function stylesXml() {
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
   x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
+  // The bold and the shade of a header row are its look, so they are in a style
+  // and not on its text.
+  x += '<w:style w:type="table" w:customStyle="1" w:styleId="HeaderGrid"><w:name w:val="Grid With Header"/><w:basedOn w:val="TableGrid"/><w:uiPriority w:val="39"/><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:bCs/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F1F3F4"/></w:tcPr></w:tblStylePr></w:style>';
   return `${x}</w:styles>`;
 }
 

@@ -207,11 +207,15 @@ function listTag(kind) {
 
 // The list takes the direction of its first item, for the side its markers
 // are on.
-function listOpen(block, number) {
+const NESTED = ['decimal', 'lower-alpha', 'lower-roman'];
+
+function listOpen(block, number, level) {
   const dir = directionOf(block.attrs, inlineText(block)) === 'rtl' ? ' dir="rtl"' : '';
   if (block.kind === TASK) return `<ul data-type="taskList"${dir}>`;
   const start = number !== null && number !== 1 ? ` start="${number}"` : '';
-  return `<${listTag(block.kind)}${start}${dir}>`;
+  // Browsers and mail count every level in figures, the editor does not.
+  const style = block.kind === ORDERED && level % 3 ? ` style="list-style-type:${NESTED[level % 3]}"` : '';
+  return `<${listTag(block.kind)}${start}${dir}${style}>`;
 }
 
 function itemOpen(block) {
@@ -223,7 +227,8 @@ function itemOpen(block) {
   // it false. The paste keeps the two apart.
   const { checked } = block.attrs ?? {};
   const state = checked === undefined ? '' : ` data-checked="${checked === 'true'}"`;
-  return `<li data-type="taskItem"${state}${style}>`;
+  // The role is how Google Docs knows a checklist.
+  return `<li data-type="taskItem"${state} role="checkbox" aria-checked="${checked === 'true'}"${style}>`;
 }
 
 // A run of list blocks becomes properly nested lists: each block's indent
@@ -248,7 +253,7 @@ function listHtml(blocks, i, numbers) {
       // A nested list lives inside the previous item. With no item to
       // hold it, it goes straight into the outer list, as Google Docs
       // writes it: a wrapper item would show as an empty bullet.
-      out += listOpen(b, stack.length === level ? number : null);
+      out += listOpen(b, stack.length === level ? number : null, stack.length);
       stack.push({ kind: b.kind, liOpen: false, next: 1 });
     }
     const top = stack[stack.length - 1];

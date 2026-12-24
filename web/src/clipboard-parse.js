@@ -747,7 +747,7 @@ class Walker {
     else if (/^(disc|circle|square)/.test(lst) && kind !== TASK) kind = BULLET;
     let checked = null;
     const dataChecked = attr(node, 'data-checked');
-    const ariaChecked = attr(node, 'role') === 'checkbox' ? attr(node, 'aria-checked') : null;
+    const ariaChecked = this.foreign && attr(node, 'role') === 'checkbox' ? attr(node, 'aria-checked') : null;
     if (attr(node, 'data-type') === 'taskItem' || dataChecked !== null || ariaChecked !== null) {
       kind = TASK;
       // An item that does not say whether it is ticked stays one that does not.

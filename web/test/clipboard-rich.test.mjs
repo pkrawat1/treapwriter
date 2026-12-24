@@ -213,7 +213,7 @@ describe('copy HTML round trip', () => {
   });
   test('the HTML is plain semantic markup', () => {
     const html = irToHtml(RICH);
-    for (const tag of ['<h1 style="text-align:center">', '<a href="https://a.example/?q=1&amp;r=&lt;2&gt;"><strong>bold link</strong> link</a>', '<s>', '<sub>', '<sup>', '<ul><li>b0<ul><li data-indent', '<ol>', '<ul data-type="taskList"><li data-type="taskItem" data-checked="true">', '<pre data-lang="rust"><code class="language-rust">fn main() {\n  x &lt; y &amp;&amp; z</code></pre>', '<blockquote><p>q1</p><p><em>q2</em></p></blockquote>', '<td colspan="2"', '<td rowspan="2"', '<img src="https://img.example/a.png" alt="A pic" width="320">', '<br>']) {
+    for (const tag of ['<h1 style="text-align:center">', '<a href="https://a.example/?q=1&amp;r=&lt;2&gt;"><strong>bold link</strong> link</a>', '<s>', '<sub>', '<sup>', '<ul><li>b0<ul><li data-indent', '<ol style="list-style-type:lower-roman">', '<ul data-type="taskList"><li data-type="taskItem" data-checked="true" role="checkbox" aria-checked="true">', '<pre data-lang="rust"><code class="language-rust">fn main() {\n  x &lt; y &amp;&amp; z</code></pre>', '<blockquote><p>q1</p><p><em>q2</em></p></blockquote>', '<td colspan="2"', '<td rowspan="2"', '<img src="https://img.example/a.png" alt="A pic" width="320">', '<br>']) {
       assert.ok(html.includes(tag.replace('<ul><li>b0<ul><li data-indent', '<ul><li>b0<ul><li>b1')), `missing ${tag} in ${html}`);
     }
     assert.ok(!/class="(?!language-)/.test(html));

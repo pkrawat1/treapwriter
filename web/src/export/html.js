@@ -9,8 +9,11 @@ const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55
 pre{background:#f4f4f4;padding:.6rem .8rem;overflow:auto;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
 code{font-family:ui-monospace,Menlo,Consolas,monospace}
 blockquote{margin:1em 0;padding-inline-start:1em;border-inline-start:3px solid #ccc;color:#444}
-table{border-collapse:collapse}td{vertical-align:top}img{max-width:100%}
-ul[data-type=taskList]{list-style:none;padding-inline-start:1.2em}`;
+table{border-collapse:collapse;margin:1em 0}td p,th p,td ul,td ol{margin:0}th{background:#f1f3f4}img{max-width:100%}
+ul[data-type=taskList]{list-style:none;padding-inline-start:1.5em}
+li[data-type=taskItem]::before{content:'\\2610';display:inline-block;width:1.4em;margin-inline-start:-1.4em}
+li[data-checked=true]::before{content:'\\2611'}
+@media print{h1,h2,h3,h4,h5,h6{break-after:avoid}img,tr{break-inside:avoid}}`;
 
 export function documentTitle(blocks) {
   for (const b of blocks) {

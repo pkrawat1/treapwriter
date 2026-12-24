@@ -26,7 +26,7 @@ const HTML = [
   '<p data-x-flag="" data-x-id="p">Hi <span data-x-mention="u1 &quot;Zoë&quot;">@Zo\u{1F600}</span>, ',
   '<span style="color:red" data-x-a="1" data-x-b="2"><strong>both</strong></span> <a href="https://x.test/"><span data-x-a="3">link</span></a></p>',
   '<ul><li data-x-id="li">item</li></ul>',
-  '<ul data-type="taskList"><li data-type="taskItem" data-checked="true" data-x-id="t">done</li></ul>',
+  '<ul data-type="taskList"><li data-type="taskItem" data-checked="true" role="checkbox" aria-checked="true" data-x-id="t">done</li></ul>',
   '<blockquote><p data-x-id="q">quote</p></blockquote>',
   '<pre data-lang="js" data-x-id="c"><code class="language-js">one\ntwo</code></pre>',
   '<pre data-lang="js"><code class="language-js">three</code></pre>',

@@ -213,12 +213,24 @@ describe('html writer', () => {
     assert.match(html, /<title>Title &amp; &lt;more&gt;<\/title>/);
     assert.match(html, /<h1>Title &amp; &lt;more&gt;<\/h1>/);
     assert.match(html, /<table/);
-    assert.match(html, /<li data-type="taskItem" data-checked="true">/);
+    assert.match(html, /<li data-type="taskItem" data-checked="true" role="checkbox" aria-checked="true">/);
+    assert.match(html, /li\[data-checked=true\]::before\{content:'\\2611'\}/, 'a tick shows in a browser');
     assertWellFormed(html.replace(/<!doctype html>/, '').replace(/<meta[^>]*>/g, '<meta/>').replace(/<br>/g, '<br/>').replace(/<img([^>]*)>/g, '<img$1/>').replace(/<col(?!group)([^>]*)>/g, '<col$1/>').replace(/<style>[\s\S]*?<\/style>/, ''), 'html');
   });
 });
 
 describe('docx writer', () => {
+  test('a header row looks like one in Word, and a font is named alone', () => {
+    const cell = (t) => ({ blocks: [blk(P, t)] });
+    const table = (headerrow) => ({ kind: TABLE, inlines: [], table: { rows: [[cell('a')], [cell('b')]], ...(headerrow && { headerrow }) } });
+    const z = unzipStore(irToDocx([table(true), table(false), { kind: P, inlines: [run('x', 0, { font: "'Times New Roman', serif" })] }]));
+    const xml = text(z, 'word/document.xml');
+    assert.deepEqual([...xml.matchAll(/<w:tblStyle w:val="(\w+)"/g)].map((m) => m[1]), ['HeaderGrid', 'TableGrid']);
+    assert.deepEqual([...xml.matchAll(/w:firstRow="(\d)"/g)].map((m) => m[1]), ['1', '0']);
+    assert.match(text(z, 'word/styles.xml'), /w:styleId="HeaderGrid">.*<w:tblStylePr w:type="firstRow"><w:rPr><w:b\/>/);
+    assert.match(xml, /<w:rFonts w:ascii="Times New Roman" /);
+  });
+
   const NOW = new Date('2026-12-21T00:00:00Z');
   const zip = irToDocx(RICH, { now: NOW });
   const files = unzipStore(zip);
