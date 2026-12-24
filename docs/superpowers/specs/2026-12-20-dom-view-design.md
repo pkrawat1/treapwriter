@@ -127,6 +127,20 @@ to nothing, so the text stays deleted until the peer undoes theirs. A redo is
 a new delete of whoever redid it. Texts from one place go back in the order
 they had, whichever comes first.
 
+What the page holds follows from which edits stand, not from the order they were
+undone in: with every edit undone it is the page people started from, and with
+every one redone the page it was. Names alone do not give that, because two table
+merges or two deletes across line ends share cells and lines, and the halves left
+to each side need not add up. So every undo and redo says which edits it is about,
+and a client keeps its last 4,096 changes with what each took away. After an undo
+or redo it looks for the last time the same edits stood there and puts back what
+differs, as part of that undo or redo. An edit that others' undos left with
+nothing to do stays on the stack, and a press passes it by unless there is
+something to put back. Beside a client on older code, which does not say what its
+undo is about, only the names apply. When people have two or more overlapping
+merges and deletes each, about one run in several thousand still ends with an
+extra empty cell, two cells' text in one, or a lost cell span. No text is lost.
+
 An image on its way to the host's storage is a placeholder in the document,
 and only the view that uploads it can swap it. That view takes it out when it
 is destroyed or its page closes. For a page that crashes there is a lease: the
