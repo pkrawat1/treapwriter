@@ -409,10 +409,10 @@ const isAtom = (block, { atoms }) =>
 // The first block joins the block the caret is in and the host's tail joins
 // the last block, as in every editor. Kinds: a block with kind undefined
 // (plain text) takes the host's kind, so lines pasted into a list stay list
-// items (Word, Docs). The first block's own kind wins only at the start of
-// the host, when the host is empty or more blocks follow. After a pasted
-// table the first block joins nothing (`afterTable`), so unless it is also
-// the last, its kind always wins.
+// items (Word, Docs), and so does a lone paragraph. The first block's own kind
+// wins only at the start of the host, when the host is empty or more blocks
+// follow. After a pasted table the first block joins nothing (`afterTable`),
+// so unless it is also the last, its kind always wins.
 function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const { editor, index } = ctx;
   const host = index.leafAt(pos);
@@ -458,7 +458,11 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     else if (ahead && i === n - 1) wants.push({ kind: hostKind, attrs: hostEntry.attrs });
     else if (ahead && i === 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
-    else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) {
+    // Most programs wrap a few copied words in a paragraph, which says
+    // nothing about the bullet or heading they are to fill.
+    else if (hostEmpty && n === 1 && !afterTable && b.kind === PARAGRAPH && !host.atom) {
+      wants.push({ kind: hostKind, attrs: hostKind === PARAGRAPH ? { ...hostEntry.attrs, ...b.attrs } : hostEntry.attrs });
+    } else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) {
       // The number the empty item was given stays, unless the paste brings one.
       wants.push({ kind: b.kind, attrs: hostEmpty && hostStart && b.kind === hostKind ? { start: hostStart, ...b.attrs } : b.attrs });
     } else wants.push(null);

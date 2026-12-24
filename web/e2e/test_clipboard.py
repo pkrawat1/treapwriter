@@ -659,5 +659,21 @@ def a_picture_copied_in_word_is_pasted_from_the_file_beside_it(ed):
     ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('![image](data:image/png'))")
 
 
+@test
+def words_pasted_over_a_whole_line_keep_its_bullet_or_heading(ed):
+    ed.open()
+    leaves = ed.leaves()
+    word = '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body><p class=MsoNormal>new words<o:p></o:p></p></body></html>'
+    for start, kind in [('Bullets group', 9), ('Lists', 2)]:
+        n = next(i for i, (_, t, _) in enumerate(leaves) if t.startswith(start))
+        for html in (word, '<meta charset="utf-8"><p>new words</p>', '<meta charset="utf-8"><span>new words</span>'):
+            ed.js("""(n) => { const l = wg.view.leaves[n]; wg.view.setSelection(l.start, l.start + l.len); wg.view.root.focus(); }""", n)
+            paste(ed, html, 'new words')
+            eq([list(x[:2]) for x in ed.leaves()], [[k, 'new words' if i == n else t] for i, (k, t, _) in enumerate(leaves)], (start, html))
+            eq(ed.leaves()[n][0], kind)
+            ed.press('Mod+z')
+            eq(ed.leaves(), leaves)
+
+
 if __name__ == '__main__':
     run()
