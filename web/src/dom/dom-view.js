@@ -26,7 +26,7 @@ import { CutComments } from './cut-comments.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, withComments, readCopy, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
-import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
+import { irFromDataTransfer, readImageFiles, imageFilesOf, otherFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { ImageUploads } from './image-upload.js';
 import { WholeAtoms } from './whole-atoms.js';
 import { computeIslandCharRange } from '../view.js';
@@ -1269,6 +1269,7 @@ export class DomView {
   _insertDataTransfer(dt, from, to, fallbackText, plain = false, e = null) {
     const { ir, files, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
     if (e && e.inputType !== 'insertFromDrop' && this._offer('handlePaste', e, ir)) return;
+    if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
     if (files.length) {
       this.cells.beforePaste();
       this._insertImageFiles(files);
@@ -1307,6 +1308,11 @@ export class DomView {
     if (this._run((ctx) => pasteIR(ctx, from, to, ir), 'paste')) this.uploads.start(jobs, around);
   }
 
+  _rejectFiles(rejected) {
+    if (!rejected.length) return;
+    this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
+  }
+
   // Images are read asynchronously, so they go in at the selection as it
   // is once they are ready; with an uploader a placeholder goes in at once.
   // Files that cannot go in are reported through a `wg-paste-rejected` event
@@ -1316,9 +1322,7 @@ export class DomView {
     const uploads = this.uploads.uploader() ? this.uploads.place(files, { alt }) : null;
     const { ir, rejected } = uploads ?? await readImageFiles(files, { alt });
     if (this._destroyed) return;
-    if (rejected.length) {
-      this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
-    }
+    this._rejectFiles(rejected);
     if (!ir.length || !this._canEdit()) return;
     const { from, to } = this._range();
     this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);
@@ -1360,6 +1364,7 @@ export class DomView {
     const read = this.dragging || files.length ? null : this._readTransfer(dt, pos);
     const ir = this.dragging?.ir ?? read?.ir ?? [];
     if (this._offer('handleDrop', e, ir, pos)) return;
+    if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
     if (!files.length && !ir.length) return;
     this.root.focus({ preventScroll: true });
     this.setSelection(pos);

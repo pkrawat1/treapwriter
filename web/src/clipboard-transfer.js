@@ -57,6 +57,12 @@ function editorLanguage(dt) {
 
 const hasContent = (b) => b.image || b.table || isLineEnd(b) || b.inlines.some((r) => r.text.trim());
 
+// The files of a paste or drop that are no picture the document can hold, as
+// readImageFiles lists what it refuses.
+export const otherFilesOf = (dt) => [...(dt?.files ?? [])]
+  .filter((f) => !IMAGE_TYPES.test(f.type))
+  .map(({ name, size }) => ({ name, size, reason: 'type' }));
+
 // What a paste or drop carries, as IR, plus image files still to read.
 // HTML wins over files: Word and web pages put a picture of the selection
 // next to the real markup. HTML that says nothing does not: a picture copied
@@ -90,6 +96,12 @@ const imageBlock = (src, alt) => ({ kind: 0, inlines: [], image: { src, alt } })
 // Alt text for an image file: what the user wrote, else its name.
 export const altOf = (file, alt) => safeAlt(alt || String(file.name ?? '').replace(/\.[A-Za-z0-9]+$/, ''));
 
+// A file can have the name of a picture and be none, or be damaged. Outside a
+// browser there is nothing to ask.
+async function checkImage(file) {
+  if (typeof createImageBitmap === 'function') (await createImageBitmap(file)).close();
+}
+
 // Image files to image blocks. Files over `maxBytes`, of another type or
 // unreadable come back in `rejected` for the caller to report. `alt` is for a
 // single file.
@@ -106,6 +118,7 @@ export async function readImageFiles(files, { maxBytes = MAX_IMAGE_BYTES, alt = 
       continue;
     }
     try {
+      await checkImage(file);
       ir.push(imageBlock(await readAsDataUrl(file), altOf(file, files.length === 1 ? alt : '')));
     } catch {
       rejected.push({ name: file.name, size: file.size, reason: 'read' });

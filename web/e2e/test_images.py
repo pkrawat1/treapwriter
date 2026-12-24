@@ -1140,6 +1140,27 @@ def a_document_saved_during_an_upload_gets_rid_of_the_placeholder(ed):
     eq(ed.texts(), ['one', 'two'], 'it was no edit of the user')
 
 
+@test
+def a_file_that_is_no_picture_is_refused_with_a_message(ed):
+    ed.open()
+    before = ed.texts()
+    for name, kind, why in [('photo.heic', 'image/heic', 'photo.heic'), ('letter.pdf', 'application/pdf', 'letter.pdf'), ('broken.png', 'image/png', 'broken.png could not be read')]:
+        for event in ('paste', 'drop'):
+            ed.js("document.querySelectorAll('.wg-toast').forEach((el) => (el.textContent = ''))")
+            ed.caret('Type anywhere', None)
+            ed.js("""(a) => {
+              const dt = new DataTransfer();
+              dt.items.add(new File([new Uint8Array([1, 2, 3])], a.name, { type: a.kind }));
+              const root = document.getElementById('editor');
+              const r = root.getBoundingClientRect();
+              const init = { bubbles: true, cancelable: true };
+              root.dispatchEvent(a.event === 'paste'
+                ? new ClipboardEvent('paste', { ...init, clipboardData: dt })
+                : new DragEvent('drop', { ...init, dataTransfer: dt, clientX: r.left + 100, clientY: r.top + 120 }));
+            }""", {'name': name, 'kind': kind, 'event': event})
+            ed.page.wait_for_function("(why) => [...document.querySelectorAll('.wg-toast:not([hidden])')].some((el) => el.textContent.includes(why))", arg=why)
+            eq(ed.texts(), before, f'{name} {event}')
+
 
 if __name__ == '__main__':
     run()
