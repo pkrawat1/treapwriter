@@ -26,7 +26,8 @@ const isContainer = (kind) => kind === TABLE || kind === ROW || kind === CELL;
 // --- copy
 
 // Set while a whole document is read for an export that can say what is
-// suggested (see rangeToClipIR). A copy never carries suggestions.
+// suggested (see rangeToClipIR), and while a copy is, to leave out what is
+// struck. A copy never carries suggestions.
 let suggestions = false;
 // Set while a cut is read for the document it is from (see dom/cut-comments.js).
 let comments = false;
@@ -229,12 +230,47 @@ function tableIdxOf(index, row) {
 // their `ins` and `del`, and blocks and tables come with a `sug` of theirs.
 export function rangeToClipIR(index, from, to, opts = {}) {
   const was = suggestions;
-  suggestions = Boolean(opts.keepSuggestions);
+  suggestions = opts.keepSuggestions ?? was;
   try {
     return readRange(index, from, to, opts);
   } finally {
     suggestions = was;
   }
+}
+
+// Blocks as they are to who copies or moves them: what is struck is left out,
+// and what others suggested is text like any other.
+export function withoutStruck(blocks) {
+  return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.del).map(({ sug, ...block }) => {
+    if (block.table) {
+      const { sug: own, ...table } = block.table;
+      return { ...block, table: { ...table, rows: table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: withoutStruck(cell.blocks) }))) } };
+    }
+    if (!block.inlines) return block;
+    const inlines = [];
+    for (const run of block.inlines) {
+      if (run.attrs?.del) continue;
+      const { ins, ...attrs } = run.attrs ?? {};
+      pushInline(inlines, run.text, run.marks, Object.keys(attrs).length ? attrs : null);
+    }
+    // A line with nothing left of it would be a blank one.
+    return block.inlines.length && !inlines.length ? null : { ...block, inlines };
+  }).filter(Boolean);
+}
+
+const holdsText = (b) => !!(b.image || b.inlines.some((r) => r.text) || b.table?.rows.some((row) => row.some((c) => c.blocks.some(holdsText))));
+
+// What `read` returns for a copy. Struck text in it would be back, with
+// nothing to say that it is to go, so only a copy of nothing else has it.
+export function readCopy(read) {
+  suggestions = true;
+  let ir;
+  try {
+    ir = withoutStruck(read());
+  } finally {
+    suggestions = false;
+  }
+  return ir.some(holdsText) ? ir : read();
 }
 
 // What `read` returns with the anchors of comments on the runs.

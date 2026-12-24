@@ -18,7 +18,7 @@ import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent }
 import { insertText, marksAllOn, insertParagraphBeside, graphemeStops } from './commands.js';
 import { clearCells, cellAfter } from './table-commands.js';
 import { withUndoGroup } from '../undo-group.js';
-import { tableRectToClipIR, withComments } from '../clipboard-paste.js';
+import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
@@ -541,7 +541,7 @@ export class CellSelection {
   clipboard(e, cut) {
     const st = this.state();
     if (!st || !e.clipboardData) return false;
-    const read = () => tableRectToClipIR(this.view.index, st.grid.index, st.rect);
+    const read = () => readCopy(() => tableRectToClipIR(this.view.index, st.grid.index, st.rect));
     const ir = read();
     const html = irToClipboardHtml(ir);
     if (cut) this.view.cutComments.remember(withComments(read), html);

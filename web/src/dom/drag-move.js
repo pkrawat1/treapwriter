@@ -7,7 +7,7 @@ import { deleteRange, deleteForward, deleteBackward } from './commands.js';
 import { isMac } from './keymap.js';
 import { PARAGRAPH } from './model.js';
 import { withUndoGroup } from '../undo-group.js';
-import { rangeToClipIR, pasteIR, pastesAsPlain, setKindAndAttrs } from '../clipboard-paste.js';
+import { rangeToClipIR, pasteIR, pastesAsPlain, withoutStruck, setKindAndAttrs } from '../clipboard-paste.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { irToText } from '../clipboard-html.js';
 import { INLINE_ATTRS, blockText } from '../clipboard-ir.js';
@@ -82,24 +82,6 @@ function putMarks(ctx, from, to, { runs, text }) {
     }
     off += n;
   }
-}
-
-// Blocks as they are to who moves them: what is struck is left out, and what
-// others suggested is text like any other.
-function withoutStruck(blocks) {
-  return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.del).map(({ sug, ...block }) => {
-    if (block.table) {
-      const { sug: own, ...table } = block.table;
-      return { ...block, table: { ...table, rows: table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: withoutStruck(cell.blocks) }))) } };
-    }
-    if (!block.inlines) return block;
-    const inlines = block.inlines.filter((run) => !run.attrs?.del).map((run) => {
-      if (!run.attrs?.ins) return run;
-      const { ins, ...attrs } = run.attrs;
-      return { ...run, attrs };
-    });
-    return { ...block, inlines };
-  });
 }
 
 class DragMove {

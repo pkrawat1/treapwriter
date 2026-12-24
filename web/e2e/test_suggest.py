@@ -591,7 +591,10 @@ def exports_say_what_is_suggested_and_a_copy_does_not(ed):
     ed.js('wg.view.selectAll()')
     copied = ed.js(COPY)
     assert '<ins' not in copied['html'] and '<del' not in copied['html'] and 'data-wg-sug' not in copied['html'], copied['html']
-    eq(copied['text'], 'hello worldyou\nsecond\nthird')
+    eq(copied['text'], 'hello you\nsecond\nthird', 'what is suggested to go is not in the copy')
+    r = ed.leaf('hello')
+    ed.select(r['start'] + 6, r['start'] + 11)
+    eq(ed.js(COPY)['text'], 'world', 'unless it is all there is to copy')
 
 
 @test

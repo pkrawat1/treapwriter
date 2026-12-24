@@ -24,7 +24,7 @@ import { CellSelection } from './cell-selection.js';
 import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
-import { pasteIR, rangeToClipIR, withComments, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
+import { pasteIR, rangeToClipIR, withComments, readCopy, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
 import { irFromDataTransfer, readImageFiles, imageFilesOf, plainTextToIR, MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { ImageUploads } from './image-upload.js';
@@ -1372,14 +1372,14 @@ export class DomView {
     const { from, to } = this._range();
     if (from === to) return false;
     const ir = this._fillTransfer(e.clipboardData, from, to);
-    if (cut) this.cutComments.remember(withComments(() => rangeToClipIR(this.index, from, to)), irToClipboardHtml(ir));
+    if (cut) this.cutComments.remember(withComments(() => readCopy(() => rangeToClipIR(this.index, from, to))), irToClipboardHtml(ir));
     e.preventDefault();
     return true;
   }
 
   // Writes [from, to) as HTML and plain text, and returns its IR.
   _fillTransfer(dt, from, to) {
-    const ir = rangeToClipIR(this.index, from, to);
+    const ir = readCopy(() => rangeToClipIR(this.index, from, to));
     dt.setData('text/html', irToClipboardHtml(ir));
     dt.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
     return ir;

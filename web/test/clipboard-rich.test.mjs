@@ -223,7 +223,7 @@ describe('copy HTML round trip', () => {
       irToText(RICH),
       [
         'Title', `plain bold link link s2nredfonta\nb <&>`, '> q1', '> q2', '- b0', '  - b1', '    1. o2', '    2. o2b',
-        '  - [x] t1', '- b0b', '- [ ] todo', 'fn main() {', '  x < y && z', '', 'A pic', 'wide\ttall', 'c1 in cell\t', 'end',
+        '  - [x] t1', '- b0b', '- [ ] todo', 'fn main() {', '  x < y && z', '', 'A pic', 'wide\t\ttall', 'c1 in cell\t\t', 'end',
       ].join('\n'),
     );
   });

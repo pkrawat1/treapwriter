@@ -399,7 +399,9 @@ export function irToText(blocks) {
     }
     if (block.kind === TABLE && block.table) {
       for (const row of block.table.rows) {
-        lines.push(row.filter((c) => !c.covered).map(cellText).join('\t'));
+        // A cell under a merged one stays, empty, or those after it would move
+        // a column to the left.
+        lines.push(row.map((c) => (c.covered ? '' : cellText(c))).join('\t'));
       }
       continue;
     }
