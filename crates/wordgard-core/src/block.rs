@@ -139,6 +139,7 @@ pub mod attr {
                     | SPACE_BEFORE
                     | SPACE_AFTER
                     | DIR
+                    | HEADER_ROW
             )
         })
     }
