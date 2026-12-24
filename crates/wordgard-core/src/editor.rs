@@ -4707,7 +4707,7 @@ impl Editor {
     fn give_way(&mut self, batch: &[Step], positions: &[usize]) -> Option<Vec<usize>> {
         let theirs = answers_in(batch);
         let first = self.collab.first_replace_serial();
-        let mut ours = self.history.outdone(&theirs, first);
+        let mut ours = self.history.outdone(&theirs, first, self.collab.first_id());
         if ours.is_empty() {
             return None;
         }

@@ -73,6 +73,36 @@ pub mod attr {
     /// [`INS`].
     pub const DEL: &str = "del";
 
+    /// Before a mark's name ([`crate::marks::mark_name`]) or a valued key: the
+    /// suggestion that changed it on this text, and what it was, as
+    /// `<suggestion>` when the text did not have it and `<suggestion>:<old
+    /// value>` when it did ("1" for a mark). The text itself has the new
+    /// format, so a client that does not know these keys shows it right. One
+    /// key for each thing that can change, since two people can each have
+    /// changed another.
+    pub const WAS: &str = "was-";
+
+    /// What `key` says was changed, if it is one of the [`WAS`] keys.
+    pub fn was(key: &str) -> Option<&str> {
+        key.strip_prefix(WAS)
+            .filter(|of| is_mark(of) || matches!(*of, LINK | COLOR | HIGHLIGHT | FONT | SIZE))
+    }
+
+    fn is_mark(name: &str) -> bool {
+        super::Marks::BITS
+            .iter()
+            .any(|&bit| super::mark_name(bit) == Some(name))
+    }
+
+    /// The suggestion and the old value in the value of a [`WAS`] key. The old
+    /// value can have colons of its own.
+    pub fn split_was(value: &str) -> (&str, Option<&str>) {
+        match value.match_indices(':').nth(2) {
+            Some((at, _)) => (&value[..at], Some(&value[at + 1..])),
+            None => (value, None),
+        }
+    }
+
     /// Longest id in a [`COMMENT`] list, and the most ids one run carries.
     const MAX_COMMENT_ID: usize = 32;
     const MAX_COMMENT_IDS: usize = 8;
@@ -105,7 +135,7 @@ pub mod attr {
 
     /// Whether the editor's own setters accept `key` at all.
     pub fn known(key: &str) -> bool {
-        KEYS.contains(&key) || is_open(key)
+        KEYS.contains(&key) || is_open(key) || was(key).is_some()
     }
 
     /// Whether `value` names a suggestion: `<id>:<author>:<time36>`, with the
@@ -135,8 +165,10 @@ pub mod attr {
     /// just after or before a link stays plain, typing inside it stays
     /// linked. A comment or a suggestion covers exactly the text it was made
     /// on, so it behaves the same way, and so does an open key, whose
-    /// meaning the core cannot know. Colours and fonts extend like bold does.
+    /// meaning the core cannot know. Colours and fonts extend like bold does,
+    /// and what a format was goes wherever the format does.
     pub fn inclusive(key: &str) -> bool {
+        let key = was(key).unwrap_or(key);
         !matches!(key, LINK | COMMENT | INS | DEL) && !is_open(key)
     }
 
@@ -202,7 +234,14 @@ pub mod attr {
                 })
             }
             INS | DEL => valid_suggestion(value),
-            _ => is_open(key) && valid_open(value),
+            _ => match was(key) {
+                Some(of) => {
+                    let (suggestion, old) = split_was(value);
+                    valid_suggestion(suggestion)
+                        && old.map_or(true, |v| if is_mark(of) { v == "1" } else { valid(of, v) })
+                }
+                None => is_open(key) && valid_open(value),
+            },
         }
     }
 }
@@ -435,6 +474,36 @@ mod tests {
             assert!(known(key) && !inclusive(key));
         }
         assert!(inherited(INS) && !inherited(DEL));
+    }
+
+    #[test]
+    fn a_was_key_names_a_suggestion_and_the_old_format() {
+        let cases: [(&str, &[&str], &[&str]); 4] = [
+            ("was-bold", &["s1:7:k", "s1:7:k:1"], &["s1:7", "s1:7:k:", "s1:7:k:0", "s1:7:k:true", ""]),
+            ("was-color", &["s1:7:k", "s1:7:k:red"], &["s1:7:k:red;x", "s1:7:k:", "red"]),
+            ("was-size", &["s1:7:k:12pt"], &["s1:7:k:12"]),
+            (
+                "was-link",
+                &["s1:7:k", "s1:7:k:https://a.b/c:d"],
+                &["s1:7:k:javascript:x", "S1:7:k:https://a.b"],
+            ),
+        ];
+        for (key, good, bad) in cases {
+            assert!(attr::known(key), "{key}");
+            for v in good {
+                assert!(attr::valid(key, v), "{key} {v:?}");
+            }
+            for v in bad {
+                assert!(!attr::valid(key, v), "{key} {v:?}");
+            }
+        }
+        for key in ["was-", "was-ins", "was-comment", "was-x-a", "was-kind", "was-was-bold"] {
+            assert!(!attr::known(key) && !attr::valid(key, "s1:7:k"), "{key}");
+        }
+        assert_eq!(attr::split_was("s1:7:k:https://a"), ("s1:7:k", Some("https://a")));
+        assert_eq!(attr::split_was("s1:7:k"), ("s1:7:k", None));
+        assert!(attr::inclusive("was-bold") && attr::inclusive("was-color"));
+        assert!(!attr::inclusive("was-link") && attr::inherited("was-link"));
     }
 
     #[test]

@@ -273,6 +273,60 @@ fn edits(kinds: std::ops::Range<u8>, n: usize) -> impl proptest::strategy::Strat
     proptest::collection::vec((kinds, 0usize..99, 0usize..99), 0..=n)
 }
 
+/// Accept or reject suggestion `f1`, which made text bold and red that was
+/// blue and turned its block into a heading, as the web view does.
+fn answer_format(e: &mut Editor, accept: bool, author: AuthorId) {
+    e.begin_undo_group();
+    e.note_answer("f1", accept);
+    if !accept {
+        e.toggle_mark(1, 4, 1, false, author, 0.0);
+        e.set_mark_attr(1, 4, "color", Some("blue"), author, 0.0);
+        e.set_block_kind(1, 1, 0, author, 0.0);
+    }
+    e.set_mark_attr(1, 4, "was-bold", None, author, 0.0);
+    e.set_mark_attr(1, 4, "was-color", None, author, 0.0);
+    e.set_block_attr(1, 1, "was-kind", None, author, 0.0);
+    e.end_undo_group();
+}
+
+/// The marks and valued marks of the first character and the kind of its block.
+fn look(e: &Editor) -> String {
+    let run = &e.styled_spans(1, 2)[0];
+    let block = &e.blocks(0, 1)[0];
+    format!("{} {:?} {} {:?}", run.marks, run.attrs, block.kind, block.attrs)
+}
+
+#[test]
+fn the_first_of_two_opposite_answers_to_a_format_stands() {
+    for (a_first, a_accepts) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut pair = Pair::new("one two");
+        for e in [&mut pair.a, &mut pair.b] {
+            e.toggle_mark(1, 4, 1, true, 9, 0.0);
+            e.set_mark_attr(1, 4, "color", Some("red"), 9, 0.0);
+            e.set_block_kind(1, 1, 1, 9, 0.0);
+            e.set_mark_attr(1, 4, "was-bold", Some("f1:9:k"), 9, 0.0);
+            e.set_mark_attr(1, 4, "was-color", Some("f1:9:k:blue"), 9, 0.0);
+            e.set_block_attr(1, 1, "was-kind", Some("f1:9:k:0"), 9, 0.0);
+            e.clear_history();
+            e.collab_join(0);
+        }
+        let mut alone = [Editor::new(), Editor::new()];
+        for (i, e) in alone.iter_mut().enumerate() {
+            e.load_snapshot(&pair.a.snapshot().unwrap()).unwrap();
+            answer_format(e, i == 0, A);
+        }
+        answer_format(&mut pair.a, a_accepts, A);
+        answer_format(&mut pair.b, !a_accepts, B);
+        pair.settle(a_first);
+        let accepted = a_first == a_accepts;
+        assert_eq!(look(&pair.a), look(&alone[usize::from(!accepted)]), "{a_first} {a_accepts}");
+        assert_eq!(look(&pair.b), look(&pair.a));
+        // Whoever came second has nothing left to undo.
+        let late = if a_first { &mut pair.b } else { &mut pair.a };
+        assert!(late.undo().is_none());
+    }
+}
+
 proptest::proptest! {
     /// An answer done again, with more to redo, gives way like any other,
     /// also when what it takes back has to be put right around a table.

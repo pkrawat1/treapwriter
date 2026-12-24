@@ -116,8 +116,57 @@ pub mod attr {
     /// by people who do not see each other's yet.
     pub const JOIN: &str = "join";
 
+    /// The block's kind, and an image's width and alternative text, as
+    /// [`was`] names them.
+    pub const KIND: &str = "kind";
+    pub const IMAGE: &str = "image";
+
+    /// What `key` says a suggestion changed about the block, if it is one of
+    /// the [`WAS`](crate::marks::attr::WAS) keys, which have the values they
+    /// have on text: a kind is its number, an image `<width>:<alternative
+    /// text>` with no width for one that had none.
+    pub fn was(key: &str) -> Option<&str> {
+        key.strip_prefix(crate::marks::attr::WAS).filter(|of| {
+            matches!(
+                *of,
+                KIND | IMAGE
+                    | INDENT
+                    | ALIGN
+                    | CHECKED
+                    | LANG
+                    | START
+                    | LINE_HEIGHT
+                    | SPACE_BEFORE
+                    | SPACE_AFTER
+                    | DIR
+            )
+        })
+    }
+
+    /// Whether `old` can be what [`was`] key `of` was.
+    fn valid_old(of: &str, old: Option<&str>) -> bool {
+        match (of, old) {
+            (KIND, Some(kind)) => {
+                kind.len() <= 2
+                    && kind.bytes().all(|b| b.is_ascii_digit())
+                    && kind.parse().is_ok_and(|k: super::BlockKind| {
+                        k <= super::MAX_KIND && !matches!(k, super::TABLE | super::ROW | super::CELL)
+                    })
+            }
+            (IMAGE, Some(image)) => image.split_once(':').is_some_and(|(width, alt)| {
+                width.len() <= 5
+                    && width.bytes().all(|b| b.is_ascii_digit())
+                    && alt.len() <= 1024
+                    && !alt.chars().any(|c| c.is_control() || c == ']')
+            }),
+            (KIND | IMAGE, None) => false,
+            (_, old) => old.map_or(true, |v| valid(of, v)),
+        }
+    }
+
     /// Every named key the editor's own setters accept; they also take the
-    /// open namespace ([`crate::marks::attr::is_open`]). A peer's step with
+    /// open namespace ([`crate::marks::attr::is_open`]) and the [`was`] keys.
+    /// A peer's step with
     /// any other key still applies, so a newer client's keys survive a round
     /// trip through an older one.
     pub const KEYS: [&str; 17] = [
@@ -142,7 +191,7 @@ pub mod attr {
 
     /// Whether the editor's own setters accept `key` at all.
     pub fn known(key: &str) -> bool {
-        KEYS.contains(&key) || crate::marks::attr::is_open(key)
+        KEYS.contains(&key) || crate::marks::attr::is_open(key) || was(key).is_some()
     }
 
     /// Whether a block split by Enter or a multi-paragraph paste copies
@@ -200,7 +249,13 @@ pub mod attr {
             SPACE_BEFORE | SPACE_AFTER => int_in(0, 96),
             DIR => matches!(value, "ltr" | "rtl" | "auto"),
             INSERTED | DELETED | SPLIT | JOIN => crate::marks::attr::valid_suggestion(value),
-            _ => crate::marks::attr::is_open(key) && crate::marks::attr::valid_open(value),
+            _ => match was(key) {
+                Some(of) => {
+                    let (suggestion, old) = crate::marks::attr::split_was(value);
+                    crate::marks::attr::valid_suggestion(suggestion) && valid_old(of, old)
+                }
+                None => crate::marks::attr::is_open(key) && crate::marks::attr::valid_open(value),
+            },
         }
     }
 }
@@ -254,5 +309,34 @@ mod tests {
         }
         assert!(attr::valid("x-ref", &"v".repeat(256)) && !attr::valid("x-ref", &"v".repeat(257)));
         assert!(!attr::known("x-") && !attr::known("sug"));
+    }
+
+    #[test]
+    fn a_was_key_names_a_suggestion_and_the_old_look_of_the_block() {
+        let cases: [(&str, &[&str], &[&str]); 4] = [
+            ("was-kind", &["s1:7:k:0", "s1:7:k:14"], &["s1:7:k", "s1:7:k:11", "s1:7:k:15", "s1:7:k:+1", "0"]),
+            ("was-align", &["s1:7:k", "s1:7:k:center"], &["s1:7:k:middle", "s1:7:k:", "center"]),
+            ("was-lineheight", &["s1:7:k:1.5"], &["s1:7:k:9"]),
+            (
+                "was-image",
+                &["s1:7:k::", "s1:7:k:300:a: cat"],
+                &["s1:7:k", "s1:7:k:300", "s1:7:k:x:cat", "s1:7:k::a]b", "s1:7:k::a\nb"],
+            ),
+        ];
+        for (key, good, bad) in cases {
+            assert!(attr::known(key), "{key}");
+            for v in good {
+                assert!(attr::valid(key, v), "{key} {v:?}");
+            }
+            for v in bad {
+                assert!(!attr::valid(key, v), "{key} {v:?}");
+            }
+        }
+        for key in ["was-", "was-split", "was-colspan", "was-bold", "was-x-a"] {
+            assert!(!attr::known(key), "{key}");
+        }
+        // Enter copies the look of a line; whether the copy is suggested too
+        // is for whoever makes the line to say.
+        assert!(!attr::carries_on_split("was-align"));
     }
 }

@@ -59,6 +59,11 @@ impl Editor {
     pub(super) fn set_bit(&mut self, from: usize, to: usize, bit: u8, on: bool) {
         self.keep_past(from, to, to - from, What::Look);
         self.authors.set_bit(from, to, bit, on);
+        // An index of suggested formats has to see a bit go with nothing else
+        // changed: a peer's step can turn it off without knowing of them.
+        if from < to {
+            self.authors.touched.push((from, to - from, to - from));
+        }
     }
 
     pub(super) fn set_mark_value(&mut self, from: usize, to: usize, key: &str, value: Option<&str>) {
@@ -69,6 +74,7 @@ impl Editor {
     pub(super) fn set_kind_at(&mut self, open: usize, kind: BlockKind) {
         self.keep_past(open, open + 1, 1, What::Look);
         self.blocks.set_kind(open, kind);
+        self.authors.touched.push((open, 1, 1));
     }
 
     /// The numbers of the steps on the unconfirmed list are other ones than

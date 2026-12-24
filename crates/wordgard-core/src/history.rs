@@ -50,6 +50,7 @@ use crate::block::attr;
 use crate::change::{ChangeSet, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
+use crate::marks::{attr as mark_attr, mark_name};
 use crate::names::{self, By, Named, Rename};
 use crate::passing::{past_style, Passing};
 use crate::past::push_range;
@@ -163,7 +164,8 @@ pub struct Answer {
 
 /// The answers `steps` give. Accepting takes the mark off what was suggested
 /// to go in, rejecting off what was suggested to go; the other half of a
-/// suggestion is deleted, which any edit might do.
+/// suggestion is deleted, which any edit might do. Either takes off the record
+/// of what a changed format was, and rejecting puts that format back first.
 ///
 /// A block's mark taken off one block and put on another has only moved.
 pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
@@ -177,7 +179,12 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
                 key,
                 value: Some(value),
                 ..
-            } if of_block(key) => Some(id_of(value)),
+            } if of_block(key) || attr::was(key).is_some() => Some(id_of(value)),
+            Step::MarkAttr {
+                key,
+                value: Some(value),
+                ..
+            } if mark_attr::was(key).is_some() => Some(id_of(value)),
             _ => None,
         })
         .collect();
@@ -191,25 +198,56 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
             });
         }
     };
-    for step in steps {
+    // The formats set since text last moved, as `(what, from, to)`. A block's
+    // are at its open token.
+    let mut set: Vec<(&str, usize, usize)> = Vec::new();
+    let is_set = |set: &[(&str, usize, usize)], of: &str, from: usize, to: usize| {
+        set.iter().any(|&(what, a, b)| what == of && a < to && from < b)
+    };
+    for (i, step) in steps.iter().enumerate() {
         match step {
+            Step::Mark { from, to, mark, .. } => {
+                set.extend(mark_name(*mark).map(|name| (name, *from, *to)));
+            }
             Step::MarkAttr {
+                from,
                 key,
                 value: None,
                 prev,
                 ..
-            } if key == "ins" || key == "del" => {
-                for value in prev.iter().filter_map(|(_, v)| v.as_deref()) {
-                    note(value, key == "ins");
+            } if key == "ins" || key == "del" || mark_attr::was(key).is_some() => {
+                let mut at = *from;
+                for (len, value) in prev {
+                    if let Some(value) = value {
+                        let accept = match mark_attr::was(key) {
+                            Some(of) => !is_set(&set, of, at, at + len),
+                            None => key == "ins",
+                        };
+                        note(value, accept);
+                    }
+                    at += len;
                 }
             }
+            Step::MarkAttr { from, to, key, .. } => set.push((key, *from, *to)),
+            Step::Block { open_pos, .. } => {
+                set.push((attr::KIND, *open_pos, open_pos + 1));
+            }
             Step::BlockAttr {
+                open_pos,
                 key,
                 value: None,
                 prev: Some(prev),
-                ..
-            } if of_block(key) => note(prev, matches!(key.as_str(), "ins" | "split")),
-            _ => {}
+            } if of_block(key) || attr::was(key).is_some() => {
+                let accept = match attr::was(key) {
+                    // An image's size and description are its text.
+                    Some(attr::IMAGE) => !matches!(steps[..i].last(), Some(Step::Replace(_))),
+                    Some(of) => !is_set(&set, of, *open_pos, open_pos + 1),
+                    None => matches!(key.as_str(), "ins" | "split"),
+                };
+                note(prev, accept);
+            }
+            Step::BlockAttr { open_pos, key, .. } => set.push((key, *open_pos, open_pos + 1)),
+            Step::Replace(_) => set.clear(),
         }
     }
     out
@@ -500,8 +538,10 @@ impl History {
 
     /// The undo entries that gave a suggestion the other answer than one of
     /// `theirs`, and whose deletes, or some of them, are still unconfirmed:
-    /// their serials start at `first`.
-    pub fn outdone(&self, theirs: &[Answer], first: u64) -> Vec<u64> {
+    /// their serials start at `first`. An answer to a changed format deletes
+    /// nothing, so there its steps count, the first unconfirmed of which has
+    /// the own number `first_id`.
+    pub fn outdone(&self, theirs: &[Answer], first: u64, first_id: u64) -> Vec<u64> {
         if self.answers.is_empty() {
             return Vec::new();
         }
@@ -510,7 +550,15 @@ impl History {
                 .iter()
                 .any(|t| t.suggestion == a.suggestion && t.accept != a.accept)
         };
-        let unsent = |g: &Group| g.steps.iter().any(|e| e.link.is_some_and(|l| l >= first));
+        let of_format = |e: &Entry| match &e.step {
+            Step::MarkAttr { key, .. } => mark_attr::was(key).is_some(),
+            Step::BlockAttr { key, .. } => attr::was(key).is_some(),
+            _ => false,
+        };
+        let unsent = |g: &Group| {
+            g.steps.iter().any(|e| e.link.is_some_and(|l| l >= first))
+                || (g.of.iter().any(|&(_, to)| to > first_id) && g.steps.iter().any(of_format))
+        };
         self.answers
             .iter()
             .filter(|(_, answers)| answers.iter().any(against))

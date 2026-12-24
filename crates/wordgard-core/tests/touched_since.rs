@@ -5,21 +5,19 @@ use wordgard_core::editor::Editor;
 
 const DOC: &str = "one two\nthree \u{1F600} four\nfive\n\nsix seven eight";
 
-/// Every UTF-16 unit with the valued marks on it, and with a block's
-/// attributes on its open token.
+/// Every UTF-16 unit with the marks and valued marks on it, and with a block's
+/// kind and attributes on its open token.
 fn units(e: &Editor) -> Vec<(u16, String)> {
     let text: Vec<u16> = e.text(0, e.len()).encode_utf16().collect();
     let mut out = Vec::new();
     for run in e.styled_spans(0, e.len()) {
         for _ in 0..run.len {
-            out.push((text[out.len()], format!("{:?}", run.attrs)));
+            out.push((text[out.len()], format!("{} {:?}", run.marks, run.attrs)));
         }
     }
     assert_eq!(out.len(), text.len());
     for block in e.blocks(0, e.block_count()) {
-        if !block.attrs.is_empty() {
-            out[block.pos - 1].1 = format!("{:?}", block.attrs);
-        }
+        out[block.pos - 1].1 = format!("{} {:?}", block.kind, block.attrs);
     }
     out
 }
@@ -32,6 +30,9 @@ enum Op {
     Suggest(usize, usize, bool),
     /// The same from the peer.
     PeerSuggest(usize, bool),
+    /// A mark and a block kind, from here or from the peer.
+    Bold(usize, usize, bool, bool),
+    Kind(usize, usize, u8, bool),
     Table(usize),
     Undo,
     Redo,
@@ -45,6 +46,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0..60usize, 1..20usize, any::<bool>()).prop_map(|(a, n, on)| Op::Comment(a, n, on)),
         2 => (0..60usize, 0..20usize, any::<bool>()).prop_map(|(a, n, on)| Op::Suggest(a, n, on)),
         1 => (0..60usize, any::<bool>()).prop_map(|(a, on)| Op::PeerSuggest(a, on)),
+        2 => (0..60usize, 1..20usize, any::<bool>(), any::<bool>()).prop_map(|(a, n, on, peer)| Op::Bold(a, n, on, peer)),
+        2 => (0..60usize, 0..20usize, 0..3u8, any::<bool>()).prop_map(|(a, n, k, peer)| Op::Kind(a, n, k, peer)),
         1 => (0..60usize).prop_map(Op::Table),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
@@ -93,6 +96,18 @@ proptest! {
                 Op::PeerSuggest(a, on) => {
                     let at = clamp(*a, &peer);
                     peer.set_block_attr(at, at, "split", on.then_some("s2:2:0"), 2, t);
+                    exchange(&mut e, &mut peer);
+                }
+                Op::Bold(a, n, on, theirs) => {
+                    let who = if *theirs { &mut peer } else { &mut e };
+                    let (from, to) = (clamp(*a, who), clamp(a + n, who));
+                    who.toggle_mark(from, to, 1, *on, 1, t);
+                    exchange(&mut e, &mut peer);
+                }
+                Op::Kind(a, n, kind, theirs) => {
+                    let who = if *theirs { &mut peer } else { &mut e };
+                    let (from, to) = (clamp(*a, who), clamp(a + n, who));
+                    who.set_block_kind(from, to, *kind, 1, t);
                     exchange(&mut e, &mut peer);
                 }
                 Op::Table(a) => {

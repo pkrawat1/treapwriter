@@ -26,7 +26,7 @@ use crate::block::{BlockKind, CELL, MAX_KIND, PARAGRAPH, ROW, TABLE};
 use crate::block_tree::BlockTree;
 use crate::change::{ChangeSet, Section};
 use crate::editor::MAX_DEPTH;
-use crate::marks::{attr::is_open, Marks};
+use crate::marks::Marks;
 use crate::step::Step;
 use crate::structure::scan_sentinels;
 use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
@@ -141,7 +141,7 @@ fn check_shape(step: &Step) -> Result<(), String> {
             if from > to {
                 return Err(format!("range {from}..{to} is reversed"));
             }
-            check_attr(key, value.as_deref(), &crate::marks::attr::KEYS, |k, v| {
+            check_attr(key, value.as_deref(), crate::marks::attr::known, |k, v| {
                 crate::marks::attr::valid(k, v)
             })?;
             check_runs(prev.iter().map(|r| r.0), to - from)?;
@@ -157,7 +157,7 @@ fn check_shape(step: &Step) -> Result<(), String> {
         Step::BlockAttr {
             key, value, prev, ..
         } => {
-            check_attr(key, value.as_deref(), &crate::block::attr::KEYS, |k, v| {
+            check_attr(key, value.as_deref(), crate::block::attr::known, |k, v| {
                 crate::block::attr::valid(k, v)
             })?;
             if prev.as_ref().is_some_and(|v| v.len() > MAX_VALUE) {
@@ -429,7 +429,7 @@ fn check_runs(runs: impl Iterator<Item = usize>, len: usize) -> Result<(), Strin
 pub(crate) fn check_attr(
     key: &str,
     value: Option<&str>,
-    known: &[&str],
+    known: impl Fn(&str) -> bool,
     valid: impl Fn(&str, &str) -> bool,
 ) -> Result<(), String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -438,7 +438,7 @@ pub(crate) fn check_attr(
     }
     match value {
         Some(v) if v.len() > MAX_VALUE => Err(format!("value for {key} too long")),
-        Some(v) if (known.contains(&key) || is_open(key)) && !valid(key, v) => {
+        Some(v) if known(key) && !valid(key, v) => {
             Err(format!("value {v:?} not allowed for {key}"))
         }
         _ => Ok(()),

@@ -133,6 +133,11 @@ impl CollabClient {
         self.next_id + (self.unconfirmed.len() - self.roles.len().min(self.unconfirmed.len())) as u64
     }
 
+    /// The own number of the first unconfirmed step, if all were noted.
+    pub(crate) fn first_id(&self) -> u64 {
+        self.roles.first().map_or(self.next_id, |r| r.id)
+    }
+
     /// What was pushed onto `unconfirmed` since the last call has `role`.
     pub(crate) fn note(&mut self, role: &Arc<Role>) {
         let next = self.next_id();

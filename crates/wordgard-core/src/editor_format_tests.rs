@@ -648,3 +648,22 @@ fn lists_before_reads_past_a_long_list_and_stops_at_a_table() {
     assert_eq!(e.lists_before(count, 0), [(ORDERED, count - first)]);
     assert!(count - first > 900);
 }
+
+/// Text typed into a changed format has the format, so it has what says that
+/// the format is only suggested too.
+#[test]
+fn typed_text_takes_a_format_and_what_it_was_together() {
+    let mut e = Editor::new();
+    e.load("one two", 1);
+    let p = at(&e, 0);
+    e.toggle_mark(p + 4, p + 7, BOLD, true, 1, 0.0);
+    for (key, value) in [("was-bold", "s1:7:k"), ("link", "https://a.b"), ("was-link", "s1:7:k")] {
+        e.set_mark_attr(p + 4, p + 7, key, Some(value), 1, 0.0);
+    }
+    assert_eq!(e.mark_attrs_at(p + 4).len(), 0);
+    assert_eq!(e.mark_attrs_at(p + 5).len(), 3);
+    // Past its end the link stops, and what it was with it.
+    assert_eq!(e.mark_attrs_at(p + 7).into_keys().collect::<Vec<_>>(), ["was-bold"]);
+    e.set_mark_attr(p, p + 7, "was-bold", Some("s1:7:k:0"), 1, 0.0);
+    assert_eq!(e.mark_attrs_at(p + 1).len(), 0, "a malformed value is refused");
+}
