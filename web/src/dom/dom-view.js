@@ -749,7 +749,9 @@ export class DomView {
   _onResize() {
     if (this._hidden()) return;
     const width = this.root.clientWidth;
-    if (width !== this._width) fitTables(this._tables(), this.root);
+    const tables = this._tables();
+    // One without `wgRoom` came while the editor was hidden.
+    if (width !== this._width || tables.some((t) => !t.wgRoom)) fitTables(tables, this.root);
     this._width = width;
     if (!this._heights) return;
     if (this._place) this._keepInView(this._place);
