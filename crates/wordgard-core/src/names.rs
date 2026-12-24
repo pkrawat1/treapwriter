@@ -170,6 +170,14 @@ impl Names {
         !self.back.is_empty() || self.stood.iter().any(|s| s.by != By::Nobody)
     }
 
+    /// Whether others are told of `n`, one of [`Names::stood`]. Of text on its
+    /// way back older clients expect names and nothing else. And a unit that is
+    /// not the nearest would be taken for that.
+    pub(crate) fn tells(&self, n: &Stood) -> bool {
+        let named = |b: &Named| n.at < b.at + b.len && b.at < n.at + n.len;
+        n.by != By::Nobody && !n.past && !self.back.iter().any(named)
+    }
+
     /// What of them is about the step and not about its text.
     pub(crate) fn of_step(&self) -> Names {
         Names {

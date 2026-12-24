@@ -1790,11 +1790,8 @@ impl Serialize for ChangeSet {
             By::Own(_) | By::Nobody => None,
         };
         let (back, also) = (&self.names.back, &self.names.also);
-        // Of text on its way back older clients expect names and nothing else.
-        // And a unit that is not the nearest would be taken for that.
-        let named = |n: &Stood| back.iter().any(|b| n.at < b.at + b.len && b.at < n.at + n.len);
         let stood = self.names.stood.iter().filter_map(|n| match n.by {
-            By::Sent(step) if !n.past && !named(n) => Some((step, n.unit, n.at, n.len)),
+            By::Sent(step) if self.names.tells(n) => Some((step, n.unit, n.at, n.len)),
             _ => None,
         });
         ChangeSetWire {
