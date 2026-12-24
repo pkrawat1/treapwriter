@@ -16,7 +16,7 @@
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its
 // merged cells, so the core's balanced insertTable can build it.
-import { markAttrValid, blockAttrValid, isOpenAttr } from './format-attrs.js';
+import { markAttrValid, blockAttrValid, isOpenAttr, markWas } from './format-attrs.js';
 
 // Duplicated from mock-editor.js and canvas/layout.js on purpose: this file
 // must run against both backends and in node without either.
@@ -58,7 +58,6 @@ export const FLOW_BLOCK_ATTRS = [
   'indent', 'align', 'checked', 'lang', 'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir',
 ];
 export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
-const SUGGESTED_INLINE_ATTRS = [...INLINE_ATTRS, 'ins', 'del'];
 
 // A host's own attributes, in HTML as data-x-<name>. Any page's are taken:
 // a host may well load HTML some other program wrote. That also means a
@@ -121,14 +120,15 @@ export function safeAlt(alt) {
 export const lineEnd = () => ({ kind: undefined, inlines: [] });
 export const isLineEnd = (b) => b.kind === undefined && !b.image && !b.table && !b.inlines?.length;
 
-// `suggestions` also keeps the marks of suggested insertions and deletions,
+// `suggestions` also keeps what says that text is suggested, or its format,
 // which only a whole-document export and its re-import carry: a copy leaves
-// them behind.
+// it behind.
 export function cleanInlineAttrs(attrs, suggestions = false) {
   if (!attrs) return null;
   const out = {};
   let any = false;
-  for (const key of [...(suggestions ? SUGGESTED_INLINE_ATTRS : INLINE_ATTRS), ...openKeys(attrs)]) {
+  const suggested = suggestions ? ['ins', 'del', ...Object.keys(attrs).filter(markWas)] : [];
+  for (const key of [...INLINE_ATTRS, ...suggested, ...openKeys(attrs)]) {
     const v = attrs[key];
     if (v == null) continue;
     const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;

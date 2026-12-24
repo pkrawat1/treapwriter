@@ -8,9 +8,9 @@
 // other parts than the text; this file resolves those and leaves the rest
 // of Word's formatting behind, as the HTML paste does.
 //
-// Tracked changes come in as suggestions (dom/suggest.js). Those to a format
-// or to some rows of a table have no counterpart: they are accepted and
-// counted.
+// Tracked changes come in as suggestions (dom/suggest.js). Those to some rows
+// of a table, or to a format that is left behind, have no counterpart: they
+// are accepted and counted.
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
@@ -19,6 +19,8 @@ import {
 } from '../clipboard-ir.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { newSuggestionId } from '../dom/suggest.js';
+import { textFormat } from '../dom/format-changes.js';
+import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
 import { importedAuthor } from '../colors.js';
 import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
@@ -40,6 +42,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 
 // Attributes an imported paragraph can have beyond those a paste carries.
 const PARA_ATTRS = [...new Set([...FLOW_BLOCK_ATTRS, 'start', 'dir'])];
+const PICTURE_ATTRS = ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter'];
 
 const HIGHLIGHTS = {
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -247,6 +250,11 @@ class Numbering {
     this.used = new Set();
   }
 
+  // The same lists, counted from their start.
+  fresh() {
+    return Object.assign(Object.create(Numbering.prototype), this, { counters: new Map(), used: new Set() });
+  }
+
   // Where a numbering lives, following the one hop a list style adds.
   abstractOf(numId, hop = true) {
     const num = this.nums.get(numId);
@@ -339,6 +347,8 @@ class Importer {
   constructor(doc, { styles, numbering, rels, own, byMac, authorId }) {
     this.styles = styles;
     this.numbering = numbering;
+    // Counts the lists as they were before the changes to them.
+    this.wasNumbering = descendants(doc, 'pPrChange').length ? numbering.fresh() : null;
     this.rels = rels;
     // Written by our own exporter: what it put on a run, someone chose.
     this.own = own;
@@ -352,6 +362,8 @@ class Importer {
     this.now = Date.now();
     // The change just read, while nothing unchanged has followed it.
     this.change = null;
+    // The same for a change of format, of text and of paragraphs.
+    this.formatted = { text: null, block: null };
     // The move whose text is being read, and each move's id by its name.
     this.move = null;
     this.moves = new Map();
@@ -381,6 +393,21 @@ class Importer {
     return numbered ? Number(numbered[1]) : this.authorId?.(name) ?? importedAuthor(name || 'Author');
   }
 
+  // Who made the tracked change `el` and when, as a suggestion ends.
+  _by(el, author = this._author(el.attrs.author ?? '')) {
+    const when = Date.parse(el.attrs.date ?? '');
+    return `${author}:${Math.max(0, Number.isNaN(when) ? this.now : when).toString(36)}`;
+  }
+
+  // The suggestion that a change of format `by` someone is, `of` being
+  // 'text' or 'block'. One command can change both.
+  _formatSuggestion(by, of) {
+    const { text, block } = this.formatted;
+    const id = [this.formatted[of], text, block].find((c) => c?.by === by)?.id ?? newSuggestionId();
+    this.formatted[of] = { by, id };
+    return `${id}:${by}`;
+  }
+
   // The suggestion the tracked change `el` is, or null where it is part of a
   // table its author added or removed. Word tracks each run on its own: what
   // one person did at one time and place is one suggestion here, and so are
@@ -389,8 +416,7 @@ class Importer {
     const op = CHANGES[el.name];
     const author = this._author(el.attrs.author ?? '');
     if (this.within[op] === author) return null;
-    const when = Date.parse(el.attrs.date ?? '');
-    const by = `${author}:${Math.max(0, Number.isNaN(when) ? this.now : when).toString(36)}`;
+    const by = this._by(el, author);
     let id = this.change?.by === by ? this.change.id : newSuggestionId();
     if (this.move !== null && el.name.startsWith('move')) {
       id = this.moves.get(this.move) ?? id;
@@ -419,8 +445,32 @@ class Importer {
     // `next` is what is suggested about the break before the next block.
     const flow = { out: [], next: null };
     this._flow(container, flow);
+    const former = flow.out.some((b) => b.former) ? flow.out.map((b) => ({ ...b, ...b.former })) : null;
     this._numberLists(flow.out);
+    if (former) this._blockFormats(flow.out, former);
     return flow.out;
+  }
+
+  // Says of each block which formats a suggestion changed, `former` being the
+  // blocks before.
+  _blockFormats(blocks, former) {
+    this._numberLists(former);
+    let value = null;
+    blocks.forEach((b, i) => {
+      const { former: change } = b;
+      delete b.former;
+      // An item below one that left the list only has another number.
+      value = change?.value ?? (isListKind(b.kind) ? value : null);
+      if (b.table || !value) return;
+      let kept = false;
+      for (const key of WAS_ON_BLOCK) {
+        const [was, now] = [former[i], b].map((of) => (key === 'kind' ? String(of.kind) : of.attrs?.[key] ?? null));
+        if (key === 'image' || was === now || !(change?.value || key === 'start')) continue;
+        b.sug = { ...b.sug, [`was-${key}`]: was === null ? value : `${value}:${was}` };
+        kept = true;
+      }
+      if (change?.tracked && !kept) this.skip('changes');
+    });
   }
 
   _put(block, flow) {
@@ -443,30 +493,23 @@ class Importer {
     }
   }
 
-  _paragraph(p, flow) {
-    const pPr = child(p, 'pPr');
+  // What the properties `pPr` make of a paragraph, whose list counts in
+  // `numbering`.
+  _look(pPr, numbering) {
     const direct = readParaProps(pPr);
     const styleId = valOf(pPr, 'pStyle') ?? undefined;
     const style = this.styles.para(styleId);
     const para = { ...style.para, ...direct };
-    const ownList = direct.numId !== undefined;
-
-    if (child(pPr, 'pPrChange')) this.skip('changes');
-    const isText = style.kind === null;
-    const at = {
-      base: isText ? style.run : {},
-      parts: [{ inlines: [] }],
-    };
-    this._inline(p, at);
-    if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
-
     let list = null;
     if (para.numId !== undefined && para.numId !== '0') {
-      const level = para.level ?? (ownList ? 0 : this.numbering.levelOfStyle(para.numId, para.numStyle));
-      list = this.numbering.next(para.numId, level);
+      const level = para.level ?? (direct.numId !== undefined ? 0 : numbering.levelOfStyle(para.numId, para.numStyle));
+      list = numbering.next(para.numId, level);
     }
-    if (!list && isText) list = this._typedList(para, at.parts[0].inlines);
-    else this.typed = [];
+    return { styleId, style, direct, para, list, isText: style.kind === null };
+  }
+
+  // The kind and the attributes of the block for a paragraph with that look.
+  _shape({ style, direct, para, list, isText }) {
     let kind = style.kind ?? list?.kind ?? PARAGRAPH;
     if (isHeadingKind(kind)) list = null;
     else if (list) kind = list.kind;
@@ -479,17 +522,60 @@ class Importer {
     // Quotes and code are set in by their style, which ours are as well.
     else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
     Object.assign(attrs, this._spacing(para, direct, style, isText && !list));
+    return { kind, list, attrs };
+  }
+
+  // The block a list item, or the first part of one, is with `inlines`.
+  _firstBlock({ kind, list, attrs }, inlines) {
+    const block = { kind, inlines };
+    const own = { ...attrs };
+    if (list && kind === ORDERED) block.number = list.number;
+    if (list && kind === TASK && list.checked) own.checked = 'true';
+    if (kind === BULLET || (kind === PARAGRAPH && !list)) takeCheckbox(block, own);
+    const clean = cleanBlockAttrs(own, PARA_ATTRS);
+    if (clean) block.attrs = clean;
+    return block;
+  }
+
+  _paragraph(p, flow) {
+    const pPr = child(p, 'pPr');
+    const look = this._look(pPr, this.numbering);
+    const { styleId, isText } = look;
+    const change = child(pPr, 'pPrChange');
+    const was = this.wasNumbering && this._look(change ? child(change, 'pPr') : pPr, this.wasNumbering);
+    let value = change ? this._formatSuggestion(this._by(change), 'block') : null;
+    const at = {
+      base: isText ? look.style.run : {},
+      parts: [{ inlines: [] }],
+    };
+    this._inline(p, at);
+    if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
+
+    if (!look.list && isText) {
+      look.list = this._typedList(look.para, at.parts[0].inlines);
+      if (was?.isText) was.list ??= look.list;
+    } else this.typed = [];
+    const { kind, list, attrs } = this._shape(look);
 
     if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
     const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
     const made = [];
+    const alone = parts.length === 1 ? parts[0] : null;
+    const boxes = alone?.picture ? null : this._changedBox(alone?.inlines);
+    value ??= boxes && this._formatSuggestion(boxes.by, 'block');
+    if (!value) this.formatted.block = null;
+    else if (!alone) this.skip('changes');
     for (const part of parts) {
       if (part.picture) {
         const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
-        const clean = cleanBlockAttrs(attrs, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
+        const clean = cleanBlockAttrs(attrs, PICTURE_ATTRS);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
+        if (value && alone) {
+          const { attrs: before } = this._shape(was);
+          block.former = { value, tracked: true, kind: PARAGRAPH, attrs: cleanBlockAttrs(before, PICTURE_ATTRS) ?? undefined };
+        }
         this._put(block, flow);
         // The file has no break on either side of the picture. One goes with
         // it, and the other is suggested with it.
@@ -500,20 +586,20 @@ class Importer {
         made.push(block);
         continue;
       }
-      const block = { kind, inlines: part.inlines };
-      const own = { ...attrs };
-      if (list && first) {
-        if (kind === ORDERED) block.number = list.number;
-        if (kind === TASK && list.checked) own.checked = 'true';
-      } else if (list) {
+      let block;
+      if (first || !list) block = this._firstBlock({ kind, list, attrs }, part.inlines);
+      else {
         // The rest of an item an image has split is no item of its own.
-        block.kind = PARAGRAPH;
-        own.indent = String(Math.min(MAX_INDENT, list.level + 1));
+        block = { kind: PARAGRAPH, inlines: part.inlines };
+        const own = { ...attrs, indent: String(Math.min(MAX_INDENT, list.level + 1)) };
+        const clean = cleanBlockAttrs(own, PARA_ATTRS);
+        if (clean) block.attrs = clean;
       }
+      if (value && alone) {
+        const { inlines, ...before } = this._firstBlock(this._shape(was ?? look), boxes?.before ?? alone.inlines);
+        block.former = { value, tracked: Boolean(change), number: undefined, attrs: undefined, ...before };
+      } else if (was?.list) block.former = { number: was.list.number };
       first = false;
-      if (block.kind === BULLET || (block.kind === PARAGRAPH && !list)) takeCheckbox(block, own);
-      const clean = cleanBlockAttrs(own, PARA_ATTRS);
-      if (clean) block.attrs = clean;
       this._keepAsText(block);
       this._put(block, flow);
       made.push(block);
@@ -528,6 +614,21 @@ class Importer {
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+  }
+
+  // Our export writes a box that a suggestion ticked, added or removed as
+  // tracked text. Takes the one that goes out of `inlines` and returns
+  // { before, by }, the text before and whose suggestion it was.
+  _changedBox(inlines) {
+    if (!this.own || !inlines?.length) return null;
+    const at = (run, op) => (run?.attrs?.[op] && /^[\u2610\u2611] /.test(run.text) ? run.attrs[op] : null);
+    const gone = at(inlines[0], 'del');
+    const box = gone && inlines.shift();
+    const came = at(inlines[0], 'ins');
+    if (!gone && !came) return null;
+    if (gone && box.text.length > 2) inlines.unshift({ ...box, text: box.text.slice(2) });
+    const before = [{ text: gone ? box.text.slice(0, 2) : '', marks: 0 }, ...(came ? [{ ...inlines[0], text: inlines[0].text.slice(2) }, ...inlines.slice(1)] : inlines)];
+    return { before, by: (gone ?? came).split(':').slice(1).join(':') };
   }
 
   // TextEdit, Pages and textutil write a list as text: a tab, the marker,
@@ -779,9 +880,10 @@ class Importer {
 
   _run(r, at) {
     const rPr = child(r, 'rPr');
-    if (child(rPr, 'rPrChange')) this.skip('changes');
-    const props = this._runProps(rPr, at.base);
-    this._runContent(r, at, props);
+    const change = child(rPr, 'rPrChange');
+    const was = change && { by: this._by(change), props: this._runProps(child(change, 'rPr'), at.base), kept: false };
+    this._runContent(r, { ...at, was }, this._runProps(rPr, at.base));
+    if (was && !was.kept) this.skip('changes');
   }
 
   _runProps(rPr, base) {
@@ -889,6 +991,34 @@ class Importer {
   _text(text, at, props) {
     if (!text || props.hidden || this._inFieldCode()) return;
     const link = at.link ?? this.fields.findLast((f) => f.link)?.link ?? null;
+    const { marks, attrs } = this._format(props, link);
+    const records = at.was ? this._textFormats(marks, attrs, at, link) : null;
+    const all = cleanInlineAttrs({ ...attrs, ...at.sug, ...records }, true);
+    if (!at.sug) this.change = null;
+    if (!records) this.formatted.text = null;
+    let last = at.parts.at(-1);
+    if (last.picture) at.parts.push((last = { inlines: [] }));
+    pushInline(last.inlines, text, marks, all);
+  }
+
+  // What the tracked change of format at `at` changed on text that has
+  // `marks` and `attrs` now, as `was-<format>` attributes, or null.
+  _textFormats(marks, attrs, { was, sug }, link) {
+    // Text that someone suggests in a format of their own is one suggestion.
+    if (sug?.ins && sug.ins.split(':')[1] === was.by.split(':')[0]) {
+      was.kept = true;
+      return null;
+    }
+    const former = this._format(was.props, link);
+    const changed = WAS_ON_TEXT.map((key) => [key, textFormat(key, former.marks, former.attrs), textFormat(key, marks, attrs)]).filter(([, a, b]) => a !== b);
+    if (!changed.length) return null;
+    was.kept = true;
+    const value = this._formatSuggestion(was.by, 'text');
+    return Object.fromEntries(changed.map(([key, a]) => [`was-${key}`, a === null ? value : `${value}:${a}`]));
+  }
+
+  // The marks and attributes that text with these run properties has here.
+  _format(props, link) {
     const { plain } = this.styles;
     let { font, color, underline } = props;
     let highlight = props.highlight ?? props.shade;
@@ -916,11 +1046,7 @@ class Importer {
     if (props.strike) marks |= MARK_STRIKE;
     if (underline) marks |= MARK_UNDERLINE;
     if (code) marks |= MARK_CODE;
-    const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size), ...at.sug }, true);
-    if (!at.sug) this.change = null;
-    let last = at.parts.at(-1);
-    if (last.picture) at.parts.push((last = { inlines: [] }));
-    pushInline(last.inlines, text, marks, attrs);
+    return { marks, attrs: cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size) }) };
   }
 
   // --- pictures

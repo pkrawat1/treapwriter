@@ -535,8 +535,9 @@ describe('docx reader', () => {
     assert.deepEqual([ir[1].sug, ir[2].sug.join.split(':').slice(1)], [undefined, ins.split(':').slice(1)]);
     assert.notEqual(ir[2].sug.join, ins, 'text nobody changed lies between');
     assert.equal(ir[3].inlines[0].marks, ITALIC, 'the run as it is now, not as it was');
-    // A changed format, and one row of a table.
-    assert.deepEqual([...skipped], [['changes', 2]]);
+    assert.match(ir[3].inlines[0].attrs['was-italic'], /^[^:]+:\d+:[0-9a-z]+$/, 'which it was not');
+    // One row of a table.
+    assert.deepEqual([...skipped], [['changes', 1]]);
   });
 
   test('a tracked change belongs to who the file says made it', async () => {

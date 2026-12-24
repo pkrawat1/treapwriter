@@ -77,6 +77,29 @@ export function withoutStale(marks, attrs) {
   return Object.fromEntries(Object.entries(attrs).filter(([key]) => !markWas(key) || keep.has(key)));
 }
 
+// A run of clipboard IR as it was before any suggestion changed its format.
+export function formerText({ text, marks = 0, attrs }) {
+  const was = { ...attrs };
+  for (const c of textChanges(marks, attrs)) {
+    delete was[`was-${c.key}`];
+    if (MARK_BITS[c.key]) marks = c.was === null ? marks & ~MARK_BITS[c.key] : marks | MARK_BITS[c.key];
+    else if (c.was === null) delete was[c.key];
+    else was[c.key] = c.was;
+  }
+  return { text, marks, attrs: was };
+}
+
+// A block of clipboard IR as it was before `changes` (see blockChanges).
+export function formerBlock(block, changes) {
+  const out = { ...block, attrs: { ...block.attrs } };
+  for (const { key, was } of changes) {
+    if (key === 'kind') out.kind = Number(was);
+    else if (was === null) delete out.attrs[key];
+    else out.attrs[key] = was;
+  }
+  return out;
+}
+
 // --- which suggestion a change belongs to
 
 const mine = (ctx, value) => parseSuggestion(value)?.author === ctx.suggest.author;

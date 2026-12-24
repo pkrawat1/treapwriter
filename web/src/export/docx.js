@@ -10,10 +10,11 @@ import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
-  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText,
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
 import { suggestionValid } from '../format-attrs.js';
+import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -205,7 +206,11 @@ function textRuns(text, rPr, deleted = false) {
 // A suggestion (dom/suggest.js) is written as Word's own track changes, so
 // Word shows it in its review pane and can accept or reject it: w:ins and
 // w:del around runs, in a paragraph's mark properties for a suggested Enter
-// or merge, and in the row properties of a table.
+// or merge, in the row properties of a table, and in w:rPrChange and
+// w:pPrChange with the properties before for a format.
+//
+// Word keeps one such change to a run or paragraph, so where several people
+// changed the format of the same text, the last of them gets all of it.
 
 // The attributes of one tracked change, or null for a value no editor wrote.
 function revision(pkg, value) {
@@ -214,6 +219,49 @@ function revision(pkg, value) {
   const when = new Date(parseInt(time, 36));
   const date = Number.isNaN(when.getTime()) ? '' : ` w:date="${when.toISOString().replace(/\.\d+Z$/, 'Z')}"`;
   return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date}`;
+}
+
+// The attributes of the tracked change for the last of `changes` (see
+// textChanges in dom/format-changes.js).
+function lastRevision(pkg, changes) {
+  return revision(pkg, changes.reduce((a, b) => (b.time > a.time ? b : a)).value);
+}
+
+// The properties of a run, `prefix` in front, and what they were.
+function trackedProps(run, prefix, pkg) {
+  const now = prefix + runProps(run);
+  const changes = textChanges(run.marks | 0, run.attrs);
+  const was = changes.length ? prefix + runProps(formerText(run)) : now;
+  if (was === now) return now;
+  return `${now}<w:rPrChange ${lastRevision(pkg, changes)}><w:rPr>${was}</w:rPr></w:rPrChange>`;
+}
+
+// `inlines` with text whose link someone suggested changing twice: struck
+// with the old link and added with the new one. An address is no property
+// of a run in Word.
+function linksAsText(inlines) {
+  const out = [];
+  let struck = [];
+  let added = [];
+  let last = null;
+  const flush = () => {
+    out.push(...struck, ...added);
+    struck = [];
+    added = [];
+  };
+  for (const run of inlines) {
+    const change = run.attrs?.ins || run.attrs?.del ? null : textChanges(run.marks | 0, run.attrs).find((c) => c.key === 'link');
+    if (change?.value !== last) flush();
+    last = change?.value;
+    if (!change) out.push(run);
+    else {
+      const { link, 'was-link': record, ...attrs } = run.attrs;
+      struck.push({ ...run, attrs: { ...attrs, ...(change.was && { link: change.was }), del: change.value } });
+      added.push({ ...run, attrs: { ...attrs, ...(link && { link }), ins: change.value } });
+    }
+  }
+  flush();
+  return out;
 }
 
 function runsXml(run, rPr, pkg) {
@@ -249,26 +297,35 @@ function withParaMark(xml, mark) {
   return xml.replace('<w:p>', `<w:p><w:pPr><w:rPr>${mark}</w:rPr></w:pPr>`);
 }
 
+// The paragraph in `xml` with the properties it had before the tracked
+// change `rev`. Word wants them last of all in w:pPr.
+function withParaChange(xml, was, rev) {
+  const change = `<w:pPrChange ${rev}><w:pPr>${was}</w:pPr></w:pPrChange>`;
+  if (xml.startsWith('<w:p><w:pPr>')) return xml.replace('</w:pPr>', () => `${change}</w:pPr>`);
+  return xml.replace('<w:p>', () => `<w:p><w:pPr>${change}</w:pPr>`);
+}
+
 // The paragraph in `xml` with its runs inside `tag`.
 function withRunsIn(xml, tag, rev) {
   const at = xml.startsWith('<w:p><w:pPr>') ? xml.indexOf('</w:pPr>') + 8 : 5;
   return `${xml.slice(0, at)}<${tag} ${rev}>${xml.slice(at, -6)}</${tag}></w:p>`;
 }
 
-function inlinesXml(inlines, pkg) {
+function inlinesXml(blockInlines, pkg) {
+  const inlines = linksAsText(blockInlines);
   let out = '';
   let i = 0;
   while (i < inlines.length) {
     const href = safeLink(inlines[i].attrs?.link);
     if (!href) {
-      out += runsXml(inlines[i], runProps(inlines[i]), pkg);
+      out += runsXml(inlines[i], trackedProps(inlines[i], '', pkg), pkg);
       i++;
       continue;
     }
     let inner = '';
     while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) {
       const run = inlines[i++];
-      inner += runsXml(run, `<w:rStyle w:val="Hyperlink"/>${runProps(run)}`, pkg);
+      inner += runsXml(run, trackedProps(run, '<w:rStyle w:val="Hyperlink"/>', pkg), pkg);
     }
     out += `<w:hyperlink r:id="${pkg.link(href)}" w:history="1">${inner}</w:hyperlink>`;
   }
@@ -298,7 +355,7 @@ function spacingXml(attrs) {
 }
 
 // `text` decides the direction of a block that names none.
-function paraXml({ style, num, indent, attrs, text }, content) {
+function paraProps({ style, num, indent, attrs, text }) {
   const rtl = directionOf(attrs, text) === 'rtl';
   let align = attrs?.align;
   // In a right-to-left paragraph Word reads left as the start of the line.
@@ -310,7 +367,35 @@ function paraXml({ style, num, indent, attrs, text }, content) {
   ppr += spacingXml(attrs);
   if (indent) ppr += `<w:ind w:left="${indent * INDENT_TWIPS}"/>`;
   if (align && JC[align] && align !== 'left') ppr += `<w:jc w:val="${JC[align]}"/>`;
+  return ppr;
+}
+
+function paraXml(look, content) {
+  const ppr = paraProps(look);
   return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${content}</w:p>`;
+}
+
+// What the paragraph for `b` looks like, `numId` being the list of a
+// numbered one.
+function paraLook(b, numId) {
+  const level = indentOf(b);
+  if (b.image) return { attrs: b.attrs, indent: level };
+  const text = blockText(b);
+  if (isListKind(b.kind)) return { style: 'ListParagraph', num: { id: b.kind === ORDERED ? numId : 1, level }, attrs: b.attrs, text };
+  if (b.kind === CODE) return { style: 'Code', indent: 0, attrs: { dir: 'ltr', ...b.attrs }, text };
+  const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : null;
+  return { style, indent: level, attrs: b.attrs, text };
+}
+
+// The box in front of a checklist item, which is text in Word.
+const boxOf = (b) => (b.kind !== TASK || b.image ? '' : b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ');
+
+function boxXml(b, former, changes, pkg) {
+  const runs = (box, deleted) => box && textRuns(box, '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>', deleted);
+  const [now, was] = [boxOf(b), boxOf(former)];
+  if (now === was) return runs(now, false);
+  return (was && `<w:del ${lastRevision(pkg, changes)}>${runs(was, true)}</w:del>`)
+    + (now && `<w:ins ${lastRevision(pkg, changes)}>${runs(now, false)}</w:ins>`);
 }
 
 function drawingXml(pkg, image, maxPx) {
@@ -422,6 +507,18 @@ function orderedNumbering(pkg) {
     end() {
       id = null;
     },
+    // Goes on from an item that is in the list `other`.
+    follow(other, level, number) {
+      if (id !== other) {
+        id = other;
+        starts = pkg.orderedStarts[id - 2];
+        shown = [];
+        used = new Set();
+      }
+      shown.length = level + 1;
+      shown[level] = number;
+      used.add(level);
+    },
     idFor(level, number) {
       // A level this w:num has not numbered yet can still be told its start.
       if (id !== null && !used.has(level)) starts[level] ??= number;
@@ -446,14 +543,23 @@ function blocksXml(blocks, pkg, availTwips) {
   let out = '';
   const ordered = orderedNumbering(pkg);
   const numbers = numberBlocks(blocks);
+  const changesOf = blocks.map((b) => blockChanges({ kind: b.kind, attrs: { ...b.attrs, ...b.sug } }));
+  const former = blocks.map((b, i) => (changesOf[i].length ? formerBlock(b, changesOf[i]) : b));
+  // The lists as they were number their items on their own, so that a
+  // rejected change puts an item back in the list it was in.
+  const wasNumbers = changesOf.some((c) => c.length) ? numberBlocks(former) : null;
+  const wasOrdered = orderedNumbering(pkg);
   for (const [i, b] of blocks.entries()) {
     const from = out.length;
-    const level = indentOf(b);
     const text = b.inlines?.map((r) => r.text).join('') ?? '';
+    const changes = changesOf[i];
+    const ofList = isListKind(b.kind) && !b.image;
+    const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
+    const look = b.table ? null : paraLook(b, numId);
     if (b.image) {
       const drawing = drawingXml(pkg, b.image, Math.floor(availTwips / PX_TO_TWIPS));
       const content = drawing ?? textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
-      out += paraXml({ attrs: b.attrs, indent: level }, content);
+      out += paraXml(look, content);
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length && b.table.rows[0].length) {
         out += tableXml(b.table, pkg, availTwips);
@@ -462,17 +568,17 @@ function blocksXml(blocks, pkg, availTwips) {
         // the importer tells it from an empty line someone left there.
         if (i === blocks.length - 1 || blocks[i + 1].table) out += paraXml({ style: AFTER_TABLE }, '');
       }
-    } else if (isListKind(b.kind)) {
-      const id = b.kind === ORDERED ? ordered.idFor(level, numbers[i]) : 1;
-      let content = inlinesXml(b.inlines, pkg);
-      if (b.kind === TASK) content = textRuns(b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ', '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>') + content;
-      out += paraXml({ style: 'ListParagraph', num: { id, level }, attrs: b.attrs, text }, content);
     } else {
-      const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
-      const attrs = b.kind === CODE ? { dir: 'ltr', ...b.attrs } : b.attrs;
-      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(formulaRuns(b, text), pkg));
+      out += paraXml(look, boxXml(b, former[i], changes, pkg) + inlinesXml(ofList ? b.inlines : formulaRuns(b, text), pkg));
     }
-    if (!isListKind(b.kind) || b.image) ordered.end();
+    if (!ofList) ordered.end();
+    let wasId = numId;
+    if (wasNumbers) {
+      const was = former[i];
+      if (!isListKind(was.kind) || was.image) wasOrdered.end();
+      else if (was.kind === ORDERED && was !== b) wasId = wasOrdered.idFor(indentOf(was), wasNumbers[i]);
+      else if (numId !== null) wasOrdered.follow(numId, indentOf(was), wasNumbers[i]);
+    }
     if (b.table) continue;
     const { ins, del } = b.sug ?? {};
     let para = out.slice(from);
@@ -487,6 +593,10 @@ function blocksXml(blocks, pkg, availTwips) {
     const next = blocks[i + 1]?.table ? null : blocks[i + 1]?.sug;
     const mark = change(pkg, 'ins', ins ?? next?.split) + change(pkg, 'del', del ?? next?.join);
     if (mark) para = withParaMark(para, mark);
+    if (changes.length) {
+      const was = paraProps(paraLook(former[i], wasId));
+      if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
+    }
     out = out.slice(0, from) + para;
   }
   return out;

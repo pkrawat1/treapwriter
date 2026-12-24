@@ -1,8 +1,8 @@
 // Whole-document reads and file imports for the File menu. Nothing here
 // touches the DOM, so the node tests run it on both backends.
-import { rangeToClipIR, pasteIR } from '../clipboard-paste.js';
+import { rangeToClipIR, pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { parseClipboardHtml } from '../clipboard-parse.js';
-import { parseImageText } from '../clipboard-ir.js';
+import { PARAGRAPH, parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
@@ -19,10 +19,10 @@ import { docxToIR, DocxError, FileError, MAX_DOCX_BYTES } from './docx-import.js
 // decide for themselves what to write when they cannot embed it.
 //
 // `suggestions` says what to do with suggested changes (dom/suggest.js):
-// 'keep' leaves `ins` and `del` on the runs and a `sug` on blocks and tables,
-// for a format that can say what is suggested; 'reject' reads the document
-// as it is without any of them, for one that cannot; the default keeps all
-// the text and drops the marks, as a copy does.
+// 'keep' leaves `ins`, `del` and `was-<format>` on the runs and a `sug` on
+// blocks and tables, for a format that can say what is suggested; 'reject'
+// reads the document as it is without any of them, for one that cannot; the
+// default keeps all the text and drops the marks, as a copy does.
 export function documentIR(index, { suggestions = 'strip' } = {}) {
   if (suggestions === 'reject') {
     const copy = rejectedCopy(index.editor);
@@ -112,10 +112,10 @@ function textBounds(index) {
 }
 
 // Empties the document down to one empty paragraph, about which nothing is
-// suggested. A range delete that
-// starts inside a table's first cell cannot remove the table (it only
-// clears text in it), so tables at the very start go through the table op
-// first, as the toolbar's Delete table does.
+// suggested and which has no format a file of one line would take on. A
+// range delete that starts inside a table's first cell cannot remove the
+// table (it only clears text in it), so tables at the very start go through
+// the table op first, as the toolbar's Delete table does.
 function clearDocument(ctx) {
   const { editor, index } = ctx;
   for (let guard = 0; guard < 1000; guard++) {
@@ -125,7 +125,9 @@ function clearDocument(ctx) {
   }
   const { from, to } = textBounds(index);
   if (to > from) deleteRange(ctx, from, to);
-  setBlockSugs(ctx, index.firstLeaf().start, {});
+  const { start } = index.firstLeaf();
+  setBlockSugs(ctx, start, {});
+  setKindAndAttrs(ctx, start, PARAGRAPH, null);
 }
 
 function isBlankDocument(index) {

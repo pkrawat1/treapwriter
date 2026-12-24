@@ -7,7 +7,7 @@ import {
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
   NBSP_ATTR, safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
 } from './clipboard-ir.js';
-import { blockAttrValid, suggestionValid } from './format-attrs.js';
+import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 import { numberBlocks } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
 
@@ -103,7 +103,15 @@ function runHtml(run, pre, shown) {
   for (const key of ['ins', 'del']) {
     if (run.attrs?.[key]) html = suggestedHtml(key, run.attrs[key], html);
   }
-  return html;
+  const was = wasHtml(run.attrs, markWas, markAttrValid);
+  return was ? `<span${was}>${html}</span>` : html;
+}
+
+// ` data-wg-was-<format>="value"` for each format in `attrs` that a
+// suggestion changed (see dom/format-changes.js). HTML has no element for it.
+function wasHtml(attrs, isWas, valid) {
+  const keys = Object.keys(attrs ?? {}).filter((key) => isWas(key) && valid(key, attrs[key]));
+  return keys.sort().map((key) => ` data-wg-${key}="${escapeAttr(attrs[key])}"`).join('');
 }
 
 // <ins> or <del> around `html` for the suggestion `value` (see
@@ -121,13 +129,16 @@ function suggestedHtml(tag, value, html, block = '') {
 
 // What a block with suggestions of its own starts with: an empty <ins> for a
 // suggested new paragraph, an empty <del> for one suggested to go or to merge
-// into the paragraph before it.
+// into the paragraph before it, an empty <span> for one whose format is
+// suggested.
 function blockMark({ sug, image }) {
   let html = '';
   if (sug?.ins && !image) html += suggestedHtml('ins', sug.ins, '', 'ins');
   if (sug?.del && !image) html += suggestedHtml('del', sug.del, '', 'del');
   if (sug?.split) html += suggestedHtml('ins', sug.split, '', 'split');
   if (sug?.join) html += suggestedHtml('del', sug.join, '', 'join');
+  const was = wasHtml(sug, blockWas, blockAttrValid);
+  if (was) html += `<span data-wg-block="format"${was}></span>`;
   return html;
 }
 

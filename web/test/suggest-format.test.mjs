@@ -11,6 +11,16 @@ import {
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
 } from '../src/dom/suggest.js';
+import { rangeToClipIR, pasteIR } from '../src/clipboard-paste.js';
+import { irToClipboardHtml } from '../src/clipboard-html.js';
+import { parseClipboardHtml } from '../src/clipboard-parse.js';
+import { documentIR, importIR } from '../src/export/doc-io.js';
+import { irToHtmlDocument } from '../src/export/html.js';
+import { irToMarkdown } from '../src/export/markdown.js';
+import { irToDocx } from '../src/export/docx.js';
+import { docxToIR } from '../src/export/docx-import.js';
+import { unzipStore } from '../src/export/zip.js';
+import { parseHtml } from './html-parse.mjs';
 import { describeSuggestion } from '../src/dom/suggest-ui.js';
 import { NEVER } from '../src/dom/sliced.js';
 
@@ -18,18 +28,20 @@ const say = (s) => [...summarize(scanSuggestions(s.editor)).values()].map(descri
 const [BOLD, ITALIC, SUB, SUP] = [1, 2, 32, 64];
 const [PARA, H1, QUOTE, BULLET, ORDERED, TASK] = [0, 1, 7, 9, 10, 14];
 
+// Word keeps times to the second, so what is to stay apart there is a second
+// apart here.
 function setup(WgEditor, text) {
   const editor = new WgEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   let ids = 0;
-  let time = 1000;
+  let time = 0;
   const sug = (who = 1) => {
-    const t = time++;
+    const t = (time += 1000);
     return { editor, index, author: who, now: () => t, suggest: { author: who, time: t, newId: () => `t${ids++}` } };
   };
   const edit = (who = 1) => {
-    const t = time++;
+    const t = (time += 1000);
     return { editor, index, author: who, now: () => t };
   };
   const rows = () => fetchRows(editor, 0, editor.blockCount());
@@ -368,5 +380,124 @@ for (const { name, WgEditor } of backends) {
     setBlockAttrIn(s.edit(), s.at(0), s.at(0), 'start', '7');
     over(toggleList, ORDERED);
     assert.deepEqual(say(s), ['Format: normal text']);
+  });
+
+  // A document with a suggestion of each kind, some of them over the same text.
+  function reformatted() {
+    const s = setup(WgEditor, 'title\none two three\nitem\n\nlast');
+    s.editor.setMarkAttr(s.at(1, 4), s.at(1, 7), 'link', 'https://a.example/?q="x"&y', 0, 0);
+    s.editor.toggleMark(s.at(1, 4), s.at(1, 7), SUP, true, 0, 0);
+    s.editor.setBlockAttr(s.at(2), s.at(2), 'spacebefore', '6', 0, 0);
+    s.editor.setBlockKind(s.at(2), s.at(2), ORDERED, 0, 0);
+    const before = s.doc();
+    setKind(s.sug(), s.at(0), s.at(0), H1);
+    setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
+    clearInline(s.sug(), s.at(1), s.end(1));
+    setMarkAttrIn(s.sug(2), s.at(1), s.at(1, 7), 'link', 'https://b.example/');
+    toggleMarkRange(s.sug(), s.at(1), s.at(1, 3), BOLD);
+    toggleList(s.sug(2), s.at(2), s.end(2), TASK);
+    setBlockAttrIn(s.sug(2), s.at(2), s.at(2), 'spacebefore', null);
+    return { ...s, before };
+  }
+
+  test(`${name}: a copy leaves the record of a suggested format behind, and the format in`, () => {
+    const s = reformatted();
+    const html = irToClipboardHtml(rangeToClipIR(s.index, s.at(0), s.end(4)));
+    assert.ok(!html.includes('was'), html);
+    const to = setup(WgEditor, '');
+    pasteIR(to.edit(), 0, 0, parseClipboardHtml(html, parseHtml));
+    assert.deepEqual([to.leaves()[0].kind, to.leaves()[0].attrs], [H1, { align: 'center' }]);
+    assert.deepEqual(to.cards(), []);
+  });
+
+  test(`${name}: an HTML file keeps suggested formats, and Markdown has what stood before`, () => {
+    const s = reformatted();
+    const html = irToHtmlDocument(documentIR(s.index, { suggestions: 'keep' }));
+    const to = setup(WgEditor, '');
+    pasteIR(to.edit(), to.at(0), to.at(0), parseClipboardHtml(html, parseHtml));
+    assert.deepEqual(to.doc().slice(0, 5), s.doc());
+    assert.deepEqual(to.cards(), s.cards());
+    rejectAll(to.edit());
+    assert.deepEqual(to.doc().slice(0, 5), s.before);
+    assert.equal(irToMarkdown(documentIR(s.index, { suggestions: 'reject' })).trim(), 'title\n\none [<sup>two</sup>](https://a.example/?q="x"&y) three\n\n1. item\n\nlast');
+  });
+
+  test(`${name}: a line pasted beside a suggested one goes back with it`, () => {
+    const s = setup(WgEditor, 'one two');
+    setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
+    pasteIR(s.edit(2), s.at(0, 3), s.at(0, 3), [{ kind: undefined, inlines: [{ text: 'a', marks: 0 }] }, { kind: undefined, inlines: [{ text: 'b', marks: 0 }] }]);
+    assert.deepEqual(s.leaves().map((r) => [r.text, r.attrs.align]), [['onea', 'center'], ['b two', 'center']]);
+    rejectAll(s.edit());
+    assert.deepEqual(s.leaves().map((r) => r.attrs), [{}, {}]);
+  });
+
+  // What a Word file of `s` comes back as, and its document.xml.
+  async function throughWord(s) {
+    const file = irToDocx(documentIR(s.index, { suggestions: 'keep' }));
+    const { ir, skipped } = await docxToIR(file);
+    assert.equal(skipped.size, 0);
+    const to = setup(WgEditor, '');
+    pasteIR(to.edit(), to.at(0), to.at(0), ir);
+    return { to, xml: new TextDecoder().decode(unzipStore(file).get('word/document.xml')) };
+  }
+  const shown = (s) => s.doc().map(([kind, , text, attrs, runs]) => [kind, text, attrs, runs]);
+
+  test(`${name}: Word tracks a suggested format with the properties before, and reading it back can reject it`, async () => {
+    const s = reformatted();
+    const { to, xml } = await throughWord(s);
+    assert.match(xml, /<w:pPrChange [^>]*w:author="Author 1"[^>]*><w:pPr><\/w:pPr><\/w:pPrChange>/);
+    assert.match(xml, /<w:b\/><w:rPrChange [^>]*w:author="Author 1"[^>]*><w:rPr><\/w:rPr><\/w:rPrChange><\/w:rPr>/);
+    assert.deepEqual(to.cards().map((c) => c[1]).slice(0, 1), s.cards().map((c) => c[1]).slice(0, 1));
+    rejectAll(to.edit());
+    assert.deepEqual(shown(to), s.before.map(([kind, , text, attrs, runs]) => [kind, text, attrs, runs]));
+  });
+
+  test(`${name}: accepting what a Word file suggests gives the new formats`, async () => {
+    const s = reformatted();
+    const { to } = await throughWord(s);
+    acceptAll(to.edit());
+    acceptAll(s.edit());
+    assert.deepEqual(shown(to), shown(s));
+  });
+
+  test(`${name}: Word keeps the numbers and boxes of lists that a suggestion changed`, async () => {
+    for (const change of [
+      (s) => toggleList(s.sug(), s.at(1), s.end(1), ORDERED),
+      (s) => toggleList(s.sug(), s.at(0), s.end(2), TASK),
+      (s) => toggleList(s.sug(), s.at(1), s.end(4), BULLET),
+      (s) => setBlockAttrIn(s.sug(), s.at(4), s.at(4), 'checked', 'true'),
+      (s) => toggleList(s.sug(), s.at(3), s.end(4), TASK),
+      (s) => toggleList(s.sug(), s.at(3), s.end(4), ORDERED),
+    ]) {
+      const s = setup(WgEditor, 'a\nb\nc\nd\ne');
+      for (const i of [0, 1, 2]) s.editor.setBlockKind(s.at(i), s.at(i), ORDERED, 0, 0);
+      for (const i of [3, 4]) s.editor.setBlockKind(s.at(i), s.at(i), TASK, 0, 0);
+      s.editor.setBlockAttr(s.at(3), s.at(3), 'checked', 'true', 0, 0);
+      const before = shown(s);
+      change(s);
+      assert.equal(s.cards().length, 1);
+      const { to } = await throughWord(s);
+      assert.deepEqual(to.cards().map((c) => c.slice(1)), s.cards().map((c) => c.slice(1)));
+      rejectAll(to.edit());
+      assert.deepEqual(shown(to), before, change.toString());
+    }
+    // In Word too the item goes back into the list it left, not into one of
+    // its own.
+    const s = setup(WgEditor, 'a\nb\nc');
+    for (const i of [0, 1, 2]) s.editor.setBlockKind(s.at(i), s.at(i), ORDERED, 0, 0);
+    toggleList(s.sug(), s.at(1), s.end(1), ORDERED);
+    const { xml } = await throughWord(s);
+    const [a, bWas, c, cWas] = [...xml.matchAll(/<w:numId w:val="(\d+)"/g)].map((m) => m[1]);
+    assert.deepEqual([bWas, cWas], [a, a]);
+    assert.notEqual(c, a);
+  });
+
+  test(`${name}: opening a file leaves nothing of what was suggested about the first line`, () => {
+    const s = setup(WgEditor, 'title');
+    setKind(s.sug(), s.at(0), s.at(0), H1);
+    setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
+    const view = { editor: s.editor, index: s.index, command: (run) => run(s.sug(), s.at(0), s.at(0)) };
+    importIR(view, [{ kind: PARA, inlines: [{ text: 'new', marks: 0 }] }], { replace: true });
+    assert.deepEqual(shown(s), [[PARA, 'new', {}, [['new', 0, {}]]]]);
   });
 }

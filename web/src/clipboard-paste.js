@@ -9,7 +9,8 @@ import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { isEmptyPara } from './clipboard-parse.js';
-import { blockAttrValid, blockWas } from './format-attrs.js';
+import { blockChanges, withoutStale } from './dom/format-changes.js';
+import { blockAttrValid, blockWas, markWas } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, uploadAddress, safeLink, safeAlt,
@@ -41,13 +42,15 @@ function runsOf(row, a, b) {
     const e = Math.min(off + len, b, row.len);
     off += len;
     if (e <= s) continue;
-    const own = cleanInlineAttrs(attrs, suggestions);
+    const clean = cleanInlineAttrs(attrs, suggestions);
+    const own = clean && suggestions ? withoutStale(marks | 0, clean) : clean;
     pushInline(inlines, row.text.slice(s, e), marks | 0, comments && attrs?.comment ? { ...own, comment: attrs.comment } : own);
   }
   return inlines;
 }
 
-// Puts what is suggested about a block, `{ ins, del, split, join }`, in its IR.
+// Puts what is suggested about a block, `{ ins, del, split, join }` and the
+// `was-<format>` of its kind and attributes, in its IR.
 function withSuggestions(ir, attrs) {
   for (const op of BLOCK_OPS) {
     if (blockAttrValid(op, attrs?.[op])) ir.sug = { ...ir.sug, [op]: attrs[op] };
@@ -55,6 +58,12 @@ function withSuggestions(ir, attrs) {
 }
 
 function leafBlock(row, attrs, a = 0, b = row.len) {
+  const ir = blockOf(row, attrs, a, b);
+  for (const { key } of suggestions ? blockChanges(row) : []) ir.sug = { ...ir.sug, [`was-${key}`]: row.attrs[`was-${key}`] };
+  return ir;
+}
+
+function blockOf(row, attrs, a, b) {
   if (row.atom?.type === 'image' && a === 0 && b === row.len) {
     const img = parseImageText(row.text);
     const src = img && (safeImageUrl(img.src) ?? uploadAddress(img.src));
@@ -250,8 +259,8 @@ export function withoutStruck(blocks) {
     const inlines = [];
     for (const run of block.inlines) {
       if (run.attrs?.del) continue;
-      const { ins, ...attrs } = run.attrs ?? {};
-      pushInline(inlines, run.text, run.marks, Object.keys(attrs).length ? attrs : null);
+      const attrs = Object.entries(run.attrs ?? {}).filter(([key]) => key !== 'ins' && !markWas(key));
+      pushInline(inlines, run.text, run.marks, attrs.length ? Object.fromEntries(attrs) : null);
     }
     // A line with nothing left of it would be a blank one.
     return block.inlines.length && !inlines.length ? null : { ...block, inlines };
@@ -390,7 +399,7 @@ function applyRuns(ctx, pos, inlines) {
         if (run.attrs[key] != null) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
       // Only a file this editor exported and what was cut here have these.
-      for (const key of ['ins', 'del', 'comment']) {
+      for (const key of ['ins', 'del', 'comment', ...Object.keys(run.attrs).filter(markWas)]) {
         if (run.attrs[key]) editor.setMarkAttr(pos, end, key, run.attrs[key], ctx.author, ctx.now());
       }
     }
@@ -436,7 +445,7 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   if (hostKind === TASK) hostAttrs.checked = 'false';
   // Like Enter, a new line beside the host does not take these on: they can
   // say which one block this is.
-  for (const key of openKeys(hostAttrs)) delete hostAttrs[key];
+  for (const key of [...openKeys(hostAttrs), 'was-start', 'was-checked']) delete hostAttrs[key];
   const hostEmpty = host.len === 0;
   // Pasted into a list, items nest from the level of the item they land in.
   const firstItem = isListKind(hostKind) ? blocks.find((b) => isListKind(b.kind)) : null;
@@ -481,7 +490,7 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   for (let i = 0; i < starts.length; i++) {
     const { sug } = blocks[i];
     if (!sug || (i === 0 && !wants[0])) continue;
-    for (const op of BLOCK_OPS) if (sug[op]) editor.setBlockAttr(starts[i], starts[i], op, sug[op], ctx.author, ctx.now());
+    for (const op of [...BLOCK_OPS, ...Object.keys(sug).filter(blockWas)]) if (sug[op]) editor.setBlockAttr(starts[i], starts[i], op, sug[op], ctx.author, ctx.now());
   }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
@@ -518,7 +527,8 @@ function applyBlockShapes(ctx, rows, starts, texts, wants) {
     (a, b, kind) => editor.setBlockKind(a, b, kind, ctx.author, ctx.now()),
   );
   if (!canAttr) return;
-  const own = wants.flatMap((w, i) => (w ? [...openKeys(w.attrs), ...openKeys(rows[i].attrs)] : []));
+  const ownKeys = (attrs) => [...openKeys(attrs), ...Object.keys(attrs ?? {}).filter(blockWas)];
+  const own = wants.flatMap((w, i) => (w ? [...ownKeys(w.attrs), ...ownKeys(rows[i].attrs)] : []));
   for (const key of new Set([...FLOW_BLOCK_ATTRS, ...own])) {
     const want = (i) => wants[i].attrs?.[key] ?? null;
     batch(

@@ -12,7 +12,7 @@ import {
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
-import { suggestionValid } from './format-attrs.js';
+import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -25,6 +25,14 @@ const SKIP_TAGS = new Set([
 ]);
 
 const HEADING_TAGS = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
+
+// The formats a suggestion changed, as this editor exports them (see wasHtml
+// in clipboard-html.js), as [key, value] pairs.
+function wasAttrsOf(node, ofBlock) {
+  const [isWas, valid] = ofBlock ? [blockWas, blockAttrValid] : [markWas, markAttrValid];
+  return [...(node.attributes ?? [])].map(({ name, value }) => [name.startsWith('data-wg-was-') ? name.slice(8) : '', value])
+    .filter(([key, value]) => isWas(key) && valid(key, value));
+}
 
 // Elements that start and end a block of their own when met in the flow.
 const BLOCK_TAGS = new Set([
@@ -459,6 +467,13 @@ class Walker {
       if (!op) set(tag, sug);
       else if (op === tag && childrenOf(node).length) blockSug = { ...blockSug, [op]: sug };
       else if (['ins', 'del', 'split', 'join'].includes(op) && this.cur) this.cur.sug = { ...this.cur.sug, [op]: sug };
+    }
+    if (!this.foreign && tag === 'span') {
+      const ofBlock = attr(node, 'data-wg-block') === 'format';
+      for (const [key, value] of wasAttrsOf(node, ofBlock)) {
+        if (!ofBlock) set(key, value);
+        else if (this.cur) this.cur.sug = { ...this.cur.sug, [key]: value };
+      }
     }
     if (tag === 'mark') set('highlight', 'yellow');
     if (tag === 'font') {
