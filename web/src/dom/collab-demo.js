@@ -278,12 +278,20 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
   // latest message, as a real presence channel would.
   const presenceInbox = new Map(); // receiver id -> Map(sender id -> msg)
   const presenceOutbox = new Map(); // sender id -> msg held while offline
+  // A message held while offline can come after a newer one that was on its
+  // way when the sender came back.
+  const presenceSeen = new Map(); // receiver id and sender id -> last message number
+  let presenceSent = 0;
   const deliverPresence = (toId, msg) => {
+    const pair = `${toId} ${msg.id}`;
+    if (msg.n < (presenceSeen.get(pair) ?? 0)) return;
+    presenceSeen.set(pair, msg.n);
     const to = clients.get(toId);
     to.book.receive(msg);
     to.redraw();
   };
   const sendPresence = (fromId, msg) => {
+    msg.n ??= ++presenceSent;
     const from = hub.clients.get(fromId);
     setTimeout(() => {
       if (from.offline) {

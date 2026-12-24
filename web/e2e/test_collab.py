@@ -174,6 +174,20 @@ def remote_caret_follows_the_peer(ed):
 
 
 @test
+def the_caret_of_a_peer_back_online_is_where_they_last_put_it(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=300')
+    p.evaluate("wgc.setOffline('alice', true)")
+    place(p, 'alice', PARA2, 0)
+    # The first place is held by now, and the second still on its way.
+    p.wait_for_timeout(600)
+    place(p, 'alice', PARA2, 9)
+    p.wait_for_timeout(120)
+    p.evaluate("wgc.setOffline('alice', false)")
+    p.wait_for_timeout(1500)
+    eq(p.evaluate("wgc.clients.get('bob').book.local(wgc.clients.get('bob').editor).map((c) => c.head)"), [leaf(p, 'bob', PARA2)['start'] + 9])
+
+
+@test
 def idle_peers_lose_flag_then_caret(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0&flagMs=300&idleMs=900')
     place(p, 'alice', PARA2, 3)
