@@ -24,6 +24,12 @@ function escapeLineStart(s) {
     .replace(/^(\s*)={2,}\s*$/, '$1\\=');
 }
 
+// The lines of a block after its first, each of which could start a list or a
+// heading. One with nothing on it would end the block.
+function nextLines(md) {
+  return md.split('\n').map((line, i) => (i === 0 ? line : line.trim() ? escapeLineStart(line) : '\\')).join('\n');
+}
+
 function codeSpan(text) {
   const runs = text.match(/`+/g) ?? [];
   const n = Math.max(0, ...runs.map((r) => r.length)) + 1;
@@ -166,12 +172,23 @@ function cellMarkdown(cell, opts) {
   return parts.join('<br>').replace(/\|/g, (m, off, s) => (s[off - 1] === '\\' ? m : '\\|'));
 }
 
+// A column is aligned where all its cells that hold something agree.
+function columnMark(table, c) {
+  const found = new Set();
+  for (const row of table.rows.slice(1)) {
+    const cell = row[c];
+    if (cell && !cell.covered && !(cell.attrs?.colspan > 1)) for (const b of cell.blocks) found.add(b.attrs?.align ?? 'left');
+  }
+  const [align] = found;
+  return found.size === 1 ? { center: ':---:', right: '---:' }[align] ?? '---' : '---';
+}
+
 function tableMarkdown(table, opts) {
   const rows = table.rows.map((row) => row.map((c) => (c.covered ? '' : cellMarkdown(c, opts))));
   const cols = Math.max(1, ...rows.map((r) => r.length));
   for (const r of rows) while (r.length < cols) r.push('');
   const line = (cells) => `| ${cells.join(' | ')} |`;
-  const out = [line(rows[0]), line(Array(cols).fill('---'))];
+  const out = [line(rows[0]), line(rows[0].map((_, c) => columnMark(table, c)))];
   for (const r of rows.slice(1)) out.push(line(r));
   return out.join('\n');
 }
@@ -205,7 +222,7 @@ function listMarkdown(blocks, start, numbers) {
     widths[level] = b.kind === TASK ? 2 : marker.length;
     let pad = '';
     for (let l = 0; l < level; l++) pad += ' '.repeat(widths[l] ?? 2);
-    const text = inlinesToMarkdown(b.inlines).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
+    const text = nextLines(inlinesToMarkdown(b.inlines).trimEnd()).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
     if (restarts) lines.push(`${pad}<!-- -->`);
     lines.push(`${pad}${marker}${text}`);
   }
@@ -229,7 +246,7 @@ function quoteMarkdown(blocks, start, opts) {
   const paras = [];
   let i = start;
   for (; i < blocks.length && blocks[i].kind === QUOTE && !blocks[i].image; i++) {
-    paras.push(inlineLine(blocks[i], opts).replace(/\n/g, '\n> '));
+    paras.push(nextLines(inlineLine(blocks[i], opts).trimEnd()).replace(/\n/g, '\n> '));
   }
   return { md: paras.map((p) => `> ${p}`).join('\n>\n'), next: i };
 }
@@ -258,9 +275,9 @@ export function irToMarkdown(blocks, opts = {}) {
     } else if (b.kind === QUOTE) {
       r = quoteMarkdown(blocks, i, o);
     } else {
-      const text = inlinesToMarkdown(b.inlines).replace(/\n/g, ' ').trim();
-      if (isHeadingKind(b.kind)) parts.push(`${'#'.repeat(b.kind)} ${text}`.trimEnd());
-      else if (text) parts.push(escapeLineStart(text));
+      const text = inlinesToMarkdown(b.inlines).trim();
+      if (isHeadingKind(b.kind)) parts.push(`${'#'.repeat(b.kind)} ${text.replace(/\s*\n/g, ' ')}`.trimEnd());
+      else if (text) parts.push(escapeLineStart(nextLines(text)));
       i++;
     }
     if (r) {

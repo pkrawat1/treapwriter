@@ -157,15 +157,19 @@ function splitRow(line) {
   return cells;
 }
 
-function tableHtml(rows) {
+// `marks` are the cells of the row of dashes, whose colons align a column.
+function tableHtml(rows, marks) {
   const cols = Math.max(...rows.map((r) => r.length));
-  let out = '<table><tbody>';
-  for (const row of rows) {
-    out += '<tr>';
-    for (let c = 0; c < cols; c++) out += `<td>${inlineToHtml((row[c] ?? '').replace(/<br\s*\/?>/gi, '  \n'))}</td>`;
-    out += '</tr>';
-  }
-  return `${out}</tbody></table>`;
+  const align = marks.map((m) => (/^:.*:$/.test(m) ? 'center' : /:$/.test(m) ? 'right' : ''));
+  const rowHtml = (row, tag) => {
+    let out = '<tr>';
+    for (let c = 0; c < cols; c++) {
+      const style = align[c] ? ` style="text-align:${align[c]}"` : '';
+      out += `<${tag}${style}>${inlineToHtml((row[c] ?? '').replace(/<br\s*\/?>/gi, '  \n'))}</${tag}>`;
+    }
+    return `${out}</tr>`;
+  };
+  return `<table><thead>${rowHtml(rows[0], 'th')}</thead><tbody>${rows.slice(1).map((r) => rowHtml(r, 'td')).join('')}</tbody></table>`;
 }
 
 function itemKind(marker, body) {
@@ -202,7 +206,7 @@ function listHtml(lines, start) {
       const next = lines.slice(i + 1).find((l) => l.trim() !== '');
       if (!next || !(ITEM.test(next) || /^ {2,}\S/.test(next))) break;
     } else if (/^ {2,}\S/.test(line) || (items.length && !startsBlock(line))) {
-      items[items.length - 1].body += `\n${line.trim()}`;
+      items[items.length - 1].body += `\n${line.trimStart()}`;
     } else {
       break;
     }
@@ -291,8 +295,9 @@ function blockHtml(lines) {
     }
     if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && TABLE_SEP.test(lines[i + 1])) {
       const rows = [splitRow(line)];
+      const marks = splitRow(lines[i + 1]);
       for (i += 2; i < lines.length && lines[i].trim() !== '' && lines[i].includes('|'); i++) rows.push(splitRow(lines[i]));
-      out += tableHtml(rows);
+      out += tableHtml(rows, marks);
       continue;
     }
     if (ITEM.test(line)) {

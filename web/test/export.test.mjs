@@ -321,6 +321,18 @@ describe('docx writer', () => {
 
 describe('markdown reader', () => {
   const parse = (md) => parseClipboardHtml(markdownToHtml(md), parseHtml);
+
+  test('line breaks inside a block, a header row and aligned columns come back from Markdown', () => {
+    const lines = (kind) => blk(kind, 'one\u2028- two\u2028\u20283. four');
+    const cell = (t, align) => ({ blocks: [blk(P, t, align && { align })] });
+    const rows = [[cell('Item'), cell('Cost'), cell('Mixed')], [cell('Tea'), cell('3', 'right'), cell('a', 'center')], [cell('Milk'), cell('12', 'right'), cell('b')]];
+    const back = parse(irToMarkdown([lines(P), lines(QUOTE), lines(BULLET), { kind: TABLE, inlines: [], table: { rows, headerrow: true } }]));
+    assert.deepEqual(back.map((b) => b.kind), [P, QUOTE, BULLET, TABLE]);
+    for (const b of back.slice(0, 3)) assert.equal(b.inlines.map((r) => r.text).join(''), 'one\u2028- two\u2028\u20283. four');
+    const { table } = back[3];
+    assert.equal(table.headerrow, true);
+    assert.deepEqual(table.rows[2].map((c) => c.blocks[0].attrs?.align), [undefined, 'right', undefined]);
+  });
   const shape = (ir) => ir.map((b) => (b.table ? ['table', b.table.rows.map((r) => r.map((c) => c.blocks.map((x) => x.inlines.map((i) => i.text).join('')).join('|')))] : b.image ? ['image', b.image.src, b.image.alt] : [b.kind, b.attrs ?? null, b.inlines.map((i) => [i.text, i.marks, i.attrs ?? null])]));
 
   test('blocks', () => {
