@@ -287,7 +287,8 @@ def insert_word_file_goes_in_at_the_caret(ed):
     marked = "(tag) => [...wg.view.root.querySelectorAll(tag)].map((e) => e.textContent)"
     eq([ed.js(marked, 'ins'), ed.js(marked, 'del')], [['added '], ['removed ']], 'its tracked changes are suggestions')
     eq(texts[:len(before) - 1], before[:-1])
-    assert 'tracked changes' in ed.page.inner_text('.wg-toast')
+    eq(ed.js("wg.view.root.querySelectorAll('tr.wg-sug-del').length"), 1, 'also a struck row of a table')
+    assert ed.page.is_hidden('.wg-toast'), 'nothing was left out'
     ed.js('wg.view.focus()')
     ed.press('Mod+z')
     eq(ed.texts(), before)
