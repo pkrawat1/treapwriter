@@ -694,7 +694,7 @@ export class DomView {
       if (cell) cell.text = (t.grid[r]?.[c]?.leaves ?? []).map((l) => l.text).join('\n');
     }));
     const here = t.here ?? { r: 0, c: 0 };
-    const before = { ...this.sel };
+    const before = this._selBefore();
     const crossDefault = /Row$/.test(op) ? here.c : here.r;
     const index = at ?? (/Row$/.test(op) ? here.r : here.c);
     const native = nativeTableOp(this.editor, op, this.sel.head, index, cross ?? crossDefault, this.authorId(), Date.now());
