@@ -45,6 +45,29 @@ describe('source detection', () => {
   });
 });
 
+describe('hostile clipboard HTML', () => {
+  const nothing = () => ({ nodeType: 1, nodeName: 'BODY', childNodes: [], getAttribute: () => null });
+  for (const [what, html] of [
+    ['style tags that nothing closes', '<style>'.repeat(60000)],
+    ['style tags cut short', '<style '.repeat(60000)],
+    ['a stylesheet without a rule', `<style>${'a'.repeat(100000)}</style>`],
+    ['comments that nothing closes', `<style>${'/*'.repeat(400000)}</style>`],
+    ['meta tags cut short', '<meta '.repeat(60000)],
+  ]) {
+    test(`${what} do not hold up the page`, () => {
+      const t0 = performance.now();
+      parseClipboardHtml(html, nothing);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 1000, `${Math.round(ms)} ms`);
+    });
+  }
+  test('a stylesheet with broken parts still says what its whole rules say', () => {
+    const css = '<!-- /* a */ @media screen{ .a, p.b {color:red} } .c{color:blue;} {} .d{ .a{font-weight:bold} .e{color:green';
+    const ir = parse(`<style>${css}</style><p class="a">a</p><p class="b">b</p><p class="c">c</p><p class="e">e</p>`);
+    assert.deepEqual(shape(ir).map((b) => b[2][0]), [['a', BOLD, { color: 'red' }], ['b', 0, { color: 'red' }], ['c', 0, { color: 'blue' }], ['e', 0, null]]);
+  });
+});
+
 describe('Microsoft Word clipboard HTML', () => {
   const ir = parse(fixture('word-mixed.html'));
   const s = shape(ir);
