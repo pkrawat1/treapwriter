@@ -7,6 +7,7 @@ import { deleteRange, deleteForward, deleteBackward } from './commands.js';
 import { isMac } from './keymap.js';
 import { PARAGRAPH } from './model.js';
 import { withUndoGroup } from '../undo-group.js';
+import { markWas } from '../format-attrs.js';
 import { rangeToClipIR, pasteIR, pastesAsPlain, withoutStruck, setKindAndAttrs } from '../clipboard-paste.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { irToText } from '../clipboard-html.js';
@@ -47,8 +48,8 @@ const clipped = (leaf, from, to) => leaf.text.slice(Math.max(0, from - leaf.star
 
 // The marks of [from, to) that a clipboard leaves out, being of use in this
 // document only: the anchor of a comment, attributes of the host's. While
-// `suggesting`, not who suggested the text, since the copy is the user's own
-// suggestion.
+// `suggesting`, not who suggested the text or its format, since the copy is
+// the user's own suggestion.
 function ownMarks(index, from, to, suggesting) {
   const runs = [];
   let text = '';
@@ -58,7 +59,7 @@ function ownMarks(index, from, to, suggesting) {
       const [a, b] = [Math.max(from, at), Math.min(to, at + len, endOf(leaf))];
       at += len;
       if (b <= a || (suggesting && attrs?.del)) continue;
-      const own = Object.entries(attrs ?? {}).filter(([key]) => !INLINE_ATTRS.includes(key) && !(suggesting && key === 'ins'));
+      const own = Object.entries(attrs ?? {}).filter(([key]) => !INLINE_ATTRS.includes(key) && !(suggesting && (key === 'ins' || markWas(key))));
       if (own.length) runs.push({ at: text.length, len: b - a, own });
       text += leaf.text.slice(a - leaf.start, b - leaf.start);
     }

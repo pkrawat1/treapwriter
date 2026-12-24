@@ -3,7 +3,7 @@ suggestion, one card in words for all that was done to one range, and what
 accepting and rejecting leave."""
 from harness import test, eq, run
 from test_collab import open_collab, wait_converged
-from test_images import image, pick as pick_image, resize
+from test_images import drag, image, pick as pick_image, resize, text_point
 from test_suggest import cards, fresh
 
 # [text, marks, valued marks but those of a suggestion] of each stretch.
@@ -201,6 +201,22 @@ def the_size_and_alt_text_of_an_image_make_one_card(ed):
     eq(ed.texts()[1], image('a cat', width=300))
     card(ed, 'image', 'accept')
     eq([ed.texts()[1], cards(ed)], [image('a cat', width=300), []])
+
+
+@test
+def dragged_words_are_new_in_the_format_they_have(ed):
+    fresh(ed, 'hello big world', 'second')
+    pick(ed, 'hello', 6, 9)
+    ed.press('Mod+b')
+    # The first card moves the text to the left, a frame after the key.
+    ed.page.wait_for_selector('.wg-sug-card')
+    drag(ed, text_point(ed, 'hello', 7), text_point(ed, 'second', 6))
+    eq([r[:2] for r in look(ed, 'second')], [['second', 0], ['big', 1]])
+    # Only the words that stand where they stood can get their old format back.
+    eq(ed.js("""wg.view.index.leavesIn(0, wg.editor.len()).map((r) => r.spans.filter((s) => s[3]?.['was-bold']).length)"""), [1, 0])
+    for _ in range(3):
+        ed.page.click('.wg-sug-card .wg-sug-reject')
+    eq([look(ed, 'hello'), look(ed, 'second'), cards(ed)], [[['hello big world', 0, {}]], [['second', 0, {}]], []])
 
 
 if __name__ == '__main__':
