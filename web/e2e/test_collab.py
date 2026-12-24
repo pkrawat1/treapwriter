@@ -403,6 +403,90 @@ def three_clients_converge(ed):
         assert w in para, para
 
 
+def take_turns(p, keys, waits):
+    """People press their next key in turn, each at the caret they have, with
+    a wait after each key: `keys` has the keys of each by name."""
+    left = {who: list(k) for who, k in keys.items()}
+    i = 0
+    while any(left.values()):
+        for who, k in left.items():
+            if k:
+                p.evaluate("(id) => wgc.clients.get(id).view.focus()", who)
+                p.keyboard.press(k.pop(0))
+                p.wait_for_timeout(waits[i % len(waits)])
+                i += 1
+
+
+def whole(p, clients, words):
+    """Everybody has PARA2 with each of `words`, in one piece, at its end."""
+    wait_converged(p)
+    para = leaf(p, clients[0], PARA2)['text']
+    for who in clients:
+        eq(leaf(p, who, PARA2)['text'], para, who)
+    tail = para[-sum(map(len, words)):]
+    for w in words:
+        assert w in tail, f'{w!r} in {tail!r}'
+
+
+@test
+def words_typed_at_one_spot_at_the_same_time_stay_whole(ed):
+    p = open_collab(ed.page, ed.backend, 'clients=3&latency=40')
+    who = ['alice', 'bob', 'carol']
+    # Some letters go before the last ones of the others have come, some after.
+    for waits in ([0], [5, 30, 0, 90, 15], [200]):
+        for c in who:
+            place(p, c, PARA2, None)
+        take_turns(p, {'alice': 'One', 'bob': 'Two', 'carol': 'Three'}, waits)
+        whole(p, who, ['One', 'Two', 'Three'])
+
+
+@test
+def a_word_corrected_where_a_peer_types_stays_whole(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=40')
+    who = ['alice', 'bob']
+    for waits in ([0], [5, 30, 0, 90, 15], [200]):
+        for c in who:
+            place(p, c, PARA2, None)
+        take_turns(p, {'alice': ['O', 'm', 'Backspace', 'n', 'e'], 'bob': 'Two'}, waits)
+        whole(p, who, ['One', 'Two'])
+
+
+@test
+def a_word_undone_and_redone_beside_what_a_peer_typed_goes_on_in_one_piece(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    who = ['alice', 'bob']
+    for c in who:
+        place(p, c, PARA2, None)
+    take_turns(p, {'alice': 'On', 'bob': 'Tw'}, [100])
+    wait_converged(p)
+    p.evaluate("wgc.clients.get('alice').view.focus()")
+    p.keyboard.press(f'{MOD}+z')
+    assert 'On' not in leaf(p, 'alice', PARA2)['text']
+    wait_converged(p)
+    p.keyboard.press(f'{MOD}+Shift+z')
+    p.keyboard.type('e')
+    wait_converged(p)
+    p.evaluate("wgc.clients.get('bob').view.focus()")
+    p.keyboard.type('o')
+    whole(p, who, ['One', 'Two'])
+
+
+@test
+def a_composition_goes_on_the_word_before_it_when_a_peer_types_there(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=30')
+    place(p, 'bob', PARA2, None)
+    p.keyboard.type('Ab')
+    wait_converged(p)
+    s = cdp(p)
+    s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
+    at = leaf(p, 'alice', PARA2)
+    p.evaluate("(at) => wgc.edit('alice', at, at, 'XY')", at['start'] + at['len'])
+    p.wait_for_function("wgc.clients.get('bob').editor.textContent(0, wgc.clients.get('bob').editor.len()).includes('XY')", timeout=5000)
+    s.send('Input.insertText', {'text': '日本'})
+    p.keyboard.type('c')
+    whole(p, ['alice', 'bob'], ['Ab日本c', 'XY'])
+
+
 @test
 def undo_after_a_remote_edit_undoes_only_local_text(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
