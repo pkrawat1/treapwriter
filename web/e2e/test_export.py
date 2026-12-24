@@ -319,6 +319,28 @@ def print_stylesheet_hides_chrome_and_sets_page_rules(ed):
     eq(ed.js("getComputedStyle(document.querySelector('.wg-app-row')).display"), 'flex')
 
 
+@test
+def print_keeps_ticks_and_highlights_repeats_header_rows_and_fits_pictures(ed):
+    ed.open()
+    table = '<table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>'
+    pick_file(ed, 'Open file', 'a.html', '<h1>Printed</h1><p><mark>marked</mark></p>' + table + '<p>x</p><p><img alt="p" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="></p><p>end</p>', 'text/html')
+    ed.page.wait_for_function("wg.view.leaves[0].text === 'Printed'")
+    ed.page.emulate_media(media='print')
+    got = ed.js("""(() => {
+      const of = (sel) => getComputedStyle(document.querySelector(sel));
+      return {
+        colours: of('#editor').printColorAdjust, widows: of('#editor p').widows,
+        head: of('#editor table tr').display, body: of('#editor table tr + tr').display,
+        room: parseFloat(of('#editor img').maxHeight) < innerHeight,
+      };
+    })()""")
+    ed.page.emulate_media(media='screen')
+    # Firefox has no widows, so its answer is left out.
+    eq({k: v for k, v in got.items() if k != 'widows'}, {'colours': 'exact', 'head': 'table-header-group', 'body': 'table-row', 'room': True})
+    assert got.get('widows') in ('2', None), got
+    eq(ed.js("getComputedStyle(document.querySelector('#editor table tr')).display"), 'table-row')
+
+
 FILLER = """(n) => {
   const e = wg.editor;
   e.applyEdit(e.len(), e.len(), '\\n' + Array.from({ length: n }, (_, i) => 'filler line ' + i).join('\\n'), 1, 0, 0);

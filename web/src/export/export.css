@@ -86,6 +86,10 @@
     caret-color: transparent;
     font-size: 11pt;
     color: #000;
+    /* A browser leaves backgrounds out by default, and here they are the
+       highlights and the tick of a done task. */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   .wg-dom ::selection,
@@ -110,8 +114,8 @@
 
   .wg-dom p,
   .wg-dom li {
-    orphans: 3;
-    widows: 3;
+    orphans: 2;
+    widows: 2;
   }
 
   .wg-dom table,
@@ -123,6 +127,12 @@
     page-break-inside: avoid;
   }
 
+  /* A picture taller than a page would be cut at its foot. */
+  .wg-dom img {
+    max-height: 96vh;
+    object-fit: contain;
+  }
+
   /* A table taller than a page still has to split, so only its rows are
      protected and a repeated header keeps long tables readable. */
   .wg-dom table {
@@ -130,7 +140,14 @@
     page-break-inside: auto;
   }
 
-  .wg-dom thead {
+  /* The editor has no thead, whose place a header row takes here, so that it
+     is at the top of every page. One whose cells reach into the rows below
+     cannot leave them. */
+  .wg-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) {
+    display: contents;
+  }
+
+  .wg-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) > tr:first-child {
     display: table-header-group;
   }
 

@@ -229,7 +229,7 @@
   .wg-dom ins.wg-sug-ins,
   .wg-dom del.wg-sug-del {
     color: inherit;
-    background: none;
+    background: none !important;
     text-decoration-color: currentColor;
   }
 
