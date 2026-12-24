@@ -930,15 +930,15 @@ mod tests {
             f();
             start.elapsed().as_secs_f64()
         };
-        let (base, kinds, steps) = table_batch(6000);
+        // An optimized build runs the list so much faster than the tree that 6000
+        // rows leave only a factor of 8 between them. It grows with the rows.
+        let rows = if cfg!(debug_assertions) { 6000 } else { 24_000 };
+        let (base, kinds, steps) = table_batch(rows);
         let after = validate_batch_doc(&base, &steps).unwrap();
-        // It takes milliseconds, so one time that this thread has to wait for
-        // another program would count for more than all of it.
-        let quick = || time(&|| assert_eq!(check_parents(&after, &kinds, &steps), Ok(())));
-        let fast = (0..5).map(|_| quick()).fold(f64::MAX, f64::min);
+        let fast = time(&|| assert_eq!(check_parents(&after, &kinds, &steps), Ok(())));
         let slow = time(&|| assert_eq!(check_parents_by_list(&after, &kinds, &steps), Ok(())));
-        // 18,000 tags: the list version does about 160 million position
-        // maps here, this one about 24,000 tree operations.
+        // 18,000 tags for 6000 rows: the list version does about 160 million
+        // position maps here, this one about 24,000 tree operations.
         assert!(fast * 10.0 < slow, "tree {fast:.4}s, list {slow:.4}s");
 
         // A row tagged outside the table is still found, and named by the
