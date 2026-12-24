@@ -163,6 +163,10 @@ pub struct Editor {
     /// See [`Editor::take_unanswered`].
     unanswered: Vec<Answer>,
     collab: CollabClient,
+    /// What [`Editor::collab_base`] is, once a peer's batch asked for it with
+    /// steps of ours waiting. The batches of a peer who types come one for each
+    /// key, and after a long time offline it is slow to take back all that waits.
+    base: Option<Doc>,
     log: VecDeque<LogEntry>,
     local_author: AuthorId,
     last_time: f64,
@@ -618,6 +622,7 @@ impl Editor {
             past: Past::default(),
             unanswered: Vec::new(),
             collab: CollabClient::new(),
+            base: None,
             log: VecDeque::new(),
             local_author: 0,
             last_time: 0.0,
@@ -685,6 +690,7 @@ impl Editor {
         self.history_rebased = false;
         self.remote_unbalanced = false;
         self.collab.reset(author);
+        self.base = None;
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
@@ -4592,10 +4598,13 @@ impl Editor {
     }
 
     /// Debug invariant: live authorship length equals the document length,
-    /// and the document's sentinel structure is well-formed (see
-    /// [`Editor::validate`] for the detailed checks).
+    /// the document's sentinel structure is well-formed (see
+    /// [`Editor::validate`] for the detailed checks), and what is kept of the
+    /// authority's document is what the unconfirmed steps were made on.
     pub fn check_invariants(&self) -> bool {
-        self.authors.live_len() == self.doc.len() && self.validate()
+        let same = |base: &Doc| base.to_string() == self.without_unconfirmed().to_string();
+        let base = self.base.as_ref().map_or(true, same);
+        base && self.authors.live_len() == self.doc.len() && self.validate()
     }
 
     /// Full structural validator (tree-design spec §1 invariants + §6's
@@ -4677,6 +4686,7 @@ impl Editor {
     pub fn collab_join(&mut self, version: u64) {
         self.collab.version = version;
         self.collab.discard();
+        self.base = None;
         self.past.clear(self.collab.next_id(), version);
     }
 
@@ -4722,8 +4732,10 @@ impl Editor {
                 // The doc is the batch's base, so its kinds are the base's
                 // too. The authority always checks here.
                 crate::validate::validate_batch_in(&self.doc, &self.blocks, &batch.changes)?;
+                self.base = None;
             } else {
-                crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+                let base = crate::validate::validate_batch_doc(&self.collab_base(), &batch.changes)?;
+                self.base = Some(base);
             }
         }
         // With nothing unconfirmed the batch lands with no repair, so its
@@ -4754,6 +4766,10 @@ impl Editor {
     /// the unconfirmed steps taken back off. Rope clones share their nodes,
     /// so this costs the unconfirmed edits, not the document.
     fn collab_base(&self) -> Doc {
+        self.base.clone().unwrap_or_else(|| self.without_unconfirmed())
+    }
+
+    fn without_unconfirmed(&self) -> Doc {
         let mut doc = self.doc.clone();
         for step in self.collab.unconfirmed.iter().rev() {
             if let Step::Replace(cs) = step {
@@ -4848,7 +4864,14 @@ impl Editor {
     ) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
+            let sent = self.collab.unconfirmed.iter().take(n).filter_map(text_change);
+            if let Some(base) = &mut self.base {
+                sent.for_each(|cs| crate::validate::apply_text(base, cs));
+            }
             let renames = self.collab.confirm(n);
+            if self.collab.unconfirmed.is_empty() {
+                self.base = None;
+            }
             self.collab.version += n as u64;
             self.history.confirmed(&renames, self.collab.first_replace_serial());
             self.stamp_block_splice((0, 0, 0));
