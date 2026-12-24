@@ -365,11 +365,17 @@ fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
     let mut runs = Vec::new();
     let mut j = 0;
     while j < new.len() {
+        // Most of a long text is where it was, or all of it where only formats
+        // changed.
+        if !wanted[j] {
+            j += 1;
+            continue;
+        }
         let same = |i: usize, j: usize| {
             free.get(i) == Some(&true) && wanted.get(j) == Some(&true) && old[i].1 == new[j].1
         };
         let run = |i: usize| (0..).take_while(|n| same(i + n, j + n)).count();
-        let starts = (0..old.len()).filter(|&i| wanted[j] && same(i, j));
+        let starts = (0..old.len()).filter(|&i| same(i, j));
         let Some((n, i)) = starts.map(|i| (run(i), i)).max_by_key(|&(n, i)| (n, std::cmp::Reverse(i))) else {
             j += 1;
             continue;

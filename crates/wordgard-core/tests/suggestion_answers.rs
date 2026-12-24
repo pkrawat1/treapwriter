@@ -408,3 +408,47 @@ proptest::proptest! {
         proptest::prop_assert!(n.b.tables_valid());
     }
 }
+
+/// A format given to all of a long text that had it here and there is thousands
+/// of steps, and so is the answer to it: more than an editor remembers one by
+/// one.
+#[test]
+fn an_answer_to_the_format_of_a_long_text_is_undone_and_redone_in_time() {
+    let lines: Vec<String> = (0..400)
+        .map(|i| format!("Line {i:03} of a text that is long enough to wrap on a page of the usual width."))
+        .collect();
+    let mut pair = Pair::new(&lines.join("\n"));
+    let lines = pair.a.blocks(0, pair.a.block_count());
+    let pieces: Vec<(usize, usize)> = (lines.iter().map(|b| b.pos))
+        .flat_map(|at| [(at, at + 4), (at + 10, at + 20), (at + 30, at + 40), (at + 50, at + 60)])
+        .collect();
+    let start = std::time::Instant::now();
+    pair.a.begin_undo_group();
+    for &(from, to) in &pieces {
+        pair.a.toggle_mark(from, to, 1, true, A, 1.0);
+        pair.a.set_mark_attr(from, to, "was-bold", Some("f1:1:k"), A, 1.0);
+    }
+    pair.a.end_undo_group();
+    let suggested = settled(&mut pair);
+    pair.b.begin_undo_group();
+    pair.b.note_answer("f1", false);
+    for &(from, to) in &pieces {
+        pair.b.toggle_mark(from, to, 1, false, B, 2.0);
+        pair.b.set_mark_attr(from, to, "was-bold", None, B, 2.0);
+    }
+    pair.b.end_undo_group();
+    let rejected = settled(&mut pair);
+    assert!(pair.b.undo().is_some());
+    assert_eq!(settled(&mut pair), suggested);
+    assert!(pair.b.redo().is_some());
+    assert_eq!(settled(&mut pair), rejected);
+    let took = start.elapsed();
+    assert!(took.as_secs() < 30, "took {took:?}");
+}
+
+/// The hash both have once they have heard of each other's edits.
+fn settled(pair: &mut Pair) -> u64 {
+    pair.settle(true);
+    assert_eq!(pair.a.doc_hash(), pair.b.doc_hash());
+    pair.a.doc_hash()
+}

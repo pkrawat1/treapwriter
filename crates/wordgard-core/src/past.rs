@@ -43,22 +43,22 @@ pub(crate) struct Content {
 }
 
 impl Content {
-    /// Put `with` in place of `len` units at `at`.
+    /// Put `with` in place of `len` units at `at`. What is around them stays
+    /// where it is: going back past the answer to a format that a whole
+    /// document was given is thousands of these.
     pub fn splice(&mut self, at: usize, len: usize, with: &Content) {
         let end = at + len;
         self.text.splice(at..end, with.text.iter().copied());
-        let old = std::mem::take(&mut self.runs);
-        let mut runs = Vec::with_capacity(old.len() + with.runs.len() + 1);
-        push_runs(&mut runs, &old, 0, at);
-        push_runs(&mut runs, &with.runs, 0, usize::MAX);
-        push_runs(&mut runs, &old, end, usize::MAX);
-        self.runs = runs;
-        let old = std::mem::take(&mut self.blocks);
-        let (before, rest): (Vec<_>, Vec<_>) = old.into_iter().partition(|b| b.0 < at);
-        let after = rest.into_iter().filter(|b| b.0 >= end);
-        self.blocks = before;
-        self.blocks.extend(with.blocks.iter().map(|(p, b)| (p + at, b.clone())));
-        self.blocks.extend(after.map(|(p, b)| (p - len + with.text.len(), b)));
+        splice_runs(&mut self.runs, at, end, &with.runs);
+        let from = self.blocks.partition_point(|b| b.0 < at);
+        let to = self.blocks.partition_point(|b| b.0 < end);
+        let put = with.blocks.iter().map(|(p, b)| (p + at, b.clone()));
+        self.blocks.splice(from..to, put);
+        if with.text.len() != len {
+            for b in &mut self.blocks[from + with.blocks.len()..] {
+                b.0 = b.0 - len + with.text.len();
+            }
+        }
     }
 
     /// How much deeper its end is than its start, and how far below its start
@@ -98,6 +98,26 @@ fn push_runs(out: &mut Vec<StyledRun>, runs: &[StyledRun], from: usize, to: usiz
             _ => out.push(StyledRun { len: e - s, ..r.clone() }),
         }
     }
+}
+
+/// Put `with` in place of units `from..to` of `runs`. The runs that end or
+/// start there are done again too, as they can join what goes in.
+fn splice_runs(runs: &mut Vec<StyledRun>, from: usize, to: usize, with: &[StyledRun]) {
+    let (mut first, mut start) = (0, 0);
+    while first < runs.len() && start + runs[first].len < from {
+        start += runs[first].len;
+        first += 1;
+    }
+    let (mut last, mut end) = (first, start);
+    while last < runs.len() && end <= to {
+        end += runs[last].len;
+        last += 1;
+    }
+    let mut put = Vec::with_capacity(with.len() + 2);
+    push_runs(&mut put, &runs[first..last], 0, from - start);
+    push_runs(&mut put, with, 0, usize::MAX);
+    push_runs(&mut put, &runs[first..last], to - start, usize::MAX);
+    runs.splice(first..last, put);
 }
 
 /// Steps by their numbers: ascending `[from, to)`.
@@ -228,8 +248,9 @@ pub(crate) trait Own {
 pub(crate) struct Past {
     events: VecDeque<Event>,
     units: usize,
-    /// How many are forgotten.
+    /// How many are forgotten, and the `op` of the last of them.
     gone: usize,
+    gone_op: Option<u64>,
     /// Of every step of an edit, whose it is and which event was its first to
     /// change something, counted with the forgotten ones.
     edits: BTreeMap<StepId, (Option<Peer>, Option<usize>)>,
@@ -264,6 +285,7 @@ impl Default for Past {
             events: VecDeque::new(),
             units: 0,
             gone: 0,
+            gone_op: None,
             edits: BTreeMap::new(),
             op: 0,
             role: Arc::new(Role::Edit),
@@ -473,6 +495,7 @@ impl Past {
             let Some(e) = self.events.pop_front() else { break };
             self.units -= e.old.text.len();
             self.gone += 1;
+            self.gone_op = Some(e.op);
             self.edits.remove(&e.id);
             match e.id {
                 StepId::Own(n) => self.known_own = self.known_own.max(n + 1),
@@ -644,7 +667,10 @@ impl Past {
                     }
                 }
             }
-            if i > 0 && self.events[i - 1].op == e.op {
+            // What it was ahead of an edit or undo of which the first steps are
+            // forgotten is not known: they had begun by then.
+            let before = if i > 0 { Some(self.events[i - 1].op) } else { self.gone_op };
+            if before == Some(e.op) {
                 continue;
             }
             // Either the edits were all made since then and are undone now, or

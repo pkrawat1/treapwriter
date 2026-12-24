@@ -195,26 +195,27 @@ fn retain_more(sections: &mut Vec<Section>, at: usize, by: i64) {
 }
 
 /// [`crate::step::rebase_list_over_single`] for a list of steps underway and a
-/// mark, kind or attribute.
-pub(crate) fn past_style(list: Vec<Passing>, style: &Step, list_before: bool) -> (Vec<Passing>, Vec<Step>) {
+/// mark, kind or attribute. The list stays where it is: a format given to a
+/// whole document can be thousands of steps, and so can the answer to it.
+pub(crate) fn past_style(mut list: Vec<Passing>, style: &Step, list_before: bool) -> (Vec<Passing>, Vec<Step>) {
     let mut styles = vec![Passing::from(style.clone())];
-    let mut out = Vec::with_capacity(list.len());
-    for mut l in list {
-        let passed = match styles.as_mut_slice() {
-            [] => true,
-            [style] => style.pass(&mut l),
-            _ => false,
-        };
-        if passed {
-            out.push(l);
-            continue;
+    let mut at = 0;
+    while at < list.len() && !styles.is_empty() {
+        if let [style] = styles.as_mut_slice() {
+            if style.pass(&mut list[at]) {
+                at += 1;
+                continue;
+            }
         }
-        let l = l.into_step();
+        let l = list[at].clone().into_step();
         let over: Vec<Step> = styles.drain(..).map(Passing::into_step).collect();
         styles = over.iter().flat_map(|o| o.map(&l, !list_before)).map(Passing::from).collect();
-        out.extend(map_over_list(l, &over, list_before).into_iter().map(Passing::from));
+        let past = map_over_list(l, &over, list_before);
+        let next = at + past.len();
+        list.splice(at..=at, past.into_iter().map(Passing::from));
+        at = next;
     }
-    (out, styles.into_iter().map(Passing::into_step).collect())
+    (list, styles.into_iter().map(Passing::into_step).collect())
 }
 
 #[cfg(test)]
