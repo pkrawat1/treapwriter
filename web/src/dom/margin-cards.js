@@ -6,14 +6,13 @@ import { layoutCards } from './comments-core.js';
 const columns = new WeakMap();
 
 // A panel's part of the column beside `page`. `moved(tops)` is called when
-// what the other panel shows puts this one's cards elsewhere, and
-// `released()` when the cards may move again after a press on one of either
-// panel's (see `pressed`).
+// what the other panel shows puts this one's cards elsewhere.
 export class MarginCards {
-  constructor(page, { gap = 8, moved, panel, released }) {
+  constructor(page, { gap = 8, moved }) {
     this.gap = gap;
     this.moved = moved;
-    this.released = released;
+    this.released = null;
+    this._watch = null;
     this.items = [];
     this.pinned = null;
     this.tops = new Map();
@@ -21,14 +20,23 @@ export class MarginCards {
     if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, pressed: false }));
     this.column = column;
     column.parts.push(this);
-    this._abort = new AbortController();
-    const { signal } = this._abort;
-    panel.addEventListener('pointerdown', () => { column.pressed = true; }, { signal });
-    const up = () => {
-      // The click comes right after this.
-      if (column.pressed) setTimeout(() => this._release());
-    };
-    for (const type of ['pointerup', 'pointercancel']) page.ownerDocument.defaultView.addEventListener(type, up, { signal, capture: true });
+  }
+
+  // Holds the cards still from a press on one in `panel` until its release
+  // (see `pressed`), then calls `released()` of every panel of the column.
+  hold(panel, released) {
+    const { column } = this;
+    const win = panel.ownerDocument.defaultView;
+    this.released = released;
+    this._watch = new win.AbortController();
+    const opts = { signal: this._watch.signal, capture: true };
+    panel.addEventListener('pointerdown', () => { column.pressed = true; }, opts);
+    // Ahead of the button's own handler, which redraws the cards.
+    win.addEventListener('click', () => this._release(), opts);
+    // A press let go of elsewhere has no click on the card; one that has, has
+    // it right after these.
+    const up = () => column.pressed && win.setTimeout(() => this._release());
+    for (const type of ['pointerup', 'pointercancel']) win.addEventListener(type, up, opts);
   }
 
   // Whether the mouse button or a finger is down on a card. Pressing a button
@@ -42,7 +50,7 @@ export class MarginCards {
     const { column } = this;
     if (!column.pressed) return;
     column.pressed = false;
-    for (const part of column.parts) part.released();
+    for (const part of column.parts) part.released?.();
   }
 
   // The tops of `items` ({ id, y, h }) by id, see layoutCards. Of two pinned
@@ -64,7 +72,7 @@ export class MarginCards {
   }
 
   remove() {
-    this._abort.abort();
+    this._watch?.abort();
     this._release();
     this.clear();
     this.column.parts = this.column.parts.filter((p) => p !== this);

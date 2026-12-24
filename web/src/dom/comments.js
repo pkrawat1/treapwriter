@@ -97,7 +97,8 @@ export class Comments {
     this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
     this.page.appendChild(this.panel);
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), panel: this.panel, released: () => this._schedule() });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin.hold(this.panel, () => this._schedule());
     this._unhooks.push(() => this._margin.remove());
     this.toggle = el(doc, 'button', 'wg-cc-toggle');
     this.toggle.type = 'button';
