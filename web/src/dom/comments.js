@@ -103,7 +103,7 @@ export class Comments {
     this._unhooks.push(view.highlights.define({ 'comment-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true }));
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
-      if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this.cancel();
+      if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this._followPending();
       if (ev?.kind === 'undo') this._revive = true;
       this._carried = Boolean(ev?.remote);
       this._schedule();
@@ -128,7 +128,7 @@ export class Comments {
       if (!this.pending) return orig.call(view, batch, own, extra);
       const out = orig.call(view, batch, own, [...extra, this.pending.from, this.pending.to]);
       const n = extra.length;
-      this.pending = { from: out[n], to: out[n + 1] };
+      this.pending = { from: out[n], to: out[n + 1], seq: view.editor.changeSeq() };
       return out.slice(0, n);
     };
     view.applyRemote = applyRemote;
@@ -233,7 +233,7 @@ export class Comments {
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
     if (from === to) return false;
-    this.pending = { from, to };
+    this.pending = { from, to, seq: view.editor.changeSeq() };
     this.active = null;
     this._margin.pick();
     this._highlightPending();
@@ -242,9 +242,19 @@ export class Comments {
     return true;
   }
 
+  // The user went back to the text with a comment half written: it stays on
+  // its words, unless those are gone.
+  _followPending() {
+    const { from, to, seq } = this.pending;
+    const start = this.composerText.value.trim() && this.view.mapPositions([from], seq);
+    const end = start && this.view.mapPositions([to], seq, -1);
+    if (!end || end[0] <= start[0]) this.cancel();
+    else this.pending = { from: start[0], to: end[0], seq: this.view.editor.changeSeq() };
+  }
+
   cancel() {
     this.pending = null;
-    this.composerText.value = '';
+    this._empty(this.composerText);
     this._clearPendingHighlight();
     this._schedule();
   }
@@ -256,7 +266,7 @@ export class Comments {
     const id = newThreadId();
     const view = this.view;
     this.pending = null;
-    this.composerText.value = '';
+    this._empty(this.composerText);
     this._clearPendingHighlight();
     // The mark first: a peer sees the thread arrive (or not) independently of
     // the document step, and a mark without a thread draws nothing.
@@ -643,8 +653,9 @@ export class Comments {
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (this.reply(id, reply.value)) reply.value = '';
+      if (this.reply(id, reply.value)) this._empty(reply);
     });
+    this._growing(reply);
     reply.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
@@ -670,6 +681,22 @@ export class Comments {
       this.setActive(id);
     });
     return { el: root, form, reply, sig: null };
+  }
+
+  // A field shows all that is written in it, up to a third of the window.
+  _growing(field) {
+    field.addEventListener('input', () => {
+      field.style.height = '';
+      const border = field.offsetHeight - field.clientHeight;
+      const most = this.doc.defaultView.innerHeight / 3;
+      if (field.scrollHeight > field.clientHeight) field.style.height = `${Math.min(field.scrollHeight + border, most)}px`;
+      this._schedule();
+    });
+  }
+
+  _empty(field) {
+    field.value = '';
+    field.style.height = '';
   }
 
   _buildComposer() {
@@ -699,12 +726,14 @@ export class Comments {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         this.submit();
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !e.isComposing) {
         e.preventDefault();
-        this.cancel();
+        // What was written is not lost to one key; Cancel is for that.
+        if (!text.value.trim()) this.cancel();
         this.view?.focus();
       }
     });
+    this._growing(text);
     this.composerText = text;
     return root;
   }

@@ -240,6 +240,47 @@ def a_reply_is_written_on_while_a_peer_answers_and_edits_the_text(ed):
 
 
 @test
+def a_comment_half_written_waits_while_its_writer_edits_the_text(ed):
+    fresh(ed, 'Title', TEXT, 'End', mode='edit')
+    pick(ed, 'The', 'Berlin')
+    ed.page.click('#comment-btn')
+    ed.type('Which one? There are two offices there, and only one of them has opened as far as I know.')
+    settle(ed)
+    field = "[document.querySelector('.wg-cc-new')].map((f) => [f.value.length, f.scrollHeight <= f.clientHeight])[0]"
+    eq(ed.js(field), [89, True], 'all of it shows')
+    ed.press('Escape')
+    assert ed.js('wg.view.hasFocus()')
+    ed.caret('The', 4)
+    ed.type('new ')
+    settle(ed)
+    eq(ed.js(field), [89, True])
+    ed.page.click('.wg-cc-submit')
+    settle(ed)
+    eq(ed.js("[document.querySelector('.wg-comment-on').textContent, document.querySelector('.wg-cc-quote').textContent]"), ['Berlin', 'Berlin'])
+    # One nobody has written anything in goes, as does one whose words went.
+    composer = "document.querySelector('.wg-comment-composer') !== null"
+    pick(ed, 'The', 'costs')
+    ed.page.click('#comment-btn')
+    settle(ed)
+    assert ed.js(composer)
+    ed.press('Escape')
+    settle(ed)
+    assert not ed.js(composer)
+    pick(ed, 'The', 'costs')
+    ed.page.click('#comment-btn')
+    ed.type('Hm')
+    pick(ed, 'The', 'costs')
+    ed.press('Backspace')
+    settle(ed)
+    assert not ed.js(composer)
+    # A reply shows all of its lines too.
+    ed.page.click('.wg-cc-reply-input')
+    ed.type('One line of a reply and then another one, which is longer than the field is wide.')
+    settle(ed)
+    eq(ed.js("[document.activeElement.scrollHeight <= document.activeElement.clientHeight, document.activeElement.clientHeight > 40]"), [True, True])
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':
