@@ -172,6 +172,48 @@ def cards_of_a_paper_full_of_suggestions_come_by_with_their_text(ed):
 
 
 @test
+def the_keyboard_alone_reaches_and_answers_a_card(ed):
+    fresh(ed, 'Title', 'One flat fee in Berlin, ahead of plan.', 'End')
+    # Made in the other order than they have in the text.
+    comment(ed, 'One', 'ahead', 'Really?')
+    pick(ed, 'One', 'Berlin')
+    ed.press('Mod+b')
+    pick(ed, 'One', 'flat')
+    ed.press('Backspace')
+    focus = "[document.activeElement.textContent, document.activeElement.closest('[role=group]')?.getAttribute('aria-label')]"
+    ed.caret('End')
+    ed.press('Alt+F12')
+    assert ed.js('wg.view.hasFocus()'), 'no card at the caret'
+    ed.caret('One', 5)
+    ed.press('Alt+F12')
+    first = ['Accept', 'Suggestion by Alice: Delete \u201cflat\u201d']
+    eq(ed.js(focus), first)
+    ed.press('Tab')
+    eq(ed.js(focus), ['Reject', first[1]])
+    ed.press('Tab')
+    eq(ed.js(focus), ['Accept', 'Suggestion by Alice: Format: bold'], 'the next one in the text')
+    ed.press('Escape')
+    assert ed.js('wg.view.hasFocus()')
+    ed.press('Alt+F12')
+    ed.press('Enter')
+    assert ed.js('wg.view.hasFocus()')
+    eq(ed.texts()[1], 'One  fee in Berlin, ahead of plan.')
+    ed.press('Mod+z')
+    eq(ed.texts()[1], 'One flat fee in Berlin, ahead of plan.')
+    ed.caret('One', 28)
+    ed.press('Alt+F12')
+    ed.type('Yes')
+    eq(ed.js("[document.activeElement.className, document.activeElement.value]"), ['wg-cc-reply-input', 'Yes'])
+    eq(ed.js(focus)[1], 'Comment by You: Really?')
+    ed.press('Mod+Enter')
+    settle(ed)
+    eq(ed.js("[...document.querySelectorAll('.wg-cc-reply .wg-cc-body')].map((e) => e.textContent)"), ['Yes'])
+    eq(ed.js("document.activeElement.className"), 'wg-cc-reply-input', 'ready for more')
+    ed.press('Escape')
+    assert ed.js('wg.view.hasFocus()')
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':

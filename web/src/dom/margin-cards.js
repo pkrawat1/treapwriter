@@ -14,6 +14,22 @@ function topOver({ y, bottom, h }, lo, hi, gap) {
   return above >= lo + gap ? above : Math.max(lo + gap, hi - gap - h);
 }
 
+// Puts `cards` into `panel` in this order, which is the one Tab and a screen
+// reader go by. One that has the focus is not moved, as it would lose it.
+export function orderCards(panel, cards) {
+  const active = panel.ownerDocument.activeElement;
+  const still = active ? cards.findIndex((c) => c.contains(active)) : -1;
+  let after = still < 0 ? null : cards[still];
+  for (let i = (still < 0 ? cards.length : still) - 1; i >= 0; i--) {
+    if (cards[i].parentNode !== panel || cards[i].nextSibling !== after) panel.insertBefore(cards[i], after);
+    after = cards[i];
+  }
+  if (still < 0) return;
+  for (let i = still + 1; i < cards.length; i++) {
+    if (cards[i - 1].nextSibling !== cards[i]) panel.insertBefore(cards[i], cards[i - 1].nextSibling);
+  }
+}
+
 // A panel's part of the column beside `page`. `moved(tops)` is called when
 // what the other panel shows puts this one's cards elsewhere, `dropped()`
 // when the user picks a card there.

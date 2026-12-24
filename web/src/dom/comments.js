@@ -15,7 +15,7 @@ import { t, pageLocale } from './phrases.js';
 import {
   COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId,
 } from './comments-core.js';
-import { MarginCards } from './margin-cards.js';
+import { MarginCards, orderCards } from './margin-cards.js';
 import { scrollTableTo } from './wide-table.js';
 
 const GAP = 8;
@@ -170,6 +170,7 @@ export class Comments {
       name: 'comments',
       // Where the File menu finds the threads (export/index.js).
       comments: this,
+      keymap: { 'Alt-F12': () => this.focusCard() },
       readOnlyChanged: (v, on) => {
         if (on && this.pending) this.cancel();
         this._schedule();
@@ -321,6 +322,14 @@ export class Comments {
     this._paintSpans();
     if (reveal) this._reveal(id);
     this._schedule();
+  }
+
+  // Puts the keyboard on the card of the comment at the caret, if any.
+  // Escape there goes back to the text.
+  focusCard() {
+    const card = this.cards.get(this.active);
+    card?.reply.focus();
+    return Boolean(card);
   }
 
   focusThread(id) {
@@ -549,6 +558,8 @@ export class Comments {
       if (!keep.has(NEW_ID)) this.composer.remove();
       if (!moved) break;
     }
+    const inText = items.filter((it) => it.id === NEW_ID || this.cards.has(it.id)).sort((a, b) => a.at - b.at);
+    orderCards(this.panel, inText.map((it) => (it.id === NEW_ID ? this.composer : this.cards.get(it.id).el)));
     this.layout = tops;
     if (this._revealId && this._spanFor(this._revealId)) {
       const id = this._revealId;
@@ -569,13 +580,13 @@ export class Comments {
     let card = this.cards.get(thread.id);
     if (card && card.sig === sig) return card;
     const keepReply = card?.reply?.value ?? '';
-    const hadFocus = card && card.el.contains(this.doc.activeElement) && this.doc.activeElement === card.reply;
+    const hadFocus = card?.el.contains(this.doc.activeElement);
     const doc = this.doc;
     const root = el(doc, 'div', 'wg-comment-card');
     root.dataset.thread = thread.id;
     if (thread.resolved) root.classList.add('wg-resolved');
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', t('comments.by', thread.author.name));
+    root.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
     const head = el(doc, 'div', 'wg-cc-head');
     head.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
     const actions = el(doc, 'span', 'wg-cc-actions');
@@ -622,12 +633,14 @@ export class Comments {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         form.requestSubmit();
-      } else if (e.key === 'Escape') {
-        reply.blur();
-        this.view?.focus();
       }
     });
     root.append(form);
+    root.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      this.doc.activeElement?.blur();
+      this.view?.focus();
+    });
     root.addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, textarea')) e.preventDefault();
     });

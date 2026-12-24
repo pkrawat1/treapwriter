@@ -16,7 +16,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import { describeFormats } from './format-words.js';
-import { MarginCards } from './margin-cards.js';
+import { MarginCards, orderCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { authorColor, givenName, isImported } from '../colors.js';
@@ -143,6 +143,8 @@ export class Suggestions {
         },
         'Mod-Shift-Alt-z': (v) => (v.setMode('edit'), true),
         'Mod-Shift-Alt-c': (v) => (v.setMode('view'), true),
+        // Word's key for this.
+        'Alt-F12': () => this.focusCard(),
       },
       modeChanged: () => {
         this._syncMode();
@@ -219,7 +221,7 @@ export class Suggestions {
     const button = el(doc, 'button', 'wg-sug-menu-btn');
     button.type = 'button';
     button.innerHTML = MENU_ICON;
-    button.title = t('suggest.label');
+    button.title = t('suggest.menu');
     button.setAttribute('aria-label', t('suggest.label'));
     box.append(select, button);
     host.appendChild(box);
@@ -359,6 +361,20 @@ export class Suggestions {
     this._picked = id;
     this.view.setSelection(s.from, s.to);
     this.setActive(id);
+    return true;
+  }
+
+  // Puts the keyboard on the card of the suggestion at the caret, if any.
+  // Escape there goes back to the text.
+  focusCard() {
+    if (!this.active) {
+      const { anchor, head } = this.view.sel;
+      if (this.index.update()) this.setActive(this._at(Math.min(anchor, head), Math.max(anchor, head)));
+      this.refresh();
+    }
+    const card = this.cards.get(this.active)?.el;
+    if (!card) return false;
+    (card.querySelector('button') ?? card).focus();
     return true;
   }
 
@@ -545,6 +561,7 @@ export class Suggestions {
       }
       if (!moved) break;
     }
+    orderCards(this.panel, items.filter((it) => this.cards.has(it.id)).map((it) => this.cards.get(it.id).el));
     this.layout = tops;
     // Virtualized heights settle after a render, which moves the marks
     // without any event; repeat until the layout is stable.
@@ -574,7 +591,8 @@ export class Suggestions {
     const root = el(doc, 'div', 'wg-sug-card');
     root.dataset.sug = s.id;
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', t('suggest.by', name));
+    root.setAttribute('aria-label', `${t('suggest.by', name)}: ${what}`);
+    root.tabIndex = -1;
     if (color) root.style.setProperty('--wg-sug-color', color);
     const head = el(doc, 'div', 'wg-sug-head');
     head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));
@@ -595,13 +613,19 @@ export class Suggestions {
       act('wg-sug-reject', 'suggest.reject', this.reject);
       root.append(actions);
     }
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.view?.focus();
+    });
     // The text keeps its selection while a card is pressed.
     root.addEventListener('mousedown', (e) => e.preventDefault());
     root.addEventListener('click', () => {
       this.select(s.id);
       this.view?.focus();
     });
+    // A peer who types on in it must not take the keyboard off its buttons.
+    const at = card?.el.contains(doc.activeElement) ? [...card.el.querySelectorAll('button')].indexOf(doc.activeElement) : -1;
     card?.el.replaceWith?.(root);
+    root.querySelectorAll('button')[at]?.focus();
     card = { el: root, sig };
     this.cards.set(s.id, card);
     return card;
