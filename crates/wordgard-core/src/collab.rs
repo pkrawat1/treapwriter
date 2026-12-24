@@ -704,7 +704,8 @@ fn replaces(steps: &[Step]) -> u64 {
 pub struct CollabServer {
     /// Total accepted changes.
     pub version: u64,
-    log: Vec<Batch>,
+    /// With the version before each.
+    log: Vec<(u64, Batch)>,
 }
 
 impl CollabServer {
@@ -723,23 +724,17 @@ impl CollabServer {
         if client_version != self.version {
             return Err(self.version);
         }
+        let from = self.version;
         self.version += batch.changes.len() as u64;
-        self.log.push(batch);
+        self.log.push((from, batch));
         Ok(self.version)
     }
 
     /// Whole batches accepted at or after `version`, oldest first. Boundaries
     /// always align (acceptance is atomic), so no batch is ever split.
     pub fn changes_since(&self, version: u64) -> Vec<Batch> {
-        let mut cum: u64 = 0;
-        let mut out = Vec::new();
-        for b in &self.log {
-            if cum >= version {
-                out.push(b.clone());
-            }
-            cum += b.changes.len() as u64;
-        }
-        out
+        let first = self.log.partition_point(|b| b.0 < version);
+        self.log[first..].iter().map(|b| b.1.clone()).collect()
     }
 }
 
