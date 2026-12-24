@@ -146,6 +146,10 @@ export const PHRASES = {
   'table.splitShort': 'Split',
   'table.header': 'Header row',
   'table.headerShort': 'Header',
+  'table.unmarkedMerge': 'Merging cells is not marked as a suggestion.',
+  'table.unmarkedSplit': 'Splitting merged cells is not marked as a suggestion.',
+  'table.unmarkedWidths': 'Column widths are not marked as a suggestion.',
+  'table.unmarkedColumns': 'A change to a column of merged cells is not marked as a suggestion.',
 
   'find.label': 'Find and replace',
   'find.find': 'Find',

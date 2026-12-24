@@ -4,9 +4,9 @@
 // over a larger cell selection; one value fills every selected cell. The
 // whole thing is one undo step, and undo brings the cell selection back.
 import { cellContent, cellAtSlot, tableHere, cellHolding } from './table-grid.js';
-import { canMerge } from './table-commands.js';
+import { canMerge, splitCell } from './table-commands.js';
+import { growTable } from './suggest-tables.js';
 import { deleteRange } from './commands.js';
-import { nativeTableOp } from '../table-native.js';
 import { pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, pushInline } from '../clipboard-ir.js';
@@ -69,15 +69,16 @@ function splitTouching(ctx, grid, rect) {
   for (;;) {
     const c = g.cells.find((x) => (x.rowspan > 1 || x.colspan > 1)
       && x.row <= rect.bottom && lastRow(x) >= rect.top && x.col <= rect.right && lastCol(x) >= rect.left);
-    if (!c || ctx.editor.tableSplitCell(c.pos, c.row, c.col, ctx.author, ctx.now()) < 0) return g;
+    if (!c || splitCell(ctx, g, c) === null) return g;
     g = ctx.editor.tableAt(grid.open);
   }
 }
 
 // Merges the clip's own merged cells in every repeat of it, cut off where a
-// repeat meets the edge of `rect`.
+// repeat meets the edge of `rect`. In suggest mode they stay apart, as
+// rejecting the pasted text would not take a merge back.
 function mergeSpans(ctx, open, rect, clip, height, width) {
-  if (!canMerge(ctx.editor)) return;
+  if (!canMerge(ctx.editor) || ctx.suggest) return;
   for (let top = rect.top; top <= rect.bottom; top += height) {
     for (let left = rect.left; left <= rect.right; left += width) {
       for (const s of clip.spans) {
@@ -89,19 +90,6 @@ function mergeSpans(ctx, open, rect, clip, height, width) {
       }
     }
   }
-}
-
-function growTable(ctx, grid, needRows, needCols) {
-  let g = grid;
-  while (g.rows.length < Math.min(needRows, MAX_ROWS)) {
-    nativeTableOp(ctx.editor, 'insertRow', g.open, g.rows.length, 0, ctx.author, ctx.now());
-    g = ctx.editor.tableAt(grid.open);
-  }
-  while (g.width < Math.min(needCols, MAX_COLS)) {
-    nativeTableOp(ctx.editor, 'insertCol', g.open, g.width, 0, ctx.author, ctx.now());
-    g = ctx.editor.tableAt(grid.open);
-  }
-  return g;
 }
 
 function writeCell(ctx, cell, blocks, fromTable) {
@@ -155,7 +143,7 @@ export function pasteIntoCells(view, ir) {
     if (fill) {
       for (const c of selected) writes.push({ cell: c, blocks: m.rows[0][0] ?? [] });
     } else {
-      const g = splitTouching(ctx, growTable(ctx, grid, target.bottom + 1, target.right + 1), target);
+      const g = splitTouching(ctx, growTable(ctx, grid, Math.min(target.bottom + 1, MAX_ROWS), Math.min(target.right + 1, MAX_COLS)), target);
       target.bottom = Math.min(target.bottom, g.rows.length - 1);
       target.right = Math.min(target.right, g.width - 1);
       for (const cell of g.cells) {

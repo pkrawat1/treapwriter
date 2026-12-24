@@ -866,6 +866,7 @@ export class DomView {
     const time = Date.now();
     const author = this.authorId();
     const suggest = this._suggesting ? suggestContext(author, time) : null;
+    if (suggest) suggest.unmarked = (what) => this.root.dispatchEvent(new CustomEvent('wg-unmarked-change', { detail: { what } }));
     return { editor: this.editor, index: this.index, author, time, now: () => time, suggest };
   }
 

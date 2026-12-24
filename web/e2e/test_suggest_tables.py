@@ -2,6 +2,7 @@
 look, their cards, and answers from two people."""
 from harness import test, eq, run
 from test_suggest import cards
+from test_cell_paste import paste
 from test_tables import copy, selected
 
 SRC = ('<p>Above</p><table>' + ''.join(
@@ -203,6 +204,55 @@ def deleting_the_table_is_a_suggestion_too(ed):
     eq(ed.js("document.querySelectorAll('#editor table').length"), 0)
     ed.press('Mod+z')
     eq([len(rows(ed)), cards(ed)], [4, [['Alice', 'Remove table']]])
+
+
+TOASTS = "[...document.querySelectorAll('.wg-toast:not([hidden])')].map((el) => el.textContent)"
+
+
+@test
+def a_table_change_without_a_card_says_so(ed):
+    table(ed)
+    edge = ed.js("""(() => {
+      const td = document.querySelector('#editor table td').getBoundingClientRect();
+      return [td.right, td.top + td.height / 2];
+    })()""")
+    m = ed.page.mouse
+    m.move(edge[0] - 1, edge[1])
+    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    m.down()
+    m.move(edge[0] + 40, edge[1], steps=3)
+    m.up()
+    eq(ed.js(TOASTS), ['Column widths are not marked as a suggestion.'])
+    if ed.backend != 'mock':
+        ed.caret('b2', None)
+        ed.press('Shift+ArrowRight')
+        tool(ed, 'merge')
+        eq(ed.js(TOASTS), ['Merging cells is not marked as a suggestion.'])
+        tool(ed, 'split')
+        eq(ed.js(TOASTS), ['Splitting merged cells is not marked as a suggestion.'])
+    eq(cards(ed), [])
+    # Nobody who edits directly needs to hear it.
+    table(ed, mode='edit')
+    ed.caret('b2', None)
+    tool(ed, 'col-right')
+    tool(ed, 'header')
+    if ed.backend != 'mock':
+        ed.press('Shift+ArrowDown')
+        tool(ed, 'merge')
+    eq(ed.js(TOASTS), [])
+
+
+@test
+def cells_pasted_past_the_end_come_as_suggested_rows(ed):
+    table(ed)
+    before = rows(ed)
+    ed.caret('d1', 0)
+    paste(ed, '1\t2\n3\t4\n5\t6')
+    eq([kind for kind, _ in rows(ed)], ['', '', '', '', 'ins', 'ins'])
+    eq(rows(ed)[5][1], '5 6')
+    assert any('Add 2 rows' in what for _, what in cards(ed)), cards(ed)
+    ed.js('wg.suggestions.rejectAll()')
+    eq(rows(ed), before)
 
 
 run()

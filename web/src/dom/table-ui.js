@@ -8,13 +8,22 @@ import { tableActions } from './table-actions.js';
 import { TableMenu } from './table-menu.js';
 import { ColumnResizer } from './table-resize.js';
 import { shownBox, keepPlaced } from './place.js';
+import { Toast } from './toast.js';
 import { t } from './phrases.js';
 
+// What to say of a table change that suggest mode makes at once (see
+// unmarked in suggest-tables.js).
+const UNMARKED = {
+  merge: 'table.unmarkedMerge', split: 'table.unmarkedSplit', widths: 'table.unmarkedWidths', columns: 'table.unmarkedColumns',
+};
 const GAP = 4;
 
 export class TableToolbar {
-  constructor(view, page) {
+  // `notify(message)`, when given, replaces the bar's own toast.
+  constructor(view, page, { notify = null } = {}) {
     this.page = page;
+    if (!notify) this.toast = new Toast(page);
+    this.notify = notify ?? ((message) => this.toast.show(message));
     // Aborting it takes off the bar's, the menu's and the resizer's listeners.
     this._abort = new AbortController();
     this.signal = this._abort.signal;
@@ -68,6 +77,9 @@ export class TableToolbar {
   attach(view) {
     this.detach();
     this.view = view;
+    const { root } = view;
+    const unmarked = (e) => this.notify(t(UNMARKED[e.detail.what]));
+    root.addEventListener('wg-unmarked-change', unmarked);
     this._remove = view.use({
       name: 'table-toolbar',
       readOnlyChanged: () => {
@@ -75,6 +87,7 @@ export class TableToolbar {
         this.update();
       },
       destroy: () => {
+        root.removeEventListener('wg-unmarked-change', unmarked);
         this._close();
         this.view = null;
         this.update();
@@ -91,6 +104,7 @@ export class TableToolbar {
   destroy() {
     this.detach();
     this._abort.abort();
+    this.toast?.destroy();
     for (const el of [this.track, this.menu.el, this.resizer.handle]) el.remove();
   }
 

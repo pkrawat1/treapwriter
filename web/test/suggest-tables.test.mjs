@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans, TABLE, ROW, CELL } from '../src/dom/model.js';
 import { insertText, insertTableAt, deleteRange } from '../src/dom/commands.js';
-import { changeTable, toggleHeaderRow } from '../src/dom/table-commands.js';
+import { changeTable, mergeRect, setColumnWidths, splitCell, toggleHeaderRow } from '../src/dom/table-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, parseSuggestion, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
@@ -233,6 +233,45 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.say(), ['Add table']);
     toggleHeaderRow(s.sug(2), s.grid());
     assert.deepEqual(s.say(), ['Add table', 'Format: no header row']);
+  });
+
+  test(`${name}: whoever changes a table in a way that has no card is told`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor);
+    const said = [];
+    const heard = (who) => {
+      const ctx = s.sug(who);
+      ctx.suggest.unmarked = (what) => said.push(what);
+      return ctx;
+    };
+    const all = () => {
+      mergeRect(heard(1), s.grid(), { top: 0, left: 0, bottom: 1, right: 0 });
+      splitCell(heard(1), s.grid(), s.grid().cells[0]);
+      setColumnWidths(heard(1), s.grid(), [100, said.length + 100]);
+    };
+    all();
+    assert.deepEqual(said, ['merge', 'split', 'widths']);
+    assert.deepEqual(s.say(), []);
+    // In a table the author suggested it is all part of that.
+    s.editor.setBlockAttrAt(s.grid().index, 'ins', 'x1:1:rs', 1, 5);
+    all();
+    assert.equal(said.length, 3);
+  });
+
+  test(`${name}: a cell merged out of a suggested column and another is not marked as if all of it were`, { skip: !merges && 'no merges here' }, () => {
+    for (const op of ['insertCol', 'deleteCol']) {
+      const s = setup(WgEditor, 2, 3);
+      s.run(s.sug(1), op, 1);
+      mergeRect(s.edit(), s.grid(), { top: 0, left: 1, bottom: 0, right: 2 });
+      assert.deepEqual(s.show()[0], op === 'insertCol' ? '|a1|a2|a3' : '|a1|a2a3');
+      assert.deepEqual(rejectedAndAccepted(s), op === 'insertCol'
+        ? [['|a1|a2|a3', '|b1|b2|b3'], ['|a1|a2|a3', '|b1||b2|b3']]
+        : [['|a1|a2a3', '|b1|b2|b3'], ['|a1|a2a3', '|b1|b3']]);
+      // All of a struck column merged is still that.
+      const t = setup(WgEditor, 2, 3);
+      t.run(t.sug(1), op, 1);
+      mergeRect(t.edit(), t.grid(), { top: 0, left: 1, bottom: 1, right: 1 });
+      assert.match(t.show()[0], op === 'insertCol' ? /^\|a1\|\+t0\|/ : /^\|a1\|-t0a2b2\|/);
+    }
   });
 
   test(`${name}: a table of one column keeps its empty first row when the rows below go`, () => {
@@ -534,7 +573,7 @@ for (const { name, WgEditor } of backends) {
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 2, 1, 0);
     const said = [];
     const ctx = s.sug();
-    ctx.suggest.direct = (what) => said.push(what);
+    ctx.suggest.unmarked = (what) => said.push(what);
     s.run(ctx, 'insertCol', 1);
     assert.equal(s.grid().width, 4);
     s.run(ctx, 'deleteCol', 1);
@@ -616,7 +655,7 @@ for (const { name, WgEditor } of backends) {
         } else if (count > 1) {
           const ctx = s.sug(who);
           let direct = false;
-          ctx.suggest.direct = () => (direct = true);
+          ctx.suggest.unmarked = () => (direct = true);
           s.run(ctx, op, at);
           // A column of merged cells only changed at once.
           if (direct) {
@@ -660,6 +699,16 @@ for (const { name, WgEditor } of backends) {
         s.editor.undo();
       }
     }
+  });
+}
+
+// The table once everything is rejected and once it is accepted instead.
+function rejectedAndAccepted(s) {
+  return [rejectAll, acceptAll].map((answer) => {
+    answer(s.edit());
+    const shown = s.show();
+    s.editor.undo();
+    return shown;
   });
 }
 

@@ -8,6 +8,7 @@ import { AtomRegistry } from './dom/atoms.js';
 import { ModelIndex } from './dom/model.js';
 import { FormatToolbar } from './dom/toolbar.js';
 import { TableToolbar } from './dom/table-ui.js';
+import { Toast } from './dom/toast.js';
 import { LinkUi } from './dom/link-ui.js';
 import { imageUi } from './dom/image-ui.js';
 import { dragMove } from './dom/drag-move.js';
@@ -148,13 +149,16 @@ export async function createEditor({
     if (keymap !== false && !(Array.isArray(keymap) && keymap.includes(paragraphKeymap.name))) view.use(paragraphKeymap);
     ui.linkUi = keep(new LinkUi(sheet));
     ui.linkUi.attach(view);
-    ui.table = keep(new TableToolbar(view, sheet));
+    // One for all parts, so that no message covers another's.
+    const toast = notify ? null : keep(new Toast(sheet));
+    const say = notify ?? ((message) => toast.show(message));
+    ui.table = keep(new TableToolbar(view, sheet, { notify: say }));
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
       addParagraphItems(ui.toolbar, typography);
       ui.toolbar.attach(view);
     }
-    view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify }));
+    view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify: say }));
     view.use(dragMove());
     if (find) {
       ui.find = keep(new FindBar({ container: box, scope: box, ...(find === true ? {} : find) }));

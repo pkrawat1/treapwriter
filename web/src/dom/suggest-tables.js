@@ -47,6 +47,25 @@ function own(ctx, attrs, op) {
   return s && s.author === ctx.suggest.author ? s.value : null;
 }
 
+// Tells whoever changed the table `grid` in suggest mode that `what` was done
+// at once and has no card: 'merge', 'split', 'widths' or 'columns'. Word says
+// so too. In a table of their own suggestion it is part of that.
+export function unmarked(ctx, grid, what) {
+  if (ctx.suggest && !own(ctx, grid.attrs, 'ins')) ctx.suggest.unmarked?.(what);
+}
+
+// Before the cells of `grid` in `rect` become one: that cell is in columns
+// with and without a suggestion, and keeps a mark only if all of them had it.
+// Otherwise it would look and be copied as if all of its text came or went.
+export function dropMixedMarks(ctx, grid, rect) {
+  const { cells } = tableParts(ctx.editor, grid);
+  const merged = cells.filter((c) => c.row >= rect.top && c.row <= rect.bottom && c.col >= rect.left && c.col <= rect.right);
+  const first = merged.find((c) => c.row === rect.top && c.col === rect.left);
+  for (const op of ['ins', 'del']) {
+    if (first?.attrs[op] && merged.some((c) => c.attrs[op] !== first.attrs[op])) setPart(ctx, first, op, null);
+  }
+}
+
 // The suggestion a change to lines from..to of a table joins: the author's
 // own of the same sort that is there or right beside, as for text. `valueOf`
 // has a line's.
@@ -120,7 +139,7 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
       if (c.col < at && at < c.col + c.colspan) for (let r = c.row; r < c.row + c.rowspan; r++) through.add(r);
     }
     const fresh = partsAt(editor, grid.open).cells.filter((c) => c.col === at && !through.has(c.row));
-    if (!fresh.length) ctx.suggest.direct?.('columns');
+    if (!fresh.length) unmarked(ctx, grid, 'columns');
     else {
       const V = valueBeside(ctx, (c) => ownColumn(ctx, parts.cells, 'ins', c), at, at - 1);
       for (const cell of fresh) setPart(ctx, cell, 'ins', V);
@@ -152,7 +171,7 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
   if (res) return res;
   // A column that merged cells go through all the way has no cell to strike.
   if (!parts.cells.every((cell) => !within(cell, from, to))) return null;
-  ctx.suggest.direct?.('columns');
+  unmarked(ctx, grid, 'columns');
   let caret = null;
   for (let c = to; c >= from; c--) caret = plain(op, c);
   return { caret };
@@ -173,14 +192,41 @@ function strikeLines(ctx, from, to, pos, { mine, strike, remove }) {
   return struck ? { caret: pos, keep: true } : null;
 }
 
-// Marks the cells of the new row `r` as the columns they are in are marked.
-export function carryColumns(ctx, open, r) {
+// Adds rows and columns at the end of `grid` until it has `rows` and `cols`,
+// suggested in suggest mode. Marking them after the last is in and not one by
+// one spares a read of the whole table for each. Returns the grid as it is then.
+export function growTable(ctx, grid, rows, cols) {
+  const { editor, author } = ctx;
+  const [height, { width, open }, [{ pos }]] = [grid.rows.length, grid, grid.cells];
+  if (rows <= height && cols <= width) return grid;
+  const old = tableParts(editor, grid);
+  for (let r = height; r < rows; r++) editor.tableInsertRow(pos, r - 1, true, author, ctx.now());
+  if (rows > height) carryColumns(ctx, open, height, rows - 1);
+  for (let c = width; c < cols; c++) editor.tableInsertColumn(pos, c - 1, true, author, ctx.now());
+  const now = editor.tableAt(open);
+  if (ctx.suggest && !own(ctx, old.table.attrs, 'ins')) {
+    const made = tableParts(editor, now);
+    if (rows > height) {
+      const V = valueBeside(ctx, (r) => own(ctx, old.rows[r]?.attrs, 'ins'), height, height - 1);
+      for (const row of made.rows.slice(height)) setPart(ctx, row, 'ins', V);
+    }
+    if (cols > width) {
+      const V = valueBeside(ctx, (c) => ownColumn(ctx, old.cells, 'ins', c), width, width - 1);
+      for (const cell of made.cells) if (cell.col >= width) setPart(ctx, cell, 'ins', V);
+    }
+  }
+  return now;
+}
+
+// Marks the cells of the new rows `r` to `last` as the columns they are in are
+// marked.
+export function carryColumns(ctx, open, r, last = r) {
   const all = partsAt(ctx.editor, open).cells;
   const ragged = raggedRows(all);
   const cells = all.filter((c) => c.colspan === 1);
   for (const op of ['ins', 'del']) {
     const value = new Map(cells.filter((c) => c.attrs[op] && !ragged.has(c.row)).map((c) => [c.col, c.attrs[op]]));
-    for (const cell of cells) if (cell.row === r && value.has(cell.col) && !cell.attrs[op]) setPart(ctx, cell, op, value.get(cell.col));
+    for (const cell of cells) if (cell.row >= r && cell.row <= last && value.has(cell.col) && !cell.attrs[op]) setPart(ctx, cell, op, value.get(cell.col));
   }
 }
 

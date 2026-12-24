@@ -6,7 +6,7 @@ import { cellContent, cellsInRect, cellAtSlot } from './table-grid.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
-import { suggestTableChange, carryColumns, setHeaderRow } from './suggest-tables.js';
+import { suggestTableChange, carryColumns, dropMixedMarks, setHeaderRow, unmarked } from './suggest-tables.js';
 
 // Whether the editor can merge cells. The mock keeps a full grid and has no
 // merges (see its native table ops), so it says so and the UI hides them.
@@ -49,14 +49,21 @@ export function clearCells(ctx, cells) {
 // content. Returns the end of the merged content.
 export function mergeRect(ctx, grid, rect) {
   if (!canMerge(ctx.editor) || cellsInRect(grid, rect).length < 2) return null;
-  const at = ctx.editor.tableMergeCells(grid.cells[0].pos, rect.top, rect.left, rect.bottom, rect.right, ctx.author, ctx.now());
-  return at < 0 ? null : at;
+  return withUndoGroup(ctx.editor, () => {
+    dropMixedMarks(ctx, grid, rect);
+    const at = ctx.editor.tableMergeCells(grid.cells[0].pos, rect.top, rect.left, rect.bottom, rect.right, ctx.author, ctx.now());
+    if (at < 0) return null;
+    unmarked(ctx, grid, 'merge');
+    return at;
+  });
 }
 
 export function splitCell(ctx, grid, cell) {
   if (!canMerge(ctx.editor) || (cell.rowspan === 1 && cell.colspan === 1)) return null;
   const at = ctx.editor.tableSplitCell(cell.pos, cell.row, cell.col, ctx.author, ctx.now());
-  return at < 0 ? null : at;
+  if (at < 0) return null;
+  unmarked(ctx, grid, 'split');
+  return at;
 }
 
 export function isHeaderRow(grid) {
@@ -70,7 +77,9 @@ export function toggleHeaderRow(ctx, grid) {
 
 export function setColumnWidths(ctx, grid, widths) {
   if (typeof ctx.editor.tableSetColumnWidths !== 'function') return null;
-  return ctx.editor.tableSetColumnWidths(grid.cells[0].pos, widths, ctx.author, ctx.now()) ? grid.cells[0].pos : null;
+  if (!ctx.editor.tableSetColumnWidths(grid.cells[0].pos, widths, ctx.author, ctx.now())) return null;
+  unmarked(ctx, grid, 'widths');
+  return grid.cells[0].pos;
 }
 
 // The cell at slot (r, c) once an edit has moved things, found again from

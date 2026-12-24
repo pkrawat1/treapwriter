@@ -15,12 +15,12 @@ import { normalizeUserUrl } from './format.js';
 import { setImageFormat } from './format-changes.js';
 import { addHook } from './view-hooks.js';
 import { keepPlaced, placeBy, putOver } from './place.js';
+import { Toast } from './toast.js';
 import { clipToTable } from './wide-table.js';
 import { t } from './phrases.js';
 
 const MIN_WIDTH = 40;
 const WIDTHS = [25, 50, 75, 100];
-const TOAST_MS = 5000;
 const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/></svg>';
 
 // Gives the image `leaf` another `alt` or `width`, and returns the edit to its
@@ -65,8 +65,8 @@ class ImageUi {
     this._buildForm();
     this._buildPopover();
     this._buildHandle();
-    if (!notify) this._buildToast();
-    this.notify = notify ?? ((message) => this._toast(message));
+    if (!notify) this.toast = new Toast(host);
+    this.notify = notify ?? ((message) => this.toast.show(message));
 
     const { signal } = this._abort;
     const { root } = view;
@@ -94,9 +94,9 @@ class ImageUi {
     this._abort.abort();
     this._sizes.disconnect();
     this.drag.abort();
-    clearTimeout(this._toastTimer);
+    this.toast?.destroy();
     for (const undo of this._undo) undo?.();
-    for (const el of [this.form, this.pop, this.handle, this.toast]) el?.remove();
+    for (const el of [this.form, this.pop, this.handle]) el?.remove();
   }
 
   _el(tag, cls, attrs = {}, text = '') {
@@ -427,19 +427,5 @@ class ImageUi {
     const keys = { size: 'image.tooBig', type: 'image.badType', read: 'image.unreadable' };
     const names = rejected.map((r) => r.name || t('image.unnamed')).join(', ');
     this.notify(t(keys[rejected[0].reason] ?? 'image.unreadable', names, maxBytes / 1024 / 1024));
-  }
-
-  _buildToast() {
-    this.toast = this._el('div', 'wg-toast', { role: 'status' });
-    this.toast.hidden = true;
-    putOver(this.toast, this.host);
-  }
-
-  _toast(message) {
-    putOver(this.toast, this.host);
-    this.toast.textContent = message;
-    this.toast.hidden = false;
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => (this.toast.hidden = true), TOAST_MS);
   }
 }

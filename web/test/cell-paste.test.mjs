@@ -10,6 +10,8 @@ import { cellContent, cellRect, cellsInRect, cellAtSlot } from '../src/dom/table
 import { clipMatrix, pasteIntoCells } from '../src/dom/cell-paste.js';
 import { plainTextToIR } from '../src/clipboard-transfer.js';
 import { SelectionHistory } from '../src/dom/history.js';
+import { rejectAll, scanSuggestions, summarize } from '../src/dom/suggest.js';
+import { describeSuggestion } from '../src/dom/suggest-ui.js';
 import { htmlToIR } from '../src/clipboard-parse.js';
 import { parseHtml } from './html-parse.mjs';
 
@@ -45,7 +47,7 @@ function tablePos(ed) {
   throw new Error('no table');
 }
 
-function setup(WgEditor) {
+function setup(WgEditor, suggest = null) {
   const ed = new WgEditor();
   ed.load(ed.blockModel === 'newline' ? 'x\n' : 'x', 1);
   ed.insertTable(ed.len(), 3, 3, 1, 0);
@@ -60,7 +62,7 @@ function setup(WgEditor) {
     sel: { anchor: 0, head: 0 },
     cells: { state: () => null, select() {} },
     _run(fn) {
-      const r = fn({ editor: ed, index, author: 1, now: () => 0 });
+      const r = fn({ editor: ed, index, author: 1, now: () => 0, suggest });
       return Boolean(r);
     },
   };
@@ -148,6 +150,19 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.texts(), [['1', '2', 'A3'], ['1', '2', 'B3'], ['C1', 'C2', 'C3']]);
   });
 
+  test(`[${name}] in suggest mode the rows and columns a paste adds are suggested with its text`, () => {
+    const s = setup(WgEditor, { author: 1, time: 5 });
+    const before = [s.texts(), s.ed.blockCount(), s.ed.len()];
+    caretIn(s.ed, s.view, 2, 2);
+    pasteIntoCells(s.view, T([['1', '2'], ['3', '4'], ['5', '6']]));
+    assert.deepEqual(s.texts()[4], ['', '', '5', '6']);
+    const said = () => [...summarize(scanSuggestions(s.ed), s.ed).values()].map(describeSuggestion).join('; ');
+    assert.match(said(), /Add 2 rows/);
+    assert.match(said(), /Add column/);
+    rejectAll({ editor: s.ed, index: s.index, author: 2, now: () => 9 });
+    assert.deepEqual([s.texts(), s.ed.blockCount(), s.ed.len()], before);
+  });
+
   test(`[${name}] rich text over a cell selection fills each cell with all of it`, () => {
     const s = setup(WgEditor);
     selectRect(s.ed, s.view, 0, 0, 0, 1);
@@ -217,4 +232,16 @@ test('a remote change keeps the cell-selection flag on history records', () => {
   h.remap(h.positions().map((p) => p + 3));
   assert.deepEqual(h.done[0].before, { anchor: 4, head: 12, cells: true });
   assert.deepEqual(h.done[0].after, { anchor: 4, head: 12, cells: true });
+});
+
+test('[wasm] in suggest mode a paste says when it splits cells, and leaves its own apart', merged, () => {
+  const said = [];
+  const s = setup(core.WgEditor, { author: 1, time: 5, unmarked: (what) => said.push(what) });
+  caretIn(s.ed, s.view, 1, 0);
+  pasteIntoCells(s.view, T([['<td colspan="2">x</td>'], ['1', '2']]));
+  assert.deepEqual([layout(s)[1].length, said], [3, []]);
+  s.ed.tableMergeCells(tablePos(s.ed), 0, 0, 0, 1, 1, 0);
+  caretIn(s.ed, s.view, 0, 0);
+  pasteIntoCells(s.view, T([['1', '2']]));
+  assert.deepEqual([layout(s)[0].length, said], [3, ['split']]);
 });
