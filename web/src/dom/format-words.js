@@ -93,8 +93,9 @@ function words({ key, was, now, side }) {
 // What the changes in `formats` (see summarize in suggest.js) do, as in
 // "Format: bold, text colour red".
 export function describeFormats(formats) {
-  // A block that stops being numbered or ticked loses that with its kind.
+  // A block that stops being numbered, ticked or code loses that with its
+  // kind.
   const kinds = formats.some((f) => f.key === 'kind');
-  const own = formats.filter((f) => !kinds || (f.key !== 'start' && f.key !== 'checked'));
+  const own = formats.filter((f) => !kinds || !['start', 'checked', 'lang'].includes(f.key));
   return t('suggest.format', [...new Set(own.map(words))].join(', '));
 }

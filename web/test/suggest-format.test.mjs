@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
-import { insertText, deleteBackward, splitBlock, toggleMarkRange, setKind, overRanges } from '../src/dom/commands.js';
+import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, setKind, overRanges, exitCode } from '../src/dom/commands.js';
 import {
   setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText,
 } from '../src/dom/format-commands.js';
@@ -27,7 +27,7 @@ import { NEVER } from '../src/dom/sliced.js';
 
 const say = (s) => [...summarize(scanSuggestions(s.editor)).values()].map(describeSuggestion);
 const [BOLD, ITALIC, SUB, SUP] = [1, 2, 32, 64];
-const [PARA, H1, QUOTE, BULLET, ORDERED, TASK] = [0, 1, 7, 9, 10, 14];
+const [PARA, H1, QUOTE, CODE, BULLET, ORDERED, TASK] = [0, 1, 7, 8, 9, 10, 14];
 
 // Word keeps times to the second, so what is to stay apart there is a second
 // apart here.
@@ -562,5 +562,85 @@ for (const { name, WgEditor } of backends) {
     rejectAll(to.edit());
     assert.equal(to.leaves()[1].text, CAT);
     assert.ok(irToMarkdown(documentIR(s.index, { suggestions: 'reject' })).includes(CAT));
+  });
+
+  test(`${name}: Enter and typing in front of an image take along what is suggested about it`, () => {
+    for (const act of [(s) => splitBlock(s.sug(), s.at(1), s.at(1)), (s) => insertText(s.sug(), s.at(1), s.at(1), 'new')]) {
+      const s = setup(WgEditor, `one\n${CAT}\ntwo`);
+      const before = s.doc();
+      setAlignIn(s.sug(), s.at(1), s.at(1), 'right');
+      changeImage(s.sug(), s.leaves()[1], { width: 90 });
+      act(s);
+      assert.equal(s.leaves().length, 4);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before);
+    }
+  });
+
+  test(`${name}: leaving a code block is suggested, by Enter on a blank line and by Mod-Enter`, () => {
+    const s = setup(WgEditor, 'code\n\n\nafter');
+    s.editor.setBlockKind(s.at(0), s.at(2), CODE, 0, 0);
+    s.editor.setBlockAttr(s.at(0), s.at(2), 'lang', 'js', 0, 0);
+    const before = s.doc();
+    splitBlock(s.sug(), s.at(2), s.at(2));
+    assert.deepEqual(s.leaves().map((r) => r.kind), [CODE, CODE, PARA, PARA]);
+    assert.deepEqual(say(s), ['Format: normal text']);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    exitCode(s.sug(), s.at(0, 2));
+    assert.deepEqual(s.leaves().map((r) => r.kind), [CODE, CODE, CODE, PARA, PARA]);
+    assert.equal(say(s).length, 1);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  // Any mix of suggestions by one person, formats over text that comes and
+  // goes: rejected, all of it is as if it had never been.
+  test(`${name}: rejecting whatever was suggested gives the document from before, and accepting leaves no trace`, () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      let state = seed * 7919;
+      const rnd = (n) => {
+        state = (state * 1103515245 + 12345) & 0x7fffffff;
+        return (state >> 8) % n;
+      };
+      const s = setup(WgEditor, `hello wide world\nsecond line\nthird\n${CAT}\nlast one`);
+      s.editor.toggleMark(s.at(0, 3), s.at(1, 4), BOLD, true, 0, 0);
+      s.editor.setMarkAttr(s.at(0, 6), s.end(1), 'color', 'red', 0, 0);
+      s.editor.setBlockKind(s.at(1), s.end(2), ORDERED, 0, 0);
+      const before = s.doc();
+      const log = [];
+      for (let step = 0; step < 10; step++) {
+        const spot = () => {
+          const row = s.leaves()[rnd(s.leaves().length)];
+          return row.start + (row.atom ? 0 : rnd(row.len + 1));
+        };
+        const [from, to] = [spot(), spot()].sort((x, y) => x - y);
+        const act = rnd(12);
+        const c = s.sug(1 + rnd(2));
+        const image = s.leaves().find((r) => r.atom);
+        log.push(`${act}:${from}-${to}`);
+        if (act === 0) toggleMarkRange(c, from, to, [BOLD, ITALIC, SUB, SUP][rnd(4)]);
+        else if (act === 1) setMarkAttrIn(c, from, to, 'color', ['red', 'blue', null][rnd(3)]);
+        else if (act === 2) clearInline(c, from, to);
+        else if (act === 3) setKind(c, from, to, rnd(3));
+        else if (act === 4) setAlignIn(c, from, to, ['left', 'center', 'right'][rnd(3)]);
+        else if (act === 5) toggleList(c, from, to, [BULLET, ORDERED, TASK][rnd(3)]);
+        else if (act === 6) changeIndent(c, from, to, rnd(2) ? 1 : -1);
+        else if (act === 7) changeImage(c, image, { width: [80, 120, undefined][rnd(3)] });
+        else if (act === 8) insertText(c, from, rnd(3) ? from : to, 'xyz'.slice(rnd(3)));
+        else if (act === 9) deleteRange(c, from, to);
+        else if (act === 10) splitBlock(c, from, from);
+        else deleteBackward(c, from, null);
+      }
+      const changed = s.doc();
+      rejectAll(s.edit());
+      const seen = (doc) => doc.map(([kind, depth, text, { 'was-image': record, ...attrs }, runs]) => [kind, depth, text, attrs, runs]);
+      assert.deepEqual(seen(s.doc()), before, `seed ${seed}: ${log.join(' ')}`);
+      assert.deepEqual(say(s), []);
+      if (JSON.stringify(changed) === JSON.stringify(before)) continue;
+      s.editor.undo();
+      acceptAll(s.edit());
+      assert.deepEqual(say(s), []);
+    }
   });
 }

@@ -12,8 +12,11 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { ModelIndex, fetchRows } from '../../../web/src/dom/model.js';
 import {
-  insertText, deleteRange, deleteBackward, splitBlock, insertTableAt,
+  insertText, deleteRange, deleteBackward, splitBlock, insertTableAt, toggleMarkRange, setKind,
 } from '../../../web/src/dom/commands.js';
+import { setMarkAttrIn, clearInline, setAlignIn, toggleList, changeIndent } from '../../../web/src/dom/format-commands.js';
+import { changeImage } from '../../../web/src/dom/image-ui.js';
+import { blockChanges } from '../../../web/src/dom/format-changes.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, parseSuggestion, blockSuggestions,
 } from '../../../web/src/dom/suggest.js';
@@ -25,8 +28,9 @@ const IMAGE = '![pixel](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCA
 let clock = 1000;
 
 // `n` editors on `text` and their server. sync() runs everyone to
-// quiescence and fails the test if they end up different.
-function peers(text, n = 2) {
+// quiescence and fails the test if they end up different. It returns what
+// `read` says of the document.
+function peers(text, n = 2, read = shape) {
   const server = new WgServer();
   const es = [];
   for (let i = 0; i < n; i++) {
@@ -51,9 +55,9 @@ function peers(text, n = 2) {
       if (!any) break;
     }
     for (let i = 0; i < n; i++) pull(i);
-    assert.equal(new Set(es.map((e) => e.docHash())).size, 1, `diverged ${label}: ${es.map((e) => JSON.stringify(shape(e))).join(' | ')}`);
+    assert.equal(new Set(es.map((e) => e.docHash())).size, 1, `diverged ${label}: ${es.map((e) => JSON.stringify(read(e))).join(' | ')}`);
     for (const e of es) assert.ok(e.tablesValid(), `ragged table ${label}`);
-    return shape(es[0]);
+    return read(es[0]);
   };
   return { es, sync };
 }
@@ -79,6 +83,29 @@ function shape(e) {
       text += del ? `{-${piece}-}` : ins ? `{+${piece}+}` : piece;
     }
     return `${op ? `${op}:` : ''}${r.atom ? 'IMG' : text}`.replace(/\+\}\{\+|-\}\{-/g, '');
+  });
+}
+
+// Each leaf with its kind, its attributes and the formats of its text, and
+// with what is suggested about them but for whose and when.
+function looks(e) {
+  const plain = (attrs) => Object.entries(attrs ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([k, v]) => (k.startsWith('was-') ? `${k}=${v.split(':').slice(3).join(':')}` : `${k}=${v}`)).join(' ');
+  return leaves(e).map((r) => {
+    const out = [];
+    let pos = 0;
+    for (const [len, , marks, attrs] of r.spans) {
+      const text = r.text.slice(pos, pos + len);
+      pos += len;
+      const look = `${marks} ${plain(attrs)}`.trim();
+      if (!text) continue;
+      if (out.at(-1)?.[1] === look) out.at(-1)[0] += text;
+      else out.push([text, look]);
+    }
+    // One that says nothing changed stays on an image, for no one to see.
+    const { 'was-image': size, ...attrs } = r.attrs;
+    if (blockChanges(r).some((c) => c.key === 'image')) attrs['was-image'] = size;
+    return [`${r.kind} ${plain(attrs)}`.trim(), ...out.map(([text, look]) => (look === '0' ? text : `${text}<${look}>`))];
   });
 }
 
@@ -154,11 +181,55 @@ const KINDS = {
     accepted: ['abow', 'next'],
     rejected: ['above', 'T', '', '', '', 'below', 'next'],
   },
+  'text made bold': {
+    read: looks,
+    doc: 'hello world\nnext',
+    make: (a) => toggleMarkRange(sug(a), at(a, 0, 6), end(a, 0), 1),
+    accepted: [['0', 'hello ', 'world<1>'], ['0', 'next']],
+    rejected: [['0', 'hello world'], ['0', 'next']],
+  },
+  'mixed text made plain': {
+    read: looks,
+    doc: 'hello world\nnext',
+    before: (a) => {
+      toggleMarkRange(edit(a), at(a, 0, 2), at(a, 0, 7), 1);
+      setMarkAttrIn(edit(a), at(a, 0, 4), end(a, 1), 'color', 'red');
+      setMarkAttrIn(edit(a), at(a, 0, 6), end(a, 0), 'link', 'https://a.example/');
+    },
+    make: (a) => clearInline(sug(a), at(a, 0), end(a, 1)),
+    // A link is no format to clear.
+    accepted: [['0', 'hello ', 'world<0 link=https://a.example/>'], ['0', 'next']],
+    rejected: [['0', 'he', 'll<1>', 'o <1 color=red>', 'w<1 color=red link=https://a.example/>', 'orld<0 color=red link=https://a.example/>'], ['0', 'next<0 color=red>']],
+  },
+  'a line made a centred heading': {
+    read: looks,
+    doc: 'hello world\nnext',
+    make: (a) => {
+      setKind(sug(a), at(a, 0), at(a, 0), 1);
+      setAlignIn(sug(a), at(a, 0), at(a, 0), 'center');
+    },
+    accepted: [['1 align=center', 'hello world'], ['0', 'next']],
+    rejected: [['0', 'hello world'], ['0', 'next']],
+  },
+  'lines made a list': {
+    read: looks,
+    doc: 'one\ntwo\nthree',
+    make: (a) => toggleList(sug(a), at(a, 0), end(a, 1), 9),
+    accepted: [['9', 'one'], ['9', 'two'], ['0', 'three']],
+    rejected: [['0', 'one'], ['0', 'two'], ['0', 'three']],
+  },
+  'an image made smaller': {
+    read: looks,
+    doc: 'one\n![cat](https://a.example/c.png)\ntwo',
+    make: (a) => changeImage(sug(a), leaves(a)[1], { width: 80 }),
+    accepted: [['0', 'one'], ['0', '![cat](https://a.example/c.png =80)'], ['0', 'two']],
+    rejected: [['0', 'one'], ['0', '![cat](https://a.example/c.png)'], ['0', 'two']],
+  },
 };
 
 function scenario(kind) {
   const k = KINDS[kind];
-  const net = peers(k.doc);
+  const net = peers(k.doc, 2, k.read);
   const [a, b] = net.es;
   if (k.before) {
     k.before(a);
@@ -174,7 +245,7 @@ for (const kind of Object.keys(KINDS)) {
     const [first, second] = accept ? ['accepted', 'rejected'] : ['rejected', 'accepted'];
     test(`${kind}: ${first} here and ${second} there at the same moment, the first to reach the server stands`, () => {
       const { k, net, a, b, id } = scenario(kind);
-      const suggested = shape(a);
+      const suggested = (k.read ?? shape)(a);
       const entries = b.undoStep();
       (accept ? acceptSuggestion : rejectSuggestion)(edit(a, 1), id);
       (accept ? rejectSuggestion : acceptSuggestion)(edit(b, 2), id);
@@ -300,4 +371,86 @@ test('an "accept all" that meets one rejected suggestion says which others to ac
   assert.deepEqual(left.map((x) => x.accept), [true, true]);
   for (const { suggestion } of left) acceptSuggestion(edit(b, 2), suggestion);
   assert.deepEqual(net.sync(), ['uno', 'two', 'three!']);
+});
+
+test('two people change the format of the same words at once', () => {
+  const [RED, BLUE] = ['red', 'blue'];
+  const cards = (e) => [...summarize(scanSuggestions(e)).values()].map((s) => [s.author, ...s.formats.map((f) => `${f.key} ${f.was} > ${f.now}`)]);
+  // Different formats are two suggestions, each answered on its own.
+  const net = peers('hello world', 2, looks);
+  const [a, b] = net.es;
+  toggleMarkRange(sug(a, 1), at(a, 0, 0), at(a, 0, 8), 1);
+  setMarkAttrIn(sug(b, 2), at(b, 0, 4), end(b, 0), 'color', RED);
+  net.sync('two formats');
+  assert.deepEqual(cards(a), [[1, 'bold null > 1'], [2, 'color null > red']]);
+  rejectSuggestion(edit(a, 1), [...summarize(scanSuggestions(a)).keys()][0]);
+  net.sync('one rejected');
+  assert.deepEqual(cards(b), [[2, 'color null > red']]);
+  rejectAll(edit(b, 2));
+  assert.deepEqual(net.sync('both rejected'), [['0', 'hello world']]);
+  // Of the same format one stands, and rejecting it gives what stood before
+  // either of them.
+  setMarkAttrIn(edit(a, 1), at(a, 0), end(a, 0), 'color', 'green');
+  net.sync('green');
+  setMarkAttrIn(sug(a, 1), at(a, 0), end(a, 0), 'color', RED);
+  setMarkAttrIn(sug(b, 2), at(b, 0), end(b, 0), 'color', BLUE);
+  net.sync('two colours');
+  assert.equal(cards(a).length, 1);
+  rejectAll(edit(b, 2));
+  assert.deepEqual(net.sync('rejected'), [['0', 'hello world<0 color=green>']]);
+});
+
+// Suggestions of three people, at once and over each other, some of them
+// undone: rejecting them all must give the document they began with, or a
+// change has slipped in that nobody can answer. Images take turns with undo
+// and with text: the size of an image is in its text, and where one person
+// changes it as another undoes such a change or puts a line in front of the
+// image, that size stays without its record.
+test('whatever people suggest at once, rejecting all of it gives the document from before', () => {
+  for (let seed = 1; seed <= 120; seed++) {
+    let state = seed * 7919;
+    const rnd = (n) => {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      return (state >> 8) % n;
+    };
+    const net = peers('hello wide world\nsecond line\nthird\n![cat](https://a.example/c.png)\nlast one', 4, looks);
+    // Nobody else's undo reaches what the document began with.
+    const first = net.es[3];
+    toggleMarkRange(edit(first, 0), at(first, 0, 3), at(first, 1, 4), 1);
+    setMarkAttrIn(edit(first, 0), at(first, 0, 6), end(first, 1), 'color', 'red');
+    toggleList(edit(first, 0), at(first, 1), end(first, 2), 10);
+    const before = net.sync('before');
+    const log = [];
+    for (let step = 0; step < 10; step++) {
+      const who = rnd(3);
+      const e = net.es[who];
+      const c = sug(e, who + 1);
+      const pos = () => {
+        const all = leaves(e);
+        const row = all[rnd(all.length)];
+        return row.start + (row.atom ? 0 : rnd(row.len + 1));
+      };
+      const [from, to] = [pos(), pos()].sort((x, y) => x - y);
+      const act = seed % 2 ? rnd(8) : [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12][rnd(12)];
+      if (act === 0) toggleMarkRange(c, from, to, [1, 2, 32, 64][rnd(4)]);
+      else if (act === 1) setMarkAttrIn(c, from, to, 'color', ['red', 'blue', null][rnd(3)]);
+      else if (act === 2) clearInline(c, from, to);
+      else if (act === 3) setKind(c, from, to, rnd(3));
+      else if (act === 4) setAlignIn(c, from, to, ['left', 'center', 'right'][rnd(3)]);
+      else if (act === 5) toggleList(c, from, to, [9, 10, 14][rnd(3)]);
+      else if (act === 6) changeIndent(c, from, to, rnd(2) ? 1 : -1);
+      else if (act === 7) changeImage(c, leaves(e).find((r) => r.atom), { width: [80, 120, undefined][rnd(3)] });
+      else if (act === 8) e.undo();
+      else if (act === 9) insertText(c, from, rnd(3) ? from : to, 'xyz'.slice(rnd(3)));
+      else if (act === 10) deleteRange(c, from, to);
+      else if (act === 11) splitBlock(c, from, from);
+      else deleteBackward(c, from);
+      log.push(`${who}:${act}:${from}-${to}`);
+      if (rnd(3) === 0) net.sync(`seed ${seed}: ${log.join(' ')}`);
+    }
+    net.sync(`seed ${seed}`);
+    rejectAll(edit(net.es[rnd(3)], 9));
+    assert.deepEqual(net.sync(`seed ${seed} rejected`), before, `seed ${seed}: ${log.join(' ')}`);
+    assert.equal(scanSuggestions(first).length, 0);
+  }
 });

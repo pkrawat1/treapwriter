@@ -13,7 +13,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/lay
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
 import {
   suggestInsertText, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
-  suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside, blockSuggestions, joinedSugs, setBlockSugs,
+  suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside, blockSuggestions, joinedSugs, setBlockSugs, mint,
 } from './suggest.js';
 import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
 import { markWas } from '../format-attrs.js';
@@ -539,7 +539,9 @@ export function splitBlock(ctx, from, to) {
     }
     if (leaf.atom) {
       const at = pos >= endOf(leaf) ? endOf(leaf) : leaf.start;
-      return { ...caretAt(replace(ctx, at, at, '\n')), format };
+      const head = replace(ctx, at, at, '\n');
+      carryRecords(ctx, leaf, index.leafAt(head));
+      return { ...caretAt(head), format };
     }
     // Enter over selected text is a new line in its place, whatever is left.
     const alone = from === to && leaf.len === 0;
@@ -553,6 +555,11 @@ export function splitBlock(ctx, from, to) {
     }
     if (alone && leaf.kind === CODE) {
       const spare = spareCodeLine(index, leaf);
+      if (spare && ctx.tracked) {
+        // The blank lines above may be anybody's, and stay.
+        toParagraph(ctx.tracked, pos);
+        return { ...caretAt(pos), format };
+      }
       if (spare) {
         applyEdits(ctx, [dropUpTo(index, spare, leaf)]);
         toParagraph(ctx, spare.start);
@@ -586,9 +593,9 @@ function spareCodeLine(index, leaf) {
 // An empty code line as plain text. Its language goes too, or it would come
 // back if the paragraph became code again.
 function toParagraph(ctx, pos) {
-  const { editor, index, author } = ctx;
-  editor.setBlockKind(pos, pos, PARAGRAPH, author, ctx.now());
-  if (index.leafAt(pos).attrs.lang != null) editor.setBlockAttr(pos, pos, 'lang', null, author, ctx.now());
+  ctx = formatting(ctx, [{ from: pos, to: pos }]);
+  setLeafKind(ctx, ctx.index.leafAt(pos), PARAGRAPH);
+  setBlockFormat(ctx, [ctx.index.leafAt(pos)], 'lang', () => null);
 }
 
 // Mod-Enter in code: a paragraph after the whole listing, wherever in it the
@@ -609,6 +616,7 @@ export function exitCode(ctx, pos) {
   }
   return withUndoGroup(editor, () => {
     const at = replace(ctx, endOf(last), endOf(last), '\n', 0);
+    if (ctx.suggest) setBlockSugs(ctx, at, { split: mint(ctx) });
     toParagraph(ctx, at);
     return caretAt(at);
   });

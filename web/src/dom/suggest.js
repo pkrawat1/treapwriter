@@ -31,7 +31,7 @@ import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
-import { blockChanges, resolveFormats, resolveImage, textChanges } from './format-changes.js';
+import { blockChanges, carryRecords, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -521,6 +521,7 @@ function typeAt(ctx, at, text, marks, attrs, V) {
     const after = at >= endOf(leaf);
     const edge = after ? endOf(leaf) : leaf.start;
     const second = replace(ctx, edge, edge, '\n', 0);
+    carryRecords(ctx, leaf, index.leafAt(second));
     if (after) setBlockSug(ctx, second, 'split', V);
     else brokeBefore(ctx, leaf, second, V);
     return replace(ctx, after ? second : leaf.start, after ? second : leaf.start, text, marks, given(after ? second : leaf.start));

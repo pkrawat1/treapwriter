@@ -221,7 +221,11 @@ function valueFor(ctx, ofText) {
 // The record for a format that goes from `was` to `to`: none when that is
 // what it was to begin with. The latest change to a format is the one its
 // suggestion is about.
-const recordFor = (V, was, to) => (was === to ? null : was === null ? V : `${V}:${was}`);
+//
+// A record is written with every change, also where it stays the same (see
+// says_again in the core's editor.rs).
+const recordFor = (V, was, to) => (was === to ? null : wasValue(V, was));
+const wasValue = (V, was) => (was === null ? V : `${V}:${was}`);
 
 // --- text
 
@@ -264,7 +268,7 @@ function trackText(ctx, from, to, key, value) {
     }
   }
   for (const r of runsOf(items, () => value)) writeText(ctx, r.from, r.to, key, value);
-  const records = items.map((item) => ({ ...item, set: item.want !== item.have }));
+  const records = items.map((item) => ({ ...item, set: item.want !== null || item.have !== null }));
   for (const r of runsOf(records, (item) => (item.set ? item.want : undefined))) {
     if (r.value !== undefined) ctx.editor.setMarkAttr(r.from, r.to, name, r.value, ctx.author, ctx.now());
   }
@@ -332,7 +336,7 @@ export function setBlockFormat(ctx, rows, key, valueOf) {
     const records = [];
     for (const { row, value, now } of items) {
       const want = blockRecord(ctx, row, key, now, value);
-      if (want !== (row.attrs[name] ?? null)) records.push({ row, value: want });
+      if (want !== null || row.attrs[name] != null) records.push({ row, value: want });
     }
     writeBlocks(ctx, key, items);
     writeBlocks(ctx, name, records);
@@ -341,14 +345,20 @@ export function setBlockFormat(ctx, rows, key, valueOf) {
 }
 
 // Records that `write`, which rewrites the text of the image `row`, leaves it
-// with the alternative text and width of `image`.
+// with the alternative text and width of `image`. Text that two people change
+// at once is what both made of it, so where an image goes back to what it
+// was, its record stays and says that nothing changed, for a peer's change
+// to have one.
 export function setImageFormat(ctx, row, image, write) {
   withUndoGroup(ctx.editor, () => {
-    const at = row.start;
-    if (ctx.suggest) ctx = formatting(ctx, [{ from: at, to: at }]);
-    const want = blockRecord(ctx, row, 'image', blockFormat('image', row), imageFormat(image));
+    const [at, now] = [row.start, blockFormat('image', row)];
+    let want = null;
+    if (ctx.suggest && !ownBlock(ctx, row)) {
+      ctx = formatting(ctx, [{ from: at, to: at }]);
+      want = wasValue(valueFor(ctx, false), record(row.attrs, 'image', blockAttrValid)?.was ?? now);
+    }
     write();
-    if (want !== (row.attrs['was-image'] ?? null) && (want === null || blockAttrAllowed('was-image', want))) {
+    if ((want !== null || row.attrs['was-image'] != null) && (want === null || blockAttrAllowed('was-image', want))) {
       ctx.editor.setBlockAttr(at, at, 'was-image', want, ctx.author, ctx.now());
     }
   });
@@ -358,7 +368,7 @@ export function setImageFormat(ctx, row, image, write) {
 // formats it took along, so that it goes back with the block it came from.
 export function carryRecords(ctx, from, made) {
   for (const c of blockChanges(from)) {
-    if (c.key !== 'kind' && !carriesOnSplit(c.key)) continue;
+    if (!['kind', 'image'].includes(c.key) && !carriesOnSplit(c.key)) continue;
     if (blockFormat(c.key, made) !== c.now || made.attrs[`was-${c.key}`] != null) continue;
     ctx.editor.setBlockAttr(made.start, made.start, `was-${c.key}`, from.attrs[`was-${c.key}`], ctx.author, ctx.now());
   }
