@@ -24,6 +24,8 @@ import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+// How close to a scrolling table's edge a drag scrolls it.
+const CREEP_PX = 24;
 const DELETES = /^delete/;
 const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
 // Characters of a block looked at for the caret spot at some x on its first
@@ -140,6 +142,12 @@ export class CellSelection {
     if (a && h && a !== h) this.select(a.pos, h.pos);
   }
 
+  // The column Up and Down keep to is a place on the page, where a table that
+  // scrolled sideways has another one now.
+  scrolledAcross() {
+    this._goal = null;
+  }
+
   drop() {
     this._goal = null;
     if (this.active) this._clear();
@@ -212,11 +220,12 @@ export class CellSelection {
     if (dir && !mod && !e.altKey) {
       if (e.shiftKey) {
         const next = stepCell(st.grid, st.h, dir);
-        if (next) this.select(this.anchor, next.pos);
+        if (next) this._selectAndShow(this.anchor, next.pos);
       } else {
         const h = cellContent(v.index, st.h);
         const pos = dir === 'left' || dir === 'up' ? h.from : h.to;
         this.collapse(pos);
+        v._scrollSelectionIntoView();
       }
       return true;
     }
@@ -257,8 +266,14 @@ export class CellSelection {
     if (!atEdge) return false;
     const next = stepCell(grid, h, dir);
     if (!next) return false;
-    this.select(h.pos, next.pos);
+    this._selectAndShow(h.pos, next.pos);
     return true;
+  }
+
+  // The keyboard's select: the cell it reached may be out of sight.
+  _selectAndShow(anchor, head) {
+    this.select(anchor, head);
+    this.view._scrollSelectionIntoView();
   }
 
   // Whether `pos` sits on the first (or last) visual line of its cell, so
@@ -604,15 +619,43 @@ export class CellSelection {
       this._endDrag();
       return;
     }
-    const td = this._cellEl(e.target);
-    if (!td || (td === d.td && !this.active)) return;
+    if (this._dragTo(this._cellEl(e.target))) e.preventDefault();
+    d.x = e.clientX;
+    d.y = e.clientY;
+    this._creep();
+  }
+
+  // Selects from the cell the drag started in to `td`. True when that is a
+  // cell the drag can end in.
+  _dragTo(td) {
+    const d = this._drag;
+    if (!td || (td === d.td && !this.active)) return false;
     const start = this._cellOfEl(d.td);
     const cur = start && start.grid.cells.find((c) => c.index === td.wgRow.idx);
-    if (!cur) return;
-    e.preventDefault();
+    if (!cur) return false;
     const st = this.active ? this.state() : null;
-    if (st && st.h.index === cur.index) return;
-    this.select(start.cell.pos, cur.pos);
+    if (st?.h.index !== cur.index) this.select(start.cell.pos, cur.pos);
+    return true;
+  }
+
+  // While the pointer is held at the edge of a table that scrolls sideways,
+  // or past it, the columns beyond come into view and into the selection.
+  _creep() {
+    const d = this._drag;
+    const { doc } = this.view;
+    cancelAnimationFrame(d.frame);
+    const table = d.td.closest('table.wg-table-wide');
+    if (!table) return;
+    const { left, right, top, bottom } = table.getBoundingClientRect();
+    if (!this.active && d.x > left && d.x < right) return;
+    const past = d.x < left + CREEP_PX ? d.x - left - CREEP_PX : Math.max(0, d.x - right + CREEP_PX);
+    const before = table.scrollLeft;
+    if (past) table.scrollBy({ left: Math.max(-CREEP_PX, Math.min(CREEP_PX, past)) / 2, behavior: 'instant' });
+    if (table.scrollLeft === before) return;
+    const x = Math.max(left + 1, Math.min(right - 1, d.x));
+    const y = Math.max(top + 1, Math.min(bottom - 1, d.y));
+    this._dragTo(this._cellEl(doc.elementFromPoint(x, y)));
+    d.frame = requestAnimationFrame(() => this._creep());
   }
 
   _endDrag() {
@@ -624,6 +667,7 @@ export class CellSelection {
     const wasActive = this.active;
     const st = this.state();
     this._drag = null;
+    cancelAnimationFrame(d.frame);
     const doc = this.view.doc;
     doc.removeEventListener('mousemove', d.move);
     doc.removeEventListener('mouseup', d.up);

@@ -16,6 +16,7 @@ import {
   COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId,
 } from './comments-core.js';
 import { MarginCards } from './margin-cards.js';
+import { scrollTableTo } from './wide-table.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 120;
@@ -355,6 +356,7 @@ export class Comments {
   _reveal(id) {
     const span = this._spanFor(id);
     if (span) {
+      scrollTableTo(span, span.getBoundingClientRect());
       this.view._scrollIntoView(span.getBoundingClientRect());
       return;
     }

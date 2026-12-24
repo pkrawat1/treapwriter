@@ -15,6 +15,7 @@ import { withUndoGroup } from '../undo-group.js';
 import { normalizeUserUrl } from './format.js';
 import { addHook } from './view-hooks.js';
 import { keepPlaced, placeBy } from './place.js';
+import { clipToTable } from './wide-table.js';
 import { t } from './phrases.js';
 
 const MIN_WIDTH = 40;
@@ -291,10 +292,12 @@ class ImageUi {
     const r = img.getBoundingClientRect();
     const host = this.host.getBoundingClientRect();
     const left = this._side(img) < 0;
+    const seen = clipToTable(img, r);
+    this.handle.style.visibility = seen && (left ? seen.left === r.left : seen.right === r.right) ? '' : 'hidden';
     this.handle.classList.toggle('wg-image-handle-left', left);
     this.handle.style.left = `${(left ? r.left : r.right) - host.left}px`;
     this.handle.style.top = `${r.bottom - host.top}px`;
-    if (!this.pop.hidden) placeBy(this.pop, r, { gap: 8, within: this.host });
+    if (!this.pop.hidden) placeBy(this.pop, seen ?? r, { gap: 8, within: this.host });
   }
 
   // --- changing it

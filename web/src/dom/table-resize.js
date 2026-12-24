@@ -24,6 +24,11 @@ export class ColumnResizer {
     this.hit = null;
     this.drag = null;
     page.addEventListener('mousemove', (e) => this._hover(e), { signal });
+    // A table that scrolls sideways takes its borders from under the handle.
+    page.addEventListener('scroll', () => {
+      if (this.drag) this._place(this.drag.table, this._borderX(this.drag.table, this.drag.i));
+      else this._hide();
+    }, { signal, capture: true, passive: true });
     page.addEventListener('mouseleave', () => {
       if (!this.drag) this._hide();
     }, { signal });
@@ -74,7 +79,7 @@ export class ColumnResizer {
   _place(table, x) {
     const pageBox = this.host.page.getBoundingClientRect();
     const box = table.getBoundingClientRect();
-    this.handle.hidden = false;
+    this.handle.hidden = x < box.left - EDGE_PX || x > box.right + EDGE_PX;
     this.handle.style.left = `${Math.round(x - pageBox.left - this.handle.offsetWidth / 2)}px`;
     this.handle.style.top = `${Math.round(box.top - pageBox.top)}px`;
     this.handle.style.height = `${Math.round(box.height)}px`;
@@ -120,6 +125,7 @@ export class ColumnResizer {
     const pct = columnPercents(d.next.join(','), d.next.length);
     d.cols.forEach((c, k) => {
       c.style.width = `${pct[k]}%`;
+      if (d.table.classList.contains('wg-table-wide')) c.style.setProperty('--wg-col', `${d.next[k]}px`);
     });
     this._place(d.table, this._borderX(d.table, d.i));
   }

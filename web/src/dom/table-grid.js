@@ -121,10 +121,13 @@ export function tableHere(editor, pos) {
   return cell ? { grid, cell } : null;
 }
 
+// The narrowest, in pixels, that a drag makes a column.
+export const MIN_COLUMN = 24;
+
 // Column widths after dragging the border right of column `i` by `dx`
 // pixels. Only the two columns beside the border change and their sum
 // stays put, as in Google Docs and Word, so the table keeps its width.
-export function resizeColumns(widths, i, dx, min = 24) {
+export function resizeColumns(widths, i, dx, min = MIN_COLUMN) {
   const out = widths.slice();
   if (i < 0 || i + 1 >= out.length) return out;
   const pair = out[i] + out[i + 1];
@@ -139,12 +142,18 @@ export function resizeColumns(widths, i, dx, min = 24) {
 // rather than pixels, so a table resized on a wide screen keeps its
 // proportions on a narrow one.
 export function columnPercents(colwidths, width) {
-  const ws = typeof colwidths === 'string' && colwidths ? colwidths.split(',').map(Number) : null;
-  const sum = ws ? ws.reduce((a, b) => a + b, 0) : 0;
-  if (!ws || ws.length !== width || !(sum > 0) || ws.some((w) => !(w >= 0))) {
-    return Array.from({ length: width }, () => 100 / width);
-  }
+  const ws = storedWidths(colwidths, width);
+  if (!ws) return Array.from({ length: width }, () => 100 / width);
+  const sum = ws.reduce((a, b) => a + b, 0);
   return ws.map((w) => (w / sum) * 100);
+}
+
+// The numbers in a colwidths attribute, or null unless it names one width for
+// each of `width` columns.
+export function storedWidths(colwidths, width) {
+  const ws = typeof colwidths === 'string' && colwidths ? colwidths.split(',').map(Number) : null;
+  if (!ws || ws.length !== width || ws.some((w) => !(w >= 0)) || !ws.some((w) => w > 0)) return null;
+  return ws;
 }
 
 // Lays rows of cells out as HTML does from their colspan and rowspan

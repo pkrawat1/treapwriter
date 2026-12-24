@@ -9,6 +9,7 @@
 // after `flagMs`; a peer idle for `idleMs` loses the caret too, and both come
 // back on their next move.
 import { t } from './phrases.js';
+import { clipToTable } from './wide-table.js';
 
 const SAFE_COLOR = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\(\s*[\d.]+(deg)?%?(\s*[,\s/]\s*[\d.]+%?){2,3}\s*\))$/i;
 const MAX_RECTS = 400;
@@ -46,6 +47,8 @@ export class RemoteCursors {
     this._onScroll = () => this.schedule();
     this._scroller = view.scroller;
     this._scroller?.addEventListener('scroll', this._onScroll, { passive: true });
+    // A table that scrolls sideways inside the text.
+    view.root.addEventListener('scroll', this._onScroll, { passive: true, capture: true });
     const win = doc.defaultView;
     win.addEventListener('resize', this._onScroll);
     this._resize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(this._onScroll) : null;
@@ -74,6 +77,7 @@ export class RemoteCursors {
     if (this._frame) win.cancelAnimationFrame(this._frame);
     clearTimeout(this._timer);
     this._scroller?.removeEventListener('scroll', this._onScroll);
+    this.view.root.removeEventListener('scroll', this._onScroll, { capture: true });
     win.removeEventListener('resize', this._onScroll);
     this._resize?.disconnect();
     this.layer.remove();
@@ -100,8 +104,11 @@ export class RemoteCursors {
       els.box.hidden = !geo;
       if (!geo) continue;
       const { caret, rects } = geo;
-      els.caret.style.transform = `translate(${caret.x}px, ${caret.y}px)`;
-      els.caret.style.height = `${caret.h}px`;
+      els.caret.hidden = !caret;
+      if (caret) {
+        els.caret.style.transform = `translate(${caret.x}px, ${caret.y}px)`;
+        els.caret.style.height = `${caret.h}px`;
+      }
       while (els.sels.length < rects.length) {
         const r = this.layer.ownerDocument.createElement('div');
         r.className = 'wg-remote-sel';
@@ -146,7 +153,8 @@ export class RemoteCursors {
   }
 
   // Caret box and selection rectangles in the host's coordinates, or null
-  // when the peer's head is not rendered (virtualized away).
+  // when the peer's head is not rendered (virtualized away). The caret alone
+  // is null where a table has it scrolled out of sight.
   _geometry(p, origin) {
     const view = this.view;
     const head = view.posToDom(p.head);
@@ -167,7 +175,8 @@ export class RemoteCursors {
         for (const r of this._textRects(range, doc)) rects.push(rel(r));
       }
     }
-    return { caret: { x: caret.left - origin.left, y: caret.top - origin.top, h: caret.height }, rects };
+    const seen = clipToTable(head.node, { left: caret.left, right: caret.left, top: caret.top, bottom: caret.top + caret.height, height: caret.height });
+    return { caret: seen && { x: caret.left - origin.left, y: caret.top - origin.top, h: caret.height }, rects };
   }
 
   // A block with nothing to measure: its own line box.
@@ -185,9 +194,13 @@ export class RemoteCursors {
   // would paint whole blocks twice.
   _textRects(range, doc) {
     const out = [];
+    const add = (node, r) => {
+      const seen = clipToTable(node, r);
+      if (seen?.width > 0) out.push(seen);
+    };
     const rootNode = range.commonAncestorContainer;
     if (rootNode.nodeType === 3) {
-      for (const r of range.getClientRects()) out.push(r);
+      for (const r of range.getClientRects()) add(rootNode, r);
       return out;
     }
     const walker = doc.createTreeWalker(rootNode, 4 /* SHOW_TEXT */);
@@ -197,7 +210,7 @@ export class RemoteCursors {
       sub.selectNodeContents(n);
       if (n === range.startContainer) sub.setStart(n, range.startOffset);
       if (n === range.endContainer) sub.setEnd(n, range.endOffset);
-      for (const r of sub.getClientRects()) if (r.width > 0) out.push(r);
+      for (const r of sub.getClientRects()) add(n, r);
     }
     return out;
   }

@@ -11,6 +11,7 @@ import { addHook } from './view-hooks.js';
 import { scanSuggestions, struckRanges, suggestionIndexFor } from './suggest.js';
 import { Highlights } from './decorations.js';
 import { Pacer, runSliced, drain } from './sliced.js';
+import { clipToTable, scrollTableTo } from './wide-table.js';
 import {
   compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound,
 } from './find-core.js';
@@ -591,13 +592,17 @@ export class FindBar {
       this._layer.className = 'wg-find-layer';
       this._layer.setAttribute('aria-hidden', 'true');
       page.append(this._layer);
+      // A table that scrolls sideways moves its matches under their boxes.
+      this.view.root.addEventListener('scroll', () => this._paint(), { signal: this._abort.signal, capture: true, passive: true });
     }
     const layer = this._layer;
     layer.textContent = '';
     const base = layer.getBoundingClientRect();
     const frag = this.doc.createDocumentFragment();
     const add = (range, isCurrent) => {
-      for (const r of range.getClientRects()) {
+      for (const whole of range.getClientRects()) {
+        const r = clipToTable(range.commonAncestorContainer, whole);
+        if (!r) continue;
         const d = this.doc.createElement('div');
         d.className = isCurrent ? 'wg-find-rect current' : 'wg-find-rect';
         d.style.cssText = `left:${r.left - base.left}px;top:${r.top - base.top}px;width:${r.width}px;height:${r.height}px`;
@@ -629,6 +634,7 @@ export class FindBar {
       const range = this.view.highlights.rangeOf(starts[i], ends[i]);
       const rect = range?.getClientRects()[0];
       if (rect && rect.height) {
+        scrollTableTo(range.startContainer, rect);
         // The find bar floats over the top right of the page, so a match
         // there counts as hidden.
         const margin = 48;

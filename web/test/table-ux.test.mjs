@@ -12,6 +12,7 @@ import {
 import {
   canMerge, clearCells, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, setColumnWidths, cellAfter,
 } from '../src/dom/table-commands.js';
+import { columnPixels } from '../src/dom/wide-table.js';
 import { tableRectToClipIR } from '../src/clipboard-paste.js';
 import { irToText } from '../src/clipboard-html.js';
 
@@ -59,6 +60,33 @@ test('resizeColumns moves one border and keeps the table width', () => {
   assert.deepEqual(resizeColumns([100, 100, 100], 1, -500), [100, 24, 176]);
   assert.deepEqual(resizeColumns([100, 100, 100], 1, 500), [100, 176, 24]);
   assert.deepEqual(resizeColumns([100, 100], 1, 10), [100, 100], 'no border right of the last column');
+});
+
+test('columnPixels leaves a table that fits to its shares', () => {
+  assert.equal(columnPixels(undefined, 6, 350), null);
+  assert.equal(columnPixels(undefined, 14, 672), null);
+  assert.equal(columnPixels('30,214,214,214', 4, 672), null, 'a column somebody made narrow');
+});
+
+test('columnPixels gives the columns of a table that does not fit a readable width', () => {
+  assert.deepEqual(columnPixels(undefined, 8, 350), Array(8).fill(80));
+  const wide = columnPixels('168,72,72,72,72,72,72,72', 8, 350);
+  assert.equal(Math.round(wide.reduce((a, b) => a + b, 0)), 640);
+  assert.ok(Math.min(...wide) >= 48);
+});
+
+test('columnPixels keeps a narrow column readable at the cost of the others', () => {
+  const px = columnPixels('100,300,300,300', 4, 335);
+  assert.equal(px[0], 48);
+  assert.equal(Math.round(px.reduce((a, b) => a + b, 0)), 335);
+});
+
+test('a drag in a table that scrolls stores what is drawn after it', () => {
+  const drawn = columnPixels(undefined, 8, 350);
+  for (const dx of [60, -60, 20]) {
+    const next = resizeColumns(drawn, 2, dx);
+    assert.deepEqual(columnPixels(next.join(','), 8, 350).map(Math.round), next);
+  }
 });
 
 test('columnPercents uses colwidths only with one width per column', () => {

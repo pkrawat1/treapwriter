@@ -275,13 +275,20 @@ function placeTable(rows, i, opts, usedLists) {
     // Shares of the text column, from the colwidths attribute when it has
     // one per column; table-layout: fixed keeps typing in one cell from
     // resizing the others.
-    const colEls = columnPercents(attrs.colwidths, cols).map((pct) => {
+    const was = table.wgColgroup.children;
+    const colEls = columnPercents(attrs.colwidths, cols).map((pct, k) => {
       const col = table.ownerDocument.createElement('col');
       col.style.width = `${pct}%`;
+      // Until fitTables sets it again: a table that is narrower for a moment
+      // loses the place it was scrolled to.
+      const px = was[k]?.style.getPropertyValue('--wg-col');
+      if (px) col.style.setProperty('--wg-col', px);
       return col;
     });
     syncChildren(table.wgColgroup, colEls);
     table.wgColKey = colKey;
+    // For fitTables, which the view runs once this is in the page.
+    table.wgRoom = null;
   }
   if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
   else delete table.dataset.headerRow;

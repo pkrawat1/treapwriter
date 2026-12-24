@@ -412,6 +412,47 @@
   min-width: 2em;
 }
 
+/* A table whose columns do not fit (wide-table.js). As a block it scrolls, and
+   its rows form a table of their own inside it, which sizes its columns by
+   what is in them unless that is told to take no room. */
+@media screen {
+  .wg-dom table.wg-table-wide {
+    display: block;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+  }
+
+  /* Fades the ends that have more columns past them. */
+  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='end'], [data-more='both']) {
+    --wg-fade-start: #000;
+    --wg-fade-end: #000;
+    mask-image: linear-gradient(to right, var(--wg-fade-start), #000 20px calc(100% - 20px), var(--wg-fade-end));
+  }
+
+  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='both']):dir(ltr),
+  .wg-dom table.wg-table-wide:is([data-more='end'], [data-more='both']):dir(rtl) {
+    --wg-fade-start: transparent;
+  }
+
+  .wg-dom table.wg-table-wide:is([data-more='end'], [data-more='both']):dir(ltr),
+  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='both']):dir(rtl) {
+    --wg-fade-end: transparent;
+  }
+
+  .wg-dom table.wg-table-wide > colgroup > col {
+    width: var(--wg-col, 80px) !important;
+    min-width: var(--wg-col, 80px);
+  }
+
+  .wg-dom table.wg-table-wide > tbody > tr > td {
+    min-width: 0;
+  }
+
+  .wg-dom table.wg-table-wide > tbody > tr > td > * {
+    contain: inline-size;
+  }
+}
+
 .wg-dom td > p,
 .wg-dom td > ul,
 .wg-dom td > ol {

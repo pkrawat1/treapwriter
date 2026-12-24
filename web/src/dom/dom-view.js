@@ -21,6 +21,7 @@ import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { nativeTableOp } from '../table-native.js';
 import { CellSelection } from './cell-selection.js';
+import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, withComments, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
@@ -109,6 +110,9 @@ export class DomView {
     this.cutComments = new CutComments();
     this._lastDomSel = null;
     this._heights = null;
+    // How far each table is scrolled sideways, by block index, for one that
+    // goes out of a long document's window and comes back.
+    this._across = new Map();
     this._ranges = [];
     this._rendering = false;
     this.stats = { lastInputMs: 0, inputMs: [], lastRenderMs: 0, renders: 0, rebuiltLeaves: 0 };
@@ -733,6 +737,9 @@ export class DomView {
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
     // Captured at the document, so whichever ancestor scrolls is heard.
     on(this.doc, 'scroll', this._onScroll, { passive: true, capture: true });
+    on(this.doc, 'keydown', (e) => {
+      if (e.key === 'Tab') keepFocusOff(this._tables());
+    }, true);
     this._sizes = new ResizeObserver(() => this._onResize());
     this._sizes.observe(this.root);
   }
@@ -740,7 +747,11 @@ export class DomView {
   // The text got narrower, or an image above the window loaded. Frames run
   // their scroll handlers before this, so `_place` is where the user is.
   _onResize() {
-    if (!this._heights || this._hidden()) return;
+    if (this._hidden()) return;
+    const width = this.root.clientWidth;
+    if (width !== this._width) fitTables(this._tables(), this.root);
+    this._width = width;
+    if (!this._heights) return;
     if (this._place) this._keepInView(this._place);
     this._scheduleWindow();
   }
@@ -802,7 +813,8 @@ export class DomView {
     const off = (v, lo, hi) => Math.max(lo - v, v - hi, 0);
     let best = null;
     for (const leaf of this.leaves) {
-      const r = leaf.el.getBoundingClientRect();
+      const r = clipToTable(leaf.el, leaf.el.getBoundingClientRect());
+      if (!r) continue;
       const dy = off(y, r.top, r.bottom);
       const dx = off(x, r.left, r.right);
       if (!best || dy < best.dy || (dy === best.dy && dx < best.dx)) best = { leaf, r, dx, dy };
@@ -1795,7 +1807,9 @@ export class DomView {
   _scrollSelectionIntoView() {
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf?.el) return;
-    const boxes = this._scrollIntoView(this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect());
+    const caret = () => this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect();
+    scrollTableTo(leaf.el, caret());
+    const boxes = this._scrollIntoView(caret());
     this._caretShown = { head: this.sel.head, boxes: boxes.map((box) => [box, box.scrollTop]) };
   }
 
@@ -1985,6 +1999,8 @@ export class DomView {
       place = this._topOfView();
       this._followEdits(count);
       place = this._placeNow(place);
+      for (const t of this._tables()) this._across.set(t.wgRow.idx, t.scrollLeft);
+      this._across = new Map([...this._across].map(([idx, x]) => [this._idxNow(idx), x]).filter(([idx, x]) => idx < count && x));
     }
     this._seenSeq = this.editor.changeSeq();
     if (!windowed) this._heights = null;
@@ -2058,6 +2074,7 @@ export class DomView {
       }
     }
     let rebuilt = 0;
+    const fresh = [];
     this._rendering = true;
     try {
       for (let k = p; k < n - s; k++) {
@@ -2085,6 +2102,7 @@ export class DomView {
           }
         } else {
           r.el = slot && !slot.leaf && !slot.spacer && slot.kind === r.kind && slot.el ? slot.el : createContainer(this.doc, r);
+          if (this._heights && r.kind === TABLE) fresh.push(r);
           applyOpenAttrs(r.el, r.attrs);
         }
       }
@@ -2097,6 +2115,13 @@ export class DomView {
         pin: composingEl,
         listsBefore: (idx, resume) => this.editor.listsBefore(idx, resume),
       });
+      const tables = this._tables(next);
+      if (tables.some((t) => !t.wgRoom)) fitTables(tables, this.root);
+      for (const { el, idx } of fresh) {
+        if (!el.classList.contains('wg-table-wide')) continue;
+        el.scrollLeft = this._across.get(idx) ?? 0;
+        markMore(el);
+      }
     } finally {
       this._observer.takeRecords();
       this._rendering = false;
@@ -2113,6 +2138,11 @@ export class DomView {
       // Blocks shorter than their estimate can leave part of the window bare.
       this._scheduleWindow();
     }
+  }
+
+  // The drawn tables. One inside a cell renders as paragraphs of the cell.
+  _tables(rows = this.rows) {
+    return rows.filter((r) => r.kind === TABLE && r.depth === 0 && !r.leaf && !r.spacer).map((r) => r.el);
   }
 
   _ensureRendered() {
@@ -2343,6 +2373,10 @@ export class DomView {
   }
 
   _onScroll(e) {
+    if (e.target.wgRow?.kind === TABLE) {
+      markMore(e.target);
+      this.cells.scrolledAcross();
+    }
     if (e.target !== this.doc && !e.target.contains(this.root)) return;
     if (this._heights) this._scheduleWindow();
     this.decorations.moved();
