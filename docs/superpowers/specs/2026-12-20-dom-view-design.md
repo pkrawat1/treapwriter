@@ -140,12 +140,11 @@ an entry that does, and only a redo may take one away, as nothing would bring ba
 what an undo took once every edit is undone. An edit that others' undos left with
 nothing to do stays on the stack, and a press passes it by unless there is
 something to put back. Beside a client on older code, which does not say what its
-undo is about, only the names apply. When people have two or more overlapping
-merges and deletes each, about one run in several thousand still ends with an
-extra empty cell, two cells' text in one, or a lost cell span. When three people
-delete across lines, undo and redo while out of touch, about one run in 200 ends
-with a line break too many or too few, or with letters in another order. Every
-letter is there, and once.
+undo is about, only the names apply. When people with two or more overlapping
+merges each undo and redo while out of touch, about one run in a thousand still
+ends with extra empty cells or a lost cell span. When three people do that with
+deletes across lines, about one in 200 ends with a line break too many or too few,
+or with letters in another order. Every letter is there, and once.
 
 An image on its way to the host's storage is a placeholder in the document,
 and only the view that uploads it can swap it. That view takes it out when it

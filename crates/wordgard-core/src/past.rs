@@ -276,10 +276,18 @@ impl Default for Past {
     }
 }
 
+/// An undo or redo.
+struct Toggle<'a> {
+    /// The place of its first event.
+    from: usize,
+    role: &'a Arc<Role>,
+    /// Whether it changed something here.
+    seen: bool,
+}
+
 /// Which edits stand, and which stood.
 struct Standing<'a> {
-    /// Every undo and redo with the place of its first event.
-    toggles: Vec<(usize, &'a Arc<Role>)>,
+    toggles: Vec<Toggle<'a>>,
     /// `Past::done`.
     done: &'a [(u64, u64)],
     own: &'a dyn Own,
@@ -288,8 +296,19 @@ struct Standing<'a> {
 impl<'a> Standing<'a> {
     /// The last undo or redo of it ahead of event `before`.
     fn last(&self, id: StepId, before: usize) -> Option<&'a Arc<Role>> {
-        let upto = &self.toggles[..self.toggles.partition_point(|t| t.0 < before)];
-        upto.iter().rev().map(|t| t.1).find(|r| r.of().is_some_and(|of| of.covers(id)))
+        self.toggle(id, before).map(|t| t.role)
+    }
+
+    fn toggle(&self, id: StepId, before: usize) -> Option<&Toggle<'a>> {
+        let upto = &self.toggles[..self.toggles.partition_point(|t| t.from < before)];
+        upto.iter().rev().find(|t| t.role.of().is_some_and(|of| of.covers(id)))
+    }
+
+    /// Whether it stood ahead of event `at` and does not now, or the other way
+    /// round, and what did that found nothing here to change.
+    fn changed_unseen(&self, id: StepId, at: usize) -> bool {
+        self.toggle(id, usize::MAX).is_some_and(|t| t.from >= at && !t.seen)
+            && self.stood(id, at) != self.stood(id, usize::MAX)
     }
 
     fn stood(&self, id: StepId, before: usize) -> bool {
@@ -510,14 +529,16 @@ impl Past {
     }
 
     fn standing<'a>(&'a self, latest: &'a Arc<Role>, own: &'a dyn Own) -> Standing<'a> {
-        let mut toggles: Vec<(usize, &Arc<Role>)> = Vec::new();
-        for (i, e) in self.events.iter().enumerate() {
-            if e.role.of().is_some() && !toggles.last().is_some_and(|l| Arc::ptr_eq(l.1, &e.role)) {
-                toggles.push((i, &e.role));
+        let mut toggles: Vec<Toggle> = Vec::new();
+        for (from, e) in self.events.iter().enumerate().filter(|(_, e)| e.role.of().is_some()) {
+            let seen = e.at.is_some();
+            match toggles.last_mut().filter(|t| Arc::ptr_eq(t.role, &e.role)) {
+                Some(t) => t.seen |= seen,
+                None => toggles.push(Toggle { from, role: &e.role, seen }),
             }
         }
-        if !toggles.iter().any(|t| Arc::ptr_eq(t.1, latest)) {
-            toggles.push((self.events.len(), latest));
+        if !toggles.iter().any(|t| Arc::ptr_eq(t.role, latest)) {
+            toggles.push(Toggle { from: self.events.len(), role: latest, seen: false });
         }
         Standing { toggles, done: &self.done, own }
     }
@@ -660,7 +681,8 @@ impl Past {
     /// Whether the text that was at `[a, b)` ahead of event `at` may have been
     /// taken by two edits of which only one stood then. Whose it is depends on
     /// the way there. `made_by` has whoever made the edits since then, if there
-    /// were any.
+    /// were any. Or whether an edit from before stands now that did not then, or
+    /// the other way round.
     fn disputed(
         &self,
         (mut a, mut b): (usize, usize),
@@ -680,6 +702,10 @@ impl Past {
                 continue;
             }
             (a, b) = (a.min(from), b.max(to) - e.new + e.old.text.len());
+            // Others' undos had done its work, so the walk passed it by.
+            if *e.role == Role::Edit && standing.changed_unseen(e.id, at) {
+                return true;
+            }
             let shares = match made_by {
                 // Their author never saw what this one had taken.
                 Some(peers) => {

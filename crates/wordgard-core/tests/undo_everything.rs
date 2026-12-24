@@ -291,6 +291,37 @@ fn letters_with_all_undone(table: bool, presses: &[(usize, Press, [bool; 3])]) -
     (letters(&room.people[0]), before)
 }
 
+/// The other's undo splits the cells of the first merge, so the undo of that
+/// merge finds nothing to do. It is undone all the same, and the page is not to
+/// be put back to a time when it stood.
+#[test]
+fn a_merge_that_others_undid_already_stays_undone() {
+    // Spots in the middle of a row, a column, or the text of a line.
+    let of = |i: u32, n: u32| (((2 * i + 1) << 15) / n) as Spot;
+    let columns = [of(1, 3), of(2, 3)];
+    let mut room = Room::new(true);
+    let before = page(&room.people[0]);
+    room.edit(0, &Edit::Merge([of(1, 2); 2], columns));
+    room.send(0);
+    room.send(1);
+    room.edit(0, &Edit::Merge([of(0, 2), of(1, 2)], columns));
+    let e = &room.people[1];
+    let carets: Vec<usize> = lines(e).iter().flat_map(|l| l.start..=l.end).collect();
+    let text = e.text(0, e.len());
+    let spot = |c: char, behind: usize| {
+        let at = text[..text.find(c).unwrap()].encode_utf16().count() + behind;
+        of(carets.iter().position(|p| *p == at).unwrap() as u32, carets.len() as u32)
+    };
+    let from_v_to_z = Edit::Delete(spot('V', 0), spot('Z', 1));
+    room.edit(1, &from_v_to_z);
+    room.settle();
+    for i in [1, 0, 0] {
+        room.people[i].undo();
+        room.settle();
+    }
+    assert_eq!(page(&room.people[0]), before);
+}
+
 fn there_and_back(table: bool, rounds: &[Round], turns: &[bool], apart: bool) -> Result<(), TestCaseError> {
     let mut room = Room::new(table);
     let before = page(&room.people[0]);
