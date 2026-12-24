@@ -7,6 +7,7 @@
 //! - [`authorship`] — `AuthorTree`, a size-augmented treap of authored pieces.
 //! - [`names`]: names for deleted text, so that it comes back once.
 //! - [`dead`]: where each deleted text was beside the others.
+//! - `past`: what the document was, to find it again when the same edits stand.
 //! - [`history`] — undo/redo of local changes, mapped through later edits.
 //! - [`collab`] — central-authority rebasing client + server.
 //! - [`editor`] — the `Editor` façade tying it all together.
@@ -25,6 +26,7 @@ pub mod feed;
 pub mod history;
 pub mod marks;
 pub mod names;
+mod past;
 pub mod rebase;
 pub mod schema;
 pub mod step;

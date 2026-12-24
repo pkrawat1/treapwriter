@@ -1,0 +1,328 @@
+//! With every edit undone the page is the one people started from, and with
+//! every edit redone the one it was before, whatever two people did at once,
+//! whoever presses first, and whether they hear of each other in between.
+
+use proptest::prelude::*;
+use wordgard_core::block::{CELL, ROW, TABLE};
+use wordgard_core::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
+use wordgard_core::{AuthorId, CollabServer, Editor, Step};
+
+/// A place in the document or a table, scaled to what is there when it is used.
+type Spot = u16;
+
+#[derive(Clone, Debug)]
+enum Edit {
+    /// What a page deletes for a selection from one spot to the other.
+    Delete(Spot, Spot),
+    /// The cells between two rows and two columns.
+    Merge([Spot; 2], [Spot; 2]),
+}
+
+/// What both do before they hear of each other, and who sends theirs at once.
+type Round = [(Edit, bool); 2];
+
+fn pick(spot: Spot, n: usize) -> usize {
+    spot as usize * n / (Spot::MAX as usize + 1)
+}
+
+/// A block of text that a caret can be in.
+struct Line {
+    start: usize,
+    end: usize,
+    cell: Option<usize>,
+}
+
+fn lines(e: &Editor) -> Vec<Line> {
+    let mut out = Vec::new();
+    let mut cells: Vec<(usize, usize)> = Vec::new();
+    for (i, b) in e.blocks(0, e.block_count()).iter().enumerate() {
+        cells.retain(|c| c.1 < b.depth);
+        match b.kind {
+            CELL => cells.push((i, b.depth)),
+            TABLE | ROW => {}
+            _ => {
+                let end = b.pos + b.text.encode_utf16().count();
+                out.push(Line { start: b.pos, end, cell: cells.last().map(|c| c.0) });
+            }
+        }
+    }
+    out
+}
+
+/// The ranges a page deletes for a selection. In each cell it goes over, and
+/// between them, only the text goes, and whole lines go with their ends.
+fn selected(e: &Editor, from: usize, to: usize) -> Vec<(usize, usize)> {
+    let lines: Vec<Line> = lines(e).into_iter().filter(|l| l.end >= from && l.start <= to).collect();
+    let mut out = Vec::new();
+    for run in lines.chunk_by(|a, b| a.cell == b.cell) {
+        let (first, last) = (&run[0], &run[run.len() - 1]);
+        let (from, to) = (from.max(first.start), to.min(last.end));
+        if run.len() > 1 && from == first.start && to == last.start {
+            out.push((from - 1, to - 1));
+        } else {
+            out.push((from, to));
+        }
+    }
+    out.retain(|r| r.0 < r.1);
+    out
+}
+
+struct Room {
+    people: [Editor; 2],
+    server: CollabServer,
+    time: f64,
+    /// Whether the second person's client is one that does not say which edits
+    /// its undos are about.
+    silent: bool,
+}
+
+fn author(i: usize) -> AuthorId {
+    i as AuthorId + 1
+}
+
+impl Room {
+    fn new(table: bool) -> Self {
+        let person = || {
+            let mut e = Editor::new();
+            e.load(if table { "abcd\n\nefgh" } else { "abcd\nefgh\nijkl" }, 99);
+            e
+        };
+        let mut room = Room {
+            people: [person(), person()],
+            server: CollabServer::new(),
+            time: 0.0,
+            silent: false,
+        };
+        if table {
+            let e = &mut room.people[0];
+            e.insert_table(lines(e)[1].start - 1, 2, 3, author(0), 1.0);
+            let cells: Vec<Line> = lines(e).into_iter().filter(|l| l.cell.is_some()).collect();
+            for (cell, text) in cells.iter().zip(["U", "V", "W", "X", "Y", "Z"]).rev() {
+                e.apply_edit(cell.start, cell.start, text, author(0), 1.0, None);
+            }
+        }
+        room.settle();
+        room.people.iter_mut().for_each(Editor::clear_history);
+        room
+    }
+
+    fn send(&mut self, i: usize) {
+        let silent = self.silent && i == 1;
+        loop {
+            let me = &mut self.people[i];
+            for batch in self.server.changes_since(me.collab_version()) {
+                let own = batch.author == author(i);
+                me.try_collab_receive(batch, own, &[]).expect("sound");
+            }
+            let Some(s) = me.collab_sendable() else { return };
+            let json = serde_json::to_string(&s.batch).unwrap();
+            let mut batch: wordgard_core::Batch = serde_json::from_str(&json).unwrap();
+            for step in batch.changes.iter_mut().filter(|_| silent) {
+                if let Step::Replace(cs) = step {
+                    cs.names.act = None;
+                }
+            }
+            self.server.try_receive(s.version, batch).unwrap();
+        }
+    }
+
+    fn settle(&mut self) {
+        for i in [0, 1, 0, 1] {
+            self.send(i);
+        }
+        let [a, b] = &self.people;
+        assert_eq!(page(a), page(b), "the copies differ");
+        assert!(a.check_invariants() && a.tables_valid(), "{}", page(a).0);
+    }
+
+    fn edit(&mut self, i: usize, edit: &Edit) {
+        // Later by more than a typing pause, so every edit is one undo press.
+        self.time += 10_000.0;
+        let (e, t) = (&mut self.people[i], self.time);
+        match *edit {
+            Edit::Delete(a, b) => {
+                let lines = lines(e);
+                let carets: Vec<usize> = lines.iter().flat_map(|l| l.start..=l.end).collect();
+                let (a, b) = (carets[pick(a, carets.len())], carets[pick(b, carets.len())]);
+                let ranges = selected(e, a.min(b), a.max(b));
+                e.begin_undo_group();
+                for (from, to) in ranges.into_iter().rev() {
+                    e.apply_edit(from, to, "", author(i), t, None);
+                }
+                e.end_undo_group();
+            }
+            Edit::Merge(rows, cols) => {
+                let blocks = e.blocks(0, e.block_count());
+                let Some(table) = blocks.iter().find(|b| b.kind == TABLE).map(|b| b.pos - 1) else {
+                    return;
+                };
+                let grid = e.table_at(table).unwrap();
+                let ends = |spots: [Spot; 2], n: usize| {
+                    let [a, b] = spots.map(|s| pick(s, n));
+                    (a.min(b), a.max(b))
+                };
+                let ((top, bottom), (left, right)) = (ends(rows, grid.rows.len()), ends(cols, grid.width));
+                e.table_merge_cells(table, top, left, bottom, right, author(i), t);
+            }
+        }
+    }
+
+    fn all_edits(&mut self, rounds: &[Round]) {
+        for (i, (edit, send)) in rounds.iter().flat_map(|r| r.iter().enumerate()) {
+            self.edit(i, edit);
+            if *send {
+                self.send(i);
+            }
+        }
+        self.settle();
+    }
+
+    /// Everyone presses undo, or redo, until there is nothing left to press it
+    /// for. `turns` has who goes next while both can.
+    fn press_all(&mut self, redo: bool, turns: &mut impl Iterator<Item = bool>, apart: bool) {
+        let can = |e: &Editor| if redo { e.can_redo() } else { e.can_undo() };
+        for _ in 0..100 {
+            if !self.people.iter().any(can) {
+                self.settle();
+                if !self.people.iter().any(can) {
+                    return;
+                }
+            }
+            let next = turns.next().unwrap() as usize;
+            let i = if can(&self.people[next]) { next } else { 1 - next };
+            let e = &mut self.people[i];
+            assert!(if redo { e.redo() } else { e.undo() }.is_some());
+            if !apart {
+                self.settle();
+            }
+        }
+        panic!("no end to it: {}", page(&self.people[0]).0);
+    }
+}
+
+/// The document with its block tokens, kinds and attributes, to read, and the
+/// hash of all of it.
+fn page(e: &Editor) -> (String, u64) {
+    let blocks = e.blocks(0, e.block_count());
+    let mut opened = blocks.iter();
+    let mut out = String::new();
+    for c in e.text(0, e.len()).chars() {
+        match c {
+            SENTINEL_OPEN => {
+                let b = opened.next().unwrap();
+                out += &format!("({}", b.kind);
+                b.attrs.iter().for_each(|(k, v)| out += &format!(" {k}={v}"));
+                out.push(':');
+            }
+            SENTINEL_CLOSE => out.push(')'),
+            _ => out.push(c),
+        }
+    }
+    (out, e.doc_hash())
+}
+
+fn letters(e: &Editor) -> Vec<char> {
+    let is_token = |c: &char| matches!(*c, SENTINEL_OPEN | SENTINEL_CLOSE);
+    let mut letters: Vec<char> = e.text(0, e.len()).chars().filter(|c| !is_token(c)).collect();
+    letters.sort_unstable();
+    letters
+}
+
+fn delete() -> impl Strategy<Value = Edit> {
+    any::<(Spot, Spot)>().prop_map(|(a, b)| Edit::Delete(a, b))
+}
+
+fn merge() -> impl Strategy<Value = Edit> {
+    any::<([Spot; 2], [Spot; 2])>().prop_map(|(rows, cols)| Edit::Merge(rows, cols))
+}
+
+fn rounds<E: Strategy<Value = Edit>>(
+    edit: impl Fn() -> E,
+    n: std::ops::RangeInclusive<usize>,
+) -> impl Strategy<Value = Vec<Round>> {
+    let one = || (edit(), prop::bool::weighted(0.3));
+    prop::collection::vec([one(), one()], n)
+}
+
+fn turns() -> impl Strategy<Value = Vec<bool>> {
+    prop::collection::vec(any::<bool>(), 1..12)
+}
+
+/// All of it undone, redone and undone and redone once more.
+fn there_and_back(table: bool, rounds: &[Round], turns: &[bool], apart: bool) -> Result<(), TestCaseError> {
+    let mut room = Room::new(table);
+    let before = page(&room.people[0]);
+    room.all_edits(rounds);
+    let after = page(&room.people[0]);
+    let mut turns = turns.iter().copied().cycle();
+    for _ in 0..2 {
+        room.press_all(false, &mut turns, apart);
+        prop_assert_eq!(&page(&room.people[0]), &before, "undone");
+        room.press_all(true, &mut turns, apart);
+        prop_assert_eq!(&page(&room.people[0]), &after, "redone");
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn deletes_across_lines(
+        rounds in rounds(delete, 1..=3),
+        turns in turns(),
+        apart in any::<bool>(),
+    ) {
+        there_and_back(false, &rounds, &turns, apart)?;
+    }
+
+    #[test]
+    fn a_merge_each(rounds in rounds(merge, 1..=1), turns in turns(), apart in any::<bool>()) {
+        there_and_back(true, &rounds, &turns, apart)?;
+    }
+
+    #[test]
+    fn a_merge_or_a_delete_in_a_table_each(
+        rounds in rounds(|| prop_oneof![delete(), merge()], 1..=1),
+        turns in turns(),
+        apart in any::<bool>(),
+    ) {
+        there_and_back(true, &rounds, &turns, apart)?;
+    }
+
+    /// With several edits of each on the same cells, a table still ends with
+    /// other spans than it had once in several thousand times. What is in it is
+    /// all there, and once.
+    #[test]
+    fn several_merges_and_deletes_in_a_table(
+        rounds in rounds(|| prop_oneof![delete(), merge()], 2..=3),
+        turns in turns(),
+        apart in any::<bool>(),
+    ) {
+        let mut room = Room::new(true);
+        let before = letters(&room.people[0]);
+        room.all_edits(&rounds);
+        let after = letters(&room.people[0]);
+        let mut turns = turns.iter().copied().cycle();
+        room.press_all(false, &mut turns, apart);
+        prop_assert_eq!(&letters(&room.people[0]), &before, "undone");
+        room.press_all(true, &mut turns, apart);
+        prop_assert_eq!(&letters(&room.people[0]), &after, "redone");
+    }
+
+    /// Beside a client that does not say what its undos are about the copies
+    /// still agree on a sound document.
+    #[test]
+    fn beside_a_client_that_does_not_tell(
+        table in any::<bool>(),
+        rounds in rounds(|| prop_oneof![delete(), merge()], 1..=2),
+        turns in turns(),
+        apart in any::<bool>(),
+    ) {
+        let mut room = Room::new(table);
+        room.silent = true;
+        room.all_edits(&rounds);
+        let mut turns = turns.iter().copied().cycle();
+        for redo in [false, true, false] {
+            room.press_all(redo, &mut turns, apart);
+        }
+    }
+}

@@ -10,10 +10,15 @@
 
 use crate::change::{AuthorId, ChangeSet};
 use crate::dead::Dead;
-use crate::names::{self, By, Named, Rename};
+use crate::names::{self, Act, By, Named, Rename};
+use crate::past::{push_range, Role, Steps};
 use crate::rebase::{rebase_unconfirmed, text_change, Moved, Rebased};
 use crate::step::Step;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Stretches of own numbers kept with what the server called them.
+const KEPT_NUMBERS: usize = 8192;
 
 /// A linearized unit of collaboration: one author's contiguous steps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +42,16 @@ impl Batch {
 pub struct Sendable {
     pub version: u64,
     pub batch: Batch,
+}
+
+/// What is known of an unconfirmed step beside itself.
+#[derive(Clone, Debug)]
+struct Known {
+    /// Its number for good, also through a rebase.
+    id: u64,
+    role: Arc<Role>,
+    /// The version it was made at.
+    knew: u64,
 }
 
 /// Per-client collaboration state (held inside the `Editor`).
@@ -67,6 +82,12 @@ pub struct CollabClient {
     gone: u64,
     /// The number the first step has that was never handed to the server.
     offered: std::cell::Cell<u64>,
+    /// The leading steps of `unconfirmed`. The rest are edits.
+    roles: Vec<Known>,
+    next_id: u64,
+    /// `(from, to, sent)`: the steps with own numbers `[from, to)` have those
+    /// from `sent` on at the server.
+    confirmed: Vec<(u64, u64, u64)>,
 }
 
 impl CollabClient {
@@ -78,6 +99,7 @@ impl CollabClient {
     pub fn reset(&mut self, author: AuthorId) {
         self.version = 0;
         self.discard();
+        self.confirmed.clear();
         self.author = author;
     }
 
@@ -105,6 +127,35 @@ impl CollabClient {
         self.gone + self.unconfirmed.len() as u64
     }
 
+    /// The own number of the next step pushed onto `unconfirmed`, which it keeps
+    /// for good.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id + (self.unconfirmed.len() - self.roles.len().min(self.unconfirmed.len())) as u64
+    }
+
+    /// What was pushed onto `unconfirmed` since the last call has `role`.
+    pub(crate) fn note(&mut self, role: &Arc<Role>) {
+        let next = self.next_id();
+        let knew = self.version;
+        let new = (self.next_id..next).map(|id| Known { id, role: role.clone(), knew });
+        self.roles.extend(new);
+        self.next_id = next;
+    }
+
+    /// The roles of the unconfirmed steps, as far as they were noted.
+    pub(crate) fn roles(&self) -> impl DoubleEndedIterator<Item = &Arc<Role>> {
+        self.roles.iter().map(|r| &r.role)
+    }
+
+    /// The role of the step with number `step` (see [`CollabClient::next_step`]).
+    pub(crate) fn role_of(&self, step: u64) -> Option<&Arc<Role>> {
+        self.roles.get(step.checked_sub(self.gone)? as usize).map(|r| &r.role)
+    }
+
+    pub(crate) fn note_edits(&mut self) {
+        self.note(&Arc::new(Role::Edit));
+    }
+
     /// Whether every step from number `step` on is still only this client's.
     /// The server may have taken any other already, sent or not confirmed.
     pub fn unsent_from(&self, step: u64) -> bool {
@@ -122,7 +173,9 @@ impl CollabClient {
     /// first. Returns the names from before, in turn, of what the second half
     /// deleted.
     pub fn take_back(&mut self, step: u64) -> Vec<Rename> {
+        self.note_edits();
         let from = step.saturating_sub(self.gone) as usize;
+        self.roles.truncate(from);
         let off: Vec<Step> = self.unconfirmed.drain(from..).collect();
         let texts: Vec<_> = off.iter().filter_map(text_change).collect();
         let (done, undone) = texts.split_at(texts.len() / 2);
@@ -153,6 +206,16 @@ impl CollabClient {
     /// from now on.
     pub fn confirm(&mut self, n: usize) -> Vec<Rename> {
         let n = n.min(self.unconfirmed.len());
+        self.note_edits();
+        for (Known { id, .. }, sent) in self.roles.drain(..n).zip(self.version..) {
+            match self.confirmed.last_mut() {
+                Some(last) if last.1 == id && last.2 + (last.1 - last.0) == sent => last.1 += 1,
+                _ => self.confirmed.push((id, id + 1, sent)),
+            }
+        }
+        if self.confirmed.len() > 2 * KEPT_NUMBERS {
+            self.confirmed.drain(..self.confirmed.len() - KEPT_NUMBERS);
+        }
         let renames = self.sent_names(n);
         for step in &mut self.unconfirmed[n..] {
             if let Step::Replace(cs) = step {
@@ -237,6 +300,8 @@ impl CollabClient {
 
     /// Throw every unconfirmed step away.
     pub fn discard(&mut self) {
+        self.note_edits();
+        self.roles.clear();
         self.gone = self.next_step();
         self.replaces_gone += replaces(&self.unconfirmed);
         self.unconfirmed.clear();
@@ -271,6 +336,7 @@ impl CollabClient {
             .iter()
             .map(|&(l, e)| (place(l), place(e)))
             .collect();
+        self.note_edits();
         let count = replaces(&self.unconfirmed);
         let mut moved = vec![Vec::new(); count as usize];
         for (serial, m) in self.moved.drain(..) {
@@ -297,6 +363,7 @@ impl CollabClient {
         self.gone = self.next_step();
         self.refused();
         self.unconfirmed = ours;
+        self.roles = done.origin.iter().map(|&i| self.roles[i].clone()).collect();
         (self.counted, self.counted_replaces) = (0, 0);
         done
     }
@@ -329,6 +396,7 @@ impl CollabClient {
                 }
             }
         }
+        self.tell_roles(&mut changes);
         Some(Sendable {
             version: self.version,
             batch: Batch {
@@ -337,6 +405,101 @@ impl CollabClient {
             },
         })
     }
+
+    /// Say in `changes`, the unconfirmed steps about to be sent, which of them
+    /// are no edits of their own.
+    fn tell_roles(&self, changes: &mut [Step]) {
+        if self.roles.iter().all(|r| *r.role == Role::Edit && r.knew == self.version) {
+            return;
+        }
+        let mut from = 0usize;
+        while from < self.roles.len() {
+            let Known { role, knew, .. } = &self.roles[from];
+            let same = |r: &&Known| match **role {
+                Role::Edit => *r.role == Role::Edit && r.knew == *knew,
+                _ => Arc::ptr_eq(&r.role, role),
+            };
+            let len = self.roles[from..].iter().take_while(same).count();
+            let to = from + len;
+            let does = match &**role {
+                Role::Edit => (*knew < self.version).then_some("edit"),
+                Role::Undo(_) => Some("undo"),
+                Role::Redo(_) => Some("redo"),
+                Role::Repair => Some("repair"),
+            };
+            let (of, done) = match role.of() {
+                Some(steps) => (self.numbers_sent(&steps.ranges), self.numbers_sent(&steps.done)),
+                None => (Vec::new(), Vec::new()),
+            };
+            let text = changes[from..to].iter_mut().enumerate().find_map(|(i, s)| match s {
+                Step::Replace(cs) => Some((i, cs)),
+                _ => None,
+            });
+            if let (Some(does), Some((i, cs))) = (does, text) {
+                cs.names.act = Some(Act {
+                    does: does.to_string(),
+                    before: i,
+                    after: len - i - 1,
+                    of,
+                    done,
+                    knew: Some(*knew).filter(|_| does == "edit"),
+                });
+            }
+            from = to;
+        }
+    }
+
+    /// What the server calls this client's step with own number `id`. `None` if
+    /// it does not have it.
+    pub(crate) fn number_sent(&self, id: u64) -> Option<u64> {
+        let at = self.confirmed.partition_point(|c| c.1 <= id);
+        let &(from, _, sent) = self.confirmed.get(at)?;
+        // One before those that are kept was there long ago.
+        Some(if id < from { 0 } else { sent + id - from })
+    }
+
+    /// What the server calls the steps `of`, or will once it takes what is
+    /// unconfirmed.
+    fn numbers_sent(&self, of: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        for &(from, to) in of {
+            let first = self.confirmed.partition_point(|c| c.1 <= from);
+            for &(s, e, sent) in self.confirmed[first..].iter().take_while(|c| c.0 < to) {
+                let (s_in, e_in) = (from.max(s), to.min(e));
+                push_range(&mut out, sent + s_in - s, sent + e_in - s);
+            }
+            let first = self.roles.partition_point(|r| r.id < from);
+            let waiting = (self.version + first as u64..).zip(&self.roles[first..]);
+            for (sent, _) in waiting.take_while(|(_, r)| r.id < to) {
+                push_range(&mut out, sent, sent + 1);
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+/// The role of each step of a peer's batch, which its [`Act`]s tell, and how many
+/// steps of the server its author knew. `version` is that before the batch.
+pub(crate) fn roles_in(changes: &mut [Step], version: u64) -> Vec<(Arc<Role>, u64)> {
+    let edit = Arc::new(Role::Edit);
+    let mut roles = vec![(edit.clone(), version); changes.len()];
+    for (i, step) in changes.iter_mut().enumerate() {
+        let Step::Replace(cs) = step else { continue };
+        let Some(act) = cs.names.act.take() else { continue };
+        let of = Steps { sent: true, ranges: act.of, done: act.done };
+        let role = match act.does.as_str() {
+            "undo" => Role::Undo(of),
+            "redo" => Role::Redo(of),
+            "repair" => Role::Repair,
+            _ => Role::Edit,
+        };
+        let role = if role == Role::Edit { edit.clone() } else { Arc::new(role) };
+        let knew = act.knew.unwrap_or(version).min(version);
+        let to = i.saturating_add(act.after).saturating_add(1).min(roles.len());
+        roles[i.saturating_sub(act.before)..to].fill((role, knew));
+    }
+    roles
 }
 
 fn replaces(steps: &[Step]) -> u64 {

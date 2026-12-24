@@ -16,7 +16,7 @@
 //! it becomes `Some` for inverted (undo) and composed multi-author changes,
 //! where the insertion must reproduce specific authorship.
 
-use crate::names::{self, By, Named, Names, Stood};
+use crate::names::{self, Act, By, Named, Names, Stood};
 use crate::rebase::Ranges;
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use serde::{Deserialize, Serialize};
@@ -1625,7 +1625,8 @@ fn flatten_over_map(cs: &ChangeSet) -> Vec<OTok> {
 // that puts deleted text back adds "back":[[step,unit,at,len],…], and one
 // whose text an earlier delete had taken "also":[[step,unit,len],…], and one
 // that inserts where a delete had taken the text around
-// "stood":[[step,unit,at,len],…] (see `crate::names`).
+// "stood":[[step,unit,at,len],…] (see `crate::names`). What an undo, a redo or a
+// repair is made of has "act":{"does":…,"before":n,"after":n,"of":[[from,to],…]}.
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
@@ -1654,6 +1655,8 @@ struct ChangeSetWire {
     also: Vec<(u64, usize, usize)>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     stood: Vec<(u64, usize, usize, usize)>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    act: Option<Act>,
 }
 
 fn to_wire(s: &Section) -> SectionWire {
@@ -1704,6 +1707,7 @@ impl Serialize for ChangeSet {
             back: back.iter().filter_map(sent).map(|(s, n)| (s, n.unit, n.at, n.len)).collect(),
             also: also.iter().filter_map(sent).map(|(s, n)| (s, n.unit, n.len)).collect(),
             stood: stood.collect(),
+            act: self.names.act.clone(),
         }
         .serialize(s)
     }
@@ -1722,6 +1726,7 @@ impl<'de> Deserialize<'de> for ChangeSet {
                 mute: false,
                 also: w.also.into_iter().map(|(s, unit, len)| named(s, unit, 0, len)).collect(),
                 stood: w.stood.into_iter().map(stood).collect(),
+                act: w.act,
             },
         })
     }
@@ -1903,6 +1908,27 @@ mod tests {
         assert!(json.contains("\"deletedSpans\""));
         let back: ChangeSet = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cs);
+    }
+
+    #[test]
+    fn what_an_undo_is_about_goes_over_the_wire_and_may_be_missing() {
+        let mut cs = ChangeSet::replace(3, 0, 0, "hi");
+        let plain = serde_json::to_string(&cs).unwrap();
+        assert!(!plain.contains("act"), "{plain}");
+        cs.names.act = Some(Act {
+            does: "undo".to_string(),
+            before: 1,
+            after: 2,
+            of: vec![(3, 5)],
+            done: vec![(1, 2)],
+            knew: None,
+        });
+        let json = serde_json::to_string(&cs).unwrap();
+        assert_eq!(serde_json::from_str::<ChangeSet>(&json).unwrap(), cs);
+        let least = json.replace(r#","before":1,"after":2,"of":[[3,5]],"done":[[1,2]]"#, "");
+        let back: ChangeSet = serde_json::from_str(&least).unwrap();
+        let act = back.names.act.unwrap();
+        assert_eq!((act.does.as_str(), act.before, act.of.len()), ("undo", 0, 0), "{least}");
     }
 
     #[test]

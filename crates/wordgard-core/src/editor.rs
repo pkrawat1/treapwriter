@@ -20,6 +20,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use crate::authorship::{AuthorTree, Deletion, StyledRun};
 use crate::block::{
@@ -27,9 +28,10 @@ use crate::block::{
 };
 use crate::block_tree::{BlockMeta, BlockTree};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
-use crate::collab::{Batch, CollabClient, Sendable};
+use crate::collab::{roles_in, Batch, CollabClient, Sendable};
 use crate::names::{self, By, Named};
-use crate::rebase::{inserts, Rebased};
+use crate::past::{Past, Peer, Role, Steps, What};
+use crate::rebase::{inserts, text_change, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
 use crate::history::{answers_in, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
@@ -42,6 +44,8 @@ use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 mod snapshot;
 #[path = "table_ops.rs"]
 mod table_ops;
+#[path = "restore.rs"]
+mod restore;
 pub use self::snapshot::{Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
 pub use self::table_ops::{TableCell, TableGrid, TableRow};
 
@@ -180,6 +184,7 @@ pub struct Editor {
     block_splice: Option<(u64, u64, BlockSplice)>,
     /// What changed the text lately, for hosts (see [`crate::feed`]).
     feed: ChangeFeed,
+    past: Past,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -273,6 +278,15 @@ thread_local! {
     /// doc, so a test can tell the path ran on both outcomes.
     static SCOPED_REPAIRS: std::cell::Cell<(usize, usize)> =
         const { std::cell::Cell::new((0, 0)) };
+}
+
+/// How much text `step` changes the look of.
+fn restyled(step: &Step) -> usize {
+    match step {
+        Step::Replace(_) => 0,
+        Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => to - from,
+        Step::Block { .. } | Step::BlockAttr { .. } => 1,
+    }
 }
 
 /// Which text blocks in a cell are tables that lost their last row, and so
@@ -593,6 +607,7 @@ impl Editor {
             authors: AuthorTree::new(TREE_SEED),
             blocks: BlockTree::new(),
             history: History::new(),
+            past: Past::default(),
             unanswered: Vec::new(),
             collab: CollabClient::new(),
             log: VecDeque::new(),
@@ -666,6 +681,7 @@ impl Editor {
         self.local_author = author;
         self.doc_revision += 1;
         self.feed.reset();
+        self.past.clear(self.collab.next_id(), 0);
     }
 
     /// Forget every undo and redo entry, so a document built with ordinary
@@ -683,7 +699,7 @@ impl Editor {
 
     /// Whether [`Editor::undo`] has an entry to undo.
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.history.can_undo() || self.emptied_has_more(Replayed::Undo)
     }
 
     /// Whether every undo and redo takes the document back to a state it was
@@ -694,7 +710,7 @@ impl Editor {
 
     /// Whether [`Editor::redo`] has an entry to redo.
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.history.can_redo() || self.emptied_has_more(Replayed::Redo)
     }
 
     /// Id of the entry [`Editor::undo`] would take, 0 when there is none. A
@@ -764,6 +780,10 @@ impl Editor {
                     );
                     if *del_len_u16 > 0 {
                         self.blocks.each_in_range(from, to, &mut |_, block| gone.push(block.clone()));
+                    }
+                    if *del_len_u16 > 0 || *ins_len_u16 > 0 {
+                        let what = if has_sentinel(insert) { What::Blocks } else { What::Text };
+                        self.keep_past(from, to, *ins_len_u16, what);
                     }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     let removed_text = self.doc.remove(from, to);
@@ -2052,7 +2072,7 @@ impl Editor {
             "scoped kind repair in {window:?}"
         );
         for (open_pos, kind, prev) in retags {
-            self.blocks.set_kind(open_pos, kind);
+            self.set_kind_at(open_pos, kind);
             self.push_log_block(open_pos, kind, self.local_author, self.last_time);
             steps.push(Step::Block {
                 open_pos,
@@ -2166,7 +2186,11 @@ impl Editor {
             delta += d;
         }
         let (lo, hi) = hull.unwrap_or((0, 0));
-        let hi = usize::try_from(hi as isize - delta).ok()?;
+        self.repair_scope_around(lo, usize::try_from(hi as isize - delta).ok()?, delta)
+    }
+
+    /// The same for a change of `[lo, hi)` that makes it longer by `delta`.
+    fn repair_scope_around(&self, lo: usize, hi: usize, delta: isize) -> Option<RepairScope> {
         let len = self.doc.len();
         if lo > hi || hi > len {
             return None;
@@ -2571,7 +2595,7 @@ impl Editor {
         // default to the decided kind, as its own convergent step.
         for open_pos in new_open_positions {
             if new_block_kind != PARAGRAPH {
-                self.blocks.set_kind(open_pos, new_block_kind);
+                self.set_kind_at(open_pos, new_block_kind);
                 let fwd = Step::Block {
                     open_pos,
                     kind: new_block_kind,
@@ -2678,7 +2702,7 @@ impl Editor {
             return;
         }
         let prev = self.authors.bit_runs(from, to, mark);
-        self.authors.set_bit(from, to, mark, on);
+        self.set_bit(from, to, mark, on);
         let fwd = Step::Mark {
             from,
             to,
@@ -2739,7 +2763,7 @@ impl Editor {
             return;
         }
         self.history.clear_redo();
-        self.authors.set_attr(from, to, key, value);
+        self.set_mark_value(from, to, key, value);
         let fwd = Step::MarkAttr {
             from,
             to,
@@ -2834,7 +2858,7 @@ impl Editor {
                 self.history.clear_redo();
                 changed = true;
             }
-            self.blocks.set_kind(open_pos, kind);
+            self.set_kind_at(open_pos, kind);
             let fwd = Step::Block {
                 open_pos,
                 kind,
@@ -2908,6 +2932,7 @@ impl Editor {
     /// touch log that its open token changed. No text moved, but an index
     /// kept outside the core (suggestions) has to read the block again.
     pub(crate) fn put_block_attr(&mut self, open_pos: usize, key: &str, value: Option<String>) {
+        self.keep_past(open_pos, open_pos + 1, 1, What::Look);
         if self.blocks.set_attr(open_pos, key, value).is_some() {
             self.authors.touched.push((open_pos, 1, 1));
         }
@@ -3106,7 +3131,7 @@ impl Editor {
         // deliberately absent from `kinds`).
         for (offset, kind) in kinds {
             let open_pos = pos + offset;
-            self.blocks.set_kind(open_pos, kind);
+            self.set_kind_at(open_pos, kind);
             let fwd = Step::Block {
                 open_pos,
                 kind,
@@ -3208,8 +3233,49 @@ impl Editor {
         caret
     }
 
+    /// Undo or redo the edit `of`, of whose entry other people's undos and redos
+    /// have left nothing, if there is something to do after all (see
+    /// [`Editor::has_more`]). Returns the caret, `None` if not.
+    fn replay_emptied(&mut self, id: u64, of: &[(u64, u64)], replayed: Replayed) -> Option<usize> {
+        if !self.has_more(of, replayed) {
+            return None;
+        }
+        self.history.push_empty(id, of.to_vec(), replayed);
+        let role = self.role_for(of, replayed);
+        self.past.begin(role.clone());
+        self.collab.note_edits();
+        let steps = self.put_right(&role);
+        if !steps.iter().any(|s| matches!(s, Step::Replace(_))) {
+            self.push_empty_replace();
+        }
+        self.collab.note(&role);
+        self.past.end();
+        let mut caret = GroupCaret::default();
+        for step in &steps {
+            match step {
+                Step::Replace(cs) => caret.record(change_end_pos(cs), true),
+                Step::Mark { to, .. } | Step::MarkAttr { to, .. } => caret.record(*to, false),
+                Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
+                    caret.record(open_pos + 1, false);
+                }
+            }
+        }
+        Some(caret.get(self.doc.len()))
+    }
+
     fn undo_group(&mut self) -> Option<usize> {
-        let (id, mut group) = self.history.pop_undo()?;
+        let (id, mut group, of) = loop {
+            let (id, group, of) = self.history.pop_undo()?;
+            if !group.is_empty() {
+                break (id, group, of);
+            }
+            if let Some(caret) = self.replay_emptied(id, &of, Replayed::Undo) {
+                return Some(caret);
+            }
+        };
+        let role = self.role_for(&of, Replayed::Undo);
+        self.past.begin(role.clone());
+        self.collab.note_edits();
         let mut unsent = self.unsent_done_by(group.iter());
         group.reverse();
         if self.history_rebased {
@@ -3222,12 +3288,16 @@ impl Editor {
             .history_rebased
             .then(|| self.repair_scope(group.iter().map(|e| &e.step)))
             .flatten();
+        let mut silent = !group.iter().any(|e| matches!(e.step, Step::Replace(_)));
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
             let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
+            if std::mem::take(&mut silent) {
+                self.push_empty_replace();
+            }
             let worn = self.styles_to_redo(&entry.step);
             redo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let styles = self.styles_replaced(&entry.step);
@@ -3244,7 +3314,7 @@ impl Editor {
             }
             redo_steps.extend(redo);
         }
-        self.take_back(unsent, &mut redo_steps);
+        let was_sent = self.take_back(unsent, &mut redo_steps, &role);
         let caret = caret.get(self.doc.len());
         // `redo_steps` was built in undo-application order (last-forward-step
         // first); reverse it back to forward-application order so a later
@@ -3252,9 +3322,10 @@ impl Editor {
         redo_steps.reverse();
         let (caret, mut steps, tables) = self.repair_structure_after(caret, scope, Replayed::Undo);
         steps.extend(redo_steps);
-        self.history.push_redo_group(id, steps);
+        self.history.push_redo_group(id, steps, if was_sent { of } else { Vec::new() });
         self.history.rebase_over(&tables);
         self.history.settle();
+        let caret = self.finish_replay(&role, caret);
         Some(caret)
     }
 
@@ -3269,7 +3340,25 @@ impl Editor {
     }
 
     fn redo_group(&mut self) -> Option<usize> {
-        let (id, mut group) = self.history.pop_redo()?;
+        let (id, mut group, mut of) = loop {
+            let (id, group, of) = self.history.pop_redo()?;
+            if !group.is_empty() {
+                break (id, group, of);
+            }
+            if let Some(caret) = self.replay_emptied(id, &of, Replayed::Redo) {
+                return Some(caret);
+            }
+        };
+        // What was undone before anybody heard of it is made as if for the
+        // first time.
+        let again = !of.is_empty();
+        let role = match again {
+            true => self.role_for(&of, Replayed::Redo),
+            false => Arc::new(Role::Edit),
+        };
+        self.past.begin(role.clone());
+        self.collab.note_edits();
+        let first = self.collab.next_id();
         let mut unsent = self.unsent_done_by(group.iter().rev());
         if self.history_rebased {
             for swap in self.lift_table_out_of_rows(&mut group) {
@@ -3281,12 +3370,16 @@ impl Editor {
             .history_rebased
             .then(|| self.repair_scope(group.iter().map(|e| &e.step)))
             .flatten();
+        let mut silent = again && !group.iter().any(|e| matches!(e.step, Step::Replace(_)));
         let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
         for entry in group {
             let is_text = matches!(entry.step, Step::Replace(_));
             let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
+            if std::mem::take(&mut silent) {
+                self.push_empty_replace();
+            }
             let worn = self.styles_to_undo(&entry.step);
             undo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let step = self.with_styles_there(entry.step);
@@ -3295,14 +3388,47 @@ impl Editor {
             let to = self.collab.next_step();
             undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
         }
-        self.take_back(unsent, &mut undo_steps);
+        self.take_back(unsent, &mut undo_steps, &role);
         let caret = caret.get(self.doc.len());
         let (caret, repair, tables) = self.repair_structure_after(caret, scope, Replayed::Redo);
         undo_steps.extend(repair.into_iter().rev());
-        self.history.push_undo_group(id, undo_steps);
+        if !again {
+            of = vec![(first, self.collab.next_id())];
+        }
+        self.history.push_undo_group(id, undo_steps, of);
         self.history.rebase_over(&tables);
         self.history.settle();
+        let caret = self.finish_replay(&role, caret);
         Some(caret)
+    }
+
+    /// The role of an undo or redo of the edit `of`.
+    pub(crate) fn role_for(&self, of: &[(u64, u64)], replayed: Replayed) -> Arc<Role> {
+        let steps = Steps {
+            sent: false,
+            ranges: of.to_vec(),
+            done: self.history.last_settled(),
+        };
+        Arc::new(match replayed {
+            Replayed::Undo => Role::Undo(steps),
+            Replayed::Redo => Role::Redo(steps),
+        })
+    }
+
+    /// Only a `Replace` can tell the others that the steps around it are an
+    /// undo, a redo or a repair (see [`names::Act`]), so one without any gets
+    /// this.
+    fn push_empty_replace(&mut self) {
+        let nothing = ChangeSet::replace(self.doc.len(), 0, 0, "");
+        self.collab.unconfirmed.push(Step::Replace(nothing));
+    }
+
+    fn finish_replay(&mut self, role: &Arc<Role>, caret: usize) -> usize {
+        let steps = self.put_right(role);
+        self.collab.note(role);
+        self.past.end();
+        let texts = steps.iter().filter_map(text_change);
+        texts.fold(caret, |p, cs| cs.map_pos(p, Assoc::After))
     }
 
     /// Where on the unconfirmed list the steps start that `group`, about to
@@ -3316,10 +3442,14 @@ impl Editor {
     /// Forget the unconfirmed steps from `start` on: a change, and then the
     /// undo or redo that took it back, whose own inverse is `replayed`. Sent
     /// as two changes, the text the second puts back would be new to a peer
-    /// who had meanwhile deleted it or typed in it.
-    fn take_back(&mut self, start: Option<u64>, replayed: &mut [Entry]) {
-        let Some(start) = start else { return };
+    /// who had meanwhile deleted it or typed in it. Returns whether the steps
+    /// it is about are still on their way or there.
+    fn take_back(&mut self, start: Option<u64>, replayed: &mut [Entry], role: &Arc<Role>) -> bool {
+        let Some(start) = start else { return true };
+        self.collab.note(role);
+        let edit = self.collab.role_of(start).is_some_and(|r| **r == Role::Edit);
         let renames = self.collab.take_back(start);
+        self.renumbered();
         let next = self.collab.next_replace_serial();
         self.history.dead().rename(&renames);
         self.history.dead().forget_from(next);
@@ -3332,6 +3462,7 @@ impl Editor {
             entry.link = None;
             entry.takes_back = None;
         }
+        !edit
     }
 
     /// Tell the collab client what the history step about to replay puts
@@ -3718,7 +3849,7 @@ impl Editor {
                 let mut off = from;
                 for &(len, run_on) in &prev {
                     let cur = self.authors.bit_runs(off, off + len, mark);
-                    self.authors.set_bit(off, off + len, mark, run_on);
+                    self.set_bit(off, off + len, mark, run_on);
                     self.collab.unconfirmed.push(Step::Mark {
                         from: off,
                         to: off + len,
@@ -3739,7 +3870,7 @@ impl Editor {
                 // This popped entry is already the undo-direction step (`kind`
                 // here is the pre-set value to restore) — apply it directly,
                 // same as the Mark arm above.
-                self.blocks.set_kind(open_pos, kind);
+                self.set_kind_at(open_pos, kind);
                 let redo_entry = Step::Block {
                     open_pos,
                     kind,
@@ -3789,7 +3920,7 @@ impl Editor {
             } => {
                 // Re-apply the forward toggle uniformly; stash the restore form
                 // (on flipped) so a following undo restores `prev` exactly.
-                self.authors.set_bit(from, to, mark, on);
+                self.set_bit(from, to, mark, on);
                 let undo_entry = Step::Mark {
                     from,
                     to,
@@ -3815,7 +3946,7 @@ impl Editor {
             } => {
                 // This popped entry is the original forward step; re-apply
                 // `kind` and return its inverse for the new undo entry.
-                self.blocks.set_kind(open_pos, kind);
+                self.set_kind_at(open_pos, kind);
                 let undo_entry = Step::Block {
                     open_pos,
                     kind,
@@ -3841,7 +3972,7 @@ impl Editor {
                 ref value,
                 ..
             } => {
-                self.authors.set_attr(from, to, key, value.as_deref());
+                self.set_mark_value(from, to, key, value.as_deref());
                 self.collab.unconfirmed.push(step.clone());
                 let (author, time) = (self.local_author, self.last_time);
                 self.push_log_mark_attr(from, key, value.as_deref(), author, time);
@@ -3863,7 +3994,7 @@ impl Editor {
         let mut off = *from;
         for (len, value) in prev {
             let cur = self.authors.attr_runs(off, off + len, key);
-            self.authors.set_attr(off, off + len, key, value.as_deref());
+            self.set_mark_value(off, off + len, key, value.as_deref());
             self.collab.unconfirmed.push(Step::MarkAttr {
                 from: off,
                 to: off + len,
@@ -4472,6 +4603,7 @@ impl Editor {
     pub fn collab_join(&mut self, version: u64) {
         self.collab.version = version;
         self.collab.discard();
+        self.past.clear(self.collab.next_id(), version);
     }
 
     /// The unconfirmed steps, to send to the authority. An undo or redo of
@@ -4580,6 +4712,7 @@ impl Editor {
             return None;
         }
         self.collab.refused();
+        self.history.forget_emptied();
         self.history_rebased = true;
         let mut again = Vec::new();
         while !ours.is_empty() {
@@ -4645,6 +4778,9 @@ impl Editor {
                 cs.number(number);
             }
         }
+        let first_sent = self.collab.version;
+        let roles = roles_in(&mut batch.changes, first_sent);
+        self.collab.note_edits();
         self.collab.version += batch.changes.len() as u64;
         if batch.changes.is_empty() {
             self.stamp_block_splice((0, 0, 0));
@@ -4670,10 +4806,12 @@ impl Editor {
         let first_serial = self.collab.first_replace_serial();
         let Rebased {
             theirs: r_applied,
+            origin_theirs,
             lost,
             renames,
             ..
         } = self.collab.rebase(&batch.changes, self.history.dead());
+        self.renumbered();
         // A delete of ours that found the text gone takes it once a peer has
         // put it back.
         may_unbalance |= self.collab.unconfirmed.iter().any(moves_sentinels);
@@ -4687,7 +4825,24 @@ impl Editor {
         let mut applied: Vec<Step> = Vec::with_capacity(r_applied.len());
         let mut splice: Option<BlockSplice> = None;
         let mut emptied: Vec<usize> = Vec::new();
-        for step in r_applied {
+        self.past.begin(Arc::new(Role::Repair));
+        let mut there = vec![0usize; batch.changes.len()];
+        for (step, &nth) in r_applied.iter().zip(&origin_theirs) {
+            there[nth] += restyled(step);
+        }
+        for (nth, (step, (role, knew))) in batch.changes.iter().zip(&roles).enumerate() {
+            if there[nth] < restyled(step) {
+                self.past.enter(role.clone());
+                let peer = Peer { author: batch.author, knew: *knew };
+                self.past.of_peer(Some((first_sent + nth as u64, peer)));
+                self.past.missed();
+            }
+        }
+        for (step, nth) in r_applied.into_iter().zip(origin_theirs) {
+            let (role, knew) = roles[nth].clone();
+            let peer = Peer { author: batch.author, knew };
+            self.past.enter(role);
+            self.past.of_peer(Some((first_sent + nth as u64, peer)));
             // A retag to or from a table part can strand a ROW or CELL
             // without moving a token. No editor sends one on its own, but a
             // peer's batch is not checked for it while steps are pending.
@@ -4709,6 +4864,9 @@ impl Editor {
             if let Some(s) = step_splice {
                 splice = Some(compose_splice(splice, s));
             }
+            if matches!(filled, Step::Replace(_)) {
+                self.past.passed();
+            }
             applied.push(filled);
         }
         // An undo entry whose step is still unconfirmed learns what this
@@ -4718,16 +4876,27 @@ impl Editor {
         self.history.rebase_over_lost(&applied, &lost, &renames);
         self.history_rebased = true;
         may_unbalance |= applied.iter().any(moves_sentinels);
-        let mut repaired = false;
+        let from_peer = applied.len();
+        let mending = Arc::new(Role::Repair);
+        self.past.enter(mending.clone());
+        self.past.of_peer(None);
         if had_unconfirmed && may_unbalance {
             // The caller's positions move with the repair like with any step.
             self.emptied_tables = EmptiedTables::At(emptied);
             let repair = self.repair_structure(scope);
             self.emptied_tables = EmptiedTables::None;
-            repaired = !repair.is_empty();
             applied.extend(repair);
         }
         self.history.settle();
+        applied.extend(self.put_right_unconfirmed());
+        self.history.settle();
+        let mends = &applied[from_peer..];
+        let repaired = !mends.is_empty();
+        if repaired && !mends.iter().any(|s| matches!(s, Step::Replace(_))) {
+            self.push_empty_replace();
+        }
+        self.collab.note(&mending);
+        self.past.end();
         self.stamp_block_splice(splice.unwrap_or((0, 0, 0)));
         if repaired || gave_way {
             // The splice was folded from the remote steps alone, so it says
@@ -4896,7 +5065,7 @@ impl Editor {
                 on,
                 prev,
             } => {
-                self.authors.set_bit(from, to, mark, on);
+                self.set_bit(from, to, mark, on);
                 Step::Mark {
                     from,
                     to,
@@ -4914,7 +5083,7 @@ impl Editor {
                 // rebase this step just went through, so applying it is
                 // deterministic across all clients regardless of concurrent
                 // edits. `prev` is peer-irrelevant (undo-only).
-                self.blocks.set_kind(open_pos, kind);
+                self.set_kind_at(open_pos, kind);
                 Step::Block {
                     open_pos,
                     kind,
@@ -4937,7 +5106,7 @@ impl Editor {
                 ref value,
                 ..
             } => {
-                self.authors.set_attr(from, to, key, value.as_deref());
+                self.set_mark_value(from, to, key, value.as_deref());
                 step
             }
         }

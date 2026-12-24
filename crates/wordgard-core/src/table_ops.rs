@@ -557,7 +557,7 @@ impl Editor {
         if prev == kind {
             return;
         }
-        self.blocks.set_kind(open, kind);
+        self.set_kind_at(open, kind);
         let fwd = Step::Block {
             open_pos: open,
             kind,

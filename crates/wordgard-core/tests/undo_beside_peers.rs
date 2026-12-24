@@ -138,6 +138,7 @@ fn delete(e: &mut Editor, needle: &str, author: AuthorId, time: f64) {
 #[test]
 fn undo_after_a_table_came_back_behind_its_neighbour_takes_back_only_its_own_edit() {
     let mut n = Pair::with_table(1, 1, &["IMPORTANT \u{1F600}TEXT"]);
+    let before = dump(&n.a);
     let t = n.tick();
     let below = n.a.table_at(opens(&n.a, TABLE)[0]).unwrap().close + 1;
     n.a.insert_table(below, 2, 1, A, t);
@@ -161,8 +162,9 @@ fn undo_after_a_table_came_back_behind_its_neighbour_takes_back_only_its_own_edi
     let text = dump(&n.b);
     assert!(text.contains("(0:IMPORTANT \u{1F600}TEXT)"), "{text}");
     assert_eq!(opens(&n.b, TABLE).len(), 2, "{text}");
+    // Everything is undone now, that table among it.
     n.b.undo();
-    assert_eq!(dump(&n.b), text.replace("word", ""));
+    assert_eq!(dump(&n.b), before);
     n.settle();
 }
 

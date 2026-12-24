@@ -344,11 +344,12 @@ fn text_brought_back_in_a_paragraph_a_peer_deletes_keeps_a_paragraph() {
 }
 
 /// Undoing the delete of a row makes a table around it, and undoing that of a
-/// cell's text only a paragraph. The rest of the first table then goes beside
-/// that table, around the paragraph, and not into the row's cells.
+/// cell's text only a paragraph. Once the delete of the rest is undone too, it is
+/// one table again, and the paragraph is in its cell.
 #[test]
-fn the_rest_of_a_table_comes_back_beside_the_rows_that_are_back() {
+fn the_rest_of_a_table_comes_back_around_the_rows_that_are_back() {
     let mut room = Room::with_table(2, &["a", "b", "d", "e"]);
+    let before = room.doc();
     let table = opens(&room.people[0], TABLE)[0];
     room.people[0].table_delete_row(table, 0, author(0), 2.0);
     room.delete(0, "d");
@@ -360,7 +361,7 @@ fn the_rest_of_a_table_comes_back_beside_the_rows_that_are_back() {
     let row = "(11:(12:(13:(0:a))(13:(0:b))))";
     assert_eq!(room.doc(), format!("(0:bef){row}(0:d)(0:aft)"));
     room.undo(1);
-    assert_eq!(room.doc(), format!("(0:bef){row}(11:(12:(13:(0:d))(13:(0:e))))(0:aft)"));
+    assert_eq!(room.doc(), before);
 }
 
 /// `text` as the document has it, with `<` and `>` for the ends of a paragraph
@@ -556,6 +557,93 @@ fn a_table_two_people_change_alike_gets_its_shape_back_whoever_undoes_first() {
                 room.undo(1 - first);
                 assert_eq!(room.doc(), before, "{case}, redone and undone");
             }
+        }
+    }
+}
+
+/// Each of two people makes a change, they hear of each other's, and then they
+/// undo and redo them, each time in the order `way` has: a bit for who is first
+/// at the server, who undoes first and who redoes first. With both undone it is
+/// the page it was, and with both redone what they had made of it together.
+fn undone_and_redone(mut room: Room, change: impl Fn(&mut Room), way: usize, case: &str) {
+    let (server, undoes, redoes) = (way & 1, way >> 1 & 1, way >> 2 & 1);
+    let page = |room: &Room| (room.doc(), room.people[0].doc_hash());
+    let before = page(&room);
+    change(&mut room);
+    room.settle(&[server, 1 - server]);
+    let after = page(&room);
+    let case = format!("{case}, way {way}");
+    for _ in 0..2 {
+        room.undo(undoes);
+        room.undo(1 - undoes);
+        assert_eq!(page(&room), before, "{case}, undone");
+        room.redo(redoes);
+        room.redo(1 - redoes);
+        assert_eq!(page(&room), after, "{case}, redone");
+    }
+}
+
+/// Every two deletes that two people can make at once across three lines, whole
+/// lines among them.
+#[test]
+fn any_two_deletes_of_line_ends_come_undone_and_redone() {
+    let carets = [1, 2, 3, 5, 6, 7, 9, 10, 11];
+    let ranges: Vec<_> = (0..carets.len())
+        .flat_map(|a| (a + 1..carets.len()).map(move |b| (carets[a], carets[b])))
+        .chain([(0, 4), (4, 8), (8, 12), (0, 8), (4, 12)])
+        .collect();
+    let pairs = ranges.iter().flat_map(|a| ranges.iter().map(move |b| [*a, *b]));
+    for (n, by) in pairs.enumerate() {
+        let delete = |room: &mut Room| (0..2).for_each(|i| room.edit(i, by[i].0, by[i].1, ""));
+        undone_and_redone(Room::new(2, "ab\ncd\nef"), delete, n % 8, &format!("{by:?}"));
+    }
+}
+
+/// Every two merges that two people can make in a table at once.
+#[test]
+fn any_two_merges_come_undone_and_redone() {
+    let spans = |n: usize| (0..n).flat_map(move |a| (a..n).map(move |b| (a, b)));
+    let merges: Vec<_> = spans(2)
+        .flat_map(|r| spans(3).map(move |c| (r, c)))
+        .filter(|(r, c)| r.0 < r.1 || c.0 < c.1)
+        .collect();
+    let pairs = merges.iter().flat_map(|a| merges.iter().map(move |b| [a, b]));
+    for (n, by) in pairs.enumerate() {
+        let merge = |room: &mut Room| {
+            room.on_tables(|e, t, who, i| {
+                let ((top, bottom), (left, right)) = *by[i];
+                e.table_merge_cells(t, top, left, bottom, right, who, 2.0)
+            })
+        };
+        for way in [n % 8, (n + 5) % 8] {
+            let table = Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
+            undone_and_redone(table, merge, way, &format!("{by:?}"));
+        }
+    }
+}
+
+/// Every merge beside a delete of the text of some of the cells.
+#[test]
+fn a_merge_beside_a_delete_in_its_cells_comes_undone_and_redone() {
+    let texts = ["A", "B", "C", "D", "E", "F"];
+    let merges = [((0, 0), (0, 1)), ((0, 1), (0, 0)), ((0, 1), (1, 2)), ((0, 1), (0, 2))];
+    for (m, ((top, bottom), (left, right))) in merges.into_iter().enumerate() {
+        for cells in 1usize..1 << texts.len() {
+            let change = |room: &mut Room| {
+                let (one, other) = (author(0), author(1));
+                let t = opens(&room.people[0], TABLE)[0];
+                let merged = room.people[0].table_merge_cells(t, top, left, bottom, right, one, 2.0);
+                assert!(merged.is_some());
+                let e = &mut room.people[1];
+                e.begin_undo_group();
+                for (_, text) in texts.iter().enumerate().filter(|(i, _)| cells >> i & 1 == 1) {
+                    let from = at(e, text);
+                    e.apply_edit(from, from + 1, "", other, 2.0, None);
+                }
+                e.end_undo_group();
+            };
+            let case = format!("merge {m}, cells {cells:b}");
+            undone_and_redone(Room::with_table(2, &texts), change, (m + cells) % 8, &case);
         }
     }
 }

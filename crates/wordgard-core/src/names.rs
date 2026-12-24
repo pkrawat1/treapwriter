@@ -18,6 +18,8 @@
 //! still there. The step that puts it in says which deleted unit it stood behind
 //! ([`Names::stood`]), so it is between the same words once those are back.
 
+use serde::{Deserialize, Serialize};
+
 /// The delete that took a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
@@ -85,6 +87,33 @@ pub struct Names {
     /// Part of an op on a table, whose other steps would not follow the text
     /// out again: it never says `also`.
     pub mute: bool,
+    /// Only on its way to or from the server.
+    pub act: Option<Act>,
+}
+
+/// What a `Replace` and the steps around it, `before` ahead of it in the batch
+/// and `after` behind, have to do with the edits people made (see
+/// `crate::past`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Act {
+    /// `undo`, `redo`, `repair` or `edit`.
+    pub does: String,
+    #[serde(default)]
+    pub before: usize,
+    #[serde(default)]
+    pub after: usize,
+    /// The numbers `[from, to)` of the steps an undo takes back or a redo makes
+    /// again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<(u64, u64)>,
+    /// The same of the author's edits of which others' undos and redos have
+    /// left nothing to undo or to redo, so that nobody waits for that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<(u64, u64)>,
+    /// For an edit, how many steps of the server its author had heard of, if
+    /// not all that come before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knew: Option<u64>,
 }
 
 /// Units `at..at + len` of a step's inserted text stood right behind `unit` of

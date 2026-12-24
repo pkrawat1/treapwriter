@@ -66,8 +66,12 @@ pub struct Restyle {
 pub struct Rebased {
     /// Our steps after the peer's batch.
     pub ours: Vec<Step>,
+    /// Which of our steps each of those comes from.
+    pub origin: Vec<usize>,
     /// The peer's batch after our steps.
     pub theirs: Vec<Step>,
+    /// Which step of the batch each of those comes from.
+    pub origin_theirs: Vec<usize>,
     /// Per `Replace` of ours.
     pub lost: Vec<Lost>,
     /// The new names, in turn, of text our steps deleted.
@@ -161,7 +165,9 @@ pub fn rebase_unconfirmed(
         .flat_map(|(i, cs)| cs.names.back.iter().map(move |n| (i, *n)))
         .collect();
     let mut a_cur = a.to_vec();
+    let mut origin: Vec<usize> = (0..a.len()).collect();
     let mut b_out = Vec::with_capacity(b.len());
+    let mut origin_theirs = Vec::with_capacity(b.len());
     for (b_at, b_step) in b.iter().enumerate() {
         // Text the same batch puts back, here or somewhere else, was never
         // meant to go.
@@ -190,8 +196,10 @@ pub fn rebase_unconfirmed(
         // passes the list, so no inner ladder is needed.
         let mut over = vec![b_step.clone()];
         let mut a_next: Vec<Step> = Vec::with_capacity(a_cur.len());
+        let mut origin_next: Vec<usize> = Vec::with_capacity(a_cur.len());
         let mut ordinal = 0usize;
-        for l in &a_cur {
+        for (at, l) in a_cur.iter().enumerate() {
+            origin_next.resize(a_next.len(), origin[at.saturating_sub(1)]);
             let Step::Replace(l_cs) = l else {
                 a_next.extend(map_over_list(l.clone(), &over, false));
                 over = over.iter().flat_map(|o| o.map(l, true)).collect();
@@ -362,8 +370,10 @@ pub fn rebase_unconfirmed(
         }
         a_next.extend(held.iter().cloned());
         over.append(&mut held);
-        a_cur = a_next;
+        origin_next.resize(a_next.len(), origin.last().copied().unwrap_or(0));
+        (a_cur, origin) = (a_next, origin_next);
         b_out.extend(over);
+        origin_theirs.resize(b_out.len(), b_at);
         for r in &renames[known..] {
             let restyled = lost.iter_mut().flat_map(|l| &mut l.restyled);
             restyled.for_each(|s| names::rename(&mut s.of, r));
@@ -371,7 +381,9 @@ pub fn rebase_unconfirmed(
     }
     Rebased {
         ours: a_cur,
+        origin,
         theirs: b_out,
+        origin_theirs,
         lost,
         renames,
     }
