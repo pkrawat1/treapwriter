@@ -205,6 +205,18 @@ def undo_after_clearing_cells_restores_the_cell_selection(ed):
     eq(selected(ed), ['', '', '', ''])
 
 
+@test(backends=['wasm'])
+def undo_of_a_merge_selects_the_cells_again(ed):
+    ed.open()
+    fill(ed)
+    select_cells(ed, 'b1', 'c2')
+    ed.page.click('.wg-table-toolbar [data-action=merge]')
+    eq(len(grid(ed)[1]), 2)
+    ed.press('Mod+z')
+    eq(grid(ed)[1:], [['b1', 'b2', 'b3'], ['c1', 'c2', 'c3']])
+    eq(selected(ed), ['b1', 'b2', 'c1', 'c2'])
+
+
 def open_menu(ed, text):
     ed.page.mouse.click(*cell_center(ed, text), button='right')
     ed.page.wait_for_selector('.wg-table-menu:not([hidden])')

@@ -65,7 +65,7 @@ export function cellAfter(editor, firstCellPos, r, c) {
 // and `keepSel` keeps the selection where it was (attribute-only edits).
 export function runTableEdit(view, fn, keepSel = false) {
   if (view.readOnly) return false;
-  const before = { ...view.sel };
+  const before = view._selBefore();
   const caret = fn(view._ctx());
   if (caret === null || caret === undefined) return false;
   const after = keepSel ? before : { anchor: caret, head: caret };
