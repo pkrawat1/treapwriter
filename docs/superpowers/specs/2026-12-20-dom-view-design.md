@@ -90,7 +90,9 @@ an autocorrect. The core records no undo entry for it and carries the
 existing entries over it, so undo takes the user's own last edit and leaves
 the host's text. The view moves its selection and its undo selections
 through the change feed, and a typing run the edit did not touch stays one
-undo step.
+undo step. What the host puts inside text of the user's goes with that text when
+the user undoes it. An empty paragraph that a redo had to make, because the
+document cannot be without one, is not the user's, and text in it stays.
 
 ## Rendering
 
@@ -194,6 +196,22 @@ A client that comes back to wordgard-server says how much of the log it has,
 and the digest of that much. A server whose log lost its end in a crash soon
 has the same version numbers again for other text; the digest tells the two
 apart, and the client reloads and offers its copy.
+
+Text typed without a connection was a step for each key, which its writer had to
+rebase over every batch of the others and everybody else had to take one by one.
+10,500 keys took 7 seconds to land and held up both pages. So once 64 steps wait,
+the core joins those that one insertion could have made: the text goes on where
+it was, looks the same, and no undo or redo still to come tells its parts from
+each other. What the server may have already keeps its steps, since an answer
+confirms them by number. Joined steps are ordinary ones, so clients and servers
+on older code take them. The core also keeps the server's document between the
+batches of a peer, where it used to take back all that waits for each of them.
+The 10,500 keys now land in 0.03 seconds, and in one second when a peer has typed
+5,000 keys meanwhile (optimized build, both clients in Node).
+
+A client that was away while others wrote gets all of it at once. `WsTransport`
+applies it for 10 ms at a time and then lets the page take keys and draw. What
+the server sends in between waits, and nothing is submitted before the end.
 
 ## Shortcuts, read-only and teardown
 
