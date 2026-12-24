@@ -13,6 +13,8 @@ import { crc32, zipStore, unzipStore } from '../src/export/zip.js';
 import { irToMarkdown } from '../src/export/markdown.js';
 import { irToHtmlDocument } from '../src/export/html.js';
 import { irToDocx, imageInfo, cssColorToHex } from '../src/export/docx.js';
+import { latexToOmml } from '../src/export/docx-math.js';
+import { parseMath } from '../src/plugins/math-render.js';
 import { markdownToHtml } from '../src/export/md-import.js';
 import { documentIR, importTextToIR, importFileToIR, importIR } from '../src/export/doc-io.js';
 import { docxToIR, DocxError } from '../src/export/docx-import.js';
@@ -256,7 +258,8 @@ describe('docx writer', () => {
   test('paragraph styles and run formatting', () => {
     assert.match(doc, /<w:pStyle w:val="Heading1"\/>/);
     assert.match(doc, /<w:pStyle w:val="Quote"\/>/);
-    assert.match(doc, /<w:pStyle w:val="Code"\/>/);
+    // Its language is js, which has a style based on Code.
+    assert.match(doc, /<w:pStyle w:val="Code1"\/>/);
     assert.match(doc, /<w:rPr><w:b\/><\/w:rPr><w:t xml:space="preserve">bold/);
     assert.match(doc, /<w:i\/><\/w:rPr><w:t xml:space="preserve">it</);
     assert.match(doc, /<w:strike\/>/);
@@ -312,6 +315,49 @@ describe('docx writer', () => {
     assert.match(doc, /<wp:extent cx="9525" cy="9525"\/>/);
     assert.match(doc, /descr="dot"/);
     assert.deepEqual(imageInfo(files.get('word/media/image1.png')), { ext: 'png', type: 'image/png', w: 1, h: 1 });
+  });
+
+  test('a formula is an equation in Word, and its text where the editor shows no more than that', async () => {
+    const bare = [/<w:rPr>.*?<\/w:rPr>/g, /<m:ctrlPr><\/m:ctrlPr>/g, / xml:space="preserve"/g, /<m:(\w+)Pr><\/m:\1Pr>/g];
+    const omml = (src) => bare.reduce((x, re) => x?.replace(re, ''), latexToOmml(src, (s) => s) ?? undefined);
+    const r = (s) => `<m:r><m:t>${s}</m:t></m:r>`;
+    assert.equal(omml('E=mc^2'), `<m:oMath>${r('E=m')}<m:sSup><m:e>${r('c')}</m:e><m:sup>${r('2')}</m:sup></m:sSup></m:oMath>`);
+    const root = `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:sSubSup><m:e>${r('x')}</m:e><m:sub>${r('1')}</m:sub><m:sup>${r('10')}</m:sup></m:sSubSup></m:e></m:rad>`;
+    assert.equal(omml('\\frac{1}{\\sqrt{x_1^{10}}}'), `<m:oMath><m:f><m:num>${r('1')}</m:num><m:den>${root}</m:den></m:f></m:oMath>`);
+    const sum = omml('\\sum_{i=1}^{n} i + 1');
+    assert.ok(sum.startsWith('<m:oMath><m:nary><m:naryPr><m:chr m:val="\u2211"/><m:limLoc m:val="undOvr"/></m:naryPr><m:sub>'), sum);
+    assert.ok(sum.endsWith(`<m:e>${r(' i ')}</m:e></m:nary>${r('+ 1')}</m:oMath>`), sum);
+    for (const src of ['\\frac{a', '\\mathbb{R}', '', '  ', 'a^']) assert.equal(omml(src), undefined, src);
+
+    const sources = [
+      'E = mc^2', '\\frac{a+b}{2}', 'a_{ij}^{2}', '\\sum_{i=1}^{n} i^2 = \\frac{n(n+1)}{2}', '\\int_0^1 f(x) dx', 'lim_{x\\rightarrow 0} \\frac{sin x}{x}',
+      '{}^{3}\\sqrt{8} = 2', '\\alpha\\beta \\leq {\\alpha}x', '\\{1, 2\\} & <"3">', '10^{-3}', '{}^{14}C', '\\sum\\sum x', '\\sum_{i}', '3^{2^{n}}', '\\mathbb{R}', '\\frac{a',
+    ];
+    const file = irToDocx([...sources.map((src) => blk(P, `$$${src}$$`)), blk(P, '$$x$$', { align: 'right', indent: '1' }), blk(H1, '$$x$$')]);
+    const xml = text(unzipStore(file), 'word/document.xml');
+    assertWellFormed(xml, 'equations');
+    assert.deepEqual([...xml.matchAll(/<w:t [^>]*>([^<]*)/g)].map((m) => m[1]), ['$$\\mathbb{R}$$', '$$\\frac{a$$', '$$x$$']);
+    const { ir, skipped } = await docxToIR(file);
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(ir.slice(-2).map((b) => [b.kind, words(b), b.attrs ?? null]), [[P, '$$x$$', { align: 'right', indent: '1' }], [H1, '$$x$$', null]]);
+    sources.forEach((src, i) => assert.deepEqual(parseMath(words(ir[i]).slice(2, -2)), parseMath(src), src));
+  });
+
+  test('a code block keeps its language in a Word file, also after Word saved it', async () => {
+    const langs = ['js', 'c++', undefined, 'js', 'objective-c'];
+    const file = irToDocx(langs.map((lang, i) => blk(CODE, `line ${i}`, lang && { lang })));
+    const styles = text(unzipStore(file), 'word/styles.xml');
+    assertWellFormed(styles, 'styles');
+    assert.deepEqual([...styles.matchAll(/w:customStyle="1" w:styleId="(Code\d+)"><w:name w:val="([^"]*)"\/><w:basedOn w:val="Code"\/>/g)].map((m) => m.slice(1)), [['Code1', 'Code (js)'], ['Code2', 'Code (c++)'], ['Code3', 'Code (objective-c)']]);
+    const { ir } = await docxToIR(file);
+    assert.deepEqual(ir.map((b) => [b.kind, b.attrs?.lang]), langs.map((lang) => [CODE, lang]));
+
+    const style = (id, name, base) => `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="${base}"/></w:style>`;
+    const p = (id) => `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`;
+    const { ir: other } = await docxToIR(docxOf(p('a') + p('b') + p('c'), { parts: [{
+      name: 'word/styles.xml', data: `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${style('Code', 'Code', 'Normal')}${style('a', 'Code (py)', 'Code')}${style('b', 'Code wide', 'Code')}${style('c', 'Notes (py)', 'Normal')}</w:styles>`,
+    }] }));
+    assert.deepEqual(other.map((b) => [b.kind, b.attrs?.lang]), [[CODE, 'py'], [CODE, undefined], [P, undefined]]);
   });
 
   test('an unreachable image becomes its alt text; an empty document stays valid', () => {
@@ -539,6 +585,53 @@ describe('docx reader', () => {
     assert.deepEqual([...skipped], [['changes', 2]]);
   });
 
+  // The words each thread is on, by the comment it starts with.
+  const commented = (ir, comments) => {
+    const on = new Map(comments.map((c) => [c.id, '']));
+    const walk = (blocks) => {
+      for (const b of blocks) {
+        for (const row of b.table?.rows ?? []) for (const c of row) walk(c.blocks);
+        for (const r of b.inlines) for (const id of r.attrs?.comment?.split(' ') ?? []) on.set(id, on.get(id) + r.text);
+        for (const [id, s] of on) if (s) on.set(id, `${s}|`);
+      }
+    };
+    walk(ir);
+    return Object.fromEntries(comments.map((c) => [c.text, on.get(c.id).replace(/\|+$/, '').replace(/\|+/g, '|')]));
+  };
+
+  test('comments come in with their words, authors, replies and state', async () => {
+    const { ir, skipped, comments } = await docxToIR(fixture('word-comments.docx'), { comments: true });
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(commented(ir, comments), {
+      'Which fox?\nThere are two.': 'quick brown', Overlapping: 'brown fox', Settled: 'here|to here',
+      // A picture and a caret have no text, so the nearest word is commented on.
+      'On the picture': 'A', 'Nowhere in particular': 'caret',
+    });
+    assert.deepEqual(ir.map((b) => (b.image ? 'image' : words(b))), ['The quick brown fox jumps.', 'From here', 'to here and on.', 'image', 'A caption', 'At a caret']);
+    assert.deepEqual(comments.map((c) => [c.author, c.resolved, c.replies.map((r) => [r.author, r.text])]), [
+      ['Ada Lovelace', false, [['Grace', 'The brown one & only']]], ['Grace', false, []], ['Ada Lovelace', true, []], ['Grace', false, []], ['Grace', false, []],
+    ]);
+    assert.equal(comments[0].time, Date.parse('2026-02-03T04:05:00Z'), 'the time in UTC where the file has it');
+    assert.equal(comments[1].time, new Date(2026, 1, 3, 11).getTime(), "else the time on the author's clock");
+
+    const without = await docxToIR(fixture('word-comments.docx'));
+    assert.ok(!JSON.stringify(without.ir).includes('comment'));
+    assert.deepEqual([[...without.skipped], without.comments], [[['comments', 6]], []]);
+  });
+
+  test('a comment whose range has no end, or that is nowhere, takes no other text', async () => {
+    const said = (...ids) => ids.map((id) => `<w:comment w:id="${id}" w:author="A"><w:p><w:r><w:t>c${id}</w:t></w:r></w:p></w:comment>`).join('');
+    const ref = (id) => `<w:r><w:commentReference w:id="${id}"/></w:r>`;
+    const r = (s) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    const { ir, skipped, comments } = await docxToIR(docxOf(
+      `<w:p><w:commentRangeStart w:id="1"/>${r('one')}${ref(1)}${r(' two')}</w:p><w:p>${r('x')}${ref(3)}</w:p>
+       <w:commentRangeStart w:id="4"/><w:tbl><w:tr><w:tc>${para('in')}</w:tc></w:tr></w:tbl><w:commentRangeEnd w:id="4"/><w:p>${ref(4)}${r('after')}</w:p>`,
+      { rels: '<Relationship Id="c" Type="x/comments" Target="comments.xml"/>', parts: [{ name: 'word/comments.xml', data: `<w:comments xmlns:w="w">${said(1, 2, 4)}</w:comments>` }] },
+    ), { comments: true });
+    assert.deepEqual(commented(ir, comments), { c1: 'one', c4: 'in' });
+    assert.deepEqual([...skipped], [['comments', 2]], 'one without a place and one without a text');
+  });
+
   test('a tracked change belongs to who the file says made it', async () => {
     const by = (name, text) => `<w:ins w:id="1" w:author="${name}" w:date="2026-02-03T04:05:00Z"><w:r><w:t>${text}</w:t></w:r></w:ins>`;
     const { ir } = await docxToIR(docxOf(`<w:p>${by('Ada', 'a')}${by('Grace', 'b')}${by('Ada', 'c')}${by('Me', 'd')}</w:p>`), {
@@ -648,9 +741,87 @@ describe('docx reader', () => {
     ].join('')));
     assert.deepEqual(ir.map((b) => [b.kind, words(b), b.attrs ?? null]), [
       [P, '\u05e9\u05dc\u05d5\u05dd', { align: 'left', dir: 'rtl' }], [TASK, 'Done', { checked: 'true' }], [P, '\u2610 Yes \u2610 No', null],
-      [P, '', null], [P, '', null], [P, 'still here', null],
+      [P, '$$x$$', null], [P, '', null], [P, 'still here', null],
     ]);
-    assert.equal(skipped.get('equations'), 1);
+    assert.deepEqual([...skipped], []);
+  });
+
+  test('footnotes and endnotes come after the text, under the numbers they are referred to by', async () => {
+    const { ir, skipped } = await docxToIR(fixture('word-footnotes.docx'));
+    const small = { size: '10pt' };
+    assert.deepEqual(ir.filter((b) => !b.table).map((b) => b.inlines), [
+      [run('Bees dance'), run('1', SUP), run(' to talk'), run('2', SUP), run('.')],
+      [run('Wasps do not'), run('*', SUP), run('.')],
+      [run('The end')],
+      [run('1', SUP, small), run(' See ', 0, small), run('Frisch', 0, { link: 'https://example.com/frisch', ...small }), run('.', 0, small)],
+      [run('Chapter two.', 0, small)],
+      [run('2', SUP, small), run(' At the back.', 0, small)],
+      [run('*', SUP, small), run(' Mostly.', 0, small)],
+      [run('3', SUP, small), run(' Some species.', 0, small)],
+    ]);
+    assert.deepEqual(ir.find((b) => b.table).table.rows[0][0].blocks[0].inlines, [run('Ants'), run('3', SUP)]);
+    assert.deepEqual([...skipped], [['notes', 4]]);
+  });
+
+  // An equation as Word writes it: a font on every run and control character.
+  const cambria = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr>';
+  const ctrl = `<m:ctrlPr>${cambria}</m:ctrlPr>`;
+  const mr = (s) => `<m:r>${cambria}<m:t>${s}</m:t></m:r>`;
+  const me = (tag, parts, pr = '') => `<m:${tag}><m:${tag}Pr>${pr}${ctrl}</m:${tag}Pr>${Object.entries(parts).map(([n, x]) => `<m:${n}>${x}</m:${n}>`).join('')}</m:${tag}>`;
+  const shown = (x, jc) => `<w:p><m:oMathPara>${jc ? `<m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>` : ''}<m:oMath>${x}</m:oMath></m:oMathPara></w:p>`;
+  const quadratic = me('f', {
+    num: mr('-b\u00b1') + me('rad', { deg: '', e: me('sSup', { e: mr('b'), sup: mr('2') }) + mr('-4ac') }, '<m:degHide m:val="1"/>'),
+    den: mr('2a'),
+  });
+
+  test('equations Word wrote become formulas, and what is lost of them is counted', async () => {
+    const read = async (...body) => {
+      const { ir, skipped } = await docxToIR(docxOf(body.join('')));
+      return [ir.map((b) => [words(b), b.attrs?.align ?? null]), Object.fromEntries(skipped)];
+    };
+    const sum = me('nary', { sub: mr('i=1'), sup: mr('n'), e: me('sSub', { e: mr('\u{1D44E}'), sub: mr('i') }) }, '<m:chr m:val="\u2211"/><m:limLoc m:val="undOvr"/>');
+    const integral = me('nary', { sub: mr('R'), sup: '', e: mr('f') }, '<m:limLoc m:val="subSup"/><m:supHide m:val="1"/>');
+    const set = `<m:d><m:dPr><m:begChr m:val="{"/><m:sepChr m:val=","/><m:endChr m:val="}"/>${ctrl}</m:dPr><m:e>${mr('\u03b1')}</m:e><m:e>${mr('\u03b1x')}</m:e></m:d>`;
+    const limit = me('func', { fName: me('limLow', { e: mr('lim'), lim: mr('n\u2192\u221e') }), e: mr('n') });
+    assert.deepEqual(await read(
+      shown(mr('x=') + quadratic), shown(sum, 'left'), shown(integral, 'right'), shown(set, 'centerGroup'),
+      shown(me('rad', { deg: mr('3'), e: mr('8') }) + me('acc', { e: mr('x') })), shown(limit),
+    ), [[
+      ['$$x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}$$', 'center'], ['$$\\sum_{i=1}^na_i$$', null], ['$$\\int_Rf$$', 'right'],
+      ['$$\\{\\alpha,{\\alpha}x\\}$$', 'center'], ['$${}^3\\sqrt{8}x\u0302$$', 'center'], ['$$lim_{n\\rightarrow\\infty} n$$', 'center'],
+    ], {}]);
+
+    // A system of equations is a formula for each, and a matrix one line.
+    const array = `<m:eqArr><m:eqArrPr>${ctrl}</m:eqArrPr><m:e>${mr('x&amp;=1')}</m:e><m:e>${mr('y&amp;=2')}</m:e></m:eqArr>`;
+    const row = (...cells) => `<m:mr>${cells.map((c) => `<m:e>${mr(c)}</m:e>`).join('')}</m:mr>`;
+    const matrix = me('d', { e: `<m:m><m:mPr>${ctrl}</m:mPr>${row('a', 'b')}${row('c', 'd')}</m:m>` });
+    assert.deepEqual(await read(shown(array), shown(matrix)), [[['$$x=1$$', 'center'], ['$$y=2$$', 'center'], ['$$(a, b; c, d)$$', 'center']], { equations: 1 }]);
+  });
+
+  test('an equation among words becomes text like them, and one set apart gets a line of its own', async () => {
+    const r = (s) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    const { ir, skipped } = await docxToIR(docxOf(
+      `<w:p>${r('where ')}<m:oMath>${mr('x=')}${quadratic}${me('sSup', { e: mr('y'), sup: mr('2') })}</m:oMath>${r(' holds')}</w:p>
+       <w:p>${r('Then')}<m:oMathPara><m:oMath>${mr('z')}</m:oMath></m:oMathPara>${r('follows')}</w:p>`));
+    assert.deepEqual(ir.map((b) => b.inlines), [
+      [run('where x=(-b\u00b1\u221a(b^(2)-4ac))/2ay'), run('2', SUP), run(' holds')], [run('Then')], [run('$$z$$')], [run('follows')],
+    ]);
+    assert.deepEqual([...skipped], [['equations', 1]]);
+  });
+
+  test('an equation someone added or took out is a suggestion, and one changed inside is as it is now', async () => {
+    const who = 'w:id="1" w:author="Ada" w:date="2026-02-03T04:05:00Z"';
+    const tracked = (op, s) => `<m:r><w:${op} ${who}>${cambria}</w:${op}><m:t>${s}</m:t></m:r>`;
+    const { ir, skipped } = await docxToIR(docxOf([
+      shown(tracked('ins', 'a') + tracked('ins', '+b')), shown(`<w:del ${who}>${mr('c')}</w:del>`),
+      `<w:p><w:ins ${who}><m:oMathPara><m:oMath>${mr('d')}</m:oMath></m:oMathPara></w:ins></w:p>`,
+      shown(mr('e') + tracked('ins', '+f') + tracked('del', '+g')),
+    ].join('')));
+    // As for a picture, the line an equation was put into stays without it.
+    assert.deepEqual(ir.map((b) => [words(b), Object.keys(b.sug ?? {}).join()]), [
+      ['$$a+b$$', 'ins'], ['', 'join'], ['$$c$$', 'del'], ['$$d$$', 'ins'], ['', 'join'], ['$$e+f$$', ''],
+    ]);
+    assert.deepEqual([...skipped], [['changes', 1]]);
   });
 
   test('a file that is no .docx, a bomb and an empty one', async () => {
@@ -734,6 +905,21 @@ for (const { name, WgEditor } of backends) {
       }
     });
 
+    test('the first paragraph of an opened file does not become the heading or bullet the old one began with', () => {
+      for (const kind of [H1, BULLET, QUOTE]) {
+        for (const old of ['', 'old\nmore']) {
+          for (const lines of ['one', 'one\n\ntwo']) {
+            const ed = new WgEditor();
+            ed.load(old, 0);
+            ed.setBlockKind(0, 0, kind, 1, 0);
+            ed.setBlockAttr(0, 0, 'align', 'center', 1, 0);
+            importIR(viewFor(ed), importTextToIR('n.md', lines, parseHtml), { replace: true });
+            assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => [b.kind, b.text, b.attrs ?? {}]), lines.split('\n\n').map((t) => [P, t, {}]), `${kind} ${old}`);
+          }
+        }
+      }
+    });
+
     test('html import keeps structure; table-first documents are replaced, not flattened', () => {
       const ed = new WgEditor();
       ed.load('x', 0);
@@ -795,9 +981,7 @@ for (const { name, WgEditor } of backends) {
     const blockShape = (b) => {
       if (b.image) return ['image', b.image, b.attrs ?? null];
       if (b.table) return ['table', b.table.dir ?? 'ltr', b.table.headerrow ?? false, b.table.colwidths ?? null, b.table.rows.map((r) => r.map(cellShape))];
-      // Word has no place for a code block's language.
-      const { lang, ...attrs } = b.attrs ?? {};
-      return [b.kind, attrs, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
+      return [b.kind, b.attrs ?? {}, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
     };
 
     test('the demo document comes back from .docx as it was', async () => {
@@ -864,6 +1048,56 @@ for (const { name, WgEditor } of backends) {
       });
       assert.deepEqual(back, JSON.parse(JSON.stringify(said(doc))));
       assert.equal(ids.size, 14);
+    });
+
+    test('comments come back from a Word file as they were, and stay out of the other types', async () => {
+      const T = Date.parse('2026-02-03T04:05:06Z');
+      const by = (n) => ({ id: `u${n}`, name: ['Ada Lovelace', 'J\u00f6rg <&> "Q"'][n] });
+      const threads = [
+        { id: 'one', author: by(0), text: 'two lines\nof it', time: T, resolved: false, replies: [{ id: 'r1', author: by(1), text: 'a <reply> & more', time: T + 60000 }] },
+        { id: 'two', author: by(1), text: 'done with', time: T + 1000, resolved: true, replies: [{ id: 'r2', author: by(0), text: 'yes', time: 0 }] },
+        { id: 'item', author: by(1), text: 'on what is suggested', time: T, resolved: false, replies: [] },
+        { id: 'cell', author: by(0), text: 'in a cell', time: T, resolved: false, replies: [] },
+        { id: 'gone', author: by(0), text: 'its text was deleted', time: T, resolved: false, replies: [] },
+      ];
+      const V = 's1:1:rs';
+      const on = (text, comment, more) => run(text, 0, { ...more, comment });
+      const doc = [
+        { kind: H1, inlines: [run('A '), on('title', 'one')] },
+        { kind: P, inlines: [on('all of it, ', 'one'), on('both', 'one two'), on(' linked', 'two', { link: 'https://example.com/' }), run(' plain')] },
+        { kind: BULLET, inlines: [run('item '), on('struck', 'item unknown', { del: V }), on('put in', 'item unknown', { ins: V })] },
+        { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [blk(P, 'a')] }, { blocks: [{ kind: P, inlines: [on('b', 'cell')] }] }]] } },
+        blk(P, 'end'),
+      ];
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), doc, { replace: true });
+      const ir = documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
+      const file = irToDocx(ir, { comments: (id) => threads.find((c) => c.id === id) ?? null, authorName: () => 'Ada' });
+      const z = unzipStore(file);
+      for (const [part, xml] of z) if (part.endsWith('.xml')) assertWellFormed(dec.decode(xml), part);
+      const xml = text(z, 'word/document.xml');
+      const ids = (tag) => [...xml.matchAll(new RegExp(`<w:${tag} w:id="(\\d+)"/>`, 'g'))].map((m) => m[1]).sort().join('');
+      assert.deepEqual([ids('commentRangeStart'), ids('commentRangeEnd'), ids('commentReference')], ['012345', '012345', '012345'], 'each opened and closed once');
+      assert.equal([...text(z, 'word/comments.xml').matchAll(/<w:comment /g)].length, 6);
+      assert.match(text(z, 'word/commentsExtended.xml'), /w15:paraId="10000001" w15:paraIdParent="10000000" w15:done="0"/);
+
+      const back = await docxToIR(file, { comments: true });
+      assert.equal(back.skipped.size, 0);
+      const plain = (c) => ({ author: c.author.name ?? c.author, text: c.text, time: Math.floor(c.time / 1000) * 1000 });
+      const said = (list) => list.map((c) => ({ ...plain(c), resolved: c.resolved, replies: c.replies.map(plain) }));
+      assert.deepEqual(said(back.comments), said(threads.slice(0, 4)));
+      const known = new Map(back.comments.map((c, i) => [c.id, threads[i].id]));
+      const again = new WgEditor();
+      again.load('x', 0);
+      importIR(viewFor(again), back.ir, { replace: true });
+      const spots = (e) => documentIR(new ModelIndex(e), { comments: true }).flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]))
+        .map((b) => b.inlines.map((r) => [r.text, r.attrs?.comment?.split(' ').map((id) => known.get(id) ?? id).filter((id) => id !== 'unknown').join(' ') ?? '']));
+      assert.deepEqual(spots(again), spots(ed));
+
+      for (const other of [irToHtmlDocument(documentIR(new ModelIndex(ed))), irToMarkdown(documentIR(new ModelIndex(ed)))]) assert.doesNotMatch(other, /comment|unknown|two lines/);
+      const none = unzipStore(irToDocx(ir));
+      assert.ok(!none.has('word/comments.xml') && !/comment/i.test(text(none, 'word/document.xml')), 'an anchor alone is no comment');
     });
 
     test('answering the changes in a Word file leaves what Word leaves', async () => {

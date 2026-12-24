@@ -45,6 +45,42 @@ describe('source detection', () => {
   });
 });
 
+describe('hostile clipboard HTML', () => {
+  const nothing = () => ({ nodeType: 1, nodeName: 'BODY', childNodes: [], getAttribute: () => null });
+  for (const [what, html] of [
+    ['style tags that nothing closes', '<style>'.repeat(60000)],
+    ['style tags cut short', '<style '.repeat(60000)],
+    ['a stylesheet without a rule', `<style>${'a'.repeat(100000)}</style>`],
+    ['comments that nothing closes', `<style>${'/*'.repeat(400000)}</style>`],
+    ['meta tags cut short', '<meta '.repeat(60000)],
+  ]) {
+    test(`${what} do not hold up the page`, () => {
+      const t0 = performance.now();
+      parseClipboardHtml(html, nothing);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 1000, `${Math.round(ms)} ms`);
+    });
+  }
+  test('a stylesheet with broken parts still says what its whole rules say', () => {
+    const css = '<!-- /* a */ @media screen{ .a, p.b {color:red} } .c{color:blue;} {} .d{ .a{font-weight:bold} .e{color:green';
+    const ir = parse(`<style>${css}</style><p class="a">a</p><p class="b">b</p><p class="c">c</p><p class="e">e</p>`);
+    assert.deepEqual(shape(ir).map((b) => b[2][0]), [['a', BOLD, { color: 'red' }], ['b', 0, { color: 'red' }], ['c', 0, { color: 'blue' }], ['e', 0, null]]);
+  });
+});
+
+describe('code from a web page', () => {
+  const look = 'font-family: Menlo, monospace; white-space: pre; background-color: #fff';
+  const texts = (html) => parse(html).map((b) => b.inlines.map((r) => r.text).join(''));
+  test('a line of coloured words is one line, with the text between them', () => {
+    const line = (html) => `<div class="cm-line" style="${look}">${html}</div>`;
+    assert.deepEqual(texts(line('<span>const</span> <span>x</span> = <b>1</b>') + line('<span>let</span> y')), ['const x = 1', 'let y']);
+  });
+  test('line breaks in the text and lines deeper down stay apart', () => {
+    assert.deepEqual(texts(`<div style="${look}">a<br>b <i>c</i><br>d</div>`), [`a${SB}b c${SB}d`]);
+    assert.deepEqual(texts(`<div style="${look}"><div><div>a <span>b</span></div><div>c</div></div></div>`), ['a b', 'c']);
+  });
+});
+
 describe('Microsoft Word clipboard HTML', () => {
   const ir = parse(fixture('word-mixed.html'));
   const s = shape(ir);
@@ -444,6 +480,26 @@ for (const { name, WgEditor } of backends) {
       ed.load('a\n\nb', 0);
       pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), [{ kind: H2, inlines: [{ text: 'Head', marks: 0 }] }]);
       assert.deepEqual(leaves(ed), [[P, 'a', null], [H2, 'Head', null], [P, 'b', null]]);
+    });
+
+    test('the first of several paragraphs pasted into an empty bullet, heading or quote stays in it', () => {
+      const para = (text) => ({ kind: P, inlines: [{ text, marks: 0 }], attrs: { align: 'center' } });
+      for (const [kind, attrs] of [[BULLET, { indent: '1' }], [ORDERED, null], [TASK, { checked: 'true' }], [2, null], [QUOTE, null]]) {
+        const ed = new WgEditor();
+        ed.load('a\n\nb', 0);
+        ed.setBlockKind(at(ed, 1), at(ed, 1), kind, 1, 0);
+        for (const [key, value] of Object.entries(attrs ?? {})) ed.setBlockAttr(at(ed, 1), at(ed, 1), key, value, 1, 0);
+        if (kind === ORDERED) ed.setBlockAttr(at(ed, 1), at(ed, 1), 'start', '4', 1, 0);
+        pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), [para('one'), para('two'), para('three')]);
+        assert.deepEqual(leaves(ed), [[P, 'a', null], [kind, 'one', attrs], [P, 'two', { align: 'center' }], [P, 'three', { align: 'center' }], [P, 'b', null]]);
+        if (kind === ORDERED) assert.deepEqual(ed.blocks(0, 4).map((b) => b.attrs?.start), [undefined, '4', undefined, undefined]);
+        // What has a kind of its own still brings it.
+        const own = new WgEditor();
+        own.load('', 0);
+        own.setBlockKind(at(own, 0), at(own, 0), kind, 1, 0);
+        pasteIR(ctxFor(own), at(own, 0), at(own, 0), [{ kind: 1, inlines: [{ text: 'title', marks: 0 }] }, para('two')]);
+        assert.deepEqual(leaves(own).map((l) => l[0]), [1, P]);
+      }
     });
 
     test('a fragment pasted mid-line keeps the line\'s kind', () => {

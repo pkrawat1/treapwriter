@@ -19,10 +19,13 @@ import {
 } from '../clipboard-ir.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { newSuggestionId } from '../dom/suggest.js';
+import { commentIds, MAX_IDS } from '../dom/comments-core.js';
 import { importedAuthor } from '../colors.js';
 import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
+import { ommlToLatex, ommlToLine } from './docx-math.js';
+import { readComments, COMMENT_PARTS } from './docx-comments.js';
 
 export const MAX_DOCX_BYTES = 100 * 1024 * 1024;
 const MAX_PART_BYTES = 48 * 1024 * 1024;
@@ -208,7 +211,10 @@ class Styles {
     if (!chain.length && id) info.kind = kindOfStyle(id);
     for (const s of chain) {
       const own = s.attrs.styleId;
-      info.kind = kindOfStyle(valOf(s, 'name') ?? own) ?? info.kind;
+      const name = valOf(s, 'name') ?? own;
+      info.kind = kindOfStyle(name) ?? info.kind;
+      // As docx.js names the style of a block in a language.
+      if (info.kind === CODE) info.lang = /^Code \((.+)\)$/.exec(name)?.[1] ?? info.lang;
       const props = readParaProps(child(s, 'pPr'));
       if (props.numId !== undefined) props.numStyle = own;
       Object.assign(info.para, props);
@@ -336,7 +342,7 @@ function fieldBalance(node) {
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, own, byMac, authorId }) {
+  constructor(doc, { styles, numbering, rels, notes, own, byMac, authorId, comments }) {
     this.styles = styles;
     this.numbering = numbering;
     this.rels = rels;
@@ -345,6 +351,8 @@ class Importer {
     this.byMac = byMac;
     this.skipped = new Map();
     this.pictures = [];
+    // The blocks made of an equation.
+    this.formulas = new WeakSet();
     this.fields = [];
     this.fieldsPaired = fieldBalance(doc) === 0;
     this.textWidth = this._textWidth(doc);
@@ -359,6 +367,19 @@ class Importer {
     this.within = {};
     // The last number of each level of a list written as text.
     this.typed = [];
+    // The thread of each comment by its w:id, or null to count them only.
+    this.comments = comments;
+    // The comments whose range is open, those that wait for a word to be on,
+    // and those that are on some text.
+    this.open = new Map();
+    this.waiting = new Set();
+    this.placed = new Set();
+    // The notes of the file by kind and id, those referred to so far, and the
+    // one being read.
+    this.notes = notes;
+    this.noted = new Map();
+    this.noteNumber = 0;
+    this.note = null;
   }
 
   skip(what, n = 1) {
@@ -405,11 +426,52 @@ class Importer {
     return props?.kids.find((el) => CHANGES[el.name] === op);
   }
 
-  // Whether `el` says which move the changes after it are part of.
-  _moveMark(el) {
-    const m = /^move(?:From|To)Range(Start|End)$/.exec(el.name);
-    if (m) this.move = m[1] === 'Start' ? el.attrs.name ?? null : null;
-    return m !== null;
+  // A mark between other content: where a move or the range of a comment
+  // starts or ends.
+  _mark(el) {
+    const m = /^(comment|move(?:From|To))Range(Start|End)$/.exec(el.name);
+    if (!m) return;
+    const starts = m[2] === 'Start';
+    if (m[1] !== 'comment') this.move = starts ? el.attrs.name ?? null : null;
+    else if (!starts) this.open.delete(el.attrs.id);
+    else if (this.comments?.has(el.attrs.id)) this.open.set(el.attrs.id, this.comments.get(el.attrs.id));
+  }
+
+  // --- comments
+
+  // The mark that follows a comment's range. A comment on a picture or at a
+  // caret has no text of its own: it goes on the word before, or else on the
+  // next one there is.
+  _reference(id, at) {
+    const thread = this.comments?.get(id);
+    if (!thread) {
+      this.skip('comments');
+      return;
+    }
+    this.open.delete(id);
+    if (this.placed.has(thread)) return;
+    const { inlines } = at.parts.at(-1);
+    const run = inlines?.at(-1);
+    const word = /\S+\s*$/.exec(run?.text ?? '');
+    if (!word) {
+      this.waiting.add(thread);
+      return;
+    }
+    if (word.index) {
+      inlines.push({ ...run, text: word[0] });
+      run.text = run.text.slice(0, word.index);
+    }
+    const last = inlines.at(-1);
+    last.attrs = this._commented(last.attrs, [thread]);
+  }
+
+  // `attrs` with the ids of `threads` added to its comments. A run has room
+  // for so many.
+  _commented(attrs, threads) {
+    if (!threads.length) return attrs;
+    const ids = [...new Set([...commentIds(attrs?.comment), ...threads])].slice(0, MAX_IDS);
+    for (const id of ids) this.placed.add(id);
+    return { ...attrs, comment: ids.join(' ') };
   }
 
   // --- blocks
@@ -421,6 +483,48 @@ class Importer {
     this._flow(container, flow);
     this._numberLists(flow.out);
     return flow.out;
+  }
+
+  // Every note that was referred to, as blocks to go after the text. There is
+  // no foot of a page here to have them at.
+  noteBlocks() {
+    const out = [];
+    const { rels } = this;
+    // A note can refer to another, which then comes after those before it.
+    for (const [el, note] of this.noted) {
+      this.note = note;
+      this.rels = note.rels;
+      this.fields = [];
+      this.fieldsPaired = fieldBalance(el) === 0;
+      this.typed = [];
+      this.change = null;
+      // What the text left open does not go on in here.
+      this.open.clear();
+      this.waiting.clear();
+      out.push(...this.blocks(el));
+    }
+    this.note = null;
+    this.rels = rels;
+    return out;
+  }
+
+  // Footnotes and endnotes share their numbers, as they end up in one place.
+  _noteReference(el, at, props) {
+    if (props.hidden || this._inFieldCode()) return;
+    const found = this.notes?.get(`${el.name.replace('Reference', '')} ${el.attrs.id}`);
+    if (!found) {
+      this.skip('footnotes');
+      return;
+    }
+    // A mark of the author's own is text beside the reference and in the note.
+    const custom = ['1', 'true', 'on'].includes(el.attrs.customMarkFollows);
+    let note = this.noted.get(found.el);
+    if (!note) {
+      this.skip('notes');
+      const number = custom ? 0 : ++this.noteNumber;
+      this.noted.set(found.el, (note = { number, rels: found.rels }));
+    }
+    if (!custom && note.number) this._text(String(note.number), at, { ...props, script: MARK_SUP });
   }
 
   _put(block, flow) {
@@ -437,9 +541,9 @@ class Importer {
       else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
       else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
       else if (el.name === 'altChunk') this.skip('embedded');
-      else if (el.name === 'oMathPara' || el.name === 'oMath') this.skip('equations');
+      else if (el.name === 'oMathPara' || el.name === 'oMath') this._paragraph({ name: 'p', attrs: {}, kids: [el] }, flow);
       else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) this._flow(el, flow);
-      else this._moveMark(el);
+      else this._mark(el);
     }
   }
 
@@ -456,6 +560,9 @@ class Importer {
     const at = {
       base: isText ? style.run : {},
       parts: [{ inlines: [] }],
+      // An equation in a line of its own is a formula here, whatever Word says
+      // of it, and one among words is text like them.
+      display: isText && (para.numId ?? '0') === '0' && onlyEquations(p),
     };
     this._inline(p, at);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
@@ -475,24 +582,30 @@ class Importer {
     const align = alignOf(para, this.byMac);
     if (align) attrs.align = align;
     if (para.bidi) attrs.dir = 'rtl';
+    if (kind === CODE && style.lang) attrs.lang = style.lang;
     if (list) attrs.indent = list.level ? String(list.level) : undefined;
     // Quotes and code are set in by their style, which ours are as well.
     else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
     Object.assign(attrs, this._spacing(para, direct, style, isText && !list));
 
-    if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
-    const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
+    if (at.parts.length > 1) for (const x of at.parts) if (x.inlines) trimBreaks(x.inlines);
+    const parts = at.parts.filter((x, i) => !x.inlines || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
     const made = [];
     for (const part of parts) {
-      if (part.picture) {
-        const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
-        const clean = cleanBlockAttrs(attrs, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
+      if (!part.inlines) {
+        const block = { kind: PARAGRAPH, inlines: [] };
+        if (part.picture) block.picture = part.picture;
+        else {
+          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0 });
+          this.formulas.add(block);
+        }
+        const clean = cleanBlockAttrs({ ...attrs, ...(part.align !== undefined && { align: part.align }) }, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
         this._put(block, flow);
-        // The file has no break on either side of the picture. One goes with
-        // it, and the other is suggested with it.
+        // The file has no break on either side of it. One goes with the block,
+        // and the other is suggested with it.
         if (part.sug && made.length) {
           const { ins, del } = part.sug;
           flow.next = { ...(ins && { split: ins }), ...(del && { join: del }) };
@@ -519,15 +632,21 @@ class Importer {
       made.push(block);
     }
     this._paragraphMark(child(pPr, 'rPr'), made, flow);
-    // An empty line that only a picture went into was there before it. As when
-    // one is put in here, the line stays below, suggested to go.
+    // An empty line that only a picture or an equation went into was there
+    // before it. As when one is put in here, the line stays below, suggested
+    // to go.
     const came = made.at(-1)?.sug?.ins;
-    if (came && made.every((b) => b.picture && b.sug?.ins) && !this._changeIn(child(pPr, 'rPr'), 'ins')) {
+    if (came && made.every((b) => this._isAtom(b) && b.sug?.ins) && !this._changeIn(child(pPr, 'rPr'), 'ins')) {
       const block = { kind, inlines: [], sug: { join: came } };
       const clean = cleanBlockAttrs(attrs, PARA_ATTRS);
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+  }
+
+  // Whether nothing but its block says what is suggested about `b`.
+  _isAtom(b) {
+    return Boolean(b?.picture) || this.formulas.has(b);
   }
 
   // TextEdit, Pages and textutil write a list as text: a tab, the marker,
@@ -569,7 +688,7 @@ class Importer {
     });
     if (!ins && !del) this.change = null;
     flow.next = null;
-    const all = (op) => made.every((b) => (b.picture ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
+    const all = (op) => made.every((b) => (this._isAtom(b) ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
     if (ins) {
       if (all('ins') && !made[0]?.sug?.split) for (const b of made) b.sug = { ins, ...b.sug };
       else {
@@ -579,7 +698,7 @@ class Importer {
     }
     if (!del) return;
     const last = made.at(-1);
-    if (last?.picture) {
+    if (this._isAtom(last)) {
       if (ins) flow.next = { ...flow.next, join: del };
       return;
     }
@@ -650,6 +769,7 @@ class Importer {
         if (el.name === 'tr') rows.push(el);
         else if (el.name === 'sdt') gather(child(el, 'sdtContent') ?? { kids: [] });
         else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) gather(el);
+        else this._mark(el);
       }
     };
     gather(tbl);
@@ -760,12 +880,13 @@ class Importer {
         this._inline(el, { ...at, link: safeLink(link) ?? at.link });
       } else if (el.name === 'sdt') this._inline(child(el, 'sdtContent') ?? { kids: [] }, at);
       else if (el.name === 'AlternateContent') this._inline(choiceOf(el), at);
-      else if (el.name === 'oMath' || el.name === 'oMathPara') this.skip('equations');
+      else if (el.name === 'oMath') this._equation(el, at);
+      else if (el.name === 'oMathPara') this._equations(el, at);
       else if (CHANGES[el.name]) {
         const value = this._suggestion(el);
         this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
       } else if (TRANSPARENT.has(el.name)) this._inline(el, at);
-      else this._moveMark(el);
+      else this._mark(el);
     }
   }
 
@@ -831,10 +952,14 @@ class Importer {
           break;
         case 'footnoteReference':
         case 'endnoteReference':
-          this.skip('footnotes');
+          this._noteReference(el, at, props);
+          break;
+        case 'footnoteRef':
+        case 'endnoteRef':
+          if (this.note?.number) this._text(String(this.note.number), at, { ...props, script: MARK_SUP });
           break;
         case 'commentReference':
-          this.skip('comments');
+          this._reference(el.attrs.id, at);
           break;
         case 'drawing':
         case 'pict':
@@ -852,6 +977,49 @@ class Importer {
         default:
       }
     }
+  }
+
+  // An equation in a line of text, or the only thing in it.
+  _equation(oMath, at) {
+    if (at.display) {
+      this._formula(oMath, at);
+      return;
+    }
+    const props = this._runProps(null, at.base);
+    for (const [text, script] of ommlToLine(oMath)) this._text(text, at, script ? { ...props, script } : props);
+    this.skip('equations');
+  }
+
+  // Equations that Word sets apart from the text around them.
+  _equations(para, at) {
+    // Word centres them unless told otherwise.
+    const jc = valOf(child(para, 'oMathParaPr'), 'jc') ?? 'center';
+    // Ours has the paragraph say it, which can say more.
+    const align = this.own ? undefined : jc === 'left' ? null : jc === 'right' ? 'right' : 'center';
+    const read = (node, sug) => {
+      for (const el of node.kids) {
+        if (el.name === 'oMath') this._formula(el, { ...at, sug }, align);
+        else if (CHANGES[el.name]) {
+          const value = this._suggestion(el);
+          read(el, value ? { ...sug, [CHANGES[el.name]]: value } : sug);
+        }
+      }
+    };
+    read(para, at.sug);
+  }
+
+  _formula(oMath, at, align) {
+    // Word tracks a change to an equation on each run in it.
+    const changes = runChanges(oMath);
+    const op = changes[0] && CHANGES[changes[0].name];
+    const whole = op && changes.every((el) => el && CHANGES[el.name] === op);
+    const value = whole ? this._suggestion(changes[0]) : null;
+    const sug = value ? { ...at.sug, [op]: value } : at.sug;
+    if (!whole && changes.some(Boolean)) this.skip('changes');
+    const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
+    if (simplified) this.skip('equations');
+    for (const formula of formulas) at.parts.push({ formula, align, sug });
+    if (!sug) this.change = null;
   }
 
   _symbol(el, say) {
@@ -919,8 +1087,15 @@ class Importer {
     const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size), ...at.sug }, true);
     if (!at.sug) this.change = null;
     let last = at.parts.at(-1);
-    if (last.picture) at.parts.push((last = { inlines: [] }));
-    pushInline(last.inlines, text, marks, attrs);
+    if (!last.inlines) at.parts.push((last = { inlines: [] }));
+    const push = (s, threads) => pushInline(last.inlines, s, marks, this._commented(attrs, threads));
+    const open = [...this.open.values()];
+    const word = this.waiting.size ? /^\s*\S+/.exec(text)?.[0].length ?? 0 : 0;
+    if (word) {
+      push(text.slice(0, word), [...open, ...this.waiting]);
+      this.waiting.clear();
+    }
+    push(text.slice(word), open);
   }
 
   // --- pictures
@@ -992,6 +1167,27 @@ function trimBreaks(inlines) {
 
 function closeSpan({ cell, rs }) {
   if (rs > 1) cell.attrs = { ...cell.attrs, rowspan: String(rs) };
+}
+
+// For each run of an equation the change it is part of, if any.
+function runChanges(node, within = null, out = []) {
+  for (const el of node.kids) {
+    if (!el.kids) continue;
+    if (el.name === 'r') out.push(el.kids.find((k) => CHANGES[k.name]) ?? within);
+    else runChanges(el, CHANGES[el.name] ? el : within, out);
+  }
+  return out;
+}
+
+// Whether a paragraph has equations in it and nothing else to see.
+function onlyEquations(p) {
+  let found = false;
+  const plain = (node) => node.kids.every((el) => {
+    if (el.name === 'oMath' || el.name === 'oMathPara') return (found = true);
+    if (el.name === 't') return !/\S/.test(el.kids.join(''));
+    return !['drawing', 'pict', 'object', 'sym', 'footnoteReference', 'endnoteReference'].includes(el.name) && (!el.kids || plain(el));
+  });
+  return plain(p) && found;
 }
 
 const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs && !b.sug;
@@ -1129,7 +1325,32 @@ async function countMargins(zip, doc, rels) {
 
 const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
 
-async function readDocx(bytes, { uploadImage, authorId }) {
+// The program that wrote the file, as it names itself.
+const writtenBy = async (zip) => descendants(await readPart(zip, 'docProps/app.xml').catch(() => null), 'Application')[0]?.kids.join('') ?? '';
+
+// The footnotes and endnotes of the file under "footnote 2", each with the
+// relationships of the part it is in.
+async function loadNotes(zip, rels) {
+  const notes = new Map();
+  for (const kind of ['footnote', 'endnote']) {
+    const part = targetOf(rels, `${kind}s`);
+    const root = await readPart(zip, part).catch(() => null);
+    if (!root) continue;
+    const folder = part.slice(0, part.lastIndexOf('/') + 1);
+    const own = readRels(await readPart(zip, `${folder}_rels/${part.slice(folder.length)}.rels`).catch(() => null), folder);
+    for (const el of children(child(root, `${kind}s`), kind)) notes.set(`${kind} ${el.attrs.id}`, { el, rels: own });
+  }
+  return notes;
+}
+
+async function loadComments(zip, rels) {
+  const parts = {};
+  // Without the first there are none, and the others only add to it.
+  for (const [name] of COMMENT_PARTS) parts[name] = await readPart(zip, targetOf(rels, name)).catch(() => null);
+  return readComments(parts, { onTheClock: /^Microsoft\b.*\bWord\b/.test(await writtenBy(zip)) });
+}
+
+async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const zip = new ZipReader(bytes);
   const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
@@ -1146,25 +1367,33 @@ async function readDocx(bytes, { uploadImage, authorId }) {
   const meta = await readPart(zip, 'docProps/meta.xml').catch(() => null);
   const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');
 
-  const importer = new Importer(body, { styles, numbering, rels, own, byMac, authorId });
+  const comments = wanted ? await loadComments(zip, rels) : null;
+  const importer = new Importer(body, {
+    styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, authorId, comments: comments?.byId,
+  });
   let blocks = importer.blocks(body);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
+  blocks.push(...importer.noteBlocks());
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);
   const margins = await countMargins(zip, body, rels);
   if (margins) importer.skip('margins', margins);
-  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped };
+  const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
+  if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
+  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped, comments: threads };
 }
 
-// The bytes of a .docx to { ir, skipped }, `skipped` being a Map from what
-// was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
+// The bytes of a .docx to { ir, skipped, comments }, `skipped` being a Map from
+// what was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go
 // into the document as data URLs. `authorId(name)` says whose id a tracked
-// change gets, or null for one made up for that name. Throws a DocxError for
-// a file it cannot read.
-export async function docxToIR(bytes, { uploadImage = null, authorId = null } = {}) {
+// change gets, or null for one made up for that name. With `comments` set, runs
+// have the ids of the threads that come back under that name, as readComments
+// (docx-comments.js) gives them; without, comments are left out and counted.
+// Throws a DocxError for a file it cannot read.
+export async function docxToIR(bytes, { uploadImage = null, authorId = null, comments = false } = {}) {
   if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   // Word keeps a document with a password in the container of its old .doc, so
   // from here the two are the same.
@@ -1172,7 +1401,7 @@ export async function docxToIR(bytes, { uploadImage = null, authorId = null } = 
   if (!bytes.length) throw new DocxError('an empty file', { why: 'empty' });
   if (!(bytes[0] === 0x50 && bytes[1] === 0x4b)) throw new DocxError('not a ZIP file', { why: 'notWord' });
   try {
-    return await readDocx(bytes, { uploadImage, authorId });
+    return await readDocx(bytes, { uploadImage, authorId, comments });
   } catch (err) {
     if (err instanceof ZipError || err instanceof XmlError) throw new DocxError(err.message, { cause: err });
     throw err;

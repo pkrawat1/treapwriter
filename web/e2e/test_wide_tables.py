@@ -189,5 +189,22 @@ def a_table_that_left_the_window_of_a_long_document_keeps_its_place(ed):
     eq(scrolled(ed), 170)
 
 
+@test
+def a_table_that_comes_while_the_editor_is_hidden_fits_once_it_shows(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    ed.open()
+    show = lambda on: ed.js(f"""new Promise((done) => {{
+      wg.view.scroller.style.display = '{'' if on else 'none'}';
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done)));
+    }})""")
+    show(False)
+    ed.js("""() => {
+      wg.view.setCaret(wg.view.leaves[0].start);
+      wg.view.insertTable(3, 9);
+    }""")
+    show(True)
+    eq(ed.js(f"{TABLE}.classList.contains('wg-table-wide')"), True)
+
+
 if __name__ == '__main__':
     run()

@@ -3,13 +3,15 @@
 // see table-model.js for the same "pure data in, pure data out" convention.
 //
 // Grammar: \frac{A}{B}, \sqrt{A}, X^{A}/X^c, X_{A}/X_c, \name (SYMBOLS
-// lookup; unknown -> literal text), {...} transparent grouping, everything
-// else is a contiguous text run. ^/_ bind to whatever node was most
+// lookup; unknown -> literal text), {...} transparent grouping, \{ \} \_ \$
+// \% \& \# for those characters themselves, everything else is a contiguous
+// text run. ^/_ bind to whatever node was most
 // recently pushed into the sequence currently being built (an empty text
 // node if nothing precedes) -- popping and rewrapping it as the sup/sub's
 // base is what makes a_{ij}^{2} nest sup(sub(...)) instead of producing two
 // siblings: the sup sees the just-built sub node as "the immediately
-// preceding node", not the original `a`.
+// preceding node", not the original `a`. {}^3 has an empty base wherever it
+// is, which is how a script goes in front of what it belongs to.
 //
 // Every syntax error (unterminated group/frac/sqrt, dangling ^/_, a stray
 // unmatched '}', depth cap exceeded) throws a ParseError, caught ONLY at
@@ -34,6 +36,8 @@ export const SYMBOLS = {
   leq: '≤', geq: '≥', neq: '≠', rightarrow: '→',
 };
 
+const ESCAPED = '{}_$%&#';
+
 function isAsciiLetter(ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
 }
@@ -43,7 +47,7 @@ function isAsciiLetter(ch) {
 // input like '\fractional' must not be mistaken for '\frac' + stray text
 // 'ional') and for SYMBOLS lookups ('\etax' is not '\eta' + text 'x').
 // Returns the name and advances past it; if no letters follow at all (a
-// stray '\' right before '{', a digit, whitespace, or end of input),
+// stray '\' right before a digit, whitespace, or end of input),
 // advances past just the backslash and returns null so the caller treats
 // it as one literal '\' character rather than a hard parse error -- this
 // keeps the parser total over arbitrary/fuzzed input instead of failing
@@ -117,7 +121,10 @@ function parseSequence(state, depth) {
 
     if (ch === '{') {
       flush();
-      for (const n of parseGroup(state, depth)) nodes.push(n);
+      const group = parseGroup(state, depth);
+      const next = state.src[state.pos];
+      if (!group.length && (next === '^' || next === '_')) group.push({ t: 'text', s: '' });
+      for (const n of group) nodes.push(n);
       continue;
     }
 
@@ -131,6 +138,12 @@ function parseSequence(state, depth) {
     }
 
     if (ch === '\\') {
+      const next = state.src[state.pos + 1];
+      if (next !== undefined && ESCAPED.includes(next)) {
+        text += next;
+        state.pos += 2;
+        continue;
+      }
       const name = readCommandName(state);
       if (name === null) { text += '\\'; continue; }
       if (name === 'frac') { flush(); nodes.push(parseFrac(state, depth)); continue; }

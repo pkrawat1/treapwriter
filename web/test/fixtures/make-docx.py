@@ -144,3 +144,103 @@ changes = ''.join([
     p('Last'),
 ])
 write('word-tracked-changes.docx', changes)
+
+MS = 'http://schemas.microsoft.com/office'
+CNS = (f'{NS} xmlns:w14="{MS}/word/2010/wordml" xmlns:w15="{MS}/word/2012/wordml" xmlns:w16cid="{MS}/word/2016/wordml/cid" '
+       f'xmlns:w16cex="{MS}/word/2018/wordml/cex" mc:Ignorable="w14 w15 w16cid w16cex"')
+
+
+def comment(cid, author, date, lines, paras):
+    body = ''
+    for i, (line, para) in enumerate(zip(lines, paras)):
+        ref = '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r>' if i == 0 else ''
+        body += f'<w:p w14:paraId="{para}" w14:textId="77777777" w:rsidR="00A77B3E" w:rsidRDefault="00A77B3E"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr>{ref}<w:r><w:t>{line}</w:t></w:r></w:p>'
+    return f'<w:comment w:id="{cid}" w:author="{author}" w:date="{date}" w:initials="{author[0]}">{body}</w:comment>'
+
+
+def ranges(kind, *ids):
+    if kind == 'Start':
+        return ''.join(f'<w:commentRangeStart w:id="{i}"/>' for i in ids)
+    return ''.join(f'<w:commentRangeEnd w:id="{i}"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="{i}"/></w:r>' for i in ids)
+
+
+def r(text):
+    return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+commented = ''.join([
+    f'<w:p>{r("The ")}{ranges("Start", 0, 1)}{r("quick ")}{ranges("Start", 2)}{r("brown")}{ranges("End", 0, 1)}{r(" fox")}{ranges("End", 2)}{r(" jumps.")}</w:p>',
+    f'<w:p>{r("From ")}{ranges("Start", 3)}{r("here")}</w:p>',
+    f'<w:p>{r("to here")}{ranges("End", 3)}{r(" and on.")}</w:p>',
+    f'<w:p>{ranges("Start", 4)}{PICTURE.format("r:embed=" + chr(34) + "rId22" + chr(34))}{ranges("End", 4)}</w:p>',
+    p('A caption'),
+    f'<w:p>{r("At a caret")}{ranges("End", 5)}</w:p>',
+])
+COMMENTS = ''.join([
+    # As Word 365 keeps them: the time on the author's clock, with a Z.
+    comment(0, 'Ada Lovelace', '2026-02-03T09:35:00Z', ['Which fox?', 'There are two.'], ['1A000001', '1A000002']),
+    comment(1, 'Grace', '2026-02-03T10:00:00Z', ['The brown one &amp; only'], ['1A000003']),
+    comment(2, 'Grace', '2026-02-03T11:00:00Z', ['Overlapping'], ['1A000004']),
+    comment(3, 'Ada Lovelace', '2026-02-04T11:00:00Z', ['Settled'], ['1A000005']),
+    comment(4, 'Grace', '2026-02-05T11:00:00Z', ['On the picture'], ['1A000006']),
+    comment(5, 'Grace', '2026-02-06T11:00:00Z', ['Nowhere in particular'], ['1A000007']),
+])
+EXTENDED = ''.join(f'<w15:commentEx w15:paraId="1A00000{n}"{parent} w15:done="{done}"/>' for n, parent, done in [
+    (2, '', 0), (3, ' w15:paraIdParent="1A000002"', 0), (4, '', 0), (5, '', 1), (6, '', 0), (7, '', 0)])
+write('word-comments.docx', commented, [
+    ('rId22', 'image', 'media/image1.png', False), ('rId30', 'comments', 'comments.xml', False),
+    ('rId31', f'{MS}/2011/relationships/commentsExtended', 'commentsExtended.xml', False),
+    ('rId32', f'{MS}/2016/09/relationships/commentsIds', 'commentsIds.xml', False),
+    ('rId33', f'{MS}/2018/08/relationships/commentsExtensible', 'commentsExtensible.xml', False),
+], [
+    ('word/media/image1.png', PNG),
+    ('docProps/app.xml', f'{DECL}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Office Word</Application></Properties>'),
+    ('word/comments.xml', f'{DECL}<w:comments {CNS}>{COMMENTS}</w:comments>'),
+    ('word/commentsExtended.xml', f'{DECL}<w15:commentsEx {CNS}>{EXTENDED}</w15:commentsEx>'),
+    ('word/commentsIds.xml', f'{DECL}<w16cid:commentsIds {CNS}><w16cid:commentId w16cid:paraId="1A000002" w16cid:durableId="2B000001"/></w16cid:commentsIds>'),
+    ('word/commentsExtensible.xml', f'{DECL}<w16cex:commentsExtensible {CNS}><w16cex:commentExtensible w16cex:durableId="2B000001" w16cex:dateUtc="2026-02-03T04:05:00Z"/></w16cex:commentsExtensible>'),
+])
+
+
+# As Word writes notes: two separators nothing refers to, then the notes, each
+# beginning with its own number.
+def note(kind, nid, first, more='', mark=None):
+    style = f'{kind.capitalize()}Text'
+    number = f'<w:r><w:rPr><w:rStyle w:val="{kind.capitalize()}Reference"/></w:rPr>{mark or f"<w:{kind}Ref/>"}</w:r>'
+    return (f'<w:{kind} w:id="{nid}"><w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{number}{first}</w:p>{more}</w:{kind}>')
+
+
+def notes(kind, items):
+    line = lambda nid, t, el: f'<w:{kind} w:type="{t}" w:id="{nid}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:{el}/></w:r></w:p></w:{kind}>'
+    return f'{DECL}<w:{kind}s {NS}>{line(-1, "separator", "separator")}{line(0, "continuationSeparator", "continuationSeparator")}{items}</w:{kind}s>'
+
+
+def ref(kind, nid, custom=''):
+    mark = f'<w:t>{custom}</w:t>' if custom else ''
+    follows = ' w:customMarkFollows="1"' if custom else ''
+    return f'<w:r><w:rPr><w:rStyle w:val="{kind.capitalize()}Reference"/></w:rPr><w:{kind}Reference{follows} w:id="{nid}"/>{mark}</w:r>'
+
+
+NOTE_STYLES = ''.join(
+    f'<w:style w:type="paragraph" w:styleId="{k}Text"><w:name w:val="{k.lower()} text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>'
+    f'<w:style w:type="character" w:styleId="{k}Reference"><w:name w:val="{k.lower()} reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
+    for k in ('Footnote', 'Endnote'))
+STYLES = STYLES.replace('</w:styles>', f'{NOTE_STYLES}</w:styles>')
+CELL = f'<w:p>{r("Ants")}{ref("footnote", 2)}</w:p>'
+noted = ''.join([
+    f'<w:p>{r("Bees dance")}{ref("footnote", 1)}{r(" to talk")}{ref("endnote", 1)}{r(".")}</w:p>',
+    f'<w:p>{r("Wasps do not")}{ref("footnote", 3, "*")}{r(".")}</w:p>',
+    f'<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{tc(CELL, 3000)}</w:tr></w:tbl>',
+    p('The end'),
+])
+write('word-footnotes.docx', noted, [
+    ('rId20', 'footnotes', 'footnotes.xml', False), ('rId21', 'endnotes', 'endnotes.xml', False),
+], [
+    ('word/footnotes.xml', notes('footnote', ''.join([
+        note('footnote', 1, r(' See ') + f'<w:hyperlink r:id="rId1">{r("Frisch")}</w:hyperlink>' + r('.'), p('Chapter two.', 'FootnoteText')),
+        note('footnote', 2, r(' Some species.')),
+        note('footnote', 3, r(' Mostly.'), mark='<w:t>*</w:t>'),
+    ]))),
+    ('word/_rels/footnotes.xml.rels', rels([('rId1', 'hyperlink', 'https://example.com/frisch', ' TargetMode="External"')])),
+    ('word/endnotes.xml', notes('endnote', note('endnote', 1, r(' At the back.')))),
+])

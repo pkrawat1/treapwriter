@@ -14,8 +14,8 @@ class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 128
     daemon_threads = True
 
-    # http.server also looks up the host's name here. Where no name server
-    # answers, that takes longer than run.sh waits for the port.
+    # http.server looks up its own host name here, which nothing uses and which
+    # takes half a minute on a computer whose name service does not answer.
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]

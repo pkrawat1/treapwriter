@@ -10,8 +10,8 @@ import { markAttrValid } from '../format-attrs.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 
 export const COMMENT_KEY = 'comment';
-const MAX_IDS = 8;
-const TEXT_MAX = 4000;
+export const MAX_IDS = 8;
+export const TEXT_MAX = 4000;
 const NAME_MAX = 80;
 // UTF-16 units of JSON in one op. wordgard-server refuses one of over 64 KiB,
 // and a unit takes at most 3 bytes.

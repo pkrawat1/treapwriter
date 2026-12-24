@@ -119,10 +119,14 @@ export class DomView {
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
 
     // What the host had on the root, for destroy to put back.
-    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex'].map((name) => [name, root.getAttribute(name)]);
+    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex', 'dir'].map((name) => [name, root.getAttribute(name)]);
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.spellcheck = true;
+    // A block or table that runs right to left says so itself. From a page
+    // that does, the others would take the order of their columns and the side
+    // of their bullets, unlike what peers see and the arrow keys go by.
+    root.dir = 'ltr';
     root.classList.add('wg-dom');
     this._applyReadOnly();
 
@@ -706,7 +710,7 @@ export class DomView {
       if (cell) cell.text = (t.grid[r]?.[c]?.leaves ?? []).map((l) => l.text).join('\n');
     }));
     const here = t.here ?? { r: 0, c: 0 };
-    const before = { ...this.sel };
+    const before = this._selBefore();
     const crossDefault = /Row$/.test(op) ? here.c : here.r;
     const index = at ?? (/Row$/.test(op) ? here.r : here.c);
     const native = nativeTableOp(this.editor, op, this.sel.head, index, cross ?? crossDefault, this.authorId(), Date.now());
@@ -765,7 +769,9 @@ export class DomView {
   _onResize() {
     if (this._hidden()) return;
     const width = this.root.clientWidth;
-    if (width !== this._width) fitTables(this._tables(), this.root);
+    const tables = this._tables();
+    // One without `wgRoom` came while the editor was hidden.
+    if (width !== this._width || tables.some((t) => !t.wgRoom)) fitTables(tables, this.root);
     this._width = width;
     if (!this._heights) return;
     if (this._place) this._keepInView(this._place);
