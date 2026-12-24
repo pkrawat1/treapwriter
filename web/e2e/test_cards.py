@@ -281,6 +281,26 @@ def a_comment_half_written_waits_while_its_writer_edits_the_text(ed):
 
 
 @test
+def text_that_stays_when_paragraphs_are_merged_does_not_look_struck(ed):
+    fresh(ed, 'Title', TEXT, 'Middle one', 'Last of the three', 'End')
+    start = ed.leaf('The')['start'] + 4
+    ed.select(start, ed.leaf('Last')['start'] + 4)
+    ed.press('Backspace')
+    eq(active(ed), ['Delete \u201creport shows that revenue grew in every region while costs stayed flat and the\u2026\u201d'])
+    look = """(p) => {
+      const el = [...document.querySelectorAll('#editor p')].find((e) => e.textContent.startsWith(p));
+      const clear = (e, part) => getComputedStyle(e, part).backgroundColor === 'rgba(0, 0, 0, 0)';
+      return [el.classList.contains('wg-sug-active'), clear(el), clear(el, '::before'), clear(el.querySelector('del'))];
+    }"""
+    eq(ed.js(look, 'Last'), [True, True, False, False], 'only the mark and what goes are tinted')
+    ed.press('Mod+z')
+    at = ed.leaf('Middle')['start']
+    ed.select(at + 7, ed.leaf('Last')['start'] + 4)
+    ed.press('Backspace')
+    eq(active(ed), ['Delete \u201cone Last\u201d'], 'words of two paragraphs do not run together')
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':

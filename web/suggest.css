@@ -29,8 +29,15 @@
   border-bottom: 2px dotted var(--wg-sug-color, #188038);
 }
 
-.wg-dom [data-sug].wg-sug-active {
+.wg-dom [data-sug].wg-sug-active,
+.wg-dom .wg-sug-active::before {
   background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+}
+
+/* Of a paragraph that is split off or merged only the mark changes: its text
+   stays, and would look struck or added. */
+.wg-dom .wg-sug-active:is(.wg-sug-split, .wg-sug-join, .wg-sug-ins.wg-sug-block:not(table, .wg-atom-block)) {
+  background: none;
 }
 
 /* A change bar in the margin beside a block that was added, split off, is

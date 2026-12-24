@@ -1139,3 +1139,11 @@ for (const { name, WgEditor } of backends) {
     for (let seed = 2001; seed <= 2150; seed++) runScript(WgEditor, Number(process.env.WG_SEED ?? seed), { headings: false, authors: 2 });
   });
 }
+
+test('a summary says when there is more text than it shows', () => {
+  const p = { id: 'a', author: 1, time: 1 };
+  const of = (text) => summarize([{ start: 0, end: 200, type: 'text', sugs: [], formats: [], runs: [{ from: 0, to: text.length, ins: p, del: null, text }] }]).get('a').ins;
+  assert.equal(of('x'.repeat(80)), 'x'.repeat(80));
+  assert.equal(of('x'.repeat(81)), `${'x'.repeat(79)}\u2026`);
+  assert.equal(of(`${'x'.repeat(78)}\u{1f600}yz`), `${'x'.repeat(78)}\u2026`);
+});

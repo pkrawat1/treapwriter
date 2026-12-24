@@ -990,6 +990,8 @@ export const rejectAll = (ctx, entries) => resolveSuggestions(ctx, null, false, 
 // --- where the suggestions are
 
 const TEXT_MAX = 80;
+// One more than a summary shows, which says that there was more.
+const TEXT_READ = TEXT_MAX + 1;
 const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
@@ -1026,10 +1028,10 @@ function entryOf(row) {
       const del = parseSuggestion(sp[3]?.del);
       if (ins || del) {
         const last = runs[runs.length - 1];
-        const text = row.text.slice(pos, Math.min(end, pos + TEXT_MAX));
+        const text = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
         if (last && last.to === row.start + pos && last.ins?.value === ins?.value && last.del?.value === del?.value) {
           last.to = row.start + end;
-          if (last.text.length < TEXT_MAX) last.text += text;
+          if (last.text.length < TEXT_READ) last.text += text;
         } else runs.push({ from: row.start + pos, to: row.start + end, ins, del, text });
       }
       pos += sp[0];
@@ -1248,7 +1250,7 @@ export function summarize(entries) {
     return s;
   };
   const add = (s, key, text) => {
-    if (s[key].length < TEXT_MAX) s[key] = (s[key] + text).slice(0, TEXT_MAX);
+    if (s[key].length < TEXT_READ) s[key] += text;
   };
   for (const e of entries) {
     for (const p of e.sugs) {
@@ -1257,8 +1259,10 @@ export function summarize(entries) {
         s.splits++;
         // A line break in the summary, where the new paragraph starts.
         if (s.ins) add(s, 'ins', ' ');
-      } else if (p.op === 'join') s.joins++;
-      else (p.op === 'ins' ? s.added : s.removed).push(e.type);
+      } else if (p.op === 'join') {
+        s.joins++;
+        if (/\S$/.test(s.del)) add(s, 'del', ' ');
+      } else (p.op === 'ins' ? s.added : s.removed).push(e.type);
     }
     for (const r of e.runs) {
       if (r.ins) add(of(r.ins, r.from, r.to), 'ins', r.text);
@@ -1269,5 +1273,16 @@ export function summarize(entries) {
       if (!formats.some((x) => x.key === f.key && x.now === f.now)) formats.push(f);
     }
   }
+  for (const s of out.values()) {
+    s.ins = shorten(s.ins);
+    s.del = shorten(s.del);
+  }
   return out;
+}
+
+function shorten(text) {
+  if (text.length <= TEXT_MAX) return text;
+  // Not between the halves of a character outside the basic plane.
+  const cut = text.slice(0, TEXT_MAX - 1).replace(/[\ud800-\udbff]$/, '');
+  return `${cut.trimEnd()}\u2026`;
 }
