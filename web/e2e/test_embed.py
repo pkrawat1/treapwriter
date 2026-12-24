@@ -362,6 +362,22 @@ def two_editors_share_a_page(ed):
 
 
 @test
+def a_right_to_left_page_does_not_turn_the_document_around(ed):
+    open_page(ed)
+    ed.js("document.documentElement.dir = 'rtl'")
+    mount(ed, "doc: '<table><tr><td>a</td><td>b</td><td>c</td></tr></table><ul><li>one</li></ul>'")
+    a, b, c, one = ed.js("wg.view.leaves.map((r) => r.el.getBoundingClientRect().left)")
+    assert a < b < c, (a, b, c)
+    bullets = ed.js("wg.view.root.querySelector('ul').getBoundingClientRect().left")
+    assert one > bullets, (bullets, one)
+    # The arrow to the right selects the cell on the right.
+    ed.js("wg.focus(); wg.view.setCaret(wg.view.leaves[1].start + 1)")
+    ed.press('Shift+ArrowRight')
+    eq(ed.js("[...wg.view.root.querySelectorAll('td.wg-cell-selected')].map((td) => td.innerText.trim())"), ['b', 'c'])
+    ed.js('wg.destroy()')
+
+
+@test
 def a_shared_document_is_not_replaced_behind_the_peers(ed):
     open_page(ed)
     mount(ed, "doc: 'shared'")

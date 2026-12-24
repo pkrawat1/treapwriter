@@ -119,10 +119,14 @@ export class DomView {
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
 
     // What the host had on the root, for destroy to put back.
-    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex'].map((name) => [name, root.getAttribute(name)]);
+    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex', 'dir'].map((name) => [name, root.getAttribute(name)]);
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.spellcheck = true;
+    // A block or table that runs right to left says so itself. From a page
+    // that does, the others would take the order of their columns and the side
+    // of their bullets, unlike what peers see and the arrow keys go by.
+    root.dir = 'ltr';
     root.classList.add('wg-dom');
     this._applyReadOnly();
 
