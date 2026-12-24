@@ -782,3 +782,49 @@ impl Event {
         (from, map(to, at + new).max(from))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Runs as `(length, author, marks)`, with a block at each unit that is a
+    /// multiple of three.
+    fn content(runs: &[(usize, AuthorId, u8)]) -> Content {
+        let mut whole = Vec::new();
+        for &(len, author, marks) in runs {
+            push_runs(&mut whole, &[StyledRun { len, author, marks, attrs: None }], 0, len);
+        }
+        let len: usize = whole.iter().map(|r| r.len).sum();
+        Content {
+            text: (0..len as u16).collect(),
+            runs: whole,
+            blocks: (0..len).step_by(3).map(|at| (at, BlockMeta::new((at % 7) as u8))).collect(),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_splice_leaves_what_putting_the_pieces_together_does(
+            old in proptest::collection::vec((1usize..5, 0u16..2, 0u8..2), 0..8),
+            with in proptest::collection::vec((1usize..5, 0u16..2, 0u8..2), 0..4),
+            (a, b) in (0usize..40, 0usize..40),
+        ) {
+            let (old, with) = (content(&old), content(&with));
+            let len = old.text.len();
+            let (from, to) = (a.min(b).min(len), a.max(b).min(len));
+            let mut want = Content::default();
+            for (part, from, to) in [(&old, 0, from), (&with, 0, with.text.len()), (&old, to, len)] {
+                let at = want.text.len();
+                want.text.extend(&part.text[from..to]);
+                push_runs(&mut want.runs, &part.runs, from, to);
+                let blocks = part.blocks.iter().filter(|b| (from..to).contains(&b.0));
+                want.blocks.extend(blocks.map(|b| (b.0 - from + at, b.1.clone())));
+            }
+            let mut got = old;
+            got.splice(from, to - from, &with);
+            prop_assert_eq!(got, want);
+        }
+    }
+}
