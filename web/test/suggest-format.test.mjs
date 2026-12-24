@@ -25,7 +25,7 @@ import { changeImage } from '../src/dom/image-ui.js';
 import { describeSuggestion } from '../src/dom/suggest-ui.js';
 import { NEVER } from '../src/dom/sliced.js';
 
-const say = (s) => [...summarize(scanSuggestions(s.editor)).values()].map(describeSuggestion);
+const say = (s) => [...summarize(scanSuggestions(s.editor), s.editor).values()].map(describeSuggestion);
 const [BOLD, ITALIC, SUB, SUP] = [1, 2, 32, 64];
 const [PARA, H1, QUOTE, CODE, BULLET, ORDERED, TASK] = [0, 1, 7, 8, 9, 10, 14];
 
@@ -52,7 +52,7 @@ function setup(WgEditor, text) {
   const runs = (r) => runsFromSpans(r.text, r.spans).map((x) => [x.text, x.marks, x.attrs ?? {}]);
   const doc = () => rows().map((r) => [r.kind, r.depth, r.leaf ? r.text : '', r.attrs, r.leaf ? runs(r) : []]);
   // 'bold: null -> 1' and so on, by suggestion.
-  const cards = () => [...summarize(scanSuggestions(editor)).values()]
+  const cards = () => [...summarize(scanSuggestions(editor), editor).values()]
     .map((s) => [s.id, s.author, ...s.formats.map((f) => `${f.key} ${f.was} > ${f.now}`)]);
   return { editor, index, sug, edit, rows, leaves, at, end, runs, doc, cards };
 }

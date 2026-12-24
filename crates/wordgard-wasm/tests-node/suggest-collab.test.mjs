@@ -15,6 +15,7 @@ import {
   insertText, deleteRange, deleteBackward, splitBlock, insertTableAt, toggleMarkRange, setKind,
 } from '../../../web/src/dom/commands.js';
 import { setMarkAttrIn, clearInline, setAlignIn, toggleList, changeIndent } from '../../../web/src/dom/format-commands.js';
+import { changeTable } from '../../../web/src/dom/table-commands.js';
 import { changeImage } from '../../../web/src/dom/image-ui.js';
 import { blockChanges } from '../../../web/src/dom/format-changes.js';
 import {
@@ -109,6 +110,33 @@ function looks(e) {
   });
 }
 
+// Each line outside tables, and each row of one as its cells, behind what is
+// suggested about it.
+function grids(e) {
+  const out = [];
+  const ops = (attrs) => blockSuggestions(attrs).map((p) => `${p.op}:`).join('');
+  for (const r of fetchRows(e, 0, e.blockCount())) {
+    if (r.kind === 11) out.push(`${ops(r.attrs)}T`);
+    else if (r.kind === 12) out.push(ops(r.attrs));
+    else if (r.kind === 13) out[out.length - 1] += `|${ops(r.attrs)}`;
+    else if (r.depth) out[out.length - 1] += r.text;
+    else out.push(r.text);
+  }
+  return out;
+}
+
+const cellAt = (e, r, c) => e.tableAt(leaves(e).find((x) => x.depth).start).cells.find((x) => x.row === r && x.col === c).pos;
+const lines = (context, op, from, to = from) => changeTable(context, op, cellAt(context.editor, 0, 0), from, to);
+const TWO_BY_TWO = {
+  read: grids,
+  doc: 'above\nbelow',
+  before: (a) => {
+    insertTableAt(edit(a), end(a, 0), 2, 2);
+    for (const [r, c, text] of [[1, 1, 'd'], [1, 0, 'c'], [0, 1, 'b'], [0, 0, 'a']]) insertText(edit(a), cellAt(a, r, c), cellAt(a, r, c), text);
+  },
+  rejected: ['above', 'T', '|a|b', '|c|d', '', 'below'],
+};
+
 let ids = 0;
 function ctx(e, author, suggesting) {
   const t = clock++;
@@ -118,7 +146,7 @@ function ctx(e, author, suggesting) {
 const sug = (e, author = 1) => ctx(e, author, true);
 const edit = (e, author = 1) => ctx(e, author, false);
 const only = (e) => {
-  const all = [...summarize(scanSuggestions(e)).keys()];
+  const all = [...summarize(scanSuggestions(e), e).keys()];
   assert.equal(all.length, 1, `one suggestion expected, got ${all}`);
   return all[0];
 };
@@ -180,6 +208,35 @@ const KINDS = {
     make: (a) => deleteRange(sug(a), at(a, 0, 2), leaves(a).find((r) => r.text === 'below').start + 3),
     accepted: ['abow', 'next'],
     rejected: ['above', 'T', '', '', '', 'below', 'next'],
+  },
+  'an added row': {
+    ...TWO_BY_TWO,
+    make: (a) => {
+      lines(sug(a), 'insertRow', 1);
+      const s = sug(a);
+      insertText(s, cellAt(a, 1, 0), cellAt(a, 1, 0), 'new');
+    },
+    accepted: ['above', 'T', '|a|b', '|new|', '|c|d', '', 'below'],
+  },
+  'a struck row': {
+    ...TWO_BY_TWO,
+    make: (a) => lines(sug(a), 'deleteRow', 0),
+    accepted: ['above', 'T', '|c|d', '', 'below'],
+  },
+  'an added column': {
+    ...TWO_BY_TWO,
+    make: (a) => lines(sug(a), 'insertCol', 1),
+    accepted: ['above', 'T', '|a||b', '|c||d', '', 'below'],
+  },
+  'a struck column': {
+    ...TWO_BY_TWO,
+    make: (a) => lines(sug(a), 'deleteCol', 1),
+    accepted: ['above', 'T', '|a', '|c', '', 'below'],
+  },
+  'a struck table': {
+    ...TWO_BY_TWO,
+    make: (a) => lines(sug(a), 'deleteTable', 0),
+    accepted: ['above', '', 'below'],
   },
   'text made bold': {
     read: looks,
@@ -324,7 +381,7 @@ test('two people strike the same words: the later mark wins and the text stays s
   deleteRange(sug(a, 1), at(a, 0, 6), at(a, 0, 10));
   deleteRange(sug(b, 2), at(b, 0, 4), at(b, 0, 9));
   assert.deepEqual(net.sync('struck twice'), ['hell{-o big -}world']);
-  const all = [...summarize(scanSuggestions(a)).values()];
+  const all = [...summarize(scanSuggestions(a), a).values()];
   assert.deepEqual(all.map((s) => s.del).sort(), [' ', 'o big'].sort());
   rejectAll(edit(a, 1));
   assert.deepEqual(net.sync(), ['hello big world']);
@@ -363,7 +420,7 @@ test('an "accept all" that meets one rejected suggestion says which others to ac
   insertText(sug(b, 2), at(b, 1), end(b, 1), 'dos');
   insertText(sug(b, 2), end(b, 2), end(b, 2), '!');
   net.sync();
-  const [, second] = summarize(scanSuggestions(a)).keys();
+  const [, second] = summarize(scanSuggestions(a), a).keys();
   rejectSuggestion(edit(a, 1), second);
   acceptAll(edit(b, 2));
   net.sync();
@@ -375,7 +432,7 @@ test('an "accept all" that meets one rejected suggestion says which others to ac
 
 test('two people change the format of the same words at once', () => {
   const [RED, BLUE] = ['red', 'blue'];
-  const cards = (e) => [...summarize(scanSuggestions(e)).values()].map((s) => [s.author, ...s.formats.map((f) => `${f.key} ${f.was} > ${f.now}`)]);
+  const cards = (e) => [...summarize(scanSuggestions(e), e).values()].map((s) => [s.author, ...s.formats.map((f) => `${f.key} ${f.was} > ${f.now}`)]);
   // Different formats are two suggestions, each answered on its own.
   const net = peers('hello world', 2, looks);
   const [a, b] = net.es;
@@ -383,7 +440,7 @@ test('two people change the format of the same words at once', () => {
   setMarkAttrIn(sug(b, 2), at(b, 0, 4), end(b, 0), 'color', RED);
   net.sync('two formats');
   assert.deepEqual(cards(a), [[1, 'bold null > 1'], [2, 'color null > red']]);
-  rejectSuggestion(edit(a, 1), [...summarize(scanSuggestions(a)).keys()][0]);
+  rejectSuggestion(edit(a, 1), [...summarize(scanSuggestions(a), a).keys()][0]);
   net.sync('one rejected');
   assert.deepEqual(cards(b), [[2, 'color null > red']]);
   rejectAll(edit(b, 2));
@@ -402,7 +459,7 @@ test('two people change the format of the same words at once', () => {
 
 test('a suggestion is answered as someone else changes its format again: what they made it is still to answer', () => {
   const [BOLD, RED, BLUE] = [1, 'red', 'blue'];
-  const cards = (e) => [...summarize(scanSuggestions(e)).values()];
+  const cards = (e) => [...summarize(scanSuggestions(e), e).values()];
   const image = (e, who, width) => changeImage(sug(e, who), leaves(e)[1], { width });
   for (const accept of [true, false]) {
     const net = peers(`one two\n${IMAGE}`, 3, looks);

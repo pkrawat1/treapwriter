@@ -57,7 +57,7 @@ export function setup(WgEditor, text, author = 1) {
   const texts = () => leaves().map((r) => r.text);
   // Everything a user could see: every entry with its attributes and runs.
   const doc = () => rows().map((r) => [r.kind, r.depth, r.leaf ? r.text : '', r.attrs, r.leaf ? formats(r) : []]);
-  const sugs = () => summarize(scanSuggestions(editor));
+  const sugs = () => summarize(scanSuggestions(editor), editor);
   return { editor, index, sug, edit, rows, leaves, at, end, texts, doc, sugs };
 }
 

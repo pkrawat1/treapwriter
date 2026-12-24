@@ -196,6 +196,17 @@ for (const { name, WgEditor } of backends) {
     }
   });
 
+  test(`${name}: a table of one column keeps its empty first row when the rows below go`, () => {
+    const s = setup(WgEditor, 2, 1);
+    s.run(s.sug(1), 'insertRow', 0);
+    s.run(s.sug(2), 'deleteRow', 1);
+    s.run(s.sug(3), 'deleteRow', 2);
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['|']);
+    s.editor.undo();
+    assert.deepEqual(s.show(), ['+t0|', '-t1|a1', '-t2|b1']);
+  });
+
   test(`${name}: a table the author suggested adding is changed for real, and its deletion leaves nothing behind`, () => {
     const s = setup(WgEditor);
     s.run(s.edit(), 'deleteTable', 0);
@@ -590,7 +601,11 @@ for (const { name, WgEditor } of backends) {
       acceptAll(s.edit());
       assert.equal(scanSuggestions(s.editor).length, 0, where);
       if (merges) assert.equal(s.editor.tablesValid(), true, where);
-      if (g && s.grid() && g.cells.every((q) => q.rowspan * q.colspan === 1)) {
+      if (g && g.cells.every((q) => q.rowspan * q.colspan === 1)) {
+        const marks = suggestedLines(suggested);
+        assert.equal(!s.grid(), marks.rows.every(Boolean) || marks.cols.every(Boolean), where);
+      }
+      if (s.grid() && g.cells.every((q) => q.rowspan * q.colspan === 1)) {
         const marks = suggestedLines(suggested);
         const left = rows.filter((_, r) => !marks.rows[r]).map((row) => row.filter((_, c) => !marks.cols[c]));
         const now = [...s.grid().rows.keys()].map((r) => [...Array(s.grid().width).keys()].map((c) => s.index.leafAt(s.pos(r, c)).text));

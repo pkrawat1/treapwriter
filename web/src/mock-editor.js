@@ -2423,6 +2423,12 @@ export class WgEditor {
   _deleteCellLines(t, line, n, author, timeMs) {
     if (line > t.startLine) {
       this.applyEdit(this._lineEnd(line - 1), this._lineEnd(line + n - 1), '', author, timeMs);
+      // With nothing before them in the table these lines are all the text it
+      // had, which looks like the table's own deletion.
+      if (!this.tables.includes(t)) {
+        this.kinds[t.startLine] = BLOCK_KINDS.CELL;
+        this.tables.push(t);
+      }
     } else {
       const attrs = this.lineAttrs[line + n];
       this.applyEdit(this.lineStarts[line], this.lineStarts[line + n], '', author, timeMs);

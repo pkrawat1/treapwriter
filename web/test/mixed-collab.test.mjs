@@ -241,7 +241,7 @@ function world(lib, seed) {
     },
     renew: (p) => p.uploads._renew(),
     answer(p) {
-      const one = pick([...summarize(scanSuggestions(p.editor)).values()]);
+      const one = pick([...summarize(scanSuggestions(p.editor), p.editor).values()]);
       if (one) (rand() < 0.5 ? acceptSuggestion : rejectSuggestion)(ctx(p), one.id);
     },
     undo: (p) => replay(p, 'undo'),
