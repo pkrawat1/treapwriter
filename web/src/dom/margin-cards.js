@@ -1,7 +1,7 @@
 // The one column of cards beside a page. The comment and the suggestion
 // panel each build their own cards; where a card goes depends on all of
 // them, so that both kinds stand beside their text in the order of the text.
-import { layoutCards } from './comments-core.js';
+import { layoutCards, columnShift } from './comments-core.js';
 
 const columns = new WeakMap();
 
@@ -19,6 +19,7 @@ function topOver({ y, bottom, h }, lo, hi, gap) {
 // when the user picks a card there.
 export class MarginCards {
   constructor(page, { gap = 8, moved, dropped }) {
+    this.page = page;
     this.gap = gap;
     this.moved = moved;
     this.dropped = dropped;
@@ -29,7 +30,7 @@ export class MarginCards {
     this.floating = null;
     this.tops = new Map();
     let column = columns.get(page);
-    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, floor: 0, pressed: false }));
+    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, shown: null, floor: 0, pressed: false }));
     this.column = column;
     column.parts.push(this);
   }
@@ -68,11 +69,12 @@ export class MarginCards {
 
   // The tops of `items` ({ id, y, h, at }) by id, see layoutCards. Of two pinned
   // cards the one pinned last is the one that stays beside its text, or at
-  // most half a `screen` below it.
-  layout(items, pinned = null, screen = Infinity) {
+  // most half a screen below it. `shown` is the part of the page on screen,
+  // { lo, hi } from its top.
+  layout(items, pinned = null, shown = this.column.shown) {
     const { column } = this;
     this.floating = null;
-    column.reach = screen / 2;
+    column.shown = shown;
     if (pinned !== null && pinned !== this.pinned) column.pinnedBy = this;
     this.items = items;
     this.pinned = pinned;
@@ -133,11 +135,14 @@ export class MarginCards {
   }
 
   _place() {
-    const { parts, pinnedBy, reach, floor } = this.column;
+    const { parts, pinnedBy, shown, floor } = this.column;
     const by = pinnedBy && pinnedBy.pinned !== null ? pinnedBy : parts.find((p) => p.pinned !== null);
     const key = (part, id) => `${parts.indexOf(part)}:${id}`;
     const all = parts.flatMap((p) => p.items.map((it) => ({ id: key(p, it.id), y: it.y, h: it.h, at: it.at })));
-    const tops = layoutCards(all, { gap: this.gap, pinned: by ? key(by, by.pinned) : null, reach, floor });
+    const pinned = by ? key(by, by.pinned) : null;
+    const tops = layoutCards(all, { gap: this.gap, pinned, reach: shown ? (shown.hi - shown.lo) / 2 : Infinity, floor });
+    const shift = shown ? columnShift(all, tops, { ...shown, height: this.page.offsetHeight, pinned }) : 0;
+    if (shift) for (const [id, top] of tops) tops.set(id, top - shift);
     for (const part of parts) {
       if (part.floating) continue;
       const next = new Map(part.items.map((it) => [it.id, tops.get(key(part, it.id))]));

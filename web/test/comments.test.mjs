@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, PARAGRAPH } from '../src/dom/model.js';
 import {
-  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, isThreadId,
+  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, columnShift, isThreadId,
   AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
 import { MarginCards } from '../src/dom/margin-cards.js';
@@ -586,6 +586,31 @@ describe('layoutCards', () => {
     b.remove();
     assert.deepEqual([...a.tops], [['x', 82], ['z', 140]]);
     assert.equal(moves.at(-1)[0], 'a');
+  });
+
+  test('a column longer than its text keeps pace with it, and leaves none out', () => {
+    // Three cards of 100 to each paragraph of 100.
+    const items = Array.from({ length: 90 }, (_, i) => ({ id: `c${i}`, y: 100 * Math.floor(i / 3), h: 92, at: i }));
+    const height = 3100;
+    const screen = 800;
+    const tops = layoutCards(items);
+    const seen = new Set();
+    let last = null;
+    for (let lo = -24; lo <= height - screen + 48; lo += 4) {
+      const shown = { lo, hi: lo + screen, height };
+      const shift = columnShift(items, tops, shown);
+      if (last !== null) assert.ok(Math.abs(shift - last) < 24, `no jump at ${lo}: ${last} to ${shift}`);
+      last = shift;
+      const on = items.filter((it) => tops.get(it.id) - shift + it.h > lo && tops.get(it.id) - shift < shown.hi);
+      for (const it of on) seen.add(it.id);
+      assert.ok(on.some((it) => it.y >= lo && it.y < shown.hi), `cards of the text on screen at ${lo}`);
+      // The one in use stays with its text.
+      assert.equal(columnShift(items, tops, { ...shown, pinned: items.find((it) => it.y >= lo).id }), 0);
+    }
+    // The last ones stand below the page, where the window scrolls on to.
+    assert.ok(seen.size >= items.length - 6, `${seen.size} came by`);
+    assert.equal(columnShift(items.slice(0, 3), layoutCards(items.slice(0, 3)), { lo: 0, hi: screen, height }), 0, 'a few cards stay');
+    assert.equal(columnShift(items, tops, { lo: 0, hi: screen, height: 700 }), 0, 'nothing to scroll');
   });
 
   test('random layouts never overlap, with or without a pinned card', () => {

@@ -137,6 +137,41 @@ def cards_over_a_narrow_page_do_not_cover_each_other_and_stay_on_screen(ed):
 
 
 @test
+def cards_of_a_paper_full_of_suggestions_come_by_with_their_text(ed):
+    """Three to a paragraph take more room than the paragraph does."""
+    fresh(ed, *[TEXT] * 60, mode='edit')
+    ed.js("""() => {
+      const { editor, view } = wg;
+      view.applyUntracked(() => {
+        const rows = view.index.leavesIn(0, editor.len());
+        rows.forEach((r, i) => ['shows', 'grew', 'Berlin'].forEach((word, k) => {
+          const at = r.start + r.text.indexOf(word);
+          editor.setMarkAttr(at, at + word.length, 'del', `s${i}x${k}:1:${(1e12).toString(36)}`, 0, 0);
+        }));
+      });
+    }""")
+    settle(ed)
+    eq(ed.js('wg.suggestions.count()'), 180)
+    measure = """(at) => new Promise((done) => {
+      const { scroller } = wg.view;
+      scroller.scrollTop = at * (document.querySelector('.wg-page').offsetHeight - scroller.clientHeight);
+      let n = 6;
+      const next = () => (--n ? requestAnimationFrame(next) : done((() => {
+        const s = scroller.getBoundingClientRect();
+        const on = (el) => { const r = el.getBoundingClientRect(); return r.bottom > s.top && r.top < s.bottom; };
+        const texts = new Set([...document.querySelectorAll('#editor [data-sug]')].filter(on).map((e) => e.dataset.sug));
+        const cards = [...document.querySelectorAll('.wg-sug-card')].filter(on).map((c) => c.dataset.sug);
+        return [cards.length, cards.filter((id) => texts.has(id)).length];
+      })()));
+      requestAnimationFrame(next);
+    })"""
+    for at in (0, 0.2, 0.5, 0.8, 1):
+        shown, beside = ed.js(measure, at)
+        assert shown >= 7, shown
+        assert beside >= shown / 2, f'{beside} of {shown} cards are of the text on screen, {at} of the way down'
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':

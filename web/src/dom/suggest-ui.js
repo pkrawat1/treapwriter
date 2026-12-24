@@ -519,7 +519,7 @@ export class Suggestions {
     for (let pass = 0; pass < 3; pass++) {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
       if (over) tops = this._margin.float(sized[0], lo + BAND, hi - BAND);
-      else tops = this._margin.layout(sized, this.active, shown.bottom - shown.top);
+      else tops = this._margin.layout(sized, this.active, { lo: lo + BAND, hi: hi - BAND });
       let moved = false;
       const keep = new Set();
       for (const it of items) {

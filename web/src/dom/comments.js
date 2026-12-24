@@ -521,7 +521,7 @@ export class Comments {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
       tops = over
         ? this._margin.float(sized[0], lo + BAND, hi - BAND)
-        : this._margin.layout(sized, this.pending ? NEW_ID : this.active, shownPart.bottom - shownPart.top);
+        : this._margin.layout(sized, this.pending ? NEW_ID : this.active, { lo: lo + BAND, hi: hi - BAND });
       let moved = false;
       const keep = new Set();
       for (const it of items) {

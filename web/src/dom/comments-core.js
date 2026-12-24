@@ -616,3 +616,35 @@ export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity, f
   stack([...sorted.slice(0, first), ...sorted.slice(k + 1)], below);
   return tops;
 }
+
+// Cards take more room than the text they are about, so in a paper full of
+// suggestions the ones further down stand ever lower, beside text they have
+// nothing to do with. This is how far to move the whole column up while the
+// page shows `lo` to `hi` of its `height`: so far that beside the line being
+// read a card is at most a quarter of a screen below its text. That line goes
+// from the top of the window to its bottom as the page is scrolled, so every
+// card comes by. The one in use, `pinned`, stays beside its text for as long
+// as that is on screen.
+export function columnShift(items, tops, { lo, hi, height, pinned = null }) {
+  const screen = hi - lo;
+  if (!items.length || !(screen > 0) || height <= screen) return 0;
+  const line = lo + screen * Math.min(1, Math.max(0, lo / (height - screen)));
+  const sorted = inTextOrder(items);
+  let drift = 0;
+  let from = null;
+  for (const it of sorted) {
+    if (from && it.y - from.y < SAME_LINE) continue;
+    const next = tops.get(it.id) - it.y;
+    if (it.y > line) {
+      drift = from ? drift + ((next - drift) * (line - from.y)) / (it.y - from.y) : next;
+      break;
+    }
+    drift = next;
+    from = it;
+  }
+  const shift = Math.max(0, drift - screen / 4);
+  const pin = pinned === null ? null : sorted.find((it) => it.id === pinned);
+  if (!pin) return shift;
+  const away = Math.max(0, lo - pin.y, pin.y - hi);
+  return shift * Math.min(1, away / (screen / 4));
+}
