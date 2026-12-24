@@ -3,7 +3,7 @@
 //! to catch an accidental full-document copy on the hot path, not to benchmark.
 
 use std::time::{Duration, Instant};
-use wordgard_core::Editor;
+use wordgard_core::{CollabServer, Editor};
 
 #[test]
 fn thousand_edits_on_2mb_doc() {
@@ -107,5 +107,49 @@ fn interleaved_edits_and_viewport_renders_on_many_blocks() {
     assert!(
         elapsed < Duration::from_secs(10),
         "500 edit+render cycles on a 5k-block doc took {elapsed:?} (expected < 10s)"
+    );
+}
+
+/// Rebasing takes every edit made offline past every one the others made
+/// meanwhile. As long as each pair was rewritten this took minutes here.
+#[test]
+fn rejoining_after_long_offline_work() {
+    const EDITS: usize = 2000;
+    let line = "The quick brown fox jumps over the lazy dog. ".repeat(5);
+    let (mut a, mut b) = (Editor::new(), Editor::new());
+    let mut server = CollabServer::new();
+    for e in [&mut a, &mut b] {
+        e.load(&vec![line.as_str(); 1000].join("\n"), 0);
+    }
+
+    let mut rng = 7usize;
+    for (e, author) in [(&mut a, 1), (&mut b, 2)] {
+        for i in 0..EDITS {
+            rng = rng * 48271 % 0x7FFF_FFFF;
+            let at = 1 + rng % (e.len() - 5);
+            // Far enough apart in time to be undone one by one.
+            e.apply_edit(at, at + 3, "", author, 5000.0 * i as f64, None);
+        }
+    }
+    let sent = a.collab_sendable().unwrap();
+    server.try_receive(sent.version, sent.batch.clone()).unwrap();
+    a.collab_receive(sent.batch, true, &[]);
+
+    let start = Instant::now();
+    for batch in server.changes_since(b.collab_version()) {
+        b.collab_receive(batch, false, &[]);
+    }
+    let elapsed = start.elapsed();
+
+    while let Some(sent) = b.collab_sendable() {
+        server.try_receive(sent.version, sent.batch.clone()).unwrap();
+        b.collab_receive(sent.batch.clone(), true, &[]);
+        a.collab_receive(sent.batch, false, &[]);
+    }
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    println!("rejoined in {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "{EDITS} edits past {EDITS} took {elapsed:?}"
     );
 }

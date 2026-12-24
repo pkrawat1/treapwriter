@@ -26,6 +26,7 @@ pub mod feed;
 pub mod history;
 pub mod marks;
 pub mod names;
+mod passing;
 mod past;
 pub mod rebase;
 pub mod schema;

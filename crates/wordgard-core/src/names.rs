@@ -161,13 +161,7 @@ pub struct Rename {
 /// Add `n` behind `out`, as one with the last if it goes on where that ends.
 pub(crate) fn push(out: &mut Vec<Named>, n: Named) {
     match out.last_mut() {
-        Some(last)
-            if last.by == n.by
-                && last.at + last.len == n.at
-                && last.unit + last.len == n.unit =>
-        {
-            last.len += n.len;
-        }
+        Some(last) if last.goes_on_in(&n) => last.len += n.len,
         _ if n.len > 0 => out.push(n),
         _ => {}
     }
@@ -204,12 +198,34 @@ pub(crate) fn take_out_stood(stood: &[Stood], cuts: &[(usize, usize)]) -> Vec<St
     out
 }
 
+impl Named {
+    fn goes_on_in(&self, next: &Named) -> bool {
+        self.by == next.by
+            && self.at + self.len == next.at
+            && self.unit + self.len == next.unit
+    }
+}
+
+impl Stood {
+    fn goes_on_in(&self, next: &Stood) -> bool {
+        (self.by, self.unit, self.at + self.len) == (next.by, next.unit, next.at)
+    }
+}
+
+impl Names {
+    /// Whether [`push`] would leave any name one with the next.
+    pub(crate) fn in_pieces(&self) -> bool {
+        let pieces = |names: &[Named]| names.windows(2).any(|w| w[0].goes_on_in(&w[1]));
+        pieces(&self.back)
+            || pieces(&self.gone)
+            || self.stood.windows(2).any(|w| w[0].goes_on_in(&w[1]))
+    }
+}
+
 /// [`push`] for [`Names::stood`].
 pub(crate) fn push_stood(out: &mut Vec<Stood>, n: Stood) {
     match out.last_mut() {
-        Some(last) if (last.by, last.unit, last.at + last.len) == (n.by, n.unit, n.at) => {
-            last.len += n.len;
-        }
+        Some(last) if last.goes_on_in(&n) => last.len += n.len,
         _ if n.len > 0 => out.push(n),
         _ => {}
     }
@@ -258,6 +274,14 @@ pub(crate) fn common(a: &[Named], b: &[Named]) -> Vec<(usize, usize, usize)> {
         .collect();
     out.sort_unstable();
     out
+}
+
+/// Whether some unit has a name in both.
+pub(crate) fn share(a: &[Named], b: &[Named]) -> bool {
+    let meet = |x: &Named, y: &Named| {
+        x.by == y.by && x.unit < y.unit + y.len && y.unit < x.unit + x.len
+    };
+    a.iter().any(|x| b.iter().any(|y| meet(x, y)))
 }
 
 /// Take the names `of` has off `names`. Their text stays.

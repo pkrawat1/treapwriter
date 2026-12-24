@@ -18,7 +18,7 @@
 //! For the same reason an entry that other people's edits left empty may have
 //! something to do after all (see `Editor::has_more`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use crate::authorship::StyledRun;
@@ -122,9 +122,17 @@ impl Steps {
         sent == self.sent && self.ranges.get(after).is_some_and(|r| r.0 <= n)
     }
 
+    fn id(&self, n: u64) -> StepId {
+        if self.sent {
+            StepId::Sent(n)
+        } else {
+            StepId::Own(n)
+        }
+    }
+
     /// The first of each range.
     fn ids(&self) -> impl Iterator<Item = StepId> + '_ {
-        self.ranges.iter().map(|r| if self.sent { StepId::Sent(r.0) } else { StepId::Own(r.0) })
+        self.ranges.iter().map(|r| self.id(r.0))
     }
 }
 
@@ -141,7 +149,7 @@ pub(crate) fn push_range(ranges: &mut Vec<(u64, u64)>, from: u64, to: u64) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StepId {
     Own(u64),
     Sent(u64),
@@ -220,6 +228,11 @@ pub(crate) trait Own {
 pub(crate) struct Past {
     events: VecDeque<Event>,
     units: usize,
+    /// How many are forgotten.
+    gone: usize,
+    /// Of every step of an edit, whose it is and which event was its first to
+    /// change something, counted with the forgotten ones.
+    edits: BTreeMap<StepId, (Option<Peer>, Option<usize>)>,
     op: u64,
     /// Of the steps being applied, and the number of the one in hand if it is a
     /// peer's.
@@ -253,6 +266,8 @@ impl Default for Past {
         Past {
             events: VecDeque::new(),
             units: 0,
+            gone: 0,
+            edits: BTreeMap::new(),
             op: 0,
             role: Arc::new(Role::Edit),
             sent: None,
@@ -433,10 +448,16 @@ impl Past {
 
     fn push(&mut self, e: Event) {
         self.units += e.old.text.len();
+        if *e.role == Role::Edit {
+            let edit = self.edits.entry(e.id).or_insert((e.peer, None));
+            edit.1 = edit.1.or(e.at.map(|_| self.gone + self.events.len()));
+        }
         self.events.push_back(e);
         while self.events.len() > KEPT || self.units > KEPT_UNITS {
             let Some(e) = self.events.pop_front() else { break };
             self.units -= e.old.text.len();
+            self.gone += 1;
+            self.edits.remove(&e.id);
             match e.id {
                 StepId::Own(n) => self.known_own = self.known_own.max(n + 1),
                 StepId::Sent(n) => self.known_sent = self.known_sent.max(n + 1),
@@ -512,12 +533,10 @@ impl Past {
             return None;
         }
         let mut first = usize::MAX;
-        for (i, e) in self.events.iter().enumerate() {
-            if *e.role == Role::Edit && of.covers(e.id) {
-                if e.at.is_some() {
-                    first = first.min(i);
-                }
-                peers.extend(e.peer.filter(|p| !peers.contains(p)));
+        for r in of.ranges.iter().filter(|r| r.0 < r.1) {
+            for &(peer, at) in self.edits.range(of.id(r.0)..of.id(r.1)).map(|e| e.1) {
+                first = at.map_or(first, |at| first.min(at - self.gone));
+                peers.extend(peer.filter(|p| !peers.contains(p)));
             }
         }
         Some(first)
@@ -536,6 +555,8 @@ impl Past {
         let mut passed: Vec<&Arc<Role>> = Vec::new();
         let mut first = Some(usize::MAX);
         let mut peers: Vec<Peer> = Vec::new();
+        // Whether all, and whether some, of what they are about stands.
+        let (mut all_stand, mut some_stand) = (true, false);
         let mut edits = false;
         let mut unsure = false;
         for (i, e) in self.events.iter().enumerate().rev() {
@@ -544,6 +565,11 @@ impl Past {
             let mut pass = |role| {
                 if !passed.iter().any(|p| Arc::ptr_eq(p, role)) {
                     passed.push(role);
+                    for id in role.of().into_iter().flat_map(Steps::ids) {
+                        let stands = standing.stands(id);
+                        some_stand |= stands;
+                        all_stand &= stands || standing.settled(id);
+                    }
                     first = role.of().and_then(|of| Some(self.first_of(of, &mut peers)?.min(first?)));
                 }
             };
@@ -551,11 +577,16 @@ impl Past {
                 // That text may be back by now, and looks as the edit has it.
                 return Walk::None;
             }
-            unsure |= e.at.is_none() && *e.role == Role::Edit && standing.stands(e.id);
+            unsure = unsure || e.at.is_none() && *e.role == Role::Edit && standing.stands(e.id);
             if let Some(at) = e.at {
                 let end = at + e.new;
                 let edit = *e.role == Role::Edit;
-                if edit && standing.stands(e.id) {
+                // Most are clear of the stretch, and whether those stand takes
+                // long to find out.
+                if end < a {
+                    (a, b) = (shift(a), shift(b));
+                    kept.iter_mut().for_each(|k| k.0 = shift(k.0));
+                } else if at <= b && edit && standing.stands(e.id) {
                     if at < b && end > a {
                         // Whether an undo has put some of what it took away back
                         // is not to tell.
@@ -574,9 +605,6 @@ impl Past {
                         (a, b) = (shift(a), shift(b));
                         kept.iter_mut().for_each(|k| k.0 = shift(k.0));
                     }
-                } else if end < a {
-                    (a, b) = (shift(a), shift(b));
-                    kept.iter_mut().for_each(|k| k.0 = shift(k.0));
                 } else if at <= b {
                     if at < a || end > b {
                         let wide = (a.min(at), b.max(end));
@@ -609,15 +637,14 @@ impl Past {
             // there.
             let same = if edits {
                 let Some(first) = first else { return Walk::None };
-                let toggled = |r: &&Arc<Role>| r.of().is_some_and(|of| of.ids().any(|id| standing.stands(id)));
-                if passed.is_empty() || passed.iter().any(toggled) {
+                if passed.is_empty() || some_stand {
                     return Walk::None;
                 }
                 first >= i
             } else {
-                !passed.is_empty() && e.role.of().is_some() && {
-                    let mut ids = passed.iter().filter_map(|r| r.of()).flat_map(|of| of.ids());
-                    ids.all(|id| standing.settled(id) || (standing.stood(id, i) && standing.stands(id)))
+                !passed.is_empty() && all_stand && e.role.of().is_some() && {
+                    let mut ids = passed.iter().filter_map(|r| r.of()).flat_map(Steps::ids);
+                    ids.all(|id| standing.stood(id, i) || standing.settled(id))
                 }
             };
             if same {

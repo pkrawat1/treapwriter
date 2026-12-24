@@ -51,6 +51,7 @@ use crate::change::{ChangeSet, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::names::{self, By, Named, Rename};
+use crate::passing::{past_style, Passing};
 use crate::past::push_range;
 use crate::rebase::{
     gone_with, inserted_places, insertion_point, inserts, meet, order_at, places, respace,
@@ -523,7 +524,7 @@ impl History {
             self.redo.retain(|g| !g.steps.is_empty());
             let group = self.redo.pop().map_or_else(Vec::new, |g| g.steps);
             let over = Over {
-                peers: group.iter().rev().map(|e| e.step.invert()).collect(),
+                peers: group.iter().rev().map(|e| e.step.invert().into()).collect(),
                 ..self.over()
             };
             let none_left = rebase_topdown(&mut self.redo, over, Replay::FrontToBack, &|_| None);
@@ -719,7 +720,7 @@ impl History {
         self.generation += 1;
         self.unsettled |= steps.iter().any(moves_sentinels);
         let over = Over {
-            peers: steps.to_vec(),
+            peers: steps.iter().cloned().map(Passing::from).collect(),
             ..self.over()
         };
         match replayed {
@@ -783,7 +784,7 @@ impl History {
         self.generation += 1;
         self.unsettled |= peers.iter().chain(&host).any(moves_sentinels);
         let mut over = Over {
-            peers,
+            peers: peers.into_iter().map(Passing::from).collect(),
             host,
             ..self.over()
         };
@@ -834,7 +835,7 @@ impl History {
 /// So does a block token an entry above gave up (see [`even_out`]).
 #[derive(Clone, Default)]
 struct Over {
-    peers: Vec<Step>,
+    peers: Vec<Passing>,
     host: Vec<Step>,
     /// The parts of the document the first of `host` is over that the current
     /// one does not have: what the entries above put back. A host never saw
@@ -876,14 +877,14 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
         && over
             .peers
             .iter()
-            .find_map(text_change)
+            .find_map(Passing::change)
             .zip(entries.iter().find_map(|e| text_change(&e.step)))
             .is_some_and(|(theirs, ours)| same_rewrite(ours, theirs));
     if made_by_peer || entries.iter().any(|e| lost_by(e).is_some_and(|l| l.void)) {
         // The peer made this change, so it is not ours to take back or
         // repeat. The entries below are over the doc this group led to, and
         // get back from there the way it came.
-        let mut down: Vec<Step> = entries.iter().rev().map(|e| e.step.invert()).collect();
+        let mut down: Vec<Passing> = entries.iter().rev().map(|e| e.step.invert().into()).collect();
         down.append(&mut over.peers);
         over.peers = down;
         return Vec::new();
@@ -900,7 +901,7 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
         if !matches!(entry.step, Step::Replace(_)) {
             // list_before = true so the remote (list) keeps authority
             // (before=true) and the entry maps over it with before=false.
-            let (peers, mut steps) = rebase_list_over_single(&over.peers, &entry.step, true);
+            let (peers, mut steps) = past_style(std::mem::take(&mut over.peers), &entry.step, true);
             if entry.restores && !given.is_empty() {
                 steps = steps.iter().flat_map(|s| outside(s, &given)).collect();
             }
@@ -998,27 +999,32 @@ fn rebase_text(
     let Step::Replace(mut cs) = step else {
         unreachable!("only a Replace has text")
     };
-    let peers = std::mem::take(&mut over.peers);
+    let mut peers = std::mem::take(&mut over.peers);
     let host = std::mem::take(&mut over.host);
 
     // Moved text a peer deleted from its new place comes off the entry, and
     // goes back into the remote below it: the state under the entry has that
     // text again, and the entries there were recorded against it.
     if inserts(&cs) && !gone.is_empty() {
-        let swallowed = insertion_point(&cs).is_some_and(|p| all_gone_at(&peers, p));
+        let swallowed = insertion_point(&cs).is_some_and(|p| all_gone_at(&mut peers, p));
         let cut = whole_if_spent(&cs, &moved, places(&moved, gone), swallowed);
         if !cut.is_empty() {
             let (kept, again) = cs.without_inserted(&cut);
             take_out(&mut moved, &cut);
-            over.peers.push(Step::Replace(again));
+            over.peers.push(Step::Replace(again).into());
             cs = kept;
         }
     }
 
-    let mut entry = Step::Replace(cs);
-    for o in peers {
-        let (Step::Replace(o_cs), Step::Replace(cs)) = (&o, &entry) else {
-            over.peers.extend(o.map(&entry, true));
+    let mut entry = Passing::from(Step::Replace(cs));
+    for mut o in peers {
+        if given.is_empty() && !o.puts_back_with(&entry) && o.pass(&mut entry) {
+            over.peers.push(o);
+            continue;
+        }
+        let o = o.into_step();
+        let (Step::Replace(o_cs), Step::Replace(cs)) = (&o, entry.step()) else {
+            over.peers.extend(o.map(entry.step(), true).into_iter().map(Passing::from));
             continue;
         };
         if !moved.is_empty() && !inserts(cs) {
@@ -1034,9 +1040,10 @@ fn rebase_text(
             *given = union(std::mem::take(given), put.collect());
         }
         *given = met.theirs.map_ranges(given, false);
-        over.peers.push(Step::Replace(met.theirs));
-        entry = Step::Replace(met.ours);
+        over.peers.push(Step::Replace(met.theirs).into());
+        entry = Step::Replace(met.ours).into();
     }
+    let mut entry = entry.into_step();
 
     let mut absent = over.absent.clone();
     if let (Step::Replace(cs), false) = (&entry, host.is_empty()) {
@@ -1203,9 +1210,9 @@ fn inserted_units(cs: &ChangeSet, parts: &[(usize, usize)]) -> Vec<usize> {
 
 /// Whether one of the successive changes `r` deletes both what is before
 /// and what is behind the gap `p`.
-fn all_gone_at(r: &[Step], mut p: usize) -> bool {
+fn all_gone_at(r: &mut [Passing], mut p: usize) -> bool {
     for step in r {
-        if let Step::Replace(o) = step {
+        if let Step::Replace(o) = step.step() {
             if swallows(o, p) {
                 return true;
             }

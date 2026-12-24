@@ -345,7 +345,7 @@ impl CollabClient {
             }
         }
         let mut done = rebase_unconfirmed(
-            &self.unconfirmed,
+            std::mem::take(&mut self.unconfirmed),
             batch,
             first,
             &inverses,
