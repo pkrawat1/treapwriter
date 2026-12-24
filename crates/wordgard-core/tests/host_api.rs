@@ -512,9 +512,35 @@ fn an_untracked_edit_inside_an_open_undo_group_leaves_the_group_whole() {
     assert!(e.check_invariants());
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+/// The document cannot be without a paragraph, so the redo that takes out the
+/// only one gets an empty one from a repair. The user has no part in that one,
+/// and what the host writes in it stays when the redo is undone.
+#[test]
+fn undo_leaves_untracked_text_in_the_paragraph_a_redo_had_to_make() {
+    let mut e = editor("one\ntwo");
+    e.apply_edit(0, 1, "", 1, 0.0, None);
+    assert_eq!(paragraphs(&e), ["two"]);
+    e.undo();
+    e.begin_untracked();
+    let p = at(&e, "two", 0);
+    e.apply_edit(p - 1, p + 1, "", 1, 1.0, None);
+    e.end_untracked();
+    assert_eq!(paragraphs(&e), ["one"]);
+    e.redo();
+    assert_eq!(paragraphs(&e), [""]);
+    e.begin_untracked();
+    e.apply_edit(1, 1, "host", 1, 2.0, None);
+    e.end_untracked();
+    for _ in 0..2 {
+        e.undo();
+        assert_eq!(paragraphs(&e), ["host", "one"]);
+        e.redo();
+        assert_eq!(paragraphs(&e), ["host"]);
+    }
+    assert!(e.check_invariants());
+}
 
+proptest! {
     // The user types lower case, the host types upper case untracked, and
     // either deletes. Undoing everything leaves no lower case, every digit
     // of the seed and every upper case letter except what the host itself

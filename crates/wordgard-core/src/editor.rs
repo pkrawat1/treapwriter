@@ -2138,7 +2138,7 @@ impl Editor {
                 link = Some(serial);
                 serial += 1;
             }
-            back.push(Entry::new(inverse, link, Vec::new()));
+            back.push(Entry::new(inverse, link, Vec::new()).of_repair(true));
         }
         back.reverse();
         (caret, back, tables)
@@ -3386,7 +3386,7 @@ impl Editor {
             caret.record(c, is_text);
             let mut redo = match styles {
                 Some(styles) => styles.into_iter().map(Entry::from).collect(),
-                None => vec![Entry::new(redo_step, link, entry.moved)],
+                None => vec![Entry::new(redo_step, link, entry.moved).of_repair(entry.repair)],
             };
             // All of them together take back what this entry just did.
             let to = self.collab.next_step();
@@ -3467,7 +3467,8 @@ impl Editor {
             let (c, undo_step) = self.apply_redo_step(step, moves);
             caret.record(c, is_text);
             let to = self.collab.next_step();
-            undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
+            let back = Entry::new(undo_step, link, entry.moved).of_repair(entry.repair);
+            undo_steps.push(back.taking_back(from, to));
         }
         self.take_back(unsent, &mut undo_steps, &role);
         let caret = caret.get(self.doc.len());

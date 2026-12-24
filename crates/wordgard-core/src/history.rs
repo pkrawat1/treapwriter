@@ -97,6 +97,9 @@ pub struct Entry {
     /// Whether it only puts back a style of text the `Replace` replayed right
     /// before it puts back.
     pub restores: bool,
+    /// Whether a repair made the text it is about, so that no text in it is part
+    /// of what the user did.
+    pub repair: bool,
     /// The numbers of the unconfirmed steps this one takes back exactly, from
     /// the first to past the last (see `CollabClient::next_step`). `None` once
     /// it is rebased over anything.
@@ -110,8 +113,14 @@ impl Entry {
             link,
             moved,
             restores: false,
+            repair: false,
             takes_back: None,
         }
+    }
+
+    /// This entry, for the step of a repair if `repair`.
+    pub fn of_repair(self, repair: bool) -> Self {
+        Entry { repair, ..self }
     }
 
     /// This entry, taking back the unconfirmed steps from number `from` to
@@ -1149,6 +1158,7 @@ fn rebase_text(
         step,
         link,
         mut moved,
+        repair,
         ..
     } = entry;
     let Step::Replace(mut cs) = step else {
@@ -1222,7 +1232,7 @@ fn rebase_text(
         for (part, before) in parts {
             let Step::Replace(cs) = &entry else { break };
             // `moved` counts in the entry's deleted text, which has to stay.
-            let inside = if moved.is_empty() {
+            let inside = if moved.is_empty() && !repair {
                 cs.inserts_inside_deletes(&part, &absent)
             } else {
                 Vec::new()
@@ -1258,6 +1268,7 @@ fn rebase_text(
         link: link.filter(|_| !lost.rewritten),
         moved,
         restores: false,
+        repair,
         takes_back: None,
     }
 }
