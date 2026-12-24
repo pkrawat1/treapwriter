@@ -144,3 +144,59 @@ changes = ''.join([
     p('Last'),
 ])
 write('word-tracked-changes.docx', changes)
+
+MS = 'http://schemas.microsoft.com/office'
+CNS = (f'{NS} xmlns:w14="{MS}/word/2010/wordml" xmlns:w15="{MS}/word/2012/wordml" xmlns:w16cid="{MS}/word/2016/wordml/cid" '
+       f'xmlns:w16cex="{MS}/word/2018/wordml/cex" mc:Ignorable="w14 w15 w16cid w16cex"')
+
+
+def comment(cid, author, date, lines, paras):
+    body = ''
+    for i, (line, para) in enumerate(zip(lines, paras)):
+        ref = '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r>' if i == 0 else ''
+        body += f'<w:p w14:paraId="{para}" w14:textId="77777777" w:rsidR="00A77B3E" w:rsidRDefault="00A77B3E"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr>{ref}<w:r><w:t>{line}</w:t></w:r></w:p>'
+    return f'<w:comment w:id="{cid}" w:author="{author}" w:date="{date}" w:initials="{author[0]}">{body}</w:comment>'
+
+
+def ranges(kind, *ids):
+    if kind == 'Start':
+        return ''.join(f'<w:commentRangeStart w:id="{i}"/>' for i in ids)
+    return ''.join(f'<w:commentRangeEnd w:id="{i}"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="{i}"/></w:r>' for i in ids)
+
+
+def r(text):
+    return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+commented = ''.join([
+    f'<w:p>{r("The ")}{ranges("Start", 0, 1)}{r("quick ")}{ranges("Start", 2)}{r("brown")}{ranges("End", 0, 1)}{r(" fox")}{ranges("End", 2)}{r(" jumps.")}</w:p>',
+    f'<w:p>{r("From ")}{ranges("Start", 3)}{r("here")}</w:p>',
+    f'<w:p>{r("to here")}{ranges("End", 3)}{r(" and on.")}</w:p>',
+    f'<w:p>{ranges("Start", 4)}{PICTURE.format("r:embed=" + chr(34) + "rId22" + chr(34))}{ranges("End", 4)}</w:p>',
+    p('A caption'),
+    f'<w:p>{r("At a caret")}{ranges("End", 5)}</w:p>',
+])
+COMMENTS = ''.join([
+    # As Word 365 keeps them: the time on the author's clock, with a Z.
+    comment(0, 'Ada Lovelace', '2026-02-03T09:35:00Z', ['Which fox?', 'There are two.'], ['1A000001', '1A000002']),
+    comment(1, 'Grace', '2026-02-03T10:00:00Z', ['The brown one &amp; only'], ['1A000003']),
+    comment(2, 'Grace', '2026-02-03T11:00:00Z', ['Overlapping'], ['1A000004']),
+    comment(3, 'Ada Lovelace', '2026-02-04T11:00:00Z', ['Settled'], ['1A000005']),
+    comment(4, 'Grace', '2026-02-05T11:00:00Z', ['On the picture'], ['1A000006']),
+    comment(5, 'Grace', '2026-02-06T11:00:00Z', ['Nowhere in particular'], ['1A000007']),
+])
+EXTENDED = ''.join(f'<w15:commentEx w15:paraId="1A00000{n}"{parent} w15:done="{done}"/>' for n, parent, done in [
+    (2, '', 0), (3, ' w15:paraIdParent="1A000002"', 0), (4, '', 0), (5, '', 1), (6, '', 0), (7, '', 0)])
+write('word-comments.docx', commented, [
+    ('rId22', 'image', 'media/image1.png', False), ('rId30', 'comments', 'comments.xml', False),
+    ('rId31', f'{MS}/2011/relationships/commentsExtended', 'commentsExtended.xml', False),
+    ('rId32', f'{MS}/2016/09/relationships/commentsIds', 'commentsIds.xml', False),
+    ('rId33', f'{MS}/2018/08/relationships/commentsExtensible', 'commentsExtensible.xml', False),
+], [
+    ('word/media/image1.png', PNG),
+    ('docProps/app.xml', f'{DECL}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Office Word</Application></Properties>'),
+    ('word/comments.xml', f'{DECL}<w:comments {CNS}>{COMMENTS}</w:comments>'),
+    ('word/commentsExtended.xml', f'{DECL}<w15:commentsEx {CNS}>{EXTENDED}</w15:commentsEx>'),
+    ('word/commentsIds.xml', f'{DECL}<w16cid:commentsIds {CNS}><w16cid:commentId w16cid:paraId="1A000002" w16cid:durableId="2B000001"/></w16cid:commentsIds>'),
+    ('word/commentsExtensible.xml', f'{DECL}<w16cex:commentsExtensible {CNS}><w16cex:commentExtensible w16cex:durableId="2B000001" w16cex:dateUtc="2026-02-03T04:05:00Z"/></w16cex:commentsExtensible>'),
+])

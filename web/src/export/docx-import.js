@@ -19,10 +19,12 @@ import {
 } from '../clipboard-ir.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { newSuggestionId } from '../dom/suggest.js';
+import { commentIds, MAX_IDS } from '../dom/comments-core.js';
 import { importedAuthor } from '../colors.js';
 import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
+import { readComments, COMMENT_PARTS } from './docx-comments.js';
 
 export const MAX_DOCX_BYTES = 100 * 1024 * 1024;
 const MAX_PART_BYTES = 48 * 1024 * 1024;
@@ -336,7 +338,7 @@ function fieldBalance(node) {
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, own, byMac, authorId }) {
+  constructor(doc, { styles, numbering, rels, own, byMac, authorId, comments }) {
     this.styles = styles;
     this.numbering = numbering;
     this.rels = rels;
@@ -359,6 +361,13 @@ class Importer {
     this.within = {};
     // The last number of each level of a list written as text.
     this.typed = [];
+    // The thread of each comment by its w:id, or null to count them only.
+    this.comments = comments;
+    // The comments whose range is open, those that wait for a word to be on,
+    // and those that are on some text.
+    this.open = new Map();
+    this.waiting = new Set();
+    this.placed = new Set();
   }
 
   skip(what, n = 1) {
@@ -405,11 +414,52 @@ class Importer {
     return props?.kids.find((el) => CHANGES[el.name] === op);
   }
 
-  // Whether `el` says which move the changes after it are part of.
-  _moveMark(el) {
-    const m = /^move(?:From|To)Range(Start|End)$/.exec(el.name);
-    if (m) this.move = m[1] === 'Start' ? el.attrs.name ?? null : null;
-    return m !== null;
+  // A mark between other content: where a move or the range of a comment
+  // starts or ends.
+  _mark(el) {
+    const m = /^(comment|move(?:From|To))Range(Start|End)$/.exec(el.name);
+    if (!m) return;
+    const starts = m[2] === 'Start';
+    if (m[1] !== 'comment') this.move = starts ? el.attrs.name ?? null : null;
+    else if (!starts) this.open.delete(el.attrs.id);
+    else if (this.comments?.has(el.attrs.id)) this.open.set(el.attrs.id, this.comments.get(el.attrs.id));
+  }
+
+  // --- comments
+
+  // The mark that follows a comment's range. A comment on a picture or at a
+  // caret has no text of its own: it goes on the word before, or else on the
+  // next one there is.
+  _reference(id, at) {
+    const thread = this.comments?.get(id);
+    if (!thread) {
+      this.skip('comments');
+      return;
+    }
+    this.open.delete(id);
+    if (this.placed.has(thread)) return;
+    const { inlines } = at.parts.at(-1);
+    const run = inlines?.at(-1);
+    const word = /\S+\s*$/.exec(run?.text ?? '');
+    if (!word) {
+      this.waiting.add(thread);
+      return;
+    }
+    if (word.index) {
+      inlines.push({ ...run, text: word[0] });
+      run.text = run.text.slice(0, word.index);
+    }
+    const last = inlines.at(-1);
+    last.attrs = this._commented(last.attrs, [thread]);
+  }
+
+  // `attrs` with the ids of `threads` added to its comments. A run has room
+  // for so many.
+  _commented(attrs, threads) {
+    if (!threads.length) return attrs;
+    const ids = [...new Set([...commentIds(attrs?.comment), ...threads])].slice(0, MAX_IDS);
+    for (const id of ids) this.placed.add(id);
+    return { ...attrs, comment: ids.join(' ') };
   }
 
   // --- blocks
@@ -439,7 +489,7 @@ class Importer {
       else if (el.name === 'altChunk') this.skip('embedded');
       else if (el.name === 'oMathPara' || el.name === 'oMath') this.skip('equations');
       else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) this._flow(el, flow);
-      else this._moveMark(el);
+      else this._mark(el);
     }
   }
 
@@ -650,6 +700,7 @@ class Importer {
         if (el.name === 'tr') rows.push(el);
         else if (el.name === 'sdt') gather(child(el, 'sdtContent') ?? { kids: [] });
         else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) gather(el);
+        else this._mark(el);
       }
     };
     gather(tbl);
@@ -765,7 +816,7 @@ class Importer {
         const value = this._suggestion(el);
         this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
       } else if (TRANSPARENT.has(el.name)) this._inline(el, at);
-      else this._moveMark(el);
+      else this._mark(el);
     }
   }
 
@@ -834,7 +885,7 @@ class Importer {
           this.skip('footnotes');
           break;
         case 'commentReference':
-          this.skip('comments');
+          this._reference(el.attrs.id, at);
           break;
         case 'drawing':
         case 'pict':
@@ -920,7 +971,14 @@ class Importer {
     if (!at.sug) this.change = null;
     let last = at.parts.at(-1);
     if (last.picture) at.parts.push((last = { inlines: [] }));
-    pushInline(last.inlines, text, marks, attrs);
+    const push = (s, threads) => pushInline(last.inlines, s, marks, this._commented(attrs, threads));
+    const open = [...this.open.values()];
+    const word = this.waiting.size ? /^\s*\S+/.exec(text)?.[0].length ?? 0 : 0;
+    if (word) {
+      push(text.slice(0, word), [...open, ...this.waiting]);
+      this.waiting.clear();
+    }
+    push(text.slice(word), open);
   }
 
   // --- pictures
@@ -1129,7 +1187,17 @@ async function countMargins(zip, doc, rels) {
 
 const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
 
-async function readDocx(bytes, { uploadImage, authorId }) {
+// The program that wrote the file, as it names itself.
+const writtenBy = async (zip) => descendants(await readPart(zip, 'docProps/app.xml').catch(() => null), 'Application')[0]?.kids.join('') ?? '';
+
+async function loadComments(zip, rels) {
+  const parts = {};
+  // Without the first there are none, and the others only add to it.
+  for (const [name] of COMMENT_PARTS) parts[name] = await readPart(zip, targetOf(rels, name)).catch(() => null);
+  return readComments(parts, { onTheClock: /^Microsoft\b.*\bWord\b/.test(await writtenBy(zip)) });
+}
+
+async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const zip = new ZipReader(bytes);
   const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
@@ -1146,7 +1214,8 @@ async function readDocx(bytes, { uploadImage, authorId }) {
   const meta = await readPart(zip, 'docProps/meta.xml').catch(() => null);
   const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');
 
-  const importer = new Importer(body, { styles, numbering, rels, own, byMac, authorId });
+  const comments = wanted ? await loadComments(zip, rels) : null;
+  const importer = new Importer(body, { styles, numbering, rels, own, byMac, authorId, comments: comments?.byId });
   let blocks = importer.blocks(body);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
@@ -1155,16 +1224,20 @@ async function readDocx(bytes, { uploadImage, authorId }) {
   placePictures(blocks);
   const margins = await countMargins(zip, body, rels);
   if (margins) importer.skip('margins', margins);
-  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped };
+  const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
+  if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
+  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped, comments: threads };
 }
 
-// The bytes of a .docx to { ir, skipped }, `skipped` being a Map from what
-// was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
+// The bytes of a .docx to { ir, skipped, comments }, `skipped` being a Map from
+// what was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go
 // into the document as data URLs. `authorId(name)` says whose id a tracked
-// change gets, or null for one made up for that name. Throws a DocxError for
-// a file it cannot read.
-export async function docxToIR(bytes, { uploadImage = null, authorId = null } = {}) {
+// change gets, or null for one made up for that name. With `comments` set, runs
+// have the ids of the threads that come back under that name, as readComments
+// (docx-comments.js) gives them; without, comments are left out and counted.
+// Throws a DocxError for a file it cannot read.
+export async function docxToIR(bytes, { uploadImage = null, authorId = null, comments = false } = {}) {
   if (bytes.length > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   // Word keeps a document with a password in the container of its old .doc, so
   // from here the two are the same.
@@ -1172,7 +1245,7 @@ export async function docxToIR(bytes, { uploadImage = null, authorId = null } = 
   if (!bytes.length) throw new DocxError('an empty file', { why: 'empty' });
   if (!(bytes[0] === 0x50 && bytes[1] === 0x4b)) throw new DocxError('not a ZIP file', { why: 'notWord' });
   try {
-    return await readDocx(bytes, { uploadImage, authorId });
+    return await readDocx(bytes, { uploadImage, authorId, comments });
   } catch (err) {
     if (err instanceof ZipError || err instanceof XmlError) throw new DocxError(err.message, { cause: err });
     throw err;

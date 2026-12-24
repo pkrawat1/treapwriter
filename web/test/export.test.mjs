@@ -539,6 +539,53 @@ describe('docx reader', () => {
     assert.deepEqual([...skipped], [['changes', 2]]);
   });
 
+  // The words each thread is on, by the comment it starts with.
+  const commented = (ir, comments) => {
+    const on = new Map(comments.map((c) => [c.id, '']));
+    const walk = (blocks) => {
+      for (const b of blocks) {
+        for (const row of b.table?.rows ?? []) for (const c of row) walk(c.blocks);
+        for (const r of b.inlines) for (const id of r.attrs?.comment?.split(' ') ?? []) on.set(id, on.get(id) + r.text);
+        for (const [id, s] of on) if (s) on.set(id, `${s}|`);
+      }
+    };
+    walk(ir);
+    return Object.fromEntries(comments.map((c) => [c.text, on.get(c.id).replace(/\|+$/, '').replace(/\|+/g, '|')]));
+  };
+
+  test('comments come in with their words, authors, replies and state', async () => {
+    const { ir, skipped, comments } = await docxToIR(fixture('word-comments.docx'), { comments: true });
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(commented(ir, comments), {
+      'Which fox?\nThere are two.': 'quick brown', Overlapping: 'brown fox', Settled: 'here|to here',
+      // A picture and a caret have no text, so the nearest word is commented on.
+      'On the picture': 'A', 'Nowhere in particular': 'caret',
+    });
+    assert.deepEqual(ir.map((b) => (b.image ? 'image' : words(b))), ['The quick brown fox jumps.', 'From here', 'to here and on.', 'image', 'A caption', 'At a caret']);
+    assert.deepEqual(comments.map((c) => [c.author, c.resolved, c.replies.map((r) => [r.author, r.text])]), [
+      ['Ada Lovelace', false, [['Grace', 'The brown one & only']]], ['Grace', false, []], ['Ada Lovelace', true, []], ['Grace', false, []], ['Grace', false, []],
+    ]);
+    assert.equal(comments[0].time, Date.parse('2026-02-03T04:05:00Z'), 'the time in UTC where the file has it');
+    assert.equal(comments[1].time, new Date(2026, 1, 3, 11).getTime(), "else the time on the author's clock");
+
+    const without = await docxToIR(fixture('word-comments.docx'));
+    assert.ok(!JSON.stringify(without.ir).includes('comment'));
+    assert.deepEqual([[...without.skipped], without.comments], [[['comments', 6]], []]);
+  });
+
+  test('a comment whose range has no end, or that is nowhere, takes no other text', async () => {
+    const said = (...ids) => ids.map((id) => `<w:comment w:id="${id}" w:author="A"><w:p><w:r><w:t>c${id}</w:t></w:r></w:p></w:comment>`).join('');
+    const ref = (id) => `<w:r><w:commentReference w:id="${id}"/></w:r>`;
+    const r = (s) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    const { ir, skipped, comments } = await docxToIR(docxOf(
+      `<w:p><w:commentRangeStart w:id="1"/>${r('one')}${ref(1)}${r(' two')}</w:p><w:p>${r('x')}${ref(3)}</w:p>
+       <w:commentRangeStart w:id="4"/><w:tbl><w:tr><w:tc>${para('in')}</w:tc></w:tr></w:tbl><w:commentRangeEnd w:id="4"/><w:p>${ref(4)}${r('after')}</w:p>`,
+      { rels: '<Relationship Id="c" Type="x/comments" Target="comments.xml"/>', parts: [{ name: 'word/comments.xml', data: `<w:comments xmlns:w="w">${said(1, 2, 4)}</w:comments>` }] },
+    ), { comments: true });
+    assert.deepEqual(commented(ir, comments), { c1: 'one', c4: 'in' });
+    assert.deepEqual([...skipped], [['comments', 2]], 'one without a place and one without a text');
+  });
+
   test('a tracked change belongs to who the file says made it', async () => {
     const by = (name, text) => `<w:ins w:id="1" w:author="${name}" w:date="2026-02-03T04:05:00Z"><w:r><w:t>${text}</w:t></w:r></w:ins>`;
     const { ir } = await docxToIR(docxOf(`<w:p>${by('Ada', 'a')}${by('Grace', 'b')}${by('Ada', 'c')}${by('Me', 'd')}</w:p>`), {
@@ -864,6 +911,56 @@ for (const { name, WgEditor } of backends) {
       });
       assert.deepEqual(back, JSON.parse(JSON.stringify(said(doc))));
       assert.equal(ids.size, 14);
+    });
+
+    test('comments come back from a Word file as they were, and stay out of the other types', async () => {
+      const T = Date.parse('2026-02-03T04:05:06Z');
+      const by = (n) => ({ id: `u${n}`, name: ['Ada Lovelace', 'J\u00f6rg <&> "Q"'][n] });
+      const threads = [
+        { id: 'one', author: by(0), text: 'two lines\nof it', time: T, resolved: false, replies: [{ id: 'r1', author: by(1), text: 'a <reply> & more', time: T + 60000 }] },
+        { id: 'two', author: by(1), text: 'done with', time: T + 1000, resolved: true, replies: [{ id: 'r2', author: by(0), text: 'yes', time: 0 }] },
+        { id: 'item', author: by(1), text: 'on what is suggested', time: T, resolved: false, replies: [] },
+        { id: 'cell', author: by(0), text: 'in a cell', time: T, resolved: false, replies: [] },
+        { id: 'gone', author: by(0), text: 'its text was deleted', time: T, resolved: false, replies: [] },
+      ];
+      const V = 's1:1:rs';
+      const on = (text, comment, more) => run(text, 0, { ...more, comment });
+      const doc = [
+        { kind: H1, inlines: [run('A '), on('title', 'one')] },
+        { kind: P, inlines: [on('all of it, ', 'one'), on('both', 'one two'), on(' linked', 'two', { link: 'https://example.com/' }), run(' plain')] },
+        { kind: BULLET, inlines: [run('item '), on('struck', 'item unknown', { del: V }), on('put in', 'item unknown', { ins: V })] },
+        { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [blk(P, 'a')] }, { blocks: [{ kind: P, inlines: [on('b', 'cell')] }] }]] } },
+        blk(P, 'end'),
+      ];
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), doc, { replace: true });
+      const ir = documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
+      const file = irToDocx(ir, { comments: (id) => threads.find((c) => c.id === id) ?? null, authorName: () => 'Ada' });
+      const z = unzipStore(file);
+      for (const [part, xml] of z) if (part.endsWith('.xml')) assertWellFormed(dec.decode(xml), part);
+      const xml = text(z, 'word/document.xml');
+      const ids = (tag) => [...xml.matchAll(new RegExp(`<w:${tag} w:id="(\\d+)"/>`, 'g'))].map((m) => m[1]).sort().join('');
+      assert.deepEqual([ids('commentRangeStart'), ids('commentRangeEnd'), ids('commentReference')], ['012345', '012345', '012345'], 'each opened and closed once');
+      assert.equal([...text(z, 'word/comments.xml').matchAll(/<w:comment /g)].length, 6);
+      assert.match(text(z, 'word/commentsExtended.xml'), /w15:paraId="10000001" w15:paraIdParent="10000000" w15:done="0"/);
+
+      const back = await docxToIR(file, { comments: true });
+      assert.equal(back.skipped.size, 0);
+      const plain = (c) => ({ author: c.author.name ?? c.author, text: c.text, time: Math.floor(c.time / 1000) * 1000 });
+      const said = (list) => list.map((c) => ({ ...plain(c), resolved: c.resolved, replies: c.replies.map(plain) }));
+      assert.deepEqual(said(back.comments), said(threads.slice(0, 4)));
+      const known = new Map(back.comments.map((c, i) => [c.id, threads[i].id]));
+      const again = new WgEditor();
+      again.load('x', 0);
+      importIR(viewFor(again), back.ir, { replace: true });
+      const spots = (e) => documentIR(new ModelIndex(e), { comments: true }).flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]))
+        .map((b) => b.inlines.map((r) => [r.text, r.attrs?.comment?.split(' ').map((id) => known.get(id) ?? id).filter((id) => id !== 'unknown').join(' ') ?? '']));
+      assert.deepEqual(spots(again), spots(ed));
+
+      for (const other of [irToHtmlDocument(documentIR(new ModelIndex(ed))), irToMarkdown(documentIR(new ModelIndex(ed)))]) assert.doesNotMatch(other, /comment|unknown|two lines/);
+      const none = unzipStore(irToDocx(ir));
+      assert.ok(!none.has('word/comments.xml') && !/comment/i.test(text(none, 'word/document.xml')), 'an anchor alone is no comment');
     });
 
     test('answering the changes in a Word file leaves what Word leaves', async () => {

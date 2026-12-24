@@ -73,6 +73,9 @@ function uploaderOf(view) {
   return plugin ? (file) => plugin.uploadImage(file) : null;
 }
 
+// The add-on with the comments on the document (dom/comments.js), if any.
+const commentsOf = (view) => view._plugins?.find((p) => p.comments)?.comments ?? null;
+
 // What to say of a file that cannot be opened, by a FileError's `why`.
 const WHY = {
   badDocx: 'export.badDocx', oldWord: 'export.oldWord', notWord: 'export.notWord', tooLarge: 'export.tooLarge',
@@ -83,16 +86,38 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
   const view = () => getView();
   const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : givenName(id));
   const authorId = (name) => (authorName(view().authorId()) === name ? view().authorId() : null);
+  // Who a comment is by. Someone who gave no name is "You" here, which in a
+  // file would be whoever reads it.
+  const inFile = (author) => (author.name === t('comments.you') ? { ...author, name: authorName(view().authorId()) ?? author.name } : author);
+  const fromFile = (name) => {
+    const { user } = commentsOf(view());
+    return [user.name, inFile(user).name].includes(name) ? user : { id: '', name };
+  };
+  const threadOf = (id) => {
+    const thread = commentsOf(view())?.store.get(id);
+    if (!thread || thread.deleted) return null;
+    return { ...thread, author: inFile(thread.author), replies: thread.replies.map((r) => ({ ...r, author: inFile(r.author) })) };
+  };
+  // The anchors are in the document by now: a peer gets them with it.
+  const addComments = (threads) => {
+    const { store } = commentsOf(view());
+    for (const { id, author, text, time, resolved, replies } of threads) {
+      store.addThread({ id, author: fromFile(author), text, time });
+      for (const r of replies) store.reply(id, { ...r, author: fromFile(r.author) });
+      if (resolved) store.setResolved(id, true);
+    }
+  };
   const api = {
     // Word and HTML can say what is suggested. Markdown cannot, so it gets
-    // the document as it is until someone accepts.
+    // the document as it is until someone accepts. Comments go to Word only:
+    // the others would have to put them in the text.
     ir: (opts) => documentIR(view().index, opts),
     toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
     toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' })),
     async toDocx() {
-      const ir = api.ir({ suggestions: 'keep' });
+      const ir = api.ir({ suggestions: 'keep', comments: true });
       const fetched = await fetchImages(ir);
-      return irToDocx(ir, { resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName });
+      return irToDocx(ir, { resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf });
     },
     download(name, data, type) {
       const url = URL.createObjectURL(new Blob([data], { type }));
@@ -121,7 +146,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       }
       let read;
       try {
-        read = await importFileToIR(file, { uploadImage: uploaderOf(view()), authorId });
+        read = await importFileToIR(file, { uploadImage: uploaderOf(view()), authorId, comments: Boolean(commentsOf(view())) });
       } catch (err) {
         if (!(err instanceof FileError)) throw err;
         console.warn(`${file.name}:`, err);
@@ -134,6 +159,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
         notify(t('export.empty'));
         return false;
       }
+      if (commentsOf(view())) addComments(read.comments);
       view().focus();
       const left = LEFT_OUT.filter(([what]) => read.skipped.has(what)).map(([what, phrase]) => t(phrase, read.skipped.get(what)));
       if (left.length) notify(t('export.skipped', left.join(', ')), 12000);

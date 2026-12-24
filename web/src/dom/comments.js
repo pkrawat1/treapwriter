@@ -176,6 +176,8 @@ export class Comments {
     }
     this._remove = view.use({
       name: 'comments',
+      // Where the File menu finds the threads (export/index.js).
+      comments: this,
       readOnlyChanged: (v, on) => {
         if (on && this.pending) this.cancel();
         this._schedule();

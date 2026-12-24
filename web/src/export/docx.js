@@ -1,6 +1,6 @@
 // IR to a .docx, written as a minimal OOXML package with no library. Only
 // the parts Word needs to open the file and show structure are emitted:
-// document, styles, numbering, settings, relationships and media. Element
+// document, styles, numbering, settings, comments, relationships and media. Element
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
@@ -14,6 +14,8 @@ import {
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
 import { suggestionValid } from '../format-attrs.js';
+import { commentIds } from '../dom/comments-core.js';
+import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -133,6 +135,7 @@ class Package {
     // docx-import.js reads "Author 7" back as author 7.
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
+    this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
   rel(type, target, external = false) {
@@ -222,7 +225,7 @@ function runsXml(run, rPr, pkg) {
   let xml = textRuns(run.text, rPr, Boolean(del));
   if (del) xml = `<w:del ${del}>${xml}</w:del>`;
   if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
-  return xml;
+  return pkg.comments.around(commentIds(run.attrs?.comment), xml);
 }
 
 // A formula's line (plugins/math-widget.js), which is one thing to add or
@@ -540,6 +543,7 @@ function stylesXml() {
   x += para(AFTER_TABLE, 'After Table', '', '');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
+  x += COMMENT_STYLES;
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
   x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
   // The bold and the shade of a header row are its look, so they are in a style
@@ -559,6 +563,7 @@ const REL_TYPES = {
   styles: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles',
   numbering: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
   settings: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
+  ...Object.fromEntries(COMMENT_PARTS),
 };
 
 function documentRels(pkg) {
@@ -572,7 +577,7 @@ function documentRels(pkg) {
   return `${x}</Relationships>`;
 }
 
-function contentTypes(pkg) {
+function contentTypes(pkg, commentParts) {
   const exts = new Map();
   for (const m of pkg.media) exts.set(m.name.split('.').pop(), `image/${m.name.endsWith('.jpeg') ? 'jpeg' : m.name.split('.').pop()}`);
   let x = `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`;
@@ -583,20 +588,25 @@ function contentTypes(pkg) {
   x += `<Override PartName="/word/styles.xml" ContentType="${W}.styles+xml"/>`;
   x += `<Override PartName="/word/numbering.xml" ContentType="${W}.numbering+xml"/>`;
   x += `<Override PartName="/word/settings.xml" ContentType="${W}.settings+xml"/>`;
+  for (const [name] of commentParts) x += `<Override PartName="/word/${name}.xml" ContentType="${W}.${name}+xml"/>`;
   x += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
   return `${x}</Types>`;
 }
 
 // opts: title; resolveImage(src) => Uint8Array | null (data URLs by default);
-// now: Date for the core properties, so tests get stable bytes.
+// comments(id) => the thread of that id (dom/comments-core.js), or null, for
+// runs that have a `comment`; now: Date for the core properties, so tests get
+// stable bytes.
 export function irToDocx(blocks, opts = {}) {
   const pkg = new Package(opts);
   const title = opts.title ?? documentTitle(blocks);
-  const body = blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>';
+  const body = pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>');
+  const commentParts = pkg.comments.parts(NS);
+  for (const [name] of commentParts) pkg.rel(name, `${name}.xml`);
   const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
   const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
   const entries = [
-    { name: '[Content_Types].xml', data: contentTypes(pkg) },
+    { name: '[Content_Types].xml', data: contentTypes(pkg, commentParts) },
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
     { name: 'word/document.xml', data: documentXml(body) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
@@ -605,6 +615,7 @@ export function irToDocx(blocks, opts = {}) {
     { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
+  for (const [name, data] of commentParts) entries.push({ name: `word/${name}.xml`, data });
   for (const m of pkg.media) entries.push({ name: `word/media/${m.name}`, data: m.bytes });
   return zipStore(entries);
 }

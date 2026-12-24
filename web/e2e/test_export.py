@@ -293,6 +293,47 @@ def insert_word_file_goes_in_at_the_caret(ed):
     eq(ed.texts(), before)
 
 
+CARDS = """[...document.querySelectorAll('.wg-comment-card[data-thread]')].map((c) => [
+  c.querySelector('.wg-cc-author').textContent, c.querySelector('.wg-cc-quote').textContent, c.querySelector('.wg-cc-body').textContent,
+  [...c.querySelectorAll('.wg-cc-reply')].map((r) => `${r.querySelector('.wg-cc-author').textContent}: ${r.querySelector('.wg-cc-body').textContent}`).join()])"""
+
+
+@test
+def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
+    ed.open()
+    before = ed.texts()
+    pick_file(ed, 'Open file', 'notes.docx', fixture('word-comments.docx'), DOCX)
+    ed.page.wait_for_function("document.querySelectorAll('.wg-comment-card[data-thread]').length === 4")
+    cards = ed.js(CARDS)
+    eq(cards[0], ['Ada Lovelace', 'quick brown', 'Which fox?\nThere are two.', 'Grace: The brown one & only'])
+    eq(cards[1][:3], ['Grace', 'brown fox', 'Overlapping'])
+    assert ed.page.is_hidden('.wg-toast'), 'nothing was left out'
+    ed.page.click('.wg-cc-toggle')
+    ed.page.wait_for_selector('.wg-comment-card.wg-resolved:has-text("Settled")')
+
+    # What this user adds is by their name, which "You" is not to anyone else.
+    ed.js("""() => { const l = wg.view.leaves[0]; wg.comments.addComment('mine', l.start, l.start + 3); }""")
+    _, data = download(ed, 'Export as Word')
+    z = zipfile.ZipFile(io.BytesIO(data))
+    said = ElementTree.fromstring(z.read('word/comments.xml'))
+    eq([(c.attrib[W + 'author'], ''.join(t.text for t in c.iter(W + 't'))) for c in said if 'mine' in ''.join(t.text for t in c.iter(W + 't'))], [('Alice', 'mine')])
+    eq(len(said), 7)
+    eq(z.read('word/commentsExtended.xml').decode().count('w15:done="1"'), 1)
+
+    # And back: the threads as they were, with none left from the first file.
+    pick_file(ed, 'Open file', 'again.docx', data, DOCX)
+    ed.page.wait_for_function("wg.comments.store.threads.size === 12 && document.querySelectorAll('.wg-comment-card[data-thread]').length === 6")
+    again = ed.js(CARDS)
+    assert ['You', 'The', 'mine', ''] in again, again
+    eq([c for c in again if c[2] not in ('mine', 'Settled')], cards)
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+    ed.page.wait_for_function("!document.querySelector('.wg-comment-card[data-thread]')")
+
+
 @test
 def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
     ed.open()
