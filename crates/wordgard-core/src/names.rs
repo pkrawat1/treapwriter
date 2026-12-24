@@ -17,6 +17,14 @@
 //! Text typed inside a range that somebody else deletes has no name, as it is
 //! still there. The step that puts it in says which deleted unit it stood behind
 //! ([`Names::stood`]), so it is between the same words once those are back.
+//!
+//! People also type at one place at one time, and each sends a word in several
+//! steps. Of a step still on its way, and of an undo entry, `stood` says
+//! whether the text goes right behind text of the same person ([`By::Nobody`]).
+//! A peer's text that came to the same place then goes behind it and not
+//! between the two (see [`ChangeSet::meet`](crate::ChangeSet)). Only the client
+//! whose text it is decides that, and what it sends has its place in numbers,
+//! so the others need not know.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +36,9 @@ pub enum By {
     /// This client's unconfirmed `Replace` with this serial (see
     /// `CollabClient::next_replace_serial`).
     Own(u64),
+    /// Only of a [`Stood`]: the unit before is still there, and whoever put
+    /// the text in wrote that unit too. Never sent.
+    Nobody,
 }
 
 /// Units `at..at + len` of a step's inserted or deleted text, every section's
@@ -118,13 +129,17 @@ pub struct Act {
 
 /// Units `at..at + len` of a step's inserted text stood right behind `unit` of
 /// what `by` deleted. The delete left them at its edge like all that was in the
-/// range, and whoever undoes it puts its text back around them.
+/// range, and whoever undoes it puts its text back around them. With
+/// [`By::Nobody`] they stand behind text that is there, and `unit` is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stood {
     pub by: By,
     pub unit: usize,
     pub at: usize,
     pub len: usize,
+    /// Whether a peer's text is between the two now. If that goes, a unit of
+    /// it is the nearer one.
+    pub past: bool,
 }
 
 impl Names {
@@ -136,6 +151,23 @@ impl Names {
                 (s.by, s.unit) = (r.to, r.to_unit + s.unit - r.unit);
             }
         }
+    }
+
+    /// Have the parts `own` of what it inserts, and no others, follow text of
+    /// the same person, but where they stood behind a deleted unit.
+    pub(crate) fn follow_own(&mut self, own: Vec<Stood>) {
+        self.stood.retain(|s| s.by != By::Nobody);
+        let cuts: Vec<_> = self.stood.iter().map(|s| (s.at, s.at + s.len)).collect();
+        for s in own.into_iter().filter(|s| s.len > 0) {
+            let free = crate::rebase::without(&[(s.at, s.at + s.len)], &cuts).into_iter();
+            self.stood.extend(free.map(|(at, to)| Stood { at, len: to - at, ..s }));
+        }
+        self.stood.sort_by_key(|s| s.at);
+    }
+
+    /// Whether they place what it inserts among deleted text.
+    pub(crate) fn among_dead(&self) -> bool {
+        !self.back.is_empty() || self.stood.iter().any(|s| s.by != By::Nobody)
     }
 
     /// What of them is about the step and not about its text.
@@ -207,8 +239,13 @@ impl Named {
 }
 
 impl Stood {
+    /// Units `at..at + len` behind text of the same person.
+    pub(crate) fn behind_own(at: usize, len: usize) -> Stood {
+        Stood { by: By::Nobody, unit: 0, at, len, past: false }
+    }
+
     fn goes_on_in(&self, next: &Stood) -> bool {
-        (self.by, self.unit, self.at + self.len) == (next.by, next.unit, next.at)
+        (self.by, self.unit, self.past, self.at + self.len) == (next.by, next.unit, next.past, next.at)
     }
 }
 

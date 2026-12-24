@@ -20,7 +20,7 @@ use proptest::prelude::*;
 // every client's tables must stay valid after every op.
 use wordgard_core::block::MAX_KIND;
 use wordgard_core::marks::Marks;
-use wordgard_core::{AuthorId, Batch, ChangeSet, CollabServer, Editor, Step};
+use wordgard_core::{Assoc, AuthorId, Batch, ChangeSet, CollabServer, Editor, Step};
 
 /// The document authorship shared by the initial load across all participants.
 const INIT_AUTHOR: AuthorId = 100;
@@ -355,6 +355,96 @@ proptest! {
             // Unwinding everything after the fuzz is the harshest check that
             // the rebased stacks still line up with the doc.
             while c.undo().is_some() {}
+        }
+        assert_all_valid(&clients);
+        prop_assert!(drain_and_check(&mut clients, &mut server, &initial));
+    }
+}
+
+// Positions picked at random are hardly ever the same, and it is where all
+// type at one that the order depends on whose text is before it. So here
+// everybody goes on at a caret of their own, and the carets start together.
+// Every other kind of edit happens around them.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn clients_that_type_at_one_place_converge(
+        n in 2usize..=4,
+        initial in text_of(4),
+        events in prop::collection::vec(event(), 0..60),
+    ) {
+        let mut server = CollabServer::new();
+        let mut clients: Vec<Editor> = (0..n)
+            .map(|_| {
+                let mut e = Editor::new();
+                e.load(&initial, INIT_AUTHOR);
+                e.set_undo_coalesce_ms(3.0);
+                e
+            })
+            .collect();
+        let mut carets: Vec<usize> = clients.iter().map(|c| c.len() - 1).collect();
+
+        let mut time = 0.0;
+        for (ci, rf, rt, text, mask, action) in events {
+            let ci = ci % n;
+            let author = client_author(ci);
+            let c = &mut clients[ci];
+            let caret = &mut carets[ci];
+            let since = c.change_seq();
+            let (from, to) = (rf as usize % (c.len() + 1), rt as usize % (c.len() + 1));
+            let (from, to) = (from.min(to), from.max(to));
+            match action % 20 {
+                0..=9 => {
+                    let typed = if rf % 8 == 0 { "\n" } else { text.as_str() };
+                    let was = c.len();
+                    c.apply_edit(*caret, *caret, typed, author, time, None);
+                    *caret += c.len() - was;
+                }
+                10..=11 => {
+                    c.apply_edit(caret.saturating_sub(1), *caret, &text, author, time, None);
+                    *caret = c.map_positions(&[*caret], since, Assoc::After).unwrap()[0];
+                }
+                12..=13 => *caret = c.undo().unwrap_or(*caret),
+                14 => *caret = c.redo().unwrap_or(*caret),
+                what => {
+                    match what {
+                        15 => {
+                            let bit = Marks::BITS[(action >> 1) as usize % Marks::BITS.len()];
+                            c.toggle_mark(from, to, bit, action & 0x40 != 0, author, time);
+                        }
+                        16 => {
+                            let (key, value) = mark_attr_op(action);
+                            c.set_mark_attr(from, to, key, value, author, time);
+                        }
+                        17 => {
+                            c.set_block_kind(from, to, (action / 20) % (MAX_KIND + 1), author, time);
+                        }
+                        18 => table_op(c, action, rf, rt, author, time),
+                        _ => {
+                            c.apply_edit(from, to, &text, author, time, None);
+                        }
+                    }
+                    *caret = c.map_positions(&[*caret], since, Assoc::After).unwrap()[0];
+                }
+            }
+            time += 1.0;
+            assert_all_valid(&clients);
+
+            for (i, c) in clients.iter_mut().enumerate() {
+                if mask & (1u8 << i) != 0 {
+                    let since = c.change_seq();
+                    sync(c, &mut server, client_author(i));
+                    carets[i] = c.map_carets(&[carets[i]], since, client_author(i)).unwrap()[0];
+                }
+            }
+            assert_all_valid(&clients);
+        }
+
+        for (i, c) in clients.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                while c.undo().is_some() {}
+            }
         }
         assert_all_valid(&clients);
         prop_assert!(drain_and_check(&mut clients, &mut server, &initial));

@@ -22,6 +22,8 @@ struct Run {
     born: u64,
     /// Whether it is in the document again.
     back: bool,
+    /// Who wrote the first of it.
+    author: AuthorId,
     tokens: Vec<Token>,
 }
 
@@ -117,6 +119,7 @@ impl Dead {
                         name,
                         born: self.born,
                         back: false,
+                        author: author_at(deleted_spans, name.at),
                         tokens: of_run(&tokens, name),
                     });
                     let mut gone: Vec<Run> = gone.collect();
@@ -273,6 +276,13 @@ impl Dead {
         }
     }
 
+    /// The `len` units that came in at `at` go on what `author` wrote there, so
+    /// what others wrote behind that, and has gone since, is behind them too.
+    pub fn goes_on(&mut self, at: usize, len: usize, author: AuthorId) {
+        let here = self.runs.iter_mut().filter(|r| r.name.at == at);
+        here.skip_while(|r| r.author == author).for_each(|r| r.name.at += len);
+    }
+
     pub fn rename(&mut self, renames: &[Rename]) {
         for r in renames {
             if !self.runs.iter().any(|run| run.name.by == r.from) {
@@ -394,20 +404,31 @@ impl Dead {
     /// The parts of `of` the list knows a place for, each as where that is
     /// (the run, how far into it, and whether it is text of the run or only
     /// stood there) and from where to where it is in the text.
+    ///
+    /// The list has deleted text ahead of what a peer put in at its place
+    /// later. The text's own change may know that it goes behind that, so of
+    /// two places the later one is right.
     fn places(&self, of: Text) -> Vec<(Place, usize, usize)> {
-        let mut out = Vec::new();
+        let mut named = Vec::new();
+        let mut stood = Vec::new();
         for (i, r) in self.runs.iter().enumerate() {
             for (here, there, len) in names::common(of.names, &[r.name]) {
-                out.push(((i, there - r.name.at, true), here, here + len));
+                named.push(((i, there - r.name.at, true), here, here + len));
             }
             for s in of.stood.iter().filter(|s| s.by == r.name.by) {
                 if (r.name.unit..r.name.unit + r.name.len).contains(&s.unit) {
                     let place = (i, s.unit + 1 - r.name.unit, false);
-                    out.push((place, s.at, s.at + s.len));
+                    stood.push((place, s.at, s.at + s.len));
                 }
             }
         }
-        out
+        for (place, from, to) in &mut named {
+            let behind = stood.iter().filter(|s| s.1 < *to && *from < s.2).map(|s| s.0);
+            *place = behind.fold(*place, Place::max);
+        }
+        stood.retain(|s| !named.iter().any(|n| s.1 < n.2 && n.1 < s.2));
+        named.extend(stood);
+        named
     }
 
     /// Two changes put in text at one place, ours and the other's: how they
@@ -475,6 +496,14 @@ fn tokens(
         off += c.len_utf16();
     }
     out
+}
+
+fn author_at(spans: &[(usize, AuthorId)], at: usize) -> AuthorId {
+    let ends = spans.iter().scan(0usize, |end, &(len, author)| {
+        *end += len;
+        Some((*end, author))
+    });
+    ends.skip_while(|s| s.0 <= at).map(|s| s.1).next().unwrap_or(0)
 }
 
 /// Those of `tokens`, all of one text, in the run of it that is `name`.

@@ -484,6 +484,18 @@ impl ChangeSet {
     /// The source of an image is the exception: it is one thing to the user,
     /// so what one change puts inside it goes when the other deletes it.
     pub fn map(&self, over: &ChangeSet, before: bool) -> ChangeSet {
+        self.map_tied(over, if before { Tie::Before } else { Tie::After })
+    }
+
+    /// This change of ours after `theirs`, which the server put first, and
+    /// `theirs` after ours. Text both put in at one place goes in the server's
+    /// order, unless what [`Names::stood`] says of it asks for ours first (see
+    /// [`Beside::goes_ahead`]).
+    pub(crate) fn meet(&self, theirs: &ChangeSet) -> (ChangeSet, ChangeSet) {
+        (self.map_tied(theirs, Tie::Ours), theirs.map_tied(self, Tie::Theirs))
+    }
+
+    fn map_tied(&self, over: &ChangeSet, tie: Tie) -> ChangeSet {
         debug_assert_eq!(
             self.len_before(),
             over.len_before(),
@@ -492,14 +504,14 @@ impl ChangeSet {
         let ours = over.inserts_in_deleted_images(self);
         let theirs = self.inserts_in_deleted_images(over);
         if ours.is_empty() && theirs.is_empty() {
-            return self.map_text(over, before);
+            return self.map_text(over, tie);
         }
         let (less, _) = self.without_inserted(&ours);
         let (over_less, drop) = over.without_inserted(&theirs);
-        drop.compose(&less.map_text(&over_less, before))
+        drop.compose(&less.map_text(&over_less, tie))
     }
 
-    fn map_text(&self, over: &ChangeSet, before: bool) -> ChangeSet {
+    fn map_text(&self, over: &ChangeSet, tie: Tie) -> ChangeSet {
         let s = flatten(self, TokOrder::InsFirst);
         let o = flatten_over_map(over);
         let mut out = Builder::new();
@@ -508,20 +520,25 @@ impl ChangeSet {
         let (mut oi, mut ooff) = (0usize, 0usize);
         loop {
             let s_ins = si < s.len() && matches!(s[si], Tok::Ins { .. });
-            let o_ins = oi < o.len() && matches!(o[oi], OTok::Ins(_));
-            if s_ins && o_ins {
-                if before {
+            let o_ins = match o.get(oi) {
+                Some(OTok::Ins(len, beside)) => Some((*len, *beside)),
+                _ => None,
+            };
+            if let Some((len, beside)) = o_ins {
+                let first = s_ins
+                    && match tie {
+                        Tie::Before => true,
+                        Tie::After => false,
+                        Tie::Ours => s[si].beside().goes_ahead(beside),
+                        Tie::Theirs => !beside.goes_ahead(s[si].beside()),
+                    };
+                if first {
                     emit_self_ins(&mut out, &s[si], behind(&o, oi, ooff));
                     si += 1;
                 } else {
-                    out.retain(otok_ins_len(&o[oi]));
+                    out.retain(len);
                     oi += 1;
                 }
-                continue;
-            }
-            if o_ins {
-                out.retain(otok_ins_len(&o[oi]));
-                oi += 1;
                 continue;
             }
             if s_ins {
@@ -1480,6 +1497,15 @@ enum Tok {
     },
 }
 
+impl Tok {
+    fn beside(&self) -> Beside {
+        match self {
+            Tok::Ins { names, stood, .. } => Beside::of(names, stood),
+            _ => Beside::Other(false),
+        }
+    }
+}
+
 /// Width counting `Ins` as this changeset's own real (target-doc) content.
 fn target_width(t: &Tok) -> usize {
     match t {
@@ -1553,48 +1579,110 @@ fn flatten(cs: &ChangeSet, order: TokOrder) -> Vec<Tok> {
 enum OTok {
     Keep(usize),
     Del(usize, Vec<Named>),
-    Ins(usize),
+    Ins(usize, Beside),
 }
 
 fn omap_width(t: &OTok) -> usize {
     match t {
         OTok::Keep(n) | OTok::Del(n, _) => *n,
-        OTok::Ins(_) => 0,
+        OTok::Ins(..) => 0,
     }
 }
 
-fn otok_ins_len(t: &OTok) -> usize {
-    match t {
-        OTok::Ins(n) => *n,
-        _ => 0,
+/// What is right before a text that a change puts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// Text of the same person ([`By::Nobody`]).
+    Own,
+    /// A unit that has gone.
+    Dead,
+    /// Nothing that is known. `true` for deleted text on its way back, whose
+    /// place is what [`crate::dead::Dead`] has it for.
+    Other(bool),
+}
+
+impl Beside {
+    /// Whether our text goes ahead of theirs at one place, though the server
+    /// has theirs first. What a person goes on typing belongs to what they
+    /// typed. And text with nothing gone before it was ahead of all that had
+    /// gone from the place, so also of what stands behind a part of that.
+    fn goes_ahead(self, theirs: Beside) -> bool {
+        match self {
+            Beside::Own => theirs != Beside::Own,
+            Beside::Other(false) => theirs == Beside::Dead,
+            _ => false,
+        }
+    }
+
+    fn of(names: &[Named], stood: &[Stood]) -> Beside {
+        match stood.iter().find(|s| s.at == 0) {
+            Some(s) if s.by == By::Nobody => Beside::Own,
+            Some(s) if !s.past => Beside::Dead,
+            _ => Beside::Other(!names.is_empty()),
+        }
     }
 }
 
-/// `behind` is the deleted unit the text comes right behind. Where it stood
-/// before an earlier delete is nearer, and deleted text has names of its own.
-fn emit_self_ins(out: &mut Builder, t: &Tok, behind: Option<(By, usize)>) {
-    if let Tok::Ins { text, spans, names, stood } = t {
-        let whole = behind.filter(|_| names.is_empty() && stood.is_empty());
-        let whole = whole.map(|(by, unit)| Stood { by, unit, at: 0, len: text.len() });
-        out.insert(text, spans.as_deref(), names, whole.as_ref().map_or(stood, std::slice::from_ref));
-    }
+/// Who is first where two changes put text in at one place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tie {
+    Before,
+    After,
+    /// The change that is mapped is ours in [`ChangeSet::meet`].
+    Ours,
+    Theirs,
 }
 
-/// The unit before the place `off` into `o[i]`, if it is one that goes.
-fn behind(o: &[OTok], i: usize, off: usize) -> Option<(By, usize)> {
-    let (tok, off) = match off {
-        0 => (o[..i].iter().rev().find(|t| !matches!(t, OTok::Ins(_)))?, None),
-        _ => (&o[i], Some(off)),
+/// What came to be right before a text as it was mapped, if not what was.
+#[derive(Clone, Copy)]
+enum Behind {
+    Same,
+    /// Text of the other change, by the same person or not.
+    Text { own: bool },
+    /// A unit that went, by its name.
+    Gone(Option<(By, usize)>),
+}
+
+/// Where the text stood before an earlier delete is nearer than a unit that
+/// goes now, unless other text has come between.
+fn emit_self_ins(out: &mut Builder, t: &Tok, behind: Behind) {
+    let Tok::Ins { text, spans, names, stood } = t else { return };
+    let now = |mut s: Stood| {
+        let own = s.by == By::Nobody;
+        match behind {
+            Behind::Same => {}
+            Behind::Text { own: true } if own => {}
+            Behind::Text { .. } if !own => s.past = true,
+            Behind::Text { .. } => return None,
+            Behind::Gone(unit) if own || s.past && unit.is_some() => return None,
+            Behind::Gone(_) => {}
+        }
+        Some(s)
     };
-    let OTok::Del(len, names) = tok else { return None };
-    let last = off.unwrap_or(*len) - 1;
-    let n = names.iter().find(|n| (n.at..n.at + n.len).contains(&last))?;
-    Some((n.by, n.unit + last - n.at))
+    let mut stood: Vec<Stood> = stood.iter().copied().filter_map(now).collect();
+    if let (Behind::Gone(Some((by, unit))), true) = (behind, stood.is_empty()) {
+        stood.push(Stood { by, unit, at: 0, len: text.len(), past: false });
+    }
+    out.insert(text, spans.as_deref(), names, &stood);
+}
+
+/// What is before the place `off` into `o[i]`.
+fn behind(o: &[OTok], i: usize, off: usize) -> Behind {
+    let (tok, off) = if off > 0 { (o.get(i), Some(off)) } else { (o[..i].last(), None) };
+    match tok {
+        None | Some(OTok::Keep(_)) => Behind::Same,
+        Some(OTok::Ins(_, beside)) => Behind::Text { own: *beside == Beside::Own },
+        Some(OTok::Del(len, names)) => {
+            let last = off.unwrap_or(*len) - 1;
+            let n = names.iter().find(|n| (n.at..n.at + n.len).contains(&last));
+            Behind::Gone(n.map(|n| (n.by, n.unit + last - n.at)))
+        }
+    }
 }
 
 fn flatten_over_map(cs: &ChangeSet) -> Vec<OTok> {
     let mut v = Vec::new();
-    let mut del_at = 0usize;
+    let (mut ins_at, mut del_at) = (0usize, 0usize);
     for s in &cs.sections {
         match s {
             Section::Retain(n) => v.push(OTok::Keep(*n)),
@@ -1604,7 +1692,11 @@ fn flatten_over_map(cs: &ChangeSet) -> Vec<OTok> {
                 ..
             } => {
                 if *ins_len_u16 > 0 {
-                    v.push(OTok::Ins(*ins_len_u16));
+                    let end = ins_at + ins_len_u16;
+                    let back = names::slice(&cs.names.back, ins_at, end);
+                    let stood = names::slice_stood(&cs.names.stood, ins_at, end);
+                    v.push(OTok::Ins(*ins_len_u16, Beside::of(&back, &stood)));
+                    ins_at = end;
                 }
                 if *del_len_u16 > 0 {
                     let names = names::slice(&cs.names.gone, del_at, del_at + del_len_u16);
@@ -1695,13 +1787,16 @@ impl Serialize for ChangeSet {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let sent = |n: &Named| match n.by {
             By::Sent(step) => Some((step, *n)),
-            By::Own(_) => None,
+            By::Own(_) | By::Nobody => None,
         };
-        let stood = self.names.stood.iter().filter_map(|n| match n.by {
-            By::Sent(step) => Some((step, n.unit, n.at, n.len)),
-            By::Own(_) => None,
-        });
         let (back, also) = (&self.names.back, &self.names.also);
+        // Of text on its way back older clients expect names and nothing else.
+        // And a unit that is not the nearest would be taken for that.
+        let named = |n: &Stood| back.iter().any(|b| n.at < b.at + b.len && b.at < n.at + n.len);
+        let stood = self.names.stood.iter().filter_map(|n| match n.by {
+            By::Sent(step) if !n.past && !named(n) => Some((step, n.unit, n.at, n.len)),
+            _ => None,
+        });
         ChangeSetWire {
             sections: self.sections.iter().map(to_wire).collect(),
             back: back.iter().filter_map(sent).map(|(s, n)| (s, n.unit, n.at, n.len)).collect(),
@@ -1717,7 +1812,7 @@ impl<'de> Deserialize<'de> for ChangeSet {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let w = ChangeSetWire::deserialize(d)?;
         let named = |step, unit, at, len| Named::new(By::Sent(step), unit, at, len);
-        let stood = |(step, unit, at, len)| Stood { by: By::Sent(step), unit, at, len };
+        let stood = |(step, unit, at, len)| Stood { by: By::Sent(step), unit, at, len, past: false };
         Ok(ChangeSet {
             sections: w.sections.into_iter().map(from_wire).collect(),
             names: Names {
