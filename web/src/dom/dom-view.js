@@ -223,15 +223,15 @@ export class DomView {
     return this._readOnly ? 'view' : this._suggesting ? 'suggest' : 'edit';
   }
 
-  // In 'suggest' mode typing, deleting, Enter and paste do not change the
-  // text for good: they leave suggestions for someone to accept or reject
-  // (see suggest.js). Formatting, table structure and a host's own
-  // applyUntracked edits apply directly, as in 'edit'. 'view' is read-only,
-  // and a view unlocked with setReadOnly(false) is back in the mode it was
-  // in. A word being composed belongs to the mode it is committed in, so
-  // one begun before suggest mode was turned on becomes a suggestion, and
-  // one begun in suggest mode is committed before that mode ends. Plugins
-  // hear of every change through modeChanged(view, mode).
+  // In 'suggest' mode typing, deleting, Enter, paste and formatting do not
+  // change the text for good: they leave suggestions for someone to accept or
+  // reject (see suggest.js). Table structure and a host's own applyUntracked
+  // edits apply directly, as in 'edit'. 'view' is read-only, and a view
+  // unlocked with setReadOnly(false) is back in the mode it was in. A word
+  // being composed belongs to the mode it is committed in, so one begun
+  // before suggest mode was turned on becomes a suggestion, and one begun in
+  // suggest mode is committed before that mode ends. Plugins hear of every
+  // change through modeChanged(view, mode).
   setMode(mode) {
     if (this._destroyed || !['edit', 'suggest', 'view'].includes(mode) || mode === this.mode) return;
     if (mode === 'view') {
