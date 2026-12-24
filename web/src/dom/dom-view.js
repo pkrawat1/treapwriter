@@ -460,12 +460,19 @@ export class DomView {
     const cellPos = this.cells.positions();
     this._whole.note({ remote: true });
     this.uploads.hear(batch);
-    const out = Array.from(this.editor.collabReceive(batch, false, [this.sel.anchor, this.sel.head, ...extra, ...hist, ...probes, ...cellPos]));
+    const seq = this.editor.changeSeq();
+    const { anchor, head } = this.sel;
+    const out = Array.from(this.editor.collabReceive(batch, false, [anchor, head, ...extra, ...hist, ...probes, ...cellPos]));
     let i = 2;
-    this.sel = { anchor: out[0], head: out[1] };
+    const [from, to] = this._caretsSince(seq, [anchor, head], out.slice(0, 2));
+    this.sel = { anchor: from, head: to };
     const mapped = out.slice(i, (i += extra.length));
-    this.history.remap(out.slice(i, (i += hist.length)));
-    if (c?.base) c.base.probes = out.slice(i, i + probes.length);
+    this.history.remap(this._caretsSince(seq, hist, out.slice(i, (i += hist.length))));
+    if (c?.base) {
+      const { carets } = c.base;
+      c.base.probes = out.slice(i, i + probes.length);
+      c.base.carets = Array.from(this.editor.mapCarets(carets, seq, this.authorId()) ?? c.base.probes);
+    }
     this.cells.remap(out.slice(i + probes.length));
     this._sync();
     this._ensureRendered();
@@ -474,6 +481,15 @@ export class DomView {
     this._tell('remote', true);
     this.onSelectionChange(this.getSelection());
     return mapped;
+  }
+
+  // Where `ends`, the two ends of selections in turn, are after a peer's batch
+  // that came in since `seq`. `moved` has each behind what was put in at it.
+  // That stays so for the ends of a range, but a caret right behind the user's
+  // own text stays there, for the word they are typing to go on in one piece.
+  _caretsSince(seq, ends, moved) {
+    const carets = this.editor.mapCarets(ends, seq, this.authorId());
+    return carets ? moved.map((p, i) => (ends[i] === ends[i ^ 1] ? carets[i] : p)) : moved;
   }
 
   // Runs `edit(editor)` as a change the user did not make (a host's
@@ -510,7 +526,7 @@ export class DomView {
       let i = 2;
       this.sel = { anchor: mapped[0], head: mapped[1] };
       this.history.remap(mapped.slice(i, (i += hist.length)));
-      if (c?.base) c.base.probes = mapped.slice(i, i + probes.length);
+      if (c?.base) c.base.carets = c.base.probes = mapped.slice(i, i + probes.length);
       this.cells.remap(mapped.slice(i + probes.length));
     } else {
       // Another document was loaded: nothing from the last one has a place in
@@ -1519,30 +1535,32 @@ export class DomView {
   // Before the first remote batch lands mid-composition: the block's model
   // text, which the DOM still shows around the composition, and one probe
   // per offset so applyRemote can carry every offset through the batches.
+  // `carets` has them for text that is only put in.
   _captureCompositionBase(c) {
     const row = c.el?.wgRow;
     if (!row?.leaf || !c.el.isConnected) return;
     const probes = new Array(row.len + 1);
     for (let k = 0; k <= row.len; k++) probes[k] = row.start + k;
     const delta = this._delta(c.el, row.text);
-    c.base = { text: row.text, probes, at: delta ? delta.from : 0 };
+    c.base = { text: row.text, probes, carets: probes, at: delta ? delta.from : 0, over: delta?.to > delta?.from };
   }
 
   // The composing block's DOM missed the remote edits, so diffing it with
   // the model would revert them. Diff it with the text it started from and
   // apply the difference where that text moved to instead.
   _commitRebasedComposition(c) {
-    const { text, probes } = c.base;
+    const { text, probes, carets } = c.base;
     const el = c.el;
     const delta = el?.isConnected && this._canEdit() ? this._delta(el, text) : null;
     if (el?.wgRow) el.wgRow.sig = '';
     let before = null;
     let done = null;
     if (delta) {
-      const from = probes[delta.from];
+      const over = delta.to > delta.from;
+      const from = (over ? probes : carets)[delta.from];
       // The end of a replaced range sticks to the text before it, so a
       // peer's insert right after the range is not swallowed.
-      const to = delta.to > delta.from ? Math.max(from, Math.min(probes[delta.to - 1] + 1, probes[delta.to])) : from;
+      const to = over ? Math.max(from, Math.min(probes[delta.to - 1] + 1, probes[delta.to])) : from;
       before = { anchor: from, head: to };
       done = this._insertComposed(from, to, delta.insert);
     }
@@ -1593,7 +1611,8 @@ export class DomView {
   // things: the leaf now holding the composition's start. Null when peers
   // deleted it, and the composition goes with it.
   _composingRow(next) {
-    const at = this.composing.base.probes[this.composing.base.at];
+    const { probes, carets, at: offset, over } = this.composing.base;
+    const at = (over ? probes : carets)[offset];
     for (const r of next) if (r.leaf && r.start <= at && at <= r.start + r.len) return r;
     return null;
   }

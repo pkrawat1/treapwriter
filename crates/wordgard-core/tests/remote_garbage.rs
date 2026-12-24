@@ -229,7 +229,8 @@ proptest! {
                 if let Step::Replace(cs) = step {
                     cs.names.back.clone_from(&back);
                     cs.names.also.clone_from(&also);
-                    let behind = |&Named { by, unit, at, len }: &Named| Stood { by, unit, at, len };
+                    let behind =
+                        |&Named { by, unit, at, len }: &Named| Stood { by, unit, at, len, past: false };
                     cs.names.stood = stood.iter().map(behind).collect();
                 }
             }

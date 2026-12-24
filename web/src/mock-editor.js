@@ -870,6 +870,16 @@ export class WgEditor {
     return this._feed.map(positions, sinceSeq, assoc < 0);
   }
 
+  // Mirrors Editor::map_carets: a caret stays right behind the text of
+  // `author` where a peer has put text in at it.
+  mapCarets(carets, sinceSeq, author) {
+    const ahead = this._feed.map(carets, sinceSeq, true);
+    const behind = this._feed.map(carets, sinceSeq, false);
+    if (!ahead || !behind) return null;
+    const stays = (a, b) => a < b && this._authorAt(a - 1) === author && this._authorAt(a) !== author;
+    return ahead.map((a, i) => (stays(a, behind[i]) ? a : behind[i]));
+  }
+
   // Mirrors Editor::changes_since.
   changesSince(seq) {
     return this._feed.since(seq);
@@ -914,19 +924,25 @@ export class WgEditor {
 
   // Moves every position the undo and redo entries hold over a change that
   // is not theirs. Bias to the right: the other text wins position ties,
-  // matching the Rust `ChangeSet::map` tie-break.
+  // matching the Rust `ChangeSet::map` tie-break. But what an entry puts back
+  // right behind text of its own author goes ahead of text of `peer`.
   // `whole` is the undo entry that took the text into its own (see
   // _absorbUntracked), if any: it and the entries under it are over documents
   // without that text.
-  _shiftHistory(from, delLen, insLen, whole = null) {
+  _shiftHistory(from, delLen, insLen, whole = null, peer = null) {
     const remap = (pos) => mapPos(pos, from, delLen, insLen, 'right');
     const remapStart = (pos) => mapPos(pos, from, delLen, insLen, 'left');
-    for (const group of this.redoStack) for (const e of group) remapEntry(e, remap, remapStart);
+    const shift = (e, takesOut) => {
+      const goesOn = peer !== null && e.own && peer !== e.author && !takesOut;
+      if (e.own && e.from > from && e.from <= from + delLen) e.own = false;
+      remapEntry(e, goesOn ? remapStart : remap, remapStart);
+    };
+    for (const group of this.redoStack) for (const e of group) shift(e, e.deletedText);
     // An open group's own entries shift too.
     for (const group of [this._pendingGroup || [], ...this.undoStack.slice().reverse()]) {
       for (let i = group.length - 1; i >= 0; i--) {
         if (group[i] === whole) return;
-        remapEntry(group[i], remap, remapStart);
+        shift(group[i], group[i].insertedText);
       }
     }
   }
@@ -1064,6 +1080,7 @@ export class WgEditor {
   _afterCommit(from, delLen, insText, author, timeMs, deletedTextForPreview, insAttrs) {
     this._blockSplice = null;
     const change = { kind: 'edit', from, delLen, ins: insText, gone: deletedTextForPreview, author, timeMs };
+    change.own = this._authorAt(from - 1) === author;
     // Peers set the inserted text's valued marks from this, as the core's
     // follow-up MarkAttr steps do, rather than inheriting their own.
     if (insAttrs && insText.length) change.attrs = insAttrs;
@@ -1242,6 +1259,7 @@ export class WgEditor {
       liftedTable,
       author: authorId,
       timeMs,
+      own: this._authorAt(from - 1) === authorId,
     }, whole);
     this._clearRedo();
     // An untracked edit recorded nothing, so there is no entry to merge; the
@@ -1282,6 +1300,18 @@ export class WgEditor {
     this._clearRedo();
     this._typing = null;
     this._afterMarkCommit(from, to, mark, on, author, timeMs);
+  }
+
+  // Who wrote the unit at `pos`, or null.
+  _authorAt(pos) {
+    if (pos < 0) return null;
+    let live = 0;
+    for (const p of this.pieces) {
+      if (p.dead) continue;
+      if (live + p.len > pos) return p.author;
+      live += p.len;
+    }
+    return null;
   }
 
   // marksAt(pos) -> number — the "effective" marks bitmask at a position: the bit
@@ -2008,8 +2038,12 @@ export class WgEditor {
         } else if (takes) {
           ops = takes;
         } else {
-          const [theirs, left] = crossOps(ops, ours);
-          rebased.push(...editsOf(left).map((e) => ({ ...u, ...e })));
+          // What `u` puts in right behind text of its own author stays there,
+          // unless a peer deletes that.
+          const own = u.own && batch.author !== u.author;
+          const [theirs, left] = own ? crossOps(ours, ops).reverse() : crossOps(ops, ours);
+          const loses = editsOf(ops).some((e) => e.from < u.from && u.from <= e.from + e.delLen);
+          rebased.push(...editsOf(left).map((e) => ({ ...u, ...e, own: u.own && !loses })));
           ops = theirs;
         }
       }
@@ -2050,7 +2084,7 @@ export class WgEditor {
         const remap = (pos) => mapPos(pos, mFrom, mDelLen, ins.length, 'right');
         // The remote change stays out of an open group, but the group's own
         // entries shift over it with the rest.
-        this._shiftHistory(mFrom, mDelLen, ins.length);
+        this._shiftHistory(mFrom, mDelLen, ins.length, null, batch.author);
         this._historyShifted = true;
         this._rebaseTypingRun(mFrom, mDelLen, ins.length);
         mapped = mapped.map(remap);

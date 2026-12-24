@@ -32,7 +32,7 @@ Layering (each unit independently testable):
 - `change` — `ChangeSet`: sorted, non-overlapping sections over the old doc; each section = `Retain(n)` or `Replace{ old_len, insert, deleted, deleted_spans }`. Self-inverting (deleted text + its authorship captured at apply time). Ops: `apply`, `invert`, `compose`, `map(other, MapSide)`, `map_pos(pos, Assoc)`. This is the mathematical heart; CodeMirror 6's `ChangeSet` is the model.
 - `authorship` — `AuthorTree`: an implicit-key, **size-augmented treap of pieces** (live and deleted). Live pieces carry `(len, author)`; deletions stay in the tree as **length-0 tombstone pieces** carrying the removed text + its author, so deleted-text attribution needs no transform-replay and anchors fall out of the in-order walk naturally. Ops: `seed_initial(len, author)` (one piece for a loaded doc); per-edit splice via split/merge in O(log P + k) where P = piece count (~edit count, not chars); `project(from, to)` → coalesced same-author runs for the viewport window; `deletions(from, to)` → tombstones for a track-changes view; `delete_range` returns the removed runs (this is what fills `Section.deleted_spans` for undo authorship restore). Priorities from a per-editor seeded xorshift PRNG — fully deterministic tests. Invariant: Σ live len == doc.len. `AuthorId = u16`; id→name/color mapping lives JS-side. (Fallback if treap misbehaves under property tests: run-length `Vec` behind the same API — swap is contained.)
 - `history` — undo/redo stacks of inverted changes; entries owned by the local author, mapped through every later change (local or remote) so undo works mid-collab. Undo restores deleted text *with its original authorship* (from `deleted_spans`).
-- `collab` — `CollabClient { version, unconfirmed: Vec<ChangeSet> }` and `CollabServer { version, log }`. Server accepts a batch iff `client_version == server_version` (else client catches up and rebases). Client `receive()` maps unconfirmed over remote and remote over unconfirmed — deterministic because ordering roles are fixed (authority first).
+- `collab` — `CollabClient { version, unconfirmed: Vec<ChangeSet> }` and `CollabServer { version, log }`. Server accepts a batch iff `client_version == server_version` (else client catches up and rebases). Client `receive()` maps unconfirmed over remote and remote over unconfirmed — deterministic because ordering roles are fixed (authority first). The exception is text a client puts in right behind its author's own, which goes ahead of remote text at the same place: see Collaboration in `2026-12-20-dom-view-design.md`.
 - `editor` — `Editor` façade tying the above together: `apply(from, to, text, author)`, viewport line queries `{text, spans}` per line, undo/redo, collab endpoints, change log ring buffer.
 
 ### Data flow
@@ -60,6 +60,8 @@ impl ChangeSet {
     pub fn map(&self, over: &ChangeSet, before: bool) -> ChangeSet; // OT transform; before=false
         // Tie-break: insertions at the same position — the authority's ("over" during a
         // rebase) text lands first; the mapped change's insertion goes after it.
+        // The rebase itself goes through `meet`, which keeps text right behind its
+        // author's own.
     pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize;
 }
 

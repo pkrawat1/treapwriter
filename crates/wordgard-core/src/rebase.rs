@@ -165,6 +165,10 @@ pub fn rebase_unconfirmed(
         .filter_map(|(i, s)| Some((i, text_change(s)?)))
         .flat_map(|(i, cs)| cs.names.back.iter().map(move |n| (i, *n)))
         .collect();
+    // Where a step of `b` puts back what an earlier one deleted, `dead` does
+    // not say how that goes with what `a` puts there, so here it follows `b`.
+    let among_dead = |s: &Step| text_change(s).is_some_and(|cs| cs.names.among_dead());
+    let mut since = (b.len() > 1 && !returned.is_empty() && a.iter().any(among_dead)).then(|| dead.clone());
     // With the place in `a` of the step each comes from.
     let mut a_cur: Vec<(Passing, usize)> = a.into_iter().map(Passing::from).zip(0..).collect();
     let mut a_next: Vec<(Passing, usize)> = Vec::with_capacity(a_cur.len());
@@ -209,9 +213,9 @@ pub fn rebase_unconfirmed(
             // are.
             let strangers = quiet
                 && (l.is_bare() || {
-                    let Names { back, stood, also, .. } = l.names();
+                    let Names { back, also, .. } = l.names();
                     let theirs = over.first().map_or(&[][..], |o| &o.names().back);
-                    (renames.len() == known || back.is_empty() && stood.is_empty())
+                    (renames.len() == known || !l.names().among_dead())
                         && (!any_also || back.is_empty())
                         && !names::share(back, &unwanted)
                         && !names::share(back, theirs)
@@ -242,7 +246,7 @@ pub fn rebase_unconfirmed(
                 let n = ordinal;
                 ordinal += 1;
                 let mut l_cs = std::borrow::Cow::Borrowed(l_cs);
-                if renames.len() > known && !(l_cs.names.back.is_empty() && l_cs.names.stood.is_empty()) {
+                if renames.len() > known && l_cs.names.among_dead() {
                     let names = &mut l_cs.to_mut().names;
                     renames[known..].iter().for_each(|r| names.rename_inserted(r));
                 }
@@ -282,6 +286,7 @@ pub fn rebase_unconfirmed(
                             to_unit: theirs.unit,
                         };
                         dead.rename(&[r]);
+                        since.iter_mut().for_each(|d| d.rename(&[r]));
                         renames.push(r);
                     }
                     if !both.is_empty() || !rewrites.is_empty() {
@@ -310,7 +315,7 @@ pub fn rebase_unconfirmed(
                     let ranges: Ranges = again.iter().map(|&(at, _, len)| (at, at + len)).collect();
                     let ranges = glue(union(ranges, Ranges::new()), &text);
                     let (o_less, mut o_drop) = o_cs.without_inserted(&ranges);
-                    let mut met = meet(&l_less, &o_less, dead);
+                    let mut met = meet(&l_less, &o_less, since.as_ref().unwrap_or(dead));
                     let own = By::Own(first + n as u64);
                     for &(at, unit, len) in &again {
                         for from in names::slice(&o_cs.names.back, at, at + len) {
@@ -323,6 +328,7 @@ pub fn rebase_unconfirmed(
                             };
                             names::rename(&mut o_drop.names.gone, &r);
                             dead.rename(&[r]);
+                            since.iter_mut().for_each(|d| d.rename(&[r]));
                             renames.push(r);
                         }
                     }
@@ -408,8 +414,15 @@ pub fn rebase_unconfirmed(
         let last = a_next.last().map_or(0, |l| l.1);
         a_next.extend(held.iter().map(|s| (s.clone().into(), last)));
         std::mem::swap(&mut a_cur, &mut a_next);
+        let done = b_out.len();
         b_out.extend(over.into_iter().map(Passing::into_step));
         b_out.append(&mut held);
+        if let Some(dead) = &mut since {
+            for cs in b_out[done..].iter().filter_map(text_change) {
+                dead.apply(cs, Vec::new());
+                dead.came_ahead(cs);
+            }
+        }
         origin_theirs.resize(b_out.len(), b_at);
         for r in &renames[known..] {
             let restyled = lost.iter_mut().flat_map(|l| &mut l.restyled);
@@ -521,7 +534,10 @@ pub(crate) fn meet(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> Met {
 
 fn meet_apart(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> (ChangeSet, ChangeSet) {
     match order_at(l, o, dead) {
-        None | Some((_, Order::TheirsFirst)) => (l.map(o, false), o.map(l, true)),
+        None | Some((_, Order::TheirsFirst)) if placed(l, o, dead) => {
+            (l.map(o, false), o.map(l, true))
+        }
+        None | Some((_, Order::TheirsFirst)) => l.meet(o),
         Some((at, Order::SplitTheirs(before))) => {
             let (first, rest) = split_insert(o, at.1, before);
             let (ours, theirs) = meet_apart(l, &first, dead);
@@ -712,6 +728,18 @@ pub(crate) fn swallows(over: &ChangeSet, p: usize) -> bool {
     false
 }
 
+/// Whether `dead` knows how text goes that `l` and `o` both put in one place.
+fn placed(l: &ChangeSet, o: &ChangeSet, dead: &Dead) -> bool {
+    if !l.names.among_dead() || !o.names.among_dead() {
+        return false;
+    }
+    let theirs = put_in(o);
+    put_in(l).iter().any(|ours| {
+        let mut there = theirs.iter().filter(|theirs| theirs.at == ours.at);
+        there.any(|theirs| dead.order(ours.of(), theirs.of()).is_some())
+    })
+}
+
 /// Where `l` and `o` put text in one place, the section of each that does and
 /// how the two texts go together, if `dead` knows better than that `o`'s is
 /// first. One place at a time: with the text split there, what is left has no
@@ -725,8 +753,7 @@ pub(crate) fn order_at(
     o: &ChangeSet,
     dead: &Dead,
 ) -> Option<((usize, usize), Order)> {
-    let known = |cs: &ChangeSet| !(cs.names.back.is_empty() && cs.names.stood.is_empty());
-    if !known(l) || !known(o) {
+    if !l.names.among_dead() || !o.names.among_dead() {
         return None;
     }
     let theirs = put_in(o);

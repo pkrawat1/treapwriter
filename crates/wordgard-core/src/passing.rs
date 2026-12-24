@@ -46,7 +46,7 @@ impl From<Step> for Passing {
                 let (from, to) = extent(cs);
                 let grown = cs.len_after() as i64 - cs.len_before() as i64;
                 let names = &cs.names;
-                let bare = names.back.is_empty() && names.stood.is_empty() && names.also.is_empty();
+                let bare = !names.among_dead() && names.also.is_empty();
                 (from, to, grown, bare)
             }
             Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {

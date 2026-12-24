@@ -1177,12 +1177,12 @@ describe('undo coalescing and limit (core parity)', () => {
   test('remote text inside the run ends it', () => {
     const [a, b] = peers('hello');
     a.applyEdit(5, 5, '1', 1, 0);
+    a.applyEdit(6, 6, '2', 1, 5);
     const mine = a.collabSendable().batch;
     b.collabReceive(mine, false, []);
     a.collabReceive(mine, true, []);
-    // The peer types after the "1" while "2" is still unconfirmed here.
-    b.applyEdit(6, 6, 'X', 2, 5);
-    a.applyEdit(6, 6, '2', 1, 10);
+    // The peer types between the two.
+    b.applyEdit(6, 6, 'X', 2, 10);
     const [caret] = a.collabReceive(b.collabSendable().batch, false, [7]);
     assert.equal(a.text(0, a.len()), 'hello1X2');
     a.applyEdit(caret, caret, '3', 1, 20);

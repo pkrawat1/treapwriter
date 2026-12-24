@@ -401,6 +401,13 @@ impl CollabClient {
                 }
             }
         }
+        for step in &mut changes {
+            if let Step::Replace(cs) = step {
+                let mut stood = std::mem::take(&mut cs.names.stood);
+                stood.retain(|n| cs.names.tells(n));
+                cs.names.stood = stood;
+            }
+        }
         self.tell_roles(&mut changes);
         Some(Sendable {
             version: self.version,

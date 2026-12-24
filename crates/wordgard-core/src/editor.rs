@@ -29,7 +29,7 @@ use crate::block::{
 use crate::block_tree::{BlockMeta, BlockTree};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{roles_in, Batch, CollabClient, Sendable};
-use crate::names::{self, By, Named};
+use crate::names::{self, By, Named, Stood};
 use crate::past::{Past, Peer, Role, Steps, What};
 use crate::rebase::{inserts, text_change, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
@@ -2570,7 +2570,7 @@ impl Editor {
 
         let mut cs = ChangeSet::replace(self.doc.len(), from, to, &built);
         self.collab.name_deleted(&mut cs);
-        let applied = self.apply_change(&cs, author, true);
+        let mut applied = self.apply_change(&cs, author, true);
 
         // A no-op edit (empty insert at a caret) records nothing — an empty step
         // in `unconfirmed` would only complicate the step-list rebase.
@@ -2589,6 +2589,7 @@ impl Editor {
         }
         let mut inv = applied.invert();
         inv.fill_insert_author(author);
+        self.note_own_before(&mut applied, &mut inv, author);
         let link = self.collab.next_replace_serial();
         self.history
             .push_undo_linked(Step::Replace(inv), self.collab.next_step(), link);
@@ -2652,6 +2653,53 @@ impl Editor {
             }
         }
         Some(shape)
+    }
+
+    /// Note in `applied`, which was just made, and in its inverse which of the
+    /// text each puts in goes right behind text of `author` (see
+    /// [`By::Nobody`]). A new block does not: where it goes among others says
+    /// nothing of whose they are, and a table's column has to have the same
+    /// place in every row. Text typed behind that of others stood behind what
+    /// they deleted there: should what is before it go too and all come back,
+    /// it is still the last.
+    fn note_own_before(&mut self, applied: &mut ChangeSet, inverse: &mut ChangeSet, author: AuthorId) {
+        let (mut own, mut own_inverse) = (Vec::new(), Vec::new());
+        let known = !applied.names.back.is_empty() || !applied.names.stood.is_empty();
+        let (mut at, mut ins_at, mut del_at) = (0usize, 0usize, 0usize);
+        for s in &applied.sections {
+            let (insert, ins, deleted, del) = match s {
+                Section::Retain(n) => {
+                    at += n;
+                    continue;
+                }
+                Section::Replace { insert, ins_len_u16, deleted, del_len_u16, .. } => {
+                    (insert, *ins_len_u16, deleted, *del_len_u16)
+                }
+            };
+            let inline = |text: &str| !text.is_empty() && !text.starts_with(SENTINEL_OPEN);
+            let typed = inline(insert) && del == 0 && !known;
+            if self.wrote_before(at, author) {
+                if typed {
+                    self.history.dead().goes_on(at, ins, author);
+                }
+                own.extend(inline(insert).then(|| Stood::behind_own(ins_at, ins)));
+                own_inverse.extend(inline(deleted).then(|| Stood::behind_own(del_at, del)));
+            } else if typed {
+                let dead = self.history.dead().others_before(at, author);
+                own.extend(dead.map(|(by, unit)| Stood { by, unit, ..Stood::behind_own(ins_at, ins) }));
+            }
+            (at, ins_at, del_at) = (at + ins, ins_at + ins, del_at + del);
+        }
+        applied.names.follow_own(own);
+        inverse.names.follow_own(own_inverse);
+    }
+
+    /// Whether the unit before `at` is text of `author`, or the start of a
+    /// block they made.
+    fn wrote_before(&self, at: usize, author: AuthorId) -> bool {
+        let Some(from) = at.checked_sub(1) else { return false };
+        let by_author = self.authors.project(from, at).first().is_some_and(|r| r.1 == author);
+        by_author && !self.doc.raw(self.doc.snap(from), at).contains(SENTINEL_CLOSE)
     }
 
     /// Toggle a single `mark` bit over `[from, to)` (set if `on`), attributed to
@@ -3222,6 +3270,20 @@ impl Editor {
         assoc: Assoc,
     ) -> Option<Vec<usize>> {
         self.feed.map(positions, since, assoc)
+    }
+
+    /// [`Editor::map_positions`] for carets of `author` in a document that
+    /// peers changed. One goes behind what a peer put in at it, unless it was
+    /// right behind text of `author`'s own: what they type next belongs to
+    /// that, and the peer's text comes after it here as it does where the two
+    /// are typed at once.
+    pub fn map_carets(&self, carets: &[usize], since: u64, author: AuthorId) -> Option<Vec<usize>> {
+        let ahead = self.feed.map(carets, since, Assoc::Before)?;
+        let behind = self.feed.map(carets, since, Assoc::After)?;
+        let by_author = |at| self.authors.project(at, at + 1).first().is_some_and(|r| r.1 == author);
+        let stays = |a, b| a < b && self.wrote_before(a, author) && !by_author(a);
+        let both = ahead.into_iter().zip(behind);
+        Some(both.map(|(a, b)| if stays(a, b) { a } else { b }).collect())
     }
 
     /// The text changes applied since [`Editor::change_seq`] was `since`, in
@@ -3829,10 +3891,11 @@ impl Editor {
     fn apply_undo_step(&mut self, step: Step, moves: Vec<Named>) -> (usize, Step) {
         match step {
             Step::Replace(inv) => {
-                let applied = self.replay_change(&inv, moves);
+                let mut applied = self.replay_change(&inv, moves);
                 let caret = change_end_pos(&applied);
                 let mut redo_entry = applied.invert();
                 redo_entry.fill_insert_author(self.local_author);
+                self.note_own_before(&mut applied, &mut redo_entry, self.local_author);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, self.local_author, self.last_time);
                 (caret, Step::Replace(redo_entry))
@@ -3913,10 +3976,11 @@ impl Editor {
     fn apply_redo_step(&mut self, step: Step, moves: Vec<Named>) -> (usize, Step) {
         match step {
             Step::Replace(entry) => {
-                let applied = self.replay_change(&entry, moves);
+                let mut applied = self.replay_change(&entry, moves);
                 let caret = change_end_pos(&applied);
                 let mut undo_entry = applied.invert();
                 undo_entry.fill_insert_author(self.local_author);
+                self.note_own_before(&mut applied, &mut undo_entry, self.local_author);
                 self.collab.unconfirmed.push(Step::Replace(applied.clone()));
                 self.push_log_replace(&applied, self.local_author, self.last_time);
                 (caret, Step::Replace(undo_entry))
@@ -4797,6 +4861,16 @@ impl Editor {
             }
         }
         let first_sent = self.collab.version;
+        if batch.author == self.collab.author {
+            // From another window of the same person, whose text is as much
+            // theirs as what was typed here.
+            batch.changes.iter_mut().for_each(|step| {
+                if let Step::Replace(cs) = step {
+                    let len = cs.inserted_text().len();
+                    cs.names.follow_own(vec![Stood::behind_own(0, len)]);
+                }
+            });
+        }
         let roles = roles_in(&mut batch.changes, first_sent);
         self.collab.note_edits();
         self.collab.version += batch.changes.len() as u64;
@@ -5075,7 +5149,11 @@ impl Editor {
     /// filled step for history rebasing.
     fn apply_step_remote(&mut self, step: Step, author: AuthorId) -> Step {
         match step {
-            Step::Replace(cs) => Step::Replace(self.apply_change(&cs, author, true)),
+            Step::Replace(cs) => {
+                let applied = self.apply_change(&cs, author, true);
+                self.history.dead().came_ahead(&applied);
+                Step::Replace(applied)
+            }
             Step::Mark {
                 from,
                 to,
@@ -6333,9 +6411,9 @@ mod tests {
     #[test]
     fn remote_batch_rebases_a_multi_step_redo_group() {
         let mut a = Editor::new();
-        a.load("hello", 1);
+        a.load("hello", 9);
         let mut b = Editor::new();
-        b.load("hello", 1);
+        b.load("hello", 9);
         b.apply_edit(1, 1, "XYZ", 2, 1.0, None);
         let batch = b.collab_sendable().unwrap().batch;
 
@@ -6527,12 +6605,12 @@ mod tests {
         a.set_undo_coalesce_ms(500.0);
 
         a.apply_edit(6, 6, "1", 1, 0.0, None);
+        a.apply_edit(7, 7, "2", 1, 5.0, None);
         let mine = a.collab_sendable().unwrap().batch;
         b.collab_receive(mine.clone(), false, &[]);
         a.collab_receive(mine, true, &[]);
-        // The peer types after the "1" while "2" is still unconfirmed here.
-        b.apply_edit(7, 7, "X", 2, 5.0, None);
-        a.apply_edit(7, 7, "2", 1, 10.0, None);
+        // The peer types between the two.
+        b.apply_edit(7, 7, "X", 2, 10.0, None);
         let theirs = b.collab_sendable().unwrap().batch;
         let caret = a.collab_receive(theirs, false, &[8]);
         assert_eq!(a.text_content(0, a.len()), "hello1X2");
@@ -6540,6 +6618,32 @@ mod tests {
 
         a.undo().unwrap();
         assert_eq!(a.text_content(0, a.len()), "hello1X2");
+        a.undo().unwrap();
+        assert_eq!(a.text_content(0, a.len()), "helloX");
+    }
+
+    #[test]
+    fn remote_text_at_the_end_of_the_typing_run_leaves_it_open() {
+        let mut a = Editor::new();
+        a.load("hello", 1);
+        let mut b = Editor::new();
+        b.load("hello", 1);
+        a.set_undo_coalesce_ms(500.0);
+
+        a.apply_edit(6, 6, "1", 1, 0.0, None);
+        let mine = a.collab_sendable().unwrap().batch;
+        b.collab_receive(mine.clone(), false, &[]);
+        a.collab_receive(mine, true, &[]);
+        // The peer types after the "1" while "2" is still unconfirmed here.
+        b.apply_edit(7, 7, "X", 2, 5.0, None);
+        a.apply_edit(7, 7, "2", 1, 10.0, None);
+        let (theirs, since) = (b.collab_sendable().unwrap().batch, a.change_seq());
+        a.collab_receive(theirs, false, &[]);
+        assert_eq!(a.text_content(0, a.len()), "hello12X");
+        let caret = a.map_carets(&[8], since, 1).unwrap()[0];
+        a.apply_edit(caret, caret, "3", 1, 20.0, None);
+        assert_eq!(a.text_content(0, a.len()), "hello123X");
+
         a.undo().unwrap();
         assert_eq!(a.text_content(0, a.len()), "helloX");
     }
