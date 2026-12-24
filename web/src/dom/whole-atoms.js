@@ -30,7 +30,7 @@ export class WholeAtoms {
   note({ remote = false } = {}) {
     const { editor, leaves } = this.view;
     if (!remote) this.settle();
-    if (this.noted || (remote ? !editor.collabPending() : editor.undoIsExact())) return;
+    if (this.noted || (remote ? !editor.collabPendingCount() : editor.undoIsExact())) return;
     // A pull can bring several batches, and all of them count as one change.
     if (remote) setTimeout(() => this.settle());
     const drawn = leaves.filter((r) => r.atom);

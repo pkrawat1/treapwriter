@@ -4706,6 +4706,11 @@ impl Editor {
         self.collab.pending()
     }
 
+    /// How many changes that has.
+    pub fn collab_pending_count(&self) -> usize {
+        self.collab.unconfirmed.len()
+    }
+
     /// Receive a batch from the hub.
     ///
     /// - `own == true`: our own batch was confirmed — drop that many leading

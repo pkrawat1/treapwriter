@@ -189,7 +189,7 @@ export class Hub {
   // left to submit — the point at which convergence can be meaningfully checked.
   isQuiescent() {
     for (const c of this.clients.values()) {
-      if (c.submitting || c.queue.length > 0 || c.inbox.length > 0 || c.editor.collabPending()) return false;
+      if (c.submitting || c.queue.length > 0 || c.inbox.length > 0 || c.editor.collabPendingCount()) return false;
     }
     return true;
   }
