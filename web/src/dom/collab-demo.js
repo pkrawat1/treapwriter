@@ -75,6 +75,12 @@ function wsAuthor(i) {
   return base + i;
 }
 
+// On a narrow window the stylesheet shows one person's column at a time.
+function showColumn(section, button) {
+  for (const s of $('columns').children) s.classList.toggle('shown', s === section);
+  for (const b of $('people').children) b.setAttribute('aria-pressed', String(b === button));
+}
+
 function column(id, name, color, { latency }) {
   const section = document.createElement('section');
   section.className = 'collab-client';
@@ -99,6 +105,12 @@ function column(id, name, color, { latency }) {
   editorEl.setAttribute('aria-label', `${name}'s document`);
   editorEl.id = `${id}-editor`;
   $('columns').appendChild(section);
+  const show = document.createElement('button');
+  show.type = 'button';
+  show.textContent = name;
+  show.addEventListener('click', () => showColumn(section, show));
+  $('people').appendChild(show);
+  if ($('people').children.length === 1) showColumn(section, show);
   return {
     section,
     editorEl,

@@ -717,6 +717,33 @@ def canvas_collab_ws_page_still_syncs_with_the_dom_page(ed):
         proc.wait(timeout=5)
 
 
+@test
+def a_phone_shows_one_persons_column_at_a_time(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    p = open_collab(ed.page, ed.backend, 'latency=20')
+    widths = "[...document.querySelectorAll('.collab-client')].map((c) => Math.round(c.getBoundingClientRect().width))"
+    eq(p.evaluate(widths), [390, 0])
+    place(p, 'alice', 'Each ', 5)
+    ed.type('hello ')
+    wait_converged(p)
+    p.wait_for_timeout(200)
+    ed.page.locator('#people button').nth(1).click()
+    eq(p.evaluate(widths), [0, 390])
+    eq(p.evaluate("[...document.querySelectorAll('#people button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])"),
+       [['Alice', 'false'], ['Bob', 'true']])
+    # Alice's caret is drawn where she types, on a page that was not showing.
+    p.wait_for_function("""() => {
+      const { view } = wgc.clients.get('bob');
+      const leaf = view.leaves.find((r) => r.text.startsWith('Each hello '));
+      const mark = document.querySelector('.collab-client.shown .wg-remote-caret').getBoundingClientRect();
+      const at = view._caretRect(leaf, leaf.start + 11);
+      return mark.height > 0 && Math.abs(mark.left + 1 - at.left) < 2 && Math.abs(mark.top - at.top) < 2;
+    }""", timeout=5000)
+    ed.page.set_viewport_size({'width': 1200, 'height': 900})
+    eq(p.evaluate(widths), [600, 600])
+    assert ed.page.is_hidden('#people')
+
+
 # A table that a mock peer inserts is plain lines at the other.
 @test(backends=['wasm'])
 def a_peers_caret_is_never_past_the_table_they_put_it_in(ed):

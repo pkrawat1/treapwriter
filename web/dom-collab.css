@@ -17,6 +17,41 @@
   background: var(--wg-pane-bg);
 }
 
+/* Two columns on a phone leave each a few words wide, and one above the other
+   leaves neither any room beside the on-screen keyboard. */
+.collab-people {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .collab-people:has(button + button) {
+    display: flex;
+    gap: 4px;
+    padding: 6px 10px 0;
+    background: var(--wg-surface);
+  }
+
+  .collab-people button {
+    flex: 1;
+    min-height: 32px;
+    font: inherit;
+    border: 1px solid var(--wg-border);
+    border-radius: 6px;
+    background: var(--wg-control-bg);
+    cursor: pointer;
+  }
+
+  .collab-people button[aria-pressed='true'] {
+    background: var(--wg-active-bg);
+    font-weight: 600;
+  }
+
+  .collab-client:not(.shown),
+  .collab-people:has(button + button) ~ .collab-columns .author-chip {
+    display: none;
+  }
+}
+
 .collab-client-header {
   display: flex;
   flex-wrap: wrap;
@@ -67,6 +102,14 @@
 
 .collab-client .wg-page > .wg-dom {
   padding: 32px var(--wg-page-margin);
+}
+
+@media (max-width: 640px) {
+  .collab-client .wg-page {
+    --wg-page-margin: 20px;
+    margin: 8px;
+    min-height: calc(100% - 16px);
+  }
 }
 
 .convergence-badge {
