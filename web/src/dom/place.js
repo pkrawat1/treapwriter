@@ -29,7 +29,7 @@ export function shownBox(el) {
 // page: in its body, or in the modal dialog, popover or full screen element
 // that holds the editor, as the browser draws all else behind those.
 export function putOver(el, near) {
-  const home = near.closest(':modal, :popover-open') ?? el.ownerDocument.body;
+  const home = near.closest(':modal, :fullscreen, :popover-open') ?? el.ownerDocument.body;
   if (el.parentElement !== home) home.append(el);
 }
 
