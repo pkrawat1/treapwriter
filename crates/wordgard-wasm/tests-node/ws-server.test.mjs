@@ -248,11 +248,13 @@ test('long offline work lands while a peer keeps typing', async () => {
     a.t.setOffline(true);
     const KEYS = 10500;
     let at = 1;
+    const start = performance.now();
     for (let i = 0; i < KEYS; i++) {
       const key = i % 10 ? 'ж' : '🎉';
       a.editor.applyEdit(at, at, key, 1, (clock += 200));
       at += key.length;
     }
+    const toType = performance.now() - start;
     let typed = 0;
     typing = setInterval(() => {
       b.editor.applyEdit(b.editor.len() - 1, b.editor.len() - 1, 'p', 2, (clock += 200));
@@ -276,9 +278,9 @@ test('long offline work lands while a peer keeps typing', async () => {
     assert.ok(typed > back, 'the peer typed throughout');
     clearInterval(typing);
     clearInterval(beat);
-    // About a tenth of a second in this unoptimized build, and more than two
-    // with a step for each key.
-    assert.ok(pause < 1000, `a page stood still for ${Math.round(pause)} ms`);
+    // Measured by what this computer needs to type all of it, a 14th part, and
+    // more than half with a step for each key.
+    assert.ok(pause < toType / 4, `${toType} ms to type, and a page stood still for ${pause} ms`);
     await settle([a, b]);
     assert.ok(!a.events.includes('rejected'));
     assert.equal(a.editor.docHash(), b.editor.docHash());
