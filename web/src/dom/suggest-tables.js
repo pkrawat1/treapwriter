@@ -315,17 +315,21 @@ const raggedRows = (cells) => new Set(cells.filter((c) => c.attrs.filler).map((c
 
 // Of the cells `marked`, those that make up columns. A cell that was marked
 // and has been merged with one beside it since is wider than its column, and
-// taking it out would take the other column too.
-function wholeColumns(cells, marked) {
+// taking it out would take the other column too. A row that came in as one
+// column did and another went can have its cells one off without a gap, so
+// where rows differ about a column most of them say what it is, and new rows
+// only where there are no others.
+function wholeColumns(cells, marked, rows) {
   const ragged = raggedRows(cells);
-  const alone = (list) => new Set(list.filter((c) => c.colspan === 1 && !ragged.has(c.row)).map((c) => c.col));
-  const yes = alone(marked);
-  const no = alone(cells.filter((c) => !marked.includes(c)));
-  return marked.filter((cell) => {
-    if (ragged.has(cell.row)) return cell.colspan === 1;
-    for (let c = cell.col; c < cell.col + cell.colspan; c++) if (!yes.has(c) && no.has(c)) return false;
-    return true;
-  });
+  const yes = new Set(marked);
+  const [old, fresh] = [new Map(), new Map()];
+  for (const cell of cells) {
+    if (cell.colspan > 1 || ragged.has(cell.row)) continue;
+    const votes = rows[cell.row].attrs.ins ? fresh : old;
+    votes.set(cell.col, (votes.get(cell.col) ?? 0) + (yes.has(cell) ? 1 : -1));
+  }
+  const goes = (c) => (old.get(c) ?? fresh.get(c) ?? 0) >= 0;
+  return marked.filter((cell) => (ragged.has(cell.row) ? cell.colspan === 1 : columnsUnder(cell).every(goes)));
 }
 
 const columnsUnder = (cell) => Array.from({ length: cell.colspan }, (_, k) => cell.col + k);
@@ -353,7 +357,7 @@ export function resolveTable(ctx, open, hit, accept) {
   const { rows, cells } = tableParts(editor, grid);
   // Columns first: the only cell that says something of one can be in a row
   // that goes.
-  const out = wholeColumns(cells, cells.filter((cell) => hitOp(cell, goes)));
+  const out = wholeColumns(cells, cells.filter((cell) => hitOp(cell, goes)), rows);
   for (const cell of cells) {
     if (out.includes(cell)) continue;
     for (const op of [goes, stays]) if (hitOp(cell, op)) setPart(ctx, cell, op, null);

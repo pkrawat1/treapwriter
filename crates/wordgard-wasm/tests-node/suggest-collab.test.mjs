@@ -543,11 +543,28 @@ test('whatever people suggest at once, rejecting all of it gives the document fr
   }
 });
 
+test('a row that comes in as one suggested column does and another goes takes no column with it when rejected', () => {
+  const net = peers('above\nbelow', 2, linesOf);
+  const [first, second] = net.es;
+  insertTableAt(edit(first, 0), end(first, 0), 2, 3);
+  for (const [r, c] of [[1, 2], [1, 1], [1, 0], [0, 2], [0, 1], [0, 0]]) insertText(edit(first, 0), cellAt(first, r, c), cellAt(first, r, c), `${'ab'[r]}${c}`);
+  const before = net.sync('before');
+  lines(sug(first, 1), 'insertCol', 3);
+  net.sync('a column');
+  lines(sug(first, 1), 'insertCol', 0);
+  lines(sug(first, 1), 'deleteCol', 4);
+  lines(sug(second, 2), 'insertRow', 0);
+  net.sync('a row');
+  rejectAll(edit(second, 9));
+  assert.deepEqual(net.sync('rejected'), before);
+});
+
 // Every line outside tables and every row, with its cells and their spans. A
 // row that someone typed in while the one who suggested it took it back stays
 // for that text, as any deleted row does, and stays empty when the text is
 // rejected: such a row has one cell of its own and is left out. A column
-// stays the same way: all but one of its cells are the repair's.
+// stays the same way: all but one of its cells are the repair's, at the end
+// of their rows.
 function linesOf(e) {
   const out = [];
   for (const r of fetchRows(e, 0, e.blockCount())) {
@@ -558,8 +575,13 @@ function linesOf(e) {
   }
   const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text.trim()) || cells.filter(([attrs]) => !attrs.filler).length !== 1);
   const rows = left.filter(([kind]) => kind === 12).map(([, , cells]) => cells);
-  const atEnd = (row) => row.at(-1);
-  while (rows.length > 1 && rows.every((row) => atEnd(row)?.[1] === '\n') && rows.filter((row) => !atEnd(row)[0].filler).length === 1) rows.forEach((row) => row.pop());
+  const filled = (row) => row.at(-1)[0].filler && !row.at(-1)[1].trim();
+  for (;;) {
+    const own = rows.filter((row) => !filled(row));
+    const at = own.length === 1 && rows.length > 1 ? own[0].findIndex(([attrs, text]) => !attrs.filler && !text.trim()) : -1;
+    if (at < 0) break;
+    for (const row of rows) row.splice(row === own[0] ? at : row.length - 1, 1);
+  }
   return left;
 }
 
@@ -584,8 +606,9 @@ test('whatever rows and columns people suggest at once, rejecting all of it give
       const c = sug(e, who + 1);
       const grid = e.tableAt(leaves(e).find((x) => x.depth).start);
       // A row and a column that come in at once make the repair narrow a
-      // merged cell, whether they are suggested or not.
-      const act = seed % 3 ? rnd(7) : 1 + rnd(6);
+      // merged cell, and so does a cell that someone typed in as its column
+      // was taken back, whether they are suggested or not.
+      const act = seed % 3 ? rnd(7) : 1 + rnd(5);
       const op = ['insertRow', 'insertCol', 'deleteRow', 'deleteCol'][act];
       const [x, y] = [rnd(64), rnd(64)];
       if (op) {
