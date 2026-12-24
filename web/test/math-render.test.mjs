@@ -245,6 +245,13 @@ describe('math-render: parseMath fuzz', () => {
     return s;
   }
 
+  test('24b. \\{ \\} and the like are those characters, and {}^3 has an empty base after other text', () => {
+    assert.deepEqual(parseMath('\\{1\\}\\_\\$'), { ok: true, nodes: [{ t: 'text', s: '{1}_$' }] });
+    assert.deepEqual(parseMath('a{}^3b').nodes, [
+      { t: 'text', s: 'a' }, { t: 'sup', base: { t: 'text', s: '' }, arg: [{ t: 'text', s: '3' }] }, { t: 'text', s: 'b' },
+    ]);
+  });
+
   test('25. [fuzz] 300 random strings over \\{}^_ + letters/digits/spaces: never throws, always the contract shape', () => {
     const rand = mulberry32(0xda7aba5e);
     for (let iter = 0; iter < 300; iter++) {

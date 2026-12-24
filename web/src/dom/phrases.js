@@ -239,7 +239,7 @@ export const PHRASES = {
   'docx.fields': 'fields, kept as plain text ({0})',
   'docx.comments': 'comments ({0})',
   'docx.changes': 'tracked changes to formatting or table rows, accepted ({0})',
-  'docx.equations': 'equations ({0})',
+  'docx.equations': 'equations, kept in a simpler form ({0})',
   'docx.drawings': 'drawings and charts ({0})',
   'docx.embedded': 'embedded objects ({0})',
   'docx.images': 'images that are too large or of an unknown type ({0})',

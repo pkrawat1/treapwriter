@@ -335,6 +335,20 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
 
 
 @test
+def a_formula_is_an_equation_in_a_word_file_and_a_formula_again(ed):
+    ed.open()
+    source = r'$$\frac{a+b}{2} = \sqrt{x_1^2}$$'
+    ed.js("(s) => { const e = wg.editor; e.applyEdit(e.len(), e.len(), '\\n' + s, 1, 0, 0); wg.view._sync(); }", source)
+    _, data = download(ed, 'Export as Word')
+    xml = zipfile.ZipFile(io.BytesIO(data)).read('word/document.xml').decode()
+    assert '<m:f>' in xml and '<m:sSubSup>' in xml and source not in xml
+    ed.open()
+    pick_file(ed, 'Open file', 'sum.docx', data, DOCX)
+    ed.page.wait_for_function("(s) => wg.view.leaves.at(-1).text === s", arg=source)
+    eq(ed.js("[...document.querySelectorAll('#editor .wg-math')].at(-1).querySelectorAll('.wg-math-frac, .wg-math-sqrt, sub, sup').length"), 4)
+
+
+@test
 def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
     ed.open()
     before = ed.leaves()

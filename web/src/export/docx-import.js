@@ -24,6 +24,7 @@ import { importedAuthor } from '../colors.js';
 import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
+import { ommlToLatex, ommlToLine } from './docx-math.js';
 import { readComments, COMMENT_PARTS } from './docx-comments.js';
 
 export const MAX_DOCX_BYTES = 100 * 1024 * 1024;
@@ -347,6 +348,8 @@ class Importer {
     this.byMac = byMac;
     this.skipped = new Map();
     this.pictures = [];
+    // The blocks made of an equation.
+    this.formulas = new WeakSet();
     this.fields = [];
     this.fieldsPaired = fieldBalance(doc) === 0;
     this.textWidth = this._textWidth(doc);
@@ -487,7 +490,7 @@ class Importer {
       else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
       else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
       else if (el.name === 'altChunk') this.skip('embedded');
-      else if (el.name === 'oMathPara' || el.name === 'oMath') this.skip('equations');
+      else if (el.name === 'oMathPara' || el.name === 'oMath') this._paragraph({ name: 'p', attrs: {}, kids: [el] }, flow);
       else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) this._flow(el, flow);
       else this._mark(el);
     }
@@ -506,6 +509,9 @@ class Importer {
     const at = {
       base: isText ? style.run : {},
       parts: [{ inlines: [] }],
+      // An equation in a line of its own is a formula here, whatever Word says
+      // of it, and one among words is text like them.
+      display: isText && (para.numId ?? '0') === '0' && onlyEquations(p),
     };
     this._inline(p, at);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
@@ -530,19 +536,24 @@ class Importer {
     else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
     Object.assign(attrs, this._spacing(para, direct, style, isText && !list));
 
-    if (at.parts.length > 1) for (const x of at.parts) if (!x.picture) trimBreaks(x.inlines);
-    const parts = at.parts.filter((x, i) => x.picture || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
+    if (at.parts.length > 1) for (const x of at.parts) if (x.inlines) trimBreaks(x.inlines);
+    const parts = at.parts.filter((x, i) => !x.inlines || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
     const made = [];
     for (const part of parts) {
-      if (part.picture) {
-        const block = { kind: PARAGRAPH, inlines: [], picture: part.picture };
-        const clean = cleanBlockAttrs(attrs, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
+      if (!part.inlines) {
+        const block = { kind: PARAGRAPH, inlines: [] };
+        if (part.picture) block.picture = part.picture;
+        else {
+          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0 });
+          this.formulas.add(block);
+        }
+        const clean = cleanBlockAttrs({ ...attrs, ...(part.align !== undefined && { align: part.align }) }, ['align', 'indent', 'lineheight', 'spacebefore', 'spaceafter']);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
         this._put(block, flow);
-        // The file has no break on either side of the picture. One goes with
-        // it, and the other is suggested with it.
+        // The file has no break on either side of it. One goes with the block,
+        // and the other is suggested with it.
         if (part.sug && made.length) {
           const { ins, del } = part.sug;
           flow.next = { ...(ins && { split: ins }), ...(del && { join: del }) };
@@ -569,15 +580,21 @@ class Importer {
       made.push(block);
     }
     this._paragraphMark(child(pPr, 'rPr'), made, flow);
-    // An empty line that only a picture went into was there before it. As when
-    // one is put in here, the line stays below, suggested to go.
+    // An empty line that only a picture or an equation went into was there
+    // before it. As when one is put in here, the line stays below, suggested
+    // to go.
     const came = made.at(-1)?.sug?.ins;
-    if (came && made.every((b) => b.picture && b.sug?.ins) && !this._changeIn(child(pPr, 'rPr'), 'ins')) {
+    if (came && made.every((b) => this._isAtom(b) && b.sug?.ins) && !this._changeIn(child(pPr, 'rPr'), 'ins')) {
       const block = { kind, inlines: [], sug: { join: came } };
       const clean = cleanBlockAttrs(attrs, PARA_ATTRS);
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+  }
+
+  // Whether nothing but its block says what is suggested about `b`.
+  _isAtom(b) {
+    return Boolean(b?.picture) || this.formulas.has(b);
   }
 
   // TextEdit, Pages and textutil write a list as text: a tab, the marker,
@@ -619,7 +636,7 @@ class Importer {
     });
     if (!ins && !del) this.change = null;
     flow.next = null;
-    const all = (op) => made.every((b) => (b.picture ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
+    const all = (op) => made.every((b) => (this._isAtom(b) ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
     if (ins) {
       if (all('ins') && !made[0]?.sug?.split) for (const b of made) b.sug = { ins, ...b.sug };
       else {
@@ -629,7 +646,7 @@ class Importer {
     }
     if (!del) return;
     const last = made.at(-1);
-    if (last?.picture) {
+    if (this._isAtom(last)) {
       if (ins) flow.next = { ...flow.next, join: del };
       return;
     }
@@ -811,7 +828,8 @@ class Importer {
         this._inline(el, { ...at, link: safeLink(link) ?? at.link });
       } else if (el.name === 'sdt') this._inline(child(el, 'sdtContent') ?? { kids: [] }, at);
       else if (el.name === 'AlternateContent') this._inline(choiceOf(el), at);
-      else if (el.name === 'oMath' || el.name === 'oMathPara') this.skip('equations');
+      else if (el.name === 'oMath') this._equation(el, at);
+      else if (el.name === 'oMathPara') this._equations(el, at);
       else if (CHANGES[el.name]) {
         const value = this._suggestion(el);
         this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
@@ -905,6 +923,49 @@ class Importer {
     }
   }
 
+  // An equation in a line of text, or the only thing in it.
+  _equation(oMath, at) {
+    if (at.display) {
+      this._formula(oMath, at);
+      return;
+    }
+    const props = this._runProps(null, at.base);
+    for (const [text, script] of ommlToLine(oMath)) this._text(text, at, script ? { ...props, script } : props);
+    this.skip('equations');
+  }
+
+  // Equations that Word sets apart from the text around them.
+  _equations(para, at) {
+    // Word centres them unless told otherwise.
+    const jc = valOf(child(para, 'oMathParaPr'), 'jc') ?? 'center';
+    // Ours has the paragraph say it, which can say more.
+    const align = this.own ? undefined : jc === 'left' ? null : jc === 'right' ? 'right' : 'center';
+    const read = (node, sug) => {
+      for (const el of node.kids) {
+        if (el.name === 'oMath') this._formula(el, { ...at, sug }, align);
+        else if (CHANGES[el.name]) {
+          const value = this._suggestion(el);
+          read(el, value ? { ...sug, [CHANGES[el.name]]: value } : sug);
+        }
+      }
+    };
+    read(para, at.sug);
+  }
+
+  _formula(oMath, at, align) {
+    // Word tracks a change to an equation on each run in it.
+    const changes = runChanges(oMath);
+    const op = changes[0] && CHANGES[changes[0].name];
+    const whole = op && changes.every((el) => el && CHANGES[el.name] === op);
+    const value = whole ? this._suggestion(changes[0]) : null;
+    const sug = value ? { ...at.sug, [op]: value } : at.sug;
+    if (!whole && changes.some(Boolean)) this.skip('changes');
+    const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
+    if (simplified) this.skip('equations');
+    for (const formula of formulas) at.parts.push({ formula, align, sug });
+    if (!sug) this.change = null;
+  }
+
   _symbol(el, say) {
     const code = /^[0-9a-f]{1,4}$/i.test(el.attrs.char ?? '') ? parseInt(el.attrs.char, 16) : 0;
     if (code >= 0x20 && (code < 0xd800 || code > 0xf8ff)) {
@@ -970,7 +1031,7 @@ class Importer {
     const attrs = cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size), ...at.sug }, true);
     if (!at.sug) this.change = null;
     let last = at.parts.at(-1);
-    if (last.picture) at.parts.push((last = { inlines: [] }));
+    if (!last.inlines) at.parts.push((last = { inlines: [] }));
     const push = (s, threads) => pushInline(last.inlines, s, marks, this._commented(attrs, threads));
     const open = [...this.open.values()];
     const word = this.waiting.size ? /^\s*\S+/.exec(text)?.[0].length ?? 0 : 0;
@@ -1050,6 +1111,27 @@ function trimBreaks(inlines) {
 
 function closeSpan({ cell, rs }) {
   if (rs > 1) cell.attrs = { ...cell.attrs, rowspan: String(rs) };
+}
+
+// For each run of an equation the change it is part of, if any.
+function runChanges(node, within = null, out = []) {
+  for (const el of node.kids) {
+    if (!el.kids) continue;
+    if (el.name === 'r') out.push(el.kids.find((k) => CHANGES[k.name]) ?? within);
+    else runChanges(el, CHANGES[el.name] ? el : within, out);
+  }
+  return out;
+}
+
+// Whether a paragraph has equations in it and nothing else to see.
+function onlyEquations(p) {
+  let found = false;
+  const plain = (node) => node.kids.every((el) => {
+    if (el.name === 'oMath' || el.name === 'oMathPara') return (found = true);
+    if (el.name === 't') return !/\S/.test(el.kids.join(''));
+    return !['drawing', 'pict', 'object', 'sym', 'footnoteReference', 'endnoteReference'].includes(el.name) && (!el.kids || plain(el));
+  });
+  return plain(p) && found;
 }
 
 const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs && !b.sug;

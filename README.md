@@ -173,4 +173,5 @@ Reproduce with `node scripts/perf-smoke.mjs`.
 - Find searches an atom's source text, not what it shows.
 - The compiled editor's memory is not freed by `destroy()`. The browser frees it when nothing refers to the editor any more.
 - Opening a `.docx` leaves out what the editor has no place for, such as headers, footers and footnotes, and names it in a message. Its comments come in where the page has `comments` on.
+- An equation in a `.docx` is a formula where it has a line of its own, and plain text among words. What the editor cannot show of it, such as a matrix, is written out in a line. TextEdit shows no equations, so a formula is missing from a Word file opened there.
 - Comments are saved in Word files only, not in Markdown or HTML. Word has one range for a comment, so one on several pieces of text also covers what is between them there.

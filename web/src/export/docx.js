@@ -9,10 +9,11 @@ import { numberBlocks } from '../list-numbering.js';
 import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
-  QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  PARAGRAPH, QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
+import { latexToOmml } from './docx-math.js';
 import { suggestionValid } from '../format-attrs.js';
 import { commentIds } from '../dom/comments-core.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
@@ -20,6 +21,7 @@ import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
   + 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+  + 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
   + 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
   + 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
   + 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
@@ -232,11 +234,22 @@ function runsXml(run, rPr, pkg) {
 // remove, as an image is.
 export const FORMULA = /^\$\$[\s\S]*\$\$$/;
 
-// The text of a formula someone suggested adding or removing goes with it.
-function formulaRuns({ inlines, sug }, text) {
-  if (!(sug?.ins || sug?.del) || !FORMULA.test(text)) return inlines;
-  const own = { ...(sug.ins && { ins: sug.ins }), ...(sug.del && { del: sug.del }) };
-  return inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
+// A formula as an equation of Word's, or as its text where Word would not show
+// what the editor does. What was suggested about it goes with either.
+function formulaXml({ inlines, attrs, sug }, text, pkg) {
+  const own = { ...(sug?.ins && { ins: sug.ins }), ...(sug?.del && { del: sug.del }) };
+  const all = inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
+  const math = latexToOmml(text.slice(2, -2), xmlEscape);
+  const [first] = all;
+  // Someone is still at work on a formula that is suggested in parts.
+  if (!math || all.some((r) => r.attrs.ins !== first.attrs.ins || r.attrs.del !== first.attrs.del)) return inlinesXml(all, pkg);
+  const jc = ['center', 'right'].includes(attrs?.align) ? attrs.align : 'left';
+  let xml = `<m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>${math}</m:oMathPara>`;
+  for (const op of ['del', 'ins']) {
+    const rev = first.attrs[op] ? revision(pkg, first.attrs[op]) : null;
+    if (rev) xml = `<w:${op} ${rev}>${xml}</w:${op}>`;
+  }
+  return pkg.comments.around(all.flatMap((r) => commentIds(r.attrs.comment)), xml);
 }
 
 // The tracked change `tag` for the suggestion `value`, or ''.
@@ -473,7 +486,8 @@ function blocksXml(blocks, pkg, availTwips) {
     } else {
       const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
       const attrs = b.kind === CODE ? { dir: 'ltr', ...b.attrs } : b.attrs;
-      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, inlinesXml(formulaRuns(b, text), pkg));
+      const content = b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, pkg);
+      out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, content);
     }
     if (!isListKind(b.kind) || b.image) ordered.end();
     if (b.table) continue;

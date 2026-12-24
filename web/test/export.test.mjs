@@ -13,6 +13,8 @@ import { crc32, zipStore, unzipStore } from '../src/export/zip.js';
 import { irToMarkdown } from '../src/export/markdown.js';
 import { irToHtmlDocument } from '../src/export/html.js';
 import { irToDocx, imageInfo, cssColorToHex } from '../src/export/docx.js';
+import { latexToOmml } from '../src/export/docx-math.js';
+import { parseMath } from '../src/plugins/math-render.js';
 import { markdownToHtml } from '../src/export/md-import.js';
 import { documentIR, importTextToIR, importFileToIR, importIR } from '../src/export/doc-io.js';
 import { docxToIR, DocxError } from '../src/export/docx-import.js';
@@ -312,6 +314,32 @@ describe('docx writer', () => {
     assert.match(doc, /<wp:extent cx="9525" cy="9525"\/>/);
     assert.match(doc, /descr="dot"/);
     assert.deepEqual(imageInfo(files.get('word/media/image1.png')), { ext: 'png', type: 'image/png', w: 1, h: 1 });
+  });
+
+  test('a formula is an equation in Word, and its text where the editor shows no more than that', async () => {
+    const bare = [/<w:rPr>.*?<\/w:rPr>/g, /<m:ctrlPr><\/m:ctrlPr>/g, / xml:space="preserve"/g, /<m:(\w+)Pr><\/m:\1Pr>/g];
+    const omml = (src) => bare.reduce((x, re) => x?.replace(re, ''), latexToOmml(src, (s) => s) ?? undefined);
+    const r = (s) => `<m:r><m:t>${s}</m:t></m:r>`;
+    assert.equal(omml('E=mc^2'), `<m:oMath>${r('E=m')}<m:sSup><m:e>${r('c')}</m:e><m:sup>${r('2')}</m:sup></m:sSup></m:oMath>`);
+    const root = `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:sSubSup><m:e>${r('x')}</m:e><m:sub>${r('1')}</m:sub><m:sup>${r('10')}</m:sup></m:sSubSup></m:e></m:rad>`;
+    assert.equal(omml('\\frac{1}{\\sqrt{x_1^{10}}}'), `<m:oMath><m:f><m:num>${r('1')}</m:num><m:den>${root}</m:den></m:f></m:oMath>`);
+    const sum = omml('\\sum_{i=1}^{n} i + 1');
+    assert.ok(sum.startsWith('<m:oMath><m:nary><m:naryPr><m:chr m:val="\u2211"/><m:limLoc m:val="undOvr"/></m:naryPr><m:sub>'), sum);
+    assert.ok(sum.endsWith(`<m:e>${r(' i ')}</m:e></m:nary>${r('+ 1')}</m:oMath>`), sum);
+    for (const src of ['\\frac{a', '\\mathbb{R}', '', '  ', 'a^']) assert.equal(omml(src), undefined, src);
+
+    const sources = [
+      'E = mc^2', '\\frac{a+b}{2}', 'a_{ij}^{2}', '\\sum_{i=1}^{n} i^2 = \\frac{n(n+1)}{2}', '\\int_0^1 f(x) dx', 'lim_{x\\rightarrow 0} \\frac{sin x}{x}',
+      '{}^{3}\\sqrt{8} = 2', '\\alpha\\beta \\leq {\\alpha}x', '\\{1, 2\\} & <"3">', '10^{-3}', '{}^{14}C', '\\sum\\sum x', '\\sum_{i}', '3^{2^{n}}', '\\mathbb{R}', '\\frac{a',
+    ];
+    const file = irToDocx([...sources.map((src) => blk(P, `$$${src}$$`)), blk(P, '$$x$$', { align: 'right', indent: '1' }), blk(H1, '$$x$$')]);
+    const xml = text(unzipStore(file), 'word/document.xml');
+    assertWellFormed(xml, 'equations');
+    assert.deepEqual([...xml.matchAll(/<w:t [^>]*>([^<]*)/g)].map((m) => m[1]), ['$$\\mathbb{R}$$', '$$\\frac{a$$', '$$x$$']);
+    const { ir, skipped } = await docxToIR(file);
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(ir.slice(-2).map((b) => [b.kind, words(b), b.attrs ?? null]), [[P, '$$x$$', { align: 'right', indent: '1' }], [H1, '$$x$$', null]]);
+    sources.forEach((src, i) => assert.deepEqual(parseMath(words(ir[i]).slice(2, -2)), parseMath(src), src));
   });
 
   test('an unreachable image becomes its alt text; an empty document stays valid', () => {
@@ -695,9 +723,70 @@ describe('docx reader', () => {
     ].join('')));
     assert.deepEqual(ir.map((b) => [b.kind, words(b), b.attrs ?? null]), [
       [P, '\u05e9\u05dc\u05d5\u05dd', { align: 'left', dir: 'rtl' }], [TASK, 'Done', { checked: 'true' }], [P, '\u2610 Yes \u2610 No', null],
-      [P, '', null], [P, '', null], [P, 'still here', null],
+      [P, '$$x$$', null], [P, '', null], [P, 'still here', null],
     ]);
-    assert.equal(skipped.get('equations'), 1);
+    assert.deepEqual([...skipped], []);
+  });
+
+  // An equation as Word writes it: a font on every run and control character.
+  const cambria = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr>';
+  const ctrl = `<m:ctrlPr>${cambria}</m:ctrlPr>`;
+  const mr = (s) => `<m:r>${cambria}<m:t>${s}</m:t></m:r>`;
+  const me = (tag, parts, pr = '') => `<m:${tag}><m:${tag}Pr>${pr}${ctrl}</m:${tag}Pr>${Object.entries(parts).map(([n, x]) => `<m:${n}>${x}</m:${n}>`).join('')}</m:${tag}>`;
+  const shown = (x, jc) => `<w:p><m:oMathPara>${jc ? `<m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>` : ''}<m:oMath>${x}</m:oMath></m:oMathPara></w:p>`;
+  const quadratic = me('f', {
+    num: mr('-b\u00b1') + me('rad', { deg: '', e: me('sSup', { e: mr('b'), sup: mr('2') }) + mr('-4ac') }, '<m:degHide m:val="1"/>'),
+    den: mr('2a'),
+  });
+
+  test('equations Word wrote become formulas, and what is lost of them is counted', async () => {
+    const read = async (...body) => {
+      const { ir, skipped } = await docxToIR(docxOf(body.join('')));
+      return [ir.map((b) => [words(b), b.attrs?.align ?? null]), Object.fromEntries(skipped)];
+    };
+    const sum = me('nary', { sub: mr('i=1'), sup: mr('n'), e: me('sSub', { e: mr('\u{1D44E}'), sub: mr('i') }) }, '<m:chr m:val="\u2211"/><m:limLoc m:val="undOvr"/>');
+    const integral = me('nary', { sub: mr('R'), sup: '', e: mr('f') }, '<m:limLoc m:val="subSup"/><m:supHide m:val="1"/>');
+    const set = `<m:d><m:dPr><m:begChr m:val="{"/><m:sepChr m:val=","/><m:endChr m:val="}"/>${ctrl}</m:dPr><m:e>${mr('\u03b1')}</m:e><m:e>${mr('\u03b1x')}</m:e></m:d>`;
+    const limit = me('func', { fName: me('limLow', { e: mr('lim'), lim: mr('n\u2192\u221e') }), e: mr('n') });
+    assert.deepEqual(await read(
+      shown(mr('x=') + quadratic), shown(sum, 'left'), shown(integral, 'right'), shown(set, 'centerGroup'),
+      shown(me('rad', { deg: mr('3'), e: mr('8') }) + me('acc', { e: mr('x') })), shown(limit),
+    ), [[
+      ['$$x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}$$', 'center'], ['$$\\sum_{i=1}^na_i$$', null], ['$$\\int_Rf$$', 'right'],
+      ['$$\\{\\alpha,{\\alpha}x\\}$$', 'center'], ['$${}^3\\sqrt{8}x\u0302$$', 'center'], ['$$lim_{n\\rightarrow\\infty} n$$', 'center'],
+    ], {}]);
+
+    // A system of equations is a formula for each, and a matrix one line.
+    const array = `<m:eqArr><m:eqArrPr>${ctrl}</m:eqArrPr><m:e>${mr('x&amp;=1')}</m:e><m:e>${mr('y&amp;=2')}</m:e></m:eqArr>`;
+    const row = (...cells) => `<m:mr>${cells.map((c) => `<m:e>${mr(c)}</m:e>`).join('')}</m:mr>`;
+    const matrix = me('d', { e: `<m:m><m:mPr>${ctrl}</m:mPr>${row('a', 'b')}${row('c', 'd')}</m:m>` });
+    assert.deepEqual(await read(shown(array), shown(matrix)), [[['$$x=1$$', 'center'], ['$$y=2$$', 'center'], ['$$(a, b; c, d)$$', 'center']], { equations: 1 }]);
+  });
+
+  test('an equation among words becomes text like them, and one set apart gets a line of its own', async () => {
+    const r = (s) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    const { ir, skipped } = await docxToIR(docxOf(
+      `<w:p>${r('where ')}<m:oMath>${mr('x=')}${quadratic}${me('sSup', { e: mr('y'), sup: mr('2') })}</m:oMath>${r(' holds')}</w:p>
+       <w:p>${r('Then')}<m:oMathPara><m:oMath>${mr('z')}</m:oMath></m:oMathPara>${r('follows')}</w:p>`));
+    assert.deepEqual(ir.map((b) => b.inlines), [
+      [run('where x=(-b\u00b1\u221a(b^(2)-4ac))/2ay'), run('2', SUP), run(' holds')], [run('Then')], [run('$$z$$')], [run('follows')],
+    ]);
+    assert.deepEqual([...skipped], [['equations', 1]]);
+  });
+
+  test('an equation someone added or took out is a suggestion, and one changed inside is as it is now', async () => {
+    const who = 'w:id="1" w:author="Ada" w:date="2026-02-03T04:05:00Z"';
+    const tracked = (op, s) => `<m:r><w:${op} ${who}>${cambria}</w:${op}><m:t>${s}</m:t></m:r>`;
+    const { ir, skipped } = await docxToIR(docxOf([
+      shown(tracked('ins', 'a') + tracked('ins', '+b')), shown(`<w:del ${who}>${mr('c')}</w:del>`),
+      `<w:p><w:ins ${who}><m:oMathPara><m:oMath>${mr('d')}</m:oMath></m:oMathPara></w:ins></w:p>`,
+      shown(mr('e') + tracked('ins', '+f') + tracked('del', '+g')),
+    ].join('')));
+    // As for a picture, the line an equation was put into stays without it.
+    assert.deepEqual(ir.map((b) => [words(b), Object.keys(b.sug ?? {}).join()]), [
+      ['$$a+b$$', 'ins'], ['', 'join'], ['$$c$$', 'del'], ['$$d$$', 'ins'], ['', 'join'], ['$$e+f$$', ''],
+    ]);
+    assert.deepEqual([...skipped], [['changes', 1]]);
   });
 
   test('a file that is no .docx, a bomb and an empty one', async () => {
