@@ -1,0 +1,114 @@
+"""Suggested changes to the shape of a table: rows added and struck, their
+look, their cards, and answers from two people."""
+from harness import test, eq, run
+from test_suggest import cards
+from test_tables import selected
+
+SRC = ('<p>Above</p><table>' + ''.join(
+    '<tr>' + ''.join(f'<td>{r}{c}</td>' for c in range(1, 4)) + '</tr>' for r in 'abcd') + '</table><p>Below</p>')
+
+# Each row as [what its suggestions are, the text of its cells].
+ROWS = """(sel) => [...document.querySelector(sel + ' table').rows].map((tr) => [
+  ['ins', 'del'].filter((op) => tr.classList.contains('wg-sug-' + op)).join(),
+  [...tr.cells].map((td) => td.innerText.trim()).join(' ').trim()])"""
+
+
+def table(ed, mode='suggest', query='', src=SRC):
+    ed.open(query)
+    ed.js("(a) => { wg.ed.setHTML(a.src); wg.view.setMode(a.mode); wg.view.focus(); }", {'src': src, 'mode': mode})
+    return ed
+
+
+def rows(ed):
+    return ed.js(ROWS, '#editor')
+
+
+def tool(ed, name):
+    ed.page.click(f'.wg-table-toolbar [data-action="{name}"]')
+
+
+def click_card(ed, what, button):
+    ed.js('wg.suggestions.refresh()')
+    ed.js("""(a) => [...document.querySelectorAll('.wg-suggestions .wg-sug-card')]
+      .find((c) => c.querySelector('.wg-sug-what').textContent === a.what)
+      .querySelectorAll('button').forEach((b) => { if (b.textContent === a.button) b.click(); })""", {'what': what, 'button': button})
+
+
+@test
+def rows_from_the_toolbar_are_suggestions(ed):
+    table(ed)
+    before = rows(ed)
+    ed.caret('b2')
+    tool(ed, 'row-below')
+    ed.type('new')
+    eq(rows(ed), [['', 'a1 a2 a3'], ['', 'b1 b2 b3'], ['ins', 'new'], ['', 'c1 c2 c3'], ['', 'd1 d2 d3']])
+    ed.caret('d1')
+    tool(ed, 'delete-row')
+    eq(rows(ed)[4], ['del', 'd1 d2 d3'])
+    eq(ed.sel()['anchor'], ed.leaf('d1')['start'], 'the caret stays in the row')
+    eq(cards(ed), [['Alice', 'Add row\nAdd “new”'], ['Alice', 'Remove row']])
+    # Added cells are tinted; struck ones are too, with their text struck and dimmed.
+    look = ed.js("""() => [2, 4, 1].map((r) => {
+      const td = document.querySelector('#editor table').rows[r].cells[1];
+      const inner = getComputedStyle(td.firstElementChild);
+      return [getComputedStyle(td).backgroundImage !== 'none', getComputedStyle(td).textDecorationLine, Number(inner.opacity) < 1];
+    })""")
+    eq(look, [[True, 'none', False], [True, 'line-through', True], [False, 'none', False]])
+    click_card(ed, 'Remove row', 'Reject')
+    click_card(ed, 'Add row\nAdd “new”', 'Reject')
+    eq(rows(ed), before)
+    eq(cards(ed), [])
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq([rows(ed)[2], rows(ed)[4]], [['ins', 'new'], ['del', 'd1 d2 d3']])
+    click_card(ed, 'Remove row', 'Accept')
+    click_card(ed, 'Add row\nAdd “new”', 'Accept')
+    eq(rows(ed), [['', 'a1 a2 a3'], ['', 'b1 b2 b3'], ['', 'new'], ['', 'c1 c2 c3']])
+
+
+@test
+def tab_in_the_last_cell_suggests_a_row(ed):
+    table(ed)
+    ed.caret('d3')
+    ed.press('Tab')
+    ed.type('x')
+    eq(rows(ed)[4], ['ins', 'x'])
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(len(rows(ed)), 4)
+    ed.press('Mod+Shift+z')
+    eq(rows(ed)[4], ['ins', ''])
+
+
+@test
+def a_card_selects_its_rows_and_a_caret_in_a_row_lights_its_card(ed):
+    table(ed)
+    ed.js("([a, b]) => wg.view.cells.select(a, b)", [ed.leaf('b1')['start'], ed.leaf('c1')['start']])
+    tool(ed, 'delete-row')
+    eq(cards(ed), [['Alice', 'Remove 2 rows']])
+    eq(selected(ed), ['b1', 'c1'], 'the selection stays')
+    ed.caret('a1')
+    lit = "document.querySelectorAll('#editor tr.wg-sug-active').length"
+    eq(ed.js(lit), 0)
+    ed.caret('c3')
+    eq(ed.js(lit), 2, 'a caret in one of its rows')
+    ed.caret('a1')
+    ed.page.click('.wg-sug-card .wg-sug-what')
+    eq(selected(ed), ['b1', 'b2', 'b3', 'c1', 'c2', 'c3'])
+    eq(ed.js(lit), 2)
+
+
+@test
+def deleting_the_table_is_a_suggestion_too(ed):
+    table(ed)
+    ed.caret('b2')
+    tool(ed, 'delete-table')
+    eq(ed.js("document.querySelector('#editor table').classList.contains('wg-sug-del')"), True)
+    eq(cards(ed), [['Alice', 'Remove table']])
+    click_card(ed, 'Remove table', 'Accept')
+    eq(ed.js("document.querySelectorAll('#editor table').length"), 0)
+    ed.press('Mod+z')
+    eq([len(rows(ed)), cards(ed)], [4, [['Alice', 'Remove table']]])
+
+
+run()

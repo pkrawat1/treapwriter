@@ -82,16 +82,21 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
   return changed ? { caret: pos, keep: true } : null;
 }
 
+const openOf = (editor, entry) => (blockModelOf(editor) === 'sentinel' ? entry.start - 1 : entry.start);
+
 // The table a ROW or CELL entry of a SuggestionIndex is in, as its grid. The
 // entries of one table come one after the other, so `was`, the one found for
 // the last of them, mostly has it.
 export function gridOfEntry(editor, entry, was = null) {
-  const open = blockModelOf(editor) === 'sentinel' ? entry.start - 1 : entry.start;
+  const open = openOf(editor, entry);
   const has = (grid) => [...grid.rows, ...grid.cells].some((part) => part.open === open);
   if (was && open > was.open - 1 && open < was.close && has(was)) return was;
   const grid = editor.tableAt(open);
   return grid && has(grid) ? grid : null;
 }
+
+// Which row of `grid` a ROW entry is.
+export const gridRow = (editor, grid, entry) => grid.rows.findIndex((row) => row.open === openOf(editor, entry));
 
 // Answers what is suggested about the rows of the table that opens at `open`
 // where `hit` says so (see resolveSuggestions).

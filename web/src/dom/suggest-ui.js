@@ -19,6 +19,7 @@ import { describeFormats } from './format-words.js';
 import { MarginCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
+import { gridOfEntry, gridRow } from './suggest-tables.js';
 import { authorColor, givenName, isImported } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
 
@@ -379,8 +380,31 @@ export class Suggestions {
     const s = this.suggestions.get(id);
     if (!s || !this.view) return false;
     this._picked = id;
-    this.view.setSelection(s.from, s.to);
+    if (!this._selectLines(id)) this.view.setSelection(s.from, s.to);
+    this._pickedSel = { ...this.view.sel };
     this.setActive(id);
+    return true;
+  }
+
+  // Selects the cells of the table rows that `id` is about, if any.
+  _selectLines(id) {
+    const { view } = this;
+    if (typeof view.editor.tableAt !== 'function') return false;
+    let grid = null;
+    let ends = null;
+    for (const e of this.index.entries) {
+      if (e.type !== 'row' || !e.sugs.some((s) => s.id === id)) continue;
+      const at = gridOfEntry(view.editor, e, grid);
+      if (!at || (grid && at.open !== grid.open)) continue;
+      grid = at;
+      const row = gridRow(view.editor, grid, e);
+      ends = [ends?.[0] ?? row, row];
+    }
+    const cellIn = (r, c) => grid.cells.find((x) => x.row <= r && r < x.row + x.rowspan && x.col <= c && c < x.col + x.colspan)?.pos;
+    const [from, to] = ends ? [cellIn(ends[0], 0), cellIn(ends[1], grid.width - 1)] : [];
+    if (from === undefined || to === undefined || from === to) return false;
+    view.cells.select(from, to);
+    view._scrollSelectionIntoView();
     return true;
   }
 
@@ -424,8 +448,7 @@ export class Suggestions {
     // A card's click selects its range; that must not hand the highlight to
     // a neighbour that starts where it does.
     if (this._picked) {
-      const s = this.suggestions.get(this._picked);
-      if (s && Math.min(anchor, head) === s.from && Math.max(anchor, head) === s.to) return;
+      if (anchor === this._pickedSel?.anchor && head === this._pickedSel.head) return;
       this._picked = null;
     }
     if (anchor !== head) return;
