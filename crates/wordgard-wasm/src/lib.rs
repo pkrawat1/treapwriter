@@ -869,6 +869,14 @@ impl WgEditor {
         )
     }
 
+    /// Delete the cells that open at `opens` together with the columns they
+    /// are in; all columns delete the table.
+    #[wasm_bindgen(js_name = tableDeleteCells)]
+    pub fn table_delete_cells(&mut self, table_pos: u32, opens: &[u32], author: AuthorId, time_ms: f64) -> f64 {
+        let opens: Vec<usize> = opens.iter().map(|&p| p as usize).collect();
+        caret(self.inner.table_delete_cells(table_pos as usize, &opens, author, time_ms))
+    }
+
     /// Delete the whole table.
     #[wasm_bindgen(js_name = tableDelete)]
     pub fn table_delete(&mut self, table_pos: u32, author: AuthorId, time_ms: f64) -> f64 {

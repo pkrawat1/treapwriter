@@ -138,6 +138,12 @@ fn table_op(e: &mut Editor, action: u8, rf: u16, rt: u16, author: AuthorId, t: f
         0 => drop(e.table_insert_row(p, r, flag, author, t)),
         1 => drop(e.table_insert_column(p, c, flag, author, t)),
         2 => drop(e.table_delete_row(p, r, author, t)),
+        3 if flag => {
+            // As a suggested column goes, with a row that came after it.
+            let opens: Vec<usize> =
+                g.cells.iter().filter(|x| x.col == c && x.row != r).map(|x| x.open).collect();
+            e.table_delete_cells(p, &opens, author, t);
+        }
         3 => drop(e.table_delete_column(p, c, author, t)),
         4 => drop(e.table_merge_cells(p, r, c, r + flag as usize, c + 1, author, t)),
         5 => drop(e.table_split_cell(p, r, c, author, t)),

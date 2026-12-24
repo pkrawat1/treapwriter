@@ -413,6 +413,60 @@ fn concurrent_merge_and_column_delete_converge_on_a_valid_table() {
     assert!(a.tables_valid() && a.check_invariants());
 }
 
+#[test]
+fn deleting_cells_takes_the_columns_they_are_in() {
+    let (mut e, t) = table(3, 4);
+    e.table_set_column_widths(t, &[10, 20, 30, 40], A, 1.0);
+    // 00 and 01 merge, so the merged cell narrows when column 1 goes.
+    e.table_merge_cells(t, 0, 0, 0, 1, A, 1.0).unwrap();
+    let g = grid(&e, t);
+    let opens = [g.cell_at(1, 1).unwrap().open, g.cell_at(1, 3).unwrap().open];
+    let h = e.doc_hash();
+    let caret = e.table_delete_cells(g.cell_at(2, 2).unwrap().pos, &opens, A, 2.0).unwrap();
+    let left = s(&[
+        &[Some("00|01"), Some("02")],
+        &[Some("10"), Some("12")],
+        &[Some("20"), Some("22")],
+    ]);
+    assert_eq!(texts(&e, t), left);
+    assert_eq!(grid(&e, t).attrs["colwidths"], "10,30");
+    assert_eq!(caret, grid(&e, t).cell_at(2, 1).unwrap().pos, "the caret stays in its cell");
+    assert_one_exact_step(&mut e, h);
+    // Nothing opens there, so nothing goes, not even an undo step.
+    let h = e.doc_hash();
+    assert_eq!(e.table_delete_cells(t, &[0], A, 3.0), None);
+    assert_eq!(e.doc_hash(), h);
+    let g = grid(&e, t);
+    let all: Vec<usize> = g.cells.iter().map(|c| c.open).collect();
+    e.table_delete_cells(t, &all, A, 4.0).unwrap();
+    assert!(e.table_at(t).is_none(), "every column takes the table");
+    assert_one_exact_step(&mut e, h);
+}
+
+#[test]
+fn a_column_goes_from_a_row_put_in_while_it_was_new_without_taking_text_there() {
+    let (mut a, mut b, mut server, t) = pair();
+    let width = grid(&a, t).width;
+    let before = texts(&a, t);
+    a.table_insert_column(t, 0, false, A, 1.0).unwrap();
+    b.table_insert_row(t, 0, false, 2, 1.0).unwrap();
+    for c in (0..width).rev() {
+        let p = grid(&b, t).cell_at(0, c).unwrap().pos;
+        b.apply_edit(p, p, &format!("new{c}"), 2, 1.0, None);
+    }
+    sync(&mut b, &mut server, 2);
+    sync(&mut a, &mut server, A);
+    sync(&mut b, &mut server, 2);
+    // The new row has a cell for the new column at its end.
+    let g = grid(&a, t);
+    assert_eq!(g.width, width + 1);
+    let opens: Vec<usize> = (1..g.rows.len()).map(|r| g.cell_at(r, 0).unwrap().open).collect();
+    a.table_delete_cells(t, &opens, A, 2.0).unwrap();
+    let now = texts(&a, t);
+    assert_eq!(now[0], (0..width).map(|c| Some(format!("new{c}"))).collect::<Vec<_>>());
+    assert_eq!(now[1..], before[..]);
+}
+
 /// The doc with `(kind:` for each open token and `)` for each close.
 fn dump(e: &Editor) -> String {
     let mut out = String::new();

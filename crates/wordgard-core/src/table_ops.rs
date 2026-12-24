@@ -1308,6 +1308,81 @@ impl Editor {
         })
     }
 
+    /// Delete the cells that open at `opens` in the table holding
+    /// `table_pos`, and with them the columns they are in: a cell of another
+    /// row there goes too, and one that spans such a column narrows. This is
+    /// how a suggested column goes, whose cells were marked when it was
+    /// suggested: rows and columns may have come and gone since, so an index
+    /// would not find it. The last column takes the table with it. Returns
+    /// the content start of the cell nearest to the caret's, or `None` when
+    /// no cell opens there.
+    pub fn table_delete_cells(
+        &mut self,
+        table_pos: usize,
+        opens: &[usize],
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        let open = self.table_open_at(self.doc.snap(table_pos))?;
+        let g = self.table_grid(open)?;
+        let mut goes = vec![false; g.width];
+        for c in g.cells.iter().filter(|c| opens.contains(&c.open)) {
+            let end = (c.col + c.colspan).min(g.width);
+            goes[c.col.min(end)..end].fill(true);
+        }
+        let lost = goes.iter().filter(|&&x| x).count();
+        if lost == 0 {
+            return None;
+        }
+        if lost == g.width {
+            return self.table_delete(table_pos, author, time_ms);
+        }
+        self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let (row, col) = Self::caret_slot(g, table_pos);
+            let mut dels: Vec<(usize, usize)> = Vec::new();
+            for r in &g.rows {
+                let cells = || r.cells.iter().map(|&i| &g.cells[i]);
+                // A row a peer put in while the column was new to them has no
+                // cell of it, and a repair gave it one at its end instead.
+                let mut spare: Vec<&TableCell> = if cells().any(|c| opens.contains(&c.open)) {
+                    Vec::new()
+                } else {
+                    cells()
+                        .filter(|c| c.colspan == 1 && e.is_filler(c.open) && e.cell_is_blank(c))
+                        .collect()
+                };
+                for c in cells() {
+                    let span = c.col..(c.col + c.colspan).min(g.width);
+                    let less = span.filter(|&k| goes[k]).count();
+                    if less == 0 {
+                        continue;
+                    }
+                    if less < c.colspan {
+                        e.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan - less));
+                    } else {
+                        let out = spare.pop().unwrap_or(c);
+                        dels.push((out.open, out.close + 1));
+                    }
+                }
+            }
+            dels.sort_unstable();
+            dels.dedup();
+            for &(from, to) in dels.iter().rev() {
+                e.t_replace(rec, from, to, "", None);
+            }
+            if let Some(widths) = g.attrs.get(attr::COLWIDTHS) {
+                let ws: Vec<&str> = widths.split(',').collect();
+                if ws.len() == g.width {
+                    let left: Vec<&str> =
+                        ws.iter().zip(&goes).filter(|(_, &out)| !out).map(|(w, _)| *w).collect();
+                    e.t_attr(rec, g.open, attr::COLWIDTHS, Some(left.join(",")));
+                }
+            }
+            let col = goes[..col.min(g.width)].iter().filter(|&&out| !out).count();
+            e.cell_pos(g.open, row, col)
+        })
+    }
+
     /// Delete the table holding `table_pos`. One left as the only block of
     /// its cell or of the doc becomes an empty paragraph, so the caret has
     /// somewhere to go. Returns the caret: the start of what followed the
