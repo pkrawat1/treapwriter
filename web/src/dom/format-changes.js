@@ -33,8 +33,10 @@ export function blockFormat(key, row) {
   if (key === 'kind') return String(row.kind);
   if (key !== 'image') return row.attrs?.[key] ?? null;
   const image = row.atom?.type === 'image' ? parseImageText(row.text) : null;
-  return image && `${image.width ?? ''}:${image.alt ?? ''}`;
+  return image && imageFormat(image);
 }
+
+const imageFormat = ({ width, alt }) => `${width ?? ''}:${alt ?? ''}`;
 
 // The record in `attrs` that says what `key` was, as { key, was, id, author,
 // time, value }, or null for none a peer could rightly have made.
@@ -304,6 +306,13 @@ function writeBlocks(ctx, key, items) {
   }
 }
 
+// The record for the block `row` whose format `key` goes from `now` to `value`.
+function blockRecord(ctx, row, key, now, value) {
+  if (!ctx.suggest || ownBlock(ctx, row)) return null;
+  const known = record(row.attrs, key, blockAttrValid);
+  return recordFor(valueFor(ctx, false), known && known.was !== now ? known.was : now, value);
+}
+
 // Gives each of the leaves `rows` what `valueOf` says of it as format `key`,
 // undefined leaving it as it is. Neighbours that get the same share one call,
 // as each costs the core a pass over its block tree. Returns whether anything
@@ -322,15 +331,27 @@ export function setBlockFormat(ctx, rows, key, valueOf) {
     if (ctx.suggest) ctx = formatting(ctx, items.map(({ row }) => ({ from: row.start, to: row.start })));
     const records = [];
     for (const { row, value, now } of items) {
-      const known = record(row.attrs, key, blockAttrValid);
-      const was = known && known.was !== now ? known.was : now;
-      const want = !ctx.suggest || ownBlock(ctx, row) ? null : recordFor(valueFor(ctx, false), was, value);
+      const want = blockRecord(ctx, row, key, now, value);
       if (want !== (row.attrs[name] ?? null)) records.push({ row, value: want });
     }
     writeBlocks(ctx, key, items);
     writeBlocks(ctx, name, records);
   });
   return true;
+}
+
+// Records that `write`, which rewrites the text of the image `row`, leaves it
+// with the alternative text and width of `image`.
+export function setImageFormat(ctx, row, image, write) {
+  withUndoGroup(ctx.editor, () => {
+    const at = row.start;
+    if (ctx.suggest) ctx = formatting(ctx, [{ from: at, to: at }]);
+    const want = blockRecord(ctx, row, 'image', blockFormat('image', row), imageFormat(image));
+    write();
+    if (want !== (row.attrs['was-image'] ?? null) && (want === null || blockAttrAllowed('was-image', want))) {
+      ctx.editor.setBlockAttr(at, at, 'was-image', want, ctx.author, ctx.now());
+    }
+  });
 }
 
 // Gives the block at `made`, which Enter split off `from`, the records of the
@@ -392,4 +413,26 @@ export function resolveFormats(ctx, entries, hit, accept) {
       else editor.setMarkAttr(r.from, r.to, `was-${key}`, null, author, ctx.now());
     }
   }
+}
+
+// The same for the size and the alternative text of the image `row`, which
+// are in its text. Returns how much longer that got.
+export function resolveImage(ctx, row, was, accept) {
+  const { editor, author } = ctx;
+  let grown = 0;
+  if (!accept) {
+    const [, width, alt] = /^(\d*):([^]*)$/.exec(was);
+    const [, before, middle, size] = /^!\[([^\]]*)(\]\([^)\s]+)((?:\s+=\d+)*)\)$/.exec(row.text);
+    const edits = [
+      [2 + before.length + middle.length, size, width && ` =${width}`],
+      [2, before, alt],
+    ];
+    for (const [at, old, text] of edits) {
+      if (text === old) continue;
+      editor.applyEdit(row.start + at, row.start + at + old.length, text, author, ctx.now(), -1);
+      grown += text.length - old.length;
+    }
+  }
+  editor.setBlockAttr(row.start, row.start, 'was-image', null, author, ctx.now());
+  return grown;
 }

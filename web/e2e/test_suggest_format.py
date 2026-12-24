@@ -3,6 +3,7 @@ suggestion, one card in words for all that was done to one range, and what
 accepting and rejecting leave."""
 from harness import test, eq, run
 from test_collab import open_collab, wait_converged
+from test_images import image, pick as pick_image, resize
 from test_suggest import cards, fresh
 
 # [text, marks, valued marks but those of a suggestion] of each stretch.
@@ -178,6 +179,28 @@ def a_peer_sees_a_suggested_format_and_rejects_it(ed):
     eq(page.evaluate("[...wgc.clients.values()].map((c) => (c.suggestions.refresh(), c.suggestions.count()))")[:2], [0, 0])
     got = page.evaluate("(p) => { const r = wgc.clients.get('alice').view.index.leafAt(p); return { start: r.start, kind: r.kind, spans: r.spans.map((s) => s.slice(2)) }; }", row['start'])
     eq(got, row)
+
+
+@test
+def the_size_and_alt_text_of_an_image_make_one_card(ed):
+    fresh(ed, 'one', image('pic'), 'two')
+    ed.page.wait_for_function("[...document.querySelectorAll('#editor img')].every((i) => i.complete)")
+    pick_image(ed)
+    resize(ed, -100)
+    eq(cards(ed), [['Alice', 'Format: image 300 px wide']])
+    ed.page.fill('.wg-image-alt', 'a cat')
+    ed.press('Enter')
+    eq(ed.texts()[1], image('a cat', width=300))
+    eq(cards(ed), [['Alice', 'Format: image 300 px wide, alternative text \u201ca cat\u201d']])
+    # Still selected, with a bar beside it that says something is suggested.
+    eq(ed.js("""[document.querySelectorAll('#editor img.wg-atom-selected').length,
+      document.querySelectorAll('#editor .wg-atom-block.wg-sug-format').length]"""), [1, 1])
+    card(ed, 'image', 'reject')
+    eq([ed.texts(), cards(ed)], [['one', image('pic'), 'two'], []])
+    ed.press('Mod+z')
+    eq(ed.texts()[1], image('a cat', width=300))
+    card(ed, 'image', 'accept')
+    eq([ed.texts()[1], cards(ed)], [image('a cat', width=300), []])
 
 
 if __name__ == '__main__':

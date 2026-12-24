@@ -11,8 +11,8 @@ import { createPointerDrag } from '../plugins/pointer-drag.js';
 import { pasteIR } from '../clipboard-paste.js';
 import { safeAlt, safeImageUrl } from '../clipboard-ir.js';
 import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
-import { withUndoGroup } from '../undo-group.js';
 import { normalizeUserUrl } from './format.js';
+import { setImageFormat } from './format-changes.js';
 import { addHook } from './view-hooks.js';
 import { keepPlaced, placeBy } from './place.js';
 import { clipToTable } from './wide-table.js';
@@ -22,6 +22,18 @@ const MIN_WIDTH = 40;
 const WIDTHS = [25, 50, 75, 100];
 const TOAST_MS = 5000;
 const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3"/></svg>';
+
+// Gives the image `leaf` another `alt` or `width`, and returns the edit to its
+// text (see imageDelta), or null when nothing changes.
+export function changeImage(ctx, leaf, change) {
+  const delta = imageDelta(leaf.text, change);
+  if (!delta) return null;
+  const [from, to] = [leaf.start + delta.from, leaf.start + delta.to];
+  setImageFormat(ctx, leaf, { ...parseImagePattern(leaf.text), ...change }, () => {
+    ctx.editor.applyEdit(from, to, delta.insert, ctx.author, ctx.now(), -1);
+  });
+  return delta;
+}
 
 export function imageUi({ host, toolbar = null, notify = null }) {
   let ui = null;
@@ -306,11 +318,10 @@ class ImageUi {
   _rewrite(target, change) {
     this.view.command((ctx, from, to, sel) => {
       const leaf = this._leaf(target);
-      const delta = leaf && imageDelta(leaf.text, change);
-      if (!delta) return null;
       const { editor } = ctx;
       const seq = editor.changeSeq();
-      withUndoGroup(editor, () => editor.applyEdit(leaf.start + delta.from, leaf.start + delta.to, delta.insert, ctx.author, ctx.now(), -1));
+      const delta = leaf && changeImage(ctx, leaf, change);
+      if (!delta) return null;
       if (from === leaf.start && to === leaf.start + leaf.len) return { anchor: from, head: to + delta.insert.length - (delta.to - delta.from) };
       const [anchor, head] = editor.mapPositions([sel.anchor, sel.head], seq);
       return { anchor, head };

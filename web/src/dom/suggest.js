@@ -31,7 +31,7 @@ import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
-import { blockChanges, resolveFormats, textChanges } from './format-changes.js';
+import { blockChanges, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -914,7 +914,7 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
   return withUndoGroup(editor, () => {
     const answered = new Set(todo.flatMap((e) => partsOf(e).map(([, p]) => p.id)));
     for (const id of answered) editor.noteAnswer(id, accept);
-    // No text moves for these, so they go first.
+    // No text moves for these, so they go first. Those of images wait.
     resolveFormats(ctx, todo, hit, accept);
     const [goes, stays] = accept ? ['del', 'ins'] : ['ins', 'del'];
     const [merges, parts] = accept ? ['join', 'split'] : ['split', 'join'];
@@ -923,7 +923,7 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
     let removed = 0;
     let joins = [];
     for (let k = todo.length - 1; k >= 0; k--) {
-      const { start, type } = todo[k];
+      const { start, type, formats } = todo[k];
       if (type === 'table') {
         const row = tableRowAt(index, start);
         if (!row) continue;
@@ -945,6 +945,11 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
       }
       let row = index.leafAt(start);
       if (!row || row.loose || row.start !== start) continue;
+      const image = row.atom && formats.find((f) => f.key === 'image' && hit(f));
+      if (image) {
+        removed -= resolveImage(ctx, row, image.was, accept);
+        row = index.leafAt(start);
+      }
       const cut = resolveText(ctx, row, hit, accept);
       removed += cut;
       if (cut) row = index.leafAt(start);

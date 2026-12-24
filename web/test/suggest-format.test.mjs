@@ -21,6 +21,7 @@ import { irToDocx } from '../src/export/docx.js';
 import { docxToIR } from '../src/export/docx-import.js';
 import { unzipStore } from '../src/export/zip.js';
 import { parseHtml } from './html-parse.mjs';
+import { changeImage } from '../src/dom/image-ui.js';
 import { describeSuggestion } from '../src/dom/suggest-ui.js';
 import { NEVER } from '../src/dom/sliced.js';
 
@@ -499,5 +500,67 @@ for (const { name, WgEditor } of backends) {
     const view = { editor: s.editor, index: s.index, command: (run) => run(s.sug(), s.at(0), s.at(0)) };
     importIR(view, [{ kind: PARA, inlines: [{ text: 'new', marks: 0 }] }], { replace: true });
     assert.deepEqual(shown(s), [[PARA, 'new', {}, [['new', 0, {}]]]]);
+  });
+
+  const CAT = '![a cat](https://a.example/c.png)';
+
+  test(`${name}: the size and the alt text of an image are one suggestion, which goes either way`, () => {
+    const s = setup(WgEditor, `one\n${CAT}\ntwo`);
+    const before = s.doc();
+    const image = () => s.leaves()[1];
+    changeImage(s.sug(), image(), { width: 300 });
+    changeImage(s.sug(), image(), { alt: 'my: cat' });
+    assert.equal(image().text, '![my: cat](https://a.example/c.png =300)');
+    assert.deepEqual(s.cards(), [['t0', 1, 'image :a cat > 300:my: cat']]);
+    assert.deepEqual(say(s), ['Format: image 300 px wide, alternative text \u201cmy: cat\u201d']);
+    const changed = s.doc();
+    assert.ok(rejectSuggestion(s.edit(), 't0'));
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), changed);
+    assert.ok(acceptSuggestion(s.edit(), 't0'));
+    assert.deepEqual([image().text, image().attrs], ['![my: cat](https://a.example/c.png =300)', {}]);
+    changeImage(s.sug(), image(), { width: undefined });
+    assert.deepEqual(s.cards().map((c) => c[2]), ['image 300:my: cat > :my: cat']);
+    changeImage(s.sug(), image(), { width: 300 });
+    assert.deepEqual(s.cards(), [], 'back at the size it had');
+    changeImage(s.sug(), image(), { width: 200 });
+    changeImage(s.edit(2), image(), { width: 100 });
+    assert.deepEqual(s.cards(), [], 'someone who edits settles it');
+  });
+
+  test(`${name}: rejecting everything gets images and the text around them right`, () => {
+    const s = setup(WgEditor, `one\n${CAT}\ntwo\n${CAT}\nthree four`);
+    const before = s.doc();
+    changeImage(s.sug(), s.leaves()[1], { width: 1234 });
+    setAlignIn(s.sug(), s.at(1), s.at(1), 'center');
+    changeImage(s.sug(2), s.leaves()[3], { alt: '' });
+    splitBlock(s.sug(2), s.at(4, 5));
+    deleteBackward(s.sug(2), s.at(4), null);
+    toggleMarkRange(s.sug(), s.at(0), s.end(2), BOLD);
+    const changed = s.doc();
+    assert.ok(rejectAll(s.edit(3)));
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), changed);
+    assert.ok(acceptAll(s.edit(3)));
+    assert.deepEqual(s.cards(), []);
+    assert.ok(s.leaves()[1].text.endsWith('c.png =1234)'));
+  });
+
+  test(`${name}: an image someone suggested is resized without a second suggestion, and HTML keeps a changed one`, () => {
+    const s = setup(WgEditor, `one\n${CAT}`);
+    pasteIR(s.sug(), s.end(0), s.end(0), [{ kind: PARA, inlines: [], image: { src: 'https://a.example/d.png', alt: 'dog' } }]);
+    const at = s.leaves().findIndex((r) => r.text.includes('dog'));
+    changeImage(s.sug(), s.leaves()[at], { width: 90 });
+    assert.equal(s.leaves()[at].attrs['was-image'], undefined);
+    rejectAll(s.edit());
+    changeImage(s.sug(), s.leaves()[1], { width: 90 });
+    const to = setup(WgEditor, '');
+    pasteIR(to.edit(), to.at(0), to.at(0), parseClipboardHtml(irToHtmlDocument(documentIR(s.index, { suggestions: 'keep' })), parseHtml));
+    assert.deepEqual(to.cards(), s.cards());
+    rejectAll(to.edit());
+    assert.equal(to.leaves()[1].text, CAT);
+    assert.ok(irToMarkdown(documentIR(s.index, { suggestions: 'reject' })).includes(CAT));
   });
 }
