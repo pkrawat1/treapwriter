@@ -113,9 +113,22 @@
   background: var(--wg-app-bg);
 }
 
+/* The page around the editor may set its text in capitals, spaced out or
+   indented, by rules for plain elements or by inheritance. That is not for the
+   document or its controls. */
+:is(.wg-editor, .wg-toolbar, .wg-popup-menu, .wg-table-menu, .wg-find),
+:is(.wg-editor, .wg-toolbar, .wg-popup-menu, .wg-table-menu, .wg-find)
+  :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, button, input, select, textarea, label) {
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-indent: 0;
+  text-transform: none;
+}
+
 .wg-toolbar {
   display: flex;
   flex-wrap: wrap;
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
@@ -565,8 +578,10 @@
 }
 
 .wg-table-menu {
-  position: absolute;
-  z-index: 20;
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  width: max-content;
   display: flex;
   flex-direction: column;
   min-width: 180px;
@@ -576,6 +591,7 @@
   border-radius: 6px;
   box-shadow: 0 4px 16px var(--wg-shadow);
   font: 13px system-ui, sans-serif;
+  color: var(--wg-text);
   user-select: none;
 }
 
@@ -584,7 +600,9 @@
 }
 
 .wg-table-menu button {
+  flex: none;
   font: inherit;
+  color: inherit;
   text-align: left;
   padding: 5px 14px;
   border: 0;
@@ -765,17 +783,20 @@
 
 /* --- formatting toolbar --------------------------------------------------- */
 
-.wg-fmt-row {
-  flex-wrap: nowrap;
+/* In a narrow column the mode select goes to a line of its own, and what is
+   beside the toolbar never gives up its width to it. */
+.wg-fmt-row > :not(.wg-fmt-toolbar) {
+  flex: none;
 }
 
 /* One row: groups never shrink or wrap, and the overflow menu takes the
-   ones that do not fit. min-width: 0 lets the row be narrower than its
-   content so the observer sees the real available width. */
+   ones that do not fit. The basis of 0 and a small min-width let the row be
+   narrower than its content, so the observer sees the real width. */
 .wg-fmt-toolbar {
   display: flex;
   flex: 1 1 0;
-  min-width: 0;
+  /* The least it can be: the button of the overflow menu. */
+  min-width: 44px;
   flex-wrap: nowrap;
   align-items: center;
   gap: 2px;
@@ -809,16 +830,17 @@
   display: none;
 }
 
+/* place.js puts the menus and palettes beside their buttons. They keep the
+   width of what they hold, or the small box around the button squeezes it.
+   They lie over the popovers of the text. */
 .wg-tb-more-menu {
   position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 20;
+  z-index: 40;
   display: flex;
+  width: max-content;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  margin-top: 4px;
   padding: 6px;
   border: 1px solid var(--wg-border);
   border-radius: 6px;
@@ -829,11 +851,6 @@
 .wg-tb-more-menu .wg-tb-group + .wg-tb-group {
   padding-left: 0;
   border-left: 0;
-}
-
-.wg-tb-more-menu .wg-tb-palette {
-  right: auto;
-  left: 0;
 }
 
 .wg-fmt-toolbar button {
@@ -893,14 +910,12 @@
 
 .wg-tb-palette {
   position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: 20;
+  z-index: 40;
   display: grid;
+  width: max-content;
   grid-template-columns: repeat(6, 22px);
   gap: 4px;
   padding: 8px;
-  margin-top: 2px;
   background: var(--wg-surface);
   border: 1px solid var(--wg-border);
   border-radius: 6px;
@@ -952,7 +967,8 @@
   position: absolute;
   z-index: 30;
   display: flex;
-  max-width: 420px;
+  width: max-content;
+  max-width: min(420px, 100% - 8px);
   padding: 6px 8px;
   background: var(--wg-surface);
   border: 1px solid var(--wg-border);
@@ -971,11 +987,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .wg-link-form input {
   font: inherit;
   width: 220px;
+  min-width: 60px;
   padding: 4px 6px;
   border: 1px solid var(--wg-border);
   border-radius: 4px;
@@ -1018,8 +1036,10 @@
   position: absolute;
   z-index: 30;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  width: max-content;
   max-width: calc(100% - 8px);
   padding: 6px 8px;
   background: var(--wg-surface);
@@ -1038,6 +1058,7 @@
 
 .wg-image-pop input {
   font: inherit;
+  flex: 1 1 120px;
   width: 160px;
   min-width: 60px;
   padding: 4px 6px;
@@ -1146,12 +1167,19 @@
 .wg-popup-menu {
   position: fixed;
   z-index: 50;
+  box-sizing: border-box;
+  width: max-content;
   min-width: 180px;
   padding: 4px;
   background: var(--wg-surface);
   border: 1px solid var(--wg-border);
   border-radius: 6px;
   box-shadow: 0 6px 18px var(--wg-shadow);
+}
+
+/* It takes the focus only when nothing in it can. */
+.wg-popup-menu:focus {
+  outline: none;
 }
 
 .wg-popup-menu[hidden] {
@@ -1224,7 +1252,7 @@
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
-  z-index: 30;
+  z-index: 40;
   display: flex;
   flex-direction: column;
   min-width: 180px;

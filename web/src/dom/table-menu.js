@@ -7,6 +7,7 @@ import { tableMenuActions } from './table-actions.js';
 import { listMenuActions } from './list-numbers.js';
 import { ORDERED } from './model.js';
 import { follow, tableHere } from './table-grid.js';
+import { placeBy } from './place.js';
 import { t } from './phrases.js';
 
 export class TableMenu {
@@ -19,7 +20,8 @@ export class TableMenu {
     this.el.setAttribute('role', 'menu');
     this.el.setAttribute('contenteditable', 'false');
     this.el.hidden = true;
-    page.appendChild(this.el);
+    // In the page's body, where the box that scrolls the text cannot clip it.
+    doc.body.appendChild(this.el);
     page.addEventListener('contextmenu', (e) => this._open(e), { signal });
     // Capture, so the editor never sees a click that only closes the menu
     // as a caret move, and Escape closes the menu before anything else.
@@ -38,7 +40,9 @@ export class TableMenu {
       const box = el.getBoundingClientRect();
       this._show(at, box.left + 8, box.top + 8, true);
     }, { signal });
-    doc.addEventListener('scroll', () => this.close(), { capture: true, signal });
+    doc.addEventListener('scroll', (e) => {
+      if (e.target !== this.el) this.close();
+    }, { capture: true, signal });
   }
 
   close(refocus = false) {
@@ -167,15 +171,10 @@ export class TableMenu {
       this.el.appendChild(b);
     }
     this.el.hidden = false;
-    // Inside the window: flip left or up when the pointer is near an edge.
-    const pageBox = this.host.page.getBoundingClientRect();
-    const w = this.el.offsetWidth;
-    const h = this.el.offsetHeight;
-    const win = doc.defaultView;
-    const x = x0 + w > win.innerWidth ? Math.max(0, x0 - w) : x0;
-    const y = y0 + h > win.innerHeight ? Math.max(0, y0 - h) : y0;
-    this.el.style.left = `${Math.round(x - pageBox.left)}px`;
-    this.el.style.top = `${Math.round(y - pageBox.top)}px`;
+    placeBy(this.el, { left: x0, right: x0, top: y0, bottom: y0 }, {
+      gap: 0,
+      end: x0 + this.el.offsetWidth > doc.documentElement.clientWidth,
+    });
     // A pointer-opened menu leaves focus in the editor, and the first arrow
     // key moves in; a keyboard-opened one takes focus at once.
     if (keyboard) this._items()[0]?.focus();

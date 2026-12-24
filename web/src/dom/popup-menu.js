@@ -1,6 +1,8 @@
 // A button that opens a menu of commands under it. The menu goes into the
 // page's body, where nothing around the button can clip it.
 
+import { keepPlaced, placeBy } from './place.js';
+
 // `items` are { label, run, enabled } or null for a line between them, where
 // `enabled()` is asked each time the menu opens. `done()` runs after a choice
 // or Escape, to put the focus back. Returns { el, close(), destroy() }.
@@ -41,15 +43,18 @@ export function popupMenu(button, items, { label, className = '', done = () => {
   function open() {
     for (const [b, item] of entries) b.disabled = item.enabled ? !item.enabled() : false;
     menu.hidden = false;
-    const r = button.getBoundingClientRect();
-    const room = doc.documentElement.clientWidth - menu.offsetWidth - 4;
-    menu.style.left = `${Math.max(4, Math.min(r.left, room))}px`;
-    menu.style.top = `${r.bottom + 2}px`;
+    // A narrow window puts the button itself away and presses it from another
+    // menu, which leaves the focus on the button that opened that one.
+    by = button.getClientRects().length ? button : doc.activeElement;
+    place();
     button.setAttribute('aria-expanded', 'true');
     // With nothing to choose the menu still takes the keys, Escape above all.
     menu.tabIndex = -1;
     (enabled()[0] ?? menu).focus();
   }
+  let by = button;
+  const place = () => placeBy(menu, by.getBoundingClientRect(), { gap: 2 });
+  keepPlaced(menu, place, signal);
   function close(refocus) {
     if (menu.hidden) return;
     menu.hidden = true;

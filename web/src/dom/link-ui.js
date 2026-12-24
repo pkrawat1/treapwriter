@@ -6,6 +6,7 @@
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
 import { overRanges } from './commands.js';
+import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 
 export class LinkUi {
@@ -61,6 +62,8 @@ export class LinkUi {
       if (this.mode === 'form' && !this.el.contains(e.relatedTarget)) this.close();
     });
     this.urlInput.addEventListener('input', () => this.urlInput.removeAttribute('aria-invalid'));
+    this._abort = new AbortController();
+    keepPlaced(this.el, () => this._replace(), this._abort.signal);
     for (const b of [edit, remove]) b.addEventListener('mousedown', (e) => e.preventDefault());
     edit.addEventListener('click', () => this.open());
     remove.addEventListener('click', () => this.remove());
@@ -70,6 +73,15 @@ export class LinkUi {
   attach(view) {
     this.detach();
     this.view = view;
+    // Work that goes on elsewhere, such as in the find bar, is not to be
+    // covered by the chip.
+    const away = new AbortController();
+    const { signal } = away;
+    const undefine = view.highlights.define({ 'link-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true });
+    view.root.addEventListener('focusin', () => this.update(), { signal });
+    view.root.addEventListener('focusout', ({ relatedTarget: to }) => {
+      if (to && this.mode === 'chip' && !this.el.contains(to)) this.close();
+    }, { signal });
     this._remove = view.use({
       name: 'link-ui',
       keymap: { 'Mod-k': () => this.open() },
@@ -78,7 +90,9 @@ export class LinkUi {
         this.update();
       },
       destroy: () => {
+        away.abort();
         this.close();
+        undefine();
         this.view = null;
       },
     });
@@ -92,6 +106,7 @@ export class LinkUi {
 
   destroy() {
     this.detach();
+    this._abort.abort();
     this.el.remove();
   }
 
@@ -120,9 +135,17 @@ export class LinkUi {
     this.urlInput.value = at.href;
     this.urlInput.removeAttribute('aria-invalid');
     this._place(at.from, at.to);
+    this._paint(at);
     this.urlInput.focus();
     this.urlInput.select();
     return true;
+  }
+
+  // The browser stops showing the selection once the form has the focus.
+  _paint({ from, to }) {
+    const range = from < to ? this.view.highlights.rangeOf(from, to) : null;
+    if (range) this.view.highlights.set('link-pending', [range], 1);
+    else this.view.highlights.delete('link-pending');
   }
 
   apply() {
@@ -177,13 +200,25 @@ export class LinkUi {
   close() {
     this.mode = null;
     this.el.hidden = true;
+    this.view?.highlights.delete('link-pending');
+  }
+
+  // Whether something other than the text and the popover has the focus.
+  _elsewhere() {
+    const { doc, root } = this.view;
+    const at = doc.activeElement;
+    return Boolean(at) && at !== doc.body && !root.contains(at) && !this.el.contains(at);
   }
 
   // After every selection change: the chip follows a caret inside a link.
   update() {
-    if (!this.view || this.mode === 'form') return;
+    if (!this.view) return;
+    if (this.mode === 'form') {
+      this._paint(this._target());
+      return;
+    }
     const { anchor, head } = this.view.getSelection();
-    const link = anchor === head ? linkAt(this.view.index, head) : null;
+    const link = anchor === head && !this._elsewhere() ? linkAt(this.view.index, head) : null;
     const href = link ? safeHref(link.href) : null;
     if (!link) {
       this.close();
@@ -200,7 +235,13 @@ export class LinkUi {
     this._place(link.from, link.to);
   }
 
-  // Under the last line of [from, to], inside the host's box.
+  _replace() {
+    if (!this.view) return;
+    const at = this.mode === 'form' ? this._target() : linkAt(this.view.index, this.view.getSelection().head);
+    if (at) this._place(at.from, at.to);
+  }
+
+  // Under [from, to], or over it at the foot of the window.
   _place(from, to) {
     const view = this.view;
     const a = view.posToDom(from);
@@ -216,9 +257,6 @@ export class LinkUi {
     const rects = range.getClientRects();
     const box = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
     const first = rects.length ? rects[0] : box;
-    const hostBox = this.host.getBoundingClientRect();
-    const maxLeft = Math.max(0, this.host.clientWidth - this.el.offsetWidth - 8);
-    this.el.style.top = `${Math.round(box.bottom - hostBox.top + 6)}px`;
-    this.el.style.left = `${Math.round(Math.min(Math.max(0, first.left - hostBox.left), maxLeft))}px`;
+    placeBy(this.el, { left: first.left, right: box.right, top: first.top, bottom: box.bottom }, { within: this.host });
   }
 }

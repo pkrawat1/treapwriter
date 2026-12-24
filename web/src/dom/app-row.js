@@ -57,8 +57,11 @@ if (row) {
     wrap.append(btn, menu);
     row.appendChild(wrap);
 
-    const items = () => [...menu.querySelectorAll('[role=menuitem]')];
+    const items = () => [...menu.querySelectorAll('[role=menuitem]:not(:disabled)')];
     const open = () => {
+      [...menu.children].forEach((item, i) => {
+        item.disabled = forwarded[i].disabled;
+      });
       menu.hidden = false;
       btn.setAttribute('aria-expanded', 'true');
       items()[0]?.focus();

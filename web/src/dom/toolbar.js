@@ -11,6 +11,7 @@ import {
   setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
 } from './formatting.js';
 import { isMac } from './keymap.js';
+import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 
 const BULLET = 9;
@@ -113,6 +114,15 @@ export class FormatToolbar {
       if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
       if (!this.more.menu.hidden && !this.more.wrap.contains(e.target)) this._toggleMore(false);
     }, { signal });
+    // One opened with the mouse leaves the focus in the text, where Escape has
+    // to put it away all the same.
+    this.doc.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || host.contains(e.target) || (!this.openPalette && this.more.menu.hidden)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.openPalette) this._closePalette();
+      else this._toggleMore(false);
+    }, { capture: true, signal });
     // Fonts load after the first layout and change the controls' widths.
     this.doc.fonts?.ready?.then(() => this.layoutOverflow());
     this.layoutOverflow();
@@ -361,6 +371,7 @@ export class FormatToolbar {
     menu.hidden = true;
     wrap.append(btn, menu);
     this.more = { wrap, btn, menu };
+    keepPlaced(menu, () => this._placeMore(), this._abort.signal);
     this.host.append(...this.groups, wrap);
     this.overflowCount = 0;
     if (typeof ResizeObserver !== 'undefined') {
@@ -377,7 +388,12 @@ export class FormatToolbar {
   _toggleMore(open = this.more.menu.hidden) {
     this._closePalette();
     this.more.menu.hidden = !open;
+    if (open) this._placeMore();
     this.more.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  _placeMore() {
+    placeBy(this.more.menu, this.more.btn.getBoundingClientRect(), { gap: 4, end: true });
   }
 
   // Puts every group back in the row, measures, then moves what does not fit
@@ -412,7 +428,9 @@ export class FormatToolbar {
     if (!this.overflowCount) {
       wrap.hidden = true;
       this._toggleMore(false);
-    } else if (!open) {
+    } else if (open) {
+      this._placeMore();
+    } else {
       this._toggleMore(false);
     }
   }
@@ -471,6 +489,7 @@ export class FormatToolbar {
     item.btn.setAttribute('aria-haspopup', 'true');
     item.btn.setAttribute('aria-expanded', 'false');
     wrap.append(item.btn, menu);
+    keepPlaced(menu, () => this._placePalette(), this._abort.signal);
     item.el = wrap;
     return { wrap, btn: item.btn, menu, fill };
   }
@@ -549,7 +568,13 @@ export class FormatToolbar {
     pal.menu.hidden = false;
     pal.btn.setAttribute('aria-expanded', 'true');
     this.openPalette = pal;
+    this._placePalette();
     if (focusFirst) pal.menu.querySelector('button:not(:disabled)')?.focus();
+  }
+
+  _placePalette() {
+    const { btn, menu } = this.openPalette;
+    placeBy(menu, btn.getBoundingClientRect(), { gap: 2 });
   }
 
   _closePalette() {

@@ -14,6 +14,7 @@ import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
 import { withUndoGroup } from '../undo-group.js';
 import { normalizeUserUrl } from './format.js';
 import { addHook } from './view-hooks.js';
+import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 
 const MIN_WIDTH = 40;
@@ -61,6 +62,7 @@ class ImageUi {
     // An image has its size only once it is loaded, and load does not bubble.
     root.addEventListener('load', () => this._place(), { signal, capture: true });
     this.doc.addEventListener('scroll', () => this._place(), { signal, capture: true, passive: true });
+    keepPlaced(this.form, () => this._placeForm(), signal);
     this._sizes = new ResizeObserver(() => this._place());
     this._sizes.observe(root);
 
@@ -142,10 +144,15 @@ class ImageUi {
     for (const input of [this.urlInput, this.newAlt]) input.value = '';
     this.urlInput.removeAttribute('aria-invalid');
     this.form.hidden = false;
-    const leaf = view._leafRowAt(view.getSelection().head);
-    const box = leaf && (view._caretRect(leaf, view.sel.head) ?? leaf.el.getBoundingClientRect());
-    if (box) this._putUnder(this.form, box);
+    this._placeForm();
     this.urlInput.focus({ preventScroll: true });
+  }
+
+  _placeForm() {
+    const { view } = this;
+    const leaf = view._leafRowAt(view.getSelection().head);
+    const box = leaf && (view._caretRect(leaf, view.sel.head) ?? leaf.el?.getBoundingClientRect());
+    if (box) placeBy(this.form, box, { gap: 8, within: this.host });
   }
 
   closeForm() {
@@ -287,17 +294,7 @@ class ImageUi {
     this.handle.classList.toggle('wg-image-handle-left', left);
     this.handle.style.left = `${(left ? r.left : r.right) - host.left}px`;
     this.handle.style.top = `${r.bottom - host.top}px`;
-    if (!this.pop.hidden) this._putUnder(this.pop, r);
-  }
-
-  // Under `box`, or over its foot when that is below what the window shows.
-  _putUnder(el, box) {
-    const host = this.host.getBoundingClientRect();
-    const shown = Math.min(this.doc.defaultView.innerHeight, this.view.scroller?.getBoundingClientRect().bottom ?? Infinity);
-    const top = Math.max(box.top, Math.min(box.bottom + 8, shown - el.offsetHeight - 8));
-    const maxLeft = Math.max(0, this.host.clientWidth - el.offsetWidth - 8);
-    el.style.top = `${Math.round(top - host.top)}px`;
-    el.style.left = `${Math.round(Math.min(Math.max(0, box.left - host.left), maxLeft))}px`;
+    if (!this.pop.hidden) placeBy(this.pop, r, { gap: 8, within: this.host });
   }
 
   // --- changing it
