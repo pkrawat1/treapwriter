@@ -773,7 +773,6 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
         /// `deletions` on any window, with any tombstone layout, returns
         /// exactly the tombstones a full walk anchors inside it.
         #[test]

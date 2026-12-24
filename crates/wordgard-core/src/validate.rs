@@ -819,7 +819,10 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+        #![proptest_config({
+            use proptest::prelude::ProptestConfig;
+            ProptestConfig::with_cases(ProptestConfig::default().cases * 2)
+        })]
 
         #[test]
         fn check_parents_agrees_with_the_list_version(
@@ -929,7 +932,10 @@ mod tests {
         };
         let (base, kinds, steps) = table_batch(6000);
         let after = validate_batch_doc(&base, &steps).unwrap();
-        let fast = time(&|| assert_eq!(check_parents(&after, &kinds, &steps), Ok(())));
+        // It takes milliseconds, so one time that this thread has to wait for
+        // another program would count for more than all of it.
+        let quick = || time(&|| assert_eq!(check_parents(&after, &kinds, &steps), Ok(())));
+        let fast = (0..5).map(|_| quick()).fold(f64::MAX, f64::min);
         let slow = time(&|| assert_eq!(check_parents_by_list(&after, &kinds, &steps), Ok(())));
         // 18,000 tags: the list version does about 160 million position
         // maps here, this one about 24,000 tree operations.

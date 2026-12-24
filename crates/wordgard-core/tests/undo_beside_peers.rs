@@ -594,8 +594,6 @@ fn doubled(e: &Editor) -> Option<char> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn no_letter_is_doubled_or_lost(
         rows in 1usize..4,

@@ -703,7 +703,6 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
         #[test]
         fn matches_naive_model(ops in proptest::collection::vec(op(), 1..120)) {
             let mut t = BlockTree::new();
