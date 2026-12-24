@@ -1891,8 +1891,11 @@ export class DomView {
   // Returns how far the box moved.
   _scrollBox(box, dy) {
     const before = box.scrollTop;
-    // Not `scrollTop +=`, which a page's smooth scrolling would animate.
-    box.scrollBy({ top: dy, behavior: 'instant' });
+    // Not `scrollTop +=`, which a page's smooth scrolling would animate, and
+    // which in Firefox undoes a wheel tick the page has not heard of yet. From
+    // a fraction of a pixel Firefox moves on to a whole one, which now and then
+    // undoes one as well.
+    box.scrollBy({ top: Math.round(before + dy) - before, behavior: 'instant' });
     return box.scrollTop - before;
   }
 
