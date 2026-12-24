@@ -891,10 +891,15 @@ class Walker {
 }
 
 // VS Code's copy: one element with its theme's colours, a fixed width font
-// and its spaces kept.
+// and its spaces kept, and in it a <div> of plain runs or a <br> for each line.
+// A web page's code can have the same look, but its lines or parts of a line
+// in any other elements.
 function isEditorCode(node) {
   const st = styleOf(node);
-  return st['white-space'] === 'pre' && !!st['background-color'] && /mono|menlo|consolas|courier/i.test(st['font-family'] ?? '');
+  if (st['white-space'] !== 'pre' || !st['background-color'] || !/mono|menlo|consolas|courier/i.test(st['font-family'] ?? '')) return false;
+  const isRun = (n) => n.nodeType !== ELEMENT_NODE || (tagOf(n) === 'span' && childrenOf(n).every((c) => c.nodeType !== ELEMENT_NODE));
+  const isLine = (n) => tagOf(n) === 'br' || (tagOf(n) === 'div' && childrenOf(n).every(isRun));
+  return childrenOf(node).every(isLine);
 }
 
 function findCheckbox(li) {

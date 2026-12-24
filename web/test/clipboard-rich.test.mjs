@@ -68,6 +68,19 @@ describe('hostile clipboard HTML', () => {
   });
 });
 
+describe('code from a web page', () => {
+  const look = 'font-family: Menlo, monospace; white-space: pre; background-color: #fff';
+  const texts = (html) => parse(html).map((b) => b.inlines.map((r) => r.text).join(''));
+  test('a line of coloured words is one line, with the text between them', () => {
+    const line = (html) => `<div class="cm-line" style="${look}">${html}</div>`;
+    assert.deepEqual(texts(line('<span>const</span> <span>x</span> = <b>1</b>') + line('<span>let</span> y')), ['const x = 1', 'let y']);
+  });
+  test('line breaks in the text and lines deeper down stay apart', () => {
+    assert.deepEqual(texts(`<div style="${look}">a<br>b <i>c</i><br>d</div>`), [`a${SB}b c${SB}d`]);
+    assert.deepEqual(texts(`<div style="${look}"><div><div>a <span>b</span></div><div>c</div></div></div>`), ['a b', 'c']);
+  });
+});
+
 describe('Microsoft Word clipboard HTML', () => {
   const ir = parse(fixture('word-mixed.html'));
   const s = shape(ir);
