@@ -424,6 +424,26 @@ def reading_the_selection_early_does_not_hide_the_move(ed):
     eq(out, {'early': True, 'seen': True, 'held': None})
 
 
+@test(backends=['wasm'])
+def a_click_in_the_middle_of_a_merged_cell_puts_the_caret_there(ed):
+    ed.open()
+    ed.js("wg.ed.setHTML('<p>above</p><table><tr><td colspan=2>Region and town</td></tr><tr><td>one</td><td>two</td></tr></table>')")
+    x, middle, below = ed.js("""(() => {
+      const [wide, one] = [...document.querySelectorAll('#editor td')].map((c) => c.getBoundingClientRect());
+      return [one.right, wide.top + wide.height / 2, one.top + one.height / 2];
+    })()""")
+    # On the border of the cells below there is something to drag, and none above.
+    ed.page.mouse.move(x - 60, below)
+    ed.page.mouse.move(x, below)
+    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.mouse.move(x, middle)
+    eq(ed.js("document.querySelector('.wg-col-handle').hidden"), True)
+    ed.page.mouse.click(x, middle)
+    ed.type('!')
+    text = ed.js("document.querySelector('#editor td').textContent")
+    assert '!' in text, text
+
+
 @test
 def dragging_a_column_border_resizes_columns(ed):
     ed.open()

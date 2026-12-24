@@ -42,6 +42,14 @@ export class ColumnResizer {
     return null;
   }
 
+  // A merged cell has no border where the columns it spans meet. The handle
+  // is as tall as the table and would take the clicks meant for its text.
+  _insideCell(table, x, e) {
+    const cell = this.doc.elementsFromPoint(e.clientX, e.clientY).find((el) => el.nodeName === 'TD' && table.contains(el));
+    const box = cell?.getBoundingClientRect();
+    return Boolean(box) && x > box.left + EDGE_PX && x < box.right - EDGE_PX;
+  }
+
   _borderX(table, i) {
     const box = table.wgColgroup.children[i].getBoundingClientRect();
     return table.dir === 'rtl' ? box.left : box.right;
@@ -54,12 +62,13 @@ export class ColumnResizer {
       return;
     }
     const hit = this._borderAt(e);
-    if (!hit) {
+    const x = hit && this._borderX(hit.table, hit.i);
+    if (!hit || this._insideCell(hit.table, x, e)) {
       this._hide();
       return;
     }
     this.hit = hit;
-    this._place(hit.table, this._borderX(hit.table, hit.i));
+    this._place(hit.table, x);
   }
 
   _place(table, x) {
