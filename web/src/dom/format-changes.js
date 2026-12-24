@@ -14,6 +14,7 @@ import {
 } from '../format-attrs.js';
 import { parseImageText } from '../clipboard-ir.js';
 import { selectedBlocks } from './commands.js';
+import { TABLE } from './model.js';
 import { parseSuggestion, mint } from './suggest.js';
 
 // Sub- and superscript, of which setting one clears the other.
@@ -31,6 +32,7 @@ export function textFormat(key, marks, attrs) {
 
 export function blockFormat(key, row) {
   if (key === 'kind') return String(row.kind);
+  if (key === 'headerrow') return row.attrs?.headerrow === 'true' ? 'true' : null;
   if (key !== 'image') return row.attrs?.[key] ?? null;
   const image = row.atom?.type === 'image' ? parseImageText(row.text) : null;
   return image && imageFormat(image);
@@ -68,7 +70,7 @@ export function textChanges(marks, attrs) {
 
 export function blockChanges(row) {
   const found = changes(row.attrs, WAS_ON_BLOCK, blockWas, blockAttrValid, (key) => blockFormat(key, row));
-  return found.filter((c) => c.key !== 'image' || c.now !== null);
+  return found.filter((c) => (c.key === 'headerrow') === (row.kind === TABLE) && (c.key !== 'image' || c.now !== null));
 }
 
 // `attrs` without the records that say nothing on text with `marks`: what
@@ -315,8 +317,14 @@ function writeBlocks(ctx, key, items) {
 // The record for the block `row` whose format `key` goes from `now` to `value`.
 function blockRecord(ctx, row, key, now, value) {
   if (!ctx.suggest || ownBlock(ctx, row)) return null;
-  const known = record(row.attrs, key, blockAttrValid);
-  return recordFor(valueFor(ctx, false), known && known.was !== now ? known.was : now, value);
+  return nextRecord(row.attrs, key, valueFor(ctx, false), now, value);
+}
+
+// The record as suggestion `V` for a block with `attrs` whose format `key`
+// goes from `now` to `value`, or null where that takes it back to what it was.
+export function nextRecord(attrs, key, V, now, value) {
+  const known = record(attrs, key, blockAttrValid);
+  return recordFor(V, known && known.was !== now ? known.was : now, value);
 }
 
 // Gives each of the leaves `rows` what `valueOf` says of it as format `key`,
@@ -402,7 +410,7 @@ export function resolveFormats(ctx, entries, hit, accept) {
   const byKey = new Map();
   for (const { start, end, formats } of entries) {
     for (const f of formats) {
-      if (!hit(f) || f.key === 'image') continue;
+      if (!hit(f) || f.key === 'image' || f.key === 'headerrow') continue;
       const name = `${f.block ? 'block' : 'text'} ${f.key}`;
       if (!byKey.has(name)) byKey.set(name, []);
       byKey.get(name).push({ ...f, start, end });

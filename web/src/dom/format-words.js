@@ -86,6 +86,8 @@ function words({ key, was, now, side }) {
       return t(DIRECTION[now] ?? 'suggest.autoDir');
     case 'image':
       return image(was, now);
+    case 'headerrow':
+      return t(now ? 'suggest.headerRow' : 'suggest.headerRowOff');
     default:
       return '';
   }

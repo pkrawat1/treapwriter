@@ -3,6 +3,7 @@
 //   ROW attr ins=V, del=V   a row suggested for insertion, one suggested to go
 //   CELL attr ins=V, del=V  the same of a column, on each of its cells
 //   TABLE attr ins=V, del=V the same of a whole table
+//   TABLE attr was-headerrow=V[:true]  whether it had a header row before
 //
 // New rows and columns are there at once and struck ones stay, as with text.
 // Accepting and rejecting run the editor's own table commands, so the merged
@@ -12,6 +13,8 @@
 // together what is suggested about it, whatever rows come and go meanwhile.
 import { nativeTableOp } from '../table-native.js';
 import { ROW, blockModelOf } from './model.js';
+import { withUndoGroup } from '../undo-group.js';
+import { blockFormat, nextRecord } from './format-changes.js';
 import { mint, parseSuggestion, takeBreakAfterTable } from './suggest.js';
 
 // The blocks a grid is made of, each { index, attrs }: the table, its rows
@@ -64,6 +67,21 @@ function ownColumn(ctx, cells, op, c) {
     if (value) return value;
   }
   return null;
+}
+
+// Turns the header row of `grid` on or off, as setBlockFormat does the formats
+// of a paragraph. Returns whether that changed anything.
+export function setHeaderRow(ctx, grid, on) {
+  const { editor } = ctx;
+  const { table } = tableParts(editor, grid);
+  const now = blockFormat('headerrow', table);
+  return withUndoGroup(editor, () => {
+    if (!editor.tableSetHeaderRow(grid.cells[0].pos, on, ctx.author, ctx.now())) return false;
+    const tracked = ctx.suggest && !own(ctx, table.attrs, 'ins');
+    const want = tracked ? nextRecord(table.attrs, 'headerrow', mint(ctx), now, on ? 'true' : null) : null;
+    if (want !== null || table.attrs['was-headerrow'] != null) setPart(ctx, table, 'was-headerrow', want);
+    return true;
+  });
 }
 
 // A row or table command in suggest mode, as { caret, keep }: where the caret

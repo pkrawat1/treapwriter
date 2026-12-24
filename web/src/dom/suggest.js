@@ -994,6 +994,10 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
           // A merge or a split means nothing on a table, but a peer's delete
           // can leave one there, and no answer would ever take it off.
           for (const op of BLOCK_OPS) if (hitOp(row, op)) editor.setBlockAttrAt(row.idx, op, null, author, ctx.now());
+          for (const { key, was } of formats.filter(hit)) {
+            if (!accept) editor.setBlockAttrAt(row.idx, key, was, author, ctx.now());
+            editor.setBlockAttrAt(row.idx, `was-${key}`, null, author, ctx.now());
+          }
         }
         continue;
       }
@@ -1062,7 +1066,8 @@ function entryOf(row) {
   if (row.loose || !type) return null;
   const sugs = blockSuggestions(row.attrs);
   const runs = [];
-  const formats = row.leaf ? blockChanges(row).map((c) => ({ ...c, from: row.start, to: endOf(row), block: true })) : [];
+  const end = row.leaf ? endOf(row) : row.start;
+  const formats = (row.leaf || type === 'table' ? blockChanges(row) : []).map((c) => ({ ...c, from: row.start, to: end, block: true }));
   for (const f of formats) {
     // No alignment is the side the text starts on.
     if (f.key === 'align') f.side = blockDirection(row) === 'rtl' ? 'right' : 'left';
@@ -1096,7 +1101,7 @@ function entryOf(row) {
     }
   }
   if (!sugs.length && !runs.length && !formats.length) return null;
-  return { start: row.start, end: row.leaf ? endOf(row) : row.start, type, sugs, runs, formats };
+  return { start: row.start, end, type, sugs, runs, formats };
 }
 
 // The blocks that hold suggestions, kept up to date through every edit

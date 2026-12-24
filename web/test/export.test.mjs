@@ -1159,6 +1159,37 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual([table.rowSug, table.rows[0][0].sug], [undefined, undefined]);
     });
 
+    test('a suggested header row comes back from an HTML and from a Word file', async () => {
+      const time = 1767225600000;
+      for (const [now, was] of [[true, ''], [false, ':true']]) {
+        const record = `s1:2:${time.toString(36)}`;
+        const ed = new WgEditor();
+        ed.load('x', 0);
+        const rows = ['a', 'b'].map((text) => [{ blocks: [blk(P, text)] }]);
+        const table = { rows, ...(now && { headerrow: true }), sug: { 'was-headerrow': record + was } };
+        importIR(viewFor(ed), [{ kind: TABLE, inlines: [], table }, blk(P, 'below')], { replace: true });
+        const exported = () => documentIR(new ModelIndex(ed), { suggestions: 'keep' });
+        const said = () => {
+          const { headerrow, sug } = exported().find((b) => b.table).table;
+          return [headerrow, sug];
+        };
+        const want = [now || undefined, table.sug];
+        assert.deepEqual(said(), want);
+        const html = irToHtmlDocument(exported());
+        importIR(viewFor(ed), importTextToIR('a.html', html, parseHtml), { replace: true });
+        assert.deepEqual(said(), want);
+        const docx = irToDocx(exported(), { authorName: (id) => `Author ${id}` });
+        const { ir, skipped } = await docxToIR(docx);
+        assert.equal(skipped.size, 0);
+        importIR(viewFor(ed), ir, { replace: true });
+        const [headerrow, { 'was-headerrow': back }] = said();
+        assert.deepEqual([headerrow, back.replace(/^[^:]+/, 's1')], [want[0], record + was]);
+      }
+      const row = '<w:tr><w:trPr><w:tblHeader/><w:trPrChange w:id="1" w:author="Ada"><w:trPr/></w:trPrChange></w:trPr><w:tc><w:p/></w:tc></w:tr>';
+      const { ir } = await docxToIR(docxOf(`<w:tbl>${row}</w:tbl>`));
+      assert.match(ir.find((b) => b.table).table.sug['was-headerrow'], /^[^:]+:\d+:[^:]+$/);
+    });
+
     test('comments, formulas, suggested text and suggested formats in the same places all come back from a Word file', async () => {
       const T = Date.parse('2026-01-01T00:00:00Z');
       const V = (n, author = 1) => `s${n}:${author}:${(T + n * 60000).toString(36)}`;

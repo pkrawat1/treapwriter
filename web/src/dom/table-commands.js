@@ -6,7 +6,7 @@ import { cellContent, cellsInRect, cellAtSlot } from './table-grid.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
-import { suggestTableChange, carryColumns } from './suggest-tables.js';
+import { suggestTableChange, carryColumns, setHeaderRow } from './suggest-tables.js';
 
 // Whether the editor can merge cells. The mock keeps a full grid and has no
 // merges (see its native table ops), so it says so and the UI hides them.
@@ -65,7 +65,7 @@ export function isHeaderRow(grid) {
 
 export function toggleHeaderRow(ctx, grid) {
   if (typeof ctx.editor.tableSetHeaderRow !== 'function') return null;
-  return ctx.editor.tableSetHeaderRow(grid.cells[0].pos, !isHeaderRow(grid), ctx.author, ctx.now()) ? grid.cells[0].pos : null;
+  return setHeaderRow(ctx, grid, !isHeaderRow(grid)) ? grid.cells[0].pos : null;
 }
 
 export function setColumnWidths(ctx, grid, widths) {

@@ -258,6 +258,8 @@ export const PHRASES = {
   'suggest.imageFull': 'image at its own size',
   'suggest.imageAlt': 'alternative text \u201c{0}\u201d',
   'suggest.imageNoAlt': 'no alternative text',
+  'suggest.headerRow': 'header row',
+  'suggest.headerRowOff': 'no header row',
   'suggest.accept': 'Accept',
   'suggest.reject': 'Reject',
   'suggest.acceptAll': 'Accept all suggestions',

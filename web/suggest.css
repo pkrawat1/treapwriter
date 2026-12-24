@@ -91,6 +91,11 @@
   outline-offset: 2px;
 }
 
+/* A header row turned on or off. */
+.wg-dom table.wg-sug-format > tbody > tr:first-child > td {
+  border-block-end: 2px dotted var(--wg-sug-color, #188038);
+}
+
 /* Rows and columns are drawn inside the table, which clips what is outside it
    when it scrolls sideways. An image and not a colour, so that it goes over
    the tint of a header row and under that of a selected cell. */

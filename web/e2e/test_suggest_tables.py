@@ -67,6 +67,25 @@ def rows_from_the_toolbar_are_suggestions(ed):
 
 
 @test
+def a_header_row_is_a_suggestion(ed):
+    table(ed)
+    ed.caret('b2')
+    tool(ed, 'header')
+    eq(cards(ed), [['Alice', 'Format: header row']])
+    look = """() => [0, 1].map((r) => {
+      const { fontWeight, borderBottomStyle } = getComputedStyle(document.querySelector('#editor table').rows[r].cells[0]);
+      return [Number(fontWeight) >= 600, borderBottomStyle];
+    })"""
+    eq(ed.js(look), [[True, 'dotted'], [False, 'solid']])
+    click_card(ed, 'Format: header row', 'Reject')
+    eq([ed.js(look), cards(ed)], [[[False, 'solid'], [False, 'solid']], []])
+    ed.press('Mod+z')
+    eq(cards(ed), [['Alice', 'Format: header row']])
+    click_card(ed, 'Format: header row', 'Accept')
+    eq([ed.js(look), cards(ed)], [[[True, 'solid'], [False, 'solid']], []])
+
+
+@test
 def tab_in_the_last_cell_suggests_a_row(ed):
     table(ed)
     ed.caret('d3')

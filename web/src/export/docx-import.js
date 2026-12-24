@@ -948,11 +948,20 @@ class Importer {
     const cols = Math.max(0, ...grid.map((row) => row.length));
     if (!cols) return;
     const table = { rows: grid.map((row) => Array.from({ length: cols }, (_, c) => row[c] ?? { blocks: [] })) };
-    if (isOn(child(rows[0], 'trPr'), 'tblHeader')) table.headerrow = true;
+    const trPr = child(rows[0], 'trPr');
+    if (isOn(trPr, 'tblHeader')) table.headerrow = true;
     if (isOn(child(tbl, 'tblPr'), 'bidiVisual')) table.dir = 'rtl';
     const widths = this._colWidths(tbl, cols);
     if (widths) table.colwidths = widths;
     if (sug) table.sug = sug;
+    const change = child(trPr, 'trPrChange');
+    const had = isOn(child(change, 'trPr'), 'tblHeader');
+    const by = change ? this._by(change) : '';
+    const ofOwn = sug?.ins?.split(':')[1] === by.split(':')[0];
+    if (change && !ofOwn && had !== (table.headerrow === true)) {
+      const value = this._formatSuggestion(by, 'block');
+      table.sug = { ...table.sug, 'was-headerrow': had ? `${value}:true` : value };
+    }
     if (rowSug.some(Boolean)) table.rowSug = rowSug;
     this._put({ kind: TABLE, inlines: [], table }, flow);
   }

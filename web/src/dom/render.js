@@ -298,7 +298,7 @@ function placeTable(rows, i, opts, usedLists) {
   const rtl = attrs.dir === 'rtl';
   if (rtl) table.dir = 'rtl';
   else table.removeAttribute('dir');
-  suggestedBlock(table, { attrs });
+  suggestedBlock(table, { kind: TABLE, attrs });
   showSuggestedLines(trs, tableRows);
   syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {

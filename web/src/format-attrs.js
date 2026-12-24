@@ -40,6 +40,7 @@ const WAS = 'was-';
 export const WAS_ON_TEXT = [...Object.keys(MARK_BITS), 'link', 'color', 'highlight', 'font', 'size'];
 export const WAS_ON_BLOCK = [
   'kind', 'image', 'indent', 'align', 'checked', 'lang', 'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir',
+  'headerrow',
 ];
 
 export function markWas(key) {

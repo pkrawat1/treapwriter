@@ -312,7 +312,7 @@ function lineMarks(sug) {
 function tableHtml(table) {
   const widths = typeof table.colwidths === 'string' ? table.colwidths.split(',').map(Number) : null;
   const rtl = table.dir === 'rtl';
-  let out = `<table${rtl ? ' dir="rtl"' : ''} style="border-collapse:collapse"${blockOpenHtml(table.attrs)}>`;
+  let out = `<table${rtl ? ' dir="rtl"' : ''} style="border-collapse:collapse"${blockOpenHtml(table.attrs)}${wasHtml(table.sug, blockWas, blockAttrValid)}>`;
   if (widths && widths.every((w) => w > 0)) {
     out += `<colgroup>${widths.map((w) => `<col style="width:${w}px" width="${w}">`).join('')}</colgroup>`;
   }

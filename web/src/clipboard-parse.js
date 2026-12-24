@@ -910,7 +910,8 @@ class Walker {
     if (ctx.dir === 'rtl' || (ctx.dir === 'auto' && directionOf(null, textOf(node)) === 'rtl')) table.dir = 'rtl';
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
-    if (ctx.blockSug) table.sug = ctx.blockSug;
+    const was = this.foreign ? [] : wasAttrsOf(node, true).filter(([key]) => key === 'was-headerrow');
+    if (ctx.blockSug || was.length) table.sug = { ...ctx.blockSug, ...Object.fromEntries(was) };
     const rowSug = rows.map((_, r) => this.lineSug(trs[r]));
     if (rowSug.some(Boolean)) table.rowSug = rowSug;
     this.add({ kind: TABLE, inlines: [], table });

@@ -15,7 +15,7 @@ import {
   insertText, deleteRange, deleteBackward, splitBlock, insertTableAt, toggleMarkRange, setKind,
 } from '../../../web/src/dom/commands.js';
 import { setMarkAttrIn, clearInline, setAlignIn, toggleList, changeIndent } from '../../../web/src/dom/format-commands.js';
-import { changeTable } from '../../../web/src/dom/table-commands.js';
+import { changeTable, toggleHeaderRow } from '../../../web/src/dom/table-commands.js';
 import { changeImage } from '../../../web/src/dom/image-ui.js';
 import { blockChanges } from '../../../web/src/dom/format-changes.js';
 import {
@@ -556,7 +556,7 @@ function linesOf(e) {
     else if (r.depth) out.at(-1)[2].at(-1)[1] += `${r.text}\n`;
     else out.push([r.kind, r.attrs, r.text]);
   }
-  const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text !== '\n') || cells.filter(([attrs]) => !attrs.filler).length !== 1);
+  const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text.trim()) || cells.filter(([attrs]) => !attrs.filler).length !== 1);
   const rows = left.filter(([kind]) => kind === 12).map(([, , cells]) => cells);
   const atEnd = (row) => row.at(-1);
   while (rows.length > 1 && rows.every((row) => atEnd(row)?.[1] === '\n') && rows.filter((row) => !atEnd(row)[0].filler).length === 1) rows.forEach((row) => row.pop());
@@ -601,6 +601,9 @@ test('whatever rows and columns people suggest at once, rejecting all of it give
       } else if (act === 6) {
         e.undo();
         log.push(`${who}:undo`);
+      } else if (y % 4 === 0) {
+        toggleHeaderRow(c, grid);
+        log.push(`${who}:header`);
       } else {
         const cell = grid.cells[y % grid.cells.length];
         insertText(c, cell.pos, cell.pos, 'xyz'.slice(rnd(3)));

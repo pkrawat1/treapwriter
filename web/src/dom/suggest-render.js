@@ -11,6 +11,7 @@
 // so that no block is drawn again when one changes.
 import { parseSuggestion, blockSuggestions, BLOCK_OPS } from './suggest.js';
 import { blockChanges, textChanges } from './format-changes.js';
+import { TABLE } from './model.js';
 import { authorColor } from '../colors.js';
 
 function paint(el, s) {
@@ -50,7 +51,7 @@ export function suggestedRun(doc, node, marks, attrs) {
 // before a change of format.
 export function suggestedBlock(el, row) {
   const all = blockSuggestions(row.attrs);
-  const [format] = row.leaf ? blockChanges(row) : [];
+  const [format] = row.leaf || row.kind === TABLE ? blockChanges(row) : [];
   const s = ['del', 'join', 'ins', 'split'].map((op) => all.find((x) => x.op === op)).find(Boolean) ?? format;
   if (!s && el.dataset.sug === undefined) return;
   el.classList.toggle('wg-sug-block', Boolean(s));

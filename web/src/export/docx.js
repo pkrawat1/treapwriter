@@ -485,7 +485,12 @@ function tableXml(table, pkg, availTwips) {
   };
   const widthOf = (c, n) => widths.slice(c, c + n).reduce((a, b) => a + b, 0);
 
-  let out = `<w:tbl><w:tblPr><w:tblStyle w:val="${table.headerrow ? 'HeaderGrid' : 'TableGrid'}"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="${table.headerrow ? '0620' : '0600'}" w:firstRow="${table.headerrow ? 1 : 0}" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
+  // Word shows a header row by the table's style and repeats it on each page
+  // by the row's own property, and tracks the two apart.
+  const [header] = blockChanges({ kind: TABLE, attrs: { ...(table.headerrow && { headerrow: 'true' }), ...table.sug } });
+  const formerly = (tag, xml) => (header ? `<w:${tag}Change ${revision(pkg, header.value)}><w:${tag}>${xml}</w:${tag}></w:${tag}Change>` : '');
+  const tblPr = (head) => `<w:tblStyle w:val="${head ? 'HeaderGrid' : 'TableGrid'}"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="${head ? '0620' : '0600'}" w:firstRow="${head ? 1 : 0}" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/>`;
+  let out = `<w:tbl><w:tblPr>${tblPr(table.headerrow)}${formerly('tblPr', tblPr(header?.was))}</w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   // A table someone suggested adding or removing is tracked row by row, and a
   // column cell by cell.
@@ -495,6 +500,7 @@ function tableXml(table, pkg, availTwips) {
       const value = table.sug?.[op] ?? table.rowSug?.[r]?.[op];
       if (value) props.push(change(pkg, op, value));
     }
+    if (r === 0 && header) props.push(formerly('trPr', header?.was ? '<w:tblHeader/>' : ''));
     out += props.length ? `<w:tr><w:trPr>${props.join('')}</w:trPr>` : '<w:tr>';
     for (let c = 0; c < cols; c++) {
       const o = owner[r][c];

@@ -181,6 +181,7 @@ function readTable(index, tableIdx) {
   if (host) table.attrs = host;
   if (suggestions) {
     withSuggestions(table, rows[0].attrs);
+    for (const { key } of blockChanges(rows[0])) table.sug = { ...table.sug, [`was-${key}`]: rows[0].attrs[`was-${key}`] };
     const rowSug = trs.map((tr) => withSuggestions({}, tr.row?.attrs).sug ?? null);
     if (rowSug.some(Boolean)) table.rowSug = rowSug;
   }
@@ -189,7 +190,10 @@ function readTable(index, tableIdx) {
 
 // Leaves only rows top..bottom of `table`.
 function sliceRows(table, top, bottom) {
-  if (top > 0) delete table.headerrow;
+  if (top > 0) {
+    delete table.headerrow;
+    if (table.sug) delete table.sug['was-headerrow'];
+  }
   table.rows = table.rows.slice(top, bottom + 1);
   if (table.rowSug) table.rowSug = table.rowSug.slice(top, bottom + 1);
 }
@@ -642,7 +646,7 @@ function insertTableBefore(ctx, before, table) {
     if (canAttrAt) for (const key of openKeys(attrs)) editor.setBlockAttrAt(idx, key, attrs[key], ctx.author, ctx.now());
   };
   setOwn(tableIdx, table.attrs);
-  for (const op of ['ins', 'del']) {
+  for (const op of ['ins', 'del', 'was-headerrow']) {
     if (canAttrAt && table.sug?.[op]) editor.setBlockAttrAt(tableIdx, op, table.sug[op], ctx.author, ctx.now());
   }
   const cells = [];

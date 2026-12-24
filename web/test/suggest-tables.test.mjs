@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans, TABLE, ROW, CELL } from '../src/dom/model.js';
 import { insertText, insertTableAt, deleteRange } from '../src/dom/commands.js';
-import { changeTable } from '../src/dom/table-commands.js';
+import { changeTable, toggleHeaderRow } from '../src/dom/table-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, parseSuggestion, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
@@ -194,6 +194,45 @@ for (const { name, WgEditor } of backends) {
       s.editor.undo();
       assert.deepEqual(s.doc(), suggested);
     }
+  });
+
+  test(`${name}: a header row turned on or off in suggest mode has a card and goes back`, () => {
+    for (const had of [false, true]) {
+      const s = setup(WgEditor);
+      if (had) toggleHeaderRow(s.edit(), s.grid());
+      const table = () => s.all().find((r) => r.kind === TABLE).attrs;
+      const [before, head] = [s.doc(), table().headerrow];
+      toggleHeaderRow(s.sug(1), s.grid());
+      assert.equal(table().headerrow, had ? undefined : 'true');
+      assert.deepEqual(s.say(), [had ? 'Format: no header row' : 'Format: header row']);
+      const after = s.doc();
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before);
+      s.editor.undo();
+      assert.deepEqual(s.doc(), after);
+      acceptAll(s.edit());
+      assert.deepEqual(table(), had ? {} : { headerrow: 'true' });
+      s.editor.undo();
+      s.editor.undo();
+      assert.deepEqual(s.doc(), before);
+      // Back to what it was, whoever does it, is nothing to answer.
+      toggleHeaderRow(s.sug(1), s.grid());
+      toggleHeaderRow(s.sug(2), s.grid());
+      assert.deepEqual([s.say(), table().headerrow], [[], head]);
+      // So is a change on top of it that is no suggestion.
+      toggleHeaderRow(s.sug(1), s.grid());
+      toggleHeaderRow(s.edit(), s.grid());
+      assert.deepEqual([s.say(), table().headerrow], [[], head]);
+    }
+  });
+
+  test(`${name}: the header row of a table the author suggested is part of that`, () => {
+    const s = setup(WgEditor);
+    s.editor.setBlockAttrAt(s.grid().index, 'ins', 'x1:1:rs', 1, 5);
+    toggleHeaderRow(s.sug(1), s.grid());
+    assert.deepEqual(s.say(), ['Add table']);
+    toggleHeaderRow(s.sug(2), s.grid());
+    assert.deepEqual(s.say(), ['Add table', 'Format: no header row']);
   });
 
   test(`${name}: a table of one column keeps its empty first row when the rows below go`, () => {
