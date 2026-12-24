@@ -97,7 +97,7 @@ export class Comments {
     this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
     this.page.appendChild(this.panel);
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), dropped: () => this.setActive(null) });
     this._margin.hold(this.panel, () => this._schedule());
     this._unhooks.push(() => this._margin.remove());
     this.toggle = el(doc, 'button', 'wg-cc-toggle');
@@ -114,6 +114,7 @@ export class Comments {
     hook('onChange', (ev) => {
       if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this.cancel();
       if (ev?.kind === 'undo') this._revive = true;
+      this._carried = Boolean(ev?.remote);
       this._schedule();
     });
     hook('onSelectionChange', () => this._onSelection());
@@ -242,6 +243,7 @@ export class Comments {
     if (from === to) return false;
     this.pending = { from, to };
     this.active = null;
+    this._margin.pick();
     this._highlightPending();
     this.refresh();
     this.composerText.focus();
@@ -273,6 +275,7 @@ export class Comments {
     }
     const thread = this.store.addThread({ id, author: this.user, text });
     this.active = id;
+    this._noteSelection();
     view.focus();
     this.refresh();
     return thread;
@@ -323,6 +326,7 @@ export class Comments {
       return;
     }
     this.active = id;
+    this._noteSelection();
     this._paintSpans();
     if (reveal) this._reveal(id);
     this._schedule();
@@ -342,18 +346,37 @@ export class Comments {
     return Boolean(thread) && !thread.deleted && (this.showResolved || !thread.resolved);
   }
 
+  // Whether the selection is another one than at the last call.
+  _noteSelection() {
+    const { anchor, head } = this.view.sel;
+    const seen = `${anchor}:${head}`;
+    const moved = seen !== this._seen;
+    this._seen = seen;
+    return moved;
+  }
+
+  // The focused thread is the one the user's selection is in. A peer's edit
+  // moves the caret along with its text, which says nothing about where the
+  // user is looking, and neither does the text while they write a reply.
   _onSelection() {
     this._syncButton();
+    const carried = this._carried;
+    this._carried = false;
+    if (!this._noteSelection() || carried || this.panel.contains(this.doc.activeElement)) return;
     const { anchor, head } = this.view.sel;
-    if (anchor !== head) return;
-    const leaf = this.view.index.leafAt(head);
-    const ids = leaf ? idsAtLeaf(leaf, head - leaf.start).filter((id) => this._shown(id)) : [];
-    const key = ids.join(' ');
-    // Only a caret that moved into or out of a comment changes the focused
-    // thread, so a click on a card is not undone by the selection echo.
-    if (key === this._caretKey) return;
-    this._caretKey = key;
+    const from = Math.min(anchor, head);
+    const to = Math.max(anchor, head);
+    let ids = this._idsAt(from);
+    if (to > from) {
+      const last = this._idsAt(to - 1);
+      ids = ids.filter((id) => last.includes(id));
+    }
     this.setActive(ids.includes(this.active) ? this.active : ids[ids.length - 1] ?? null);
+  }
+
+  _idsAt(pos) {
+    const leaf = this.view.index.leafAt(pos);
+    return leaf ? idsAtLeaf(leaf, pos - leaf.start).filter((id) => this._shown(id)) : [];
   }
 
   _reveal(id) {
@@ -570,6 +593,8 @@ export class Comments {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         fn();
+        // The button is gone, and Undo is a key of the text.
+        this.view?.focus();
       });
       actions.appendChild(b);
     };
@@ -593,8 +618,6 @@ export class Comments {
     reply.rows = 1;
     reply.placeholder = t('comments.reply');
     reply.setAttribute('aria-label', t('comments.reply'));
-        // The button is gone, and Undo is a key of the text.
-        this.view?.focus();
     reply.value = keepReply;
     const send = el(doc, 'button', 'wg-cc-reply-send', t('comments.reply'));
     send.type = 'submit';
@@ -616,10 +639,17 @@ export class Comments {
     root.addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, textarea')) e.preventDefault();
     });
+    const use = () => {
+      this._margin.pick();
+      this.focusThread(thread.id);
+    };
     root.addEventListener('click', (e) => {
-      if (!e.target.closest('button')) this.focusThread(thread.id);
+      if (!e.target.closest('button')) use();
     });
-    root.addEventListener('focusin', () => this.setActive(thread.id));
+    root.addEventListener('focusin', () => {
+      this._margin.pick();
+      this.setActive(thread.id);
+    });
     card?.el.replaceWith?.(root);
     card = { el: root, sig, reply };
     this.cards.set(thread.id, card);

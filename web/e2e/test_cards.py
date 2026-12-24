@@ -1,0 +1,132 @@
+"""The margin column that comment and suggestion cards share, as a person who
+writes and reviews at the same time sees it: the order of the cards, which
+one is in use, and what the keyboard reaches after a button on one."""
+from harness import test, eq, run
+from test_collab import open_collab, place, leaf, wait_converged
+from test_suggest import fresh
+
+TEXT = 'The report shows that revenue grew in every region while costs stayed flat and the office in Berlin opened ahead of plan.'
+CARDS = """[...document.querySelectorAll('.wg-sug-card, .wg-comment-card')]
+  .map((c) => [c.getBoundingClientRect().top, (c.querySelector('.wg-sug-what') ?? c.querySelector('.wg-cc-body')).textContent, c.classList.contains('wg-active')])
+  .sort((a, b) => a[0] - b[0])"""
+
+
+def pick(ed, prefix, word):
+    r = ed.leaf(prefix)
+    at = r['text'].index(word)
+    ed.select(r['start'] + at, r['start'] + at + len(word))
+
+
+def comment(ed, prefix, word, text):
+    pick(ed, prefix, word)
+    ed.page.click('#comment-btn')
+    ed.type(text)
+    ed.press('Mod+Enter')
+
+
+def settle(ed):
+    ed.js('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))')
+
+
+def click_text(ed, prefix):
+    """Clicks the middle of the first line of the leaf that starts so."""
+    box = ed.js("""(p) => {
+      const el = [...document.querySelectorAll('#editor p')].find((e) => e.textContent.startsWith(p));
+      const r = el.getBoundingClientRect();
+      return [r.left + 20, r.top + 12];
+    }""", prefix)
+    ed.page.mouse.click(*box)
+    settle(ed)
+
+
+def active(ed):
+    settle(ed)
+    return [text for _, text, on in ed.js(CARDS) if on]
+
+
+@test
+def cards_of_one_line_stand_in_the_order_of_its_text(ed):
+    fresh(ed, 'Title', 'One flat fee in Berlin, ahead of plan.', 'End')
+    comment(ed, 'One', 'ahead', 'Really?')
+    pick(ed, 'One', 'flat')
+    ed.press('Backspace')
+    pick(ed, 'One', 'Berlin')
+    ed.press('Mod+b')
+    click_text(ed, 'End')
+    eq([text for _, text, _ in ed.js(CARDS)], ['Delete \u201cflat\u201d', 'Format: bold', 'Really?'])
+
+
+@test
+def the_card_in_use_is_the_one_the_caret_is_in(ed):
+    fresh(ed, 'Title', TEXT, 'Another paragraph', 'End')
+    pick(ed, 'The', 'revenue')
+    ed.press('Mod+b')
+    eq(active(ed), ['Format: bold'], 'a new suggestion is in use')
+    pick(ed, 'The', 'flat')
+    ed.press('Backspace')
+    eq(active(ed), ['Delete \u201cflat\u201d'])
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    eq(active(ed), ['Which one?'])
+    click_text(ed, 'End')
+    eq(active(ed), [], 'the caret left the comment')
+    ed.page.click('.wg-sug-card:has-text("bold") .wg-sug-what')
+    eq(active(ed), ['Format: bold'])
+    ed.page.click('.wg-comment-card .wg-cc-body')
+    eq(active(ed), ['Which one?'], 'one card of the column at a time')
+    click_text(ed, 'Another')
+    eq(active(ed), [])
+    ed.page.click('.wg-sug-card:has-text("bold") .wg-sug-what')
+    click_text(ed, 'End')
+    eq(active(ed), [])
+    ed.type('x')
+    eq(active(ed), ['Add \u201cx\u201d'], 'so is one being typed')
+
+
+@test
+def undo_works_right_after_a_button_on_a_comment(ed):
+    fresh(ed, 'Title', TEXT, 'End', mode='edit')
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    ed.page.click('.wg-comment-card .wg-cc-delete')
+    settle(ed)
+    eq(ed.js(CARDS), [])
+    ed.press('Mod+z')
+    settle(ed)
+    eq([text for _, text, _ in ed.js(CARDS)], ['Which one?'])
+    ed.page.click('.wg-comment-card .wg-cc-resolve')
+    settle(ed)
+    eq(ed.js(CARDS), [])
+    assert ed.js('wg.view.hasFocus()'), 'the text has the keyboard again'
+
+
+@test
+def a_card_over_a_narrow_page_goes_when_the_caret_does(ed):
+    """And a peer's typing neither opens one nor closes the one in use."""
+    p = open_collab(ed.page, ed.backend, 'latency=0')
+    r = leaf(p, 'bob', 'Each ')
+    at = r['text'].index('hub')
+    shown = "[...document.querySelectorAll('[data-client=bob] .wg-comment-card, [data-client=bob] .wg-sug-card')].map((c) => (c.querySelector('.wg-sug-what') ?? c.querySelector('.wg-cc-body')).textContent)"
+    place(p, 'bob', 'Each ', at, at + 3)
+    p.click('[data-client=bob] .wg-comment-btn')
+    ed.type('What is a hub?')
+    ed.press('Mod+Enter')
+    settle(ed)
+    eq(p.evaluate(shown), ['What is a hub?'])
+    p.evaluate("""() => { const v = wgc.clients.get('alice').view; v.command((ctx) => { ctx.editor.applyEdit(0, 0, 'New: ', 1, 0, 0); return { anchor: 0, head: 0 }; }, 'edit'); }""")
+    wait_converged(p)
+    settle(ed)
+    eq(p.evaluate(shown), ['What is a hub?'])
+    place(p, 'bob', 'Move the', 3)
+    settle(ed)
+    eq(p.evaluate(shown), [], 'the card is off the text')
+    p.evaluate("() => { const v = wgc.clients.get('bob').view; v.setMode('suggest'); }")
+    ed.type('typed')
+    settle(ed)
+    eq(p.evaluate(shown), [], 'nothing over what is being typed')
+    p.evaluate("""() => { const v = wgc.clients.get('alice').view; v.command((ctx) => { ctx.editor.applyEdit(0, 0, 'More: ', 1, 0, 0); return { anchor: 0, head: 0 }; }, 'edit'); }""")
+    wait_converged(p)
+    settle(ed)
+    eq(p.evaluate(shown), [], 'nor when a peer types')
+
+
+if __name__ == '__main__':
+    run()

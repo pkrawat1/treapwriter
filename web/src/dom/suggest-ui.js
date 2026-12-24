@@ -96,6 +96,7 @@ export class Suggestions {
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
       this._schedule();
+      this._edit = ev?.remote || ev?.kind === 'comment' || ev?.kind === 'suggest' ? 'other' : 'own';
       // After every other listener has seen the peer's batch.
       if (ev?.remote) queueMicrotask(() => this._answerAgain());
     });
@@ -126,7 +127,7 @@ export class Suggestions {
       ro.observe(this.page);
       this._unhooks.push(() => ro.disconnect());
     }
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), dropped: () => this.setActive(null) });
     this._margin.hold(this.panel, () => this._schedule());
     this._unhooks.push(() => this._margin.remove());
 
@@ -369,21 +370,21 @@ export class Suggestions {
     this._schedule();
   }
 
-  // The suggestion the caret is in or beside, if any.
-  _at(pos) {
+  // The suggestion that `from` to `to` is in, or for a caret beside, if any.
+  _at(from, to = from) {
     const { entries } = this.index;
     let lo = 0;
     let hi = entries.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const e = entries[mid];
-      if (pos < e.start) hi = mid - 1;
-      else if (pos > e.end) lo = mid + 1;
+      if (from < e.start) hi = mid - 1;
+      else if (from > e.end) lo = mid + 1;
       else {
-        const run = e.runs.find((r) => r.from <= pos && pos <= r.to);
+        const run = e.runs.find((r) => r.from <= from && to <= r.to);
         if (run) return (run.ins ?? run.del).id;
-        if (pos === e.start && e.sugs.length) return e.sugs[0].id;
-        const within = e.formats.filter((f) => f.from <= pos && pos <= f.to);
+        if (to === e.start && e.sugs.length) return e.sugs[0].id;
+        const within = e.formats.filter((f) => f.from <= from && to <= f.to);
         return (within.find((f) => !f.block) ?? within[0])?.id ?? null;
       }
     }
@@ -391,8 +392,13 @@ export class Suggestions {
   }
 
   _onSelection() {
-    if (!this.view || !this.index.ready) return;
+    if (!this.view) return;
     const { anchor, head } = this.view.sel;
+    const edit = this._edit;
+    this._edit = null;
+    const seen = `${anchor}:${head}`;
+    const moved = seen !== this._seen;
+    this._seen = seen;
     // A card's click selects its range; that must not hand the highlight to
     // a neighbour that starts where it does.
     if (this._picked) {
@@ -400,12 +406,28 @@ export class Suggestions {
       if (s && Math.min(anchor, head) === s.from && Math.max(anchor, head) === s.to) return;
       this._picked = null;
     }
-    if (anchor !== head) return;
-    const id = this._at(head);
-    if (id !== this._caretId) {
-      this._caretId = id;
-      this.setActive(id);
-    }
+    // A peer's edit moves the caret along with its text, and an answer or a
+    // comment leaves it where it was. Neither says where the user is looking.
+    if (edit === 'other' || (!edit && !moved)) return;
+    this._follow = edit ?? 'moved';
+    if (!edit && this.index.update()) this._followSelection();
+  }
+
+  // The active suggestion is the one the user's selection is in. After an
+  // edit the next refresh() calls this, so that a key does not wait for the
+  // index to read the change.
+  _followSelection() {
+    const typed = this._follow === 'own';
+    this._follow = null;
+    const { anchor, head } = this.view.sel;
+    const id = this._at(Math.min(anchor, head), Math.max(anchor, head));
+    // A card that lies over the page would come up over what is being typed.
+    if (typed && id !== this.active && this._over()) this.setActive(null);
+    else this.setActive(id);
+  }
+
+  _over() {
+    return this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
   }
 
   // The host's own colours, for what suggest-render.js draws.
@@ -452,6 +474,7 @@ export class Suggestions {
     // A long document is read in slices; the cards it has not got back to
     // yet stay as they are until it has.
     if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
+    if (this._follow && ready) this._followSelection();
     if (this.active && !all.has(this.active)) this.active = null;
     this._paintAuthors(true);
     this._paintActive();
@@ -486,7 +509,7 @@ export class Suggestions {
       }
       if (box) items.push({ id: s.id, ...box, at: s.from, s });
     }
-    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
+    const over = this._over();
     if (over) items = items.filter((it) => it.id === this.active);
     if (over) this._margin.clear();
 

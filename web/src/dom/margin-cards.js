@@ -6,11 +6,13 @@ import { layoutCards } from './comments-core.js';
 const columns = new WeakMap();
 
 // A panel's part of the column beside `page`. `moved(tops)` is called when
-// what the other panel shows puts this one's cards elsewhere.
+// what the other panel shows puts this one's cards elsewhere, `dropped()`
+// when the user picks a card there.
 export class MarginCards {
-  constructor(page, { gap = 8, moved }) {
+  constructor(page, { gap = 8, moved, dropped }) {
     this.gap = gap;
     this.moved = moved;
+    this.dropped = dropped;
     this.released = null;
     this._watch = null;
     this.items = [];
@@ -65,6 +67,11 @@ export class MarginCards {
     this.pinned = pinned;
     this._place();
     return this.tops;
+  }
+
+  // The user picked a card of this panel: no other panel has one in use.
+  pick() {
+    for (const part of this.column.parts) if (part !== this) part.dropped?.();
   }
 
   // This panel's cards are not in the column.
