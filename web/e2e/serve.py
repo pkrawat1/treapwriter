@@ -6,12 +6,19 @@ them, so a module fails to load at random.
 """
 import functools
 import http.server
+import socketserver
 import sys
 
 
 class Server(http.server.ThreadingHTTPServer):
     request_queue_size = 128
     daemon_threads = True
+
+    # http.server looks up its own host name here, which nothing uses and which
+    # takes half a minute on a computer whose name service does not answer.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
