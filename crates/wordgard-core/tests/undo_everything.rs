@@ -254,7 +254,6 @@ fn turns() -> impl Strategy<Value = Vec<bool>> {
     prop::collection::vec(any::<bool>(), 1..12)
 }
 
-/// All of it undone, redone and undone and redone once more.
 /// What one of three people does, and who of them is in touch right after.
 #[derive(Clone, Debug)]
 enum Press {
@@ -322,6 +321,43 @@ fn a_merge_that_others_undid_already_stays_undone() {
     assert_eq!(page(&room.people[0]), before);
 }
 
+/// The undo of a merge that somebody else had split already changed nothing.
+/// Its redo sets the span again, and only the person who pressed it had that.
+#[test]
+fn a_redo_after_an_undo_with_nothing_left_to_do_reaches_the_others() {
+    let (first, third) = (0, 43691);
+    let merge = |i, rows, cols, sent| {
+        (i, Press::Edit(Edit::Merge(rows, cols)), [i == 0 && sent, false, i == 2 && sent])
+    };
+    let presses = [
+        merge(2, [32768; 2], [third, first], true),
+        merge(2, [32768, 0], [first; 2], false),
+        merge(2, [0; 2], [first; 2], true),
+        (2, Press::Undo, [false, false, true]),
+        merge(0, [32768, 0], [first; 2], true),
+        (0, Press::Undo, [false; 3]),
+        (0, Press::Redo, [false; 3]),
+    ];
+    let (after, before) = letters_with_all_undone(true, &presses);
+    assert_eq!(after, before);
+}
+
+/// The first two leave nothing of the third merge to do but its span, which
+/// then reached over the cell that the second had made taller.
+#[test]
+fn a_span_that_is_all_there_is_left_of_a_merge_fits_the_table() {
+    let (first, third) = (0, 43691);
+    let merge = |i, row, cols| (i, Press::Edit(Edit::Merge([32768, row], cols)), [false; 3]);
+    let presses = [
+        merge(0, 32768, [first, third]),
+        merge(1, first, [third; 2]),
+        merge(2, 32768, [third, first]),
+    ];
+    let (after, before) = letters_with_all_undone(true, &presses);
+    assert_eq!(after, before);
+}
+
+/// All of it undone, redone and undone and redone once more.
 fn there_and_back(table: bool, rounds: &[Round], turns: &[bool], apart: bool) -> Result<(), TestCaseError> {
     let mut room = Room::new(table);
     let before = page(&room.people[0]);

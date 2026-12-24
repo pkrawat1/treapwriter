@@ -33,7 +33,7 @@ use crate::names::{self, By, Named, Stood};
 use crate::past::{Past, Peer, Role, Steps, What};
 use crate::rebase::{inserts, text_change, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{answers_in, changed_again, Answer, Entry, History, Replayed};
+use crate::history::{answers_in, changed_again, is_span, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::{slice_runs, Step};
@@ -3382,15 +3382,18 @@ impl Editor {
             let worn = self.styles_to_redo(&entry.step);
             redo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let styles = self.styles_replaced(&entry.step);
+            let again = self.is_span_off_already(&entry.step);
             let (c, redo_step) = self.apply_undo_step(entry.step, moves);
             caret.record(c, is_text);
             let mut redo = match styles {
                 Some(styles) => styles.into_iter().map(Entry::from).collect(),
                 None => vec![Entry::new(redo_step, link, entry.moved).of_repair(entry.repair)],
             };
-            // All of them together take back what this entry just did.
+            // All of them together take back what this entry just did, unless
+            // that was nothing and they do something all the same. Forgotten as
+            // two changes that cancel out, no one else would hear of it.
             let to = self.collab.next_step();
-            for (i, e) in redo.iter_mut().enumerate() {
+            for (i, e) in redo.iter_mut().enumerate().filter(|_| !again) {
                 e.takes_back = Some((if i == 0 { from } else { to }, to));
             }
             redo_steps.extend(redo);
@@ -3700,8 +3703,7 @@ impl Editor {
                 prev,
             } => {
                 let there = self.blocks.attrs_at(*open_pos)?.get(key);
-                let span = matches!(key.as_str(), attr::COLSPAN | attr::ROWSPAN);
-                let again = if span && there == value.as_ref() { prev.as_ref() } else { there };
+                let again = if self.is_span_off_already(step) { prev.as_ref() } else { there };
                 out.push(Step::BlockAttr {
                     open_pos: *open_pos,
                     key: key.clone(),
@@ -3711,6 +3713,12 @@ impl Editor {
             }
         }
         Some(out)
+    }
+
+    fn is_span_off_already(&self, step: &Step) -> bool {
+        let Step::BlockAttr { open_pos, key, value, .. } = step else { return false };
+        let attrs = self.blocks.attrs_at(*open_pos).filter(|_| is_span(step));
+        attrs.is_some_and(|there| there.get(key) == value.as_ref())
     }
 
     /// The redo step `step`, with what it replaces read from the doc: another
@@ -5004,7 +5012,9 @@ impl Editor {
         let lost = |link: u64| lost.get(usize::try_from(link.checked_sub(first_serial)?).ok()?);
         self.history.rebase_over_lost(&applied, &lost, &renames);
         self.history_rebased = true;
-        may_unbalance |= applied.iter().any(moves_sentinels);
+        // Of two merges of the same cells the later one may be down to a span.
+        let mut both = applied.iter().chain(&self.collab.unconfirmed);
+        may_unbalance |= both.any(|step| moves_sentinels(step) || is_span(step));
         let from_peer = applied.len();
         let mending = Arc::new(Role::Repair);
         self.past.enter(mending.clone());

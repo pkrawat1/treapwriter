@@ -1132,7 +1132,8 @@ fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, rep
     }
 }
 
-fn is_span(step: &Step) -> bool {
+/// Whether `step` sets how many rows or columns a cell spans.
+pub(crate) fn is_span(step: &Step) -> bool {
     matches!(step, Step::BlockAttr { key, .. } if [attr::COLSPAN, attr::ROWSPAN].contains(&key.as_str()))
 }
 
