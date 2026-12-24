@@ -51,6 +51,7 @@
 
 .wg-cc-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
 }

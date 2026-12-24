@@ -180,12 +180,6 @@ function mountView(client, extra = {}) {
   if (!client.find) {
     const section = client.ui.section;
     client.find = new FindBar({ container: section, scope: section });
-    // The bar is fixed to the viewport; line it up with its own column.
-    const open = client.find.open.bind(client.find);
-    client.find.open = (o) => {
-      open(o);
-      client.find.el.style.right = `${Math.max(8, window.innerWidth - section.getBoundingClientRect().right + 8)}px`;
-    };
   }
   client.find.attach(view);
   client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });

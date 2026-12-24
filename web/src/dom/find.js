@@ -5,6 +5,7 @@
 // rectangles beside the editor when it is missing: neither adds a node to
 // the editable DOM, which the view diffs against the model.
 import { keyCombos } from './keymap.js';
+import { keepPlaced, shownBox } from './place.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
 import { scanSuggestions, struckRanges, suggestionIndexFor } from './suggest.js';
@@ -16,14 +17,17 @@ import {
 
 const BIG_DOC_LEN = 2000000;
 const MAX_PAINTED = 5000;
+const GAP = 8;
 const MAX_PREFILL = 200;
 
 const STYLE = `
-.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--wg-surface, #fff);border:1px solid var(--wg-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--wg-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text, #1f2328)}
+.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--wg-surface, #fff);border:1px solid var(--wg-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--wg-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text, #1f2328)}
 .wg-find[hidden]{display:none}
-.wg-find-row{display:flex;align-items:center;gap:4px}
+.wg-find-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.wg-find-nav{display:flex;align-items:center;gap:4px;margin-left:auto}
+.wg-find-replace-row{padding-left:24px}
 .wg-find-row[hidden]{display:none}
-.wg-find input{flex:1;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px}
+.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px}
 .wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
 .wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px;background:var(--wg-control-bg, #f6f8fa);color:inherit;cursor:pointer}
 .wg-find button:disabled{opacity:.45;cursor:default}
@@ -93,6 +97,8 @@ export class FindBar {
     this.doc.addEventListener('keydown', this._onKeyDown, true);
     this._onResize = () => this._paint();
     window.addEventListener('resize', this._onResize);
+    this._abort = new AbortController();
+    keepPlaced(this.el, () => this._place(), this._abort.signal);
   }
 
   _build(container) {
@@ -123,7 +129,11 @@ export class FindBar {
     this.prevBtn = button(d, 'wg-find-prev', '\u25b2', t('find.previous'));
     this.nextBtn = button(d, 'wg-find-next', '\u25bc', t('find.next'));
     this.closeBtn = button(d, 'wg-find-close', '\u00d7', t('find.close'));
-    row1.append(this.toggleBtn, this.input, this.caseBtn, this.wordBtn, this.regexBtn, this.countEl, this.prevBtn, this.nextBtn, this.closeBtn);
+    // In a narrow window these go to the next line together.
+    const nav = d.createElement('span');
+    nav.className = 'wg-find-nav';
+    nav.append(this.countEl, this.prevBtn, this.nextBtn, this.closeBtn);
+    row1.append(this.toggleBtn, this.input, this.caseBtn, this.wordBtn, this.regexBtn, nav);
     const row2 = d.createElement('div');
     row2.className = 'wg-find-row wg-find-replace-row';
     row2.hidden = true;
@@ -210,8 +220,19 @@ export class FindBar {
     this.detach();
     this.doc.removeEventListener('keydown', this._onKeyDown, true);
     window.removeEventListener('resize', this._onResize);
+    this._abort.abort();
     this._layer?.remove();
     this.el.remove();
+  }
+
+  // The bar is fixed to the window, in the top right corner of the text.
+  _place() {
+    if (!this.view) return;
+    const seen = shownBox(this.view.root);
+    const page = this.doc.documentElement.clientWidth;
+    const width = Math.min(460, page - 2 * GAP, Math.max(280, seen.right - seen.left - 2 * GAP));
+    const right = Math.max(GAP, Math.min(page - seen.right + GAP, page - width - GAP));
+    Object.assign(this.el.style, { top: `${Math.max(0, seen.top) + GAP}px`, right: `${right}px`, width: `${width}px` });
   }
 
   // --- open and close
@@ -230,8 +251,7 @@ export class FindBar {
       (replace && this.input.value ? this.replaceInput : this.input).select();
       return;
     }
-    const sc = this.view.scroller;
-    if (sc) this.el.style.top = `${Math.max(8, sc.getBoundingClientRect().top + 8)}px`;
+    this._place();
     if (replace !== undefined) this.setReplaceVisible(replace || !this.replaceRow.hidden);
     const { anchor, head } = this.view.sel;
     const from = Math.min(anchor, head);
@@ -605,21 +625,28 @@ export class FindBar {
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
     for (let attempt = 0; attempt < 8; attempt++) {
       if (token !== this._revealToken || !this.isOpen || !this.res || this.res.starts !== starts) return;
-      const box = sc.getBoundingClientRect();
+      const box = shownBox(view.root);
       const range = this.view.highlights.rangeOf(starts[i], ends[i]);
       const rect = range?.getClientRects()[0];
       if (rect && rect.height) {
         // The find bar floats over the top right of the page, so a match
         // there counts as hidden.
         const margin = 48;
-        if (rect.top >= box.top + margin && rect.bottom <= box.bottom - margin) return;
-        sc.scrollTop += rect.top + rect.height / 2 - (box.top + box.height / 2);
+        const head = Math.max(margin, this.el.getBoundingClientRect().bottom - box.top + 8);
+        if (rect.top >= box.top + head && rect.bottom <= box.bottom - margin) return;
+        const before = sc.scrollTop;
+        sc.scrollTop += (rect.top + rect.bottom - (box.top + head) - box.bottom) / 2;
+        if (sc.scrollTop === before) {
+          // An editor that grows with its text has the page scroll instead.
+          view._scrollIntoView({ top: rect.top - head, bottom: rect.bottom + margin });
+          return;
+        }
       } else {
         const hm = view._heights;
         const idx = view.editor.blockAt(starts[i]);
-        const rootTop = view.root.getBoundingClientRect().top - box.top + sc.scrollTop;
+        const rootTop = view.root.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
         const y = hm ? hm.yOfBlock(idx) : (starts[i] / Math.max(1, view.editor.len())) * view.root.offsetHeight;
-        sc.scrollTop = Math.max(0, rootTop + y - box.height / 2);
+        sc.scrollTop = Math.max(0, rootTop + y - (box.bottom - box.top) / 2);
       }
       await frame();
       await frame();
