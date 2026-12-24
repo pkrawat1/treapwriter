@@ -16,7 +16,8 @@
 //                           which has the new format already
 //                           (see format-changes.js)
 //
-// A row of a table has the ins and del of a block too (see suggest-tables.js).
+// A row of a table has the ins and del of a block too, and so has each cell of
+// a column (see suggest-tables.js).
 //
 // One attribute for each, as for text, so that no suggestion takes the place
 // of another one, whoever made it.
@@ -27,7 +28,7 @@
 // edits (applyUntracked) change the document directly.
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
-import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, isListKind, isHeading } from './model.js';
+import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
@@ -35,7 +36,7 @@ import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
 import { blockChanges, carryRecords, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
-import { gridOfEntry, resolveTable } from './suggest-tables.js';
+import { columnsOf, gridOfEntry, resolveTable } from './suggest-tables.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 const endOf = (row) => row.start + row.len;
@@ -138,29 +139,32 @@ function valueNear(ctx, from, to, order = ['ins', 'del']) {
     const v = next && ownOf(next.attrs);
     if (v) return v;
   }
-  // Inside a table or row this author suggested adding, where everything is
-  // part of that suggestion.
+  // Inside a table, row or column this author suggested adding, where
+  // everything is part of that suggestion.
   if (a && a.depth > 0 && typeof index.editor.tableAt === 'function') {
-    const v = own(parseSuggestion(rowAttrsOf(index, a)?.ins)) ?? ownOf(index.editor.tableAt(from)?.attrs);
+    const { cell, row } = cellAndRowOf(index, a);
+    const v = own(parseSuggestion(cell?.ins)) ?? own(parseSuggestion(row?.ins)) ?? ownOf(index.editor.tableAt(from)?.attrs);
     if (v) return v;
   }
   return mint(ctx);
 }
 
-// The attributes of the table row `leaf` is in, or null.
-function rowAttrsOf(index, leaf) {
+// The attributes of the table cell and row `leaf` is in, as { cell, row }.
+function cellAndRowOf(index, leaf) {
   let { depth } = leaf;
+  let cell = null;
   for (let hi = leaf.idx; hi > 0 && depth > 0;) {
     const lo = Math.max(0, hi - 64);
     const blocks = index.editor.blocks(lo, hi);
     for (let i = blocks.length - 1; i >= 0; i--) {
       if (blocks[i].depth >= depth) continue;
-      if (blocks[i].kind === ROW) return blocks[i].attrs ?? {};
+      if (blocks[i].kind === ROW) return { cell, row: blocks[i].attrs };
+      if (blocks[i].kind === CELL) cell = blocks[i].attrs;
       ({ depth } = blocks[i]);
     }
     hi = lo;
   }
-  return null;
+  return { cell, row: null };
 }
 
 function setBlockSug(ctx, pos, op, value) {
@@ -851,7 +855,7 @@ function tableRowAt(index, start) {
 }
 
 // Whether an entry of `type` is part of a table.
-const inGrid = (type) => type === 'row';
+const inGrid = (type) => type === 'row' || type === 'cell';
 
 // Merges `row` into the leaf before it. With `lowerWins` and nothing left of
 // the upper block, that block goes instead and the lower one keeps its kind,
@@ -1044,11 +1048,11 @@ export const rejectAll = (ctx, entries) => resolveSuggestions(ctx, null, false, 
 // --- where the suggestions are
 
 const TEXT_MAX = 80;
-const CONTAINERS = { [TABLE]: 'table', [ROW]: 'row' };
+const CONTAINERS = { [TABLE]: 'table', [ROW]: 'row', [CELL]: 'cell' };
 const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
-// runs, formats }. `type` is 'text', 'image', 'math', 'table' or 'row'; `sugs` are
+// runs, formats }. `type` is 'text', 'image', 'math', 'table', 'row' or 'cell'; `sugs` are
 // those about the block (see blockSuggestions), `runs` the stretches of
 // suggested text as { from, to, ins, del, text }, `formats` the changes of
 // format as { from, to, block, key, was, now, id, ... } (see textChanges),
@@ -1226,7 +1230,7 @@ export class SuggestionIndex {
   }
 
   get suggestions() {
-    this._summary ??= summarize(this.entries);
+    this._summary ??= summarize(this.entries, this.editor);
     return this._summary;
   }
 }
@@ -1299,10 +1303,12 @@ export function scanSuggestions(editor) {
 // removed, formats }, in document order. `from` and `to` span everything the
 // suggestion touches; `ins` and `del` are its added and struck text,
 // shortened; `added` and `removed` name the blocks it adds or removes
-// ('image', 'math', 'table'); `formats` are its changes of format, each
-// different one once.
-export function summarize(entries) {
+// ('image', 'math', 'table', 'row', 'column'); `formats` are its changes of
+// format, each different one once.
+export function summarize(entries, editor) {
   const out = new Map();
+  // The cells of each suggestion that adds or removes columns.
+  const cells = new Map();
   const of = (p, pos, end) => {
     let s = out.get(p.id);
     if (!s) {
@@ -1325,6 +1331,11 @@ export function summarize(entries) {
         s.splits++;
         if (s.ins) broken.add(s);
       } else if (p.op === 'join') s.joins++;
+      else if (e.type === 'cell') {
+        const list = p.op === 'ins' ? s.added : s.removed;
+        if (cells.has(list)) cells.get(list).push(e);
+        else cells.set(list, [e]);
+      }
       else (p.op === 'ins' ? s.added : s.removed).push(e.type);
     }
     for (const r of e.runs) {
@@ -1339,5 +1350,6 @@ export function summarize(entries) {
       if (!formats.some((x) => x.key === f.key && x.now === f.now)) formats.push(f);
     }
   }
+  for (const [list, own] of cells) list.push(...Array(columnsOf(editor, own)).fill('column'));
   return out;
 }

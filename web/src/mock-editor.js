@@ -2305,6 +2305,32 @@ export class WgEditor {
     });
   }
 
+  tableDeleteCells(pos, opens, author, timeMs) {
+    const t = this._tableAtPos(pos);
+    if (!t) return -1;
+    const goes = new Set();
+    for (let k = 0; k < t.rows * t.cols; k++) {
+      if (opens.includes(this.lineStarts[t.startLine + k])) goes.add(k % t.cols);
+    }
+    if (!goes.size) return -1;
+    if (goes.size === t.cols) return this.tableDelete(pos, author, timeMs);
+    const at = this._cellOf(t, pos);
+    return this._tableOp(t, () => {
+      for (let k = t.rows * t.cols - 1; k >= 0; k--) {
+        if (!goes.has(k % t.cols)) continue;
+        this._deleteCellLines(t, t.startLine + k, 1, author, timeMs);
+        spliceSlots(t, 'cellAttrs', k, 1, 0);
+      }
+      const ws = attrOf(t.attrs, 'colwidths')?.split(',');
+      if (ws && ws.length === t.cols) {
+        t.attrs = withAttr(t.attrs, 'colwidths', ws.filter((_, c) => !goes.has(c)).join(','));
+      }
+      t.cols -= goes.size;
+      const c = [...Array(at.c).keys()].filter((k) => !goes.has(k)).length;
+      return this._cellStart(t, at.r, Math.min(c, t.cols - 1));
+    });
+  }
+
   // Returns the start of what followed the table, else the end of what
   // preceded it; a table alone in the doc leaves an empty paragraph.
   tableDelete(pos, author, timeMs) {

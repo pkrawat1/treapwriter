@@ -98,6 +98,64 @@ def a_card_selects_its_rows_and_a_caret_in_a_row_lights_its_card(ed):
     eq(ed.js(lit), 2)
 
 
+COLUMNS = """() => [...document.querySelector('#editor table').rows].map((tr) => [...tr.cells].map((td) =>
+  ['ins', 'del'].filter((op) => td.classList.contains('wg-sug-' + op)).map((op) => op + ':').join('') + td.innerText.trim()).join(' '))"""
+
+
+@test
+def columns_from_the_toolbar_are_suggestions(ed):
+    table(ed)
+    ed.js("wg.view.setMode('edit')")
+    ed.caret('a1')
+    tool(ed, 'header')
+    ed.js("wg.view.setMode('suggest')")
+    before = ed.js(COLUMNS)
+    ed.caret('b2')
+    tool(ed, 'col-left')
+    ed.type('new')
+    eq(ed.js(COLUMNS), ['a1 ins: a2 a3', 'b1 ins:new b2 b3', 'c1 ins: c2 c3', 'd1 ins: d2 d3'])
+    ed.caret('c3')
+    tool(ed, 'delete-col')
+    eq(ed.js(COLUMNS)[2], 'c1 ins: c2 del:c3')
+    eq(cards(ed), [['Alice', 'Add column\nAdd “new”'], ['Alice', 'Remove column']])
+    # In the header row as in the others.
+    eq(ed.js("[...document.querySelector('#editor table').rows[0].cells].map((td) => getComputedStyle(td).backgroundImage !== 'none')"),
+       [False, True, False, True])
+    look = ed.js("""() => [1, 3, 0].map((c) => {
+      const td = document.querySelector('#editor table').rows[2].cells[c];
+      const inner = getComputedStyle(td.firstElementChild);
+      return [getComputedStyle(td).backgroundImage !== 'none', getComputedStyle(td).textDecorationLine, Number(inner.opacity) < 1];
+    })""")
+    eq(look, [[True, 'none', False], [True, 'line-through', True], [False, 'none', False]])
+    # A caret in the column lights it, and its card selects it.
+    ed.caret('a1')
+    eq(ed.js("document.querySelectorAll('#editor td.wg-sug-active').length"), 0)
+    ed.caret('d3')
+    eq(ed.js("document.querySelectorAll('#editor td.wg-sug-active').length"), 4)
+    ed.caret('a1')
+    ed.page.locator('.wg-sug-card .wg-sug-what', has_text='Remove column').click()
+    eq(selected(ed), ['a3', 'b3', 'c3', 'd3'])
+    click_card(ed, 'Remove column', 'Accept')
+    click_card(ed, 'Add column\nAdd “new”', 'Reject')
+    eq(ed.js(COLUMNS), ['a1 a2', 'b1 b2', 'c1 c2', 'd1 d2'])
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(ed.js(COLUMNS)[1], 'b1 ins:new b2 del:b3')
+    click_card(ed, 'Remove column', 'Reject')
+    click_card(ed, 'Add column\nAdd “new”', 'Reject')
+    eq(ed.js(COLUMNS), before)
+
+
+@test
+def a_suggested_column_the_author_deletes_is_gone(ed):
+    table(ed)
+    ed.caret('b3')
+    tool(ed, 'col-right')
+    ed.type('x')
+    tool(ed, 'delete-col')
+    eq([ed.js(COLUMNS)[1], cards(ed)], ['b1 b2 b3', []])
+
+
 @test
 def deleting_the_table_is_a_suggestion_too(ed):
     table(ed)

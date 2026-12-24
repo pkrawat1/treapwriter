@@ -625,7 +625,7 @@
 }
 
 .wg-dom table.wg-table[data-header-row] > tbody > tr:first-child > td {
-  background: var(--wg-header-row-bg);
+  background-color: var(--wg-header-row-bg);
   font-weight: 600;
 }
 

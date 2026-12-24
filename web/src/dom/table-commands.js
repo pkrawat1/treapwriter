@@ -6,7 +6,7 @@ import { cellContent, cellsInRect, cellAtSlot } from './table-grid.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
-import { suggestTableChange } from './suggest-tables.js';
+import { suggestTableChange, carryColumns } from './suggest-tables.js';
 
 // Whether the editor can merge cells. The mock keeps a full grid and has no
 // merges (see its native table ops), so it says so and the UI hides them.
@@ -22,11 +22,12 @@ export function changeTable(ctx, op, pos, from, to = from, cross = 0) {
   const grid = typeof editor.tableAt === 'function' ? editor.tableAt(pos) : null;
   if (!grid) return null;
   return withUndoGroup(editor, () => {
-    if (ctx.suggest && /Row$|Table$/.test(op)) return suggestTableChange(ctx, op, grid, pos, from, to, cross);
+    if (ctx.suggest) return suggestTableChange(ctx, op, grid, pos, from, to, cross);
     // Last first, so the indexes still to go stay put. The table's open
     // position survives every delete but the one that takes the table.
     let caret = null;
     for (let k = to; k >= from; k--) caret = nativeTableOp(editor, op, from === to ? pos : grid.open, k, cross, ctx.author, ctx.now());
+    if (op === 'insertRow') carryColumns(ctx, grid.open, Math.min(from, grid.rows.length));
     return { caret };
   });
 }

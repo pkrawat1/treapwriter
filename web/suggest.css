@@ -29,17 +29,17 @@
   border-bottom: 2px dotted var(--wg-sug-color, #188038);
 }
 
-.wg-dom [data-sug].wg-sug-active {
+.wg-dom [data-sug].wg-sug-active:not(tr, td) {
   background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
 }
 
 /* A change bar in the margin beside a block that was added, split off, is
    to merge into the one above, or is to go. */
-.wg-dom .wg-sug-block:not(table, tr) {
+.wg-dom .wg-sug-block:not(table, tr, td) {
   position: relative;
 }
 
-.wg-dom .wg-sug-block:not(table, tr)::after {
+.wg-dom .wg-sug-block:not(table, tr, td)::after {
   content: '';
   position: absolute;
   top: 0;
@@ -91,27 +91,39 @@
   outline-offset: 2px;
 }
 
-/* Rows are drawn inside the table, which clips what is outside it when it
-   scrolls sideways. An image and not a colour, so that it goes over the tint
-   of a header row and under that of a selected cell. */
+/* Rows and columns are drawn inside the table, which clips what is outside it
+   when it scrolls sideways. An image and not a colour, so that it goes over
+   the tint of a header row and under that of a selected cell. */
+.wg-dom td.wg-sug-ins,
 .wg-dom tr.wg-sug-ins > td {
   --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 14%, transparent);
   background-image: linear-gradient(var(--wg-sug-tint), var(--wg-sug-tint));
+}
+
+.wg-dom tr.wg-sug-ins > td {
   border-block-color: var(--wg-sug-color, #188038);
 }
 
-.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) {
-  text-decoration: line-through;
-  text-decoration-color: var(--wg-sug-color, #d93025);
-  background-image: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--wg-sug-color, #d93025) 16%, transparent) 0 2px, transparent 2px 7px);
+.wg-dom td.wg-sug-ins {
+  border-inline-color: var(--wg-sug-color, #188038);
 }
 
+.wg-dom td.wg-sug-del,
+.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) {
+  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #d93025) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: var(--wg-sug-color, #d93025);
+  background-image: repeating-linear-gradient(-45deg, var(--wg-sug-tint) 0 2px, transparent 2px 7px);
+}
+
+.wg-dom td.wg-sug-del > *,
 .wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) > * {
   opacity: 0.55;
 }
 
+.wg-dom td.wg-sug-active,
 .wg-dom tr.wg-sug-active > td {
-  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 32%, transparent);
 }
 
 .wg-mode {

@@ -56,7 +56,7 @@ export function setup(WgEditor, rows = 3, cols = 2) {
     }
     return out.slice(1);
   };
-  const say = () => [...summarize(scanSuggestions(editor)).values()].map(describeSuggestion);
+  const say = () => [...summarize(scanSuggestions(editor), editor).values()].map(describeSuggestion);
   const texts = () => all().filter((r) => r.leaf).map((r) => r.text);
   return { editor, index, edit, sug, grid, pos, run, doc, show, say, texts, all };
 }
@@ -287,5 +287,181 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.show().map((row) => row.replace(/\|/g, ' ').trim().split(/ +/).filter(Boolean)), [['a1b1'], ['c1', 'c2', 'b3c3d3'], ['d1', 'd2']]);
     s.editor.undo();
     assert.deepEqual(s.doc(), suggested);
+  });
+
+  test(`${name}: a column inserted in suggest mode is there, marked, and goes when it is rejected`, () => {
+    const s = setup(WgEditor);
+    s.editor.tableSetColumnWidths(s.pos(0, 0), [100, 200], 1, 0);
+    s.editor.clearHistory?.();
+    const before = s.doc();
+    const { caret } = s.run(s.sug(), 'insertCol', 1, 1, 2);
+    assert.deepEqual(s.show(), ['|a1|+t0|a2', '|b1|+t0|b2', '|c1|+t0|c2']);
+    assert.equal(caret, s.pos(2, 1), 'the caret is in the new column, in its row');
+    assert.deepEqual(s.say(), ['Add column']);
+    insertText(s.sug(), caret, caret, 'new');
+    assert.deepEqual(s.say(), ['Add column\nAdd \u201cnew\u201d'], 'what is typed there is part of it');
+    const suggested = s.doc();
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['|a1||a2', '|b1||b2', '|c1|new|c2']);
+    assert.equal(scanSuggestions(s.editor).length, 0);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested, 'one undo step');
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    s.editor.undo();
+    s.editor.undo();
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a column deleted in suggest mode stays, struck, until that is accepted`, () => {
+    const s = setup(WgEditor, 2, 4);
+    const before = s.doc();
+    assert.deepEqual(s.run(s.sug(), 'deleteCol', 1, 2), { caret: s.pos(0, 0), keep: true });
+    assert.deepEqual(s.show(), ['|a1|-t0a2|-t0a3|a4', '|b1|-t0b2|-t0b3|b4']);
+    assert.deepEqual(s.say(), ['Remove 2 columns']);
+    assert.equal(s.run(s.sug(2), 'deleteCol', 1), null, 'a struck column is as good as gone');
+    // One beside it joins; another person's does not.
+    s.run(s.sug(), 'deleteCol', 3);
+    s.run(s.sug(2), 'insertCol', 0);
+    assert.deepEqual(s.show(), ['|+t2|a1|-t0a2|-t0a3|-t0a4', '|+t2|b1|-t0b2|-t0b3|-t0b4']);
+    assert.deepEqual(s.say(), ['Add column', 'Remove 3 columns']);
+    const suggested = s.doc();
+    acceptSuggestion(s.edit(), 't0');
+    assert.deepEqual(s.show(), ['|+t2|a1', '|+t2|b1']);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['||a1', '||b1']);
+  });
+
+  test(`${name}: a column the author suggested adding really goes, and every column is the table`, () => {
+    const s = setup(WgEditor);
+    const before = s.doc();
+    s.run(s.sug(), 'insertCol', 2);
+    insertText(s.sug(), s.pos(1, 2), s.pos(1, 2), 'x');
+    s.run(s.sug(), 'insertRow', 1);
+    assert.deepEqual(s.show(), ['|a1|a2|+t0', '+t1|||+t0', '|b1|b2|+t0x', '|c1|c2|+t0'], 'a new row takes the marks of the columns');
+    assert.equal(s.run(s.sug(), 'deleteCol', 2).keep, undefined);
+    assert.deepEqual(s.show(), ['|a1|a2', '+t1||', '|b1|b2', '|c1|c2']);
+    s.run(s.sug(), 'deleteRow', 1);
+    assert.deepEqual(s.doc(), before);
+    s.run(s.sug(), 'deleteCol', 0, 1);
+    assert.deepEqual(s.say(), ['Remove table']);
+  });
+
+  test(`${name}: rows and columns added and struck by two people are answered one by one and at once`, () => {
+    const build = () => {
+      const s = setup(WgEditor);
+      s.run(s.sug(1), 'insertCol', 1);
+      s.run(s.sug(2), 'insertRow', 1);
+      s.run(s.sug(2), 'deleteCol', 0);
+      s.run(s.sug(1), 'deleteRow', 3);
+      insertText(s.sug(3), s.pos(1, 1), s.pos(1, 1), 'both');
+      return s;
+    };
+    const s = build();
+    assert.deepEqual(s.show(), ['|-t2a1|+t0|a2', '+t1|-t2|+t0+|', '|-t2b1|+t0|b2', '-t3|-t2c1|+t0|c2'].map((x) => x.replace('+t0+|', '+t0both|')));
+    acceptAll(s.edit());
+    assert.deepEqual(s.show(), ['||a2', '|both|', '||b2']);
+    const r = build();
+    rejectAll(r.edit());
+    assert.deepEqual(r.show(), ['|a1|a2', '|b1|b2', '|c1|c2']);
+    const one = build();
+    rejectSuggestion(one.edit(), 't1');
+    acceptSuggestion(one.edit(), 't2');
+    rejectSuggestion(one.edit(), 't3');
+    acceptSuggestion(one.edit(), 't0');
+    assert.deepEqual(one.show(), ['||a2', '||b2', '||c2']);
+    assert.equal(scanSuggestions(one.editor).length, 0);
+    // A row put in without suggesting is in the suggested columns too.
+    const p = build();
+    p.run(p.edit(), 'insertRow', 0);
+    assert.equal(p.show()[0], '|-t2|+t0|');
+  });
+
+  test(`${name}: the index of suggestions follows columns as they change`, () => {
+    const s = setup(WgEditor, 3, 3);
+    const index = new SuggestionIndex(s.editor, { pacer: NEVER });
+    const same = (what) => {
+      index.update();
+      assert.deepEqual(index.entries, scanSuggestions(s.editor), what);
+      assert.deepEqual([...index.suggestions.values()], [...summarize(index.entries, s.editor).values()], what);
+    };
+    same('at first');
+    s.run(s.sug(), 'insertCol', 1);
+    same('a column went in');
+    s.run(s.sug(), 'insertCol', 1);
+    same('and another');
+    assert.deepEqual(s.say(), ['Add 2 columns']);
+    s.run(s.sug(), 'deleteCol', 0);
+    same('a column was struck');
+    s.run(s.sug(2), 'insertRow', 0);
+    same('a row went in');
+    insertText(s.edit(), 0, 0, 'more ');
+    same('text above');
+    rejectSuggestion(s.edit(), 't0');
+    same('rejected');
+    s.editor.undo();
+    same('undone');
+    acceptAll(s.edit());
+    same('all accepted');
+  });
+
+  test(`${name}: columns that merged cells go through come back as they were`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor, 3, 4);
+    // a1 takes in a2, and b2 takes in b3.
+    s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 1, 1, 0);
+    s.editor.tableMergeCells(s.pos(0, 0), 1, 1, 1, 2, 1, 0);
+    s.editor.clearHistory();
+    const before = s.doc();
+    s.run(s.sug(), 'insertCol', 1);
+    assert.deepEqual(s.show(), ['|a1a2|a3|a4', '|b1|+t0|b2b3|b4', '|c1|+t0|c2|c3|c4']);
+    s.run(s.sug(2), 'deleteCol', 2);
+    assert.deepEqual(s.show()[2], '|c1|+t0|-t1c2|c3|c4');
+    const suggested = s.doc();
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+    s.editor.undo();
+    assert.deepEqual(s.doc(), suggested);
+    acceptAll(s.edit());
+    assert.equal(s.editor.tablesValid(), true);
+    assert.deepEqual(s.show(), ['|a1a2|a3|a4', '|b1||b2b3|b4', '|c1||c3|c4']);
+    // Both columns of a merged cell take it with them.
+    const m = setup(WgEditor, 2, 3);
+    m.editor.tableMergeCells(m.pos(0, 0), 0, 0, 0, 1, 1, 0);
+    m.run(m.sug(), 'deleteCol', 0, 1);
+    assert.deepEqual(m.show(), ['|-t0a1a2|a3', '|-t0b1|-t0b2|b3']);
+    assert.deepEqual(m.say(), ['Remove 2 columns']);
+    acceptAll(m.edit());
+    assert.deepEqual(m.show(), ['|a3', '|b3']);
+  });
+
+  test(`${name}: a cell of a suggested column merged with one beside it takes no other column along`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor);
+    s.run(s.sug(), 'insertCol', 0);
+    // As a peer that knows nothing of suggested columns does it.
+    s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 1, 1, 0);
+    rejectAll(s.edit());
+    assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|c2']);
+    assert.equal(scanSuggestions(s.editor).length, 0);
+    assert.equal(s.editor.tablesValid(), true);
+  });
+
+  test(`${name}: a column change with no cell to mark is made at once and says so`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor, 1, 3);
+    s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 2, 1, 0);
+    const said = [];
+    const ctx = s.sug();
+    ctx.suggest.direct = (what) => said.push(what);
+    s.run(ctx, 'insertCol', 1);
+    assert.equal(s.grid().width, 4);
+    s.run(ctx, 'deleteCol', 1);
+    assert.equal(s.grid().width, 3);
+    assert.deepEqual([said, scanSuggestions(s.editor).length], [['columns', 'columns'], 0]);
   });
 }

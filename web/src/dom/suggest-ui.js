@@ -19,7 +19,7 @@ import { describeFormats } from './format-words.js';
 import { MarginCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
-import { gridOfEntry, gridRow } from './suggest-tables.js';
+import { gridOfEntry, slotsOf } from './suggest-tables.js';
 import { authorColor, givenName, isImported } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
 
@@ -34,8 +34,8 @@ const REMOVED = { image: 'suggest.removeImage', math: 'suggest.removeFormula' };
 // What gets a line of its own whatever else the suggestion does: for one, and
 // for several.
 const LINES = {
-  added: { table: ['suggest.addTable'], row: ['suggest.addRow', 'suggest.addRows'] },
-  removed: { table: ['suggest.removeTable'], row: ['suggest.removeRow', 'suggest.removeRows'] },
+  added: { table: ['suggest.addTable'], row: ['suggest.addRow', 'suggest.addRows'], column: ['suggest.addColumn', 'suggest.addColumns'] },
+  removed: { table: ['suggest.removeTable'], row: ['suggest.removeRow', 'suggest.removeRows'], column: ['suggest.removeColumn', 'suggest.removeColumns'] },
 };
 const SOFT_BREAKS = new RegExp(SOFT_BREAK, 'g');
 
@@ -386,22 +386,22 @@ export class Suggestions {
     return true;
   }
 
-  // Selects the cells of the table rows that `id` is about, if any.
+  // Selects the cells of the table rows or columns that `id` is about, if any.
   _selectLines(id) {
     const { view } = this;
     if (typeof view.editor.tableAt !== 'function') return false;
     let grid = null;
-    let ends = null;
+    let box = null;
     for (const e of this.index.entries) {
-      if (e.type !== 'row' || !e.sugs.some((s) => s.id === id)) continue;
+      if ((e.type !== 'row' && e.type !== 'cell') || !e.sugs.some((s) => s.id === id)) continue;
       const at = gridOfEntry(view.editor, e, grid);
       if (!at || (grid && at.open !== grid.open)) continue;
       grid = at;
-      const row = gridRow(view.editor, grid, e);
-      ends = [ends?.[0] ?? row, row];
+      const slots = slotsOf(view.editor, grid, e);
+      box = box ? [Math.min(box[0], slots[0]), Math.max(box[1], slots[1]), Math.min(box[2], slots[2]), Math.max(box[3], slots[3])] : slots;
     }
     const cellIn = (r, c) => grid.cells.find((x) => x.row <= r && r < x.row + x.rowspan && x.col <= c && c < x.col + x.colspan)?.pos;
-    const [from, to] = ends ? [cellIn(ends[0], 0), cellIn(ends[1], grid.width - 1)] : [];
+    const [from, to] = box ? [cellIn(box[0], box[2]), cellIn(box[1], box[3])] : [];
     if (from === undefined || to === undefined || from === to) return false;
     view.cells.select(from, to);
     view._scrollSelectionIntoView();
