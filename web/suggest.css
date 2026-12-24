@@ -166,6 +166,7 @@
 }
 
 .wg-sug-card.wg-active {
+  border-color: var(--wg-sug-color, #188038);
   box-shadow: 0 2px 8px var(--wg-shadow);
 }
 

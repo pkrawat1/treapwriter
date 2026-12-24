@@ -117,6 +117,13 @@
   border: 1px solid var(--wg-border);
   border-radius: 4px;
   padding: 3px 6px;
+  background: var(--wg-page-bg);
+  color: inherit;
+}
+
+.wg-comments textarea::placeholder {
+  color: var(--wg-text-muted);
+  opacity: 1;
 }
 
 .wg-comment-composer textarea {
