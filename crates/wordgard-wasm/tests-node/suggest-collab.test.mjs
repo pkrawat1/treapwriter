@@ -137,6 +137,7 @@ const TWO_BY_TWO = {
   rejected: ['above', 'T', '|a|b', '|c|d', '', 'below'],
 };
 
+const TABLE_SEEDS = Number(process.env.TABLE_SEEDS ?? 80);
 let ids = 0;
 function ctx(e, author, suggesting) {
   const t = clock++;
@@ -538,6 +539,82 @@ test('whatever people suggest at once, rejecting all of it gives the document fr
     net.sync(`seed ${seed}`);
     rejectAll(edit(net.es[rnd(3)], 9));
     assert.deepEqual(net.sync(`seed ${seed} rejected`), before, `seed ${seed}: ${log.join(' ')}`);
+    assert.equal(scanSuggestions(first).length, 0);
+  }
+});
+
+// Every line outside tables and every row, with its cells and their spans. A
+// row that someone typed in while the one who suggested it took it back stays
+// for that text, as any deleted row does, and stays empty when the text is
+// rejected: such a row has one cell of its own and is left out. A column
+// stays the same way: all but one of its cells are the repair's.
+function linesOf(e) {
+  const out = [];
+  for (const r of fetchRows(e, 0, e.blockCount())) {
+    if (r.kind === 11 || r.kind === 12) out.push([r.kind, r.attrs, []]);
+    else if (r.kind === 13) out.at(-1)[2].push([r.attrs, '']);
+    else if (r.depth) out.at(-1)[2].at(-1)[1] += `${r.text}\n`;
+    else out.push([r.kind, r.attrs, r.text]);
+  }
+  const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text !== '\n') || cells.filter(([attrs]) => !attrs.filler).length !== 1);
+  const rows = left.filter(([kind]) => kind === 12).map(([, , cells]) => cells);
+  const atEnd = (row) => row.at(-1);
+  while (rows.length > 1 && rows.every((row) => atEnd(row)?.[1] === '\n') && rows.filter((row) => !atEnd(row)[0].filler).length === 1) rows.forEach((row) => row.pop());
+  return left;
+}
+
+test('whatever rows and columns people suggest at once, rejecting all of it gives the table from before', () => {
+  for (let seed = 1; seed <= TABLE_SEEDS; seed++) {
+    let state = seed * 7919;
+    const rnd = (n) => {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      return (state >> 8) % n;
+    };
+    const net = peers('above\nbelow', 4, linesOf);
+    const first = net.es[3];
+    const [rows, cols] = [2 + rnd(2), 2 + rnd(3)];
+    insertTableAt(edit(first, 0), end(first, 0), rows, cols);
+    for (let r = rows - 1; r >= 0; r--) for (let c = cols - 1; c >= 0; c--) insertText(edit(first, 0), cellAt(first, r, c), cellAt(first, r, c), `${'abc'[r]}${c}`);
+    if (seed % 3 === 0) first.tableMergeCells(cellAt(first, 0, 0), 0, 0, rnd(2), 1, 0, clock++);
+    const before = net.sync('before');
+    const log = [];
+    for (let step = 0; step < 8; step++) {
+      const who = rnd(3);
+      const e = net.es[who];
+      const c = sug(e, who + 1);
+      const grid = e.tableAt(leaves(e).find((x) => x.depth).start);
+      // A row and a column that come in at once make the repair narrow a
+      // merged cell, whether they are suggested or not.
+      const act = seed % 3 ? rnd(7) : 1 + rnd(6);
+      const op = ['insertRow', 'insertCol', 'deleteRow', 'deleteCol'][act];
+      const [x, y] = [rnd(64), rnd(64)];
+      if (op) {
+        const count = op.endsWith('Row') ? grid.rows.length : grid.width;
+        const n = act < 2 ? x % (count + 1) : x % count;
+        // Merged cells alone in a column change at once.
+        const alone = grid.cells.some((q) => q.col === n && q.colspan === 1);
+        // Two lines that go through one merged cell at the same moment make it
+        // one wider and not two, whether they are suggested or not.
+        const through = act < 2 && grid.cells.some((q) => (act ? q.col < n && n < q.col + q.colspan : q.row < n && n < q.row + q.rowspan));
+        if (!through && (act < 2 || (count > 1 && (act === 2 || alone)))) changeTable(c, op, grid.cells[0].pos, n);
+        log.push(`${who}:${op}:${n}`);
+      } else if (act === 6) {
+        e.undo();
+        log.push(`${who}:undo`);
+      } else {
+        const cell = grid.cells[y % grid.cells.length];
+        insertText(c, cell.pos, cell.pos, 'xyz'.slice(rnd(3)));
+        log.push(`${who}:type:${cell.row},${cell.col}`);
+      }
+      if (rnd(3) === 0) {
+        net.sync(`seed ${seed}: ${log.join(' ')}`);
+        log.push('sync');
+      }
+    }
+    net.sync(`seed ${seed}: ${log.join(' ')}`);
+    rejectAll(edit(net.es[rnd(3)], 9));
+    assert.deepEqual(net.sync(`seed ${seed} rejected`), before, `seed ${seed}: ${log.join(' ')}`);
+    assert.ok(first.tablesValid());
     assert.equal(scanSuggestions(first).length, 0);
   }
 });

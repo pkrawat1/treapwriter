@@ -745,6 +745,13 @@ impl Editor {
                 .map_or(true, |a| a.keys().all(|k| k == attr::FILLER))
     }
 
+    /// Whether a repair put in the CELL at `open`, whatever became of it.
+    fn holds_filler(&self, open: usize) -> bool {
+        self.blocks
+            .attrs_at(open)
+            .is_some_and(|a| a.contains_key(attr::FILLER))
+    }
+
     /// Whether a repair put in the CELL or paragraph at `open` and nobody has
     /// styled it since.
     fn is_filler(&self, open: usize) -> bool {
@@ -1325,8 +1332,19 @@ impl Editor {
     ) -> Option<usize> {
         let open = self.table_open_at(self.doc.snap(table_pos))?;
         let g = self.table_grid(open)?;
+        // A row a peer put in while a column was new to them has no cell of
+        // it, and a repair gave it one at its end instead. The cells after
+        // the gap are not in the columns they were made in, so the other rows
+        // say which columns these are.
+        let ragged: Vec<bool> = g
+            .rows
+            .iter()
+            .map(|r| r.cells.iter().any(|&i| self.holds_filler(g.cells[i].open)))
+            .collect();
+        let listed = || g.cells.iter().filter(|c| opens.contains(&c.open));
+        let told = listed().any(|c| !ragged[c.row]);
         let mut goes = vec![false; g.width];
-        for c in g.cells.iter().filter(|c| opens.contains(&c.open)) {
+        for c in listed().filter(|c| !told || !ragged[c.row]) {
             let end = (c.col + c.colspan).min(g.width);
             goes[c.col.min(end)..end].fill(true);
         }
@@ -1339,34 +1357,49 @@ impl Editor {
         }
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
             let (row, col) = Self::caret_slot(g, table_pos);
+            let under = |c: &TableCell| {
+                let span = c.col..(c.col + c.colspan).min(g.width);
+                span.filter(|&k| goes[k]).count()
+            };
             let mut dels: Vec<(usize, usize)> = Vec::new();
-            for r in &g.rows {
-                let cells = || r.cells.iter().map(|&i| &g.cells[i]);
-                // A row a peer put in while the column was new to them has no
-                // cell of it, and a repair gave it one at its end instead.
-                let mut spare: Vec<&TableCell> = if cells().any(|c| opens.contains(&c.open)) {
-                    Vec::new()
-                } else {
-                    cells()
-                        .filter(|c| c.colspan == 1 && e.is_filler(c.open) && e.cell_is_blank(c))
-                        .collect()
-                };
-                for c in cells() {
-                    let span = c.col..(c.col + c.colspan).min(g.width);
-                    let less = span.filter(|&k| goes[k]).count();
-                    if less == 0 {
-                        continue;
+            for (at, r) in g.rows.iter().enumerate() {
+                let cells: Vec<&TableCell> = r.cells.iter().map(|&i| &g.cells[i]).collect();
+                let mut less: Vec<(&TableCell, usize)> = Vec::new();
+                if ragged[at] {
+                    let above = (0..g.width)
+                        .filter(|&k| goes[k] && g.cell_at(at, k).is_some_and(|c| c.row < at));
+                    let mut need = lost - above.count();
+                    let (own, mut rest): (Vec<&TableCell>, Vec<&TableCell>) =
+                        cells.iter().partition(|c| opens.contains(&c.open));
+                    for c in own {
+                        need = need.saturating_sub(c.colspan);
+                        less.push((c, c.colspan));
                     }
-                    if less < c.colspan {
-                        e.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan - less));
-                    } else {
-                        let out = spare.pop().unwrap_or(c);
-                        dels.push((out.open, out.close + 1));
+                    // Empty cells before any that someone wrote in.
+                    rest.sort_by_key(|c| {
+                        let blank = c.colspan == 1 && e.cell_is_blank(c);
+                        (!blank, !(blank && e.holds_filler(c.open)), under(c) == 0)
+                    });
+                    for c in rest {
+                        let n = c.colspan.min(need);
+                        less.push((c, n));
+                        need -= n;
+                    }
+                } else {
+                    // Only ragged rows have the column when it was taken back
+                    // as someone wrote in it: whole ones keep what they hold.
+                    let goes = |c: &TableCell| told || e.cell_is_blank(c);
+                    less.extend(cells.iter().filter(|c| goes(c)).map(|c| (*c, under(c))));
+                }
+                for (c, n) in less {
+                    if n == c.colspan {
+                        dels.push((c.open, c.close + 1));
+                    } else if n > 0 {
+                        e.t_attr(rec, c.open, attr::COLSPAN, span_value(c.colspan - n));
                     }
                 }
             }
             dels.sort_unstable();
-            dels.dedup();
             for &(from, to) in dels.iter().rev() {
                 e.t_replace(rec, from, to, "", None);
             }
