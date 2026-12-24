@@ -446,6 +446,26 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(leaves(ed), [[P, 'a', null], [H2, 'Head', null], [P, 'b', null]]);
     });
 
+    test('the first of several paragraphs pasted into an empty bullet, heading or quote stays in it', () => {
+      const para = (text) => ({ kind: P, inlines: [{ text, marks: 0 }], attrs: { align: 'center' } });
+      for (const [kind, attrs] of [[BULLET, { indent: '1' }], [ORDERED, null], [TASK, { checked: 'true' }], [2, null], [QUOTE, null]]) {
+        const ed = new WgEditor();
+        ed.load('a\n\nb', 0);
+        ed.setBlockKind(at(ed, 1), at(ed, 1), kind, 1, 0);
+        for (const [key, value] of Object.entries(attrs ?? {})) ed.setBlockAttr(at(ed, 1), at(ed, 1), key, value, 1, 0);
+        if (kind === ORDERED) ed.setBlockAttr(at(ed, 1), at(ed, 1), 'start', '4', 1, 0);
+        pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), [para('one'), para('two'), para('three')]);
+        assert.deepEqual(leaves(ed), [[P, 'a', null], [kind, 'one', attrs], [P, 'two', { align: 'center' }], [P, 'three', { align: 'center' }], [P, 'b', null]]);
+        if (kind === ORDERED) assert.deepEqual(ed.blocks(0, 4).map((b) => b.attrs?.start), [undefined, '4', undefined, undefined]);
+        // What has a kind of its own still brings it.
+        const own = new WgEditor();
+        own.load('', 0);
+        own.setBlockKind(at(own, 0), at(own, 0), kind, 1, 0);
+        pasteIR(ctxFor(own), at(own, 0), at(own, 0), [{ kind: 1, inlines: [{ text: 'title', marks: 0 }] }, para('two')]);
+        assert.deepEqual(leaves(own).map((l) => l[0]), [1, P]);
+      }
+    });
+
     test('a fragment pasted mid-line keeps the line\'s kind', () => {
       const ed = new WgEditor();
       ed.load('Heading', 0);

@@ -870,6 +870,21 @@ for (const { name, WgEditor } of backends) {
       }
     });
 
+    test('the first paragraph of an opened file does not become the heading or bullet the old one began with', () => {
+      for (const kind of [H1, BULLET, QUOTE]) {
+        for (const old of ['', 'old\nmore']) {
+          for (const lines of ['one', 'one\n\ntwo']) {
+            const ed = new WgEditor();
+            ed.load(old, 0);
+            ed.setBlockKind(0, 0, kind, 1, 0);
+            ed.setBlockAttr(0, 0, 'align', 'center', 1, 0);
+            importIR(viewFor(ed), importTextToIR('n.md', lines, parseHtml), { replace: true });
+            assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => [b.kind, b.text, b.attrs ?? {}]), lines.split('\n\n').map((t) => [P, t, {}]), `${kind} ${old}`);
+          }
+        }
+      }
+    });
+
     test('html import keeps structure; table-first documents are replaced, not flattened', () => {
       const ed = new WgEditor();
       ed.load('x', 0);

@@ -2,7 +2,7 @@
 // touches the DOM, so the node tests run it on both backends.
 import { rangeToClipIR, withComments, pasteIR } from '../clipboard-paste.js';
 import { parseClipboardHtml } from '../clipboard-parse.js';
-import { parseImageText } from '../clipboard-ir.js';
+import { PARAGRAPH, parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
@@ -129,6 +129,16 @@ function clearDocument(ctx) {
   const { from, to } = textBounds(index);
   if (to > from) deleteRange(ctx, from, to);
   setBlockSugs(ctx, index.firstLeaf().start, {});
+  makePlain(ctx);
+}
+
+// What a file begins with goes into the line that is left, and a paragraph
+// takes over the bullet or heading of an empty line it is pasted into.
+function makePlain({ editor, index, author, now }) {
+  const at = index.firstLeaf().start;
+  const { kind, attrs } = editor.blocks(0, 1)[0];
+  if (kind !== PARAGRAPH) editor.setBlockKind(at, at, PARAGRAPH, author, now());
+  for (const key of Object.keys(attrs ?? {})) editor.setBlockAttr(at, at, key, null, author, now());
 }
 
 function isBlankDocument(index) {
@@ -147,6 +157,7 @@ export function importIR(view, ir, { replace = false } = {}) {
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
     let caret = null;
     view.applyUntracked((_editor, ctx) => {
+      makePlain(ctx);
       const at = textBounds(ctx.index).from;
       caret = pasteIR(ctx, at, at, ir);
     });
