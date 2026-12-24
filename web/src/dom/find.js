@@ -426,7 +426,7 @@ export class FindBar {
         if (this.view) this._onDocChange();
       });
     }
-    return struckRanges(index.entries);
+    return struckRanges(this.view.editor, index.entries);
   }
 
   _runSearch({ reveal = false } = {}) {
@@ -547,7 +547,7 @@ export class FindBar {
     const template = this.replaceInput.value;
     const t0 = performance.now();
     const struck = this._suggested.update() ? this._suggested.entries : scanSuggestions(view.editor);
-    const res = drain(searchGen(new Snapshot(view.editor, struckRanges(struck)), compiled, { limit: Infinity, template }));
+    const res = drain(searchGen(new Snapshot(view.editor, struckRanges(view.editor, struck)), compiled, { limit: Infinity, template }));
     const n = res.starts.length;
     if (!n) return 0;
     const focused = this.doc.activeElement;

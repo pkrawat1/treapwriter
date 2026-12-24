@@ -7,8 +7,10 @@ import { ModelIndex, fetchRows, runsFromSpans, TABLE, ROW, CELL } from '../src/d
 import { insertText, insertTableAt, deleteRange } from '../src/dom/commands.js';
 import { changeTable } from '../src/dom/table-commands.js';
 import {
-  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, parseSuggestion,
+  acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, parseSuggestion, struckRanges, rejectedCopy,
 } from '../src/dom/suggest.js';
+import { rangeToClipIR, readCopy } from '../src/clipboard-paste.js';
+import { irToClipboardHtml } from '../src/clipboard-html.js';
 import { describeSuggestion } from '../src/dom/suggest-ui.js';
 import { NEVER } from '../src/dom/sliced.js';
 
@@ -441,6 +443,31 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(m.show(), ['|a3', '|b3']);
   });
 
+  test(`${name}: a column whose only cell is in a suggested row goes with either`, { skip: !merges && 'no merges here' }, () => {
+    const build = () => {
+      const s = setup(WgEditor, 2, 3);
+      s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 1, 1, 0);
+      s.editor.clearHistory();
+      const before = s.doc();
+      s.run(s.sug(1), 'insertRow', 2);
+      s.run(s.sug(2), 'insertCol', 1);
+      assert.deepEqual(s.show(), ['|a1a2b1b2|a3', '|b3', '+t0||+t1||']);
+      return { ...s, before };
+    };
+    const all = build();
+    rejectAll(all.edit());
+    assert.deepEqual(all.doc(), all.before);
+    const row = build();
+    rejectSuggestion(row.edit(), 't0');
+    assert.deepEqual(row.doc(), row.before);
+    const own = build();
+    own.run(own.sug(1), 'deleteRow', 2);
+    assert.deepEqual(own.doc(), own.before);
+    const col = build();
+    rejectSuggestion(col.edit(), 't1');
+    assert.deepEqual(col.show(), ['|a1a2b1b2|a3', '|b3', '+t0|||']);
+  });
+
   test(`${name}: a cell of a suggested column merged with one beside it takes no other column along`, { skip: !merges && 'no merges here' }, () => {
     const s = setup(WgEditor);
     s.run(s.sug(), 'insertCol', 0);
@@ -463,6 +490,47 @@ for (const { name, WgEditor } of backends) {
     s.run(ctx, 'deleteCol', 1);
     assert.equal(s.grid().width, 3);
     assert.deepEqual([said, scanSuggestions(s.editor).length], [['columns', 'columns'], 0]);
+  });
+
+  test(`${name}: what is struck in a table is neither counted, found nor copied`, () => {
+    const s = setup(WgEditor, 4, 3);
+    s.run(s.sug(), 'deleteRow', 1);
+    s.run(s.sug(2), 'deleteCol', 0);
+    s.run(s.sug(), 'insertRow', 4);
+    const at = s.pos(2, 1);
+    deleteRange(s.sug(), at, at + 1);
+    const struck = () => struckRanges(s.editor, scanSuggestions(s.editor)).map(([a, b]) => s.editor.text(a, b));
+    assert.deepEqual(struck(), ['a1', 'b1', 'b2', 'b3', 'c1', 'c', 'd1']);
+    const [from] = struckRanges(s.editor, scanSuggestions(s.editor), s.pos(1, 0) + 1);
+    assert.equal(from[0], s.pos(1, 0) + 1, 'clipped to where it is asked for');
+    const copied = readCopy(() => rangeToClipIR(s.index, 0, s.editor.len()));
+    const texts = (ir) => ir.find((b) => b.table).table.rows.map((row) => row.map((c) => c.blocks.map((b) => b.inlines.map((r) => r.text).join('')).join('/')));
+    assert.deepEqual(texts(copied), [['a2', 'a3'], ['2', 'c3'], ['d2', 'd3'], ['', '']]);
+    assert.doesNotMatch(irToClipboardHtml(copied), /data-wg-(ins|del|sug)/);
+    // Only what is struck: that is what was asked for.
+    const row = readCopy(() => rangeToClipIR(s.index, s.pos(1, 0), s.pos(1, 2) + 2));
+    assert.deepEqual(texts(row), [['b1', 'b2', 'b3']]);
+    s.run(s.sug(), 'deleteTable', 0);
+    assert.equal(struck().join(''), 'a1a2a3b1b2b3c1c2c3d1d2d3');
+    assert.deepEqual(readCopy(() => rangeToClipIR(s.index, 0, s.editor.len())).map((b) => Boolean(b.table)), [false, false, false]);
+    // Without its suggestions, as a format with no word for them has it.
+    assert.deepEqual(rejectedCopy(s.editor).text(0, 1e9).match(/[a-d][1-3]/g).join(''), 'a1a2a3b1b2b3c1c2c3d1d2d3');
+  });
+
+  test(`${name}: a copy without the struck rows and columns of merged cells is a whole table`, { skip: !merges && 'no merges here' }, () => {
+    const s = setup(WgEditor, 4, 4);
+    s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 1, 1, 0);
+    s.editor.tableMergeCells(s.pos(0, 0), 2, 2, 3, 3, 1, 0);
+    s.run(s.sug(), 'deleteRow', 0);
+    s.run(s.sug(), 'deleteCol', 3);
+    s.run(s.sug(), 'deleteCol', 1);
+    const copied = readCopy(() => rangeToClipIR(s.index, 0, s.editor.len()));
+    acceptAll(s.edit());
+    assert.deepEqual(copied, rangeToClipIR(s.index, 0, s.editor.len()), 'as if it were accepted');
+    // A row whose merged cell goes on below stays in the count.
+    s.editor.undo();
+    const struck = struckRanges(s.editor, scanSuggestions(s.editor)).map(([a, b]) => s.editor.text(a, b));
+    assert.ok(!struck.some((x) => x.includes('a1')));
   });
 
   test(`${name}: whatever three people suggest in a table, rejecting it all gives back the start and accepting it all what was meant`, () => {

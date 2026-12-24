@@ -36,7 +36,7 @@ import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 import * as commands from './commands.js';
 import { blockChanges, carryRecords, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
-import { columnsOf, gridOfEntry, resolveTable } from './suggest-tables.js';
+import { columnsOf, gridOfEntry, resolveTable, struckCells } from './suggest-tables.js';
 
 const caretAt = (pos) => ({ anchor: pos, head: pos });
 const endOf = (row) => row.start + row.len;
@@ -1255,21 +1255,24 @@ export function suggestionIndexFor(editor) {
   return index;
 }
 
-// The stretches of [from, to) that are suggested for deletion, in order, as
-// [from, to] pairs.
-export function struckRanges(entries, from = 0, to = Infinity) {
-  const out = [];
+// The stretches of [from, to) of `editor`'s text that are suggested for
+// deletion, in order, as [from, to] pairs: struck text, and all that is in a
+// struck table, row or column.
+export function struckRanges(editor, entries, from = 0, to = Infinity) {
+  const struck = struckCells(editor, entries);
   for (const e of entries) {
     if (e.end <= from) continue;
     if (e.start >= to) break;
-    for (const r of e.runs) {
-      const a = Math.max(from, r.from);
-      const b = Math.min(to, r.to);
-      if (!r.del || b <= a) continue;
-      const last = out[out.length - 1];
-      if (last && last[1] === a) last[1] = b;
-      else out.push([a, b]);
-    }
+    for (const r of e.runs) if (r.del) struck.push([r.from, r.to]);
+  }
+  const out = [];
+  for (const range of struck.sort((x, y) => x[0] - y[0] || y[1] - x[1])) {
+    const last = out[out.length - 1];
+    const a = Math.max(from, range[0], last ? last[1] : 0);
+    const b = Math.min(to, range[1]);
+    if (b <= a) continue;
+    if (last && last[1] === a) last[1] = b;
+    else out.push([a, b]);
   }
   return out;
 }

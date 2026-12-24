@@ -303,6 +303,12 @@ function quoteHtml(blocks, i) {
   return { html: `<blockquote>${inner}</blockquote>`, next: i };
 }
 
+// What is suggested about a row, or about a column on each of its cells, for
+// a re-import: HTML lets no <ins> or <del> around either.
+function lineMarks(sug) {
+  return ['ins', 'del'].map((op) => (suggestionValid(sug?.[op]) ? ` data-wg-${op}="${escapeAttr(sug[op])}"` : '')).join('');
+}
+
 function tableHtml(table) {
   const widths = typeof table.colwidths === 'string' ? table.colwidths.split(',').map(Number) : null;
   const rtl = table.dir === 'rtl';
@@ -317,7 +323,7 @@ function tableHtml(table) {
   table.rows.forEach((row, r) => {
     const head = table.headerrow === true && r === 0;
     if (thead && r === 1) out += '<tbody>';
-    out += '<tr>';
+    out += `<tr${lineMarks(table.rowSug?.[r])}>`;
     for (const cell of row) {
       if (cell.covered) continue;
       // Only the columns go from right to left; a block that does says so.
@@ -329,7 +335,7 @@ function tableHtml(table) {
       const inner = cell.blocks.length ? blocksHtml(cell.blocks) : '<p><br></p>';
       const tag = head ? 'th scope="col"' : 'td';
       const style = `border:1px solid #999;padding:4px 6px;vertical-align:top${head ? ';text-align:left' : ''}`;
-      out += `<${tag}${span} style="${style}"${blockOpenHtml(cell.attrs)}>${inner}</${head ? 'th' : 'td'}>`;
+      out += `<${tag}${span} style="${style}"${blockOpenHtml(cell.attrs)}${lineMarks(cell.sug)}>${inner}</${head ? 'th' : 'td'}>`;
     }
     out += '</tr>';
     if (thead && r === 0) out += '</thead>';

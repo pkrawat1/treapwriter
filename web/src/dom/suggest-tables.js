@@ -16,7 +16,7 @@ import { mint, parseSuggestion, takeBreakAfterTable } from './suggest.js';
 
 // The blocks a grid is made of, each { index, attrs }: the table, its rows
 // and its cells, in the order `grid` has them.
-function tableParts(editor, grid) {
+export function tableParts(editor, grid) {
   const last = grid.cells[grid.cells.length - 1]?.index ?? grid.index;
   const blocks = editor.blocks(grid.index, Math.max(last, editor.blockAt(grid.close)) + 1);
   const cellAt = new Map(grid.cells.map((c, i) => [c.index, i]));
@@ -114,7 +114,10 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
     return strikeLines(ctx, from, to, pos, {
       mine: (r) => inOwn || own(ctx, parts.rows[r].attrs, 'ins'),
       strike: (r) => !parseSuggestion(parts.rows[r].attrs.del) && setPart(ctx, parts.rows[r], 'del', V),
-      remove: (r) => plain(op, r),
+      remove: (r) => {
+        dropOnlyThere(ctx, grid.open, r);
+        return plain(op, r);
+      },
     });
   }
   if (op !== 'deleteCol') return null;
@@ -163,33 +166,67 @@ export function carryColumns(ctx, open, r) {
 
 const openOf = (editor, entry) => (blockModelOf(editor) === 'sentinel' ? entry.start - 1 : entry.start);
 
-const opens = new WeakMap();
-function hasPart(grid, open) {
-  if (!opens.has(grid)) opens.set(grid, new Set([...grid.rows, ...grid.cells].map((part) => part.open)));
-  return opens.get(grid).has(open);
+// The slots [top, bottom, left, right] of each part of a grid, by where it
+// opens. In the mock a table, its first row and that row's first cell open at
+// one place, so each sort has its own.
+const slots = new WeakMap();
+function slotsIn(grid) {
+  let of = slots.get(grid);
+  if (!of) {
+    const all = [0, grid.rows.length - 1, 0, grid.width - 1];
+    of = {
+      table: new Map([[grid.open, all]]),
+      row: new Map(grid.rows.map((row, r) => [row.open, [r, r, 0, grid.width - 1]])),
+      cell: new Map(grid.cells.map((c) => [c.open, [c.row, c.row + c.rowspan - 1, c.col, c.col + c.colspan - 1]])),
+    };
+    slots.set(grid, of);
+  }
+  return of;
 }
 
-// The table a 'row' or 'cell' entry of a SuggestionIndex is in, as its grid.
+// The table a 'table', 'row' or 'cell' entry of a SuggestionIndex is of, as
+// its grid.
 // The entries of one table come one after the other, so `was`, the one found
 // for another of them, mostly has it.
 export function gridOfEntry(editor, entry, was = null) {
   const open = openOf(editor, entry);
-  if (was && open >= was.open && open < was.close && hasPart(was, open)) return was;
-  const grid = editor.tableAt(open);
-  return grid && hasPart(grid, open) ? grid : null;
+  if (was && slotsIn(was)[entry.type].has(open)) return was;
+  // Right before a table is outside it.
+  const grid = editor.tableAt(entry.type === 'table' ? entry.start : open);
+  return grid && slotsIn(grid)[entry.type].has(open) ? grid : null;
 }
 
-// The slots [top, bottom, left, right] of `grid` that a 'row' or 'cell' entry
-// takes up.
-export function slotsOf(editor, grid, entry) {
-  const open = openOf(editor, entry);
-  if (entry.type === 'row') {
-    const r = grid.rows.findIndex((row) => row.open === open);
-    return [r, r, 0, grid.width - 1];
+// The text of the cells that go with what `entries` strike, as [from, to]
+// pairs. A cell that goes on past the struck rows stays.
+export function struckCells(editor, entries) {
+  const out = [];
+  const tables = new Map();
+  // The last line of a cell has an end of its own before the cell's.
+  const past = blockModelOf(editor) === 'sentinel' ? 1 : 0;
+  let grid = null;
+  for (const e of entries) {
+    if (!inTable.has(e.type) || !e.sugs.some((s) => s.op === 'del')) continue;
+    grid = gridOfEntry(editor, e, grid);
+    if (!grid) continue;
+    if (!tables.has(grid.open)) tables.set(grid.open, { grid, rows: new Set(), cells: new Set() });
+    const { rows, cells } = tables.get(grid.open);
+    const [top, bottom, left] = slotsOf(editor, grid, e);
+    if (e.type === 'cell') cells.add(`${top},${left}`);
+    else for (let r = top; r <= bottom; r++) rows.add(r);
   }
-  const cell = grid.cells.find((c) => c.open === open);
-  return [cell.row, cell.row + cell.rowspan - 1, cell.col, cell.col + cell.colspan - 1];
+  for (const { grid: g, rows, cells } of tables.values()) {
+    for (const c of g.cells) {
+      const goes = Array.from({ length: c.rowspan }, (_, k) => rows.has(c.row + k)).every(Boolean);
+      if (goes || cells.has(`${c.row},${c.col}`)) out.push([c.pos, c.close - past]);
+    }
+  }
+  return out;
 }
+
+const inTable = new Set(['table', 'row', 'cell']);
+
+// The slots [top, bottom, left, right] of `grid` that such an entry takes up.
+export const slotsOf = (editor, grid, entry) => slotsIn(grid)[entry.type].get(openOf(editor, entry));
 
 // How many columns the cells `entries` make up.
 export function columnsOf(editor, entries) {
@@ -217,6 +254,20 @@ function wholeColumns(cells, marked) {
   });
 }
 
+const columnsUnder = (cell) => Array.from({ length: cell.colspan }, (_, k) => cell.col + k);
+
+// Before row `r` goes, takes out the suggested columns that merged cells go
+// through in every other row. They would be left with nothing to see or to
+// answer.
+function dropOnlyThere(ctx, open, r) {
+  const { cells } = partsAt(ctx.editor, open);
+  const alone = cells.filter((cell) => cell.colspan === 1);
+  const only = alone.filter((cell) => cell.row === r && cell.rowspan === 1 && cell.attrs.ins && !alone.some((x) => x.col === cell.col && x !== cell));
+  const width = Math.max(...cells.map((cell) => cell.col + cell.colspan));
+  if (!only.length || only.length === width) return;
+  ctx.editor.tableDeleteCells(open, only.map((cell) => cell.open), ctx.author, ctx.now());
+}
+
 // Answers what is suggested about the rows and columns of the table that
 // opens at `open` where `hit` says so (see resolveSuggestions).
 export function resolveTable(ctx, open, hit, accept) {
@@ -225,19 +276,25 @@ export function resolveTable(ctx, open, hit, accept) {
   const hitOp = (part, op) => Boolean(hit(parseSuggestion(part.attrs[op])));
   const grid = editor.tableAt(open);
   if (!grid) return;
-  const { rows } = tableParts(editor, grid);
-  for (let r = rows.length - 1; r >= 0; r--) {
-    if (hitOp(rows[r], goes)) editor.tableDeleteRow(grid.open, r, author, ctx.now());
-    else if (hitOp(rows[r], stays)) setPart(ctx, rows[r], stays, null);
-  }
-  // Without rows the table is gone too.
-  if (rows.every((row) => hitOp(row, goes))) return;
-  const { cells } = partsAt(editor, open);
-  const marked = cells.filter((cell) => hitOp(cell, goes));
-  const out = wholeColumns(cells, marked);
+  const { rows, cells } = tableParts(editor, grid);
+  // Columns first: the only cell that says something of one can be in a row
+  // that goes.
+  const out = wholeColumns(cells, cells.filter((cell) => hitOp(cell, goes)));
   for (const cell of cells) {
     if (out.includes(cell)) continue;
     for (const op of [goes, stays]) if (hitOp(cell, op)) setPart(ctx, cell, op, null);
   }
-  if (out.length) editor.tableDeleteCells(grid.open, out.map((cell) => cell.open), author, ctx.now());
+  if (out.length) editor.tableDeleteCells(open, out.map((cell) => cell.open), author, ctx.now());
+  // Without columns the table is gone too.
+  if (new Set(out.flatMap(columnsUnder)).size === grid.width) return;
+  if (!rows.some((row) => hitOp(row, goes) || hitOp(row, stays))) return;
+  const left = partsAt(editor, open);
+  const marked = new Set(left.cells.filter((cell) => cell.attrs.ins).map((cell) => cell.row));
+  // Last first, so what was read of the rows before stays true.
+  for (let r = rows.length - 1; r >= 0; r--) {
+    if (hitOp(rows[r], goes)) {
+      if (marked.has(r)) dropOnlyThere(ctx, open, r);
+      editor.tableDeleteRow(open, r, author, ctx.now());
+    } else if (hitOp(rows[r], stays)) setPart(ctx, left.rows[r], stays, null);
+  }
 }

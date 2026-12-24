@@ -432,13 +432,13 @@ class Importer {
   }
 
   // The suggestion the tracked change `el` is, or null where it is part of a
-  // table its author added or removed. Word tracks each run on its own: what
+  // table, row or column its author added or removed. Word tracks each run on its own: what
   // one person did at one time and place is one suggestion here, and so are
   // the two ends of a move.
   _suggestion(el) {
     const op = CHANGES[el.name];
     const author = this._author(el.attrs.author ?? '');
-    if (this.within[op] === author) return null;
+    if (this.within[op]?.includes(author)) return null;
     const by = this._by(el, author);
     let id = this.change?.by === by ? this.change.id : newSuggestionId();
     if (this.move !== null && el.name.startsWith('move')) {
@@ -895,11 +895,13 @@ class Importer {
       }
     };
     gather(tbl);
-    const sug = this._tableChanges(rows);
-    const outer = this.within;
-    this.within = Object.fromEntries(Object.entries(sug).map(([op, value]) => [op, Number(value.split(':')[1])]));
     if (rows.length > MAX_TABLE_ROWS) this.skip('tableRows', rows.length - MAX_TABLE_ROWS);
     rows.length = Math.min(rows.length, MAX_TABLE_ROWS);
+    const outer = this.within;
+    const { sug, rowSug } = this._rowChanges(rows);
+    this._inside(sug);
+    const ofTable = this.within;
+    const cellSug = this._columnChanges(rows);
 
     const grid = rows.map(() => []);
     // By column, the merged cell that still reaches down: { cell, c, cs, rs }.
@@ -907,7 +909,12 @@ class Importer {
     rows.forEach((tr, r) => {
       const now = [];
       let c = Math.min(MAX_TABLE_COLS, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
+      this.within = ofTable;
+      this._inside(rowSug[r]);
+      const ofRow = this.within;
       for (const tc of cellsOf(tr)) {
+        this.within = ofRow;
+        this._inside(cellSug.get(tc));
         if (c >= MAX_TABLE_COLS) {
           this.skip('tableColumns');
           break;
@@ -922,6 +929,7 @@ class Importer {
           now[c] = over;
         } else {
           const cell = { blocks: this._cell(tc) };
+          if (cellSug.has(tc)) cell.sug = cellSug.get(tc);
           grid[r][c] = cell;
           for (let k = 1; k < cs; k++) grid[r][c + k] = { blocks: [], covered: true };
           const span = { cell, cs, rs: 1 };
@@ -944,28 +952,83 @@ class Importer {
     if (isOn(child(tbl, 'tblPr'), 'bidiVisual')) table.dir = 'rtl';
     const widths = this._colWidths(tbl, cols);
     if (widths) table.colwidths = widths;
-    if (Object.keys(sug).length) table.sug = sug;
+    if (sug) table.sug = sug;
+    if (rowSug.some(Boolean)) table.rowSug = rowSug;
     this._put({ kind: TABLE, inlines: [], table }, flow);
   }
 
-  // Word tracks a table row by row. What is said of every row is suggested
-  // about the table; a change to some of them is accepted.
-  _tableChanges(rows) {
-    const sug = {};
+  // From here on in the document is inside what `sug` adds or removes.
+  _inside(sug) {
+    const within = { ...this.within };
+    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), Number(value.split(':')[1])];
+    this.within = within;
+  }
+
+  // Word tracks a table row by row: { sug, rowSug }, the suggestions about
+  // the table, which are those that one person made about every row, and those
+  // about each row.
+  _rowChanges(rows) {
+    let sug = null;
+    const rowSug = rows.map(() => null);
     for (const op of ['ins', 'del']) {
       const changed = rows.map((tr) => this._changeIn(child(tr, 'trPr'), op));
-      const n = changed.filter(Boolean).length;
-      if (!n) continue;
-      const value = n === rows.length ? this._suggestion(changed[0]) : null;
-      if (value) {
-        sug[op] = value;
+      this.change = null;
+      if (changed.every(Boolean) && new Set(changed.map((el) => el.attrs.author)).size === 1) {
+        const value = this._suggestion(changed[0]);
+        if (value) sug = { ...sug, [op]: value };
         continue;
       }
-      if (n === rows.length) continue;
-      this.skip('changes', n);
-      if (op === 'del') rows.splice(0, rows.length, ...rows.filter((_, i) => !changed[i]));
+      changed.forEach((el, r) => {
+        const value = el ? this._suggestion(el) : null;
+        // Rows apart from each other are suggestions apart.
+        if (!el) this.change = null;
+        if (value) rowSug[r] = { ...rowSug[r], [op]: value };
+      });
     }
-    return sug;
+    this.change = null;
+    return { sug, rowSug };
+  }
+
+  // Word tracks a column cell by cell: the suggestions about each w:tc of a
+  // column that came in or would go whole. Cells of their own, which moved the
+  // rest of their row, are no change this editor has: they are as if accepted,
+  // but for the text of those that would go, which is struck.
+  _columnChanges(rows) {
+    const cells = [];
+    for (const tr of rows) {
+      let c = twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0;
+      for (const tc of cellsOf(tr)) {
+        const tcPr = child(tc, 'tcPr');
+        const cs = Math.max(1, twips(valOf(tcPr, 'gridSpan')) ?? 1);
+        cells.push({ tc, tr, c, cs, ins: child(tcPr, 'cellIns'), del: child(tcPr, 'cellDel') });
+        c += cs;
+      }
+    }
+    const out = new Map();
+    for (const op of ['ins', 'del']) {
+      const marked = cells.filter((x) => x[op]);
+      if (!marked.length) continue;
+      const whole = new Map();
+      this.change = null;
+      for (let c = 0; c < MAX_TABLE_COLS; c++) {
+        const alone = cells.filter((x) => x.c === c && x.cs === 1);
+        // A row that came in later says nothing of the column.
+        const rest = alone.filter((x) => !x[op] && !this._changeIn(child(x.tr, 'trPr'), 'ins'));
+        const first = marked.find((x) => x.c <= c && c < x.c + x.cs);
+        const value = first && !rest.length ? this._suggestion({ name: op, attrs: first[op].attrs }) : null;
+        if (value) whole.set(c, value);
+        else this.change = null;
+      }
+      let left = 0;
+      for (const x of marked) {
+        const own = Array.from({ length: x.cs }, (_, k) => whole.get(x.c + k));
+        if (own.every(Boolean)) out.set(x.tc, { ...out.get(x.tc), [op]: own[0] });
+        else if (!this.within[op]?.length) left++;
+      }
+      if (left) this.skip('changes', left);
+    }
+    this.change = null;
+    return out;
   }
 
   _cell(tc) {

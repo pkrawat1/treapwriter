@@ -837,6 +837,14 @@ class Walker {
     this.flush();
   }
 
+  // What this editor wrote of the suggestions about a row or a cell (see
+  // lineMarks in clipboard-html.js), or null.
+  lineSug(node) {
+    if (this.foreign) return null;
+    const found = ['ins', 'del'].map((op) => [op, attr(node, `data-wg-${op}`)]).filter(([, value]) => value && suggestionValid(value));
+    return found.length ? Object.fromEntries(found) : null;
+  }
+
   table(node, ctx) {
     this.flush();
     for (const c of childrenOf(node)) {
@@ -879,6 +887,8 @@ class Walker {
         if (rs > 1) attrs.rowspan = String(rs);
         Object.assign(attrs, openAttrsOf(td));
         if (Object.keys(attrs).length) cell.attrs = attrs;
+        const sug = this.lineSug(td);
+        if (sug) cell.sug = sug;
         for (let dr = 0; dr < rs; dr++) {
           grid[r + dr] = grid[r + dr] ?? [];
           for (let dc = 0; dc < cs; dc++) grid[r + dr][c + dc] = dr || dc ? { blocks: [], covered: true } : cell;
@@ -901,6 +911,8 @@ class Walker {
     const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
     if (widths) table.colwidths = widths;
     if (ctx.blockSug) table.sug = ctx.blockSug;
+    const rowSug = rows.map((_, r) => this.lineSug(trs[r]));
+    if (rowSug.some(Boolean)) table.rowSug = rowSug;
     this.add({ kind: TABLE, inlines: [], table });
   }
 }

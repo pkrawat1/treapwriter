@@ -740,7 +740,7 @@ for (const { name, WgEditor } of backends) {
     const s = setup(WgEditor, 'one alpha two alphXa\nend');
     s.editor.setMarkAttr(s.at(0, 4), s.at(0, 9), 'del', V('a'), 2, 0);
     s.editor.setMarkAttr(s.at(0, 18), s.at(0, 19), 'del', V('b'), 2, 0);
-    const search = (query, opts) => drain(searchGen(new Snapshot(s.editor, struckRanges(scanSuggestions(s.editor))), compileQuery(query, opts), { template: '<$&>' }));
+    const search = (query, opts) => drain(searchGen(new Snapshot(s.editor, struckRanges(s.editor, scanSuggestions(s.editor))), compileQuery(query, opts), { template: '<$&>' }));
     const res = search('alpha');
     assert.deepEqual([res.starts, res.ends], [[s.at(0, 14)], [s.end(0)]]);
     assert.deepEqual(search('one  two').starts, [s.at(0)]);
@@ -952,9 +952,9 @@ for (const { name, WgEditor } of backends) {
   test(`${name}: the stretches that are struck are known for the word count`, () => {
     const s = suggested();
     const entries = scanSuggestions(s.editor);
-    assert.deepEqual(struckRanges(entries), [[s.at(0, 6), s.at(0, 11)]]);
-    assert.deepEqual(struckRanges(entries, s.at(0, 8), s.at(0, 9)), [[s.at(0, 8), s.at(0, 9)]]);
-    assert.deepEqual(struckRanges(entries, s.at(1), Infinity), []);
+    assert.deepEqual(struckRanges(s.editor, entries), [[s.at(0, 6), s.at(0, 11)]]);
+    assert.deepEqual(struckRanges(s.editor, entries, s.at(0, 8), s.at(0, 9)), [[s.at(0, 8), s.at(0, 9)]]);
+    assert.deepEqual(struckRanges(s.editor, entries, s.at(1), Infinity), []);
   });
 }
 

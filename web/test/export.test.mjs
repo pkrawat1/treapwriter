@@ -605,7 +605,7 @@ describe('docx reader', () => {
   test('tracked changes come in as suggestions, and what cannot is accepted and said', async () => {
     const { ir, skipped } = await docxToIR(fixture('word-tracked-changes.docx'));
     assert.deepEqual(ir.map((b) => (b.table ? b.table.rows.map((r) => r.map((c) => c.blocks.map(words))) : words(b))), [
-      'Kept added removed end.', 'Joined ', 'to this.', 'Restyled', [[['stays']]], 'Last',
+      'Kept added removed end.', 'Joined ', 'to this.', 'Restyled', [[['stays']], [[]]], 'Last',
     ]);
     const { ins } = ir[0].inlines[1].attrs;
     assert.ok(suggestionValid(ins));
@@ -616,7 +616,9 @@ describe('docx reader', () => {
     assert.equal(ir[3].inlines[0].marks, ITALIC, 'the run as it is now, not as it was');
     assert.match(ir[3].inlines[0].attrs['was-italic'], /^[^:]+:\d+:[0-9a-z]+$/, 'which it was not');
     // One row of a table.
-    assert.deepEqual([...skipped], [['changes', 1]]);
+    const { sug, rowSug } = ir[4].table;
+    assert.deepEqual([sug, rowSug[0], rowSug[1].del.split(':').slice(1)], [undefined, null, ins.split(':').slice(1)]);
+    assert.equal(skipped.size, 0);
   });
 
   // The words each thread is on, by the comment it starts with.
@@ -1104,6 +1106,59 @@ for (const { name, WgEditor } of backends) {
       assert.equal(ids.size, 14);
     });
 
+    test('suggested rows and columns come back from an HTML and from a Word file', async () => {
+      const at = (n) => 1767225600000 + n * 60000;
+      const V = (n, author = 1) => `s${n}:${author}:${at(n).toString(36)}`;
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      const cell = (text, sug) => ({ blocks: [blk(P, text)], ...(sug && { sug }) });
+      const [added, struck] = [{ ins: V(1) }, { del: V(2, 2) }];
+      const doc = [
+        blk(P, 'above'),
+        {
+          kind: TABLE,
+          inlines: [],
+          table: {
+            rows: [
+              [cell('a1'), cell('a2', added), cell('a3', added), cell('a4', struck)],
+              [cell('b1'), cell('b2', added), cell('b3', added), cell('b4', struck)],
+              [cell('c1'), cell('c2', added), cell('c3', added), cell('c4', struck)],
+              [cell('d1'), cell('d2', added), cell('d3', added), cell('d4', struck)],
+            ],
+            rowSug: [null, { ins: V(3, 2) }, { ins: V(3, 2), del: V(4) }, { del: V(5, 2) }],
+          },
+        },
+        blk(P, 'below'),
+      ];
+      importIR(viewFor(ed), doc, { replace: true });
+      const exported = () => documentIR(new ModelIndex(ed), { suggestions: 'keep' });
+      const said = (ir) => {
+        const { table } = ir[1];
+        return [table.rowSug ?? null, table.rows.map((row) => row.map((c) => [c.blocks.map(words), c.sug ?? null]))];
+      };
+      assert.deepEqual(said(exported()), said(doc));
+      importIR(viewFor(ed), importTextToIR('a.html', irToHtmlDocument(exported()), parseHtml), { replace: true });
+      assert.deepEqual(said(exported()), said(doc));
+
+      const docx = irToDocx(exported(), { authorName: (id) => `Author ${id}` });
+      const { ir, skipped } = await docxToIR(docx);
+      assert.equal(skipped.size, 0);
+      importIR(viewFor(ed), ir, { replace: true });
+      const ids = new Map();
+      const back = JSON.parse(JSON.stringify(said(exported())), (_, v) => {
+        if (typeof v !== 'string' || !suggestionValid(v)) return v;
+        const [id, author, time] = v.split(':');
+        if (!ids.has(id)) ids.set(id, `s${(parseInt(time, 36) - at(0)) / 60000}`);
+        return [ids.get(id), author, time].join(':');
+      });
+      assert.deepEqual(back, said(doc));
+      assert.equal(ids.size, 5);
+      // A page someone else wrote says nothing about suggestions here.
+      const page = `<table><tr data-wg-ins="${V(1)}"><td data-wg-del="${V(2)}">x</td></tr></table>`;
+      const { table } = importTextToIR('b.html', page, parseHtml).find((b) => b.table);
+      assert.deepEqual([table.rowSug, table.rows[0][0].sug], [undefined, undefined]);
+    });
+
     test('comments, formulas, suggested text and suggested formats in the same places all come back from a Word file', async () => {
       const T = Date.parse('2026-01-01T00:00:00Z');
       const V = (n, author = 1) => `s${n}:${author}:${(T + n * 60000).toString(36)}`;
@@ -1235,6 +1290,8 @@ for (const { name, WgEditor } of backends) {
       const mark = (op) => (op ? `<w:${op} ${by}/>` : '');
       const p = (x, op) => `<w:p><w:pPr><w:rPr>${mark(op)}</w:rPr></w:pPr>${x}</w:p>`;
       const tr = (x, op) => `<w:tr><w:trPr>${mark(op)}</w:trPr><w:tc>${p(x)}</w:tc></w:tr>`;
+      const tc = (x, op) => `<w:tc><w:tcPr>${mark(op)}</w:tcPr>${p(x)}</w:tc>`;
+      const row = (...cells) => `<w:tr>${cells.map((x) => (Array.isArray(x) ? tc(...x) : tc(x))).join('')}</w:tr>`;
       const A = p(r('A'));
       const C = p(r('C'));
       const cases = [
@@ -1253,6 +1310,11 @@ for (const { name, WgEditor } of backends) {
         [A + p(del(pic), 'del') + C, 'A|C', 'A|[]|C'],
         [A + `<w:tbl>${tr(ins(r('t')), 'ins')}${tr(ins(r('u')), 'ins')}</w:tbl>${C}`, 'A|t|u|C', 'A|C'],
         [A + `<w:tbl>${tr(del(r('t')), 'del')}</w:tbl>${C}`, 'A|C', 'A|t|C'],
+        [A + `<w:tbl>${tr(r('t'))}${tr(ins(r('u')), 'ins')}${tr(del(r('v')), 'del')}</w:tbl>${C}`, 'A|t|u|C', 'A|t|v|C'],
+        [A + `<w:tbl>${row(r('t'), [ins(r('u')), 'cellIns'])}${row(r('v'), ['', 'cellIns'])}</w:tbl>${C}`, 'A|t|u|v||C', 'A|t|v|C'],
+        [A + `<w:tbl>${row(r('t'), [del(r('u')), 'cellDel'], [r('z'), 'cellDel'])}${row(r('v'), ['', 'cellDel'], ['', 'cellDel'])}</w:tbl>${C}`, 'A|t|v|C', 'A|t|u|z|v|||C'],
+        // Only one cell of its column came in, which Word has no name for but "insert cells".
+        [A + `<w:tbl>${row(r('t'), [ins(r('u')), 'cellIns'])}${row(r('v'), r('w'))}</w:tbl>${C}`, 'A|t|u|v|w|C', 'A|t||v|w|C'],
       ];
       for (const [body, accepted, rejected] of cases) {
         const { ir } = await docxToIR(docxOf(body, {

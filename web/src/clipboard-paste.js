@@ -8,6 +8,7 @@ import { findFreshTable } from './plugins/table-ops.js';
 import { atomOf, tableCells } from './dom/model.js';
 import { clearRange } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
+import { tableParts } from './dom/suggest-tables.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import { blockChanges, withoutStale } from './dom/format-changes.js';
 import { blockAttrValid, blockWas, markWas } from './format-attrs.js';
@@ -55,6 +56,7 @@ function withSuggestions(ir, attrs) {
   for (const op of BLOCK_OPS) {
     if (blockAttrValid(op, attrs?.[op])) ir.sug = { ...ir.sug, [op]: attrs[op] };
   }
+  return ir;
 }
 
 function leafBlock(row, attrs, a = 0, b = row.len) {
@@ -134,11 +136,13 @@ function htmlLayout(rows) {
 function readTable(index, tableIdx) {
   const { rows, end } = tableEntries(index, tableIdx);
   const rowOf = new Map();
-  const grid = tableCells(rows, 0).trs.map((tr, r) => tr.cells.map((c) => {
+  const { trs } = tableCells(rows, 0);
+  const grid = trs.map((tr, r) => tr.cells.map((c) => {
     for (const leaf of c.leaves) rowOf.set(leaf.idx, r);
     const cell = { blocks: c.leaves.map((leaf) => leafBlock(leaf, leaf.attrs)) };
     const span = cleanBlockAttrs(c.row?.attrs, ['colspan', 'rowspan']);
     if (span) cell.attrs = span;
+    if (suggestions) withSuggestions(cell, c.row?.attrs);
     return cell;
   }));
   const laid = htmlLayout(grid);
@@ -175,8 +179,19 @@ function readTable(index, tableIdx) {
   if (own?.dir === 'rtl') table.dir = 'rtl';
   const host = cleanBlockAttrs(rows[0].attrs, []);
   if (host) table.attrs = host;
-  if (suggestions) withSuggestions(table, rows[0].attrs);
+  if (suggestions) {
+    withSuggestions(table, rows[0].attrs);
+    const rowSug = trs.map((tr) => withSuggestions({}, tr.row?.attrs).sug ?? null);
+    if (rowSug.some(Boolean)) table.rowSug = rowSug;
+  }
   return { block: { kind: TABLE, inlines: [], table }, rowOf, end };
+}
+
+// Leaves only rows top..bottom of `table`.
+function sliceRows(table, top, bottom) {
+  if (top > 0) delete table.headerrow;
+  table.rows = table.rows.slice(top, bottom + 1);
+  if (table.rowSug) table.rowSug = table.rowSug.slice(top, bottom + 1);
 }
 
 // A rectangle of the table at `tableIdx` as clipboard IR: one table of
@@ -186,8 +201,8 @@ function readTable(index, tableIdx) {
 export function tableRectToClipIR(index, tableIdx, rect) {
   const { block } = readTable(index, tableIdx);
   const t = block.table;
-  if (rect.top > 0) delete t.headerrow;
-  t.rows = t.rows.slice(rect.top, rect.bottom + 1).map((row) => row.slice(rect.left, rect.right + 1));
+  sliceRows(t, rect.top, rect.bottom);
+  t.rows = t.rows.map((row) => row.slice(rect.left, rect.right + 1));
   if (t.colwidths) {
     const ws = t.colwidths.split(',');
     if (ws.length > rect.right) t.colwidths = ws.slice(rect.left, rect.right + 1).join(',');
@@ -252,8 +267,11 @@ export function rangeToClipIR(index, from, to, opts = {}) {
 export function withoutStruck(blocks) {
   return blocks.filter((block) => !(block.sug ?? block.table?.sug)?.del).map(({ sug, ...block }) => {
     if (block.table) {
-      const { sug: own, ...table } = block.table;
-      return { ...block, table: { ...table, rows: table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: withoutStruck(cell.blocks) }))) } };
+      const { sug: own, rowSug, ...table } = block.table;
+      const left = withoutLines(table, (r) => rowSug?.[r]?.del, (cell) => cell.sug?.del);
+      if (!left) return null;
+      left.rows = left.rows.map((row) => row.map(({ sug: mark, ...cell }) => ({ ...cell, blocks: withoutStruck(cell.blocks) })));
+      return { ...block, table: left };
     }
     if (!block.inlines) return block;
     const inlines = [];
@@ -265,6 +283,50 @@ export function withoutStruck(blocks) {
     // A line with nothing left of it would be a blank one.
     return block.inlines.length && !inlines.length ? null : { ...block, inlines };
   }).filter(Boolean);
+}
+
+// `table` without the rows that `rowGoes` and the columns of the cells that
+// `cellGoes`, or null when none are left. Merged cells narrow.
+function withoutLines(table, rowGoes, cellGoes) {
+  const width = table.rows[0].length;
+  // The cell in each slot, and those that go by column.
+  const owner = table.rows.map(() => Array(width).fill(null));
+  const goes = new Set();
+  const stays = new Set();
+  const wide = [];
+  table.rows.forEach((row, r) => row.forEach((cell, c) => {
+    if (cell.covered) return;
+    const cs = Math.max(1, Number(cell.attrs?.colspan ?? 1) | 0);
+    const rs = Math.max(1, Number(cell.attrs?.rowspan ?? 1) | 0);
+    for (let dr = 0; dr < rs && r + dr < table.rows.length; dr++) {
+      for (let dc = 0; dc < cs && c + dc < width; dc++) owner[r + dr][c + dc] ??= cell;
+    }
+    if (cs === 1) (cellGoes(cell) ? goes : stays).add(c);
+    else if (cellGoes(cell)) for (let dc = 0; dc < cs; dc++) wide.push(c + dc);
+  }));
+  for (const c of wide) if (!stays.has(c)) goes.add(c);
+  const cols = [...Array(width).keys()].filter((c) => !goes.has(c));
+  const rows = [...table.rows.keys()].filter((r) => !rowGoes(r));
+  if (!cols.length || !rows.length) return null;
+  if (cols.length === width && rows.length === table.rows.length) return { ...table };
+  const slots = rows.map((r) => cols.map((c) => owner[r][c]));
+  const seen = new Set();
+  const out = { ...table };
+  out.rows = slots.map((row, r) => row.map((cell, c) => {
+    if (!cell) return { blocks: [] };
+    if (seen.has(cell)) return { blocks: [], covered: true };
+    seen.add(cell);
+    const { rowspan, colspan, ...attrs } = cell.attrs ?? {};
+    const cs = row.filter((x) => x === cell).length;
+    const rs = slots.filter((x) => x[c] === cell).length;
+    if (cs > 1) attrs.colspan = String(cs);
+    if (rs > 1) attrs.rowspan = String(rs);
+    const { attrs: was, ...rest } = cell;
+    return Object.keys(attrs).length ? { ...rest, attrs } : rest;
+  }));
+  const widths = table.colwidths?.split(',');
+  if (widths?.length === width) out.colwidths = cols.map((c) => widths[c]).join(',');
+  return out;
 }
 
 const holdsText = (b) => !!(b.image || b.inlines.some((r) => r.text) || b.table?.rows.some((row) => row.some((c) => c.blocks.some(holdsText))));
@@ -328,8 +390,7 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
           lastRow = rowOf.get(leaves[k].idx) ?? lastRow;
         }
         const [top, bottom] = wholeRows(block.table.rows, first, lastRow);
-        block.table.rows = block.table.rows.slice(top, bottom + 1);
-        if (top > 0) delete block.table.headerrow;
+        sliceRows(block.table, top, bottom);
         out.push(block);
         continue;
       }
@@ -539,6 +600,20 @@ function applyBlockShapes(ctx, rows, starts, texts, wants) {
   }
 }
 
+// Puts what is suggested about the rows and columns of `table` on the one at
+// `tableIdx` that was built from it.
+function markLines(ctx, tableIdx, table) {
+  if (!table.rowSug && !table.rows.some((row) => row.some((cell) => cell.sug))) return;
+  const { editor } = ctx;
+  const set = (part, sug) => {
+    for (const op of ['ins', 'del']) if (sug?.[op]) editor.setBlockAttrAt(part.index, op, sug[op], ctx.author, ctx.now());
+  };
+  const [{ pos }] = editor.blocks(tableIdx, tableIdx + 1);
+  const { rows, cells } = tableParts(editor, editor.tableAt(pos));
+  rows.forEach((row, r) => set(row, table.rowSug?.[r]));
+  for (const cell of cells) set(cell, table.rows[cell.row]?.[cell.col]?.sug);
+}
+
 // Inserts a table built from IR right before the top-level leaf `before`,
 // fills its cells and returns `before`'s new content start.
 function insertTableBefore(ctx, before, table) {
@@ -605,6 +680,7 @@ function insertTableBefore(ctx, before, table) {
       if (cs > 1) editor.setBlockAttrAt(abs, 'colspan', String(cs), ctx.author, ctx.now());
     }
   }
+  if (canAttrAt && typeof editor.tableAt === 'function') markLines(ctx, tableIdx, table);
   // `before` is the first top-level entry after the table.
   const count = editor.blockCount();
   let idx = tableIdx + 1;

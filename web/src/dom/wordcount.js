@@ -189,7 +189,7 @@ export class WordCount {
         if (this.view) this._scheduleDoc();
       });
     }
-    const struck = struckRanges(index.entries, from, to);
+    const struck = struckRanges(this.view.editor, index.entries, from, to);
     if (!struck.length) return raw;
     let out = '';
     let at = from;

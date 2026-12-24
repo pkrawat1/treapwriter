@@ -220,7 +220,7 @@ function textRuns(text, rPr, deleted = false) {
 // A suggestion (dom/suggest.js) is written as Word's own track changes, so
 // Word shows it in its review pane and can accept or reject it: w:ins and
 // w:del around runs, in a paragraph's mark properties for a suggested Enter
-// or merge, in the row properties of a table, and in w:rPrChange and
+// or merge, in the properties of the rows and cells of a table, and in w:rPrChange and
 // w:pPrChange with the properties before for a format.
 //
 // Word keeps one such change to a run or paragraph, so where several people
@@ -487,10 +487,14 @@ function tableXml(table, pkg, availTwips) {
 
   let out = `<w:tbl><w:tblPr><w:tblStyle w:val="${table.headerrow ? 'HeaderGrid' : 'TableGrid'}"/>${table.dir === 'rtl' ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${total}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblLook w:val="${table.headerrow ? '0620' : '0600'}" w:firstRow="${table.headerrow ? 1 : 0}" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   out += `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
-  // A table someone suggested adding or removing is tracked row by row.
+  // A table someone suggested adding or removing is tracked row by row, and a
+  // column cell by cell.
   for (let r = 0; r < rows.length; r++) {
     const props = r === 0 && table.headerrow ? ['<w:tblHeader/>'] : [];
-    for (const op of ['ins', 'del']) if (table.sug?.[op]) props.push(change(pkg, op, table.sug[op]));
+    for (const op of ['ins', 'del']) {
+      const value = table.sug?.[op] ?? table.rowSug?.[r]?.[op];
+      if (value) props.push(change(pkg, op, value));
+    }
     out += props.length ? `<w:tr><w:trPr>${props.join('')}</w:trPr>` : '<w:tr>';
     for (let c = 0; c < cols; c++) {
       const o = owner[r][c];
@@ -505,15 +509,19 @@ function tableXml(table, pkg, availTwips) {
       const rs = Math.max(1, Number(origin.attrs?.rowspan ?? 1) | 0);
       let tcPr = `<w:tcW w:w="${widthOf(c, span)}" w:type="dxa"/>`;
       if (span > 1) tcPr += `<w:gridSpan w:val="${span}"/>`;
+      // Word lets a cell be added or deleted, not both. A column that would go
+      // whoever wins is better struck than kept.
+      const { ins, del } = origin.sug ?? {};
+      const tracked = del ? change(pkg, 'cellDel', del) : ins ? change(pkg, 'cellIns', ins) : '';
       if (or !== r) {
-        out += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`;
+        out += `<w:tc><w:tcPr>${tcPr}<w:vMerge/>${tracked}</w:tcPr><w:p/></w:tc>`;
         continue;
       }
       if (rs > 1) tcPr += '<w:vMerge w:val="restart"/>';
       let body = blocksXml(origin.blocks, pkg, Math.max(300, widthOf(c, span) - 216));
       // A cell has to end in a paragraph.
       if (!body || body.endsWith('</w:tbl>')) body += '<w:p/>';
-      out += `<w:tc><w:tcPr>${tcPr}</w:tcPr>${body}</w:tc>`;
+      out += `<w:tc><w:tcPr>${tcPr}${tracked}</w:tcPr>${body}</w:tc>`;
     }
     out += '</w:tr>';
   }
