@@ -60,6 +60,39 @@ function assertWellFormed(xml, label) {
   assert.equal(stack.length, 0, `${label}: unclosed ${stack.join(',')}`);
 }
 
+// The children of w:pPr and w:rPr in the sequence of Word's schema.
+const PPR_ORDER = ('pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens '
+  + 'kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents '
+  + 'suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange').split(' ');
+const RPR_ORDER = ('ins del moveFrom moveTo rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid '
+  + 'vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish '
+  + 'oMath rPrChange').split(' ');
+
+// Checks what the schema says of properties and tracked changes in a
+// document.xml: their order, what a change may hold, and an id for each.
+function assertInOrder(xml) {
+  const ids = new Set();
+  const walk = (el, up) => {
+    const names = el.kids.filter((k) => typeof k !== 'string').map((k) => k.name);
+    const label = `${up} > ${el.name}: ${names.join(' ')}`;
+    const order = { pPr: PPR_ORDER, rPr: RPR_ORDER }[el.name];
+    if (order) {
+      assert.ok(names.every((n) => order.includes(n)), label);
+      assert.deepEqual(names, [...new Set(names)].sort((a, b) => order.indexOf(a) - order.indexOf(b)), label);
+    }
+    if (/^[pr]PrChange$/.test(up)) assert.ok(!names.some((n) => ['ins', 'del', 'rPr', 'sectPr', 'pPrChange', 'rPrChange'].includes(n)), label);
+    const change = el.name === 'ins' || el.name === 'del';
+    if (change && up !== 'rPr' && up !== 'trPr') assert.ok(names.length && names.every((n) => ['r', 'oMath', 'oMathPara', 'ins', 'del'].includes(n)), label);
+    if (el.name === 'p') assert.ok(!names.slice(1).includes('pPr'), label);
+    if (change || /^[pr]PrChange$/.test(el.name)) {
+      assert.ok(!ids.has(el.attrs.id), `${label} has the id of another change`);
+      ids.add(el.attrs.id);
+    }
+    for (const k of el.kids) if (typeof k !== 'string') walk(k, el.name);
+  };
+  walk(parseXml(xml), '');
+}
+
 describe('zip', () => {
   test('crc32 matches the standard check value', () => {
     assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
@@ -764,6 +797,24 @@ describe('docx reader', () => {
     assert.deepEqual([...skipped], [['notes', 4]]);
   });
 
+  test('a format that was changed in a note comes in as a suggestion, also where the text above has none', async () => {
+    const by = (id) => `w:id="${id}" w:author="Ada" w:date="2026-01-02T03:04:05Z"`;
+    const ref = (id, was = '') => `<w:r><w:rPr><w:b/>${was}</w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
+    const drawing = '<w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><a:graphic><a:graphicData><a:blip r:embed="none"/></a:graphicData></a:graphic></wp:inline></w:drawing>';
+    const note = (id, run) => `<w:footnote w:id="${id}"><w:p><w:pPr><w:jc w:val="center"/><w:pPrChange ${by(id)}><w:pPr/></w:pPrChange></w:pPr><w:r>${run}</w:r></w:p></w:footnote>`;
+    const { ir, skipped } = await docxToIR(docxOf(
+      `<w:p><w:r><w:t>Ants</w:t></w:r>${ref(2, `<w:rPrChange ${by(1)}><w:rPr/></w:rPrChange>`)}${ref(3)}</w:p>`,
+      {
+        rels: '<Relationship Id="n" Type="x/footnotes" Target="footnotes.xml"/>',
+        parts: [{ name: 'word/footnotes.xml', data: `<w:footnotes xmlns:w="w" xmlns:r="r" xmlns:a="a" xmlns:wp="wp">${note(2, '<w:t>small</w:t>')}${note(3, drawing)}</w:footnotes>` }],
+      },
+    ));
+    assert.equal(skipped.has('changes'), false);
+    const [ants, small, picture] = ir;
+    assert.deepEqual(ants.inlines.map((r) => [r.text, r.marks, Object.keys(r.attrs ?? {})]), [['Ants', 0, []], ['1', BOLD | SUP, ['was-bold']], ['2', BOLD | SUP, []]]);
+    for (const b of [small, picture]) assert.deepEqual([b.attrs, Object.keys(b.sug ?? {})], [{ align: 'center' }, ['was-align']]);
+  });
+
   // An equation as Word writes it: a font on every run and control character.
   const cambria = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr>';
   const ctrl = `<m:ctrlPr>${cambria}</m:ctrlPr>`;
@@ -813,16 +864,18 @@ describe('docx reader', () => {
   test('an equation someone added or took out is a suggestion, and one changed inside is as it is now', async () => {
     const who = 'w:id="1" w:author="Ada" w:date="2026-02-03T04:05:00Z"';
     const tracked = (op, s) => `<m:r><w:${op} ${who}>${cambria}</w:${op}><m:t>${s}</m:t></m:r>`;
+    const reset = `<m:r><w:rPr><w:b/><w:rPrChange ${who}><w:rPr/></w:rPrChange></w:rPr><m:t>h</m:t></m:r>`;
     const { ir, skipped } = await docxToIR(docxOf([
       shown(tracked('ins', 'a') + tracked('ins', '+b')), shown(`<w:del ${who}>${mr('c')}</w:del>`),
       `<w:p><w:ins ${who}><m:oMathPara><m:oMath>${mr('d')}</m:oMath></m:oMathPara></w:ins></w:p>`,
       shown(mr('e') + tracked('ins', '+f') + tracked('del', '+g')),
+      shown(reset), `<w:p><w:r><w:t>so:</w:t></w:r><m:oMath>${reset}</m:oMath></w:p>`,
     ].join('')));
     // As for a picture, the line an equation was put into stays without it.
     assert.deepEqual(ir.map((b) => [words(b), Object.keys(b.sug ?? {}).join()]), [
-      ['$$a+b$$', 'ins'], ['', 'join'], ['$$c$$', 'del'], ['$$d$$', 'ins'], ['', 'join'], ['$$e+f$$', ''],
+      ['$$a+b$$', 'ins'], ['', 'join'], ['$$c$$', 'del'], ['$$d$$', 'ins'], ['', 'join'], ['$$e+f$$', ''], ['$$h$$', ''], ['so:h', ''],
     ]);
-    assert.deepEqual([...skipped], [['changes', 1]]);
+    assert.deepEqual([...skipped], [['changes', 3], ['equations', 1]]);
   });
 
   test('a file that is no .docx, a bomb and an empty one', async () => {
@@ -1049,6 +1102,78 @@ for (const { name, WgEditor } of backends) {
       });
       assert.deepEqual(back, JSON.parse(JSON.stringify(said(doc))));
       assert.equal(ids.size, 14);
+    });
+
+    test('comments, formulas, suggested text and suggested formats in the same places all come back from a Word file', async () => {
+      const T = Date.parse('2026-01-01T00:00:00Z');
+      const V = (n, author = 1) => `s${n}:${author}:${(T + n * 60000).toString(36)}`;
+      const threads = ['c1', 'c2'].map((id) => ({ id, author: { id: 'u', name: 'Ada' }, text: id, time: T, resolved: false, replies: [] }));
+      const on = (comment, attrs) => ({ comment, ...attrs });
+      const formula = (tex, more) => ({ ...blk(P, '$$' + tex + '$$'), ...more });
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      // A cell of the mock is one line, which a paste gives no format of its own.
+      const flat = new ModelIndex(ed).model === 'newline';
+      const cell = ({ kind, inlines, ...own }) => ({ blocks: [{ kind, inlines, ...(!flat && own) }] });
+      const doc = [
+        {
+          kind: H1,
+          inlines: [run('A '), run('title', BOLD, on('c1', { 'was-bold': V(1) })), run(' new', BOLD, on('c1', { ins: V(2, 2) })), run(' old', 0, on('c1', { del: V(3) }))],
+          attrs: { align: 'center' },
+          sug: { 'was-kind': `${V(4)}:${P}`, 'was-align': V(4) },
+        },
+        { kind: P, inlines: [run('x', BOLD, on('c1', { 'was-bold': V(5), del: V(6, 2) })), run('y', BOLD | ITALIC, on('c1 c2', { 'was-bold': V(5), ins: V(6, 2) })), run(' z', 0, on('c2'))] },
+        formula('x^2', { attrs: { align: 'center' }, sug: { ins: V(7, 2), 'was-align': V(8) } }),
+        { kind: P, inlines: [run('between', 0, on('c2', { ins: V(9) }))], sug: { 'was-kind': `${V(10)}:${H1}` } },
+        formula('a+b', { sug: { 'was-kind': `${V(11)}:${H2}` } }),
+        formula('a+c', { sug: { 'was-kind': `${V(12)}:${TASK}`, 'was-checked': `${V(12)}:true` } }),
+        { kind: H1, inlines: [run('$$d$$', 0, on('c2'))], sug: { 'was-kind': `${V(13)}:${P}` } },
+        { kind: ORDERED, inlines: [run('first', 0, on('c2'))] },
+        formula('e', { sug: { 'was-kind': `${V(14)}:${ORDERED}` } }),
+        { kind: CODE, inlines: [run('let ', 0, on('c2')), run('a', 0, on('c2', { ins: V(15, 2) }))], attrs: { lang: 'js' }, sug: { 'was-lang': `${V(16)}:python` } },
+        { kind: P, inlines: [run('was code', 0, on('c2'))], sug: { 'was-kind': `${V(17)}:${CODE}`, 'was-lang': `${V(17)}:js` } },
+        { kind: TASK, inlines: [run('do', BOLD, on('c2', { 'was-bold': V(18) })), run(' it', 0, on('c2', { ins: V(19, 2) }))], attrs: { checked: 'true' }, sug: { 'was-checked': V(20) } },
+        {
+          kind: TABLE,
+          inlines: [],
+          table: {
+            rows: [[
+              cell({ kind: P, inlines: [run('q', BOLD, on('c2', { 'was-bold': V(21) })), run('r', 0, { ins: V(22, 2) })], attrs: { align: 'right' }, sug: { 'was-align': V(23) } }),
+              cell(formula('y', { attrs: { align: 'right' }, sug: { 'was-align': V(24) } })),
+            ]],
+          },
+        },
+        blk(P, 'end'),
+      ];
+      const read = () => documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
+      // Word numbers changes and comments its own way: a change is known by
+      // its minute here, and a comment by its text.
+      const said = (ir, comments) => {
+        const block = (b) => (b.table ? b.table.rows.flat().map((c) => c.blocks.map(block)) : [b.kind, b.attrs ?? {}, b.sug ?? {}, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? {}])]);
+        return JSON.parse(JSON.stringify(ir.map(block)), (key, v) => {
+          if (key === 'comment') return v.split(' ').map((id) => comments.find((c) => c.id === id).text).sort().join(' ');
+          const m = typeof v === 'string' && /^\w+:(\d+):([0-9a-z]{8})(:.*)?$/.exec(v);
+          return m ? `s${(parseInt(m[2], 36) - T) / 60000}:${m[1]}${m[3] ?? ''}` : v;
+        });
+      };
+      importIR(viewFor(ed), doc, { replace: true });
+      assert.deepEqual(said(read(), threads), said(doc, threads));
+      const file = irToDocx(read(), { comments: (id) => threads.find((c) => c.id === id) ?? null });
+      const xml = text(unzipStore(file), 'word/document.xml');
+      assertWellFormed(xml, 'document.xml');
+      assertInOrder(xml);
+      const tags = { 'w:commentRangeStart': 2, 'w:commentRangeEnd': 2, 'm:oMathPara': 5, 'w:rPrChange': 5, 'w:pPrChange': flat ? 9 : 11 };
+      for (const [tag, n] of Object.entries(tags)) assert.equal(xml.split(new RegExp(`<${tag}[ >]`)).length - 1, n, tag);
+
+      const back = await docxToIR(file, { comments: true });
+      assert.deepEqual([...back.skipped], []);
+      importIR(viewFor(ed), back.ir, { replace: true });
+      assert.deepEqual(said(read(), back.comments), said(doc, threads));
+      rejectAll({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
+      assert.deepEqual(read().filter((b) => b.kind !== P && !b.table).map((b) => [b.kind, b.attrs ?? {}, words(b)]), [
+        [H1, {}, ''], [H2, {}, '$$a+b$$'], [TASK, { checked: 'true' }, '$$a+c$$'], [ORDERED, {}, 'first'], [ORDERED, {}, '$$e$$'],
+        [CODE, { lang: 'python' }, 'let '], [CODE, { lang: 'js' }, 'was code'], [TASK, {}, 'do'],
+      ]);
     });
 
     test('comments come back from a Word file as they were, and stay out of the other types', async () => {

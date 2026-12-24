@@ -332,6 +332,7 @@ function readRels(root, folder) {
 const targetOf = (rels, type) => [...rels.values()].find((r) => r.type === type && !r.external)?.target;
 
 const hasText = (inlines) => inlines.some((r) => /\S/.test(r.text));
+const isBoxOnly = (inlines) => inlines?.length === 1 && /^[\u2610\u2611] $/.test(inlines[0].text);
 
 // Containers whose content reads as if they were not there.
 const TRANSPARENT = new Set(['smartTag', 'customXml', 'dir', 'bdo']);
@@ -354,7 +355,8 @@ class Importer {
     this.styles = styles;
     this.numbering = numbering;
     // Counts the lists as they were before the changes to them.
-    this.wasNumbering = descendants(doc, 'pPrChange').length ? numbering.fresh() : null;
+    const changed = [doc, ...[...(notes?.values() ?? [])].map((n) => n.el)].some((el) => descendants(el, 'pPrChange').length);
+    this.wasNumbering = changed ? numbering.fresh() : null;
     this.rels = rels;
     // Written by our own exporter: what it put on a run, someone chose.
     this.own = own;
@@ -548,6 +550,7 @@ class Importer {
       this.fieldsPaired = fieldBalance(el) === 0;
       this.typed = [];
       this.change = null;
+      this.formatted = { text: null, block: null };
       // What the text left open does not go on in here.
       this.open.clear();
       this.waiting.clear();
@@ -574,7 +577,14 @@ class Importer {
       const number = custom ? 0 : ++this.noteNumber;
       this.noted.set(found.el, (note = { number, rels: found.rels }));
     }
-    if (!custom && note.number) this._text(String(note.number), at, { ...props, script: MARK_SUP });
+    if (!custom && note.number) this._raised(note.number, at, props);
+  }
+
+  // The number of a note, which was as high up before a change of its format.
+  _raised(number, at, props) {
+    const was = at.was && { ...at.was, props: { ...at.was.props, script: MARK_SUP } };
+    this._text(String(number), { ...at, was }, { ...props, script: MARK_SUP });
+    if (was?.kept) at.was.kept = true;
   }
 
   _put(block, flow) {
@@ -666,11 +676,14 @@ class Importer {
     const { kind, list, attrs } = this._shape(look);
 
     if (at.parts.length > 1) for (const x of at.parts) if (x.inlines) trimBreaks(x.inlines);
-    const parts = at.parts.filter((x, i) => !x.inlines || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
+    let parts = at.parts.filter((x, i) => !x.inlines || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
     const made = [];
+    // The box of an item that became a formula stands in front of it.
+    const boxed = parts.length === 2 && parts[1].formula !== undefined && isBoxOnly(parts[0].inlines);
+    const boxes = boxed || parts.length === 1 ? this._changedBox(parts[0].inlines) : null;
+    if (boxed && boxes) parts = parts.slice(1);
     const alone = parts.length === 1 ? parts[0] : null;
-    const boxes = alone?.picture ? null : this._changedBox(alone?.inlines);
     value ??= boxes && this._formatSuggestion(boxes.by, 'block');
     if (!value) this.formatted.block = null;
     else if (!alone) this.skip('changes');
@@ -682,13 +695,11 @@ class Importer {
           block.inlines.push({ text: `$$${part.formula}$$`, marks: 0 });
           this.formulas.add(block);
         }
-        const clean = cleanBlockAttrs({ ...attrs, ...(part.align !== undefined && { align: part.align }) }, PICTURE_ATTRS);
+        const aligned = part.align !== undefined && { align: part.align };
+        const clean = cleanBlockAttrs({ ...attrs, ...aligned }, PICTURE_ATTRS);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
-        if (value && alone) {
-          const { attrs: before } = this._shape(was);
-          block.former = { value, tracked: true, kind: PARAGRAPH, attrs: cleanBlockAttrs(before, PICTURE_ATTRS) ?? undefined };
-        }
+        if (value && alone) block.former = this._formerAtom(this._shape(was ?? look), part, aligned, boxes, { value, tracked: Boolean(change) });
         this._put(block, flow);
         // The file has no break on either side of it. One goes with the block,
         // and the other is suggested with it.
@@ -728,6 +739,16 @@ class Importer {
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+  }
+
+  // What the block of a picture or a formula was, `shape` being that of its
+  // paragraph then. A formula can have been other text, with a box in front.
+  _formerAtom(shape, { picture }, aligned, boxes, change) {
+    if (!picture && shape.kind !== PARAGRAPH) {
+      const { inlines, ...before } = this._firstBlock(shape, boxes?.before ?? []);
+      return { ...change, attrs: undefined, ...before };
+    }
+    return { ...change, kind: PARAGRAPH, attrs: cleanBlockAttrs({ ...shape.attrs, ...aligned }, PICTURE_ATTRS) ?? undefined };
   }
 
   // Our export writes a box that a suggestion ticked, added or removed as
@@ -1058,7 +1079,7 @@ class Importer {
           break;
         case 'footnoteRef':
         case 'endnoteRef':
-          if (this.note?.number) this._text(String(this.note.number), at, { ...props, script: MARK_SUP });
+          if (this.note?.number) this._raised(this.note.number, at, props);
           break;
         case 'commentReference':
           this._reference(el.attrs.id, at);
@@ -1089,6 +1110,7 @@ class Importer {
     }
     const props = this._runProps(null, at.base);
     for (const [text, script] of ommlToLine(oMath)) this._text(text, at, script ? { ...props, script } : props);
+    if (reformatted(oMath)) this.skip('changes');
     this.skip('equations');
   }
 
@@ -1117,7 +1139,7 @@ class Importer {
     const whole = op && changes.every((el) => el && CHANGES[el.name] === op);
     const value = whole ? this._suggestion(changes[0]) : null;
     const sug = value ? { ...at.sug, [op]: value } : at.sug;
-    if (!whole && changes.some(Boolean)) this.skip('changes');
+    if ((!whole && changes.some(Boolean)) || reformatted(oMath)) this.skip('changes');
     const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
     if (simplified) this.skip('equations');
     for (const formula of formulas) at.parts.push({ formula, align, sug });
@@ -1304,6 +1326,9 @@ function runChanges(node, within = null, out = []) {
   }
   return out;
 }
+
+// An equation keeps no format here, so a change of one has nothing to go on.
+const reformatted = (oMath) => descendants(oMath, 'rPrChange').length > 0;
 
 // Whether a paragraph has equations in it and nothing else to see.
 function onlyEquations(p) {
