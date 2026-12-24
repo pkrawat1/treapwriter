@@ -109,19 +109,41 @@ const CLASS_PROPS = [
   'text-align', 'vertical-align', 'list-style-type', 'direction',
 ];
 
+// What is inside the <style> elements of `html`. One search for both tags, as
+// a pattern for the whole element starts over at each tag that nothing closes,
+// and a hostile page can have a great many.
+function styleSheets(html) {
+  const out = [];
+  let from = -1;
+  const tag = /<(\/?)style\b/gi;
+  for (let m = tag.exec(html); m; m = tag.exec(html)) {
+    if (from < 0 && !m[1]) {
+      from = html.indexOf('>', tag.lastIndex) + 1;
+      if (!from) break;
+      tag.lastIndex = from;
+    } else if (from >= 0 && m[1]) {
+      out.push(html.slice(from, m.index));
+      from = -1;
+    }
+  }
+  return out;
+}
+
 // { '.name' or 'tag.name': style } from the <style> elements of `html`. Excel
 // and Apple's programs write a cell's or a paragraph's look only there, and
 // Word that of a style the author made. Word's built-in Mso classes and bare
 // tags are the look of a program, not of this text.
 function classRules(html) {
   const rules = {};
-  for (const [, css] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
-    const text = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--|-->/g, '');
-    for (const [, selectors, body] of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const style = parseStyle(body);
+  for (const css of styleSheets(html)) {
+    const text = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '').replace(/<!--|-->/g, '');
+    for (const rule of text.split('}').slice(0, -1)) {
+      const at = rule.lastIndexOf('{');
+      if (at < 1) continue;
+      const style = parseStyle(rule.slice(at + 1));
       const kept = Object.fromEntries(CLASS_PROPS.filter((k) => style[k]).map((k) => [k, style[k]]));
       if (!Object.keys(kept).length) continue;
-      for (const selector of selectors.split(',')) {
+      for (const selector of rule.slice(rule.lastIndexOf('{', at - 1) + 1, at).split(',')) {
         const m = /^\s*([A-Za-z][\w-]*)?\.([\w-]+)\s*$/.exec(selector);
         if (!m || /^Mso/i.test(m[2])) continue;
         const key = `${(m[1] ?? '').toLowerCase()}.${m[2]}`;
@@ -244,7 +266,7 @@ function addSpacing(node, attrs, source) {
 // it to decide which source quirks to expect.
 export function detectSource(html) {
   const s = String(html ?? '');
-  if (/<meta[^>]+content="wordgard"/i.test(s)) return 'wordgard';
+  if (/<meta[^<>]+content="wordgard"/i.test(s)) return 'wordgard';
   if (/id="docs-internal-guid-/i.test(s)) return 'gdocs';
   if (/urn:schemas-microsoft-com:office|class="?Mso|mso-list|<o:p>/i.test(s)) return 'word';
   if (/content="LibreOffice|content="OpenOffice/i.test(s)) return 'libreoffice';
@@ -884,10 +906,15 @@ class Walker {
 }
 
 // VS Code's copy: one element with its theme's colours, a fixed width font
-// and its spaces kept.
+// and its spaces kept, and in it a <div> of plain runs or a <br> for each line.
+// A web page's code can have the same look, but its lines or parts of a line
+// in any other elements.
 function isEditorCode(node) {
   const st = styleOf(node);
-  return st['white-space'] === 'pre' && !!st['background-color'] && /mono|menlo|consolas|courier/i.test(st['font-family'] ?? '');
+  if (st['white-space'] !== 'pre' || !st['background-color'] || !/mono|menlo|consolas|courier/i.test(st['font-family'] ?? '')) return false;
+  const isRun = (n) => n.nodeType !== ELEMENT_NODE || (tagOf(n) === 'span' && childrenOf(n).every((c) => c.nodeType !== ELEMENT_NODE));
+  const isLine = (n) => tagOf(n) === 'br' || (tagOf(n) === 'div' && childrenOf(n).every(isRun));
+  return childrenOf(node).every(isLine);
 }
 
 function findCheckbox(li) {

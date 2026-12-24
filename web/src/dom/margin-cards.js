@@ -30,13 +30,14 @@ export class MarginCards {
     this.released = released;
     this._watch = new win.AbortController();
     const opts = { signal: this._watch.signal, capture: true };
-    panel.addEventListener('pointerdown', () => { column.pressed = true; }, opts);
+    panel.addEventListener('pointerdown', (e) => { column.pressed = e.button === 0; }, opts);
     // Ahead of the button's own handler, which redraws the cards.
     win.addEventListener('click', () => this._release(), opts);
     // A press let go of elsewhere has no click on the card; one that has, has
     // it right after these.
     const up = () => column.pressed && win.setTimeout(() => this._release());
-    for (const type of ['pointerup', 'pointercancel']) win.addEventListener(type, up, opts);
+    // A Mac says nothing of a release while the browser's own menu is open.
+    for (const type of ['pointerup', 'pointercancel', 'contextmenu']) win.addEventListener(type, up, opts);
   }
 
   // Whether the mouse button or a finger is down on a card. Pressing a button

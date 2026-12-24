@@ -419,9 +419,9 @@ const isAtom = (block, { atoms }) =>
 // The first block joins the block the caret is in and the host's tail joins
 // the last block, as in every editor. Kinds: a block with kind undefined
 // (plain text) takes the host's kind, so lines pasted into a list stay list
-// items (Word, Docs), and so does a lone paragraph. The first block's own kind
-// wins only at the start of the host, when the host is empty or more blocks
-// follow. After a pasted table the first block joins nothing (`afterTable`),
+// items (Word, Docs), and so does a paragraph that comes first. Any other kind
+// of the first block wins only at the start of the host, when the host is
+// empty or more blocks follow. After a pasted table the first block joins nothing (`afterTable`),
 // so unless it is also the last, its kind always wins.
 function pasteFlow(ctx, pos, blocks, afterTable = false) {
   const { editor, index } = ctx;
@@ -468,9 +468,9 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     else if (ahead && i === n - 1) wants.push({ kind: hostKind, attrs: hostEntry.attrs });
     else if (ahead && i === 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
     else if (i > 0) wants.push(b.kind === undefined ? { kind: hostKind, attrs: hostAttrs } : { kind: b.kind, attrs: b.attrs });
-    // Most programs wrap a few copied words in a paragraph, which says
-    // nothing about the bullet or heading they are to fill.
-    else if (hostEmpty && n === 1 && !afterTable && b.kind === PARAGRAPH && !host.atom) {
+    // Most programs wrap what is copied in paragraphs, which say nothing
+    // about the bullet or heading the first of them is to fill.
+    else if (hostEmpty && (n === 1 || hostKind !== PARAGRAPH) && !afterTable && b.kind === PARAGRAPH && !host.atom) {
       wants.push({ kind: hostKind, attrs: hostKind === PARAGRAPH ? { ...hostEntry.attrs, ...b.attrs } : hostEntry.attrs });
     } else if (pos === host.start && b.kind !== undefined && (hostEmpty || (n > 1 && (afterTable || b.kind !== PARAGRAPH)))) {
       // The number the empty item was given stays, unless the paste brings one.

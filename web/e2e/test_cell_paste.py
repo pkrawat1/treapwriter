@@ -223,6 +223,19 @@ def open_menu(ed, text):
 
 
 @test
+def undo_of_a_new_or_deleted_row_or_column_selects_the_cells_again(ed):
+    ed.open()
+    fill(ed)
+    for name in ('row-above', 'row-below', 'col-left', 'col-right', 'delete-row', 'delete-col'):
+        # A press on what is selected would drag it in Firefox.
+        ed.caret('b3')
+        select_cells(ed, 'b1', 'b2')
+        ed.page.click(f'.wg-table-toolbar [data-action={name}]')
+        ed.press('Mod+z')
+        eq(selected(ed), ['b1', 'b2'], name)
+
+
+@test
 def table_menu_works_from_the_keyboard(ed):
     ed.open()
     fill(ed)

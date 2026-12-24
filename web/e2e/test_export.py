@@ -294,6 +294,72 @@ def insert_word_file_goes_in_at_the_caret(ed):
 
 
 @test
+def the_footnotes_of_a_word_file_are_at_the_end_of_its_text(ed):
+    ed.open()
+    pick_file(ed, 'Open file', 'notes.docx', fixture('word-footnotes.docx'), DOCX)
+    ed.page.wait_for_function("wg.view.leaves.at(-1).text === '3 Some species.'")
+    texts = ed.texts()
+    eq([texts[0], texts[-6:]], ['Bees dance1 to talk2.', ['The end', '1 See Frisch.', 'Chapter two.', '2 At the back.', '* Mostly.', '3 Some species.']])
+    eq(ed.js("[...document.querySelectorAll('#editor sup')].map((e) => e.textContent).join(' ')"), '1 2 * 3 1 2 * 3')
+    assert 'footnotes and endnotes, now at the end of the text (4)' in ed.page.inner_text('.wg-toast')
+
+
+CARDS = """[...document.querySelectorAll('.wg-comment-card[data-thread]')].map((c) => [
+  c.querySelector('.wg-cc-author').textContent, c.querySelector('.wg-cc-quote').textContent, c.querySelector('.wg-cc-body').textContent,
+  [...c.querySelectorAll('.wg-cc-reply')].map((r) => `${r.querySelector('.wg-cc-author').textContent}: ${r.querySelector('.wg-cc-body').textContent}`).join()])"""
+
+
+@test
+def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
+    ed.open()
+    before = ed.texts()
+    pick_file(ed, 'Open file', 'notes.docx', fixture('word-comments.docx'), DOCX)
+    ed.page.wait_for_function("document.querySelectorAll('.wg-comment-card[data-thread]').length === 4")
+    cards = ed.js(CARDS)
+    eq(cards[0], ['Ada Lovelace', 'quick brown', 'Which fox?\nThere are two.', 'Grace: The brown one & only'])
+    eq(cards[1][:3], ['Grace', 'brown fox', 'Overlapping'])
+    assert ed.page.is_hidden('.wg-toast'), 'nothing was left out'
+    ed.page.click('.wg-cc-toggle')
+    ed.page.wait_for_selector('.wg-comment-card.wg-resolved:has-text("Settled")')
+
+    # What this user adds is by their name, which "You" is not to anyone else.
+    ed.js("""() => { const l = wg.view.leaves[0]; wg.comments.addComment('mine', l.start, l.start + 3); }""")
+    _, data = download(ed, 'Export as Word')
+    z = zipfile.ZipFile(io.BytesIO(data))
+    said = ElementTree.fromstring(z.read('word/comments.xml'))
+    eq([(c.attrib[W + 'author'], ''.join(t.text for t in c.iter(W + 't'))) for c in said if 'mine' in ''.join(t.text for t in c.iter(W + 't'))], [('Alice', 'mine')])
+    eq(len(said), 7)
+    eq(z.read('word/commentsExtended.xml').decode().count('w15:done="1"'), 1)
+
+    # And back: the threads as they were, with none left from the first file.
+    pick_file(ed, 'Open file', 'again.docx', data, DOCX)
+    ed.page.wait_for_function("wg.comments.store.threads.size === 12 && document.querySelectorAll('.wg-comment-card[data-thread]').length === 6")
+    again = ed.js(CARDS)
+    assert ['You', 'The', 'mine', ''] in again, again
+    eq([c for c in again if c[2] not in ('mine', 'Settled')], cards)
+    ed.js('wg.view.focus()')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+    ed.page.wait_for_function("!document.querySelector('.wg-comment-card[data-thread]')")
+
+
+@test
+def a_formula_is_an_equation_in_a_word_file_and_a_formula_again(ed):
+    ed.open()
+    source = r'$$\frac{a+b}{2} = \sqrt{x_1^2}$$'
+    ed.js("(s) => { const e = wg.editor; e.applyEdit(e.len(), e.len(), '\\n' + s, 1, 0, 0); wg.view._sync(); }", source)
+    _, data = download(ed, 'Export as Word')
+    xml = zipfile.ZipFile(io.BytesIO(data)).read('word/document.xml').decode()
+    assert '<m:f>' in xml and '<m:sSubSup>' in xml and source not in xml
+    ed.open()
+    pick_file(ed, 'Open file', 'sum.docx', data, DOCX)
+    ed.page.wait_for_function("(s) => wg.view.leaves.at(-1).text === s", arg=source)
+    eq(ed.js("[...document.querySelectorAll('#editor .wg-math')].at(-1).querySelectorAll('.wg-math-frac, .wg-math-sqrt, sub, sup').length"), 4)
+
+
+@test
 def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
     ed.open()
     before = ed.leaves()

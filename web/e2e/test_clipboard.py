@@ -675,5 +675,23 @@ def words_pasted_over_a_whole_line_keep_its_bullet_or_heading(ed):
             eq(ed.leaves(), leaves)
 
 
+@test
+def paragraphs_pasted_into_an_empty_bullet_heading_or_quote_leave_the_first_in_it(ed):
+    ed.open()
+    leaves = ed.leaves()
+    word = '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body><p class=MsoNormal>one<o:p></o:p></p><p class=MsoNormal>two<o:p></o:p></p></body></html>'
+    for start, kind in [('Bullets group', 9), ('Lists', 2), ('A quote line', 7)]:
+        n = next(i for i, (_, t, _) in enumerate(leaves) if t.startswith(start))
+        for html in (word, '<meta charset="utf-8"><p>one</p><p>two</p>'):
+            ed.js("""(n) => { const l = wg.view.leaves[n]; wg.view.setSelection(l.start, l.start + l.len); wg.view.root.focus(); }""", n)
+            ed.press('Delete')
+            eq(ed.leaves()[n][:2], [kind, ''])
+            paste(ed, html, 'one\ntwo')
+            eq([x[:2] for x in ed.leaves()], [x[:2] for x in leaves[:n]] + [[kind, 'one'], [0, 'two']] + [x[:2] for x in leaves[n + 1:]], (start, html))
+            ed.press('Mod+z')
+            ed.press('Mod+z')
+            eq(ed.texts(), [t for _, t, _ in leaves])
+
+
 if __name__ == '__main__':
     run()

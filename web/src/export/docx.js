@@ -1,6 +1,6 @@
 // IR to a .docx, written as a minimal OOXML package with no library. Only
 // the parts Word needs to open the file and show structure are emitted:
-// document, styles, numbering, settings, relationships and media. Element
+// document, styles, numbering, settings, comments, relationships and media. Element
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
@@ -9,16 +9,20 @@ import { numberBlocks } from '../list-numbering.js';
 import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
-  QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
+  PARAGRAPH, QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText,
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
+import { latexToOmml } from './docx-math.js';
 import { suggestionValid } from '../format-attrs.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
+import { commentIds } from '../dom/comments-core.js';
+import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
   + 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+  + 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
   + 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
   + 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
   + 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
@@ -130,16 +134,26 @@ class Package {
     this.media = []; // { name, bytes }
     this.mediaBySrc = new Map();
     this.orderedStarts = [];
+    this.codeLangs = [];
     this.revisions = 1;
     // docx-import.js reads "Author 7" back as author 7.
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
+    this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
   rel(type, target, external = false) {
     const id = `rId${this.rels.length + 10}`;
     this.rels.push({ id, type, target, external });
     return id;
+  }
+
+  // The style of a code block. One named for its language is the only place
+  // in the file that Word keeps it in.
+  codeStyle(lang) {
+    if (!lang) return 'Code';
+    if (!this.codeLangs.includes(lang)) this.codeLangs.push(lang);
+    return `Code${this.codeLangs.indexOf(lang) + 1}`;
   }
 
   link(href) {
@@ -270,18 +284,29 @@ function runsXml(run, rPr, pkg) {
   let xml = textRuns(run.text, rPr, Boolean(del));
   if (del) xml = `<w:del ${del}>${xml}</w:del>`;
   if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
-  return xml;
+  return pkg.comments.around(commentIds(run.attrs?.comment), xml);
 }
 
 // A formula's line (plugins/math-widget.js), which is one thing to add or
 // remove, as an image is.
 export const FORMULA = /^\$\$[\s\S]*\$\$$/;
 
-// The text of a formula someone suggested adding or removing goes with it.
-function formulaRuns({ inlines, sug }, text) {
-  if (!(sug?.ins || sug?.del) || !FORMULA.test(text)) return inlines;
-  const own = { ...(sug.ins && { ins: sug.ins }), ...(sug.del && { del: sug.del }) };
-  return inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
+// A formula as an equation of Word's, or as its text where Word would not show
+// what the editor does. What was suggested about it goes with either.
+function formulaXml({ inlines, attrs, sug }, text, pkg) {
+  const own = { ...(sug?.ins && { ins: sug.ins }), ...(sug?.del && { del: sug.del }) };
+  const all = inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
+  const math = latexToOmml(text.slice(2, -2), xmlEscape);
+  const [first] = all;
+  // Someone is still at work on a formula that is suggested in parts.
+  if (!math || all.some((r) => r.attrs.ins !== first.attrs.ins || r.attrs.del !== first.attrs.del)) return inlinesXml(all, pkg);
+  const jc = ['center', 'right'].includes(attrs?.align) ? attrs.align : 'left';
+  let xml = `<m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>${math}</m:oMathPara>`;
+  for (const op of ['del', 'ins']) {
+    const rev = first.attrs[op] ? revision(pkg, first.attrs[op]) : null;
+    if (rev) xml = `<w:${op} ${rev}>${xml}</w:${op}>`;
+  }
+  return pkg.comments.around(all.flatMap((r) => commentIds(r.attrs.comment)), xml);
 }
 
 // The tracked change `tag` for the suggestion `value`, or ''.
@@ -377,12 +402,12 @@ function paraXml(look, content) {
 
 // What the paragraph for `b` looks like, `numId` being the list of a
 // numbered one.
-function paraLook(b, numId) {
+function paraLook(b, numId, pkg) {
   const level = indentOf(b);
   if (b.image) return { attrs: b.attrs, indent: level };
   const text = blockText(b);
   if (isListKind(b.kind)) return { style: 'ListParagraph', num: { id: b.kind === ORDERED ? numId : 1, level }, attrs: b.attrs, text };
-  if (b.kind === CODE) return { style: 'Code', indent: 0, attrs: { dir: 'ltr', ...b.attrs }, text };
+  if (b.kind === CODE) return { style: pkg.codeStyle(b.attrs?.lang), indent: 0, attrs: { dir: 'ltr', ...b.attrs }, text };
   const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : null;
   return { style, indent: level, attrs: b.attrs, text };
 }
@@ -555,7 +580,7 @@ function blocksXml(blocks, pkg, availTwips) {
     const changes = changesOf[i];
     const ofList = isListKind(b.kind) && !b.image;
     const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
-    const look = b.table ? null : paraLook(b, numId);
+    const look = b.table ? null : paraLook(b, numId, pkg);
     if (b.image) {
       const drawing = drawingXml(pkg, b.image, Math.floor(availTwips / PX_TO_TWIPS));
       const content = drawing ?? textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
@@ -569,7 +594,7 @@ function blocksXml(blocks, pkg, availTwips) {
         if (i === blocks.length - 1 || blocks[i + 1].table) out += paraXml({ style: AFTER_TABLE }, '');
       }
     } else {
-      out += paraXml(look, boxXml(b, former[i], changes, pkg) + inlinesXml(ofList ? b.inlines : formulaRuns(b, text), pkg));
+      out += paraXml(look, boxXml(b, former[i], changes, pkg) + (b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, pkg)));
     }
     if (!ofList) ordered.end();
     let wasId = numId;
@@ -594,7 +619,7 @@ function blocksXml(blocks, pkg, availTwips) {
     const mark = change(pkg, 'ins', ins ?? next?.split) + change(pkg, 'del', del ?? next?.join);
     if (mark) para = withParaMark(para, mark);
     if (changes.length) {
-      const was = paraProps(paraLook(former[i], wasId));
+      const was = paraProps(paraLook(former[i], wasId, pkg));
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
     }
     out = out.slice(0, from) + para;
@@ -631,7 +656,7 @@ function numberingXml(orderedStarts) {
   return `${x}</w:numbering>`;
 }
 
-function stylesXml() {
+function stylesXml(codeLangs) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
@@ -647,9 +672,13 @@ function stylesXml() {
   }
   x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:color w:val="404040"/>');
   x += para('Code', 'Code', '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/><w:szCs w:val="20"/>');
+  codeLangs.forEach((lang, i) => {
+    x += `<w:style w:type="paragraph" w:customStyle="1" w:styleId="Code${i + 1}"><w:name w:val="Code (${xmlEscape(lang)})"/><w:basedOn w:val="Code"/><w:qFormat/></w:style>`;
+  });
   x += para(AFTER_TABLE, 'After Table', '', '');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
+  x += COMMENT_STYLES;
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
   x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
   // The bold and the shade of a header row are its look, so they are in a style
@@ -669,6 +698,7 @@ const REL_TYPES = {
   styles: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles',
   numbering: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
   settings: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
+  ...Object.fromEntries(COMMENT_PARTS),
 };
 
 function documentRels(pkg) {
@@ -682,7 +712,7 @@ function documentRels(pkg) {
   return `${x}</Relationships>`;
 }
 
-function contentTypes(pkg) {
+function contentTypes(pkg, commentParts) {
   const exts = new Map();
   for (const m of pkg.media) exts.set(m.name.split('.').pop(), `image/${m.name.endsWith('.jpeg') ? 'jpeg' : m.name.split('.').pop()}`);
   let x = `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`;
@@ -693,28 +723,34 @@ function contentTypes(pkg) {
   x += `<Override PartName="/word/styles.xml" ContentType="${W}.styles+xml"/>`;
   x += `<Override PartName="/word/numbering.xml" ContentType="${W}.numbering+xml"/>`;
   x += `<Override PartName="/word/settings.xml" ContentType="${W}.settings+xml"/>`;
+  for (const [name] of commentParts) x += `<Override PartName="/word/${name}.xml" ContentType="${W}.${name}+xml"/>`;
   x += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
   return `${x}</Types>`;
 }
 
 // opts: title; resolveImage(src) => Uint8Array | null (data URLs by default);
-// now: Date for the core properties, so tests get stable bytes.
+// comments(id) => the thread of that id (dom/comments-core.js), or null, for
+// runs that have a `comment`; now: Date for the core properties, so tests get
+// stable bytes.
 export function irToDocx(blocks, opts = {}) {
   const pkg = new Package(opts);
   const title = opts.title ?? documentTitle(blocks);
-  const body = blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>';
+  const body = pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>');
+  const commentParts = pkg.comments.parts(NS);
+  for (const [name] of commentParts) pkg.rel(name, `${name}.xml`);
   const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
   const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
   const entries = [
-    { name: '[Content_Types].xml', data: contentTypes(pkg) },
+    { name: '[Content_Types].xml', data: contentTypes(pkg, commentParts) },
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
     { name: 'word/document.xml', data: documentXml(body) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
-    { name: 'word/styles.xml', data: stylesXml() },
+    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs) },
     { name: 'word/numbering.xml', data: numberingXml(pkg.orderedStarts) },
     { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
+  for (const [name, data] of commentParts) entries.push({ name: `word/${name}.xml`, data });
   for (const m of pkg.media) entries.push({ name: `word/media/${m.name}`, data: m.bytes });
   return zipStore(entries);
 }

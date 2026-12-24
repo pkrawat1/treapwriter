@@ -14,7 +14,7 @@ import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
 import { normalizeUserUrl } from './format.js';
 import { setImageFormat } from './format-changes.js';
 import { addHook } from './view-hooks.js';
-import { keepPlaced, placeBy } from './place.js';
+import { keepPlaced, placeBy, putOver } from './place.js';
 import { clipToTable } from './wide-table.js';
 import { t } from './phrases.js';
 
@@ -432,10 +432,11 @@ class ImageUi {
   _buildToast() {
     this.toast = this._el('div', 'wg-toast', { role: 'status' });
     this.toast.hidden = true;
-    this.doc.body.appendChild(this.toast);
+    putOver(this.toast, this.host);
   }
 
   _toast(message) {
+    putOver(this.toast, this.host);
     this.toast.textContent = message;
     this.toast.hidden = false;
     clearTimeout(this._toastTimer);

@@ -1,6 +1,6 @@
 // Whole-document reads and file imports for the File menu. Nothing here
 // touches the DOM, so the node tests run it on both backends.
-import { rangeToClipIR, pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
+import { rangeToClipIR, withComments, pasteIR } from '../clipboard-paste.js';
 import { parseClipboardHtml } from '../clipboard-parse.js';
 import { PARAGRAPH, parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
@@ -22,8 +22,9 @@ import { docxToIR, DocxError, FileError, MAX_DOCX_BYTES } from './docx-import.js
 // 'keep' leaves `ins`, `del` and `was-<format>` on the runs and a `sug` on
 // blocks and tables, for a format that can say what is suggested; 'reject'
 // reads the document as it is without any of them, for one that cannot; the
-// default keeps all the text and drops the marks, as a copy does.
-export function documentIR(index, { suggestions = 'strip' } = {}) {
+// default keeps all the text and drops the marks, as a copy does. `comments`
+// leaves the ids of the comments on the runs.
+export function documentIR(index, { suggestions = 'strip', comments = false } = {}) {
   if (suggestions === 'reject') {
     const copy = rejectedCopy(index.editor);
     if (copy !== index.editor) {
@@ -34,7 +35,8 @@ export function documentIR(index, { suggestions = 'strip' } = {}) {
       }
     }
   }
-  const ir = rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true, keepSuggestions: suggestions === 'keep' });
+  const read = () => rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true, keepSuggestions: suggestions === 'keep' });
+  const ir = comments ? withComments(read) : read();
   for (const b of ir) {
     if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1) continue;
     const img = parseImageText(b.inlines[0].text);
@@ -93,13 +95,14 @@ export function decodeText(bytes, name = '') {
   throw new FileError('no known encoding', { why: 'encoding' });
 }
 
-// A File to { ir, skipped }: any type above, `skipped` as docxToIR gives it.
-// `uploadImage` is for the pictures stored in a .docx; the other types only
-// ever name an address. `authorId(name)` says whose a .docx's tracked change is.
-export async function importFileToIR(file, { parse, uploadImage, authorId } = {}) {
-  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map() };
+// A File to { ir, skipped, comments }: any type above, the last two as docxToIR
+// gives them. `uploadImage` is for the pictures stored in a .docx; the other
+// types only ever name an address. `authorId(name)` says whose a .docx's
+// tracked change is, and `comments` that the caller has a place for those.
+export async function importFileToIR(file, { parse, uploadImage, authorId, comments } = {}) {
+  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map(), comments: [] };
   if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
-  return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId });
+  return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId, comments });
 }
 
 // Start of the first leaf to end of the last: what Select All selects.
@@ -125,9 +128,17 @@ function clearDocument(ctx) {
   }
   const { from, to } = textBounds(index);
   if (to > from) deleteRange(ctx, from, to);
-  const { start } = index.firstLeaf();
-  setBlockSugs(ctx, start, {});
-  setKindAndAttrs(ctx, start, PARAGRAPH, null);
+  setBlockSugs(ctx, index.firstLeaf().start, {});
+  makePlain(ctx);
+}
+
+// What a file begins with goes into the line that is left, and a paragraph
+// takes over the bullet or heading of an empty line it is pasted into.
+function makePlain({ editor, index, author, now }) {
+  const at = index.firstLeaf().start;
+  const { kind, attrs } = editor.blocks(0, 1)[0];
+  if (kind !== PARAGRAPH) editor.setBlockKind(at, at, PARAGRAPH, author, now());
+  for (const key of Object.keys(attrs ?? {})) editor.setBlockAttr(at, at, key, null, author, now());
 }
 
 function isBlankDocument(index) {
@@ -146,6 +157,7 @@ export function importIR(view, ir, { replace = false } = {}) {
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
     let caret = null;
     view.applyUntracked((_editor, ctx) => {
+      makePlain(ctx);
       const at = textBounds(ctx.index).from;
       caret = pasteIR(ctx, at, at, ir);
     });
