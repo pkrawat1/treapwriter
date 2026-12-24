@@ -960,7 +960,9 @@ function firstRowWidths(tr, cols) {
     const t = tagOf(td);
     if (t !== 'td' && t !== 'th') continue;
     if ((intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1) !== 1) return null;
-    const w = intAttr(attr(td, 'width'), 1, 99999);
+    // A percentage is a share of a page this one is not.
+    const own = attr(td, 'width') ?? '';
+    const w = /%/.test(own) ? null : intAttr(own, 1, 99999);
     if (!w) return null;
     widths.push(w);
   }
@@ -973,6 +975,12 @@ export function htmlToIR(rootNode, opts = {}) {
   const w = new Walker(opts.source ?? 'web', opts.lang);
   w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
   w.flush();
+  // Google Docs ends a copied table with two line breaks no one typed.
+  if (w.source === 'gdocs') {
+    let n = w.out.length;
+    while (n && isEmptyPara(w.out[n - 1])) n--;
+    if (w.out[n - 1]?.table) w.out.length = n;
+  }
   return w.out;
 }
 

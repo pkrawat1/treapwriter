@@ -592,6 +592,16 @@ def a_google_docs_checklist_brings_no_pictures_of_its_boxes(ed):
     eq([block_attrs(ed, t).get('checked') for t in ('milk', 'eggs')], ['false', 'true'])
 
 
+@test
+def a_pasted_table_has_no_narrow_columns_and_no_blank_lines_after_it(ed):
+    got = pasted_at_end(ed, '<b style="font-weight:normal;" id="docs-internal-guid-1"><div dir="ltr"><table><tbody><tr><td><p>left</p></td><td><p>right</p></td></tr></tbody></table></div><br /><br /></b>')
+    # The one line after the table is the one the caret was in.
+    eq(got, [[0, 'left'], [0, 'right'], [0, '']])
+    pasted_at_end(ed, '<table width="100%"><tr><td width="50%"><p>left</p></td><td width="50%"><p>right</p></td></tr></table>')
+    widths = ed.js("[...document.querySelectorAll('#editor table')].at(-1).getBoundingClientRect().width")
+    assert widths > 200, f'half of the page is not 50 pixels: {widths}'
+
+
 # What Chrome writes on the outermost elements of a copy.
 CHROME = 'font-family: Lato, sans-serif; font-size: 15px; font-weight: 400; orphans: 2; -webkit-text-stroke-width: 0px; text-decoration-thickness: initial;'
 
