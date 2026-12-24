@@ -244,6 +244,27 @@ def the_place_in_a_big_document_survives_another_width(ed):
 
 
 @test
+def the_place_survives_a_width_that_changes_in_the_frame_of_a_scroll(ed):
+    """The scroll's frame runs in the new layout, before the view has put the
+    text back where it was."""
+    to_middle(ed)
+    first = """() => {
+      const top = document.getElementById('scroller').getBoundingClientRect().top;
+      return wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 1).idx;
+    }"""
+    was = ed.js(first)
+    for width in (500, 900, 420, 1000, 600):
+        ed.js("""(width) => {
+          const scroller = document.getElementById('scroller');
+          scroller.style.maxWidth = `${width}px`;
+          scroller.dispatchEvent(new Event('scroll'));
+        }""", width)
+        ed.page.wait_for_timeout(400)
+        now = ed.js(first)
+        assert abs(now - was) <= 1, (width, now, was)
+
+
+@test
 def tables_scroll_past_by_their_own_height(ed):
     ed.open()
     ed.js("""(() => {

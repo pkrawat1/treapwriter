@@ -1826,6 +1826,8 @@ export class DomView {
       const below = bottom - view.bottom + margin;
       const dy = above < 0 ? above : below > 0 ? Math.min(below, above) : 0;
       const moved = dy ? this._scrollBox(box, dy) : 0;
+      // Not to be brought back by a change of width in the same frame.
+      if (moved) this._place = null;
       top -= moved;
       bottom -= moved;
     }
@@ -1890,7 +1892,7 @@ export class DomView {
   _scrollBox(box, dy) {
     const before = box.scrollTop;
     // Not `scrollTop +=`, which a page's smooth scrolling would animate.
-    box.scrollTo({ top: before + dy, behavior: 'instant' });
+    box.scrollBy({ top: dy, behavior: 'instant' });
     return box.scrollTop - before;
   }
 
@@ -1996,7 +1998,7 @@ export class DomView {
     this._idxNow = null;
     if (windowed || this._heights) {
       this._heights ??= this._heightsOfDrawn();
-      place = this._topOfView();
+      place = this._reading();
       this._followEdits(count);
       place = this._placeNow(place);
       for (const t of this._tables()) this._across.set(t.wgRow.idx, t.scrollLeft);
@@ -2302,6 +2304,13 @@ export class DomView {
     for (const box of this._scrollBoxes()) box.style.overflowAnchor = on ? '' : 'none';
   }
 
+  // What the user is reading, as _topOfView gives it. When the text has
+  // another width, other lines have slid into the window until _onResize
+  // brings back what was there, and an animation frame can come between.
+  _reading() {
+    return this._place && this.root.clientWidth !== this._width ? this._place : this._topOfView();
+  }
+
   // What the top of the window shows, for _keepInView after a render:
   // blocks that are rendered, or a spot the height map names, each with its
   // distance from the window's top. While hidden, what it showed before.
@@ -2389,7 +2398,7 @@ export class DomView {
       this._windowQueued = false;
       if (!this._heights || this._hidden()) return;
       const same = this.editor.changeSeq() === this._seenSeq;
-      if (same) this._place = this._topOfView();
+      if (same) this._place = this._reading();
       if (same && this._windowCovered()) return;
       if (!this._composingAllowsWindow(same)) return;
       const count = this.editor.blockCount();
