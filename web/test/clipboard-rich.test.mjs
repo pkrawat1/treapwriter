@@ -45,6 +45,42 @@ describe('source detection', () => {
   });
 });
 
+describe('hostile clipboard HTML', () => {
+  const nothing = () => ({ nodeType: 1, nodeName: 'BODY', childNodes: [], getAttribute: () => null });
+  for (const [what, html] of [
+    ['style tags that nothing closes', '<style>'.repeat(60000)],
+    ['style tags cut short', '<style '.repeat(60000)],
+    ['a stylesheet without a rule', `<style>${'a'.repeat(100000)}</style>`],
+    ['comments that nothing closes', `<style>${'/*'.repeat(400000)}</style>`],
+    ['meta tags cut short', '<meta '.repeat(60000)],
+  ]) {
+    test(`${what} do not hold up the page`, () => {
+      const t0 = performance.now();
+      parseClipboardHtml(html, nothing);
+      const ms = performance.now() - t0;
+      assert.ok(ms < 1000, `${Math.round(ms)} ms`);
+    });
+  }
+  test('a stylesheet with broken parts still says what its whole rules say', () => {
+    const css = '<!-- /* a */ @media screen{ .a, p.b {color:red} } .c{color:blue;} {} .d{ .a{font-weight:bold} .e{color:green';
+    const ir = parse(`<style>${css}</style><p class="a">a</p><p class="b">b</p><p class="c">c</p><p class="e">e</p>`);
+    assert.deepEqual(shape(ir).map((b) => b[2][0]), [['a', BOLD, { color: 'red' }], ['b', 0, { color: 'red' }], ['c', 0, { color: 'blue' }], ['e', 0, null]]);
+  });
+});
+
+describe('code from a web page', () => {
+  const look = 'font-family: Menlo, monospace; white-space: pre; background-color: #fff';
+  const texts = (html) => parse(html).map((b) => b.inlines.map((r) => r.text).join(''));
+  test('a line of coloured words is one line, with the text between them', () => {
+    const line = (html) => `<div class="cm-line" style="${look}">${html}</div>`;
+    assert.deepEqual(texts(line('<span>const</span> <span>x</span> = <b>1</b>') + line('<span>let</span> y')), ['const x = 1', 'let y']);
+  });
+  test('line breaks in the text and lines deeper down stay apart', () => {
+    assert.deepEqual(texts(`<div style="${look}">a<br>b <i>c</i><br>d</div>`), [`a${SB}b c${SB}d`]);
+    assert.deepEqual(texts(`<div style="${look}"><div><div>a <span>b</span></div><div>c</div></div></div>`), ['a b', 'c']);
+  });
+});
+
 describe('Microsoft Word clipboard HTML', () => {
   const ir = parse(fixture('word-mixed.html'));
   const s = shape(ir);

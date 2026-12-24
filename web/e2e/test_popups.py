@@ -207,6 +207,58 @@ def the_find_bar_has_room_to_type_and_never_covers_the_match(ed):
             assert under >= 0, (size, under)
 
 
+def in_a_dialog(ed, modal):
+    """An editor in a dialog: the browser's own, or a box moved with a transform."""
+    ed.js("""(modal) => {
+      const box = document.createElement(modal ? 'dialog' : 'div');
+      box.id = 'dialog';
+      box.style.cssText = 'width: 600px; height: 460px; padding: 0; background: #fff'
+        + (modal ? '' : '; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%)');
+      const host = box.appendChild(document.createElement('div'));
+      host.id = 'inside';
+      host.style.height = '100%';
+      document.body.append(box);
+      if (modal) box.showModal();
+    }""", modal)
+    mount(ed, f"doc: {{ html: {DOC!r} }}", parent='inside')
+    ed.js('wg.focus()')
+
+
+@test
+def menus_and_notices_show_over_a_dialog_that_holds_the_editor(ed):
+    open_page(ed)
+    in_a_dialog(ed, True)
+    on_top = """(selector) => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return Boolean(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest(selector));
+    }"""
+    ed.js("wg.view.setCaret(wg.view.leaves.find((r) => r.text === 'one').start)")
+    # The page hears of that scroll with the next frame, and a scroll closes the menu.
+    ed.js('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
+    x, y = ed.js("(() => { const r = wg.view.root.querySelector('td').getBoundingClientRect(); return [r.x + 10, r.y + 10]; })()")
+    ed.page.mouse.click(x, y, button='right')
+    eq(ed.js(on_top, '.wg-table-menu'), True)
+    ed.page.mouse.click(x, y)
+    ed.js("wg.view.root.dispatchEvent(new CustomEvent('wg-upload-failed', { detail: { name: 'a.png' } }))")
+    eq(ed.js(on_top, '.wg-toast'), True)
+    ed.js('wg.destroy()')
+    eq(ed.js("document.querySelectorAll('.wg-table-menu, .wg-toast, .wg-popup-menu').length"), 0)
+
+
+@test
+def the_find_bar_is_at_the_text_in_a_dialog_moved_with_a_transform(ed):
+    open_page(ed)
+    in_a_dialog(ed, False)
+    ed.js('wg.ui.find.open()')
+    right, top = ed.js("""() => {
+      const bar = document.querySelector('.wg-find:not([hidden])').getBoundingClientRect();
+      const text = wg.ui.scroller.getBoundingClientRect();
+      return [Math.round(text.right - bar.right), Math.round(bar.top - text.top)];
+    }""")
+    assert 0 <= right < 30 and 0 <= top < 20, (right, top)
+    ed.js('wg.destroy()')
+
+
 @test
 def the_find_bar_is_at_the_text_of_the_editor_that_opened_it(ed):
     open_page(ed)

@@ -1,7 +1,7 @@
 // A button that opens a menu of commands under it. The menu goes into the
-// page's body, where nothing around the button can clip it.
+// page's body or the dialog around the button, where nothing can clip it.
 
-import { keepPlaced, placeBy } from './place.js';
+import { keepPlaced, placeBy, putOver } from './place.js';
 
 // `items` are { label, run, enabled } or null for a line between them, where
 // `enabled()` is asked each time the menu opens. `done()` runs after a choice
@@ -37,11 +37,12 @@ export function popupMenu(button, items, { label, className = '', done = () => {
     menu.appendChild(b);
     entries.push([b, item]);
   }
-  doc.body.appendChild(menu);
+  putOver(menu, button);
 
   const enabled = () => entries.map(([b]) => b).filter((b) => !b.disabled);
   function open() {
     for (const [b, item] of entries) b.disabled = item.enabled ? !item.enabled() : false;
+    putOver(menu, button);
     menu.hidden = false;
     // A narrow window puts the button itself away and presses it from another
     // menu, which leaves the focus on the button that opened that one.

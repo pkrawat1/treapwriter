@@ -237,7 +237,14 @@ export class FindBar {
     const page = this.doc.documentElement.clientWidth;
     const width = Math.min(460, page - 2 * GAP, Math.max(280, seen.right - seen.left - 2 * GAP));
     const right = Math.max(GAP, Math.min(page - seen.right + GAP, page - width - GAP));
-    Object.assign(this.el.style, { top: `${Math.max(0, seen.top) + GAP}px`, right: `${right}px`, width: `${width}px` });
+    const top = Math.max(0, seen.top) + GAP;
+    const { style } = this.el;
+    Object.assign(style, { top: `${top}px`, right: `${right}px`, width: `${width}px` });
+    // Around an editor in a dialog that is moved with a transform, it is fixed
+    // to the dialog instead of the window.
+    const now = this.el.getBoundingClientRect();
+    style.top = `${top + top - now.top}px`;
+    style.right = `${right + now.right - (page - right)}px`;
   }
 
   // --- open and close

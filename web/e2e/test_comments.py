@@ -233,6 +233,28 @@ def a_button_on_a_card_works_at_the_speed_of_a_hand(ed):
 
 
 @test
+def cards_follow_the_text_after_the_browsers_own_menu_opened_on_one(ed):
+    """On a Mac a page hears nothing of the release that ends such a press."""
+    ed.open()
+    tid = add_comment(ed, FIRST, 5, 4, 'about the page')
+    top = lambda: ed.js("(id) => document.querySelector(`.wg-comment-card[data-thread=\"${id}\"]`).getBoundingClientRect().top", tid)
+    for button, ctrl in ((2, 'false'), (0, 'true')):
+        settle(ed)
+        before = top()
+        ed.js(f"""(id) => {{
+          const card = document.querySelector(`.wg-comment-card[data-thread="${{id}}"]`);
+          for (const type of ['pointerdown', 'contextmenu']) {{
+            card.dispatchEvent(new PointerEvent(type, {{ bubbles: true, cancelable: true, button: {button}, ctrlKey: {ctrl} }}));
+          }}
+        }}""", tid)
+        ed.caret(FIRST)
+        for _ in range(3):
+            ed.press('Enter')
+        settle(ed)
+        assert top() > before + 30, (button, before, top())
+
+
+@test
 def cards_follow_edits_scroll_and_resize(ed):
     ed.open()
     a = add_comment(ed, FIRST, 5, 4, 'moves with text')
