@@ -924,5 +924,27 @@ def remote_edits_keep_cell_selection_and_caret(ed):
     eq(caret, c2['start'] + 3)
     p.wait_for_function('wgc.converged()', timeout=15000)
 
+
+@test(backends=['wasm'])
+def a_table_bar_that_does_not_fit_says_so_and_the_wheel_moves_it(ed):
+    ed.page.set_viewport_size({'width': 700, 'height': 900})
+    ed.page.goto(f'{BASE}/dom-collab.html')
+    ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    ed.js("""(() => { const { view } = [...wgc.clients.values()][0];
+      const l = view.leaves[2]; view.setSelection(l.start, l.start); view.insertTable(2, 3); view.focus(); })()""")
+    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.js("window.bar = document.querySelector('.wg-table-toolbar:not([hidden])')")
+    eq(ed.js("[getComputedStyle(bar).maskImage !== 'none', bar.dataset.more]"), [True, 'end'])
+    x, y = ed.js("(() => { const r = bar.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+    ed.page.mouse.move(x, y)
+    ed.page.mouse.wheel(0, 60)
+    ed.page.wait_for_function("bar.scrollLeft > 0 && bar.dataset.more === 'both'")
+    for _ in range(12):
+        ed.page.mouse.wheel(0, 200)
+    ed.page.wait_for_function("bar.dataset.more === 'start'")
+    past = ed.js("""[...bar.querySelectorAll('button:not([hidden])')].at(-1).getBoundingClientRect().right - bar.getBoundingClientRect().right""")
+    assert past <= 1, past
+
+
 if __name__ == '__main__':
     run()

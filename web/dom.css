@@ -514,6 +514,23 @@
   scrollbar-width: none;
 }
 
+/* Fades the ends that have more buttons past them. */
+.wg-table-toolbar:is([data-more='start'], [data-more='end'], [data-more='both']) {
+  --wg-fade-start: #000;
+  --wg-fade-end: #000;
+  mask-image: linear-gradient(to right, var(--wg-fade-start), #000 28px calc(100% - 28px), var(--wg-fade-end));
+}
+
+.wg-table-toolbar:is([data-more='start'], [data-more='both']):dir(ltr),
+.wg-table-toolbar:is([data-more='end'], [data-more='both']):dir(rtl) {
+  --wg-fade-start: transparent;
+}
+
+.wg-table-toolbar:is([data-more='end'], [data-more='both']):dir(ltr),
+.wg-table-toolbar:is([data-more='start'], [data-more='both']):dir(rtl) {
+  --wg-fade-end: transparent;
+}
+
 .wg-table-toolbar button {
   flex: none;
 }

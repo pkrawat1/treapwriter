@@ -44,6 +44,13 @@ export class TableToolbar {
       this.el.appendChild(b);
     }
     page.appendChild(this.el);
+    this.el.addEventListener('scroll', () => this._showMore(), { signal: this.signal });
+    // A plain mouse wheel only goes up and down, and the bar has no scrollbar.
+    this.el.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.deltaX || this.el.scrollWidth <= this.el.clientWidth) return;
+      e.preventDefault();
+      this.el.scrollBy({ left: getComputedStyle(this.el).direction === 'rtl' ? -e.deltaY : e.deltaY });
+    }, { signal: this.signal, passive: false });
     this.menu = new TableMenu(this);
     this.resizer = new ColumnResizer(this);
     this.attach(view);
@@ -111,5 +118,14 @@ export class TableToolbar {
     const top = box.top - pageBox.top - this.el.offsetHeight - 4;
     this.el.style.top = `${Math.round(top)}px`;
     this.el.style.left = `${Math.round(box.left - pageBox.left)}px`;
+    this._showMore();
+  }
+
+  // Names the ends that have buttons past them, which the stylesheet fades.
+  _showMore() {
+    const past = Math.abs(this.el.scrollLeft);
+    const start = past > 1;
+    const end = this.el.scrollWidth - this.el.clientWidth - past > 1;
+    this.el.dataset.more = start && end ? 'both' : start ? 'start' : end ? 'end' : '';
   }
 }
