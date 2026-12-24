@@ -54,7 +54,7 @@ export class MarginCards {
     for (const part of column.parts) part.released?.();
   }
 
-  // The tops of `items` ({ id, y, h }) by id, see layoutCards. Of two pinned
+  // The tops of `items` ({ id, y, h, at }) by id, see layoutCards. Of two pinned
   // cards the one pinned last is the one that stays beside its text, or at
   // most half a `screen` below it.
   layout(items, pinned = null, screen = Infinity) {
@@ -83,7 +83,7 @@ export class MarginCards {
     const { parts, pinnedBy, reach } = this.column;
     const by = pinnedBy && pinnedBy.pinned !== null ? pinnedBy : parts.find((p) => p.pinned !== null);
     const key = (part, id) => `${parts.indexOf(part)}:${id}`;
-    const all = parts.flatMap((p) => p.items.map((it) => ({ id: key(p, it.id), y: it.y, h: it.h })));
+    const all = parts.flatMap((p) => p.items.map((it) => ({ id: key(p, it.id), y: it.y, h: it.h, at: it.at })));
     const tops = layoutCards(all, { gap: this.gap, pinned: by ? key(by, by.pinned) : null, reach });
     for (const part of parts) {
       const next = new Map(part.items.map((it) => [it.id, tops.get(key(part, it.id))]));

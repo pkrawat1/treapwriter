@@ -478,15 +478,16 @@ export class Comments {
     };
     let items = [];
     for (const t of shown) {
-      const box = boxOf(t.id, this.anchors.get(t.id));
-      if (box) items.push({ id: t.id, ...box, thread: t });
+      const anchor = this.anchors.get(t.id);
+      const box = boxOf(t.id, anchor);
+      if (box) items.push({ id: t.id, ...box, at: anchor.from, thread: t });
     }
     if (this.pending) {
       const [a, b] = [this.pending.from, this.pending.to].map((pos) => {
         const leaf = view._leafRowAt(pos);
         return leaf && view._caretRect(leaf, pos);
       });
-      if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop });
+      if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop, at: this.pending.from });
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
     if (over) {

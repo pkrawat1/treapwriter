@@ -561,13 +561,29 @@ export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) 
 
 // --- margin layout
 
-// Top offsets for cards that want to sit at `y` and are `h` tall: sorted by
-// y, none overlapping, none above 0. With `pinned` (a card id) that card
+// Marks on one line of text start at most this far apart: a superscript or a
+// mark's own padding moves its box a little.
+const SAME_LINE = 10;
+
+// Cards from top to bottom, and those of one line by `at`, their place in
+// the text.
+function inTextOrder(items) {
+  const sorted = [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
+  for (let i = 0, k; i < sorted.length; i = k) {
+    k = i + 1;
+    while (k < sorted.length && sorted[k].y - sorted[i].y < SAME_LINE) k++;
+    if (k - i > 1) sorted.splice(i, k - i, ...sorted.slice(i, k).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)));
+  }
+  return sorted;
+}
+
+// Top offsets for cards that want to sit at `y` and are `h` tall: in the
+// order of the text, none overlapping, none above 0. With `pinned` (a card id) that card
 // stays on its anchor and the others make room around it, like Docs. Cards
 // anchored above it that have no room there push it down, but no further than
 // `reach`: past that the first of them go below it instead.
 export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity } = {}) {
-  const sorted = [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
+  const sorted = inTextOrder(items);
   const tops = new Map();
   const stack = (cards, bottom) => {
     for (const it of cards) {

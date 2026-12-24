@@ -520,6 +520,13 @@ describe('layoutCards', () => {
     assert.equal(tops.get('b'), 200);
   });
 
+  test('cards of one line stand in the order of its text, whatever box each mark has', () => {
+    const items = [{ id: 'a', y: 98, h: 60, at: 40 }, { id: 'b', y: 100, h: 60, at: 3 }, { id: 'c', y: 101, h: 60, at: 20 }, { id: 'd', y: 125, h: 60, at: 60 }];
+    const tops = layoutCards(items);
+    assert.deepEqual([...items].sort((x, y) => tops.get(x.id) - tops.get(y.id)).map((it) => it.id), ['b', 'c', 'a', 'd']);
+    noOverlap(items, tops);
+  });
+
   test('cards on the same line stack without overlapping', () => {
     const items = [{ id: 'a', y: 100, h: 60 }, { id: 'b', y: 100, h: 60 }, { id: 'c', y: 110, h: 60 }];
     noOverlap(items, layoutCards(items));

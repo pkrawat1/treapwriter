@@ -475,8 +475,6 @@ export class Suggestions {
     }
     const rootTop = view.root.getBoundingClientRect().top - pageTop;
     let items = [];
-    // Suggestions on one line keep the order they have in the text.
-    const nudge = 1e-4;
     for (const s of this.list()) {
       let box = marks.get(s.id);
       // Not rendered (a virtualized window): where the view estimates its
@@ -486,7 +484,7 @@ export class Suggestions {
         const y = rootTop + hm.yOfBlock(Math.min(view.editor.blockAt(s.from), hm.count - 1));
         box = { y, bottom: y };
       }
-      if (box) items.push({ id: s.id, y: box.y + items.length * nudge, bottom: box.bottom, s });
+      if (box) items.push({ id: s.id, ...box, at: s.from, s });
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
     if (over) items = items.filter((it) => it.id === this.active);
