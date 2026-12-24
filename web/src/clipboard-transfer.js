@@ -2,7 +2,7 @@
 // which flavour to read, plain-text paste, and image files as data URLs.
 import { parseClipboardHtml } from './clipboard-parse.js';
 import { irToText } from './clipboard-html.js';
-import { SOFT_BREAK, safeAlt, safeImageUrl } from './clipboard-ir.js';
+import { SOFT_BREAK, safeAlt, safeImageUrl, isLineEnd } from './clipboard-ir.js';
 
 // An image goes into the document itself as a data URL, so every peer
 // receives its bytes through the collab channel. 5 MB keeps one paste from
@@ -44,17 +44,31 @@ export function imageFilesOf(dt) {
   return out;
 }
 
+// The language VS Code says its code is in, which only its own flavour has.
+function editorLanguage(dt) {
+  try {
+    const { mode } = JSON.parse(dt.getData('vscode-editor-data') || '{}');
+    if (typeof mode !== 'string' || mode === 'plaintext') return null;
+    return { javascriptreact: 'jsx', typescriptreact: 'tsx' }[mode] ?? mode;
+  } catch {
+    return null;
+  }
+}
+
+const hasContent = (b) => b.image || b.table || isLineEnd(b) || b.inlines.some((r) => r.text.trim());
+
 // What a paste or drop carries, as IR, plus image files still to read.
 // HTML wins over files: Word and web pages put a picture of the selection
-// next to the real markup. `plain` reads only text (Mod-Shift-V, code).
+// next to the real markup. HTML that says nothing does not: a picture copied
+// in Word is an address on its own disk, and the picture itself is the file. `plain` reads only text (Mod-Shift-V, code).
 export function irFromDataTransfer(dt, { plain = false, fallbackText = '' } = {}) {
   const html = plain ? '' : dt?.getData?.('text/html') ?? '';
   const text = dt?.getData?.('text/plain') || fallbackText || '';
-  if (html) {
-    const ir = parseClipboardHtml(html);
-    if (ir.length) return { ir, files: [] };
-  }
   const files = plain ? [] : imageFilesOf(dt);
+  if (html) {
+    const ir = parseClipboardHtml(html, undefined, { lang: editorLanguage(dt) });
+    if (ir.some(hasContent) || (ir.length && !files.length)) return { ir, files: [] };
+  }
   if (files.length) return { ir: [], files };
   if (!text && plain && dt?.getData?.('text/html')) {
     return { ir: plainTextToIR(irToText(parseClipboardHtml(dt.getData('text/html')))), files: [] };

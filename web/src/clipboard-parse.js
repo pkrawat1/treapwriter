@@ -94,6 +94,45 @@ function styleOf(node) {
   return node.wgStyle;
 }
 
+// What a class in the clipboard's own stylesheet may say about text. Margins
+// and fonts are left out: every paragraph would bring the program's defaults.
+const CLASS_PROPS = [
+  'font-weight', 'font-style', 'text-decoration', 'text-decoration-line', 'color', 'background-color', 'background',
+  'text-align', 'vertical-align', 'list-style-type', 'direction',
+];
+
+// { '.name' or 'tag.name': style } from the <style> elements of `html`. Excel
+// and Apple's programs write a cell's or a paragraph's look only there, and
+// Word that of a style the author made. Word's built-in Mso classes and bare
+// tags are the look of a program, not of this text.
+function classRules(html) {
+  const rules = {};
+  for (const [, css] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const text = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--|-->/g, '');
+    for (const [, selectors, body] of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const style = parseStyle(body);
+      const kept = Object.fromEntries(CLASS_PROPS.filter((k) => style[k]).map((k) => [k, style[k]]));
+      if (!Object.keys(kept).length) continue;
+      for (const selector of selectors.split(',')) {
+        const m = /^\s*([A-Za-z][\w-]*)?\.([\w-]+)\s*$/.exec(selector);
+        if (!m || /^Mso/i.test(m[2])) continue;
+        const key = `${(m[1] ?? '').toLowerCase()}.${m[2]}`;
+        rules[key] = { ...rules[key], ...kept };
+      }
+    }
+  }
+  return rules;
+}
+
+function applyClassRules(node, rules) {
+  const classes = (attr(node, 'class') ?? '').split(/\s+/).filter(Boolean);
+  if (classes.length) {
+    const found = [...classes.map((c) => rules[`.${c}`]), ...classes.map((c) => rules[`${tagOf(node)}.${c}`])].filter(Boolean);
+    if (found.length) node.wgStyle = Object.assign({}, ...found, styleOf(node));
+  }
+  for (const c of childrenOf(node)) if (c.nodeType === ELEMENT_NODE) applyClassRules(c, rules);
+}
+
 function cleanColor(v, defaults) {
   if (!v) return null;
   let c = v.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -105,6 +144,15 @@ function cleanColor(v, defaults) {
   if (defaults.has(c)) return null;
   if (/^rgba\(.*,0(\.0+)?\)$/.test(c)) return null;
   return c;
+}
+
+// Black, white and the greys between, slightly tinted ones too: what pages set
+// their text and background in, and a dark page the other way round.
+function isNeutral(c) {
+  let rgb = /^rgba?\((\d+),(\d+),(\d+)/.exec(c)?.slice(1).map(Number);
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c)?.[1];
+  if (hex) rgb = (hex.length === 3 ? [...hex].map((h) => h + h) : hex.match(/../g)).map((h) => Number.parseInt(h, 16));
+  return !!rgb && Math.max(...rgb) - Math.min(...rgb) <= 40;
 }
 
 // Length in points, for indents. Docs and Word indent in steps of 36pt
@@ -183,7 +231,8 @@ function addSpacing(node, attrs, source) {
   return attrs;
 }
 
-// "html.docx", "gdocs" etc. from the raw clipboard string. The walker uses
+// "html.docx", "gdocs" etc. from the raw clipboard string. 'browser' is a web
+// page whose computed styles Chrome or Safari wrote into the copy. The walker uses
 // it to decide which source quirks to expect.
 export function detectSource(html) {
   const s = String(html ?? '');
@@ -191,6 +240,7 @@ export function detectSource(html) {
   if (/id="docs-internal-guid-/i.test(s)) return 'gdocs';
   if (/urn:schemas-microsoft-com:office|class="?Mso|mso-list|<o:p>/i.test(s)) return 'word';
   if (/content="LibreOffice|content="OpenOffice/i.test(s)) return 'libreoffice';
+  if (/-webkit-text-stroke-width/i.test(s)) return 'browser';
   return 'web';
 }
 
@@ -238,8 +288,10 @@ const MAX_TABLE_ROWS = 500;
 const MAX_TABLE_COLS = 64;
 
 class Walker {
-  constructor(source) {
+  constructor(source, lang = null) {
     this.source = source;
+    // The language of code whose HTML does not name it.
+    this.lang = lang;
     this.foreign = source !== 'wordgard';
     this.out = [];
     this.cur = null;
@@ -315,7 +367,11 @@ class Walker {
   // Colours a word processor writes on ordinary text are dropped, but in a
   // copy from this editor someone picked them.
   color(value, defaults) {
-    return this.foreign ? cleanColor(value, defaults) : value?.trim() || null;
+    if (!this.foreign) return value?.trim() || null;
+    const c = cleanColor(value, defaults);
+    // A copy from a browser has the page's own colours on every piece of it,
+    // and they cannot be told from an author's grey.
+    return c && this.source === 'browser' && isNeutral(c) ? null : c;
   }
 
   // --- text
@@ -432,14 +488,17 @@ class Walker {
     if (va === 'super') marks = (marks | MARK_SUP) & ~MARK_SUB;
     else if (va === 'sub') marks = (marks | MARK_SUB) & ~MARK_SUP;
     else if (va === 'baseline') marks &= ~(MARK_SUB | MARK_SUP);
-    if (st.color && !(ctx.link && this.foreign)) {
+    // Links and code have a look here, and what another program gave them is
+    // only its own.
+    const themed = this.foreign && (link || ctx.code || tag === 'pre' || bit === MARK_CODE);
+    if (st.color && !themed) {
       const c = this.color(st.color, DEFAULT_COLORS);
       if (c) set('color', c);
     }
     const bg = st['mso-highlight'] ?? st['background-color'] ?? st.background;
     // A cell's fill is not a highlight behind its text, and cells have no
     // fill attribute to keep it in.
-    if (bg && tag !== 'td' && tag !== 'th') {
+    if (bg && tag !== 'td' && tag !== 'th' && !(themed && !link)) {
       const c = this.color(bg, DEFAULT_BACKGROUNDS);
       if (c) set('highlight', c);
     }
@@ -473,6 +532,11 @@ class Walker {
     const st = styleOf(node);
     if (st.display === 'none' || st.visibility === 'hidden' || /^all/.test(st['mso-hide'] ?? '')) return true;
     if (/mso-list\s*:\s*ignore/i.test(attr(node, 'style') ?? '')) return true;
+    // Word's comments: the mark in the text and the list of them at the end.
+    const cls = attr(node, 'class') ?? '';
+    if (/^comment/i.test(st['mso-element'] ?? '') || /\b(msocomanchor|msocomoff|MsoCommentReference)\b/.test(cls)) return true;
+    // Word for the web ends every paragraph with a no-break space.
+    if (/(^|\s)EOP(\s|$)/.test(cls) && !textOf(node).trim()) return true;
     if (tag === 'input') return true;
     return attr(node, 'hidden') !== null && attr(node, 'hidden') !== undefined && tag !== 'html';
   }
@@ -527,6 +591,17 @@ class Walker {
     if (tag in HEADING_TAGS || tag === 'p' || BLOCK_TAGS.has(tag)) return this.block(node, tag, ctx);
 
     const inner = this.inlineCtx(node, tag, ctx);
+    if (this.foreign) {
+      const tabs = Number.parseInt(styleOf(node)['mso-tab-count'], 10);
+      if (tabs > 0) return this.text('\t'.repeat(Math.min(tabs, 20)), { ...inner, pre: true });
+      const cls = attr(node, 'class') ?? '';
+      if (/Apple-tab-span/.test(cls)) return this.text(textOf(node), { ...inner, pre: true });
+      // Word and Safari write the spaces of a run as no-break ones, which
+      // nobody typed.
+      if (/^yes/.test(styleOf(node)['mso-spacerun'] ?? '') || /Apple-converted-space/.test(cls)) {
+        return this.text(textOf(node).replace(/[\s\u00a0]/g, ' '), { ...inner, pre: true });
+      }
+    }
     for (const c of childrenOf(node)) this.walk(c, inner);
   }
 
@@ -553,7 +628,21 @@ class Walker {
     return attrs;
   }
 
+  // Lines copied from VS Code, a <div> each, in the colours of its theme:
+  // several are a code block, one is words for the sentence it goes into.
+  codeLines(node, ctx) {
+    const lines = childrenOf(node).filter((c) => c.nodeType === ELEMENT_NODE).map(textOf);
+    if (lines.length < 2) return this.text(lines[0] ?? textOf(node), { ...ctx, pre: true });
+    const attrs = this.lang ? { lang: this.lang } : null;
+    for (const line of lines) {
+      this.open(CODE, attrs);
+      if (line) pushInline(this.cur.inlines, line, 0, null);
+      this.flush();
+    }
+  }
+
   block(node, tag, ctx) {
+    if (this.foreign && tag === 'div' && !ctx.item && isEditorCode(node)) return this.codeLines(node, ctx);
     const cls = attr(node, 'class') ?? '';
     // Word lists are flat paragraphs whose style names the list and level.
     const msoList = /mso-list\s*:\s*l\d+\s+level(\d+)/i.exec(attr(node, 'style') ?? '');
@@ -591,6 +680,7 @@ class Walker {
     }
     let kind = ctx.kind;
     if (tag in HEADING_TAGS) kind = HEADING_TAGS[tag];
+    else if (tag === 'p' && attr(node, 'role') === 'heading') kind = intAttr(attr(node, 'aria-level'), 1, 6) ?? kind;
     else if (this.source === 'word' && /\bMsoTitle\b/.test(cls)) kind = 1;
     else if (this.source === 'word' && /\bMsoSubtitle\b/.test(cls)) kind = 2;
     else if (this.source === 'word' && /\bMso(Intense)?Quote\b/.test(cls)) kind = QUOTE;
@@ -611,6 +701,8 @@ class Walker {
   }
 
   image(node, ctx) {
+    // Google Docs draws the box of a checklist item as a picture.
+    if (attr(node, 'aria-roledescription') === 'checkbox') return;
     const src = safeImageUrl(attr(node, 'src')) ?? uploadAddress(attr(node, UPLOAD_ATTR));
     if (!src || ctx.noImages) return;
     const st = styleOf(node);
@@ -669,8 +761,10 @@ class Walker {
       }
     }
     let level = ctx.listDepth ?? 0;
-    const aria = intAttr(attr(node, 'aria-level'), 1, MAX_INDENT + 1);
+    // Word for the web and Slack write every level as a list of its own.
+    const aria = intAttr(attr(node, 'aria-level') ?? attr(node, 'data-aria-level'), 1, MAX_INDENT + 1);
     if (aria) level = aria - 1;
+    else level = intAttr(attr(node, 'data-stringify-indent'), 0, MAX_INDENT) ?? level;
     const own = attr(node, 'data-indent');
     if (own !== null && own !== undefined) level = intAttr(own, 0, MAX_INDENT) ?? level;
     level = Math.min(MAX_INDENT, level);
@@ -774,6 +868,13 @@ class Walker {
   }
 }
 
+// VS Code's copy: one element with its theme's colours, a fixed width font
+// and its spaces kept.
+function isEditorCode(node) {
+  const st = styleOf(node);
+  return st['white-space'] === 'pre' && !!st['background-color'] && /mono|menlo|consolas|courier/i.test(st['font-family'] ?? '');
+}
+
 function findCheckbox(li) {
   for (const c of childrenOf(li)) {
     if (c.nodeType !== ELEMENT_NODE) continue;
@@ -869,7 +970,7 @@ function firstRowWidths(tr, cols) {
 // rootNode: a parsed body (or any node). opts.source: what detectSource
 // returned for the raw string; defaults to a generic web page.
 export function htmlToIR(rootNode, opts = {}) {
-  const w = new Walker(opts.source ?? 'web');
+  const w = new Walker(opts.source ?? 'web', opts.lang);
   w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
   w.flush();
   return w.out;
@@ -877,11 +978,15 @@ export function htmlToIR(rootNode, opts = {}) {
 
 // Browser entry: raw clipboard HTML to IR with the native parser. `parse`
 // is injectable so node tests can pass their own.
-export function parseClipboardHtml(html, parse) {
+export function parseClipboardHtml(html, parse, { lang = null } = {}) {
   const source = detectSource(html);
   const doParse = parse ?? ((s) => new DOMParser().parseFromString(s, 'text/html').body);
   const root = doParse(String(html));
   if (!root) return [];
-  return htmlToIR(root, { source });
+  if (source !== 'wordgard') {
+    const rules = classRules(String(html));
+    if (Object.keys(rules).length) applyClassRules(root, rules);
+  }
+  return htmlToIR(root, { source, lang });
 }
 

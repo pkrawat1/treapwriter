@@ -510,5 +510,144 @@ def what_another_page_copied_pastes_with_its_formats(ed):
     assert '<strong>bold</strong>' in html and 'href="https://a.example/x"' in html
 
 
+RUNS = """(i) => {
+  const [b] = wg.editor.blocks(i, i + 1);
+  let at = 0;
+  return b.spans.map(([len, , marks, attrs]) => [b.text.slice(at, (at += len)), marks, attrs ?? {}]).filter(([t]) => t);
+}"""
+
+
+def runs(ed, text):
+    """[text, marks, attributes] for each run of the leaf that starts with `text`."""
+    return ed.js(RUNS, ed.leaf(text)['idx'])
+
+
+def block_attrs(ed, text):
+    return ed.js('(i) => wg.editor.blocks(i, i + 1)[0].attrs', ed.leaf(text)['idx'])
+
+
+def pasted_at_end(ed, html, text='fallback', more=None):
+    """[kind, text] of what a paste into a new last line adds."""
+    ed.open()
+    end_paragraph(ed)
+    n = len(ed.leaves()) - 1
+    ed.js("""(a) => {
+      const dt = new DataTransfer();
+      for (const [type, data] of Object.entries(a)) dt.setData(type, data);
+      document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""", {'text/html': html, 'text/plain': text, **(more or {})})
+    return [[k, t] for k, t, _ in ed.leaves()[n:]]
+
+
+@test
+def formatting_that_excel_and_apple_programs_keep_in_a_stylesheet_is_pasted(ed):
+    pasted_at_end(ed, """<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style><!--
+      td {color:black; font-weight:400; text-align:general;}
+      .xl65 {font-weight:700; text-align:center; background:#FFE699;}
+      .xl66 {mso-number-format:"0\\.00"; color:red;}
+      --></style></head><body><table><!--StartFragment--><tr><td class=xl65>Cost</td></tr><tr><td class=xl66 align=right>12.50</td></tr></table></body></html>""")
+    eq(runs(ed, 'Cost'), [['Cost', 1, {}]], 'the bold of the header is in a class')
+    if ed.backend == 'wasm':  # a mock cell is a line of text
+        eq(block_attrs(ed, 'Cost').get('align'), 'center')
+    eq(runs(ed, '12.50'), [['12.50', 0, {'color': 'red'}]])
+    pasted_at_end(ed, """<html><head><meta name="Generator" content="Cocoa HTML Writer"><style type="text/css">
+      p.p1 {margin: 0.0px; text-align: center; font: 24.0px 'Helvetica Neue'; color: #ff2600}
+      span.s1 {text-decoration: underline}
+      </style></head><body><p class="p1">Pages <span class="s1">title</span><span class="Apple-converted-space">&nbsp;</span>one<span class="Apple-tab-span">\t</span>two</p></body></html>""")
+    eq([[t, m] for t, m, _ in runs(ed, 'Pages title')], [['Pages ', 0], ['title', 4], [' one\ttwo', 0]])
+    eq(block_attrs(ed, 'Pages title').get('align'), 'center')
+
+
+@test
+def word_text_keeps_its_tabs_and_spaces_and_the_styles_its_author_made(ed):
+    got = pasted_at_end(ed, """<html xmlns:w="urn:schemas-microsoft-com:office:word"><head><style><!--
+      p.MsoNormal {color:navy; margin-bottom:8.0pt;} p.Warning, li.Warning {mso-style-name:Warning; color:#C00000; font-weight:bold;}
+      --></style></head><body><!--StartFragment-->
+      <p class=MsoNormal>Name:<span style='mso-tab-count:2'>&nbsp;&nbsp;&nbsp; </span>Ann.<span style='mso-spacerun:yes'>&nbsp; </span>Right.<span
+      class=MsoCommentReference><a class=msocomanchor id="_anchor_1" href="#_msocom_1">[A1]</a><span style='mso-special-character:comment'>&nbsp;</span></span><o:p></o:p></p>
+      <p class=Warning>Careful<o:p></o:p></p>
+      <div style='mso-element:comment-list'><hr class=msocomoff><div style='mso-element:comment'><p class=MsoCommentText>Is she?<o:p></o:p></p></div></div>
+      <!--EndFragment--></body></html>""")
+    eq(got, [[0, 'Name:\t\tAnn.  Right.'], [0, 'Careful']], 'and leaves the comments out')
+    eq(runs(ed, 'Name:'), [['Name:\t\tAnn.  Right.', 0, {}]], "nothing of Word's own styles")
+    eq(runs(ed, 'Careful'), [['Careful', 1, {'color': '#c00000'}]])
+
+
+@test
+def word_for_the_web_pastes_headings_and_list_levels(ed):
+    eop = '<span class="EOP SCXW1" data-ccp-props="{}">&nbsp;</span>'
+    item = lambda level, text: f'<div class="ListContainerWrapper"><ul role="list"><li data-aria-level="{level}" role="listitem" class="OutlineElement"><p class="Paragraph"><span class="TextRun">{text}</span>{eop}</p></li></ul></div>'
+    got = pasted_at_end(ed, f'<div class="OutlineElement"><p class="Paragraph" role="heading" aria-level="2"><span class="TextRun">Plan</span>{eop}</p></div>'
+                        f'<div class="OutlineElement"><p class="Paragraph"><span class="TextRun">Text</span>{eop}</p></div>' + item(1, 'one') + item(2, 'two'))
+    eq(got, [[2, 'Plan'], [0, 'Text'], [9, 'one'], [9, 'two']])
+    eq(block_attrs(ed, 'two').get('indent'), '1')
+
+
+@test
+def a_google_docs_checklist_brings_no_pictures_of_its_boxes(ed):
+    box = lambda name: f'<img src="data:image/png;base64,{PIXEL}" width="17.6px" height="17.6px" alt="{name}" aria-roledescription="checkbox" style="margin-right:3px;" />'
+    item = lambda on, text: f'<li dir="ltr" style="list-style-type:none" role="checkbox" aria-checked="{on}" aria-level="1">{box("checked" if on == "true" else "unchecked")}<p dir="ltr" style="display:inline-block" role="presentation"><span>{text}</span></p></li>'
+    got = pasted_at_end(ed, f'<b style="font-weight:normal;" id="docs-internal-guid-1"><ul>{item("false", "milk")}{item("true", "eggs")}</ul></b>')
+    eq(got, [[14, 'milk'], [14, 'eggs']])
+    eq([block_attrs(ed, t).get('checked') for t in ('milk', 'eggs')], ['false', 'true'])
+
+
+# What Chrome writes on the outermost elements of a copy.
+CHROME = 'font-family: Lato, sans-serif; font-size: 15px; font-weight: 400; orphans: 2; -webkit-text-stroke-width: 0px; text-decoration-thickness: initial;'
+
+
+@test
+def text_from_a_web_page_leaves_the_colours_of_the_page_behind(ed):
+    page = f'color: rgb(29, 28, 29); {CHROME} background-color: rgb(248, 248, 248);'
+    got = pasted_at_end(ed, f"""<meta charset='utf-8'><span style="{page} display: inline !important;">Slack says<span> </span></span><b style="{page}font-weight: 700;">now</b><span style="{page}">: run<span> </span></span><code style="{page.replace('29, 28, 29', '192, 19, 67')}">make</code><span style="{page}"><span> </span>or<span> </span><span style="color: rgb(200, 0, 0); background-color: rgb(255, 255, 0);">stop</span><span> </span><a href="https://example.com/" style="color: rgb(51, 102, 204);">here</a></span><ul data-stringify-type="unordered-list" data-indent="0" style="{page}"><li data-stringify-indent="0">first</li></ul><ul data-stringify-type="unordered-list" data-indent="1"><li data-stringify-indent="1">under it</li></ul>""")
+    eq(got, [[0, 'Slack says now: run make or stop here'], [9, 'first'], [9, 'under it']])
+    eq(runs(ed, 'Slack says'), [
+        ['Slack says ', 0, {}], ['now', 1, {}], [': run ', 0, {}], ['make', 8, {}], [' or ', 0, {}],
+        ['stop', 0, {'color': 'rgb(200,0,0)', 'highlight': 'rgb(255,255,0)'}], [' ', 0, {}], ['here', 0, {'link': 'https://example.com/'}],
+    ])
+    eq(block_attrs(ed, 'under it').get('indent'), '1', 'Slack writes each level as a list of its own')
+
+
+VSCODE = """<meta charset='utf-8'><div style="color: #cccccc;background-color: #1f1f1f;font-family: Menlo, Monaco, 'Courier New', monospace;font-weight: normal;font-size: 12px;line-height: 18px;white-space: pre;">%s</div>"""
+
+
+@test
+def code_from_vs_code_is_a_code_block(ed):
+    lines = '<div><span style="color: #569cd6;">function</span><span style="color: #cccccc;"> f() {</span></div><div><span style="color: #cccccc;">  </span><span style="color: #c586c0;">return</span></div><br><div><span style="color: #cccccc;">}</span></div>'
+    got = pasted_at_end(ed, VSCODE % lines, 'function f() {\n  return\n\n}', {'vscode-editor-data': '{"version":1,"mode":"typescriptreact"}'})
+    eq(got, [[8, 'function f() {'], [8, '  return'], [8, ''], [8, '}']])
+    eq(runs(ed, 'function f'), [['function f() {', 0, {}]], 'without the colours of its theme')
+    eq(block_attrs(ed, 'function f').get('lang'), 'tsx')
+    got = pasted_at_end(ed, VSCODE % '<div><span style="color: #dcdcaa;">parseInt</span></div>', 'parseInt')
+    eq(got, [[0, 'parseInt']], 'one line of it is text')
+    eq(runs(ed, 'parseInt'), [['parseInt', 0, {}]])
+
+
+@test
+def lines_of_code_pasted_in_a_sentence_stay_together(ed):
+    ed.open()
+    before = ed.texts()
+    ed.caret('Type anywhere', 5)
+    n = next(i for i, t in enumerate(before) if t.startswith('Type anywhere'))
+    paste(ed, '<pre><code>a = 1\nb = 2</code></pre>', 'a = 1\nb = 2')
+    eq([[k, t] for k, t, _ in ed.leaves()[n:n + 3]], [[0, 'Type '], [8, 'a = 1'], [8, 'b = 2']])
+    eq(ed.texts()[n + 3], before[n][5:])
+    ed.press('Mod+z')
+    eq(ed.texts(), before)
+
+
+@test
+def a_picture_copied_in_word_is_pasted_from_the_file_beside_it(ed):
+    ed.open()
+    end_paragraph(ed)
+    ed.js("""(b64) => {
+      const dt = new DataTransfer();
+      dt.setData('text/html', '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body><p class=MsoNormal><img width=133 src="file:///C:/Temp/clip_image001.png"><o:p></o:p></p></body></html>');
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' }));
+      document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""", PIXEL)
+    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('![image](data:image/png'))")
+
+
 if __name__ == '__main__':
     run()
