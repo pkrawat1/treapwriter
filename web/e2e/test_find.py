@@ -320,10 +320,11 @@ def word_count_for_the_document_and_the_selection(ed):
 def finds_and_scrolls_to_a_match_in_an_unrendered_block(ed):
     load_big(ed)
     # A phrase from a block far below the first screen, which is not rendered.
+    # Long, because the text is random and a short one can be everywhere in it.
     info = ed.js("""(() => {
       for (let idx = 150000; idx < 150200; idx++) {
         const t = wg.editor.blocks(idx, idx + 1)[0].text;
-        if (t.length > 60) return { idx, phrase: t.slice(10, 34) };
+        if (t.length > 60) return { idx, phrase: t.slice(10, 58) };
       }
     })()""")
     assert ed.js('(i) => !wg.view.leaves.some((l) => l.idx === i)', info['idx']), 'the block starts out unrendered'
