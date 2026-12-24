@@ -717,6 +717,40 @@ def canvas_collab_ws_page_still_syncs_with_the_dom_page(ed):
         proc.wait(timeout=5)
 
 
+# A table that a mock peer inserts is plain lines at the other.
+@test(backends=['wasm'])
+def a_peers_caret_is_never_past_the_table_they_put_it_in(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=80')
+    place(p, 'alice', 'Each ', 5)
+    wait_converged(p)
+    p.wait_for_timeout(400)
+    # Where bob's page has alice's caret, each time that changes: 'before',
+    # 'in' or 'after' the table.
+    seen = p.evaluate("""async () => {
+      const [alice, bob] = ['alice', 'bob'].map((n) => wgc.clients.get(n));
+      const out = [];
+      const look = () => {
+        const table = tables(bob)[nth];
+        const [peer] = bob.cursors.peers;
+        const el = bob.view._leafRowAt(peer.head).el;
+        const order = table.contains(el) ? 'in' : table.compareDocumentPosition(el) & 4 ? 'after' : 'before';
+        if (out.at(-1) !== order) out.push(order);
+      };
+      const tables = ({ view }) => [...view.root.querySelectorAll(':scope > table')];
+      const before = tables(bob).length;
+      alice.view.insertTable(2, 2);
+      const nth = tables(alice).findIndex((x) => x.contains(alice.view._leafRowAt(alice.view.sel.head).el));
+      const from = performance.now();
+      while (performance.now() - from < 900) {
+        if (tables(bob).length > before) look();
+        await new Promise((resolve) => setTimeout(resolve, 4));
+      }
+      return out;
+    }""")
+    eq(seen[-1], 'in')
+    assert 'after' not in seen, seen
+
+
 @test
 def a_peers_caret_shows_on_the_empty_line_it_is_on(ed):
     p = open_collab(ed.page, ed.backend, 'latency=20')

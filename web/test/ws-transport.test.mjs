@@ -476,6 +476,11 @@ test('local presence is sent in confirmed coordinates', async () => {
   t.setPresence(5, 7);
   await new Promise((r) => setTimeout(r, 60));
   const msg = ws.sent.filter((m) => m.type === 'presence').at(-1);
-  assert.deepEqual([msg.version, msg.anchor, msg.head], [0, 2, 4]);
+  assert.deepEqual([msg.version, msg.anchor, msg.head, msg.back], [0, 2, 4, undefined]);
+  // Inside the unconfirmed text: where it comes in, and how far from its end.
+  t.setPresence(1, 7);
+  await new Promise((r) => setTimeout(r, 60));
+  const inside = ws.sent.filter((m) => m.type === 'presence').at(-1);
+  assert.deepEqual([inside.anchor, inside.head, inside.back], [0, 4, [2, 0]]);
   t.close();
 });

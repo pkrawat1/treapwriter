@@ -81,6 +81,8 @@ pub enum ClientMsg {
         version: u64,
         anchor: u64,
         head: u64,
+        #[serde(default)]
+        back: Option<[u64; 2]>,
     },
     Comment {
         n: u64,
@@ -153,6 +155,11 @@ pub struct PeerPresence {
     pub version: u64,
     pub anchor: u64,
     pub head: u64,
+    /// How far before the end of the sender's own text the anchor and the
+    /// head are, where they stand for a place inside text it has yet to have
+    /// confirmed. The batch that brings that text settles them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<[u64; 2]>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -283,3 +283,31 @@ async fn presence_is_relayed_and_mapped_for_late_joiners() {
     assert_eq!((p.version, p.anchor, p.head), (1, 4, 4));
     let _ = a.recv(Duration::from_millis(10)).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_caret_inside_its_senders_new_text_lands_there_with_the_text() {
+    let server = TestServer::start(Config::default());
+    let url = server.url();
+    let mut a = Client::new("a", 1, "inside");
+    let mut b = Client::new("b", 2, "inside");
+    a.connect(&url).await;
+    b.connect(&url).await;
+    // a's caret is two units into a text of five that nobody has yet.
+    a.editor.apply_edit(1, 1, "hello", 1, 1.0, None);
+    a.send(serde_json::json!({"type": "presence", "version": 0, "anchor": 1, "head": 1, "back": [3, 3]}))
+        .await;
+    b.pump(Duration::from_millis(100)).await;
+    let p = b.presences.last().expect("b sees a's presence").clone();
+    assert_eq!((p.version, p.head, p.back), (0, 1, Some([3, 3])));
+    let mut clients = vec![a, b];
+    settle(&url, &mut clients).await;
+    let mut b = clients.remove(1);
+    b.presences.clear();
+    // Sent from behind, it lands as the stored one did.
+    clients[0]
+        .send(serde_json::json!({"type": "presence", "version": 0, "anchor": 1, "head": 1, "back": [3, 3]}))
+        .await;
+    b.pump(Duration::from_millis(100)).await;
+    let p = b.presences.last().expect("relayed").clone();
+    assert_eq!((p.version, p.anchor, p.head, p.back), (1, 3, 3, None));
+}

@@ -164,6 +164,44 @@ for (const { name, WgEditor } of backends) {
     assert.equal(bookA.outgoing(a, caretA, caretA), null);
   });
 
+  test(`${name}: a peer's caret inside text of theirs is there as soon as the text is`, () => {
+    const make = () => {
+      const e = new WgEditor();
+      e.load('hello world', 0);
+      return e;
+    };
+    const [a, b, c] = [make(), make(), make()];
+    const start = a.blockModel === 'newline' ? 0 : 1;
+    const [bookA, bookB] = [new PresenceBook(), new PresenceBook()];
+    // A pastes at offset 6 and puts the caret after the first word of it.
+    a.applyEdit(start + 6, start + 6, 'big and blue ', 1, 0, -1);
+    const caret = start + 9;
+    const sent = { id: 'a', author: 1, ...bookA.outgoing(a, caret, caret) };
+    bookB.receive({ ...sent });
+    assert.deepEqual(bookB.local(b).map((p) => p.head), [start + 6]);
+    // Somebody else's text at the same place comes first.
+    c.applyEdit(start + 6, start + 6, 'some other text ', 3, 0, -1);
+    const theirs = c.collabSendable().batch;
+    for (const [e, book] of [[a, bookA], [b, bookB]]) {
+      e.collabReceive(theirs, false, []);
+      book.advance(0, theirs.changes, 3, false);
+    }
+    const { batch, version } = a.collabSendable();
+    a.collabReceive(batch, true, []);
+    b.collabReceive(batch, false, []);
+    bookA.advance(version, batch.changes, 1, true);
+    bookB.advance(version, batch.changes, 1, false);
+    const [{ head }] = bookB.local(b);
+    assert.equal(b.textContent(head - 3, head), 'big');
+    assert.equal(bookA.outgoing(a, head, head), null, 'peers have it already');
+    // The same message, had it come after the text.
+    const late = new PresenceBook();
+    late.advance(0, theirs.changes, 3, false);
+    late.advance(version, batch.changes, 1, false);
+    late.receive({ ...sent });
+    assert.deepEqual(late.local(b).map((p) => p.head), [head]);
+  });
+
   test(`${name}: a presence from a version not reached yet waits for the batch`, () => {
     const a = new WgEditor();
     const b = new WgEditor();

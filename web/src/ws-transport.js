@@ -106,8 +106,8 @@ function replaceSets(steps) {
   return out;
 }
 
-export function mapThroughSteps(steps, pos) {
-  for (const cs of replaceSets(steps)) pos = mapPos(cs, pos, 'after');
+export function mapThroughSteps(steps, pos, assoc = 'after') {
+  for (const cs of replaceSets(steps)) pos = mapPos(cs, pos, assoc);
   return pos;
 }
 
@@ -115,6 +115,37 @@ export function unmapThroughSteps(steps, pos) {
   const sets = replaceSets(steps);
   for (let i = sets.length - 1; i >= 0; i--) pos = unmapPos(sets[i], pos);
   return pos;
+}
+
+// A selection as it goes to peers, { version, anchor, head, back }, in the
+// confirmed document. An end inside text that is not confirmed yet, like the
+// first cell of a table just inserted, has no place there. It goes as where
+// that text comes in, and `back` says how far before the text's end it is:
+// [anchor's, head's], left out when both are 0.
+export function toConfirmed(version, pending, anchor, head, map = mapThroughSteps, unmap = unmapThroughSteps) {
+  const out = { version, anchor: unmap(pending, anchor), head: unmap(pending, head) };
+  const back = [map(pending, out.anchor) - anchor, map(pending, out.head) - head].map((n) => Math.max(0, n));
+  if (back[0] || back[1]) out.back = back;
+  return out;
+}
+
+// The ends of `sel` after a confirmed batch, as { anchor, head, back }. `own`
+// says the batch is by the selection's own author and so may bring the text
+// that `back` counts from.
+export function throughBatch(sel, steps, own, map = mapThroughSteps) {
+  const back = [...(sel.back ?? [0, 0])];
+  const [anchor, head] = [sel.anchor, sel.head].map((pos, i) => {
+    const after = map(steps, pos);
+    if (!own || !back[i] || after - map(steps, pos, 'before') < back[i]) return after;
+    const at = after - back[i];
+    back[i] = 0;
+    return at;
+  });
+  return { anchor, head, back: back[0] || back[1] ? back : undefined };
+}
+
+export function sameSelection(a, b) {
+  return a.version === b.version && a.anchor === b.anchor && a.head === b.head && String(a.back ?? '') === String(b.back ?? '');
 }
 
 function randomId() {
@@ -593,18 +624,12 @@ export class WsTransport {
     const steps = b.batch.changes;
     for (const p of this.peers.values()) {
       if (p.version !== b.from) continue;
-      p.anchor = mapThroughSteps(steps, p.anchor);
-      p.head = mapThroughSteps(steps, p.head);
-      p.version = b.version;
+      Object.assign(p, throughBatch(p, steps, b.batch.author === p.author), { version: b.version });
     }
     if (this.lastSent && this.lastSent.version === b.from) {
-      this.lastSent = {
-        version: b.version,
-        anchor: mapThroughSteps(steps, this.lastSent.anchor),
-        head: mapThroughSteps(steps, this.lastSent.head),
-      };
+      this.lastSent = { version: b.version, ...throughBatch(this.lastSent, steps, b.batch.author === this.author) };
     }
-    this.history.push({ from: b.from, version: b.version, steps });
+    this.history.push({ from: b.from, version: b.version, steps, author: b.batch.author });
     if (this.history.length > HISTORY) this.history.shift();
     this._emit(b.own ? 'confirm' : 'rebase', { changes: steps.length, version: b.version });
     if (quiet) return;
@@ -615,18 +640,18 @@ export class WsTransport {
 
   _storePeer(p) {
     const cv = this.editor.collabVersion();
-    let { version, anchor, head } = p;
+    let { version, anchor, head, back } = p;
     if (version < cv) {
       // Move it forward through the batches this client has already applied.
       let i = this.history.findIndex((h) => h.from === version);
       if (i < 0) return false; // too old to place; the next update will
       for (; i < this.history.length; i++) {
-        anchor = mapThroughSteps(this.history[i].steps, anchor);
-        head = mapThroughSteps(this.history[i].steps, head);
+        const { steps, author } = this.history[i];
+        ({ anchor, head, back } = throughBatch({ anchor, head, back }, steps, author === p.author));
       }
       version = cv;
     }
-    this.peers.set(p.client, { ...p, version, anchor, head });
+    this.peers.set(p.client, { ...p, version, anchor, head, back });
     return true;
   }
 
@@ -638,14 +663,9 @@ export class WsTransport {
   _sendPresence() {
     if (!this.joined || !this.localSel) return;
     const pending = this.editor.collabPending()?.batch.changes ?? [];
-    const version = this.editor.collabVersion();
-    const anchor = unmapThroughSteps(pending, this.localSel[0]);
-    const head = unmapThroughSteps(pending, this.localSel[1]);
-    const last = this.lastSent;
+    const sel = toConfirmed(this.editor.collabVersion(), pending, ...this.localSel);
     // Peers already moved our last selection through the same batches.
-    if (last && last.version === version && last.anchor === anchor && last.head === head) return;
-    if (this._send({ type: 'presence', version, anchor, head })) {
-      this.lastSent = { version, anchor, head };
-    }
+    if (this.lastSent && sameSelection(this.lastSent, sel)) return;
+    if (this._send({ type: 'presence', ...sel })) this.lastSent = sel;
   }
 }

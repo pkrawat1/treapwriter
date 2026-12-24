@@ -391,8 +391,8 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     hub.registerClient(id, {
       editor: routeRemote(editor, () => client.view),
       latency: initialLatency,
-      onRemote: (_mapped, _own, batch) => {
-        client.book.advance(editor.collabVersion() - batch.changes.length, batch.changes);
+      onRemote: (_mapped, own, batch) => {
+        client.book.advance(editor.collabVersion() - batch.changes.length, batch.changes, batch.author, own);
         client.redraw();
         client.publish();
         api.status?.();

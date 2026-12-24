@@ -502,12 +502,25 @@ pub fn map_presence(p: &mut PeerPresence, batch: &BatchMsg) {
     if p.version != batch.from {
         return;
     }
-    for step in &batch.batch.changes {
-        if let Step::Replace(cs) = step {
-            p.anchor = cs.map_pos(clamp_usize(p.anchor), Assoc::After) as u64;
-            p.head = cs.map_pos(clamp_usize(p.head), Assoc::After) as u64;
+    let map = |pos: u64, assoc: Assoc| {
+        let mut pos = clamp_usize(pos);
+        for step in &batch.batch.changes {
+            if let Step::Replace(cs) = step {
+                pos = cs.map_pos(pos, assoc);
+            }
+        }
+        pos as u64
+    };
+    let mut back = p.back.unwrap_or_default();
+    for (pos, back) in [&mut p.anchor, &mut p.head].into_iter().zip(&mut back) {
+        let after = map(*pos, Assoc::After);
+        let text = after.saturating_sub(map(*pos, Assoc::Before));
+        *pos = after;
+        if batch.batch.author == p.author && text >= *back {
+            *pos -= std::mem::take(back);
         }
     }
+    p.back = (back != [0, 0]).then_some(back);
     p.version = batch.version;
 }
 

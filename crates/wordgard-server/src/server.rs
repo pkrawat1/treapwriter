@@ -116,6 +116,7 @@ enum DocCmd {
         version: u64,
         anchor: u64,
         head: u64,
+        back: Option<[u64; 2]>,
     },
     Leave {
         conn: u64,
@@ -285,7 +286,8 @@ impl Room {
                 version,
                 anchor,
                 head,
-            } => self.presence(conn, version, anchor, head),
+                back,
+            } => self.presence(conn, version, anchor, head, back),
             DocCmd::Comment { conn, n, op } => {
                 let Some(peer) = self.peers.get(&conn) else {
                     return;
@@ -437,7 +439,14 @@ impl Room {
         }
     }
 
-    fn presence(&mut self, conn: u64, version: u64, anchor: u64, head: u64) {
+    fn presence(
+        &mut self,
+        conn: u64,
+        version: u64,
+        anchor: u64,
+        head: u64,
+        back: Option<[u64; 2]>,
+    ) {
         let current = self.core.version();
         let Some(peer) = self.peers.get_mut(&conn) else {
             return;
@@ -455,6 +464,7 @@ impl Room {
             version,
             anchor,
             head,
+            back,
         };
         // The sender may not have seen the latest batches yet. Moving its
         // selection to the current version here means a late joiner gets a
@@ -688,6 +698,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     version,
                     anchor,
                     head,
+                    back,
                 },
                 Some(doc),
             ) => {
@@ -696,6 +707,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     version,
                     anchor,
                     head,
+                    back,
                 });
             }
             (ClientMsg::Comment { n, op }, Some(doc)) => {
