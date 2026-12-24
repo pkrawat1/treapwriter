@@ -727,6 +727,8 @@ export class DomView {
     });
     on(this.doc, 'selectionchange', this._onSelectionChange);
     on(this.root, 'focus', this._onFocus);
+    // It does not bubble.
+    on(this.root, 'load', this._onImageLoad, true);
     on(this.root, 'blur', this._onBlur);
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
     // Captured at the document, so whichever ancestor scrolls is heard.
@@ -1781,14 +1783,26 @@ export class DomView {
     this._caretLost = false;
   }
 
+  // An image has no height until it loads, and then it pushes the caret an
+  // edit left beside or below it out of the window. Somebody who has moved
+  // on since is left alone.
+  _onImageLoad(e) {
+    const at = this._caretShown;
+    if (e.target.nodeName !== 'IMG' || !at || !this.hasFocus() || at.head !== this.sel.head) return;
+    if (at.boxes.every(([box, top]) => Math.abs(box.scrollTop - top) < 1)) this._scrollSelectionIntoView();
+  }
+
   _scrollSelectionIntoView() {
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf?.el) return;
-    this._scrollIntoView(this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect());
+    const boxes = this._scrollIntoView(this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect());
+    this._caretShown = { head: this.sel.head, boxes: boxes.map((box) => [box, box.scrollTop]) };
   }
 
+  // Returns the boxes it looked at.
   _scrollIntoView({ top, bottom }) {
-    for (const box of this._scrollBoxes()) {
+    const boxes = this._scrollBoxes();
+    for (const box of boxes) {
       const view = this._innerBox(box);
       const spare = view.bottom - view.top - (bottom - top);
       // Something taller than the window that already fills it stays put.
@@ -1801,6 +1815,7 @@ export class DomView {
       top -= moved;
       bottom -= moved;
     }
+    return boxes;
   }
 
   // Where a caret at `pos` draws. A collapsed range has no box on an empty

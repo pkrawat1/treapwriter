@@ -343,6 +343,34 @@ def settle(ed, url=URL, i=0):
 
 
 @test
+def a_pasted_picture_shows_whole_unless_the_reader_scrolled_away(ed):
+    top = "document.getElementById('scroller').scrollTop"
+    tall = png(300, 300)
+    loaded = "[...document.querySelectorAll('#editor img')].some((i) => i.complete && i.naturalHeight === 300)"
+    load(ed, *['a line of text'] * 60)
+    ed.caret('a line of text', 3, nth=30)
+    ed.js(PASTE_FILE, {'name': 'tall.png', 'b64': tall})
+    ed.page.wait_for_function(loaded)
+    ed.page.wait_for_timeout(200)
+    room = ed.js("""(() => {
+      const i = document.querySelector('#editor img').getBoundingClientRect();
+      const s = document.getElementById('scroller').getBoundingClientRect();
+      return [i.top - s.top, s.bottom - i.bottom];
+    })()""")
+    assert min(room) >= 0, room
+    # An upload holds this one back until the reader is somewhere else.
+    load(ed, *['a line of text'] * 60)
+    ed.caret('a line of text', 3, nth=30)
+    ed.js(UPLOADER)
+    ed.js(PASTE_FILE, {'name': 'tall.png', 'b64': tall})
+    ed.js(f'void ({top} = 100)')
+    ed.page.wait_for_timeout(50)
+    ed.js('(u) => __up[0].ok(u)', f'data:image/png;base64,{tall}')
+    ed.page.wait_for_timeout(400)
+    eq(ed.js(top), 100)
+
+
+@test
 def an_upload_never_puts_the_bytes_in_the_document(ed):
     load(ed, 'above', 'line')
     ed.js("""() => {
