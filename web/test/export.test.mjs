@@ -746,6 +746,23 @@ describe('docx reader', () => {
     assert.deepEqual([...skipped], []);
   });
 
+  test('footnotes and endnotes come after the text, under the numbers they are referred to by', async () => {
+    const { ir, skipped } = await docxToIR(fixture('word-footnotes.docx'));
+    const small = { size: '10pt' };
+    assert.deepEqual(ir.filter((b) => !b.table).map((b) => b.inlines), [
+      [run('Bees dance'), run('1', SUP), run(' to talk'), run('2', SUP), run('.')],
+      [run('Wasps do not'), run('*', SUP), run('.')],
+      [run('The end')],
+      [run('1', SUP, small), run(' See ', 0, small), run('Frisch', 0, { link: 'https://example.com/frisch', ...small }), run('.', 0, small)],
+      [run('Chapter two.', 0, small)],
+      [run('2', SUP, small), run(' At the back.', 0, small)],
+      [run('*', SUP, small), run(' Mostly.', 0, small)],
+      [run('3', SUP, small), run(' Some species.', 0, small)],
+    ]);
+    assert.deepEqual(ir.find((b) => b.table).table.rows[0][0].blocks[0].inlines, [run('Ants'), run('3', SUP)]);
+    assert.deepEqual([...skipped], [['notes', 4]]);
+  });
+
   // An equation as Word writes it: a font on every run and control character.
   const cambria = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr>';
   const ctrl = `<m:ctrlPr>${cambria}</m:ctrlPr>`;

@@ -342,7 +342,7 @@ function fieldBalance(node) {
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, own, byMac, authorId, comments }) {
+  constructor(doc, { styles, numbering, rels, notes, own, byMac, authorId, comments }) {
     this.styles = styles;
     this.numbering = numbering;
     this.rels = rels;
@@ -374,6 +374,12 @@ class Importer {
     this.open = new Map();
     this.waiting = new Set();
     this.placed = new Set();
+    // The notes of the file by kind and id, those referred to so far, and the
+    // one being read.
+    this.notes = notes;
+    this.noted = new Map();
+    this.noteNumber = 0;
+    this.note = null;
   }
 
   skip(what, n = 1) {
@@ -477,6 +483,48 @@ class Importer {
     this._flow(container, flow);
     this._numberLists(flow.out);
     return flow.out;
+  }
+
+  // Every note that was referred to, as blocks to go after the text. There is
+  // no foot of a page here to have them at.
+  noteBlocks() {
+    const out = [];
+    const { rels } = this;
+    // A note can refer to another, which then comes after those before it.
+    for (const [el, note] of this.noted) {
+      this.note = note;
+      this.rels = note.rels;
+      this.fields = [];
+      this.fieldsPaired = fieldBalance(el) === 0;
+      this.typed = [];
+      this.change = null;
+      // What the text left open does not go on in here.
+      this.open.clear();
+      this.waiting.clear();
+      out.push(...this.blocks(el));
+    }
+    this.note = null;
+    this.rels = rels;
+    return out;
+  }
+
+  // Footnotes and endnotes share their numbers, as they end up in one place.
+  _noteReference(el, at, props) {
+    if (props.hidden || this._inFieldCode()) return;
+    const found = this.notes?.get(`${el.name.replace('Reference', '')} ${el.attrs.id}`);
+    if (!found) {
+      this.skip('footnotes');
+      return;
+    }
+    // A mark of the author's own is text beside the reference and in the note.
+    const custom = ['1', 'true', 'on'].includes(el.attrs.customMarkFollows);
+    let note = this.noted.get(found.el);
+    if (!note) {
+      this.skip('notes');
+      const number = custom ? 0 : ++this.noteNumber;
+      this.noted.set(found.el, (note = { number, rels: found.rels }));
+    }
+    if (!custom && note.number) this._text(String(note.number), at, { ...props, script: MARK_SUP });
   }
 
   _put(block, flow) {
@@ -904,7 +952,11 @@ class Importer {
           break;
         case 'footnoteReference':
         case 'endnoteReference':
-          this.skip('footnotes');
+          this._noteReference(el, at, props);
+          break;
+        case 'footnoteRef':
+        case 'endnoteRef':
+          if (this.note?.number) this._text(String(this.note.number), at, { ...props, script: MARK_SUP });
           break;
         case 'commentReference':
           this._reference(el.attrs.id, at);
@@ -1276,6 +1328,21 @@ const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlin
 // The program that wrote the file, as it names itself.
 const writtenBy = async (zip) => descendants(await readPart(zip, 'docProps/app.xml').catch(() => null), 'Application')[0]?.kids.join('') ?? '';
 
+// The footnotes and endnotes of the file under "footnote 2", each with the
+// relationships of the part it is in.
+async function loadNotes(zip, rels) {
+  const notes = new Map();
+  for (const kind of ['footnote', 'endnote']) {
+    const part = targetOf(rels, `${kind}s`);
+    const root = await readPart(zip, part).catch(() => null);
+    if (!root) continue;
+    const folder = part.slice(0, part.lastIndexOf('/') + 1);
+    const own = readRels(await readPart(zip, `${folder}_rels/${part.slice(folder.length)}.rels`).catch(() => null), folder);
+    for (const el of children(child(root, `${kind}s`), kind)) notes.set(`${kind} ${el.attrs.id}`, { el, rels: own });
+  }
+  return notes;
+}
+
 async function loadComments(zip, rels) {
   const parts = {};
   // Without the first there are none, and the others only add to it.
@@ -1301,10 +1368,13 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');
 
   const comments = wanted ? await loadComments(zip, rels) : null;
-  const importer = new Importer(body, { styles, numbering, rels, own, byMac, authorId, comments: comments?.byId });
+  const importer = new Importer(body, {
+    styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, authorId, comments: comments?.byId,
+  });
   let blocks = importer.blocks(body);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
+  blocks.push(...importer.noteBlocks());
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);

@@ -293,6 +293,17 @@ def insert_word_file_goes_in_at_the_caret(ed):
     eq(ed.texts(), before)
 
 
+@test
+def the_footnotes_of_a_word_file_are_at_the_end_of_its_text(ed):
+    ed.open()
+    pick_file(ed, 'Open file', 'notes.docx', fixture('word-footnotes.docx'), DOCX)
+    ed.page.wait_for_function("wg.view.leaves.at(-1).text === '3 Some species.'")
+    texts = ed.texts()
+    eq([texts[0], texts[-6:]], ['Bees dance1 to talk2.', ['The end', '1 See Frisch.', 'Chapter two.', '2 At the back.', '* Mostly.', '3 Some species.']])
+    eq(ed.js("[...document.querySelectorAll('#editor sup')].map((e) => e.textContent).join(' ')"), '1 2 * 3 1 2 * 3')
+    assert 'footnotes and endnotes, now at the end of the text (4)' in ed.page.inner_text('.wg-toast')
+
+
 CARDS = """[...document.querySelectorAll('.wg-comment-card[data-thread]')].map((c) => [
   c.querySelector('.wg-cc-author').textContent, c.querySelector('.wg-cc-quote').textContent, c.querySelector('.wg-cc-body').textContent,
   [...c.querySelectorAll('.wg-cc-reply')].map((r) => `${r.querySelector('.wg-cc-author').textContent}: ${r.querySelector('.wg-cc-body').textContent}`).join()])"""

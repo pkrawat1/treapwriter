@@ -200,3 +200,47 @@ write('word-comments.docx', commented, [
     ('word/commentsIds.xml', f'{DECL}<w16cid:commentsIds {CNS}><w16cid:commentId w16cid:paraId="1A000002" w16cid:durableId="2B000001"/></w16cid:commentsIds>'),
     ('word/commentsExtensible.xml', f'{DECL}<w16cex:commentsExtensible {CNS}><w16cex:commentExtensible w16cex:durableId="2B000001" w16cex:dateUtc="2026-02-03T04:05:00Z"/></w16cex:commentsExtensible>'),
 ])
+
+
+# As Word writes notes: two separators nothing refers to, then the notes, each
+# beginning with its own number.
+def note(kind, nid, first, more='', mark=None):
+    style = f'{kind.capitalize()}Text'
+    number = f'<w:r><w:rPr><w:rStyle w:val="{kind.capitalize()}Reference"/></w:rPr>{mark or f"<w:{kind}Ref/>"}</w:r>'
+    return (f'<w:{kind} w:id="{nid}"><w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{number}{first}</w:p>{more}</w:{kind}>')
+
+
+def notes(kind, items):
+    line = lambda nid, t, el: f'<w:{kind} w:type="{t}" w:id="{nid}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:{el}/></w:r></w:p></w:{kind}>'
+    return f'{DECL}<w:{kind}s {NS}>{line(-1, "separator", "separator")}{line(0, "continuationSeparator", "continuationSeparator")}{items}</w:{kind}s>'
+
+
+def ref(kind, nid, custom=''):
+    mark = f'<w:t>{custom}</w:t>' if custom else ''
+    follows = ' w:customMarkFollows="1"' if custom else ''
+    return f'<w:r><w:rPr><w:rStyle w:val="{kind.capitalize()}Reference"/></w:rPr><w:{kind}Reference{follows} w:id="{nid}"/>{mark}</w:r>'
+
+
+NOTE_STYLES = ''.join(
+    f'<w:style w:type="paragraph" w:styleId="{k}Text"><w:name w:val="{k.lower()} text"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>'
+    f'<w:style w:type="character" w:styleId="{k}Reference"><w:name w:val="{k.lower()} reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
+    for k in ('Footnote', 'Endnote'))
+STYLES = STYLES.replace('</w:styles>', f'{NOTE_STYLES}</w:styles>')
+CELL = f'<w:p>{r("Ants")}{ref("footnote", 2)}</w:p>'
+noted = ''.join([
+    f'<w:p>{r("Bees dance")}{ref("footnote", 1)}{r(" to talk")}{ref("endnote", 1)}{r(".")}</w:p>',
+    f'<w:p>{r("Wasps do not")}{ref("footnote", 3, "*")}{r(".")}</w:p>',
+    f'<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{tc(CELL, 3000)}</w:tr></w:tbl>',
+    p('The end'),
+])
+write('word-footnotes.docx', noted, [
+    ('rId20', 'footnotes', 'footnotes.xml', False), ('rId21', 'endnotes', 'endnotes.xml', False),
+], [
+    ('word/footnotes.xml', notes('footnote', ''.join([
+        note('footnote', 1, r(' See ') + f'<w:hyperlink r:id="rId1">{r("Frisch")}</w:hyperlink>' + r('.'), p('Chapter two.', 'FootnoteText')),
+        note('footnote', 2, r(' Some species.')),
+        note('footnote', 3, r(' Mostly.'), mark='<w:t>*</w:t>'),
+    ]))),
+    ('word/_rels/footnotes.xml.rels', rels([('rId1', 'hyperlink', 'https://example.com/frisch', ' TargetMode="External"')])),
+    ('word/endnotes.xml', notes('endnote', note('endnote', 1, r(' At the back.')))),
+])

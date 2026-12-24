@@ -235,6 +235,7 @@ export const PHRASES = {
   // What export.skipped lists, each with how many there were.
   'docx.textBoxes': 'text boxes ({0})',
   'docx.footnotes': 'footnotes and endnotes ({0})',
+  'docx.notes': 'footnotes and endnotes, now at the end of the text ({0})',
   'docx.margins': 'headers and footers ({0})',
   'docx.fields': 'fields, kept as plain text ({0})',
   'docx.comments': 'comments ({0})',
