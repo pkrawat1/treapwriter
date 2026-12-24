@@ -83,7 +83,7 @@ def a_menu_the_overflow_menu_opens_is_at_its_button(ed):
     load(ed, (390, 700))
     ed.page.click('.wg-overflow-btn')
     fits(ed, '.wg-overflow-menu')
-    eq(ed.js("[...document.querySelectorAll('.wg-overflow-menu button')].filter((b) => b.disabled).map((b) => b.textContent)"), ['Comment'])
+    eq(ed.js("[...document.querySelectorAll('.wg-overflow-menu button')].filter((b) => b.getAttribute('aria-disabled') === 'true').map((b) => b.textContent)"), ['Comment'])
     ed.page.click('.wg-overflow-menu button >> nth=0')
     fits(ed, '.wg-popup-menu:not([hidden])')
     gap = ed.js("document.querySelector('.wg-popup-menu:not([hidden])').getBoundingClientRect().top - document.querySelector('.wg-overflow-btn').getBoundingClientRect().bottom")

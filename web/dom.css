@@ -1275,6 +1275,11 @@
   padding: 7px 14px;
 }
 
+.wg-toolbar .wg-overflow-menu button[aria-disabled='true'] {
+  color: var(--wg-text-disabled);
+  cursor: default;
+}
+
 .wg-toolbar .wg-overflow-menu button:hover,
 .wg-toolbar .wg-overflow-menu button:focus-visible {
   background: var(--wg-hover-bg);

@@ -49,6 +49,7 @@ if (row) {
       item.title = src.title;
       item.addEventListener('mousedown', (e) => e.preventDefault());
       item.addEventListener('click', () => {
+        if (src.disabled) return;
         close(true);
         src.click();
       });
@@ -57,10 +58,10 @@ if (row) {
     wrap.append(btn, menu);
     row.appendChild(wrap);
 
-    const items = () => [...menu.querySelectorAll('[role=menuitem]:not(:disabled)')];
+    const items = () => [...menu.querySelectorAll('[role=menuitem]')];
     const open = () => {
       [...menu.children].forEach((item, i) => {
-        item.disabled = forwarded[i].disabled;
+        item.setAttribute('aria-disabled', String(forwarded[i].disabled));
       });
       menu.hidden = false;
       btn.setAttribute('aria-expanded', 'true');
