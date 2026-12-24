@@ -7,7 +7,7 @@ import { tableMenuActions } from './table-actions.js';
 import { listMenuActions } from './list-numbers.js';
 import { ORDERED } from './model.js';
 import { follow, tableHere } from './table-grid.js';
-import { placeBy } from './place.js';
+import { placeBy, putOver } from './place.js';
 import { t } from './phrases.js';
 
 export class TableMenu {
@@ -20,8 +20,7 @@ export class TableMenu {
     this.el.setAttribute('role', 'menu');
     this.el.setAttribute('contenteditable', 'false');
     this.el.hidden = true;
-    // In the page's body, where the box that scrolls the text cannot clip it.
-    doc.body.appendChild(this.el);
+    putOver(this.el, page);
     page.addEventListener('contextmenu', (e) => this._open(e), { signal });
     // Capture, so the editor never sees a click that only closes the menu
     // as a caret move, and Escape closes the menu before anything else.
@@ -170,6 +169,8 @@ export class TableMenu {
       });
       this.el.appendChild(b);
     }
+    // Not in the page, where the box that scrolls the text would clip it.
+    putOver(this.el, this.host.page);
     this.el.hidden = false;
     placeBy(this.el, { left: x0, right: x0, top: y0, bottom: y0 }, {
       gap: 0,
