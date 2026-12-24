@@ -84,6 +84,24 @@ impl Editor {
         self.history.keep_numbers(ahead);
     }
 
+    /// For tests: typed text that waits to be sent is joined into fewer steps
+    /// once there are `steps` of them, and again after every edit from there on.
+    #[doc(hidden)]
+    pub fn join_typing_after(&mut self, steps: usize) {
+        self.collab.join_after(steps);
+    }
+
+    /// Join what was typed and waits to be sent into fewer steps.
+    pub(super) fn join_typed(&mut self) {
+        let mut apart = Vec::new();
+        self.history.told_apart(&mut apart);
+        self.collab.told_apart(&mut apart);
+        apart.sort_unstable();
+        let Some(joined) = self.collab.join_typed(&apart) else { return };
+        self.renumbered();
+        self.history.join(&joined, |n| self.collab.step(n));
+    }
+
     /// Put right what the undo or redo with `role`, which has just been made,
     /// left different from when the same edits stood last. Returns the steps.
     pub(super) fn put_right(&mut self, role: &Arc<Role>) -> Vec<Step> {

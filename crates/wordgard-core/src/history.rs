@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::block::attr;
-use crate::change::{ChangeSet, Source, Swap};
+use crate::change::{ChangeSet, Section, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
@@ -60,6 +60,7 @@ use crate::rebase::{
     Form, Lost, Moved, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
+use crate::typed::Joined;
 
 /// Undo entries kept by default. Every remote batch rebases every entry on
 /// both stacks, so an unbounded stack makes each remote edit slower the
@@ -820,6 +821,25 @@ impl History {
         }
     }
 
+    /// The own numbers at which the edits begin and end that a press can still
+    /// undo or redo, or that peers are to hear of as done with.
+    pub(crate) fn told_apart(&self, out: &mut Vec<u64>) {
+        let entries = self.undo.iter().chain(&self.redo).map(|g| &g.of);
+        let all = entries.chain(&self.settled).chain([&self.pending_of]).flatten();
+        out.extend(all.flat_map(|r| [r.0, r.1]));
+    }
+
+    /// Some of the unconfirmed steps were `joined`, and `step` has what they are
+    /// now. An entry that takes back the steps of one run each takes back what
+    /// they became.
+    pub(crate) fn join<'a>(&mut self, joined: &Joined, step: impl Fn(u64) -> &'a Step) {
+        let groups = self.undo.iter_mut().chain(&mut self.redo).map(|g| &mut g.steps);
+        for entries in groups.chain(&mut self.pending) {
+            join_entries(entries, joined, &step);
+        }
+        self.dead().renumber(joined);
+    }
+
     /// Where the texts that went from the document were in it, which follows
     /// every change to it.
     pub fn dead(&mut self) -> &mut Dead {
@@ -910,6 +930,56 @@ impl History {
     pub fn swap_redo(&mut self, swap: Swap) {
         swap_topdown(&mut self.redo, swap, Replay::FrontToBack);
     }
+}
+
+/// See [`History::join`].
+fn join_entries<'a>(entries: &mut Vec<Entry>, joined: &Joined, step: &impl Fn(u64) -> &'a Step) {
+    let mut at = 0usize;
+    let mut out = 0usize;
+    while at < entries.len() {
+        let run = entries[at].takes_back.and_then(|(from, _)| joined.run_of(from));
+        let all = run.map(|r| (r, (r.to - r.from) as usize)).filter(|&(r, len)| {
+            let each = entries[at..].iter().zip(r.from..r.to);
+            at + len <= entries.len() && each.clone().all(|(e, n)| e.takes_back == Some((n, n + 1)))
+        });
+        let (from, len) = (at, all.map_or(1, |a| a.1));
+        let now = all.map_or(1, |a| a.0.len as usize);
+        for i in 0..now {
+            entries.swap(out + i, from + i);
+            let entry = &mut entries[out + i];
+            entry.link = entry.link.map(|serial| joined.serial(serial));
+            if let Some((run, _)) = all {
+                let n = run.at + i as u64;
+                entry.step = takes_back(step(n), &entry.step);
+                entry.takes_back = Some((n, n + 1));
+                continue;
+            }
+            if let Step::Replace(cs) = &mut entry.step {
+                joined.names(&mut cs.names);
+            }
+            entry.takes_back = entry.takes_back.and_then(|(from, to)| {
+                let whole = run.map_or(true, |r| from == to && from == r.from);
+                let end = if from < to { joined.step(to - 1) + 1 } else { joined.step(to) };
+                whole.then(|| (joined.step(from), end))
+            });
+        }
+        (at, out) = (at + len, out + now);
+    }
+    entries.truncate(out);
+}
+
+/// The inverse of `step`, where `part` is that of the first of the steps that
+/// were joined into it.
+fn takes_back(step: &Step, part: &Step) -> Step {
+    let mut inverse = step.invert();
+    if let (Step::Replace(cs), Step::Replace(part)) = (&mut inverse, part) {
+        let spans = part.sections.iter().find_map(|s| match s {
+            Section::Replace { deleted_spans, .. } => deleted_spans.first(),
+            Section::Retain(_) => None,
+        });
+        cs.fill_insert_author(spans.map_or(0, |s| s.1));
+    }
+    inverse
 }
 
 /// What the stacks are carried over: the changes of peers, and then those

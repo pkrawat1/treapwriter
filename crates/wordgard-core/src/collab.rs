@@ -14,11 +14,19 @@ use crate::names::{self, Act, By, Named, Rename};
 use crate::past::{push_range, Role, Steps};
 use crate::rebase::{rebase_unconfirmed, text_change, Moved, Rebased};
 use crate::step::Step;
+use crate::typed::{self, Joined};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Stretches of own numbers kept with what the server called them.
 const KEPT_NUMBERS: usize = 8192;
+
+/// Steps that wait before it is worth looking which can be joined. People who
+/// type with a connection never have as many.
+const MANY: usize = 64;
+
+/// Steps looked at for what one key made.
+const MOST_FORMATS: usize = 32;
 
 /// A linearized unit of collaboration: one author's contiguous steps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,8 +55,9 @@ pub struct Sendable {
 /// What is known of an unconfirmed step beside itself.
 #[derive(Clone, Debug)]
 struct Known {
-    /// Its number for good, also through a rebase.
-    id: u64,
+    /// The numbers `[from, to)` for good, also through a rebase, of what it does:
+    /// one, or those of all the steps that were joined into it.
+    ids: (u64, u64),
     role: Arc<Role>,
     /// The version it was made at.
     knew: u64,
@@ -85,9 +94,25 @@ pub struct CollabClient {
     /// The leading steps of `unconfirmed`. The rest are edits.
     roles: Vec<Known>,
     next_id: u64,
-    /// `(from, to, sent)`: the steps with own numbers `[from, to)` have those
-    /// from `sent` on at the server.
-    confirmed: Vec<(u64, u64, u64)>,
+    confirmed: Vec<Confirmed>,
+    /// How long `unconfirmed` was when it was last gone through for steps to
+    /// join, 0 if some that could not be then may be now.
+    joined: usize,
+    /// How long it has to be for that to be worth it again.
+    join_at: usize,
+    /// In place of [`MANY`].
+    many: Option<usize>,
+}
+
+/// What the server calls the steps with the own numbers `[from, to)`.
+#[derive(Clone, Copy, Debug)]
+struct Confirmed {
+    from: u64,
+    to: u64,
+    sent: u64,
+    /// Whether all of them went as the one step `sent`, and not each as the next
+    /// from there on.
+    as_one: bool,
 }
 
 impl CollabClient {
@@ -135,14 +160,14 @@ impl CollabClient {
 
     /// The own number of the first unconfirmed step, if all were noted.
     pub(crate) fn first_id(&self) -> u64 {
-        self.roles.first().map_or(self.next_id, |r| r.id)
+        self.roles.first().map_or(self.next_id, |r| r.ids.0)
     }
 
     /// What was pushed onto `unconfirmed` since the last call has `role`.
     pub(crate) fn note(&mut self, role: &Arc<Role>) {
         let next = self.next_id();
         let knew = self.version;
-        let new = (self.next_id..next).map(|id| Known { id, role: role.clone(), knew });
+        let new = (self.next_id..next).map(|id| Known { ids: (id, id + 1), role: role.clone(), knew });
         self.roles.extend(new);
         self.next_id = next;
     }
@@ -170,7 +195,136 @@ impl CollabClient {
     /// The server refused what it was sent last, if anything: a peer's batch
     /// has the place that was meant for ours.
     pub fn refused(&mut self) {
+        if self.offered.get() > self.gone {
+            self.joined = 0;
+        }
         self.offered.set(self.gone);
+    }
+
+    /// Whether so many steps wait that [`CollabClient::join_typed`] is due.
+    /// Going through them only when there are twice as many as were left the
+    /// last time costs each step the same, however many there are.
+    pub(crate) fn many_wait(&self) -> bool {
+        self.unconfirmed.len() >= self.join_at && self.some_wait()
+    }
+
+    /// Whether [`CollabClient::join_typed`] is due before all of them are gone
+    /// through anyway.
+    pub(crate) fn some_wait(&self) -> bool {
+        let many = self.many.unwrap_or(MANY);
+        self.unconfirmed.len() >= many && self.joined != self.unconfirmed.len()
+    }
+
+    /// Join steps once this many wait, and as often as any more do.
+    pub(crate) fn join_after(&mut self, steps: usize) {
+        self.many = Some(steps);
+    }
+
+    /// The own numbers, ascending, at which one of the undos and redos on the
+    /// list says that an edit begins or ends.
+    pub(crate) fn told_apart(&self, out: &mut Vec<u64>) {
+        for steps in self.roles.iter().filter_map(|r| r.role.of()) {
+            let ends = steps.ranges.iter().chain(&steps.done);
+            out.extend(ends.flat_map(|r| [r.0, r.1]));
+        }
+    }
+
+    /// Join the steps of text typed without a break (see [`crate::typed`]), as
+    /// far as the server cannot have them. `apart` has the own numbers,
+    /// ascending, at which something begins or ends that has to stay a step of
+    /// its own. `None` if there was nothing to join.
+    pub(crate) fn join_typed(&mut self, apart: &[u64]) -> Option<Joined> {
+        self.note_edits();
+        let sent = self.offered.get().saturating_sub(self.gone) as usize;
+        let sent = sent.min(self.unconfirmed.len());
+        let rest = self.unconfirmed.split_off(sent);
+        let roles = self.roles.split_off(sent);
+        let first_step = self.gone + sent as u64;
+        let first_serial = self.replaces_gone + replaces(&self.unconfirmed);
+        let texts: Vec<bool> = rest.iter().map(|s| matches!(s, Step::Replace(_))).collect();
+
+        // One key does not make more than it can have formats.
+        let ends = (0..rest.len()).map(|at| rest.len().min(at + MOST_FORMATS));
+        let one_edit = |(at, end): (usize, usize)| {
+            let first = &roles[at];
+            let with_first = |r: &&Known| {
+                let edit = *r.role == Role::Edit && r.knew == first.knew;
+                edit && !falls_between(apart, first.ids.0, r.ids.1)
+            };
+            at + roles[at..end].iter().take_while(with_first).count()
+        };
+        let keys: Vec<_> = (0..).zip(ends).map(|r| typed::key(&rest[r.0..one_edit(r)])).collect();
+
+        let mut steps = Vec::with_capacity(rest.len() + 1);
+        let mut runs: Vec<typed::Run> = Vec::new();
+        let mut rest = rest.into_iter();
+        // The key whose steps are the last on the list.
+        let mut last: Option<typed::Key> = None;
+        let mut at = 0usize;
+        while at < keys.len() {
+            let key = keys[at];
+            let len = key.map_or(1, |k| k.steps);
+            let next: Vec<Step> = rest.by_ref().take(len).collect();
+            let known = &roles[at..at + len];
+            let old = first_step + at as u64;
+            at += len;
+            if let (Some(a), Some(b)) = (&mut last, key) {
+                let on_top = self.unconfirmed.len() - a.steps;
+                let first = &self.roles[on_top];
+                let ids = (first.ids.0, known[len - 1].ids.1);
+                if first.knew == known[0].knew
+                    && !falls_between(apart, ids.0, ids.1)
+                    && typed::join(&mut self.unconfirmed[on_top..], a, &next, b)
+                {
+                    self.roles[on_top..].iter_mut().for_each(|r| r.ids = ids);
+                    let place = self.gone + on_top as u64;
+                    steps.extend(place..place + len as u64);
+                    let to = old + len as u64;
+                    match runs.last_mut().filter(|r| r.at == place) {
+                        Some(run) => run.to = to,
+                        None => runs.push(typed::Run { from: old - len as u64, to, at: place, len: len as u64 }),
+                    }
+                    continue;
+                }
+            }
+            last = key;
+            steps.extend(self.next_step()..self.next_step() + len as u64);
+            self.unconfirmed.extend(next);
+            self.roles.extend_from_slice(known);
+        }
+        steps.push(self.next_step());
+        self.joined = self.unconfirmed.len();
+        self.join_at = if self.many.is_some() { 0 } else { 2 * self.joined };
+        if runs.is_empty() {
+            return None;
+        }
+
+        let mut serial = first_serial;
+        let mut serial_of = Vec::with_capacity(self.unconfirmed.len() - sent + 1);
+        for step in &self.unconfirmed[sent..] {
+            serial_of.push(serial);
+            serial += matches!(step, Step::Replace(_)) as u64;
+        }
+        let of_texts = steps.iter().zip(&texts).filter(|t| *t.1);
+        let mut serials: Vec<u64> = of_texts.map(|(n, _)| serial_of[(n - first_step) as usize]).collect();
+        serials.push(serial);
+        let joined = Joined { first_step, steps, first_serial, serials, runs };
+        (self.counted, self.counted_replaces) = (self.unconfirmed.len(), serial - self.replaces_gone);
+        for step in &mut self.unconfirmed[sent..] {
+            if let Step::Replace(cs) = step {
+                joined.names(&mut cs.names);
+            }
+        }
+        for (later, earlier) in &mut self.inverses {
+            (*later, *earlier) = (joined.serial(*later), joined.serial(*earlier));
+        }
+        self.moved.iter_mut().for_each(|(serial, _)| *serial = joined.serial(*serial));
+        Some(joined)
+    }
+
+    /// The unconfirmed step with number `n`.
+    pub(crate) fn step(&self, n: u64) -> &Step {
+        &self.unconfirmed[(n - self.gone) as usize]
     }
 
     /// Take the steps from number `step` on off the list: the document no
@@ -199,6 +353,7 @@ impl CollabClient {
                 });
             }
         }
+        self.joined = self.joined.min(from);
         (self.counted, self.counted_replaces) = (0, 0);
         let next = self.next_replace_serial();
         self.inverses.retain(|&(later, _)| later < next);
@@ -212,11 +367,16 @@ impl CollabClient {
     pub fn confirm(&mut self, n: usize) -> Vec<Rename> {
         let n = n.min(self.unconfirmed.len());
         self.note_edits();
-        for (Known { id, .. }, sent) in self.roles.drain(..n).zip(self.version..) {
+        for (Known { ids: (from, to), .. }, sent) in self.roles.drain(..n).zip(self.version..) {
+            let as_one = to - from > 1;
             match self.confirmed.last_mut() {
-                Some(last) if last.1 == id && last.2 + (last.1 - last.0) == sent => last.1 += 1,
-                _ => self.confirmed.push((id, id + 1, sent)),
+                Some(last) if !as_one && last.goes_on_in(from, sent) => last.to = to,
+                _ => self.confirmed.push(Confirmed { from, to, sent, as_one }),
             }
+        }
+        self.joined = self.joined.saturating_sub(n);
+        if n == self.unconfirmed.len() {
+            self.join_at = 0;
         }
         if self.confirmed.len() > 2 * KEPT_NUMBERS {
             self.confirmed.drain(..self.confirmed.len() - KEPT_NUMBERS);
@@ -307,6 +467,7 @@ impl CollabClient {
     pub fn discard(&mut self) {
         self.note_edits();
         self.roles.clear();
+        (self.joined, self.join_at) = (0, 0);
         self.gone = self.next_step();
         self.replaces_gone += replaces(&self.unconfirmed);
         self.unconfirmed.clear();
@@ -342,6 +503,7 @@ impl CollabClient {
             .map(|&(l, e)| (place(l), place(e)))
             .collect();
         self.note_edits();
+        let whole = self.joined == self.unconfirmed.len();
         let count = replaces(&self.unconfirmed);
         let mut moved = vec![Vec::new(); count as usize];
         for (serial, m) in self.moved.drain(..) {
@@ -367,6 +529,8 @@ impl CollabClient {
             .collect();
         self.gone = self.next_step();
         self.refused();
+        // What could not be joined before a peer's batch cannot be after it.
+        self.joined = if whole { ours.len() } else { 0 };
         self.unconfirmed = ours;
         self.roles = done.origin.iter().map(|&i| self.roles[i].clone()).collect();
         (self.counted, self.counted_replaces) = (0, 0);
@@ -464,10 +628,10 @@ impl CollabClient {
     /// What the server calls this client's step with own number `id`. `None` if
     /// it does not have it.
     pub(crate) fn number_sent(&self, id: u64) -> Option<u64> {
-        let at = self.confirmed.partition_point(|c| c.1 <= id);
-        let &(from, _, sent) = self.confirmed.get(at)?;
+        let at = self.confirmed.partition_point(|c| c.to <= id);
+        let c = self.confirmed.get(at)?;
         // One before those that are kept was there long ago.
-        Some(if id < from { 0 } else { sent + id - from })
+        Some(if id < c.from { 0 } else { c.sent_from(id) })
     }
 
     /// What the server calls the steps `of`, or will once it takes what is
@@ -475,20 +639,37 @@ impl CollabClient {
     fn numbers_sent(&self, of: &[(u64, u64)]) -> Vec<(u64, u64)> {
         let mut out = Vec::new();
         for &(from, to) in of {
-            let first = self.confirmed.partition_point(|c| c.1 <= from);
-            for &(s, e, sent) in self.confirmed[first..].iter().take_while(|c| c.0 < to) {
-                let (s_in, e_in) = (from.max(s), to.min(e));
-                push_range(&mut out, sent + s_in - s, sent + e_in - s);
+            let first = self.confirmed.partition_point(|c| c.to <= from);
+            for c in self.confirmed[first..].iter().take_while(|c| c.from < to) {
+                let last = c.sent_from(to.min(c.to) - 1);
+                push_range(&mut out, c.sent_from(from.max(c.from)), last + 1);
             }
-            let first = self.roles.partition_point(|r| r.id < from);
+            let first = self.roles.partition_point(|r| r.ids.1 <= from);
             let waiting = (self.version + first as u64..).zip(&self.roles[first..]);
-            for (sent, _) in waiting.take_while(|(_, r)| r.id < to) {
+            for (sent, _) in waiting.take_while(|(_, r)| r.ids.0 < to) {
                 push_range(&mut out, sent, sent + 1);
             }
         }
         out.sort_unstable();
         out
     }
+}
+
+impl Confirmed {
+    /// What the server calls the step with own number `id`, one of these.
+    fn sent_from(&self, id: u64) -> u64 {
+        self.sent + if self.as_one { 0 } else { id - self.from }
+    }
+
+    fn goes_on_in(&self, from: u64, sent: u64) -> bool {
+        !self.as_one && self.to == from && self.sent + (self.to - self.from) == sent
+    }
+}
+
+/// Whether one of the ascending `numbers` is inside of `from..to`.
+fn falls_between(numbers: &[u64], from: u64, to: u64) -> bool {
+    let next = numbers.partition_point(|n| *n <= from);
+    numbers.get(next).is_some_and(|n| *n < to)
 }
 
 /// The role of each step of a peer's batch, which its [`Act`]s tell, and how many

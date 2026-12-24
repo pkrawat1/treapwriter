@@ -2303,6 +2303,9 @@ impl Editor {
         } else if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
         }
+        if self.collab.many_wait() {
+            self.join_typed();
+        }
         self.doc.len()
     }
 
@@ -4902,6 +4905,11 @@ impl Editor {
             return positions.to_vec();
         }
 
+        // The batch has the place of what the server was sent last.
+        self.collab.refused();
+        if self.collab.some_wait() {
+            self.join_typed();
+        }
         let without_ours = self.give_way(&batch.changes, positions);
         let gave_way = without_ours.is_some();
         let positions = without_ours.as_deref().unwrap_or(positions);

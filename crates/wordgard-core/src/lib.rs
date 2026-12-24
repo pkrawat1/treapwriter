@@ -8,6 +8,7 @@
 //! - [`names`]: names for deleted text, so that it comes back once.
 //! - [`dead`]: where each deleted text was beside the others.
 //! - `past`: what the document was, to find it again when the same edits stand.
+//! - `typed`: text typed key by key, as the steps of one insertion.
 //! - [`history`] — undo/redo of local changes, mapped through later edits.
 //! - [`collab`] — central-authority rebasing client + server.
 //! - [`editor`] — the `Editor` façade tying it all together.
@@ -34,6 +35,7 @@ pub mod step;
 mod structure;
 pub mod text;
 pub mod touched;
+mod typed;
 pub mod validate;
 
 pub use authorship::{AuthorTree, Deletion, StyledRun};
