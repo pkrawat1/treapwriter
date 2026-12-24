@@ -205,6 +205,34 @@ def overlapping_comments_both_show_and_cards_do_not_overlap(ed):
 
 
 @test
+def a_button_on_a_card_works_at_the_speed_of_a_hand(ed):
+    """Pressing one makes its thread the active one, which moves the cards."""
+    ed.open()
+    a = add_comment(ed, FIRST, 0, 12, 'wide')
+    b = add_comment(ed, FIRST, 5, 12, 'overlaps the tail')
+    for tid, button in ((a, 'resolve'), (b, 'delete')):
+        # The other one's button, so the press changes which thread is active.
+        ed.js("(id) => wg.comments.setActive(id)", b if tid == a else a)
+        settle(ed)
+        x, y = ed.js("""([id, button]) => {
+          const r = document.querySelector(`.wg-comment-card[data-thread="${id}"] .wg-cc-${button}`).getBoundingClientRect();
+          return [r.x + r.width / 2, r.y + r.height / 2];
+        }""", [tid, button])
+        if button == 'resolve':
+            # Shown, a resolved thread stays in the way of the other.
+            ed.js('wg.comments.showResolved = true')
+        ed.page.mouse.move(x, y)
+        ed.page.mouse.down()
+        ed.page.wait_for_timeout(120)
+        ed.page.mouse.up()
+        settle(ed)
+        eq(ed.js(f"(id) => Boolean(wg.comments.store.threads.get(id).{'resolved' if button == 'resolve' else 'deleted'})", tid), True, button)
+    # The cards are free to move again.
+    eq(ed.js('wg.comments._margin.pressed'), False)
+    eq([c['id'] for c in cards(ed)], [a])
+
+
+@test
 def cards_follow_edits_scroll_and_resize(ed):
     ed.open()
     a = add_comment(ed, FIRST, 5, 4, 'moves with text')

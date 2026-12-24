@@ -97,7 +97,7 @@ export class Comments {
     this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
     this.page.appendChild(this.panel);
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), panel: this.panel, released: () => this._schedule() });
     this._unhooks.push(() => this._margin.remove());
     this.toggle = el(doc, 'button', 'wg-cc-toggle');
     this.toggle.type = 'button';
@@ -421,7 +421,7 @@ export class Comments {
 
   refresh() {
     const view = this.view;
-    if (!view) return;
+    if (!view || this._margin.pressed) return;
     this._raf && this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     // With no threads there is nothing to place, and a document nobody

@@ -6,18 +6,43 @@ import { layoutCards } from './comments-core.js';
 const columns = new WeakMap();
 
 // A panel's part of the column beside `page`. `moved(tops)` is called when
-// what the other panel shows puts this one's cards elsewhere.
+// what the other panel shows puts this one's cards elsewhere, and
+// `released()` when the cards may move again after a press on one of either
+// panel's (see `pressed`).
 export class MarginCards {
-  constructor(page, { gap = 8, moved }) {
+  constructor(page, { gap = 8, moved, panel, released }) {
     this.gap = gap;
     this.moved = moved;
+    this.released = released;
     this.items = [];
     this.pinned = null;
     this.tops = new Map();
     let column = columns.get(page);
-    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity }));
+    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, pressed: false }));
     this.column = column;
     column.parts.push(this);
+    this._abort = new AbortController();
+    const { signal } = this._abort;
+    panel.addEventListener('pointerdown', () => { column.pressed = true; }, { signal });
+    const up = () => {
+      // The click comes right after this.
+      if (column.pressed) setTimeout(() => this._release());
+    };
+    for (const type of ['pointerup', 'pointercancel']) page.ownerDocument.defaultView.addEventListener(type, up, { signal, capture: true });
+  }
+
+  // Whether the mouse button or a finger is down on a card. Pressing a button
+  // makes its thread the active one, which moves the cards. They wait for the
+  // release, or it would miss the button and the click would do nothing.
+  get pressed() {
+    return this.column.pressed;
+  }
+
+  _release() {
+    const { column } = this;
+    if (!column.pressed) return;
+    column.pressed = false;
+    for (const part of column.parts) part.released();
   }
 
   // The tops of `items` ({ id, y, h }) by id, see layoutCards. Of two pinned
@@ -39,6 +64,8 @@ export class MarginCards {
   }
 
   remove() {
+    this._abort.abort();
+    this._release();
     this.clear();
     this.column.parts = this.column.parts.filter((p) => p !== this);
   }

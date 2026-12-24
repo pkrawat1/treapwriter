@@ -123,7 +123,7 @@ export class Suggestions {
       ro.observe(this.page);
       this._unhooks.push(() => ro.disconnect());
     }
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), panel: this.panel, released: () => this._schedule() });
     this._unhooks.push(() => this._margin.remove());
 
     this._mountMode();
@@ -438,7 +438,7 @@ export class Suggestions {
 
   refresh() {
     const view = this.view;
-    if (!view) return;
+    if (!view || this._margin.pressed) return;
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     const ready = this.index.update();
