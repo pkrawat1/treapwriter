@@ -115,6 +115,23 @@ Remote steps apply to the model, the view re-renders the touched blocks and
 restores the local selection mapped through the change. Remote carets and
 selections are an overlay positioned from `Range.getClientRects()`.
 
+Text put in at one place stands in the order the server took it, with one
+exception. A word leaves its writer in several batches, and by the server's order
+alone a peer's text came between any two of them: "One", "Two" and "Three" typed
+at once gave "TOnewoThree". So text that goes right behind its author's own stays
+there, and a peer's text at that place comes after it. This holds for what is not
+sent yet, for what undo and redo put back, for a composition, and for the caret,
+which stays behind the word when a peer types at it. Only the writer's client
+decides it. What it sends has its place in numbers, so everybody else applies the
+same text without a rule for ties, clients on older code too. Those send their
+own words as they always did, and a peer can still split them.
+
+Between two windows of one person the server's order stands, as both texts go
+right behind text of their author. It also stands for blocks put in whole, since
+the cells of a new column need the same place in every row. Where people type,
+delete, undo and redo at one spot while out of touch, about one random run in
+300,000 ends with a word in two pieces, the same for everybody.
+
 Text two peers both deleted comes back with the first undo of either, all of
 what that person deleted, in its place and once. A later undo of the other
 leaves out what is back already, and goes on to the next step when nothing is
