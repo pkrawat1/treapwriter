@@ -43,10 +43,10 @@ function peers(text, n = 2, read = shape) {
   const pull = (i) => {
     for (const b of server.changesSince(es[i].collabVersion())) es[i].collabReceive(b, false, []);
   };
-  const sync = (label = '') => {
+  const sync = (label = '', order = [...es.keys()]) => {
     for (let round = 0; round < 20; round++) {
       let any = false;
-      for (let i = 0; i < n; i++) {
+      for (const i of order) {
         pull(i);
         const x = es[i].collabSendable();
         if (!x) continue;
@@ -488,12 +488,54 @@ test('a suggestion is answered as someone else changes its format again: what th
   }
 });
 
+// The size of an image is in its text and what it was on its block, so the two
+// can part where an edit someone makes at once is about one of them.
+for (const [what, theirs] of [
+  ['undoes a resize of it', (e) => e.undo()],
+  ['puts a line in front of it', (e) => splitBlock(edit(e, 1), leaves(e)[1].start, leaves(e)[1].start)],
+  ['suggests a line in front of it', (e) => splitBlock(sug(e, 1), leaves(e)[1].start, leaves(e)[1].start)],
+]) {
+  test(`an image resized as someone else ${what} still has a card for its size`, () => {
+    for (const first of [0, 1]) {
+      const net = peers(`one two\n${IMAGE}`, 2, looks);
+      const [a, b] = net.es;
+      const image = (e) => leaves(e).find((r) => r.atom);
+      net.sync('loaded');
+      changeImage(sug(a, 1), image(a), { width: 120 });
+      net.sync('resized');
+      changeImage(sug(b, 2), image(b), { width: 80 });
+      theirs(a);
+      net.sync('at once', [first, 1 - first]);
+      assert.match(image(a).text, / =80\)$/);
+      const said = [...summarize(scanSuggestions(a), a).values()].filter((s) => s.formats.length);
+      assert.deepEqual(said.map((s) => [s.author, s.formats[0].now]), [[2, '80:pixel']]);
+      rejectAll(edit(b, 9));
+      net.sync('rejected');
+      assert.equal(image(a).text, IMAGE);
+    }
+  });
+}
+
+test('undoing a resize after someone else resized the image keeps their size and its card', () => {
+  const net = peers(`one two\n${IMAGE}`, 2, looks);
+  const [a, b] = net.es;
+  const image = (e) => leaves(e).find((r) => r.atom);
+  changeImage(sug(a, 1), image(a), { width: 120 });
+  net.sync('resized');
+  changeImage(sug(b, 2), image(b), { width: 80 });
+  net.sync('resized again');
+  a.undo();
+  net.sync('undone');
+  assert.match(image(a).text, / =80\)$/);
+  assert.deepEqual([...summarize(scanSuggestions(a), a).values()].map((s) => [s.author, s.formats[0].now]), [[2, '80:pixel']]);
+  rejectAll(edit(b, 9));
+  net.sync('rejected');
+  assert.equal(image(a).text, IMAGE);
+});
+
 // Suggestions of three people, at once and over each other, some of them
 // undone: rejecting them all must give the document they began with, or a
-// change has slipped in that nobody can answer. Images take turns with undo
-// and with text: the size of an image is in its text, and where one person
-// changes it as another undoes such a change or puts a line in front of the
-// image, that size stays without its record.
+// change has slipped in that nobody can answer.
 test('whatever people suggest at once, rejecting all of it gives the document from before', () => {
   for (let seed = 1; seed <= 120; seed++) {
     let state = seed * 7919;
@@ -519,7 +561,7 @@ test('whatever people suggest at once, rejecting all of it gives the document fr
         return row.start + (row.atom ? 0 : rnd(row.len + 1));
       };
       const [from, to] = [pos(), pos()].sort((x, y) => x - y);
-      const act = seed % 2 ? rnd(8) : [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12][rnd(12)];
+      const act = rnd(13);
       if (act === 0) toggleMarkRange(c, from, to, [1, 2, 32, 64][rnd(4)]);
       else if (act === 1) setMarkAttrIn(c, from, to, 'color', ['red', 'blue', null][rnd(3)]);
       else if (act === 2) clearInline(c, from, to);
@@ -575,7 +617,7 @@ function linesOf(e) {
   }
   const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text.trim()) || cells.filter(([attrs]) => !attrs.filler).length !== 1);
   const rows = left.filter(([kind]) => kind === 12).map(([, , cells]) => cells);
-  const filled = (row) => row.at(-1)[0].filler && !row.at(-1)[1].trim();
+  const filled = (row) => row.at(-1)?.[0].filler && !row.at(-1)[1].trim();
   for (;;) {
     const own = rows.filter((row) => !filled(row));
     const at = own.length === 1 && rows.length > 1 ? own[0].findIndex(([attrs, text]) => !attrs.filler && !text.trim()) : -1;

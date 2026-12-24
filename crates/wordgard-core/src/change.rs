@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 /// Author identifier. The id→name/color mapping lives on the JS side.
 pub type AuthorId = u16;
 
-const SENTINELS: [char; 2] = [SENTINEL_OPEN, SENTINEL_CLOSE];
+pub(crate) const SENTINELS: [char; 2] = [SENTINEL_OPEN, SENTINEL_CLOSE];
 
 /// Which side a mapped position associates with when it sits exactly at an
 /// insertion point.
@@ -1171,8 +1171,22 @@ pub(crate) fn inside_image(text: &str, from: usize, to: usize) -> bool {
             let part = start <= from && to <= end && to - from < end - start;
             let inside = part && (from < to || (start < from && to < end));
             start = end + 1;
-            inside && block.starts_with("![") && block.contains("](") && block.ends_with(')')
+            inside && is_image(block)
         })
+}
+
+/// Where `cs` first changes anything.
+pub(crate) fn first_change(cs: &ChangeSet) -> usize {
+    let kept = cs.sections.iter().map_while(|s| match s {
+        Section::Retain(n) => Some(*n),
+        Section::Replace { .. } => None,
+    });
+    kept.sum()
+}
+
+/// Whether the text of a block is the source of an image.
+pub(crate) fn is_image(block: &str) -> bool {
+    block.starts_with("![") && block.contains("](") && block.ends_with(')')
 }
 
 /// `[from, mid)` and `[mid, to)`, two stretches of a document that change

@@ -3958,9 +3958,14 @@ impl Editor {
                 self.push_log_block(open_pos, kind, self.local_author, self.last_time);
                 (open_pos.min(self.doc.len()), redo_entry)
             }
-            Step::BlockAttr { open_pos, .. } => {
-                // Already the undo-direction step, like the Block arm.
-                self.apply_block_attr(&step);
+            Step::BlockAttr { open_pos, ref key, ref prev, .. } => {
+                // Already the undo-direction step, like the Block arm. An
+                // image that someone else has resized since keeps their size,
+                // and so has to keep their record of what it was.
+                let there = self.blocks.attrs_at(open_pos).and_then(|a| a.get(key));
+                if attr::was(key) != Some(attr::IMAGE) || there == prev.as_ref() {
+                    self.apply_block_attr(&step);
+                }
                 (open_pos.min(self.doc.len()), step.invert())
             }
             Step::MarkAttr { to, .. } => {
@@ -4982,6 +4987,9 @@ impl Editor {
         self.history.settle();
         applied.extend(self.put_right_unconfirmed());
         self.history.settle();
+        if had_unconfirmed {
+            applied.extend(self.put_back_image_records(&batch.changes));
+        }
         let mends = &applied[from_peer..];
         let repaired = !mends.is_empty();
         if repaired && !mends.iter().any(|s| matches!(s, Step::Replace(_))) {

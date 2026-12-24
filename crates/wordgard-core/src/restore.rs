@@ -5,8 +5,10 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::change::{first_change, is_image, SENTINELS};
 use crate::past::{is_token, Before, Content, Own, Role, What};
-use crate::rebase::Moved;
+use crate::rebase::{text_change, Moved};
+use crate::validate::map_open;
 
 /// Longest text put right, so that an undo of a change all over a long document
 /// does not compare all of it.
@@ -117,6 +119,72 @@ impl Editor {
             all.extend(self.put_right(&role));
         }
         all
+    }
+
+    /// Put the record of what an image was (`was-image`) back on that image,
+    /// once a peer's `batch` has come in under edits of ours. Its size is in
+    /// its text, where the changes of two people both stay, but the record is
+    /// on its block, where the last one wins: a resize undone here takes the
+    /// record off that a peer's resize of the image came with. And a line put
+    /// in front of the image takes over the block that the record goes to.
+    /// Either way the size would stay with nothing to reject. Returns the steps.
+    pub(super) fn put_back_image_records(&mut self, batch: &[Step]) -> Vec<Step> {
+        let all: Vec<&Step> = batch.iter().chain(&self.collab.unconfirmed).collect();
+        // By where the image is now, what they say of it last and what we do.
+        let mut said: BTreeMap<usize, [Option<String>; 2]> = BTreeMap::new();
+        let mut strays: Vec<(usize, usize, String)> = Vec::new();
+        for (i, step) in all.iter().enumerate() {
+            let Step::BlockAttr { open_pos, key, value, .. } = step else {
+                continue;
+            };
+            if attr::was(key) != Some(attr::IMAGE) {
+                continue;
+            }
+            let since = || all[i + 1..].iter().filter_map(|s| text_change(s));
+            let side = usize::from(i >= batch.len());
+            // The change of the text it is about comes right before it.
+            let text = all[side * batch.len()..i]
+                .iter()
+                .rev()
+                .take_while(|s| !matches!(s, Step::Block { .. } | Step::BlockAttr { .. }))
+                .find_map(|s| text_change(s));
+            let at = text.map_or(open_pos + 1, first_change);
+            let at = since().fold(at, |p, cs| cs.map_pos(p, Assoc::After));
+            let Some(open) = self.blocks.open_at_or_before(at) else {
+                continue;
+            };
+            said.entry(open).or_default()[side].clone_from(value);
+            let block = since().try_fold(*open_pos, map_open);
+            if let (Some(block), Some(value)) = (block.filter(|b| *b != open), value) {
+                strays.push((block, open, value.clone()));
+            }
+        }
+        let key = [crate::marks::attr::WAS, attr::IMAGE].concat();
+        let has = |e: &Self, open: usize| e.blocks.attrs_at(open).and_then(|a| a.get(&key)).cloned();
+        let image = |e: &Self, open: usize| {
+            let end = e.blocks.open_after(open).unwrap_or(e.doc.len());
+            is_image(e.doc.raw(open + 1, end).split(SENTINELS).next().unwrap_or_default())
+        };
+        let mut steps = Vec::new();
+        let mut set = |e: &mut Self, open_pos: usize, value: Option<String>| {
+            let step = Step::BlockAttr { open_pos, key: key.clone(), prev: has(e, open_pos), value };
+            e.apply_block_attr(&step);
+            steps.push(step);
+        };
+        for (block, open, value) in strays {
+            if has(self, block).as_ref() == Some(&value) && !image(self, block) && image(self, open) {
+                set(self, block, None);
+                set(self, open, Some(value));
+            }
+        }
+        for (open, [theirs, ours]) in said {
+            let value = ours.or(theirs);
+            if value.is_some() && has(self, open).is_none() && image(self, open) {
+                set(self, open, value);
+            }
+        }
+        self.history.rebase_over(&steps);
+        steps
     }
 
     /// `on_top` says that the last entry of the stack that `replayed` adds to
