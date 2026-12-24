@@ -327,6 +327,37 @@ fn the_first_of_two_opposite_answers_to_a_format_stands() {
     }
 }
 
+/// One person goes on changing a format in the suggestion that is there while
+/// another puts back what was before it. The new format may win, but not
+/// without the record that makes it one somebody can still reject.
+#[test]
+fn a_format_changed_again_keeps_its_record_when_a_peer_takes_it_off() {
+    for a_first in [true, false] {
+        let mut pair = Pair::new("one two");
+        let put = |e: &mut Editor, color: Option<&str>, align: Option<&str>, record: Option<&str>, author| {
+            e.set_mark_attr(1, 4, "color", color, author, 0.0);
+            e.set_mark_attr(1, 4, "was-color", record, author, 0.0);
+            e.set_block_attr(1, 1, "align", align, author, 0.0);
+            e.set_block_attr(1, 1, "was-align", record, author, 0.0);
+        };
+        for e in [&mut pair.a, &mut pair.b] {
+            put(e, Some("red"), Some("center"), Some("f1:1:k"), A);
+            e.clear_history();
+            e.collab_join(0);
+        }
+        put(&mut pair.a, Some("blue"), Some("right"), Some("f1:1:k"), A);
+        put(&mut pair.b, None, None, None, B);
+        pair.settle(a_first);
+        let run = &pair.a.styled_spans(1, 2)[0];
+        let block = &pair.a.blocks(0, 1)[0];
+        for (attrs, key) in [(run.attrs.as_deref(), "color"), (Some(&block.attrs), "align")] {
+            let has = |key: &str| attrs.is_some_and(|a| a.contains_key(key));
+            assert_eq!(has(key), !a_first, "{key}, a first: {a_first}");
+            assert_eq!(has(&format!("was-{key}")), has(key), "{key}, a first: {a_first}");
+        }
+    }
+}
+
 proptest::proptest! {
     /// An answer done again, with more to redo, gives way like any other,
     /// also when what it takes back has to be put right around a table.

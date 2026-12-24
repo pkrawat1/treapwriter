@@ -118,6 +118,14 @@ fn kind_after_break(kind: BlockKind) -> BlockKind {
     }
 }
 
+/// Whether `value` is worth a step where it already stands. A record of what
+/// a format was goes with each new value of that format: a peer who puts the
+/// old format back at the same moment takes the record off, and the new value
+/// would stay with nothing to reject.
+fn says_again(key: &str, value: Option<&str>) -> bool {
+    value.is_some() && key.starts_with(crate::marks::attr::WAS)
+}
+
 /// Whether the editor's own setters accept `value` for block attribute
 /// `key`: a known key, and either a removal or a well-formed value.
 fn block_attr_allowed(key: &str, value: Option<&str>) -> bool {
@@ -2722,7 +2730,8 @@ impl Editor {
     /// Set (`Some`) or remove (`None`) valued inline mark `key` (see
     /// [`crate::marks::attr`]) over `[from, to)`, attributed to `author`, as
     /// one undo press. Unknown keys, malformed values and changes that
-    /// change nothing are ignored. Positions are snapped like
+    /// change nothing are ignored, but for a `was-` value, which goes to the
+    /// peers with the format it is about. Positions are snapped like
     /// [`Editor::apply_edit`].
     pub fn set_mark_attr(
         &mut self,
@@ -2743,7 +2752,8 @@ impl Editor {
 
     /// Set one valued mark over a live range, capturing `prev` for
     /// inversion, and record it in history + unconfirmed (log only when
-    /// `log`). Records nothing when the range already holds `value`.
+    /// `log`). Records nothing when the range already holds `value`, unless
+    /// `value` says what a format was (see [`says_again`]).
     #[allow(clippy::too_many_arguments)]
     fn apply_mark_attr_internal(
         &mut self,
@@ -2759,7 +2769,7 @@ impl Editor {
             return;
         }
         let prev = self.authors.attr_runs(from, to, key);
-        if prev.iter().all(|(_, v)| v.as_deref() == value) {
+        if prev.iter().all(|(_, v)| v.as_deref() == value) && !says_again(key, value) {
             return;
         }
         self.history.clear_redo();
@@ -2950,7 +2960,7 @@ impl Editor {
         let Some(prev) = self.blocks.attrs_at(open_pos).map(|a| a.get(key).cloned()) else {
             return;
         };
-        if prev == value {
+        if prev == value && !says_again(key, value.as_deref()) {
             return;
         }
         self.history.clear_redo();
