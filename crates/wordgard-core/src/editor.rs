@@ -33,7 +33,7 @@ use crate::names::{self, By, Named};
 use crate::past::{Past, Peer, Role, Steps, What};
 use crate::rebase::{inserts, text_change, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{answers_in, Answer, Entry, History, Replayed};
+use crate::history::{answers_in, changed_again, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::{slice_runs, Step};
@@ -4712,12 +4712,17 @@ impl Editor {
     /// nor the new would be left. Returns `positions` moved along, or `None`
     /// when nothing had to go.
     ///
+    /// Ours goes too when `batch` changes one of the formats again, or it would
+    /// answer that unseen. If that is a suggestion of its own now, there is the
+    /// rest of the old one to answer (see [`Editor::take_unanswered`]).
+    ///
     /// What was done here after such an answer is undone with it and done
     /// again without it.
     fn give_way(&mut self, batch: &[Step], positions: &[usize]) -> Option<Vec<usize>> {
         let theirs = answers_in(batch);
         let first = self.collab.first_replace_serial();
-        let mut ours = self.history.outdone(&theirs, first, self.collab.first_id());
+        let changed = changed_again(batch);
+        let mut ours = (self.history).outdone(&theirs, &changed, first, self.collab.first_id());
         if ours.is_empty() {
             return None;
         }
@@ -4736,7 +4741,9 @@ impl Editor {
             };
             ours.swap_remove(at);
             let answers = self.history.forget_redo(id);
-            let open = |a: &Answer| !theirs.iter().any(|t| t.suggestion == a.suggestion);
+            let open = |a: &Answer| {
+                !theirs.iter().any(|t| t.suggestion == a.suggestion) && changed.get(&a.suggestion) != Some(&false)
+            };
             self.unanswered.extend(answers.into_iter().filter(open));
         }
         for id in again.into_iter().rev() {
@@ -4762,8 +4769,9 @@ impl Editor {
     }
 
     /// The answers taken back since the last call only because they shared a
-    /// group with one that had to give way. Nobody else has answered these, so
-    /// a host gives them again.
+    /// group with one that had to give way, or because part of the suggestion
+    /// belongs to another one now. Nobody else has answered these, so a host
+    /// gives them again.
     pub fn take_unanswered(&mut self) -> Vec<Answer> {
         std::mem::take(&mut self.unanswered)
     }

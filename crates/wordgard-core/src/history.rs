@@ -43,7 +43,7 @@
 //!   against the place the entry named, and [`History::swap_undo`] and
 //!   [`History::swap_redo`] carry them to the new one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::block::attr;
@@ -160,6 +160,30 @@ pub struct Answer {
     /// The suggestion's id, the first part of its value.
     pub suggestion: String,
     pub accept: bool,
+}
+
+/// The suggestions of which `steps` change some format again, and whether that
+/// has become part of another suggestion. Whoever answered one of them at the
+/// same time has not seen the change.
+pub fn changed_again(steps: &[Step]) -> HashMap<String, bool> {
+    let id_of = |value: &str| value.split(':').next().unwrap_or_default().to_string();
+    let mut changed = HashMap::new();
+    let mut note = |before: &str, now: &str| {
+        let (id, other) = (id_of(before), id_of(before) != id_of(now));
+        changed.entry(id).and_modify(|o| *o &= other).or_insert(other);
+    };
+    for step in steps {
+        match step {
+            Step::MarkAttr { key, value: Some(now), prev, .. } if mark_attr::was(key).is_some() => {
+                prev.iter().filter_map(|p| p.1.as_deref()).for_each(|before| note(before, now));
+            }
+            Step::BlockAttr { key, value: Some(now), prev: Some(before), .. } if attr::was(key).is_some() => {
+                note(before, now);
+            }
+            _ => {}
+        }
+    }
+    changed
 }
 
 /// The answers `steps` give. Accepting takes the mark off what was suggested
@@ -537,18 +561,26 @@ impl History {
     }
 
     /// The undo entries that gave a suggestion the other answer than one of
-    /// `theirs`, and whose deletes, or some of them, are still unconfirmed:
+    /// `theirs`, or any answer to one of `changed`, and whose deletes, or some
+    /// of them, are still unconfirmed:
     /// their serials start at `first`. An answer to a changed format deletes
     /// nothing, so there its steps count, the first unconfirmed of which has
     /// the own number `first_id`.
-    pub fn outdone(&self, theirs: &[Answer], first: u64, first_id: u64) -> Vec<u64> {
+    pub fn outdone(
+        &self,
+        theirs: &[Answer],
+        changed: &HashMap<String, bool>,
+        first: u64,
+        first_id: u64,
+    ) -> Vec<u64> {
         if self.answers.is_empty() {
             return Vec::new();
         }
         let against = |a: &Answer| {
-            theirs
-                .iter()
-                .any(|t| t.suggestion == a.suggestion && t.accept != a.accept)
+            changed.contains_key(&a.suggestion)
+                || theirs
+                    .iter()
+                    .any(|t| t.suggestion == a.suggestion && t.accept != a.accept)
         };
         let of_format = |e: &Entry| match &e.step {
             Step::MarkAttr { key, .. } => mark_attr::was(key).is_some(),

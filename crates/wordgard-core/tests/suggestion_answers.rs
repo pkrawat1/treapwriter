@@ -358,6 +358,43 @@ fn a_format_changed_again_keeps_its_record_when_a_peer_takes_it_off() {
     }
 }
 
+/// Someone answers a suggested format while another person gives the text yet
+/// another one. That was not there to be answered.
+#[test]
+fn a_format_changed_again_is_not_answered_by_who_had_not_seen_it() {
+    for (id, accept) in [("f1", true), ("f1", false), ("f2", true), ("f2", false)] {
+        let mut pair = Pair::new("one two");
+        let record = |id: &str| format!("{id}:1:k");
+        for e in [&mut pair.a, &mut pair.b] {
+            e.set_mark_attr(1, 4, "color", Some("red"), A, 0.0);
+            e.set_mark_attr(1, 4, "was-color", Some(&record("f1")), A, 0.0);
+            e.set_block_attr(1, 1, "align", Some("center"), A, 0.0);
+            e.set_block_attr(1, 1, "was-align", Some(&record("f1")), A, 0.0);
+            e.clear_history();
+            e.collab_join(0);
+        }
+        pair.a.set_block_attr(1, 1, "align", Some("right"), A, 1.0);
+        pair.a.set_block_attr(1, 1, "was-align", Some(&record(id)), A, 1.0);
+        let b = &mut pair.b;
+        b.begin_undo_group();
+        b.note_answer("f1", accept);
+        if !accept {
+            b.set_mark_attr(1, 4, "color", None, B, 1.0);
+            b.set_block_attr(1, 1, "align", None, B, 1.0);
+        }
+        b.set_mark_attr(1, 4, "was-color", None, B, 1.0);
+        b.set_block_attr(1, 1, "was-align", None, B, 1.0);
+        b.end_undo_group();
+        pair.settle(true);
+        let attrs = &pair.a.blocks(0, 1)[0].attrs;
+        assert_eq!(attrs.get("align").map(String::as_str), Some("right"), "{id} {accept}");
+        assert_eq!(attrs.get("was-align"), Some(&record(id)), "{id} {accept}");
+        // The rest of the suggestion is still there to answer.
+        let left = wordgard_core::Answer { suggestion: "f1".into(), accept };
+        assert_eq!(pair.b.take_unanswered(), if id == "f1" { vec![] } else { vec![left] });
+    }
+}
+
 proptest::proptest! {
     /// An answer done again, with more to redo, gives way like any other,
     /// also when what it takes back has to be put right around a table.

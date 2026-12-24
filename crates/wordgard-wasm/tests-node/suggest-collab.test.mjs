@@ -400,6 +400,36 @@ test('two people change the format of the same words at once', () => {
   assert.deepEqual(net.sync('rejected'), [['0', 'hello world<0 color=green>']]);
 });
 
+test('a suggestion is answered as someone else changes its format again: what they made it is still to answer', () => {
+  const [BOLD, RED, BLUE] = [1, 'red', 'blue'];
+  const cards = (e) => [...summarize(scanSuggestions(e)).values()];
+  const image = (e, who, width) => changeImage(sug(e, who), leaves(e)[1], { width });
+  for (const accept of [true, false]) {
+    const net = peers(`one two\n${IMAGE}`, 3, looks);
+    const [a, b, c] = net.es;
+    const before = net.sync('loaded');
+    toggleMarkRange(sug(c, 3), at(c, 0), end(c, 0), BOLD);
+    setMarkAttrIn(sug(c, 3), at(c, 0), end(c, 0), 'color', RED);
+    image(c, 3, 120);
+    net.sync('suggested');
+    setMarkAttrIn(sug(a, 1), at(a, 0), at(a, 0, 3), 'color', BLUE);
+    image(a, 1, 80);
+    for (const { id } of cards(b)) (accept ? acceptSuggestion : rejectSuggestion)(edit(b, 2), id);
+    net.sync('answered');
+    // As the view does when it hears of a peer's edits.
+    for (const { suggestion } of b.takeUnanswered()) (accept ? acceptSuggestion : rejectSuggestion)(edit(b, 2), suggestion);
+    const rest = net.sync('the rest answered');
+    assert.deepEqual(new Set(cards(a).map((s) => s.author)), new Set([1]), 'only the new ones are left');
+    assert.equal(cards(a).length, 2, `the colour and the size, accept: ${accept}`);
+    assert.match(leaves(a)[1].text, / =80\)$/);
+    assert.equal(leaves(a)[0].spans[0][2], accept ? BOLD : 0);
+    rejectAll(edit(b, 2));
+    const left = net.sync('all rejected');
+    assert.notDeepEqual(left, rest);
+    if (!accept) assert.deepEqual(left, before);
+  }
+});
+
 // Suggestions of three people, at once and over each other, some of them
 // undone: rejecting them all must give the document they began with, or a
 // change has slipped in that nobody can answer. Images take turns with undo

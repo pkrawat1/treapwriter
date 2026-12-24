@@ -68,9 +68,10 @@ export function imageDelta(text, change) {
   const image = parseImagePattern(text);
   if (!image) return null;
   const next = serializeImagePattern({ ...image, ...change });
-  if (!('width' in change) || image.width === change.width) return textDelta(text, next);
+  if (!('width' in change) || (change.alt ?? image.alt) !== image.alt) return textDelta(text, next);
   const width = (s) => s.search(/(?:\s+=\d+)*\)$/);
-  return { from: width(text), to: text.length - 1, insert: next.slice(width(next), -1) };
+  const [from, insert] = [width(text), next.slice(width(next), -1)];
+  return text.slice(from, -1) === insert ? null : { from, to: text.length - 1, insert };
 }
 
 // Task 2's claims.js contract: entries[i] must itself be the paragraph

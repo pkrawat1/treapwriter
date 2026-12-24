@@ -150,6 +150,7 @@ describe('image-widget: parseImagePattern / serializeImagePattern', () => {
     assert.deepEqual(imageDelta('![a](b)', { width: 128 }), { from: 6, to: 6, insert: ' =128' });
     assert.deepEqual(imageDelta('![a](b =128)', { width: undefined }), { from: 6, to: 11, insert: '' });
     assert.equal(imageDelta('![a](b =128)', { width: 128 }), null);
+    assert.deepEqual(imageDelta('![a](b =124 =128)', { width: 128 }), { from: 6, to: 16, insert: ' =128' });
     assert.equal(imageDelta('no image', { width: 128 }), null);
   });
 
