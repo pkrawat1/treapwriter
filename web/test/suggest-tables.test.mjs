@@ -464,4 +464,93 @@ for (const { name, WgEditor } of backends) {
     assert.equal(s.grid().width, 3);
     assert.deepEqual([said, scanSuggestions(s.editor).length], [['columns', 'columns'], 0]);
   });
+
+  test(`${name}: whatever three people suggest in a table, rejecting it all gives back the start and accepting it all what was meant`, () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      let x = seed * 7919;
+      const rand = (n) => {
+        x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+        return (x >> 8) % n;
+      };
+      const s = setup(WgEditor, 2 + rand(3), 2 + rand(3));
+      if (merges && rand(2)) {
+        const [r, c] = [rand(s.grid().rows.length), rand(s.grid().width)];
+        s.editor.tableMergeCells(s.pos(0, 0), r, c, Math.min(r + rand(2), s.grid().rows.length - 1), Math.min(c + 1, s.grid().width - 1), 1, 0);
+        s.editor.clearHistory();
+      }
+      let start = s.doc();
+      const log = [];
+      const states = [start];
+      for (let k = 0; k < 7; k++) {
+        const g = s.grid();
+        const who = 1 + rand(3);
+        const op = ['insertRow', 'insertCol', 'deleteRow', 'deleteCol', 'type', 'type', 'strike'][rand(7)];
+        const count = op.endsWith('Col') ? g.width : g.rows.length;
+        // One line at a time, but not all of them: that is the whole table.
+        const at = rand(op.startsWith('insert') ? count + 1 : count);
+        const [r, c] = [rand(g.rows.length), rand(g.width)];
+        log.push(`${who} ${op} ${at} ${r},${c}`);
+        const undoable = JSON.stringify(s.doc());
+        if (op === 'type') insertText(s.sug(who), s.pos(r, c), s.pos(r, c), `t${k}`);
+        else if (op === 'strike') {
+          const leaf = s.index.leafAt(s.pos(r, c));
+          if (leaf.len) deleteRange(s.sug(who), leaf.start, leaf.start + 1 + rand(leaf.len));
+        } else if (count > 1) {
+          const ctx = s.sug(who);
+          let direct = false;
+          ctx.suggest.direct = () => (direct = true);
+          s.run(ctx, op, at);
+          // A column of merged cells only changed at once.
+          if (direct) {
+            start = null;
+            break;
+          }
+        }
+        if (!s.grid()) break;
+        if (JSON.stringify(s.doc()) !== undoable) states.push(s.doc());
+      }
+      if (!start) continue;
+      const where = `seed ${seed}: ${log.join('; ')}`;
+      if (merges) assert.equal(s.editor.tablesValid(), true, where);
+      const suggested = s.doc();
+      // What is there without what is struck.
+      const g = s.grid();
+      const rows = g && [...g.rows.keys()].map((r) => [...Array(g.width).keys()].map((c) => {
+        const leaf = s.index.leafAt(s.pos(r, c));
+        return runsFromSpans(leaf.text, leaf.spans).filter((q) => !q.attrs?.del).map((q) => q.text).join('');
+      }));
+      acceptAll(s.edit());
+      assert.equal(scanSuggestions(s.editor).length, 0, where);
+      if (merges) assert.equal(s.editor.tablesValid(), true, where);
+      if (g && s.grid() && g.cells.every((q) => q.rowspan * q.colspan === 1)) {
+        const marks = suggestedLines(suggested);
+        const left = rows.filter((_, r) => !marks.rows[r]).map((row) => row.filter((_, c) => !marks.cols[c]));
+        const now = [...s.grid().rows.keys()].map((r) => [...Array(s.grid().width).keys()].map((c) => s.index.leafAt(s.pos(r, c)).text));
+        assert.deepEqual(now, left, where);
+      }
+      s.editor.undo();
+      assert.deepEqual(s.doc(), suggested, `undone, ${where}`);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), start, `rejected, ${where}`);
+      s.editor.undo();
+      for (let k = states.length - 1; k >= 0; k--) {
+        assert.deepEqual(s.doc(), states[k], `${states.length - k - 1} undone, ${where}`);
+        s.editor.undo();
+      }
+    }
+  });
+}
+
+// Which rows and columns of the table in `doc` (see setup) are struck.
+function suggestedLines(doc) {
+  const rows = [];
+  const cols = [];
+  let c = 0;
+  for (const [kind, , , attrs] of doc) {
+    if (kind === ROW) {
+      rows.push(Boolean(attrs.del));
+      c = 0;
+    } else if (kind === CELL) cols[c++] ||= Boolean(attrs.del);
+  }
+  return { rows, cols };
 }
