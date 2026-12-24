@@ -133,6 +133,7 @@ class Package {
     this.media = []; // { name, bytes }
     this.mediaBySrc = new Map();
     this.orderedStarts = [];
+    this.codeLangs = [];
     this.revisions = 1;
     // docx-import.js reads "Author 7" back as author 7.
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
@@ -144,6 +145,14 @@ class Package {
     const id = `rId${this.rels.length + 10}`;
     this.rels.push({ id, type, target, external });
     return id;
+  }
+
+  // The style of a code block. One named for its language is the only place
+  // in the file that Word keeps it in.
+  codeStyle(lang) {
+    if (!lang) return 'Code';
+    if (!this.codeLangs.includes(lang)) this.codeLangs.push(lang);
+    return `Code${this.codeLangs.indexOf(lang) + 1}`;
   }
 
   link(href) {
@@ -484,7 +493,7 @@ function blocksXml(blocks, pkg, availTwips) {
       if (b.kind === TASK) content = textRuns(b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ', '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>') + content;
       out += paraXml({ style: 'ListParagraph', num: { id, level }, attrs: b.attrs, text }, content);
     } else {
-      const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? 'Code' : null;
+      const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : b.kind === CODE ? pkg.codeStyle(b.attrs?.lang) : null;
       const attrs = b.kind === CODE ? { dir: 'ltr', ...b.attrs } : b.attrs;
       const content = b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, pkg);
       out += paraXml({ style, indent: b.kind === CODE ? 0 : level, attrs, text }, content);
@@ -538,7 +547,7 @@ function numberingXml(orderedStarts) {
   return `${x}</w:numbering>`;
 }
 
-function stylesXml() {
+function stylesXml(codeLangs) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
@@ -554,6 +563,9 @@ function stylesXml() {
   }
   x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:color w:val="404040"/>');
   x += para('Code', 'Code', '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/><w:szCs w:val="20"/>');
+  codeLangs.forEach((lang, i) => {
+    x += `<w:style w:type="paragraph" w:customStyle="1" w:styleId="Code${i + 1}"><w:name w:val="Code (${xmlEscape(lang)})"/><w:basedOn w:val="Code"/><w:qFormat/></w:style>`;
+  });
   x += para(AFTER_TABLE, 'After Table', '', '');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
@@ -624,7 +636,7 @@ export function irToDocx(blocks, opts = {}) {
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
     { name: 'word/document.xml', data: documentXml(body) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
-    { name: 'word/styles.xml', data: stylesXml() },
+    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs) },
     { name: 'word/numbering.xml', data: numberingXml(pkg.orderedStarts) },
     { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
     { name: 'docProps/core.xml', data: core },

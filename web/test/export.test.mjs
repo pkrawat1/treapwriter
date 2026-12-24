@@ -258,7 +258,8 @@ describe('docx writer', () => {
   test('paragraph styles and run formatting', () => {
     assert.match(doc, /<w:pStyle w:val="Heading1"\/>/);
     assert.match(doc, /<w:pStyle w:val="Quote"\/>/);
-    assert.match(doc, /<w:pStyle w:val="Code"\/>/);
+    // Its language is js, which has a style based on Code.
+    assert.match(doc, /<w:pStyle w:val="Code1"\/>/);
     assert.match(doc, /<w:rPr><w:b\/><\/w:rPr><w:t xml:space="preserve">bold/);
     assert.match(doc, /<w:i\/><\/w:rPr><w:t xml:space="preserve">it</);
     assert.match(doc, /<w:strike\/>/);
@@ -340,6 +341,23 @@ describe('docx writer', () => {
     assert.equal(skipped.size, 0);
     assert.deepEqual(ir.slice(-2).map((b) => [b.kind, words(b), b.attrs ?? null]), [[P, '$$x$$', { align: 'right', indent: '1' }], [H1, '$$x$$', null]]);
     sources.forEach((src, i) => assert.deepEqual(parseMath(words(ir[i]).slice(2, -2)), parseMath(src), src));
+  });
+
+  test('a code block keeps its language in a Word file, also after Word saved it', async () => {
+    const langs = ['js', 'c++', undefined, 'js', 'objective-c'];
+    const file = irToDocx(langs.map((lang, i) => blk(CODE, `line ${i}`, lang && { lang })));
+    const styles = text(unzipStore(file), 'word/styles.xml');
+    assertWellFormed(styles, 'styles');
+    assert.deepEqual([...styles.matchAll(/w:customStyle="1" w:styleId="(Code\d+)"><w:name w:val="([^"]*)"\/><w:basedOn w:val="Code"\/>/g)].map((m) => m.slice(1)), [['Code1', 'Code (js)'], ['Code2', 'Code (c++)'], ['Code3', 'Code (objective-c)']]);
+    const { ir } = await docxToIR(file);
+    assert.deepEqual(ir.map((b) => [b.kind, b.attrs?.lang]), langs.map((lang) => [CODE, lang]));
+
+    const style = (id, name, base) => `<w:style w:type="paragraph" w:customStyle="1" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="${base}"/></w:style>`;
+    const p = (id) => `<w:p><w:pPr><w:pStyle w:val="${id}"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`;
+    const { ir: other } = await docxToIR(docxOf(p('a') + p('b') + p('c'), { parts: [{
+      name: 'word/styles.xml', data: `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${style('Code', 'Code', 'Normal')}${style('a', 'Code (py)', 'Code')}${style('b', 'Code wide', 'Code')}${style('c', 'Notes (py)', 'Normal')}</w:styles>`,
+    }] }));
+    assert.deepEqual(other.map((b) => [b.kind, b.attrs?.lang]), [[CODE, 'py'], [CODE, undefined], [P, undefined]]);
   });
 
   test('an unreachable image becomes its alt text; an empty document stays valid', () => {
@@ -946,9 +964,7 @@ for (const { name, WgEditor } of backends) {
     const blockShape = (b) => {
       if (b.image) return ['image', b.image, b.attrs ?? null];
       if (b.table) return ['table', b.table.dir ?? 'ltr', b.table.headerrow ?? false, b.table.colwidths ?? null, b.table.rows.map((r) => r.map(cellShape))];
-      // Word has no place for a code block's language.
-      const { lang, ...attrs } = b.attrs ?? {};
-      return [b.kind, attrs, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
+      return [b.kind, b.attrs ?? {}, b.inlines.map((r) => [r.text, r.marks, r.attrs ?? null])];
     };
 
     test('the demo document comes back from .docx as it was', async () => {

@@ -211,7 +211,10 @@ class Styles {
     if (!chain.length && id) info.kind = kindOfStyle(id);
     for (const s of chain) {
       const own = s.attrs.styleId;
-      info.kind = kindOfStyle(valOf(s, 'name') ?? own) ?? info.kind;
+      const name = valOf(s, 'name') ?? own;
+      info.kind = kindOfStyle(name) ?? info.kind;
+      // As docx.js names the style of a block in a language.
+      if (info.kind === CODE) info.lang = /^Code \((.+)\)$/.exec(name)?.[1] ?? info.lang;
       const props = readParaProps(child(s, 'pPr'));
       if (props.numId !== undefined) props.numStyle = own;
       Object.assign(info.para, props);
@@ -531,6 +534,7 @@ class Importer {
     const align = alignOf(para, this.byMac);
     if (align) attrs.align = align;
     if (para.bidi) attrs.dir = 'rtl';
+    if (kind === CODE && style.lang) attrs.lang = style.lang;
     if (list) attrs.indent = list.level ? String(list.level) : undefined;
     // Quotes and code are set in by their style, which ours are as well.
     else if (kind !== CODE) attrs.indent = indentLevel(isText ? para.left : direct.left);
