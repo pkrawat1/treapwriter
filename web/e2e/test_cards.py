@@ -99,6 +99,32 @@ def undo_works_right_after_a_button_on_a_comment(ed):
 
 
 @test
+def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
+    for path in ('dom', 'collab'):
+        if path == 'dom':
+            fresh(ed, 'One flat fee in Berlin', *['Text'] * 60, mode='edit')
+        else:
+            open_collab(ed.page, ed.backend, 'clients=1')
+            ed.js("""() => {
+              const { view, comments } = wgc.clients.get('alice');
+              window.wg = { view, comments, editor: view.editor };
+              view.focus();
+            }""")
+        first = ed.js('wg.view.leaves[0].text.slice(0, 5)')
+        r = ed.leaf(first)
+        for i in range(5):
+            ed.js('(a) => wg.comments.addComment(a.text, a.from, a.from + 2)', {'text': f'Number {i}', 'from': r['start'] + 3 * i})
+        settle(ed)
+        ed.page.click('.wg-comment-card:has-text("Number 0") .wg-cc-resolve')
+        ed.js('wg.comments.focusThread([...wg.comments.anchors.keys()].at(-1))')
+        settle(ed)
+        box = "(s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.top, r.bottom]; }"
+        top, bottom = ed.js(box, '.wg-cc-toggle')
+        assert top >= ed.js(box, '.wg-scroller')[0], 'not under the toolbar'
+        assert ed.js(CARDS)[0][0] >= bottom, 'no card over it'
+
+
+@test
 def a_card_over_a_narrow_page_goes_when_the_caret_does(ed):
     """And a peer's typing neither opens one nor closes the one in use."""
     p = open_collab(ed.page, ed.backend, 'latency=0')

@@ -527,6 +527,15 @@ describe('layoutCards', () => {
     noOverlap(items, tops);
   });
 
+  test('what stands above the cards keeps its room, whichever card is in use', () => {
+    const items = [{ id: 'a', y: 4, h: 60, at: 1 }, { id: 'b', y: 30, h: 60, at: 2 }, { id: 'c', y: 60, h: 60, at: 3 }];
+    for (const pinned of [null, 'a', 'b', 'c']) {
+      const tops = layoutCards(items, { pinned, floor: 28 });
+      assert.equal(Math.min(...tops.values()), 28, `pinned ${pinned}`);
+      noOverlap(items, tops);
+    }
+  });
+
   test('cards on the same line stack without overlapping', () => {
     const items = [{ id: 'a', y: 100, h: 60 }, { id: 'b', y: 100, h: 60 }, { id: 'c', y: 110, h: 60 }];
     noOverlap(items, layoutCards(items));

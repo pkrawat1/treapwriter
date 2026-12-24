@@ -19,7 +19,7 @@ export class MarginCards {
     this.pinned = null;
     this.tops = new Map();
     let column = columns.get(page);
-    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, pressed: false }));
+    if (!column) columns.set(page, (column = { parts: [], pinnedBy: null, reach: Infinity, floor: 0, pressed: false }));
     this.column = column;
     column.parts.push(this);
   }
@@ -74,6 +74,13 @@ export class MarginCards {
     for (const part of this.column.parts) if (part !== this) part.dropped?.();
   }
 
+  // Keeps the top `px` of the column free of cards.
+  setFloor(px) {
+    if (px === this.column.floor) return;
+    this.column.floor = px;
+    this._place();
+  }
+
   // This panel's cards are not in the column.
   clear() {
     if (this.items.length || this.pinned !== null) this.layout([]);
@@ -82,16 +89,17 @@ export class MarginCards {
   remove() {
     this._watch?.abort();
     this._release();
+    this.column.floor = 0;
     this.clear();
     this.column.parts = this.column.parts.filter((p) => p !== this);
   }
 
   _place() {
-    const { parts, pinnedBy, reach } = this.column;
+    const { parts, pinnedBy, reach, floor } = this.column;
     const by = pinnedBy && pinnedBy.pinned !== null ? pinnedBy : parts.find((p) => p.pinned !== null);
     const key = (part, id) => `${parts.indexOf(part)}:${id}`;
     const all = parts.flatMap((p) => p.items.map((it) => ({ id: key(p, it.id), y: it.y, h: it.h, at: it.at })));
-    const tops = layoutCards(all, { gap: this.gap, pinned: by ? key(by, by.pinned) : null, reach });
+    const tops = layoutCards(all, { gap: this.gap, pinned: by ? key(by, by.pinned) : null, reach, floor });
     for (const part of parts) {
       const next = new Map(part.items.map((it) => [it.id, tops.get(key(part, it.id))]));
       const same = next.size === part.tops.size && [...next].every(([id, top]) => part.tops.get(id) === top);

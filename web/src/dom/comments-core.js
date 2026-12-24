@@ -578,29 +578,29 @@ function inTextOrder(items) {
 }
 
 // Top offsets for cards that want to sit at `y` and are `h` tall: in the
-// order of the text, none overlapping, none above 0. With `pinned` (a card id) that card
+// order of the text, none overlapping, none above `floor`. With `pinned` (a card id) that card
 // stays on its anchor and the others make room around it, like Docs. Cards
 // anchored above it that have no room there push it down, but no further than
 // `reach`: past that the first of them go below it instead.
-export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity } = {}) {
+export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity, floor = 0 } = {}) {
   const sorted = inTextOrder(items);
   const tops = new Map();
   const stack = (cards, bottom) => {
     for (const it of cards) {
-      const top = Math.max(it.y, bottom + gap, 0);
+      const top = Math.max(it.y, bottom + gap);
       tops.set(it.id, top);
       bottom = top + it.h;
     }
   };
   const k = pinned == null ? -1 : sorted.findIndex((it) => it.id === pinned);
   if (k < 0) {
-    stack(sorted, -gap);
+    stack(sorted, floor - gap);
     return tops;
   }
   const pin = sorted[k];
-  const y = Math.max(0, pin.y);
+  const y = Math.max(floor, pin.y);
   let first = 0;
-  let room = sorted.slice(0, k).reduce((sum, it) => sum + it.h + gap, 0);
+  let room = sorted.slice(0, k).reduce((sum, it) => sum + it.h + gap, floor);
   if (room - y > reach) {
     while (room > y + pin.h) room -= sorted[first++].h + gap;
   }

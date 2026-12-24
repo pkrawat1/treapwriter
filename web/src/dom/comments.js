@@ -477,6 +477,7 @@ export class Comments {
       for (const c of this.cards.values()) c.el.remove();
       this.cards.clear();
       this._margin.clear();
+      this._margin.setFloor(0);
       return;
     }
 
@@ -513,6 +514,7 @@ export class Comments {
       if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop, at: this.pending.from });
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
+    this._margin.setFloor(resolvedCount && !over ? this.toggle.offsetHeight + GAP : 0);
     if (over) {
       items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
       this._margin.clear();
