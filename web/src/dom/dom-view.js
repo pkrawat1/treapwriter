@@ -283,25 +283,34 @@ export class DomView {
 
   setSelection(anchor, head = anchor) {
     if (this._destroyed) return;
+    this._select(anchor, head);
+    this._scrollSelectionIntoView();
+    this.onSelectionChange(this.getSelection());
+  }
+
+  _select(anchor, head) {
     this.cells.drop();
     this.sel = { anchor, head };
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this.stickyMarks = null;
     this._restoreSelection(true);
-    this._scrollSelectionIntoView();
-    this.onSelectionChange(this.getSelection());
   }
 
   setCaret(pos) {
     this.setSelection(pos, pos);
   }
 
+  // The window stays where it is: whoever selects everything goes on
+  // reading there, and the end of the document is no place they asked for.
   selectAll() {
     if (this._destroyed) return false;
     const first = this.index.firstLeaf();
     const last = this.index.lastLeaf();
-    if (first && last) this.setSelection(first.start, last.start + last.len);
+    if (first && last) {
+      this._select(first.start, last.start + last.len);
+      this.onSelectionChange(this.getSelection());
+    }
     return true;
   }
 
@@ -829,11 +838,16 @@ export class DomView {
     return this.stickyAttrs ?? undefined;
   }
 
+  // The selection for undo to go back to.
+  _selBefore() {
+    return { ...this.sel, ...(this.cells.active && { cells: true }) };
+  }
+
   // Runs a command, re-renders, restores the selection and records the
   // before/after selections for undo.
   _run(fn, kind = 'edit') {
     if (!this._canEdit()) return false;
-    const before = { ...this.sel, ...(this.cells.active && { cells: true }) };
+    const before = this._selBefore();
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
     const was = [this.editor.changeSeq(), this.editor.undoStep()];
     let result;

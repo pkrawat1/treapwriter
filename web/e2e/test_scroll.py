@@ -191,5 +191,19 @@ def a_click_that_focuses_puts_the_caret_where_it_was_made(ed):
     eq(ed.sel()['head'], ed.leaf('one')['start'])
 
 
+@test
+def selecting_everything_leaves_the_window_where_it_is(ed):
+    ed.open()
+    load(ed, '\n'.join(['A line of text.'] * 100))
+    ed.js('wg.view.focus()')
+    scroller = "document.getElementById('scroller').scrollTop"
+    at = ed.js(scroller)
+    ed.press('Mod+a')
+    ed.page.wait_for_timeout(100)
+    sel = ed.sel()
+    assert sel['head'] - sel['anchor'] > 1000, sel
+    eq(ed.js(scroller), at)
+
+
 if __name__ == '__main__':
     run()
