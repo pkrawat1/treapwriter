@@ -1,6 +1,6 @@
 """Suggested changes to the shape of a table: rows added and struck, their
 look, their cards, and answers from two people."""
-from harness import test, eq, run
+from harness import test, eq, run, BASE
 from test_suggest import cards
 from test_cell_paste import paste
 from test_tables import copy, selected
@@ -253,6 +253,87 @@ def cells_pasted_past_the_end_come_as_suggested_rows(ed):
     assert any('Add 2 rows' in what for _, what in cards(ed)), cards(ed)
     ed.js('wg.suggestions.rejectAll()')
     eq(rows(ed), before)
+
+
+@test
+def a_wide_table_shows_its_suggested_lines_wherever_it_is_scrolled(ed):
+    wide = '<table>' + ''.join(
+        '<tr>' + ''.join(f'<td>{r}{c}</td>' for c in range(1, 31)) + '</tr>' for r in 'abc') + '</table><p>Below</p>'
+    table(ed, src=wide)
+    ed.caret('b30')
+    tool(ed, 'col-right')
+    tool(ed, 'delete-row')
+    ed.caret('a1', 0)
+    # What is seen of the struck row and the added column, past either end.
+    seen = """() => {
+      const t = document.querySelector('#editor table');
+      const box = [t, ...function* () { for (let e = t.parentElement; e; e = e.parentElement) yield e; }()]
+        .find((e) => e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX));
+      const at = (left) => {
+        box.scrollLeft = left;
+        const view = box.getBoundingClientRect();
+        return ['tr.wg-sug-del > td', 'td.wg-sug-ins'].map((sel) => [...t.querySelectorAll(sel)].filter((td) => {
+          const r = td.getBoundingClientRect();
+          return r.left >= view.left - 1 && r.right <= view.right + 1 && getComputedStyle(td).backgroundImage !== 'none';
+        }).length);
+      };
+      return [at(0), at(box.scrollWidth)];
+    }"""
+    (row_start, col_start), (row_end, col_end) = ed.js(seen)
+    assert row_start > 0 and row_end > 0, (row_start, row_end)
+    eq([col_start, col_end], [0, 3])
+    eq([what for _, what in cards(ed)], ['Add column', 'Remove row'])
+    ed.js('wg.suggestions.rejectAll()')
+    eq([len(text.split()) for _, text in rows(ed)], [30, 30, 30])
+
+
+# The mock's peers do not carry tables to each other.
+@test(backends=['wasm'])
+def two_people_suggest_and_answer_at_once(ed):
+    p = ed.page
+    p.goto(f'{BASE}/dom-collab.html?latency=50')
+    p.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    p.wait_for_function('wgc.converged()', timeout=10000)
+    p.evaluate("""(() => {
+      const c = wgc.clients.get('alice'), v = c.view, e = c.editor, first = v.leaves[0];
+      v.focus();
+      v.setSelection(first.start + first.len);
+      v.insertTable(3, 3);
+      const { cells } = e.tableAt(v.getSelection().head);
+      for (const x of [...cells].reverse()) {
+        e.applyEdit(x.pos, x.pos, 'abc'[x.row] + (x.col + 1), c.author, Date.now(), -1);
+      }
+      v.refresh();
+      c.onLocalChange();
+    })()""")
+    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'c3')")
+    before = p.evaluate(ROWS, '#bob-editor')
+    eq(before, [['', 'a1 a2 a3'], ['', 'b1 b2 b3'], ['', 'c1 c2 c3']])
+
+    # Both before either has heard of the other.
+    p.evaluate("""async () => {
+      const { tableActions } = await import('/src/dom/table-actions.js');
+      for (const [who, text, id] of [['alice', 'a1', 'row-below'], ['bob', 'c3', 'delete-row']]) {
+        const v = wgc.clients.get(who).view;
+        v.setMode('suggest');
+        v.setSelection(v.leaves.find((r) => r.text === text).start);
+        tableActions(v).find((a) => a.id === id).run();
+      }
+    }""")
+    p.wait_for_function('wgc.converged()')
+    marked = [['', 'a1 a2 a3'], ['ins', ''], ['', 'b1 b2 b3'], ['del', 'c1 c2 c3']]
+    for who in ('alice', 'bob'):
+        eq(p.evaluate(ROWS, f'#{who}-editor'), marked, who)
+
+    # Opposite answers at the same moment leave both with the same table.
+    p.evaluate("""() => {
+      wgc.clients.get('alice').suggestions.acceptAll();
+      wgc.clients.get('bob').suggestions.rejectAll();
+    }""")
+    p.wait_for_function('wgc.converged()')
+    ends = [p.evaluate(ROWS, f'#{who}-editor') for who in ('alice', 'bob')]
+    eq(ends[0], ends[1])
+    assert ends[0] in (before, [marked[0], ['', ''], marked[2]]), ends[0]
 
 
 run()
