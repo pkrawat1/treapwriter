@@ -14,6 +14,9 @@
 // covers a submit that was accepted but whose ack was lost with the socket.
 // Whatever is still unconfirmed after the catch-up is resent.
 //
+// A long catch-up goes in over several tasks, so that the page can take keys
+// and draw in between. What the server sends meanwhile waits its turn.
+//
 // Reload. A server that refuses this client's steps, or no longer has the
 // history they build on (restarted without --data, or with a log that lost
 // its end), sends a seed instead. Loading it drops what only this editor had,
@@ -44,12 +47,25 @@ const HISTORY = 256;
 const PING_MS = 15000;
 const DEAD_MS = 40000;
 const PRESENCE_THROTTLE_MS = 40;
+// How long a catch-up may hold up the page at a time.
+const SLICE_MS = 10;
 // UTF-16 units of steps per submit frame, unless one step alone has more.
 const PART_CHARS = 4 << 20;
 // UTF-8 bytes one step may take: the server's MAX_FRAME (64 MiB) less room
 // for the message around it. A larger one would only close the socket, again
 // after every reconnect.
 const MAX_STEP_BYTES = (64 << 20) - 1024;
+
+// Run `fn` as a task of its own. A timer would keep a tab in the background
+// waiting for a second each time.
+function soon(fn) {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    fn();
+  };
+  port2.postMessage(null);
+}
 
 // --- position mapping over wordgard-core's ChangeSet wire format ------------
 // {"sections":[{"retain":n} | {"replace":{"insert":s,"deleted":s,...}}]}
@@ -206,6 +222,9 @@ export class WsTransport {
     this.kept = null; // what a reload under way replaces: {snapshot, lostChanges, reason}
     this.commentSeq = 0; // last comment op seen
     this.unsentComments = []; // own ones the server has not repeated yet: {n, op}
+    this.inbox = []; // messages that wait for the one under way
+    this.taking = null; // that one, as {msg, rest}
+    this.later = null; // set while the page has a turn in between
     // Goes on rising across page loads, for a host that keeps its clientId.
     this.commentCount = Date.now();
     this.ws = null;
@@ -366,7 +385,7 @@ export class WsTransport {
 
   // Whether closing the page now would lose anything.
   hasUnsent() {
-    return this.unsentComments.length > 0 || Boolean(this.editor.collabPending());
+    return this.unsentComments.length > 0 || this.editor.collabPendingCount() > 0;
   }
 
   isQuiescent() {
@@ -430,6 +449,8 @@ export class WsTransport {
     this.ws = null;
     this.joined = false;
     this.inFlight = false;
+    this.inbox = [];
+    this.taking = this.later = null;
     clearInterval(this.pingTimer);
     this.pingTimer = null;
     if (this.peers.size) {
@@ -474,17 +495,53 @@ export class WsTransport {
   }
 
   _handle(msg) {
-    const { ws } = this;
-    this._take(msg);
-    // A message that did not apply has ended the socket, and is not part of
-    // what this client has.
-    if (msg.digest && ws === this.ws) this.digest = msg.digest;
+    this.inbox.push(msg);
+    if (!this.taking && !this.later) this._work();
   }
 
-  _take(msg) {
+  _work() {
+    const until = performance.now() + SLICE_MS;
+    while (this.taking || this.inbox.length) {
+      if (performance.now() > until) return this._goOn();
+      const now = (this.taking ??= this._begin(this.inbox.shift()));
+      let done;
+      try {
+        ({ done } = now.rest.next());
+      } catch (err) {
+        if (this.taking === now) {
+          this.taking = null;
+          this._goOn();
+        }
+        throw err;
+      }
+      // A message that did not apply has ended the socket, and is not part of
+      // what this client has.
+      if (this.taking !== now) return;
+      if (!done) continue;
+      this.taking = null;
+      if (now.msg.digest) this.digest = now.msg.digest;
+    }
+  }
+
+  _goOn() {
+    const later = (this.later = {});
+    soon(() => {
+      if (this.later !== later) return;
+      this.later = null;
+      this._work();
+    });
+  }
+
+  _begin(msg) {
+    return { msg, rest: this._take(msg) };
+  }
+
+  // Yields where the page may have a turn.
+  *_take(msg) {
     switch (msg.type) {
       case 'welcome':
-        return this._onWelcome(msg);
+        yield* this._onWelcome(msg);
+        return;
       case 'batch':
         if (msg.own) this.inFlight = false;
         this._applyBatch(msg);
@@ -492,7 +549,10 @@ export class WsTransport {
         return;
       case 'stale':
         this._emit('stale', { serverVersion: msg.version, clientVersion: this.editor.collabVersion() });
-        for (const b of msg.batches || []) this._applyBatch(b);
+        for (const b of msg.batches || []) {
+          this._applyBatch(b);
+          yield;
+        }
         this.inFlight = false;
         if (msg.version < this.editor.collabVersion()) {
           // The server is behind this client: it lost history it already
@@ -523,7 +583,7 @@ export class WsTransport {
     }
   }
 
-  _onWelcome(msg) {
+  *_onWelcome(msg) {
     const ws = this.ws;
     const lostDoc = this.epoch !== null && msg.epoch !== this.epoch;
     const lostEnd = this.epoch !== null && !this.reloadReason;
@@ -555,6 +615,8 @@ export class WsTransport {
     for (const b of msg.batches || []) {
       this._applyBatch(b, reloaded);
       if (this.ws !== ws) return; // it did not apply, and a new socket is on its way
+      // Until it is rebuilt, a key would go into the view of the other doc.
+      if (!reloaded) yield;
     }
     this.joined = true;
     this.inFlight = false;

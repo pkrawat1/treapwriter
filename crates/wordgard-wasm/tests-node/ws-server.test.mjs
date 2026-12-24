@@ -240,6 +240,7 @@ test('everything typed offline arrives, however long it took', async () => {
 test('long offline work lands while a peer keeps typing', async () => {
   const server = await startServer();
   let typing;
+  let beat;
   try {
     const a = makeClient(server.addr, 'node-busy', 1);
     const b = makeClient(server.addr, 'node-busy', 2);
@@ -260,19 +261,35 @@ test('long offline work lands while a peer keeps typing', async () => {
     }, 25);
     await sleep(100);
     const back = typed;
+    // Both clients are in this process, so neither can hold up the other's
+    // page for longer than this sees.
+    let last = performance.now();
+    let pause = 0;
+    beat = setInterval(() => {
+      const now = performance.now();
+      pause = Math.max(pause, now - last);
+      last = now;
+    }, 5);
     a.t.setOffline(false);
     // Landed means acknowledged, with the peer still at it.
-    await waitFor(() => !a.editor.collabSendable(), 60000, 'the offline work to land');
+    await waitFor(() => !a.editor.collabPendingCount(), 60000, 'the offline work to land');
     assert.ok(typed > back, 'the peer typed throughout');
     clearInterval(typing);
+    clearInterval(beat);
+    // About a tenth of a second in this unoptimized build, and more than two
+    // with a step for each key.
+    assert.ok(pause < 1000, `a page stood still for ${Math.round(pause)} ms`);
     await settle([a, b]);
     assert.ok(!a.events.includes('rejected'));
     assert.equal(a.editor.docHash(), b.editor.docHash());
     const text = b.editor.text(0, b.editor.len());
     assert.equal(text.match(/ж/g).length + text.match(/🎉/gu).length, KEYS);
-    assert.equal(a.editor.docHash(), (await serverDoc(server.addr, 'node-busy')).hash);
+    const doc = await serverDoc(server.addr, 'node-busy');
+    assert.equal(a.editor.docHash(), doc.hash);
+    assert.ok(doc.version < 2000, `${doc.version} steps for ${KEYS} keys`);
   } finally {
     clearInterval(typing);
+    clearInterval(beat);
     await stopServer(server);
   }
 });
