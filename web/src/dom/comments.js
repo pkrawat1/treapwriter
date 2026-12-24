@@ -578,15 +578,24 @@ export class Comments {
   _card(thread) {
     const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.get(thread.id)?.quote}|${this.view.readOnly}`;
     let card = this.cards.get(thread.id);
-    if (card && card.sig === sig) return card;
-    const keepReply = card?.reply?.value ?? '';
-    const hadFocus = card?.el.contains(this.doc.activeElement);
+    if (!card) this.cards.set(thread.id, (card = this._newCard(thread.id)));
+    if (card.sig === sig) return card;
+    card.sig = sig;
+    // All but the form: a reply is being written there while a peer answers
+    // or edits the text the comment is on.
+    const { activeElement } = this.doc;
+    const at = [...card.el.querySelectorAll('button')].indexOf(activeElement);
+    while (card.el.firstChild !== card.form) card.el.firstChild.remove();
+    card.form.before(...this._cardParts(thread));
+    card.el.classList.toggle('wg-resolved', Boolean(thread.resolved));
+    card.el.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
+    if (at >= 0 && this.doc.activeElement !== activeElement) card.reply.focus();
+    return card;
+  }
+
+  // What a card shows of its thread, above the form for a reply.
+  _cardParts(thread) {
     const doc = this.doc;
-    const root = el(doc, 'div', 'wg-comment-card');
-    root.dataset.thread = thread.id;
-    if (thread.resolved) root.classList.add('wg-resolved');
-    root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
     const head = el(doc, 'div', 'wg-cc-head');
     head.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
     const actions = el(doc, 'span', 'wg-cc-actions');
@@ -605,29 +614,36 @@ export class Comments {
     // Deleting takes the highlight out of the document.
     if (!this.view.readOnly) act('wg-cc-delete', t('comments.delete'), () => this.remove(thread.id));
     head.appendChild(actions);
+    const parts = [head];
     const quote = this.anchors.get(thread.id)?.quote;
-    root.append(head);
-    if (quote) root.append(el(doc, 'blockquote', 'wg-cc-quote', quote));
-    root.append(el(doc, 'div', 'wg-cc-body', thread.text));
+    if (quote) parts.push(el(doc, 'blockquote', 'wg-cc-quote', quote));
+    parts.push(el(doc, 'div', 'wg-cc-body', thread.text));
     for (const r of thread.replies) {
       const rep = el(doc, 'div', 'wg-cc-reply');
       const rh = el(doc, 'div', 'wg-cc-head');
       rh.append(el(doc, 'span', 'wg-cc-author', r.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(r.time)));
       rep.append(rh, el(doc, 'div', 'wg-cc-body', r.text));
-      root.append(rep);
+      parts.push(rep);
     }
+    return parts;
+  }
+
+  _newCard(id) {
+    const doc = this.doc;
+    const root = el(doc, 'div', 'wg-comment-card');
+    root.dataset.thread = id;
+    root.setAttribute('role', 'group');
     const form = el(doc, 'form', 'wg-cc-replyform');
     const reply = el(doc, 'textarea', 'wg-cc-reply-input');
     reply.rows = 1;
     reply.placeholder = t('comments.reply');
     reply.setAttribute('aria-label', t('comments.reply'));
-    reply.value = keepReply;
     const send = el(doc, 'button', 'wg-cc-reply-send', t('comments.reply'));
     send.type = 'submit';
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (this.reply(thread.id, reply.value)) reply.value = '';
+      if (this.reply(id, reply.value)) reply.value = '';
     });
     reply.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -637,29 +653,23 @@ export class Comments {
     });
     root.append(form);
     root.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.isComposing) return;
       this.doc.activeElement?.blur();
       this.view?.focus();
     });
     root.addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, textarea')) e.preventDefault();
     });
-    const use = () => {
-      this._margin.pick();
-      this.focusThread(thread.id);
-    };
     root.addEventListener('click', (e) => {
-      if (!e.target.closest('button')) use();
+      if (e.target.closest('button')) return;
+      this._margin.pick();
+      this.focusThread(id);
     });
     root.addEventListener('focusin', () => {
       this._margin.pick();
-      this.setActive(thread.id);
+      this.setActive(id);
     });
-    card?.el.replaceWith?.(root);
-    card = { el: root, sig, reply };
-    this.cards.set(thread.id, card);
-    if (hadFocus) reply.focus();
-    return card;
+    return { el: root, form, reply, sig: null };
   }
 
   _buildComposer() {

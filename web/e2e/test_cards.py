@@ -214,6 +214,32 @@ def the_keyboard_alone_reaches_and_answers_a_card(ed):
 
 
 @test
+def a_reply_is_written_on_while_a_peer_answers_and_edits_the_text(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0')
+    r = leaf(p, 'bob', 'Each ')
+    at = r['text'].index('hub')
+    place(p, 'bob', 'Each ', at, at + 3)
+    p.click('[data-client=bob] .wg-comment-btn')
+    ed.type('What is a hub?')
+    ed.press('Mod+Enter')
+    p.click('[data-client=bob] .wg-cc-reply-input')
+    ed.type('An answr')
+    ed.press('ArrowLeft')
+    p.evaluate("() => { window.field = document.activeElement; }")
+    p.wait_for_function("wgc.clients.get('alice').comments.anchors.size === 1")
+    p.evaluate("""(at) => {
+      const { comments, view } = wgc.clients.get('alice');
+      comments.reply([...comments.anchors.keys()][0], 'The server');
+      // A command would take the page's one focus to her editor.
+      view.applyUntracked((editor) => editor.applyEdit(at + 1, at + 1, 'uuu', 1, 0, 0));
+    }""", r['start'] + at)
+    p.wait_for_selector('[data-client=bob] .wg-cc-reply:has-text("The server")')
+    p.wait_for_function("document.querySelector('[data-client=bob] .wg-cc-quote')?.textContent === 'huuuub'")
+    ed.type('e')
+    eq(p.evaluate('[document.activeElement === field, field.isConnected, field.value]'), [True, True, 'An answer'])
+
+
+@test
 def the_button_for_resolved_comments_is_whole_and_clear_of_the_cards(ed):
     for path in ('dom', 'collab'):
         if path == 'dom':
