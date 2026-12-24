@@ -925,6 +925,22 @@ impl WgEditor {
     }
 }
 
+/// `positions` as `map` has them since `since_seq`. Null, not undefined, which
+/// an `Option<Vec<u32>>` would be, when it has none: hosts test for that.
+fn mapped(
+    positions: Vec<u32>,
+    since_seq: f64,
+    map: impl FnOnce(&[usize], u64) -> Option<Vec<usize>>,
+) -> JsValue {
+    if !(since_seq >= 0.0 && since_seq.fract() == 0.0) {
+        return JsValue::NULL;
+    }
+    let positions: Vec<usize> = positions.into_iter().map(|p| p as usize).collect();
+    let Some(mapped) = map(&positions, since_seq as u64) else { return JsValue::NULL };
+    let mapped: Vec<u32> = mapped.into_iter().map(|p| p as u32).collect();
+    js_sys::Uint32Array::from(&mapped[..]).into()
+}
+
 /// A snapshot given as the object or as its JSON text.
 fn read_snapshot(json: JsValue) -> Result<wordgard_core::Snapshot, JsError> {
     let text = json
@@ -1070,23 +1086,18 @@ impl WgEditor {
     /// taken again.
     #[wasm_bindgen(js_name = mapPositions, unchecked_return_type = "Uint32Array | null")]
     pub fn map_positions(&self, positions: Vec<u32>, since_seq: f64, assoc: Option<i32>) -> JsValue {
-        // `Option<Vec<u32>>` would cross as undefined; hosts test for null.
-        if !(since_seq >= 0.0 && since_seq.fract() == 0.0) {
-            return JsValue::NULL;
-        }
-        let positions: Vec<usize> = positions.into_iter().map(|p| p as usize).collect();
-        let assoc = if assoc.is_some_and(|a| a < 0) {
-            Assoc::Before
-        } else {
-            Assoc::After
-        };
-        match self.inner.map_positions(&positions, since_seq as u64, assoc) {
-            Some(mapped) => {
-                let mapped: Vec<u32> = mapped.into_iter().map(|p| p as u32).collect();
-                js_sys::Uint32Array::from(&mapped[..]).into()
-            }
-            None => JsValue::NULL,
-        }
+        let assoc = if assoc.is_some_and(|a| a < 0) { Assoc::Before } else { Assoc::After };
+        mapped(positions, since_seq, |positions, seq| self.inner.map_positions(positions, seq, assoc))
+    }
+
+    /// `mapPositions` for the places where `author` types: the caret, and
+    /// those undo and redo put it back to. One stays right behind `author`'s
+    /// own text where a peer has put text in at it, so that a word goes on in
+    /// one piece, as it does where the two are typed at once. Others go behind
+    /// what was put in.
+    #[wasm_bindgen(js_name = mapCarets, unchecked_return_type = "Uint32Array | null")]
+    pub fn map_carets(&self, positions: Vec<u32>, since_seq: f64, author: u16) -> JsValue {
+        mapped(positions, since_seq, |positions, seq| self.inner.map_carets(positions, seq, author))
     }
 
     /// Every text change applied since `changeSeq()` was `sinceSeq`, in

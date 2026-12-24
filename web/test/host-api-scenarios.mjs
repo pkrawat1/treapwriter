@@ -1,7 +1,7 @@
 // Host API scenarios shared by the mock suite (web/test/host-api.test.mjs)
 // and the wasm suite (crates/wordgard-wasm/tests-node/host-api.test.mjs):
-// the change feed (lastChanges, mapPositions), untracked edits and the
-// setters that say whether they applied. Each runs against one backend's
+// the change feed (lastChanges, mapPositions, mapCarets), untracked edits and
+// the setters that say whether they applied. Each runs against one backend's
 // { WgEditor } and returns what a host would read, with positions relative
 // to a block's content start, so the core's sentinel tokens and the mock's
 // newlines cannot show through and both are held to one `expected`.
@@ -21,6 +21,61 @@ const send = (from, to) => {
   to.collabReceive(s.batch, false, []);
   from.collabReceive(s.batch, true, []);
 };
+
+// People at the end of the paragraph 'x', each doing what is in their script
+// when `order` says it is their turn: a letter types it at their caret, '<' is
+// Backspace, 'u' undo, 'r' redo, '.' hears what the server has and '>' sends
+// after that. Returns everybody's text once all have heard of everything.
+function typeTogether(WgEditor, scripts, order) {
+  const log = [];
+  const people = scripts.map((script, i) => {
+    const e = editor(WgEditor, 'x');
+    return { e, script: [...script], author: i + 1, caret: at(e, 0, 1), heard: 0 };
+  });
+  const act = (p, what) => {
+    const { e, author } = p;
+    const edit = (from, to, put) => {
+      const was = e.len();
+      e.applyEdit(from, to, put, author, 0);
+      p.caret = to + e.len() - was;
+    };
+    if (what === '<') edit(p.caret - 1, p.caret, '');
+    else if (what === 'u') p.caret = e.undo();
+    else if (what === 'r') p.caret = e.redo();
+    else if (what !== '.' && what !== '>') edit(p.caret, p.caret, what);
+    else {
+      for (; p.heard < log.length; p.heard++) {
+        const { by, batch } = log[p.heard];
+        const seq = e.changeSeq();
+        e.collabReceive(batch, by === p, []);
+        [p.caret] = e.mapCarets([p.caret], seq, author);
+      }
+      const sendable = what === '>' && e.collabSendable();
+      if (sendable) log.push({ by: p, batch: sendable.batch });
+    }
+  };
+  for (const i of order) act(people[i], people[i].script.shift());
+  for (const what of '>.') for (const p of people) act(p, what);
+  return people.map((p) => text(p.e));
+}
+
+// Every order in which people with this many turns each can come.
+function* orders(left, so = []) {
+  if (left.every((n) => n === 0)) yield so;
+  for (const [i, n] of left.entries()) if (n) yield* orders(left.with(i, n - 1), [...so, i]);
+}
+
+// The orders in which `scripts` do not leave each of `words` in one piece, or
+// not everybody with one text, with the texts.
+function broken(WgEditor, scripts, words) {
+  const out = [];
+  for (const order of orders(scripts.map((s) => s.length))) {
+    const texts = typeTogether(WgEditor, scripts, order);
+    const whole = words.every((w) => texts[0].includes(w)) && texts[0].length === 1 + words.join('').length;
+    if (!whole || texts.some((t) => t !== texts[0])) out.push([order.join(''), ...texts]);
+  }
+  return out;
+}
 
 export const scenarios = [
   {
@@ -359,5 +414,40 @@ export const scenarios = [
       return { seen, text: text(e) };
     },
     expected: { seen: [2, 0, 2, true, true], text: 'hello big world' },
+  },
+  {
+    name: 'words typed at one spot stay whole, whoever is heard when',
+    run: ({ WgEditor }) => [
+      ...broken(WgEditor, ['1>2>3>', 'a>b>'], ['123', 'ab']),
+      ...broken(WgEditor, ['1>.2>', 'a>.b'], ['12', 'ab']),
+      ...broken(WgEditor, ['1>2', 'a>b', 'A>B'], ['12', 'ab', 'AB']),
+    ],
+    expected: [],
+  },
+  {
+    name: 'a word corrected, undone and redone at a spot where another person types stays whole',
+    run: ({ WgEditor }) => [
+      ...broken(WgEditor, ['1>2><>3>', 'a>b>'], ['13', 'ab']),
+      ...broken(WgEditor, ['1>2>u>r>3', 'a>b>'], ['123', 'ab']),
+      ...broken(WgEditor, ['12>u.r>', 'a>.b>'], ['12', 'ab']),
+    ],
+    expected: [],
+  },
+  {
+    name: 'mapCarets keeps a caret behind its own text and no other',
+    run({ WgEditor }) {
+      const e = editor(WgEditor, 'ab');
+      e.applyEdit(at(e, 0, 1), at(e, 0, 1), '1', 1, 0);
+      const peer = editor(WgEditor, 'ab');
+      send(e, peer);
+      const seq = e.changeSeq();
+      // 'a1b' with an 'X' after each letter.
+      for (const offset of [3, 2, 1]) peer.applyEdit(at(peer, 0, offset), at(peer, 0, offset), 'X', 2, 0);
+      e.collabReceive(peer.collabSendable().batch, false, []);
+      const carets = [1, 2, 3].map((offset) => at(e, 0, offset));
+      const moved = (author) => Array.from(e.mapCarets(carets, seq, author), (p) => p - at(e, 0));
+      return { text: text(e), own: moved(1), other: moved(7), never: e.mapCarets(carets, seq + 9, 1) };
+    },
+    expected: { text: 'aX1XbX', own: [2, 3, 6], other: [2, 4, 6], never: null },
   },
 ];
