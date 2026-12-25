@@ -3441,7 +3441,8 @@ impl Editor {
         if !self.has_more(of, replayed) {
             return None;
         }
-        self.history.push_empty(id, of.to_vec(), replayed);
+        // The first step of it is still to come.
+        self.history.push_empty(id, of.to_vec(), self.collab.next_id() + 1, replayed);
         let role = self.role_for(of, replayed);
         self.past.begin(role.clone());
         self.collab.note_edits();
@@ -3644,7 +3645,7 @@ impl Editor {
         if !again {
             of = vec![(first, self.collab.next_id())];
         }
-        self.history.push_undo_group(id, undo_steps, of);
+        self.history.push_undo_group(id, undo_steps, of, self.collab.next_id());
         self.history.rebase_over(&tables);
         self.history.settle();
         let caret = self.finish_replay(&role, caret);

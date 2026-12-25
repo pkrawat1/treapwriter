@@ -91,6 +91,9 @@ struct Group {
     id: u64,
     steps: Vec<Entry>,
     of: Edit,
+    /// The number after those of the steps that made the edit last. They are not
+    /// `of` once it was undone and redone.
+    until: u64,
 }
 
 /// The steps that made an edit, by the numbers this client keeps for its own
@@ -463,6 +466,7 @@ impl History {
         let into = self.undo.last_mut().unwrap();
         into.steps.extend(top.steps);
         top.of.iter().for_each(|r| push_range(&mut into.of, r.0, r.1));
+        into.until = into.until.max(top.until);
     }
 
     /// A new local edit drops what could be redone, unless the edit is
@@ -520,7 +524,8 @@ impl History {
     fn push_new(&mut self, steps: Vec<Entry>, of: Edit) {
         let id = self.next_id;
         self.next_id += 1;
-        self.undo.push(Group { id, steps, of });
+        let until = of.iter().map(|r| r.1).max().unwrap_or_default();
+        self.undo.push(Group { id, steps, of, until });
         self.trim();
     }
 
@@ -697,7 +702,7 @@ impl History {
         };
         let unsent = |g: &Group| {
             g.steps.iter().any(|e| e.link.is_some_and(|l| l >= first))
-                || (g.of.iter().any(|&(_, to)| to > first_id) && g.steps.iter().any(of_format))
+                || (g.until > first_id && g.steps.iter().any(of_format))
         };
         self.answers
             .iter()
@@ -755,21 +760,22 @@ impl History {
 
     /// Push an already-assembled group of steps as one top-level undo entry
     /// (used by `Editor::redo` when replaying a whole batched group forward).
-    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Entry>, of: Edit) {
+    /// `until` is the number after those of the steps that did.
+    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Entry>, of: Edit, until: u64) {
         self.generation += 1;
         if steps.is_empty() {
             self.settled.push(of.clone());
         }
-        self.undo.push(Group { id, steps, of });
+        self.undo.push(Group { id, steps, of, until });
         self.trim();
     }
 
     /// Put an entry for `of` without steps on the stack that `replayed` adds to,
     /// for [`History::add_to_top`] to fill.
-    pub fn push_empty(&mut self, id: u64, of: Edit, replayed: Replayed) {
+    pub fn push_empty(&mut self, id: u64, of: Edit, until: u64, replayed: Replayed) {
         self.generation += 1;
         self.settled.retain(|e| *e != of);
-        let group = Group { id, steps: Vec::new(), of };
+        let group = Group { id, steps: Vec::new(), of, until };
         match replayed {
             Replayed::Undo => self.redo.push(group),
             Replayed::Redo => self.undo.push(group),
@@ -798,7 +804,7 @@ impl History {
         if steps.is_empty() {
             self.settled.push(of.clone());
         }
-        self.redo.push(Group { id, steps, of });
+        self.redo.push(Group { id, steps, of, until: 0 });
     }
 
     /// Add to the entry on top of the redo stack, or of the undo stack for a
@@ -931,7 +937,7 @@ impl History {
     /// number `first_id` or a later one. So `value` is what it goes back to with
     /// all of those undone, which the batch as it applies here does not show.
     pub fn stood_under(&mut self, open: usize, key: &str, value: Option<&String>, first_id: u64) {
-        let unsent = self.undo.iter_mut().rev().take_while(|g| g.of.iter().any(|r| r.1 > first_id));
+        let unsent = self.undo.iter_mut().rev().take_while(|g| g.until > first_id);
         let groups = self.pending.iter_mut().chain(unsent.map(|g| &mut g.steps));
         let mut open = open;
         let mut first = None;
@@ -1811,7 +1817,7 @@ fn rebase_topdown(
     let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `over`
     // carries down past everything already unwound above each group.
-    for Group { id, steps, of } in old.into_iter().rev() {
+    for Group { id, steps, of, until } in old.into_iter().rev() {
         let was_full = !steps.is_empty();
         over.enter(id);
         let steps = rebase_group(steps, &mut over, replay, lost);
@@ -1819,7 +1825,7 @@ fn rebase_topdown(
             none_left.push(of.clone());
         }
         if !of.is_empty() || !steps.is_empty() {
-            rebuilt.push(Group { id, steps, of });
+            rebuilt.push(Group { id, steps, of, until });
         }
     }
     rebuilt.reverse();

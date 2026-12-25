@@ -296,8 +296,9 @@ fn look(e: &Editor) -> String {
     format!("{} {:?} {} {:?}", run.marks, run.attrs, block.kind, block.attrs)
 }
 
-#[test]
-fn the_first_of_two_opposite_answers_to_a_format_stands() {
+/// `redone`: A's answer is the redo of one that came to the server before, as did
+/// its undo.
+fn opposite_answers_to_a_format(redone: bool) {
     for (a_first, a_accepts) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut pair = Pair::new("one two");
         for e in [&mut pair.a, &mut pair.b] {
@@ -316,6 +317,12 @@ fn the_first_of_two_opposite_answers_to_a_format_stands() {
             answer_format(e, i == 0, A);
         }
         answer_format(&mut pair.a, a_accepts, A);
+        if redone {
+            pair.settle(true);
+            pair.a.undo().unwrap();
+            pair.settle(true);
+            pair.a.redo().unwrap();
+        }
         answer_format(&mut pair.b, !a_accepts, B);
         pair.settle(a_first);
         let accepted = a_first == a_accepts;
@@ -325,6 +332,16 @@ fn the_first_of_two_opposite_answers_to_a_format_stands() {
         let late = if a_first { &mut pair.b } else { &mut pair.a };
         assert!(late.undo().is_none());
     }
+}
+
+#[test]
+fn the_first_of_two_opposite_answers_to_a_format_stands() {
+    opposite_answers_to_a_format(false);
+}
+
+#[test]
+fn an_answer_to_a_format_that_was_undone_and_redone_gives_way_too() {
+    opposite_answers_to_a_format(true);
 }
 
 /// One person goes on changing a format in the suggestion that is there while
