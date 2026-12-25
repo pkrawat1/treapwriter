@@ -938,6 +938,24 @@ impl WgEditor {
                 .table_split_cell(table_pos as usize, row as usize, col as usize, author, time_ms),
         )
     }
+
+    /// `tableSplitCell` with the content `down` rows and `right` columns from
+    /// the top-left of the cells it becomes.
+    #[wasm_bindgen(js_name = tableSplitCellTo)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn table_split_cell_to(
+        &mut self,
+        table_pos: u32,
+        row: u32,
+        col: u32,
+        down: u32,
+        right: u32,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> f64 {
+        let (cell, to) = ((row as usize, col as usize), (down as usize, right as usize));
+        caret(self.inner.table_split_cell_to(table_pos as usize, cell, to, author, time_ms))
+    }
 }
 
 /// `positions` as `map` has them since `since_seq`. Null, not undefined, which

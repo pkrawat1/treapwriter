@@ -1663,6 +1663,20 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Option<usize> {
+        self.table_split_cell_to(table_pos, (row, col), (0, 0), author, time_ms)
+    }
+
+    /// [`Self::table_split_cell`] with the content in the slot that is `to`
+    /// rows and columns from the top-left one. There may be a reason for it not
+    /// to be in that one: the row or column can be one that is about to go.
+    pub fn table_split_cell_to(
+        &mut self,
+        table_pos: usize,
+        (row, col): (usize, usize),
+        to: (usize, usize),
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
         let open = self.table_open_at(self.doc.snap(table_pos))?;
         let g = self.table_grid(open)?;
         let x = g.slot(row, col)?;
@@ -1671,7 +1685,27 @@ impl Editor {
         }
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
             let c = &g.cells[x];
-            let mut inserts: Vec<(usize, usize)> = vec![(c.close + 1, c.colspan - 1)];
+            let (down, right) = (to.0.min(c.rowspan - 1), to.1.min(c.colspan - 1));
+            if down > 0 {
+                let mut frag = e.capture(c.open, c.close + 1);
+                if let Some((_, _, attrs)) = frag.blocks.first_mut() {
+                    attrs.remove(attr::COLSPAN);
+                    attrs.remove(attr::ROWSPAN);
+                }
+                let taken = e.collab.next_replace_serial();
+                e.t_replace(rec, c.open, c.close + 1, "", None)?;
+                for r in (c.row + 1..c.row + c.rowspan).rev() {
+                    let at = g.insert_pos(r, c.col + 1) - (c.close + 1 - c.open);
+                    let here = r == c.row + down;
+                    e.t_cells(rec, at, c.colspan - here as usize);
+                    if here {
+                        e.move_fragment((taken, 0), at + 4 * right, &frag, author, time_ms);
+                    }
+                }
+                e.t_cells(rec, c.open, c.colspan);
+                return e.cell_pos(g.open, c.row + down, c.col + right);
+            }
+            let mut inserts: Vec<(usize, usize)> = vec![(c.open, right), (c.close + 1, c.colspan - 1 - right)];
             for r in c.row + 1..c.row + c.rowspan {
                 inserts.push((g.insert_pos(r, c.col + 1), c.colspan));
             }
@@ -1687,7 +1721,7 @@ impl Editor {
             Some(if g.cell_holding(table_pos).is_some() {
                 caret
             } else {
-                c.pos
+                c.pos + 4 * right
             })
         })
     }
