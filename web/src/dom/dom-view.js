@@ -55,6 +55,8 @@ const PLAIN_PASTE = new Set(['Mod-Shift-v', 'Mod-Shift-Alt-v']);
 const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
 const FORWARD_DELETES = new Set(['deleteContentForward', 'deleteWordForward', 'deleteSoftLineForward', 'deleteHardLineForward']);
 const RANGE_DELETES = new Set(['deleteByCut', 'deleteContent', 'deleteEntireSoftLine']);
+// These go where Ctrl+Y finds them, as the browser's own do (its kill ring).
+const KILLS = new Set(['deleteWordBackward', 'deleteWordForward', 'deleteSoftLineBackward', 'deleteSoftLineForward', 'deleteHardLineBackward', 'deleteHardLineForward']);
 const DATA_INSERTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromYank', 'insertFromPasteAsQuotation']);
 const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatUnderline: MARK_UNDERLINE };
 const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
@@ -1032,12 +1034,17 @@ export class DomView {
       this._run((ctx) => softBreak(ctx, from, to));
     } else if (BACKWARD_DELETES.has(type) || FORWARD_DELETES.has(type) || RANGE_DELETES.has(type)) {
       const hint = this._targetRange(e);
+      const killed = KILLS.has(type) ? this._killText(from, to, hint) : null;
+      const len = this.editor.len();
+      let done = false;
       if (from === to && type === 'deleteContentBackward' && this._undoInputRule()) {
         // The typed characters are back; none of them goes with this key.
-      } else if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
-      else if (BACKWARD_DELETES.has(type)) this._run((ctx) => deleteBackward(ctx, from, hint));
-      else if (FORWARD_DELETES.has(type)) this._run((ctx) => deleteForward(ctx, from, hint));
+      } else if (from !== to) done = this._run((ctx) => deleteRange(ctx, from, to));
+      else if (BACKWARD_DELETES.has(type)) done = this._run((ctx) => deleteBackward(ctx, from, hint));
+      else if (FORWARD_DELETES.has(type)) done = this._run((ctx) => deleteForward(ctx, from, hint));
       else if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
+      // A line's end only counts when it went, not when a list item left its list.
+      if (done && killed !== null && (killed !== '\n' || this.editor.len() < len)) this._keepKilled(killed, FORWARD_DELETES.has(type));
     } else if (type === 'deleteByDrag') {
       const hint = this._targetRange(e);
       if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
@@ -1050,7 +1057,9 @@ export class DomView {
     } else if (DATA_INSERTS.has(type)) {
       const hint = type === 'insertFromDrop' ? this._targetRange(e) : null;
       const [a, b] = hint ?? [from, to];
-      this._insertDataTransfer(e.dataTransfer, a, b, e.data, false, e);
+      const yank = type === 'insertFromYank' && !e.data && !e.dataTransfer?.getData('text/plain') ? this._kill : null;
+      if (yank) this._insertIR(this._transformPasted(plainTextToIR(yank.text)), a, b, true);
+      else this._insertDataTransfer(e.dataTransfer, a, b, e.data, false, e);
     } else if (!e.cancelable) {
       // Nothing to prevent; the mutation observer reads the result back.
       handled = false;
@@ -1075,6 +1084,32 @@ export class DomView {
     const b = this._posFromDom(r.endContainer, r.endOffset);
     if (a === null || b === null) return null;
     return [Math.min(a, b), Math.max(a, b)];
+  }
+
+  // Ctrl+K on a Mac deletes to the end of the line and Ctrl+Y puts that back
+  // somewhere else. The browser keeps the text for Ctrl+Y only when it does
+  // the deleting itself, which the view never lets it, so the view keeps it:
+  // what a word or line delete at the selection takes, as plain text.
+  _killText(from, to, hint) {
+    if (from === to) {
+      const leaf = this.index.leafAt(from);
+      if (!leaf || leaf.atom) return null;
+      const a = Math.max(leaf.start, Math.min(from, hint?.[0] ?? from));
+      const b = Math.min(leaf.start + leaf.len, Math.max(from, hint?.[1] ?? from));
+      // Nothing of this line is left to take, so its end goes.
+      if (a === b) return '\n';
+      [from, to] = [a, b];
+    }
+    return irToText(readCopy(() => rangeToClipIR(this.index, from, to))).replace(SOFT_BREAK_RE, '\n');
+  }
+
+  // One such delete right after another adds to what is kept, as in every Mac
+  // text field: Ctrl+K twice takes a line and then its end.
+  _keepKilled(text, forward) {
+    const last = this._kill;
+    const more = last && last.seq === this._killSeq && last.head === this.sel.head;
+    this._kill = { text: more ? (forward ? last.text + text : text + last.text) : text, head: this.sel.head };
+    this._killSeq = this._kill.seq = this.editor.changeSeq();
   }
 
   // What an insert replaces when the browser names something other than the

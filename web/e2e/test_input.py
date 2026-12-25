@@ -744,6 +744,37 @@ def ctrl_t_swaps_the_two_letters_at_the_caret(ed):
 
 
 @test
+def ctrl_y_brings_back_what_ctrl_k_took(ed):
+    """The browser keeps what Ctrl+K deletes for Ctrl+Y only when it does the
+    deleting itself, so the view has to keep it."""
+    if not MAC or FIREFOX:
+        return
+    doc(ed, [[0, 'Hello world'], [0, 'second'], [0, 'last']])
+    ed.caret('Hello', 5)
+    ed.press('Control+k')
+    eq(ed.texts(), ['Hello', 'second', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['Hello', 'second', ' worldlast'])
+    eq(ed.sel()['head'], ed.leaf(' worldlast')['start'] + 6)
+    # Twice in a row takes the line and then its end, and both come back.
+    ed.caret('second', 0)
+    ed.press('Control+k')
+    ed.press('Control+k')
+    eq(ed.texts(), ['Hello', ' worldlast'])
+    ed.caret('Hello', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['second', 'Hello', ' worldlast'])
+    # A word taken with Alt+Backspace comes back as well, and typing in
+    # between does not add to it.
+    ed.caret('Hello', None)
+    ed.press('Alt+Backspace')
+    ed.type('Bye ')
+    ed.press('Control+y')
+    eq(ed.texts(), ['second', 'Bye Hello', ' worldlast'])
+
+
+@test
 def backspace_takes_a_joined_emoji_whole_and_a_vowel_sign_alone(ed):
     ed.open()
     end = ed.leaf('Type any')
