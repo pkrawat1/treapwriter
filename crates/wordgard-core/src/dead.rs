@@ -315,6 +315,11 @@ impl Dead {
                     let Some(i) = self.runs.iter().position(of).filter(|_| matches!(s.by, By::Own(_))) else {
                         continue;
                     };
+                    // A unit that a merge took elsewhere has the text not
+                    // behind it here, and the runs stay in order.
+                    if self.runs[i].name.at > from {
+                        continue;
+                    }
                     let next = self.runs[i + 1..].iter_mut();
                     next.take_while(|r| !ours(r) && r.name.at == to).for_each(|r| r.name.at = from);
                 }
