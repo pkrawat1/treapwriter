@@ -421,7 +421,12 @@ impl DocCore {
                 // join it from a checkpoint.
                 let why = format!("batch leaves a document that cannot be saved ({why})");
                 self.rebuild_editor();
-                return SubmitOutcome::Rejected(why);
+                if self.editor.snapshot().is_ok() {
+                    return SubmitOutcome::Rejected(why);
+                }
+                // The document was like that before, through a batch that
+                // was not looked at, and this one is not to blame.
+                self.editor.collab_receive(batch.clone(), false, &[]);
             }
             self.whole = broken.is_none();
         }
@@ -570,4 +575,46 @@ pub fn map_presence(p: &mut PeerPresence, batch: &BatchMsg) {
 
 fn clamp_usize(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insert(len: usize, at: usize, insert: &str) -> Vec<Step> {
+        let step = serde_json::json!({ "replace": { "sections": [
+            { "retain": at },
+            { "replace": { "insert": insert, "deleted": "", "deletedSpans": [] } },
+            { "retain": len - at },
+        ] } });
+        serde_json::from_value(serde_json::json!([step])).unwrap()
+    }
+
+    /// `whole` is what the last look found. Were a batch ever to slip past
+    /// that look, every Enter after it would be refused, from everyone and
+    /// for good, for a fault that was in the document before.
+    #[test]
+    fn a_batch_is_not_blamed_for_a_document_that_had_no_snapshot_before_it() {
+        let seed = Seed {
+            text: "alpha\nbeta".into(),
+            author: 0,
+            checkpoint: None,
+        };
+        let mut doc = DocCore::new(seed);
+        let half = Batch {
+            author: 9,
+            changes: insert(doc.len(), 2, "\u{FDD1}"),
+        };
+        let taken = doc.accept("old", 0, half, false);
+        assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+        assert!(doc.snapshot().is_none());
+        doc.whole = true;
+
+        let split = insert(doc.len(), 5, "\u{FDD1}\u{FDD0}");
+        let taken = doc.submit("good", 1, doc.version(), split);
+        assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+        assert_eq!(doc.version(), 2);
+        // And the look is not paid for again with each batch after it.
+        assert!(!doc.whole);
+    }
 }
