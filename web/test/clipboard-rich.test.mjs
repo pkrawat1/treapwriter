@@ -558,6 +558,46 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(leaves(ed), [[CODE, 'x  a', null], [CODE, '<b>', null]]);
     });
 
+    test('plain text looks like the text it is pasted into, and formatted text as it did', () => {
+      const runs = (from, to, ir, prepare = () => {}, armed = null) => {
+        const ed = new WgEditor();
+        ed.load('one two six', 0);
+        ed.toggleMark(at(ed, 0, 4), at(ed, 0, 7), BOLD, true, 0, 0);
+        ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'color', 'red', 0, 0);
+        prepare(ed);
+        pasteIR({ ...ctxFor(ed), author: 0, armed }, at(ed, 0, from), at(ed, 0, to), ir);
+        const { text, spans } = ed.blocks(0, 1)[0];
+        let off = 0;
+        return spans.map(([len, , marks, attrs]) => [text.slice(off, (off += len)), marks, attrs ?? {}]);
+      };
+      const red = { color: 'red' };
+      const X = plainTextToIR('X');
+      const rich = parse('<p>X</p>');
+      assert.deepEqual(runs(5, 5, X), [['one ', 0, {}], ['tXwo', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(4, 7, X), [['one ', 0, {}], ['X', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(5, 5, rich), [['one ', 0, {}], ['t', BOLD, red], ['X', 0, {}], ['wo', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(1, 1, X, undefined, { marks: ITALIC, attrs: null }), [['o', 0, {}], ['X', ITALIC, {}], ['ne ', 0, {}], ['two', BOLD, red], [' six', 0, {}]]);
+      const link = (ed) => ed.setMarkAttr(at(ed, 0, 0), at(ed, 0, 3), 'link', 'https://a.example', 0, 0);
+      assert.deepEqual(runs(1, 1, X, link)[0], ['oXne', 0, { link: 'https://a.example' }]);
+      assert.deepEqual(runs(3, 3, X, link).slice(0, 2), [['one', 0, { link: 'https://a.example' }], ['X ', 0, {}]]);
+    });
+
+    test('what is pasted inside a commented text belongs to it', { skip: !isCore && 'the mock has no comments' }, () => {
+      for (const ir of [plainTextToIR('X\nY'), parse('<p><b>X</b></p><p>Y</p>')]) {
+        const ed = new WgEditor();
+        ed.load('one two six', 0);
+        ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'comment', 'c1', 0, 0);
+        pasteIR(ctxFor(ed), at(ed, 0, 5), at(ed, 0, 5), ir);
+        const commented = ed.blocks(0, 2).map((b) => {
+          let off = 0;
+          return b.spans.map(([len, , , attrs]) => [b.text.slice(off, (off += len)), attrs?.comment]).filter(([, id]) => id).map(([text]) => text).join('');
+        });
+        assert.deepEqual(commented, ['tX', 'Ywo']);
+        pasteIR(ctxFor(ed), at(ed, 1, 3), at(ed, 1, 3), plainTextToIR('Z'));
+        assert.equal(ed.blocks(1, 2)[0].spans.at(-1)[3]?.comment, undefined);
+      }
+    });
+
     test('a rich block pasted into an empty paragraph takes its kind', () => {
       const ed = new WgEditor();
       ed.load('a\n\nb', 0);

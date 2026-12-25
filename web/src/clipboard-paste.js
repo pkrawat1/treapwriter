@@ -6,7 +6,7 @@
 import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
 import { atomOf, tableCells } from './dom/model.js';
-import { clearRange } from './dom/commands.js';
+import { clearRange, replacedFormat } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { tableParts } from './dom/suggest-tables.js';
 import { isEmptyPara } from './clipboard-parse.js';
@@ -809,6 +809,37 @@ export function urlToLink(index, from, to, ir) {
   return !selected.trim() || safeLink(selected) ? null : url;
 }
 
+// `ir` with what it takes from the text around it, `format` ({ marks, attrs }).
+// Plain text looks as if it was typed there, as in Word and Google Docs. All of
+// it stays within a comment that goes on around it, which would be about two
+// pieces of text otherwise.
+function inPlace(ir, { marks, attrs }) {
+  const { comment } = attrs;
+  const look = Object.fromEntries(Object.entries(attrs).filter(([key]) => INLINE_ATTRS.includes(key) || openKeys(attrs).includes(key)));
+  if (!marks && !comment && !Object.keys(look).length) return ir;
+  return ir.map((b) => {
+    if (!b.inlines?.length || b.kind === CODE) return b;
+    return { ...b, inlines: b.inlines.map((run) => {
+      const plain = b.kind === undefined && !run.marks && !run.attrs;
+      const own = plain ? look : run.attrs;
+      return { ...run, marks: plain ? marks : run.marks, attrs: comment ? { comment, ...own } : own };
+    }) };
+  });
+}
+
+// The format that text typed over [from, to) would have: `replaced`, or that of
+// the text at `pos` where the range has none to give.
+function formatAt({ editor, armed }, host, pos, replaced) {
+  const none = host.atom || host.kind === CODE || typeof editor.markAttrsAt !== 'function';
+  if (none) return { marks: 0, attrs: {} };
+  const here = replaced ?? (host.len ? { marks: editor.marksAt(pos), attrs: editor.markAttrsAt(pos) } : { marks: 0, attrs: {} });
+  const { link, comment } = here.attrs;
+  return {
+    marks: armed?.marks ?? here.marks,
+    attrs: armed?.attrs ? { ...(link && { link }), ...(comment && { comment }), ...armed.attrs } : here.attrs,
+  };
+}
+
 // Pastes IR over [from, to) as one undo step and returns the caret after
 // it, for DomView._run. `ctx` is the view's command context. What the range
 // loses is what typing over it would delete: cells empty, tables stay.
@@ -819,11 +850,13 @@ export function pasteIR(ctx, from, to, ir) {
   if (!ir.length) return null;
   return withUndoGroup(editor, () => {
     const over = from < to;
+    const replaced = over ? replacedFormat(index, from, to) : null;
     let pos = over ? clearRange(ctx, from, to) : from;
     const host = index.leafAt(pos);
     if (!host) return null;
     // Text put between two blocks' sentinels would be in no block.
     pos = Math.max(host.start, Math.min(pos, endOf(host)));
+    ir = inPlace(ir, formatAt(ctx, host, pos, replaced));
     if (host.depth > 0 && index.cellOf(host) !== -1) {
       const blocks = blocksForCell(index, ir, host.len === 0);
       if (!over && (!blocks.length || (blocks.length === 1 && !blockText(blocks[0])))) return null;
