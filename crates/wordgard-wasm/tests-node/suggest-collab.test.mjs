@@ -533,6 +533,37 @@ test('undoing a resize after someone else resized the image keeps their size and
   assert.equal(image(a).text, IMAGE);
 });
 
+test('undoing the line break in front of an image leaves what others did with the image and the line', () => {
+  const image = (e) => leaves(e).find((r) => r.atom);
+  const resize = ([a]) => changeImage(sug(a, 1), image(a), { width: 120 });
+  const split = ([, b]) => splitBlock(sug(b, 2), image(b).start, image(b).start);
+  const heading = ([a]) => setKind(edit(a, 1), image(a).start - 1, image(a).start - 1, 1);
+  const sync = (es, net) => net.sync('meanwhile');
+  const [undo, redo] = [([, b]) => b.undo(), ([, b]) => b.redo()];
+  for (const steps of [
+    [split, sync, resize, sync, undo], [split, resize, sync, undo], [resize, split, sync, undo], [split, sync, resize, undo],
+    [split, resize, sync, undo, sync, redo, sync, undo], [split, resize, sync, undo, redo, undo],
+    [split, sync, heading, sync, undo], [split, sync, heading, resize, sync, undo, sync, redo, sync, undo],
+  ]) {
+    const net = peers(`one\n${IMAGE}\nlast`, 3, looks);
+    const before = net.sync('loaded');
+    for (const step of steps) step(net.es, net);
+    const label = steps.map((s) => s.name).join(' ');
+    const now = net.sync(label);
+    const [a] = net.es;
+    assert.ok(image(a), `${label}: the image is one`);
+    if (!steps.includes(resize)) {
+      assert.deepEqual(now, before, label);
+      continue;
+    }
+    assert.match(image(a).text, / =120\)$/, label);
+    const cards = [...summarize(scanSuggestions(a), a).values()];
+    assert.deepEqual(cards.map((s) => [s.author, s.formats[0]?.now]), [[1, '120:pixel']], label);
+    rejectAll(edit(a, 9));
+    assert.deepEqual(net.sync(`${label} rejected`), before, label);
+  }
+});
+
 // Both sizes stay in the text, but one record wins, and its author is the one
 // who undoes.
 test('an image that several people resized at once has a card for the size that is left as they undo', () => {
@@ -566,7 +597,7 @@ test('an image that several people resized at once has a card for the size that 
 // undone: rejecting them all must give the document they began with, or a
 // change has slipped in that nobody can answer.
 test('whatever people suggest at once, rejecting all of it gives the document from before', () => {
-  for (let seed = 1; seed <= 120; seed++) {
+  for (const seed of [...Array.from({ length: 120 }, (_, i) => i + 1), 5349]) {
     let state = seed * 7919;
     const rnd = (n) => {
       state = (state * 1103515245 + 12345) & 0x7fffffff;

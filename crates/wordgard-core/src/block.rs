@@ -120,8 +120,8 @@ pub mod attr {
     /// by people who do not see each other's yet.
     pub const JOIN: &str = "join";
 
-    /// What a Word file has around its text, on the first block of the
-    /// document: its headers and footers, the pages they are on, and what
+    /// What a Word file has around its text, on one block of the document
+    /// (see `Editor::page`): its headers and footers, the pages they are on, and what
     /// those need, as JSON that `docx-page.js` writes and reads. Nothing here
     /// shows it. It is an attribute so that it is saved, undone and sent to
     /// peers with the text it came with.
@@ -129,8 +129,7 @@ pub mod attr {
     /// Which section of [`PAGE`] starts at the block, "1" to "9999" (the
     /// first, 0, starts with the document).
     pub const SECTION: &str = "section";
-    /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers,
-    /// and is read again with every edit of the first block.
+    /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers.
     pub const MAX_PAGE: usize = 4 << 20;
 
     /// The block's kind, and an image's width and alternative text, as

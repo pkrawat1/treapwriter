@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cc8de4747dc69328aaeb014937d555b7ab756738ba0b9b8115a8bc2490c13939 # shrinks to presses = [(0, Backspace(2)), (0, Keys("aa", false)), (1, Go(64991)), (1, Keys("a", false)), (1, Sync), (0, Sync), (1, Undo), (1, Sync), (1, Backspace(1))]

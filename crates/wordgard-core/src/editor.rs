@@ -46,6 +46,7 @@ mod snapshot;
 mod table_ops;
 #[path = "restore.rs"]
 mod restore;
+use restore::JoinedImage;
 #[path = "page.rs"]
 mod page;
 pub use self::snapshot::{Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
@@ -3482,6 +3483,7 @@ impl Editor {
             redo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let styles = self.styles_replaced(&entry.step);
             let again = self.is_span_off_already(&entry.step);
+            let images = self.images_joined_by(&entry.step);
             let (c, redo_step) = self.apply_undo_step(entry.step, moves);
             caret.record(c, is_text);
             let mut redo = match styles {
@@ -3496,6 +3498,11 @@ impl Editor {
                 e.takes_back = Some((if i == 0 { from } else { to }, to));
             }
             redo_steps.extend(redo);
+            let records = self.records_after(images);
+            if !records.is_empty() {
+                unsent = None;
+            }
+            redo_steps.extend(records);
         }
         let was_sent = self.take_back(unsent, &mut redo_steps, &role);
         let caret = caret.get(self.doc.len());
@@ -3573,11 +3580,17 @@ impl Editor {
             let worn = self.styles_to_undo(&entry.step);
             undo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let step = self.with_styles_there(entry.step);
+            let images = self.images_joined_by(&step);
             let (c, undo_step) = self.apply_redo_step(step, moves);
             caret.record(c, is_text);
             let to = self.collab.next_step();
             let back = Entry::new(undo_step, link, entry.moved).of_repair(entry.repair);
             undo_steps.push(back.taking_back(from, to));
+            let records = self.records_after(images);
+            if !records.is_empty() {
+                unsent = None;
+            }
+            undo_steps.extend(records);
         }
         self.take_back(unsent, &mut undo_steps, &role);
         let caret = caret.get(self.doc.len());
@@ -3591,6 +3604,19 @@ impl Editor {
         self.history.settle();
         let caret = self.finish_replay(&role, caret);
         Some(caret)
+    }
+
+    /// The entries that take back what [`Editor::keep_images`] does for `images`
+    /// after the change last made.
+    fn records_after(&mut self, images: Vec<JoinedImage>) -> Vec<Entry> {
+        let Some(Step::Replace(cs)) = self.collab.unconfirmed.last().filter(|_| !images.is_empty()) else {
+            return Vec::new();
+        };
+        let cs = cs.clone();
+        let from = self.collab.next_step();
+        let steps = self.keep_images(images, &cs);
+        let entries = steps.into_iter().zip(from..).map(|(s, n)| Entry::from(s.invert()).taking_back(n, n + 1));
+        entries.collect()
     }
 
     /// The role of an undo or redo of the edit `of`.
