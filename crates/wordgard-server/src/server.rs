@@ -44,6 +44,10 @@ const LARGE_SUBMIT: usize = 200;
 /// matters only when that never comes; peers keep typing meanwhile, unsynced.
 const TURN: Duration = Duration::from_secs(5);
 const MAX_TURN: Duration = Duration::from_secs(60);
+/// The longest a turn lasts however many parts keep coming: a submit as large
+/// as a frame over a line of 2 Mbit/s. Without it one page that sends parts
+/// and never the last holds every other submit back for good.
+const MAX_UPLOAD: Duration = Duration::from_secs(300);
 
 pub const DEFAULT_SEED: &str = "Shared document\n\nEveryone with this page open edits the same text through the wordgard server. Open a second tab to see a remote caret.\n";
 
@@ -210,6 +214,10 @@ struct Peer {
     presence: Option<PeerPresence>,
     /// Submits in a row that lost the race.
     stale: u32,
+    /// Its last turn ran out unused, and until then it gets no other. A page
+    /// that asks for turns and never uses them would hold up the rest for
+    /// most of the time.
+    rests: Option<Instant>,
 }
 
 /// The one client whose submit is taken next. Without it a client whose
@@ -218,6 +226,8 @@ struct Peer {
 struct Turn {
     conn: u64,
     until: Instant,
+    /// When it began, which bounds how far parts can put its end off.
+    since: Instant,
 }
 
 /// One document and everyone in it.
@@ -250,14 +260,24 @@ impl Room {
             let cmd = tokio::select! {
                 cmd = rx.recv() => cmd,
                 _ = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => {
-                    self.turn = None;
-                    self.take_held();
+                    self.turn_ran_out();
                     continue;
                 }
             };
             let Some(cmd) = cmd else { break };
             self.handle(cmd);
         }
+    }
+
+    fn turn_ran_out(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            let now = Instant::now();
+            if let Some(peer) = self.peers.get_mut(&turn.conn) {
+                // The others get as long as they waited.
+                peer.rests = Some(now + (now - turn.since));
+            }
+        }
+        self.take_held();
     }
 
     fn handle(&mut self, cmd: DocCmd) {
@@ -278,7 +298,8 @@ impl Room {
             }
             DocCmd::Uploading { conn } => {
                 if let Some(turn) = self.turn.as_mut().filter(|t| t.conn == conn) {
-                    turn.until = turn.until.max(Instant::now() + MAX_TURN);
+                    let more = (Instant::now() + MAX_TURN).min(turn.since + MAX_UPLOAD);
+                    turn.until = turn.until.max(more);
                 }
             }
             DocCmd::Presence {
@@ -366,6 +387,7 @@ impl Room {
                     out,
                     presence: None,
                     stale: 0,
+                    rests: None,
                 },
             );
         }
@@ -389,6 +411,7 @@ impl Room {
         match self.core.submit(&client, author, version, steps) {
             SubmitOutcome::Accepted(msg) => {
                 peer.stale = 0;
+                peer.rests = None;
                 for p in self.peers.values_mut() {
                     if let Some(pr) = &mut p.presence {
                         map_presence(pr, &msg);
@@ -400,14 +423,17 @@ impl Room {
                 peer.stale += 1;
                 // Nothing can overtake a client during its turn, so one that
                 // is stale even then would only hold the others up again.
-                if !had_turn && (size >= LARGE_SUBMIT || peer.stale >= STALE_LIMIT) {
+                let now = Instant::now();
+                let rested = peer.rests.map_or(true, |until| now >= until);
+                if !had_turn && rested && (size >= LARGE_SUBMIT || peer.stale >= STALE_LIMIT) {
                     // Rebasing takes the product of the two sides; a step
                     // pair costs a slow machine about 0.1 ms.
                     let pairs = size as u64 * current.saturating_sub(version);
                     let time = (TURN + Duration::from_micros(pairs * 100)) * peer.stale;
                     self.turn = Some(Turn {
                         conn,
-                        until: Instant::now() + time.min(MAX_TURN),
+                        until: now + time.min(MAX_TURN),
+                        since: now,
                     });
                 }
                 let msg = ServerMsg::Stale {
@@ -736,4 +762,123 @@ fn truncate(mut s: String, max_chars: usize) -> String {
         s.truncate(i);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::advance;
+
+    struct Page {
+        conn: u64,
+        out: mpsc::Receiver<String>,
+    }
+
+    impl Page {
+        fn join(room: &mpsc::UnboundedSender<DocCmd>, conn: u64) -> Page {
+            let (tx, out) = mpsc::channel(OUTBOX);
+            let info = PeerInfo {
+                client: format!("c{conn}"),
+                author: conn as AuthorId,
+                name: String::new(),
+                color: String::new(),
+            };
+            let join = DocCmd::Join {
+                conn,
+                info,
+                holds: None,
+                out: tx,
+            };
+            room.send(join).ok().unwrap();
+            Page { conn, out }
+        }
+
+        /// `n` keys at the start of the first line, from `version`.
+        fn submit(&self, room: &mpsc::UnboundedSender<DocCmd>, version: u64, len: usize, n: usize) {
+            let key = |i: usize| {
+                serde_json::json!({ "replace": { "sections": [
+                    { "retain": 1 },
+                    { "replace": { "insert": "k", "deleted": "", "deletedSpans": [] } },
+                    { "retain": len + i - 1 },
+                ] } })
+            };
+            let steps: Vec<Step> = (0..n)
+                .map(|i| serde_json::from_value(key(i)).unwrap())
+                .collect();
+            let submit = Submit {
+                conn: self.conn,
+                version,
+                steps,
+            };
+            room.send(DocCmd::Submit(submit)).ok().unwrap();
+        }
+
+        /// The types of the frames that came since the last call.
+        async fn got(&mut self) -> Vec<String> {
+            // Lets the room take what it was sent.
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            let mut types = Vec::new();
+            while let Ok(frame) = self.out.try_recv() {
+                let msg: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                types.push(msg["type"].as_str().unwrap_or_default().to_string());
+            }
+            types
+        }
+    }
+
+    /// A room where `a` has the turn and a submit of `b` waits for its end.
+    async fn turn_for_a() -> (mpsc::UnboundedSender<DocCmd>, Page, Page, usize) {
+        let core = DocCore::new(Config::default().seed);
+        let len = core.len();
+        let (room, rx) = mpsc::unbounded_channel();
+        tokio::spawn(Room::new(core).run(rx));
+        let mut a = Page::join(&room, 1);
+        let mut b = Page::join(&room, 2);
+        b.submit(&room, 0, len, 1);
+        a.submit(&room, 0, len, LARGE_SUBMIT);
+        assert_eq!(a.got().await, ["welcome", "batch", "stale"]);
+        assert_eq!(b.got().await, ["welcome", "batch"]);
+        b.submit(&room, 1, len + 1, 1);
+        assert!(b.got().await.is_empty(), "b waits for a's turn to end");
+        (room, a, b, len)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parts_that_never_end_do_not_keep_the_others_waiting_for_ever() {
+        let (room, a, mut b, _) = turn_for_a().await;
+        // One part every 50 seconds, each of which says that more will come.
+        let mut waited = Duration::ZERO;
+        let mut answered = None;
+        while waited < Duration::from_secs(3600) && answered.is_none() {
+            room.send(DocCmd::Uploading { conn: a.conn }).ok().unwrap();
+            assert!(b.got().await.is_empty());
+            advance(Duration::from_secs(50)).await;
+            waited += Duration::from_secs(50);
+            if !b.got().await.is_empty() {
+                answered = Some(waited);
+            }
+        }
+        let answered = answered.expect("b's submit is answered within the hour");
+        assert!(answered <= MAX_UPLOAD + MAX_TURN, "after {answered:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_ran_out_is_not_followed_by_the_next_at_once() {
+        let (room, mut a, mut b, len) = turn_for_a().await;
+        advance(TURN + Duration::from_secs(1)).await;
+        assert_eq!(b.got().await, ["batch"], "the turn ran out and b's landed");
+        // The same again: a large submit from a version long gone.
+        a.submit(&room, 0, len, LARGE_SUBMIT);
+        assert!(a.got().await.contains(&"stale".to_string()));
+        b.submit(&room, 2, len + 2, 1);
+        assert_eq!(b.got().await, ["batch"], "b is not held up a second time");
+        // Once the others had as long as they waited, it may have one again.
+        advance(TURN * 2).await;
+        a.submit(&room, 0, len, LARGE_SUBMIT);
+        assert!(a.got().await.contains(&"stale".to_string()));
+        b.submit(&room, 3, len + 3, 1);
+        assert!(b.got().await.is_empty(), "b waits for a's turn to end");
+    }
 }

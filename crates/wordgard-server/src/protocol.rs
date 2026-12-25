@@ -33,6 +33,8 @@
 //!   clients skip any batch whose `version` they already reached). A client
 //!   that keeps losing it, or whose submit is large, gets the next turn: other
 //!   submits wait unanswered until its own arrives or its time runs out.
+//!   Parts of a submit put that off, by five minutes in all at most, and a
+//!   client that let a turn run out waits as long again for the next.
 //! - `comment {seq, client, n, op}`: one comment op, to its sender as well.
 //!   Everyone applies them in `seq` order, so two people who set the same
 //!   thread's state at once end up with the same one.
