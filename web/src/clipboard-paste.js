@@ -17,6 +17,7 @@ import {
   cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, uploadAddress, safeLink, safeAlt,
   isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd,
 } from './clipboard-ir.js';
+import { splitTable } from './table-limits.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
 
 const endOf = (row) => row.start + row.len;
@@ -843,7 +844,7 @@ export function pasteIR(ctx, from, to, ir) {
     for (const b of ir) {
       if (b.table && b.table.rows.length && b.table.rows[0].length) {
         flushFlow(true);
-        pos = pasteTable(ctx, pos, b.table);
+        for (const table of splitTable(b.table)) pos = pasteTable(ctx, pos, table);
         afterTable = true;
       } else if (!b.table && (b.inlines || b.image)) {
         flow.push(b);

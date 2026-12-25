@@ -150,6 +150,9 @@ export const PHRASES = {
   'table.unmarkedSplit': 'Cell split. This cannot be a suggestion, so it applies right away.',
   'table.unmarkedWidths': 'Column width changed. This cannot be a suggestion, so it applies right away.',
   'table.unmarkedColumns': 'Column changed. With its cells merged this cannot be a suggestion, so it applies right away.',
+  'table.rowsLeftOut': 'The table is full. Rows left out: {0}. Paste below the table to keep them all.',
+  'table.columnsLeftOut': 'The table is full. Columns left out: {0}. Paste below the table to keep them all.',
+  'table.bothLeftOut': 'The table is full. Left out: {0} rows and {1} columns. Paste below the table to keep them all.',
 
   'find.label': 'Find and replace',
   'find.find': 'Find',
@@ -313,8 +316,6 @@ export const PHRASES = {
   'docx.linked': 'images stored outside the file ({0})',
   'docx.symbols': 'symbols ({0})',
   'docx.nestedTables': 'tables inside tables, kept as text ({0})',
-  'docx.tableRows': 'table rows past the limit ({0})',
-  'docx.tableColumns': 'table rows cut to 64 columns ({0})',
 
   'cursors.anonymous': 'Anonymous',
 };

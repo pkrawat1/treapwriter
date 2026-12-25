@@ -113,6 +113,23 @@ and sizes pass `format-attrs.js`'s checks, the same ones the core applies,
 and the HTML writer checks again on copy, since the model may hold values
 a peer sent.
 
+## Large tables
+
+A table is drawn whole, and the browser lays all of it out again after each
+letter typed in it. `web/src/table-limits.js` therefore holds a table that
+comes in to 16,000 cells, 2000 rows and 63 columns. 16,000 cells are where a
+letter takes about a frame. Word has no more than 63 columns.
+
+Nothing is dropped. `pasteIR` turns the rest into further tables, down first and
+then across, and it serves the clipboard as well as the files that are opened.
+It ends a table a little earlier where that keeps a merged cell whole.
+
+A paste into the cells of a table cannot go on in another table. It fills what
+fits, and a `wg-cells-left-out` event with the number of `rows` and `cols` left
+out lets the page say so. The table toolbar shows it as a message.
+
+Tabs and line breaks pasted outside a table stay text, however many there are.
+
 ## Images
 
 Pasted or dropped image files become image paragraphs holding a data URL,

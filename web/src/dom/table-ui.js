@@ -79,7 +79,12 @@ export class TableToolbar {
     this.view = view;
     const { root } = view;
     const unmarked = (e) => this.notify(t(UNMARKED[e.detail.what]));
+    const leftOut = ({ detail: { rows, cols } }) => {
+      const what = rows && cols ? 'table.bothLeftOut' : rows ? 'table.rowsLeftOut' : 'table.columnsLeftOut';
+      this.notify(t(what, ...[rows, cols].filter(Boolean)));
+    };
     root.addEventListener('wg-unmarked-change', unmarked);
+    root.addEventListener('wg-cells-left-out', leftOut);
     this._remove = view.use({
       name: 'table-toolbar',
       readOnlyChanged: () => {
@@ -88,6 +93,7 @@ export class TableToolbar {
       },
       destroy: () => {
         root.removeEventListener('wg-unmarked-change', unmarked);
+        root.removeEventListener('wg-cells-left-out', leftOut);
         this._close();
         this.view = null;
         this.update();

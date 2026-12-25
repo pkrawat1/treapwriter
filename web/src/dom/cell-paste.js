@@ -2,7 +2,9 @@
 // of tab/newline separated text or an HTML table fills cells from a top-left
 // cell, growing the table through the native row and column ops, and repeats
 // over a larger cell selection; one value fills every selected cell. The
-// whole thing is one undo step, and undo brings the cell selection back.
+// whole thing is one undo step, and undo brings the cell selection back. What
+// would make the table too large to type in stays out, and a
+// `wg-cells-left-out` event says how much that was.
 import { cellContent, cellAtSlot, tableHere, cellHolding } from './table-grid.js';
 import { canMerge, splitCell } from './table-commands.js';
 import { growTable, tableParts } from './suggest-tables.js';
@@ -10,11 +12,7 @@ import { deleteRange } from './commands.js';
 import { pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, pushInline } from '../clipboard-ir.js';
-
-// Pasting a million-row sheet would spend minutes in table ops; the rest
-// is dropped, as the clipboard already holds far more than a table can show.
-const MAX_ROWS = 500;
-const MAX_COLS = 50;
+import { MAX_COLS, maxRows } from '../table-limits.js';
 
 const hasContent = (blocks) => blocks.some((b) => b.image || (b.inlines && b.inlines.some((r) => r.text)));
 
@@ -135,8 +133,8 @@ export function pasteIntoCells(view, ir) {
     const c = here.cell;
     rect = { top: c.row, left: c.col, bottom: c.row + c.rowspan - 1, right: c.col + c.colspan - 1 };
   }
-  const nRows = Math.min(m.rows.length, MAX_ROWS);
-  const nCols = Math.min(Math.max(...m.rows.map((r) => r.length)), MAX_COLS);
+  const nRows = m.rows.length;
+  const nCols = m.rows.reduce((n, r) => Math.max(n, r.length), 0);
   const single = nRows === 1 && nCols === 1;
   // At a caret only a grid spreads: a single value, or lines with no tabs,
   // go into the cell itself.
@@ -146,13 +144,18 @@ export function pasteIntoCells(view, ir) {
   const width = Math.max(nCols, st ? rect.right - rect.left + 1 : 0);
   const target = fill ? rect : { top: rect.top, left: rect.left, bottom: rect.top + height - 1, right: rect.left + width - 1 };
 
+  // A table that is over a limit already keeps its size.
+  const maxWidth = Math.max(grid.width, Math.min(target.right + 1, MAX_COLS));
+  const maxHeight = Math.max(grid.rows.length, Math.min(target.bottom + 1, maxRows(maxWidth)));
+  const leftOut = { rows: Math.max(0, rect.top + nRows - maxHeight), cols: Math.max(0, rect.left + nCols - maxWidth) };
+
   const selected = fill ? st.cells : null;
   const done = v._run((ctx) => withUndoGroup(editor, () => {
     const writes = [];
     if (fill) {
       for (const c of selected) writes.push({ cell: c, blocks: m.rows[0][0] ?? [] });
     } else {
-      const g = splitTouching(ctx, growTable(ctx, grid, Math.min(target.bottom + 1, MAX_ROWS), Math.min(target.right + 1, MAX_COLS)), target);
+      const g = splitTouching(ctx, growTable(ctx, grid, Math.min(target.bottom + 1, maxHeight), Math.min(target.right + 1, maxWidth)), target);
       target.bottom = Math.min(target.bottom, g.rows.length - 1);
       target.right = Math.min(target.right, g.width - 1);
       for (const cell of g.cells) {
@@ -169,6 +172,7 @@ export function pasteIntoCells(view, ir) {
     return first ? { anchor: first.pos, head: first.pos } : null;
   }), 'paste');
   if (!done) return true;
+  if (leftOut.rows || leftOut.cols) v.root.dispatchEvent(new CustomEvent('wg-cells-left-out', { bubbles: true, detail: leftOut }));
   const g2 = editor.tableAt(grid.open);
   const a = g2 && cellAtSlot(g2, target.top, target.left);
   const h = g2 && cellAtSlot(g2, target.bottom, target.right);
