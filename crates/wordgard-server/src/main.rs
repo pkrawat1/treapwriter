@@ -4,13 +4,19 @@ use wordgard_server::{serve, Config};
 
 const USAGE: &str =
     "usage: wordgard-server [--port N] [--host ADDR] [--web DIR | --no-web] [--data DIR] [--fsync]
+                       [--allow-origin ORIGIN]...
 
   --port N     listen port (default 8738; 0 picks a free one)
   --host ADDR  listen address (default 127.0.0.1)
   --web DIR    static directory to serve (default: ./web, else the repo's web/)
   --no-web     serve only the WebSocket and API endpoints
   --data DIR   keep each document in DIR; without it a restart loses them all
-  --fsync      fsync the log after every accepted batch";
+  --fsync      fsync the log after every accepted batch
+  --allow-origin ORIGIN
+               let pages of ORIGIN (https://docs.example) open the socket too,
+               or of any site with '*'. Pages this server serves always may.
+               Needed when the pages come from another host, or a proxy in
+               front changes the Host header";
 
 fn main() {
     if let Err(e) = run() {
@@ -39,6 +45,7 @@ fn run() -> Result<(), String> {
             "--no-web" => no_web = true,
             "--data" => cfg.data_dir = Some(PathBuf::from(value("--data")?)),
             "--fsync" => cfg.sync = true,
+            "--allow-origin" => cfg.allow_origins.push(value("--allow-origin")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());

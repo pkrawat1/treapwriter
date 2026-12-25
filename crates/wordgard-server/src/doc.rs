@@ -50,6 +50,9 @@ pub struct DocCore {
     /// it, so catch-up can tell a reconnecting client which batches are its own.
     entries: Vec<Entry>,
     comments: Vec<CommentMsg>,
+    /// Bytes of JSON the ops in `comments` take, and how many they may.
+    comment_bytes: usize,
+    comment_limit: usize,
     /// The digest after each line of the log, batches and comments alike.
     digests: Vec<u64>,
     /// Bytes of batches since the checkpoint, and how many make the next due.
@@ -95,6 +98,8 @@ impl DocCore {
             editor,
             entries: Vec::new(),
             comments: Vec::new(),
+            comment_bytes: 0,
+            comment_limit: usize::MAX,
             digests: Vec::new(),
             tail: 0,
             store: None,
@@ -336,6 +341,12 @@ impl DocCore {
         self.seed.checkpoint = Some(cp);
     }
 
+    /// How many bytes of comment ops the document keeps before it takes no
+    /// more. What a log already holds stays, whatever the limit.
+    pub fn set_comment_limit(&mut self, bytes: usize) {
+        self.comment_limit = bytes;
+    }
+
     /// Keep one comment op and give it its place in the order.
     pub fn comment(&mut self, client: &str, n: u64, op: Value) -> Result<CommentMsg, String> {
         if !op.is_object() {
@@ -344,6 +355,15 @@ impl DocCore {
         let size = op.to_string().len();
         if size > MAX_COMMENT {
             return Err(format!("comment op of {size} bytes, over {MAX_COMMENT}"));
+        }
+        if self.comment_bytes.saturating_add(size) > self.comment_limit {
+            // Each op is kept for good and sent to everyone who opens the
+            // document, so one client could otherwise fill the disk and
+            // every later join with them.
+            return Err(format!(
+                "this document has all the comments it can hold ({} bytes)",
+                self.comment_limit
+            ));
         }
         let record = CommentRecord {
             client: client.to_string(),
@@ -356,6 +376,7 @@ impl DocCore {
     }
 
     fn push_comment(&mut self, c: CommentRecord) -> CommentMsg {
+        self.comment_bytes += c.comment.to_string().len();
         let msg = CommentMsg {
             seq: self.comments.len() as u64 + 1,
             client: c.client,

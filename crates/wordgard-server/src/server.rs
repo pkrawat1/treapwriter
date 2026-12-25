@@ -12,14 +12,15 @@ use crate::doc::{map_presence, valid_doc_id, DocCore, SubmitOutcome, MAX_STEPS};
 use crate::protocol::{parse_client_msg, BatchMsg, ClientMsg, PeerPresence, Seed, ServerMsg};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxPath, State};
-use axum::http::StatusCode;
+use axum::http::header::{HOST, ORIGIN};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -43,6 +44,21 @@ const LARGE_SUBMIT: usize = 200;
 /// Bounds on a turn. It ends with the submit it was given for, so its length
 /// matters only when that never comes; peers keep typing meanwhile, unsynced.
 const TURN: Duration = Duration::from_secs(5);
+
+/// Submits of one connection that may wait for their answer at once. A
+/// client sends the next when the last was answered, so more than one is a
+/// client that keeps no count, and each waits here whole.
+const MAX_UNANSWERED: usize = 4;
+
+/// Bytes of frames that one submit may come in, all its parts together.
+/// Four of the largest frame: enough for a document restored with its
+/// pictures inline, and an end to a submit whose every part says more follow.
+pub const MAX_SUBMIT_BYTES: usize = 4 * MAX_FRAME;
+
+/// Bytes of comment ops one document keeps. Every one of them goes to
+/// everyone who opens it, for as long as it exists. A comment with its
+/// thread is a few hundred bytes, so this is some hundred thousand of them.
+pub const MAX_COMMENT_BYTES: usize = 32 << 20;
 const MAX_TURN: Duration = Duration::from_secs(60);
 
 pub const DEFAULT_SEED: &str = "Shared document\n\nEveryone with this page open edits the same text through the wordgard server. Open a second tab to see a remote caret.\n";
@@ -54,6 +70,12 @@ pub struct Config {
     /// fsync after every appended batch.
     pub sync: bool,
     pub seed: Seed,
+    /// Origins whose pages may open the socket besides the server's own
+    /// (`https://docs.example`), or `*` for any. See [`origin_allowed`].
+    pub allow_origins: Vec<String>,
+    /// See [`MAX_SUBMIT_BYTES`] and [`MAX_COMMENT_BYTES`].
+    pub max_submit_bytes: usize,
+    pub max_comment_bytes: usize,
 }
 
 impl Default for Config {
@@ -67,6 +89,9 @@ impl Default for Config {
                 author: 0,
                 checkpoint: None,
             },
+            allow_origins: Vec::new(),
+            max_submit_bytes: MAX_SUBMIT_BYTES,
+            max_comment_bytes: MAX_COMMENT_BYTES,
         }
     }
 }
@@ -75,6 +100,25 @@ struct AppState {
     cfg: Config,
     docs: Mutex<HashMap<String, mpsc::UnboundedSender<DocCmd>>>,
     next_conn: AtomicU64,
+    /// Origins whose sockets were refused, each said once.
+    refused: Mutex<Vec<String>>,
+}
+
+impl AppState {
+    /// Tell whoever runs the server, since the page itself only sees a
+    /// socket that does not open. A few, so that no visitor fills the log.
+    fn refused_origin(&self, origin: &str) {
+        let mut seen = self.refused.lock().unwrap_or_else(|p| p.into_inner());
+        let origin = truncate(origin.to_string(), 128);
+        if seen.len() >= 16 || seen.contains(&origin) {
+            return;
+        }
+        eprintln!(
+            "wordgard-server: refused a socket from a page of {origin:?}; \
+             --allow-origin {origin} lets its pages in"
+        );
+        seen.push(origin);
+    }
 }
 
 type Outbox = mpsc::Sender<String>;
@@ -130,6 +174,9 @@ struct Submit {
     conn: u64,
     version: u64,
     steps: Vec<Step>,
+    /// How many of its connection's submits have no answer yet, this one
+    /// among them.
+    unanswered: Arc<AtomicUsize>,
 }
 
 pub fn router(cfg: Config) -> Router {
@@ -138,6 +185,7 @@ pub fn router(cfg: Config) -> Router {
         cfg,
         docs: Mutex::new(HashMap::new()),
         next_conn: AtomicU64::new(1),
+        refused: Mutex::new(Vec::new()),
     });
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -160,20 +208,37 @@ fn doc_handle(state: &AppState, id: &str) -> Result<mpsc::UnboundedSender<DocCmd
         return Err("doc id must be 1-64 characters of [A-Za-z0-9_-]".into());
     }
     let mut docs = state.docs.lock().unwrap_or_else(|p| p.into_inner());
+    let id = &filed_as(state.cfg.data_dir.as_deref(), id);
     if let Some(tx) = docs.get(id) {
         if !tx.is_closed() {
             return Ok(tx.clone());
         }
     }
-    let core = match &state.cfg.data_dir {
+    let mut core = match &state.cfg.data_dir {
         Some(dir) => DocCore::open_or_create(dir, id, state.cfg.seed.clone(), state.cfg.sync)
             .map_err(|e| format!("cannot open document: {e}"))?,
         None => DocCore::new(state.cfg.seed.clone()),
     };
+    core.set_comment_limit(state.cfg.max_comment_bytes);
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(Room::new(core).run(rx));
     docs.insert(id.to_string(), tx.clone());
     Ok(tx)
+}
+
+/// The id of the document whose log `id` names. Where file names differ in
+/// case alone and still name one file (macOS, Windows), "Plan" and "plan"
+/// would be two documents that append to one log, each writing batches the
+/// other's text has no place for, and that file never opens again. There
+/// both are the document the file was made for.
+fn filed_as(dir: Option<&std::path::Path>, id: &str) -> String {
+    let on_disk = dir
+        .and_then(|dir| std::fs::canonicalize(crate::store::LogFile::path_for(dir, id)).ok())
+        .and_then(|log| Some(log.file_stem()?.to_str()?.to_string()));
+    match on_disk {
+        Some(name) if name.eq_ignore_ascii_case(id) => name,
+        _ => id.to_string(),
+    }
 }
 
 async fn doc_snapshot(State(state): State<Arc<AppState>>, AxPath(id): AxPath<String>) -> Response {
@@ -378,7 +443,10 @@ impl Room {
             conn,
             version,
             steps,
+            unanswered,
         } = submit;
+        // Answered, or its sender is gone.
+        unanswered.fetch_sub(1, Ordering::Relaxed);
         let Some(peer) = self.peers.get_mut(&conn) else {
             return;
         };
@@ -551,7 +619,42 @@ impl Room {
     }
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
+/// Whether the page that opens a socket may. A browser sends the origin of
+/// that page with the request and no page can change it, while the socket
+/// itself is open to every site a visitor has in another tab: without this,
+/// any of them reads and writes the documents of a server only that visitor
+/// can reach. A page of the server's own is one whose origin names the host
+/// the request was sent to. A program that is no browser sends no origin,
+/// and one that wants to could send any.
+pub fn origin_allowed(headers: &HeaderMap, allowed: &[String]) -> bool {
+    let Some(origin) = headers.get(ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    if allowed
+        .iter()
+        .any(|a| a == "*" || a.eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    let host = headers.get(HOST).and_then(|h| h.to_str().ok());
+    let authority = origin.split_once("://").map(|(_, authority)| authority);
+    matches!((authority, host), (Some(a), Some(h)) if a.eq_ignore_ascii_case(h))
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if !origin_allowed(&headers, &state.cfg.allow_origins) {
+        let origin = headers.get(ORIGIN).and_then(|o| o.to_str().ok());
+        state.refused_origin(origin.unwrap_or(""));
+        let why = "this server does not take sockets from pages of another origin";
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
         .on_upgrade(move |socket| handle_socket(socket, state))
@@ -575,8 +678,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let weak = tx.downgrade();
     let mut strong = Some(tx);
     let mut joined: Option<mpsc::UnboundedSender<DocCmd>> = None;
-    // The parts of a submit whose last one is still to come.
+    // The parts of a submit whose last one is still to come, and the bytes
+    // of the frames they came in.
     let mut parts: Vec<Step> = Vec::new();
+    let mut parts_bytes: usize = 0;
+    let unanswered = Arc::new(AtomicUsize::new(0));
 
     let reply = |msg: ServerMsg| {
         if let Some(tx) = weak.upgrade() {
@@ -645,7 +751,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     client,
                     author,
                     name: truncate(name, 64),
-                    color: truncate(color, 32),
+                    color: plain_color(truncate(color, 32)),
                 };
                 if handle
                     .send(DocCmd::Join {
@@ -677,15 +783,33 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 Some(doc),
             ) => {
                 parts.extend(steps);
+                parts_bytes += text.len();
+                let limit = state.cfg.max_submit_bytes;
+                if parts_bytes > limit {
+                    // Its sender keeps a copy of what it had and loads the
+                    // document again, as for any submit that cannot apply.
+                    let message = format!("submit too large ({parts_bytes} bytes, over {limit})");
+                    reply(ServerMsg::Rejected { message });
+                    let_it_arrive(&mut stream).await;
+                    break;
+                }
                 let too_many = parts.len() > MAX_STEPS;
                 if more && !too_many {
                     let _ = doc.send(DocCmd::Uploading { conn });
                     continue;
                 }
+                if unanswered.fetch_add(1, Ordering::Relaxed) >= MAX_UNANSWERED {
+                    let message = "one submit at a time: wait for the answer to the last".into();
+                    reply(ServerMsg::Rejected { message });
+                    let_it_arrive(&mut stream).await;
+                    break;
+                }
+                parts_bytes = 0;
                 let _ = doc.send(DocCmd::Submit(Submit {
                     conn,
                     version,
                     steps: std::mem::take(&mut parts),
+                    unanswered: unanswered.clone(),
                 }));
                 if more {
                     // Refused already. The parts still in the pipe would
@@ -729,6 +853,38 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     // peer that never reads cannot pin this task.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut writer).await;
     writer.abort();
+}
+
+/// Reads on, taking nothing in, until the client hangs up or a few seconds
+/// pass. A socket closed over frames nobody read is reset, and a reset can
+/// reach the client before the answer that says why.
+async fn let_it_arrive(stream: &mut futures_util::stream::SplitStream<WebSocket>) {
+    let unread = async { while let Some(Ok(_)) = stream.next().await {} };
+    let _ = tokio::time::timeout(Duration::from_secs(5), unread).await;
+}
+
+/// `color` if it is a plain colour, as web/src/dom/remote-cursors.js reads
+/// one, and nothing otherwise. Peers put it into a style, where the name of
+/// a picture would make each of their browsers fetch it.
+fn plain_color(color: String) -> String {
+    let c = color.trim().to_ascii_lowercase();
+    let hex = c.strip_prefix('#').is_some_and(|h| {
+        (3..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    let function = ["rgb(", "rgba(", "hsl(", "hsla("].iter().any(|f| {
+        c.strip_prefix(f)
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|args| {
+                args.replace("deg", "")
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b" .,%/".contains(&b))
+            })
+    });
+    if hex || function {
+        color
+    } else {
+        String::new()
+    }
 }
 
 fn truncate(mut s: String, max_chars: usize) -> String {
