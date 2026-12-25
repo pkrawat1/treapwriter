@@ -120,8 +120,8 @@ export class TableToolbar {
   }
 
   update() {
-    const at = this.live ? this.view.tableAtSelection() : null;
-    const actions = at?.table.el?.isConnected ? tableActions(this.view) : null;
+    const at = this.live ? this.view.tableShape() : null;
+    const actions = at?.el.isConnected ? tableActions(this.view, at) : null;
     if (!actions) {
       this.el.hidden = true;
       return;
@@ -134,7 +134,7 @@ export class TableToolbar {
       b.disabled = Boolean(a.disabled);
       if ('checked' in a) b.setAttribute('aria-pressed', String(a.checked));
     }
-    this.table = at.table.el;
+    this.table = at.el;
     this.el.hidden = false;
     this._place();
     this._showMore();

@@ -32,10 +32,11 @@ function deleteLines(view, grid, op, from, to, cross) {
 // the selected cells (or the caret's cell), deletes take every row or
 // column they touch, as in Google Docs. Null outside a table. Reads
 // view.sel as it is: the toolbar updates mid-render, when the DOM selection
-// is stale, so callers acting on a click sync it first.
-export function tableActions(view) {
+// is stale, so callers acting on a click sync it first. `shape` is the view's
+// tableShape(), to tell only what is offered: with it none may be run.
+export function tableActions(view, shape = null) {
   const st = view.cells.state();
-  const here = st ? { grid: st.grid, cell: st.h } : tableHere(view.editor, view.sel.head);
+  const here = st ? { grid: st.grid, cell: st.h } : shape ?? tableHere(view.editor, view.sel.head);
   if (!here) return null;
   const { grid, cell } = here;
   const rect = st?.rect ?? { top: cell.row, left: cell.col, bottom: cell.row + cell.rowspan - 1, right: cell.col + cell.colspan - 1 };
