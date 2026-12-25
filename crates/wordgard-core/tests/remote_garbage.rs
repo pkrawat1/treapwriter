@@ -326,3 +326,46 @@ fn a_row_tag_outside_a_table_is_refused_or_repaired_on_arrival() {
     assert!(busy.check_invariants() && busy.tables_valid());
     assert_eq!(busy.text_content(0, busy.len()), "a");
 }
+
+/// A hundred and fifty bytes from a peer: two cells in different rows that
+/// each say they are a thousand columns wide. Narrowing either alone leaves
+/// as many holes, so the repair used to fill every row out to that width,
+/// and whoever was typing got a document many times its size to send on.
+#[test]
+fn cells_a_peer_calls_a_thousand_wide_do_not_fill_the_table_with_blank_ones() {
+    const CELL: u8 = 13;
+    let mut a = Editor::new();
+    a.load("seed\n", 0);
+    let mut typing = Editor::new();
+    typing.load("seed\n", 0);
+    a.insert_table(1, 60, 8, 1, 1.0);
+    let table = a.collab_sendable().unwrap().batch;
+    typing.collab_receive(table, false, &[]);
+    let n = a.block_count();
+    let cells: Vec<usize> = a.blocks(0, n).iter().filter(|b| b.kind == CELL).map(|b| b.pos - 1).collect();
+    let wide = |open_pos: usize| Step::BlockAttr {
+        open_pos,
+        key: "colspan".into(),
+        value: Some("1000".into()),
+        prev: None,
+    };
+    let steps = vec![wide(cells[0]), wide(cells[8])];
+    // The one who repairs is the one with something of their own to send.
+    let end = typing.len();
+    typing.apply_edit(end - 1, end - 1, "typing", 2, 2.0, None);
+    let before = (typing.len(), typing.block_count());
+    typing.collab_receive(Batch { author: 9, changes: steps }, false, &[]);
+    let pending = typing.collab_sendable().map_or(0, |s| s.batch.changes.len());
+    assert!(
+        typing.len() < before.0 * 4 && pending < 4096,
+        "{} units and {} blocks became {} and {}, with {pending} steps to send",
+        before.0,
+        before.1,
+        typing.len(),
+        typing.block_count(),
+    );
+    // The merges went and the table is whole, so the document can be saved.
+    assert!(typing.table_at(cells[0]).is_some_and(|g| g.is_valid()));
+    assert!(typing.snapshot().is_ok());
+    typing.apply_edit(1, 1, "x", 2, 3.0, None);
+}

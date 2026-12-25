@@ -236,6 +236,12 @@ fn lay_out(rows: &[TableRow], cells: &mut [TableCell]) -> Vec<Vec<Option<usize>>
     slots
 }
 
+/// The most blank cells one repair gives a table. The largest table a paste
+/// or an opened file makes has fewer cells than this (500 rows of 64), and
+/// two people's edits side by side leave a few rows or columns short, not
+/// a table's worth.
+const MAX_FILL: usize = 1 << 15;
+
 /// Slots no cell covers.
 fn holes(slots: &[Vec<Option<usize>>]) -> usize {
     let width = slots.iter().map(Vec::len).max().unwrap_or(0);
@@ -825,6 +831,22 @@ impl Editor {
             let para = format!("{SENTINEL_OPEN}{SENTINEL_CLOSE}");
             self.t_replace(rec, g.open, g.close + 1, &para, None);
             return;
+        }
+        if holes(&g.slots) > MAX_FILL {
+            // A span is a few bytes from anybody, and filling every other row
+            // out to it would be a document many times the size for whoever
+            // repairs, to keep and to send. No merge is worth that, so the
+            // cells go back to one column each. Rows that are still as far
+            // apart stay as they are: ragged, and the size they came in.
+            let wide = g.cells.iter().filter(|c| c.declared.1 > 1);
+            let wide: Vec<usize> = wide.map(|c| c.open).collect();
+            for &cell in &wide {
+                self.t_attr(rec, cell, attr::COLSPAN, None);
+            }
+            match self.table_grid(open) {
+                Some(now) if !wide.is_empty() && holes(&now.slots) <= MAX_FILL => g = now,
+                _ => return,
+            }
         }
         for c in &g.cells {
             if c.colspan != c.declared.1 {
