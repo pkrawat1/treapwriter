@@ -1,7 +1,7 @@
 """Requirement 2: beforeinput editing goes through the model."""
 import sys
 
-from harness import test, eq, run, MOD
+from harness import test, eq, run, MOD, FIREFOX
 
 SMILE = '\U0001F600'
 
@@ -699,6 +699,48 @@ def anything_after_an_autoformat_makes_backspace_plain(ed):
     ed.press('Delete')
     ed.press('Mod+Backspace' if MOD == 'Meta' else 'Control+Backspace')
     eq(ed.texts(), ['top', ''], 'deleting a line or word')
+
+
+def target_input(ed, text, off, kind, data, a, b):
+    """A beforeinput of `kind` whose target range is [a, b) of the line starting
+    with `text`, sent with the caret `off` into that line."""
+    ed.caret(text, off)
+    return ed.js("""(q) => {
+      const row = wg.view.leaves.find((r) => r.text.startsWith(q.text));
+      const t = row.el.firstChild;
+      const range = new StaticRange({ startContainer: t, startOffset: q.a, endContainer: t, endOffset: q.b });
+      const ev = new InputEvent('beforeinput', { inputType: q.kind, data: q.data, targetRanges: [range], bubbles: true, cancelable: true });
+      row.el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }""", {'text': text, 'kind': kind, 'data': data, 'a': a, 'b': b})
+
+
+@test
+def typed_text_that_names_more_than_the_caret_replaces_all_it_names(ed):
+    """Two spaces that an Apple system turns into a full stop arrive as
+    ". " typed over the first space, with the caret behind that space."""
+    doc(ed, [[0, 'One two'], [0, 'last']])
+    start = ed.leaf('One')['start']
+    eq(target_input(ed, 'One', 4, 'insertText', '. ', 3, 4), True)
+    eq(ed.texts(), ['One. two', 'last'])
+    eq(ed.sel(), {'anchor': start + 5, 'head': start + 5})
+    ed.press('Mod+z')
+    eq(ed.texts(), ['One two', 'last'], 'one step to undo')
+
+
+@test
+def ctrl_t_swaps_the_two_letters_at_the_caret(ed):
+    doc(ed, [[0, 'Hlelo'], [0, 'last']])
+    start = ed.leaf('Hlelo')['start']
+    eq(target_input(ed, 'Hlelo', 2, 'insertTranspose', 'el', 1, 3), True)
+    eq(ed.texts(), ['Hello', 'last'])
+    eq(ed.sel(), {'anchor': start + 3, 'head': start + 3}, 'the caret is behind the pair, as in every Mac text field')
+    # Firefox has no such command, and the driver for it sends no Mac key bindings.
+    if MAC and not FIREFOX:
+        ed.caret('Hello', 2)
+        ed.press('Control+t')
+        eq(ed.texts(), ['Hlelo', 'last'], 'the key itself, in Chrome')
+        eq(ed.sel()['head'], start + 3)
 
 
 @test

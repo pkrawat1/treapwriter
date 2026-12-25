@@ -1011,9 +1011,11 @@ export class DomView {
     const { from, to } = this._range();
     let handled = true;
     let typed = false;
-    if (type === 'insertText') {
+    if (type === 'insertText' || type === 'insertTranspose') {
       const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
-      typed = this._run((ctx) => insertText(ctx, from, to, text, this._marksArg(), this._attrsArg())) && text.length > 0;
+      const [a, b] = this._otherTarget(e) ?? [from, to];
+      const done = this._run((ctx) => insertText(ctx, a, b, text, this._marksArg(), this._attrsArg()));
+      typed = done && text.length > 0 && type === 'insertText';
     } else if (type === 'insertReplacementText') {
       // Spellcheck and autocorrect name the word they replace in the
       // target range; the selection is often just a caret beside it.
@@ -1073,6 +1075,18 @@ export class DomView {
     const b = this._posFromDom(r.endContainer, r.endOffset);
     if (a === null || b === null) return null;
     return [Math.min(a, b), Math.max(a, b)];
+  }
+
+  // What an insert replaces when the browser names something other than the
+  // selection: the two letters Ctrl+T swaps on a Mac, or the space that Apple
+  // systems turn into a full stop when a second one is typed. Null when it
+  // names the selection, which the model knows better than the DOM shows it.
+  _otherTarget(e) {
+    const hint = this._targetRange(e);
+    const ds = this.doc.getSelection();
+    if (!hint || !ds?.rangeCount) return hint;
+    const ends = [this._posFromDom(ds.anchorNode, ds.anchorOffset), this._posFromDom(ds.focusNode, ds.focusOffset)];
+    return Math.min(...ends) === hint[0] && Math.max(...ends) === hint[1] ? null : hint;
   }
 
   _onKeyDown(e) {
