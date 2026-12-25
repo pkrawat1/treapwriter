@@ -225,9 +225,6 @@ impl Dead {
         let (Some(first), Some(last)) = (self.runs.iter().position(is), self.runs.iter().rposition(is)) else {
             return;
         };
-        if self.runs[first..=last].iter().all(is) {
-            return;
-        }
         let mut next = place;
         let moved: Vec<Run> = self.runs[first..=last]
             .iter()

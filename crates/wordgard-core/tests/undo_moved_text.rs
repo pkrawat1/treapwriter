@@ -442,6 +442,23 @@ fn a_comment_stays_when_two_people_merge_its_cell_with_others() {
 
 /// The third person has merged the same cells, and hears of the comment, the merge
 /// and the undo at once.
+/// Two cells of a row were merged into others, and both merges are undone. If the
+/// cells come back in the wrong order, text is moved between them to put that
+/// right, and the alignment of one is lost on the way.
+#[test]
+fn cells_that_two_people_merged_away_come_back_in_their_order() {
+    looks_stay(&[
+        Act::Merge(2, [1, 1], [0, 1]),
+        Act::Sync(2),
+        Act::Undo(2),
+        Act::Merge(1, [0, 0], [1, 0]),
+        Act::Style(Look::Align, 3, 0),
+        Act::Sync(2),
+        Act::Sync(1),
+        Act::Undo(1),
+    ]);
+}
+
 #[test]
 fn an_undone_comment_is_gone_when_two_people_merge_the_same_cells() {
     looks_stay(&[
