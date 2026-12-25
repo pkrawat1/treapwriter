@@ -39,8 +39,9 @@
 //!   Everyone applies them in `seq` order, so two people who set the same
 //!   thread's state at once end up with the same one.
 //! - `presence {client, author, name, color, version, anchor, head}`.
-//! - `rejected {message}`: the submit can never apply, or would leave half a
-//!   block in the document; the client keeps a copy of what it has and reloads.
+//! - `rejected {message}`: the submit can never apply, or would leave a
+//!   document that cannot be saved; the client keeps a copy of what it has
+//!   and reloads.
 //! - `leave {client}`, `pong`, `error {message, comment?}`: `comment` is the
 //!   `n` of a comment op the server does not take, now or later.
 //!

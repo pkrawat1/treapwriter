@@ -4,8 +4,8 @@
 //! The editor is the validator. A batch is applied to it before the authority
 //! accepts it, so a batch that the core cannot apply (and that would likely
 //! panic every client too) is rejected instead of broadcast. So is one that
-//! leaves half a block, which no editor sends and none would mend for its
-//! sender. It also gives the server a document hash and text to compare
+//! leaves half a block or a table whose rows do not line up, which no editor
+//! sends and none would mend for its sender. It also gives the server a document hash and text to compare
 //! clients against.
 
 use crate::protocol::{BatchMsg, Checkpoint, CommentMsg, PeerPresence, Seed};
@@ -48,6 +48,9 @@ pub struct DocCore {
     seed: Seed,
     server: CollabServer,
     editor: Editor,
+    /// Whether the document could be saved as a snapshot after the last batch
+    /// that might have changed that.
+    whole: bool,
     /// Parallel to the authority's log: where each batch starts and who sent
     /// it, so catch-up can tell a reconnecting client which batches are its own.
     entries: Vec<Entry>,
@@ -95,6 +98,7 @@ impl DocCore {
             seed,
             server: CollabServer::new(),
             editor,
+            whole: true,
             entries: Vec::new(),
             comments: Vec::new(),
             digests: Vec::new(),
@@ -165,6 +169,9 @@ impl DocCore {
             }
             doc.tail += bytes;
         }
+        // Once for the whole log: after each batch it would cost the document
+        // as often as it has batches.
+        doc.whole = doc.editor.snapshot().is_ok();
         Ok(doc)
     }
 
@@ -382,13 +389,13 @@ impl DocCore {
         self.server.version
     }
 
-    /// `whole` refuses a batch that leaves half a block. A batch in the log
-    /// was taken before, and everyone has it, so opening the log takes it again.
-    fn accept(&mut self, client: &str, version: u64, batch: Batch, whole: bool) -> SubmitOutcome {
+    /// `live` refuses a batch that takes the document's snapshot away. A batch
+    /// in the log was taken before, and everyone has it, so opening the log
+    /// takes it again.
+    fn accept(&mut self, client: &str, version: u64, batch: Batch, live: bool) -> SubmitOutcome {
         if let Err(why) = precheck(self.editor.len(), &batch.changes) {
             return SubmitOutcome::Rejected(why);
         }
-        let was_whole = !self.editor.waits_for_repair();
         let applied = catch_unwind(AssertUnwindSafe(|| {
             self.editor.try_collab_receive(batch.clone(), false, &[])
         }));
@@ -401,16 +408,22 @@ impl DocCore {
             self.rebuild_editor();
             return SubmitOutcome::Rejected("batch does not apply to the document".into());
         }
-        // The editor's own answer is a quick look that may say yes too often,
-        // so a snapshot has the last word.
-        let halved = || self.editor.waits_for_repair() && self.editor.snapshot().is_err();
-        if whole && was_whole && halved() {
-            // An editor sends its own repair in the batch that needs it, so
-            // this is not one of ours. Nobody else would mend it: every other
-            // editor leaves a block to the one that broke it, and meanwhile
-            // the document has no snapshot to save, join or checkpoint from.
-            self.rebuild_editor();
-            return SubmitOutcome::Rejected("batch leaves half a block".into());
+        // Typing cannot take a snapshot away, so most batches cost nothing
+        // here. The editor's own look at the blocks is quick and may say yes
+        // too often, so the snapshot has the last word.
+        if live && (self.editor.waits_for_repair() || batch.changes.iter().any(shapes)) {
+            let broken = self.editor.snapshot().err();
+            if let Some(why) = broken.as_ref().filter(|_| self.whole) {
+                // An editor sends its own repair in the batch that needs it,
+                // so this is not one of ours. Nobody else would mend it: every
+                // other editor leaves a block or a table to the one that broke
+                // it, and meanwhile nobody can save the document, export it or
+                // join it from a checkpoint.
+                let why = format!("batch leaves a document that cannot be saved ({why})");
+                self.rebuild_editor();
+                return SubmitOutcome::Rejected(why);
+            }
+            self.whole = broken.is_none();
         }
         SubmitOutcome::Accepted(BatchMsg {
             from: version,
@@ -448,6 +461,23 @@ fn checkpoint_editor(cp: &Checkpoint) -> Result<Editor, String> {
         return Err(format!("it loads as {hash}, not {}", cp.hash));
     }
     Ok(editor)
+}
+
+/// Whether `step` changes blocks or what is known of them: tokens, kinds and
+/// attributes, which is all that a table's shape is made of.
+fn shapes(step: &Step) -> bool {
+    use wordgard_core::Section;
+    let token = |text: &str| text.contains(['\u{FDD0}', '\u{FDD1}']);
+    match step {
+        Step::Replace(cs) => cs.sections.iter().any(|s| match s {
+            Section::Retain(_) => false,
+            Section::Replace {
+                insert, deleted, ..
+            } => token(insert) || token(deleted),
+        }),
+        Step::Block { .. } | Step::BlockAttr { .. } => true,
+        Step::Mark { .. } | Step::MarkAttr { .. } => false,
+    }
 }
 
 /// Cheap structural checks that catch most malformed steps before the core

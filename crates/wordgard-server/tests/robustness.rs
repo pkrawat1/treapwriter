@@ -287,3 +287,44 @@ fn a_batch_that_leaves_half_a_block_is_refused_and_the_others_go_on() {
     assert!(doc.snapshot().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Balanced, and still a document nobody can save: a row that lost a cell,
+/// and a cell that says it spans more than its table has.
+#[test]
+fn a_batch_that_puts_a_table_out_of_line_is_refused_and_the_others_go_on() {
+    use wordgard_core::block::TABLE;
+    let s = seed();
+    let mut good = Editor::new();
+    good.load(&s.text, s.author);
+    good.insert_table(1, 2, 2, 1, 1.0);
+    let table = good.collab_sendable().unwrap().batch.changes;
+    let blocks = good.blocks(0, good.block_count());
+    let open = blocks.into_iter().find(|b| b.kind == TABLE).unwrap().pos;
+    let grid = good.table_at(open).unwrap();
+    let (cell, next) = (grid.cells[0].open, grid.cells[1].open);
+    let cell_gone = json!({ "replace": { "sections": [
+        { "retain": cell },
+        { "replace": { "insert": "", "deleted": good.text(cell, next), "deletedSpans": [] } },
+        { "retain": good.len() - next },
+    ] } });
+    let span = |key: &str, value: &str| json!({ "blockAttr": { "openPos": cell, "key": key, "value": value, "prev": null } });
+
+    let mut doc = DocCore::new(seed());
+    let taken = doc.submit("good", 1, 0, table);
+    assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+    let before = (doc.version(), doc.doc_hash());
+    for bad in [cell_gone, span("colspan", "7"), span("rowspan", "2")] {
+        let steps: Vec<Step> = serde_json::from_value(json!([bad.clone()])).unwrap();
+        let outcome = doc.submit("bad", 9, doc.version(), steps);
+        assert!(matches!(outcome, SubmitOutcome::Rejected(_)), "{bad} was taken");
+        assert!(doc.snapshot().is_some(), "after {bad}");
+        assert_eq!((doc.version(), doc.doc_hash()), before);
+    }
+    // The editor's own way to take a column out leaves every row as long.
+    good.collab_receive(good.collab_sendable().unwrap().batch, true, &[]);
+    good.table_delete_column(open, 0, 1, 2.0).unwrap();
+    let column = good.collab_sendable().unwrap();
+    let taken = doc.submit("good", 1, column.version, column.batch.changes);
+    assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+    assert!(doc.snapshot().is_some());
+}
