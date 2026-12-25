@@ -1177,7 +1177,8 @@ export class DomView {
   //
   // Chrome's triple click selects up to the start of the next block, so
   // typing over it would join the two. Select just the block's text, as
-  // ProseMirror and CKEditor do.
+  // ProseMirror and CKEditor do. Every click after the third does the same
+  // in the browser, and here.
   _onMouseDown(e) {
     if (this.cells.mouseDown(e)) return;
     if (taskMouseDown(this, e)) return;
@@ -1194,7 +1195,7 @@ export class DomView {
       this.cells.collapse(row.start, row.start + row.len);
       return;
     }
-    if (e.detail !== 3) return;
+    if (e.detail < 3) return;
     e.preventDefault();
     this.setSelection(row.start, row.start + row.len);
   }

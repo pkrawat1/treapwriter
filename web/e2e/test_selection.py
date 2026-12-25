@@ -75,6 +75,30 @@ def double_and_triple_click(ed):
 
 
 @test
+def a_fourth_click_still_selects_only_the_paragraph(ed):
+    """Whoever clicks once more than three times must not get the start of the
+    next block selected along: typing would join the two, in the kind of the
+    second."""
+    ed.open()
+    a = ed.leaf('This page edits')
+    n = len(ed.leaves())
+    box = ed.js("""(() => {
+      const el = wg.view.leaves.find((r) => r.text.startsWith('This page edits')).el;
+      const r = document.createRange();
+      r.setStart(el.firstChild, 6); r.setEnd(el.firstChild, 7);
+      const b = r.getBoundingClientRect();
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    })()""")
+    for clicks in (4, 5):
+        ed.page.mouse.click(box['x'], box['y'], click_count=clicks)
+        s = ed.sel()
+        eq((min(s['anchor'], s['head']), max(s['anchor'], s['head'])), (a['start'], a['start'] + a['len']), f'{clicks} clicks')
+    ed.type('X')
+    eq(ed.leaves()[1:3], [[0, 'X', 0], [2, 'Lists', 0]], 'the heading below is still a heading of its own')
+    eq(len(ed.leaves()), n)
+
+
+@test
 def click_maps_to_model(ed):
     ed.open()
     a = ed.leaf('Bullets')
