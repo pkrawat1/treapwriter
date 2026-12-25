@@ -567,6 +567,13 @@ impl WgEditor {
         sendable_to_js(self.inner.collab_pending())
     }
 
+    /// How many changes that has, for a page that asks at every key: after a
+    /// long time offline all of them are a lot to hand over.
+    #[wasm_bindgen(js_name = collabPendingCount)]
+    pub fn collab_pending_count(&self) -> usize {
+        self.inner.collab_pending_count()
+    }
+
     /// The raw text the authority has: `text` without the edits it has not
     /// confirmed.
     #[wasm_bindgen(js_name = collabBaseText)]

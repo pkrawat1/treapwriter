@@ -472,7 +472,7 @@ def tables_and_images_are_suggested_as_blocks(ed):
     ed.select(a['start'] + 2, b['start'] + 3)
     ed.press('Backspace')
     eq(ed.js("document.querySelector('#editor table').classList.contains('wg-sug-del')"), True)
-    eq(cards(ed), [['Alice', 'Remove table\nDelete \u201covebel\u201d']])
+    eq(cards(ed), [['Alice', 'Remove table\nDelete \u201cove bel\u201d']])
     ed.js('wg.suggestions.acceptAll()')
     eq(ed.texts(), ['abow'])
     assert ed.js('wg.editor.tablesValid()')

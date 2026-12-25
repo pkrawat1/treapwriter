@@ -151,18 +151,19 @@ function isBlankDocument(index) {
 // whose range starts inside a table cell would flatten into that cell.
 //
 // On a page nobody has written on, opening a file is where the document
-// starts, so there is nothing for Undo to go back to.
+// starts, so there is nothing for Undo to go back to. An opened document is
+// read from its start; one that was put in leaves the caret behind it.
 export function importIR(view, ir, { replace = false } = {}) {
   if (!ir.length || view.readOnly) return false;
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
-    let caret = null;
+    let done = null;
     view.applyUntracked((_editor, ctx) => {
       makePlain(ctx);
       const at = textBounds(ctx.index).from;
-      caret = pasteIR(ctx, at, at, ir);
+      done = pasteIR(ctx, at, at, ir);
     });
-    if (caret) view.setSelection(caret.anchor, caret.head);
-    return Boolean(caret);
+    if (done) view.setCaret(textBounds(view.index).from);
+    return Boolean(done);
   }
   return view.command((ctx, from, to) => withUndoGroup(ctx.editor, () => {
     let at = from;
@@ -175,6 +176,9 @@ export function importIR(view, ir, { replace = false } = {}) {
       deleteRange(ctx, from, to);
       at = Math.min(from, ctx.editor.len());
     }
-    return pasteIR(ctx, at, at, ir);
+    const caret = pasteIR(ctx, at, at, ir);
+    if (!replace || !caret) return caret;
+    const top = textBounds(ctx.index).from;
+    return { anchor: top, head: top };
   }), 'paste');
 }

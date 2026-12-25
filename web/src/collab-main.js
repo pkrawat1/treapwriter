@@ -160,9 +160,8 @@ async function main() {
     els.serverVersion.textContent = hub.server.version();
     for (const clientId of ['alice', 'bob']) {
       const side = sides[clientId];
-      const sendable = side.editor.collabPending();
       document.getElementById(`${clientId}-version`).textContent = side.editor.collabVersion();
-      document.getElementById(`${clientId}-unconfirmed`).textContent = sendable ? sendable.batch.changes.length : 0;
+      document.getElementById(`${clientId}-unconfirmed`).textContent = side.editor.collabPendingCount();
     }
   }
 

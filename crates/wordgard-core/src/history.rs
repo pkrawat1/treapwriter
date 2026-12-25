@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::block::attr;
-use crate::change::{ChangeSet, Source, Swap};
+use crate::change::{ChangeSet, Section, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
@@ -60,6 +60,7 @@ use crate::rebase::{
     Form, Lost, Moved, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
+use crate::typed::Joined;
 
 /// Undo entries kept by default. Every remote batch rebases every entry on
 /// both stacks, so an unbounded stack makes each remote edit slower the
@@ -96,6 +97,9 @@ pub struct Entry {
     /// Whether it only puts back a style of text the `Replace` replayed right
     /// before it puts back.
     pub restores: bool,
+    /// Whether a repair made the text it is about, so that no text in it is part
+    /// of what the user did.
+    pub repair: bool,
     /// The numbers of the unconfirmed steps this one takes back exactly, from
     /// the first to past the last (see `CollabClient::next_step`). `None` once
     /// it is rebased over anything.
@@ -109,8 +113,14 @@ impl Entry {
             link,
             moved,
             restores: false,
+            repair: false,
             takes_back: None,
         }
+    }
+
+    /// This entry, for the step of a repair if `repair`.
+    pub fn of_repair(self, repair: bool) -> Self {
+        Entry { repair, ..self }
     }
 
     /// This entry, taking back the unconfirmed steps from number `from` to
@@ -820,6 +830,25 @@ impl History {
         }
     }
 
+    /// The own numbers at which the edits begin and end that a press can still
+    /// undo or redo, or that peers are to hear of as done with.
+    pub(crate) fn told_apart(&self, out: &mut Vec<u64>) {
+        let entries = self.undo.iter().chain(&self.redo).map(|g| &g.of);
+        let all = entries.chain(&self.settled).chain([&self.pending_of]).flatten();
+        out.extend(all.flat_map(|r| [r.0, r.1]));
+    }
+
+    /// Some of the unconfirmed steps were `joined`, and `step` has what they are
+    /// now. An entry that takes back the steps of one run each takes back what
+    /// they became.
+    pub(crate) fn join<'a>(&mut self, joined: &Joined, step: impl Fn(u64) -> &'a Step) {
+        let groups = self.undo.iter_mut().chain(&mut self.redo).map(|g| &mut g.steps);
+        for entries in groups.chain(&mut self.pending) {
+            join_entries(entries, joined, &step);
+        }
+        self.dead().renumber(joined);
+    }
+
     /// Where the texts that went from the document were in it, which follows
     /// every change to it.
     pub fn dead(&mut self) -> &mut Dead {
@@ -910,6 +939,56 @@ impl History {
     pub fn swap_redo(&mut self, swap: Swap) {
         swap_topdown(&mut self.redo, swap, Replay::FrontToBack);
     }
+}
+
+/// See [`History::join`].
+fn join_entries<'a>(entries: &mut Vec<Entry>, joined: &Joined, step: &impl Fn(u64) -> &'a Step) {
+    let mut at = 0usize;
+    let mut out = 0usize;
+    while at < entries.len() {
+        let run = entries[at].takes_back.and_then(|(from, _)| joined.run_of(from));
+        let all = run.map(|r| (r, (r.to - r.from) as usize)).filter(|&(r, len)| {
+            let each = entries[at..].iter().zip(r.from..r.to);
+            at + len <= entries.len() && each.clone().all(|(e, n)| e.takes_back == Some((n, n + 1)))
+        });
+        let (from, len) = (at, all.map_or(1, |a| a.1));
+        let now = all.map_or(1, |a| a.0.len as usize);
+        for i in 0..now {
+            entries.swap(out + i, from + i);
+            let entry = &mut entries[out + i];
+            entry.link = entry.link.map(|serial| joined.serial(serial));
+            if let Some((run, _)) = all {
+                let n = run.at + i as u64;
+                entry.step = takes_back(step(n), &entry.step);
+                entry.takes_back = Some((n, n + 1));
+                continue;
+            }
+            if let Step::Replace(cs) = &mut entry.step {
+                joined.names(&mut cs.names);
+            }
+            entry.takes_back = entry.takes_back.and_then(|(from, to)| {
+                let whole = run.map_or(true, |r| from == to && from == r.from);
+                let end = if from < to { joined.step(to - 1) + 1 } else { joined.step(to) };
+                whole.then(|| (joined.step(from), end))
+            });
+        }
+        (at, out) = (at + len, out + now);
+    }
+    entries.truncate(out);
+}
+
+/// The inverse of `step`, where `part` is that of the first of the steps that
+/// were joined into it.
+fn takes_back(step: &Step, part: &Step) -> Step {
+    let mut inverse = step.invert();
+    if let (Step::Replace(cs), Step::Replace(part)) = (&mut inverse, part) {
+        let spans = part.sections.iter().find_map(|s| match s {
+            Section::Replace { deleted_spans, .. } => deleted_spans.first(),
+            Section::Retain(_) => None,
+        });
+        cs.fill_insert_author(spans.map_or(0, |s| s.1));
+    }
+    inverse
 }
 
 /// What the stacks are carried over: the changes of peers, and then those
@@ -1053,7 +1132,8 @@ fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, rep
     }
 }
 
-fn is_span(step: &Step) -> bool {
+/// Whether `step` sets how many rows or columns a cell spans.
+pub(crate) fn is_span(step: &Step) -> bool {
     matches!(step, Step::BlockAttr { key, .. } if [attr::COLSPAN, attr::ROWSPAN].contains(&key.as_str()))
 }
 
@@ -1079,6 +1159,7 @@ fn rebase_text(
         step,
         link,
         mut moved,
+        repair,
         ..
     } = entry;
     let Step::Replace(mut cs) = step else {
@@ -1112,12 +1193,7 @@ fn rebase_text(
             over.peers.extend(o.map(entry.step(), true).into_iter().map(Passing::from));
             continue;
         };
-        if !moved.is_empty() && !inserts(cs) {
-            let rewrites = cs.rewrites_in_deleted_images(o_cs);
-            let both = gone_with(cs, o_cs, &rewrites);
-            gone.extend(take_out(&mut moved, &both));
-            respace(&mut moved, &both, &rewrites);
-        }
+        less_moved(&mut moved, cs, o_cs, gone);
         let met = meet(cs, o_cs, &over.dead);
         if let Some(same) = &met.same {
             take_out(&mut moved, same);
@@ -1151,8 +1227,9 @@ fn rebase_text(
         parts.push_front((first, false));
         for (part, before) in parts {
             let Step::Replace(cs) = &entry else { break };
+            less_moved(&mut moved, cs, &part, gone);
             // `moved` counts in the entry's deleted text, which has to stay.
-            let inside = if moved.is_empty() {
+            let inside = if moved.is_empty() && !repair {
                 cs.inserts_inside_deletes(&part, &absent)
             } else {
                 Vec::new()
@@ -1188,8 +1265,22 @@ fn rebase_text(
         link: link.filter(|_| !lost.rewritten),
         moved,
         restores: false,
+        repair,
         takes_back: None,
     }
+}
+
+/// `other`, over the same document as `cs`, comes before it, and `moved` is what
+/// of the text `cs` deletes another entry puts back somewhere else. What `other`
+/// deletes of that goes to `gone`, and `moved` counts in the text left to `cs`.
+fn less_moved(moved: &mut Vec<Moved>, cs: &ChangeSet, other: &ChangeSet, gone: &mut Units) {
+    if moved.is_empty() || inserts(cs) {
+        return;
+    }
+    let rewrites = cs.rewrites_in_deleted_images(other);
+    let both = gone_with(cs, other, &rewrites);
+    gone.extend(take_out(moved, &both));
+    respace(moved, &both, &rewrites);
 }
 
 /// Take the block tokens out of `entries`, a group in replay order, that have

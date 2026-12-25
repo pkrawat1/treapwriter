@@ -209,7 +209,7 @@ fn event() -> impl Strategy<Value = Event> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 3 / 8))]
 
     #[test]
     fn clients_converge(
@@ -279,7 +279,7 @@ proptest! {
 // across syncs, so remote batches land inside it; its buffered steps must
 // rebase with the rest of the history or a later undo corrupts the doc.
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 3 / 8))]
 
     #[test]
     fn clients_converge_with_undo_redo_and_open_groups(
@@ -858,7 +858,7 @@ fn a_table_row_both_peers_deleted_comes_back_once() {
 // Each client's deletes go out before anyone undoes: a delete undone while
 // still unconfirmed has already put the text back as new text of its own.
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases / 2))]
 
     #[test]
     fn text_deleted_by_several_peers_comes_back_once(
@@ -968,7 +968,7 @@ fn a_delete_undone_before_a_peers_delete_of_the_same_text_arrives_does_not_keep_
 // between syncs, over and over. However the deletes and their undos cross,
 // each character ends up with exactly one undo that brings it back.
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases / 2))]
 
     #[test]
     fn deletes_undone_and_redone_at_any_time_bring_each_character_back_once(
@@ -1066,7 +1066,7 @@ fn a_redone_table_below_a_table_a_peer_joined_to_the_next_line_stays_its_own() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 3 / 8))]
 
     // A inserts a table and undoes it, a peer edits, A redoes: the table is
     // back whole, as one more table, and every other table has the rows and

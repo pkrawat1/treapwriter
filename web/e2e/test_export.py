@@ -147,6 +147,24 @@ def open_markdown_file_replaces_the_document_in_one_undo_step(ed):
 
 
 @test
+def an_opened_file_shows_its_first_page(ed):
+    """On a page with text and on an empty one, and with the caret there."""
+    text = '# Report\n\n' + '\n\n'.join(f'Paragraph {i} of the report.' for i in range(150))
+    for blank in (False, True):
+        ed.open()
+        if blank:
+            ed.js("wg.editor.load('', 0); wg.view.refresh()")
+        pick_file(ed, 'Open file', 'report.md', text, 'text/markdown')
+        ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Report')")
+        wait_frames(ed)
+        eq(ed.js('wg.view.scroller.scrollTop'), 0, f'blank page: {blank}')
+        top = ed.leaf('Report')['start']
+        eq(ed.sel(), {'anchor': top, 'head': top})
+        ed.type('My ')
+        eq(ed.texts()[0], 'My Report')
+
+
+@test
 def insert_html_file_goes_in_at_the_caret(ed):
     ed.open()
     before = ed.texts()
@@ -271,7 +289,7 @@ def a_file_opened_on_a_blank_page_is_not_undone(ed):
         ed.press('Mod+z')
         eq(ed.texts(), texts)
         ed.type('x')
-        eq(ed.texts()[-1], texts[-1] + 'x', 'the caret is at the end of what was opened')
+        eq(ed.texts(), ['x' + texts[0], *texts[1:]], 'the caret is at the start of what was opened, as in Word')
         ed.press('Mod+z')
         eq(ed.texts(), texts)
 

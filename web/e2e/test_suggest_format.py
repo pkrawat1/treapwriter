@@ -169,11 +169,15 @@ def a_peer_sees_a_suggested_format_and_rejects_it(ed):
     wait_converged(page)
     seen = page.evaluate("""() => {
       const c = wgc.clients.get('bob');
+      // The card lies over a page this narrow, so it waits for Bob's caret.
+      const early = c.ui.section.querySelectorAll('.wg-sug-card').length;
+      const h = c.view.leaves.find((x) => x.len > 12 && x.depth === 0 && !x.atom);
+      c.view.setCaret(h.start + 3);
       c.suggestions.refresh();
-      return [c.view.root.querySelectorAll('h2.wg-sug-format').length, c.suggestions.count(),
+      return [early, c.view.root.querySelectorAll('h2.wg-sug-format').length, c.suggestions.count(),
         [...c.view.doc.querySelectorAll('.wg-sug-what')].map((el) => el.textContent).filter((x) => x.startsWith('Format'))[0]];
     }""")
-    eq(seen, [1, 1, 'Format: heading 2, underlined'])
+    eq(seen, [0, 1, 1, 'Format: heading 2, underlined'])
     page.evaluate("wgc.clients.get('bob').suggestions.rejectAll()")
     wait_converged(page)
     eq(page.evaluate("[...wgc.clients.values()].map((c) => (c.suggestions.refresh(), c.suggestions.count()))")[:2], [0, 0])

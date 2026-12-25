@@ -1056,6 +1056,8 @@ export const rejectAll = (ctx, entries) => resolveSuggestions(ctx, null, false, 
 
 const TEXT_MAX = 80;
 const CONTAINERS = { [TABLE]: 'table', [ROW]: 'row', [CELL]: 'cell' };
+// One more than a summary shows, which says that there was more.
+const TEXT_READ = TEXT_MAX + 1;
 const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
@@ -1094,10 +1096,10 @@ function entryOf(row) {
       const del = parseSuggestion(sp[3]?.del);
       if (ins || del) {
         const last = runs[runs.length - 1];
-        const text = row.text.slice(pos, Math.min(end, pos + TEXT_MAX));
+        const text = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
         if (last && last.to === row.start + pos && last.ins?.value === ins?.value && last.del?.value === del?.value) {
           last.to = row.start + end;
-          if (last.text.length < TEXT_MAX) last.text += text;
+          if (last.text.length < TEXT_READ) last.text += text;
         } else runs.push({ from: row.start + pos, to: row.start + end, ins, del, text });
       }
       pos += sp[0];
@@ -1330,7 +1332,7 @@ export function summarize(entries, editor) {
     return s;
   };
   const add = (s, key, text) => {
-    if (s[key].length < TEXT_MAX) s[key] = (s[key] + text).slice(0, TEXT_MAX);
+    if (s[key].length < TEXT_READ) s[key] += text;
   };
   // Those with a new paragraph since their last added text: a line break in
   // the summary, if more text comes.
@@ -1341,13 +1343,14 @@ export function summarize(entries, editor) {
       if (p.op === 'split' || (p.op === 'ins' && e.type === 'text')) {
         s.splits++;
         if (s.ins) broken.add(s);
-      } else if (p.op === 'join') s.joins++;
-      else if (e.type === 'cell') {
+      } else if (p.op === 'join') {
+        s.joins++;
+        if (/\S$/.test(s.del)) add(s, 'del', ' ');
+      } else if (e.type === 'cell') {
         const list = p.op === 'ins' ? s.added : s.removed;
         if (cells.has(list)) cells.get(list).push(e);
         else cells.set(list, [e]);
-      }
-      else (p.op === 'ins' ? s.added : s.removed).push(e.type);
+      } else (p.op === 'ins' ? s.added : s.removed).push(e.type);
     }
     for (const r of e.runs) {
       if (r.ins) {
@@ -1362,5 +1365,16 @@ export function summarize(entries, editor) {
     }
   }
   for (const [list, own] of cells) list.push(...Array(columnsOf(editor, own)).fill('column'));
+  for (const s of out.values()) {
+    s.ins = shorten(s.ins);
+    s.del = shorten(s.del);
+  }
   return out;
+}
+
+function shorten(text) {
+  if (text.length <= TEXT_MAX) return text;
+  // Not between the halves of a character outside the basic plane.
+  const cut = text.slice(0, TEXT_MAX - 1).replace(/[\ud800-\udbff]$/, '');
+  return `${cut.trimEnd()}\u2026`;
 }

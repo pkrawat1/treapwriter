@@ -122,6 +122,9 @@ function fakeEditor() {
     collabPending() {
       return this.pending.length ? { version: this.v, batch: { author: 1, changes: this.pending } } : null;
     },
+    collabPendingCount() {
+      return this.pending.length;
+    },
     collabReceive(batch, own) {
       this.received.push({ n: batch.changes.length, own });
       if (own) this.pending.splice(0, batch.changes.length);
@@ -165,6 +168,92 @@ test('batches already reached are skipped, so stale catch-up never double-applie
   assert.deepEqual(editor.received, [{ n: 2, own: false }]);
   // Resubmitted at the new version after the stale reply.
   assert.deepEqual([ws.sent.at(-1).type, ws.sent.at(-1).version], ['submit', 2]);
+  t.close();
+});
+
+// Holds the page up for as long as a core with much to rebase.
+function slowEditor() {
+  const editor = fakeEditor();
+  const receive = editor.collabReceive;
+  editor.collabReceive = function (...args) {
+    for (const end = performance.now() + 2; performance.now() < end; );
+    return receive.apply(this, args);
+  };
+  return editor;
+}
+
+const missed = (n) => Array.from({ length: n }, (_, i) => batch(i, 1));
+const back = { type: 'welcome', epoch: 'e1', version: 60, digest: 'd60', batches: missed(60), peers: [] };
+
+async function until(done) {
+  for (const end = performance.now() + 5000; !done(); await tick()) assert.ok(performance.now() < end, 'in time');
+}
+
+// Joined, cut off, and with a new socket.
+async function returned(editor, opts) {
+  const { t, ws } = await joined(editor, opts);
+  ws.close();
+  await until(() => FakeSocket.last !== ws && FakeSocket.last.sent.length);
+  return { t, ws: FakeSocket.last };
+}
+
+test('the page has turns during a long catch-up, and what comes meanwhile waits', async () => {
+  const editor = slowEditor();
+  const at = [];
+  const { t, ws } = await returned(editor, { onPresence: () => at.push(editor.v) });
+  editor.pending = [step];
+  at.length = 0;
+  ws.deliver(back);
+  const first = editor.v;
+  assert.ok(first > 0 && first < 60, `${first} of 60 in one go`);
+  for (let v = 60; v < 100; v++) ws.deliver({ type: 'batch', ...batch(v, 1), digest: `d${v + 1}` });
+  ws.deliver({ type: 'presence', client: 'x', author: 2, version: 100, anchor: 3, head: 3 });
+  // A key in between waits with the rest: it would only be refused.
+  editor.pending.push(step);
+  t.submit();
+  assert.equal(ws.sent.at(-1).type, 'join');
+  assert.equal(t.digest, null);
+  const turns = [first];
+  await until(() => turns.push(editor.v) && t.peers.size);
+  const most = Math.max(...turns.slice(1).map((v, i) => v - turns[i]));
+  assert.ok(most < 30, `${most} of 100 in one go`);
+  assert.deepEqual(at, [60, 100]);
+  assert.equal(t.digest, 'd100');
+  assert.equal(t.peers.get('x').anchor, 3);
+  const sent = ws.sent.filter((m) => m.type === 'submit');
+  assert.deepEqual(sent.map((m) => [m.version, m.steps.length]), [[60, 2]]);
+  t.close();
+});
+
+test('a catch-up ends with its socket, and the next one goes on from there', async () => {
+  const editor = slowEditor();
+  const { t, ws } = await returned(editor);
+  ws.deliver(back);
+  ws.deliver({ type: 'batch', ...batch(60, 1) });
+  const { v } = editor;
+  ws.close();
+  await until(() => FakeSocket.last !== ws && FakeSocket.last.sent.length);
+  assert.equal(editor.v, v);
+  const next = FakeSocket.last;
+  assert.equal(next.sent[0].version, v);
+  next.deliver({ ...back, batches: back.batches.slice(v) });
+  await until(() => t.joined);
+  assert.equal(editor.v, 60);
+  assert.equal(editor.received.length, 60);
+  t.close();
+});
+
+test('a message that a page cannot take does not keep back those after it', async () => {
+  const editor = fakeEditor();
+  const { t, ws } = await joined(editor, {
+    onComments: (ops) => {
+      if (!ops.length) return;
+      ws.deliver({ type: 'batch', ...batch(0, 1) });
+      throw new Error('a fault of the page');
+    },
+  });
+  assert.throws(() => ws.deliver({ type: 'comment', seq: 1, client: 'x', n: 1, op: {} }), /a fault of the page/);
+  await until(() => editor.v === 1);
   t.close();
 });
 

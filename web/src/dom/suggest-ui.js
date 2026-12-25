@@ -16,7 +16,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import { describeFormats } from './format-words.js';
-import { MarginCards } from './margin-cards.js';
+import { MarginCards, orderCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { gridOfEntry, slotsOf } from './suggest-tables.js';
@@ -120,6 +120,7 @@ export class Suggestions {
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
       this._schedule();
+      this._edit = ev?.remote || ev?.kind === 'comment' || ev?.kind === 'suggest' ? 'other' : 'own';
       // After every other listener has seen the peer's batch.
       if (ev?.remote) queueMicrotask(() => this._answerAgain());
     });
@@ -150,7 +151,7 @@ export class Suggestions {
       ro.observe(this.page);
       this._unhooks.push(() => ro.disconnect());
     }
-    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops) });
+    this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), dropped: () => this.setActive(null) });
     this._margin.hold(this.panel, () => this._schedule());
     this._unhooks.push(() => this._margin.remove());
 
@@ -166,6 +167,8 @@ export class Suggestions {
         },
         'Mod-Shift-Alt-z': (v) => (v.setMode('edit'), true),
         'Mod-Shift-Alt-c': (v) => (v.setMode('view'), true),
+        // Word's key for this.
+        'Alt-F12': () => this.focusCard(),
       },
       modeChanged: () => {
         this._syncMode();
@@ -242,7 +245,7 @@ export class Suggestions {
     const button = el(doc, 'button', 'wg-sug-menu-btn');
     button.type = 'button';
     button.innerHTML = MENU_ICON;
-    button.title = t('suggest.label');
+    button.title = t('suggest.menu');
     button.setAttribute('aria-label', t('suggest.label'));
     box.append(select, button);
     host.appendChild(box);
@@ -408,6 +411,20 @@ export class Suggestions {
     return true;
   }
 
+  // Puts the keyboard on the card of the suggestion at the caret, if any.
+  // Escape there goes back to the text.
+  focusCard() {
+    if (!this.active) {
+      const { anchor, head } = this.view.sel;
+      if (this.index.update()) this.setActive(this._at(Math.min(anchor, head), Math.max(anchor, head)));
+      this.refresh();
+    }
+    const card = this.cards.get(this.active)?.el;
+    if (!card) return false;
+    (card.querySelector('button') ?? card).focus();
+    return true;
+  }
+
   setActive(id) {
     if (this.active === id) return;
     this.active = id;
@@ -416,21 +433,21 @@ export class Suggestions {
     this._schedule();
   }
 
-  // The suggestion the caret is in or beside, if any.
-  _at(pos) {
+  // The suggestion that `from` to `to` is in, or for a caret beside, if any.
+  _at(from, to = from) {
     const { entries } = this.index;
     let lo = 0;
     let hi = entries.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const e = entries[mid];
-      if (pos < e.start) hi = mid - 1;
-      else if (pos > e.end) lo = mid + 1;
+      if (from < e.start) hi = mid - 1;
+      else if (from > e.end) lo = mid + 1;
       else {
-        const run = e.runs.find((r) => r.from <= pos && pos <= r.to);
+        const run = e.runs.find((r) => r.from <= from && to <= r.to);
         if (run) return (run.ins ?? run.del).id;
-        if (pos === e.start && e.sugs.length) return e.sugs[0].id;
-        const within = e.formats.filter((f) => f.from <= pos && pos <= f.to);
+        if (to === e.start && e.sugs.length) return e.sugs[0].id;
+        const within = e.formats.filter((f) => f.from <= from && to <= f.to);
         const format = within.find((f) => !f.block) ?? within[0];
         if (format) return format.id;
         break;
@@ -438,25 +455,46 @@ export class Suggestions {
     }
     // A table or row that is suggested is all around the caret.
     const { root } = this.view;
-    const around = this.view._leafRowAt(pos)?.el?.closest('[data-sug]');
-    return around && root.contains(around) ? around.dataset.sug : null;
+    const around = this.view._leafRowAt(from)?.el?.closest('[data-sug]');
+    return around && root.contains(around) && around.contains(this.view._leafRowAt(to)?.el) ? around.dataset.sug : null;
   }
 
   _onSelection() {
-    if (!this.view || !this.index.ready) return;
+    if (!this.view) return;
     const { anchor, head } = this.view.sel;
+    const edit = this._edit;
+    this._edit = null;
+    const seen = `${anchor}:${head}`;
+    const moved = seen !== this._seen;
+    this._seen = seen;
     // A card's click selects its range; that must not hand the highlight to
     // a neighbour that starts where it does.
     if (this._picked) {
       if (anchor === this._pickedSel?.anchor && head === this._pickedSel.head) return;
       this._picked = null;
     }
-    if (anchor !== head) return;
-    const id = this._at(head);
-    if (id !== this._caretId) {
-      this._caretId = id;
-      this.setActive(id);
-    }
+    // A peer's edit moves the caret along with its text, and an answer or a
+    // comment leaves it where it was. Neither says where the user is looking.
+    if (edit === 'other' || (!edit && !moved)) return;
+    this._follow = edit ?? 'moved';
+    if (!edit && this.index.update()) this._followSelection();
+  }
+
+  // The active suggestion is the one the user's selection is in. After an
+  // edit the next refresh() calls this, so that a key does not wait for the
+  // index to read the change.
+  _followSelection() {
+    const typed = this._follow === 'own';
+    this._follow = null;
+    const { anchor, head } = this.view.sel;
+    const id = this._at(Math.min(anchor, head), Math.max(anchor, head));
+    // A card that lies over the page would come up over what is being typed.
+    if (typed && id !== this.active && this._over()) this.setActive(null);
+    else this.setActive(id);
+  }
+
+  _over() {
+    return this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
   }
 
   // The host's own colours, for what suggest-render.js draws.
@@ -503,6 +541,7 @@ export class Suggestions {
     // A long document is read in slices; the cards it has not got back to
     // yet stay as they are until it has.
     if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
+    if (this._follow && ready) this._followSelection();
     if (this.active && !all.has(this.active)) this.active = null;
     this._paintAuthors(true);
     this._paintActive();
@@ -526,8 +565,6 @@ export class Suggestions {
     }
     const rootTop = view.root.getBoundingClientRect().top - pageTop;
     let items = [];
-    // Suggestions on one line keep the order they have in the text.
-    const nudge = 1e-4;
     for (const s of this.list()) {
       let box = marks.get(s.id);
       // Not rendered (a virtualized window): where the view estimates its
@@ -537,11 +574,10 @@ export class Suggestions {
         const y = rootTop + hm.yOfBlock(Math.min(view.editor.blockAt(s.from), hm.count - 1));
         box = { y, bottom: y };
       }
-      if (box) items.push({ id: s.id, y: box.y + items.length * nudge, bottom: box.bottom, s });
+      if (box) items.push({ id: s.id, ...box, at: s.from, s });
     }
-    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
+    const over = this._over();
     if (over) items = items.filter((it) => it.id === this.active);
-    if (over) this._margin.clear();
 
     const shown = view._viewport();
     const lo = shown.top - pageTop - BAND;
@@ -549,8 +585,8 @@ export class Suggestions {
     let tops = null;
     for (let pass = 0; pass < 3; pass++) {
       const sized = items.map((it) => ({ ...it, h: this.heights.get(it.id) ?? CARD_ESTIMATE }));
-      if (over) tops = new Map(sized.map((it) => [it.id, it.bottom + GAP]));
-      else tops = this._margin.layout(sized, this.active, shown.bottom - shown.top);
+      if (over) tops = this._margin.float(sized[0], lo + BAND, hi - BAND);
+      else tops = this._margin.layout(sized, this.active, { lo: lo + BAND, hi: hi - BAND });
       let moved = false;
       const keep = new Set();
       for (const it of items) {
@@ -576,6 +612,7 @@ export class Suggestions {
       }
       if (!moved) break;
     }
+    orderCards(this.panel, items.filter((it) => this.cards.has(it.id)).map((it) => this.cards.get(it.id).el));
     this.layout = tops;
     // Virtualized heights settle after a render, which moves the marks
     // without any event; repeat until the layout is stable.
@@ -605,7 +642,8 @@ export class Suggestions {
     const root = el(doc, 'div', 'wg-sug-card');
     root.dataset.sug = s.id;
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', t('suggest.by', name));
+    root.setAttribute('aria-label', `${t('suggest.by', name)}: ${what}`);
+    root.tabIndex = -1;
     if (color) root.style.setProperty('--wg-sug-color', color);
     const head = el(doc, 'div', 'wg-sug-head');
     head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));
@@ -626,13 +664,19 @@ export class Suggestions {
       act('wg-sug-reject', 'suggest.reject', this.reject);
       root.append(actions);
     }
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') this.view?.focus();
+    });
     // The text keeps its selection while a card is pressed.
     root.addEventListener('mousedown', (e) => e.preventDefault());
     root.addEventListener('click', () => {
       this.select(s.id);
       this.view?.focus();
     });
+    // A peer who types on in it must not take the keyboard off its buttons.
+    const at = card?.el.contains(doc.activeElement) ? [...card.el.querySelectorAll('button')].indexOf(doc.activeElement) : -1;
     card?.el.replaceWith?.(root);
+    root.querySelectorAll('button')[at]?.focus();
     card = { el: root, sig };
     this.cards.set(s.id, card);
     return card;

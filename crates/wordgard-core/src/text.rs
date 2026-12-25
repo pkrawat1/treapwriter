@@ -77,6 +77,9 @@ impl Doc {
         self.rope.char_to_utf16_cu(ch)
     }
 
+    /// The char at `pos`, clamped and snapped as [`Doc::snap`] does. A caller that
+    /// only wants the char need not snap first, which is two more ways through the
+    /// rope for each key.
     fn char_of_u16(&self, pos: usize) -> usize {
         self.rope.utf16_cu_to_char(pos.min(self.len()))
     }
@@ -93,18 +96,17 @@ impl Doc {
 
     /// Line index containing UTF-16 position `pos`.
     pub fn line_of_pos(&self, pos: usize) -> usize {
-        let ch = self.char_of_u16(self.snap(pos));
-        self.rope.char_to_line(ch)
+        self.rope.char_to_line(self.char_of_u16(pos))
     }
 
     /// Text of `[from, to)` (UTF-16 positions; snapped to char boundaries),
     /// including any sentinel chars verbatim. See [`Doc::text_content`] for
     /// the display/wire variant that strips them.
     pub fn slice(&self, from: usize, to: usize) -> String {
-        let from = self.snap(from);
-        let to = self.snap(to).max(from);
-        let cf = self.char_of_u16(from);
-        let ct = self.char_of_u16(to);
+        if from >= to {
+            return String::new();
+        }
+        let (cf, ct) = (self.char_of_u16(from), self.char_of_u16(to));
         self.rope.slice(cf..ct).to_string()
     }
 
@@ -162,18 +164,16 @@ impl Doc {
     /// sentinel char (block normalization: `Editor`'s enter/join/paste-split).
     /// Never call this with unsanitized user text.
     pub fn insert_raw(&mut self, pos: usize, text: &str) -> usize {
-        let pos = self.snap(pos);
-        let ch = self.char_of_u16(pos);
-        self.rope.insert(ch, text);
+        self.rope.insert(self.char_of_u16(pos), text);
         text.encode_utf16().count()
     }
 
     /// Remove `[from, to)` (UTF-16 positions; snapped). Returns the removed text.
     pub fn remove(&mut self, from: usize, to: usize) -> String {
-        let from = self.snap(from);
-        let to = self.snap(to).max(from);
-        let cf = self.char_of_u16(from);
-        let ct = self.char_of_u16(to);
+        if from >= to {
+            return String::new();
+        }
+        let (cf, ct) = (self.char_of_u16(from), self.char_of_u16(to));
         let removed = self.rope.slice(cf..ct).to_string();
         self.rope.remove(cf..ct);
         removed

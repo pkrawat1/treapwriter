@@ -487,7 +487,7 @@ fn kinds(e: &Editor) -> Vec<BlockKind> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     /// Remote steps reach `apply_change` rebased and possibly split into
     /// several `Replace` sections, each patched in turn.
@@ -861,8 +861,6 @@ fn kind_repair_retags_stranded_rows_and_blockless_tables() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     /// Raw multi-section changes, as remote steps arrive, may insert or
     /// remove any sentinel and need not leave the doc balanced: each
     /// section must patch the index or leave it stale for a rebuild, and
@@ -939,7 +937,7 @@ fn raw_step(e: &Editor, cuts: &[(usize, usize, usize)], texts: &[String]) -> Cha
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 2))]
 
     /// The scope taken before a run of raw steps lands on a balanced doc
     /// must make the scoped repair equal the full scan, whatever the steps

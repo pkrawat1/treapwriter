@@ -480,7 +480,7 @@ fn mark_script() -> impl Strategy<Value = (String, AuthorId, Vec<Op>)> {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases / 2))]
 
     #[test]
     fn editor_matches_reference((init, author0, ops) in mark_script()) {
@@ -534,8 +534,6 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn invert_round_trip((init, author0, ops) in (text_of(10), 0u16..4, prop::collection::vec(op(), 1..8))) {
         let mut r = Ref::new(&init, author0);
@@ -563,8 +561,6 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn compose_equals_sequential(
         init in text_of(10),
@@ -608,8 +604,6 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn tp1_convergence(
         init in text_of(10),
@@ -662,8 +656,6 @@ fn deleted_units(cs: &ChangeSet) -> Vec<u16> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn deleted_by_both_names_what_map_drops(
         init in text_of(12),
@@ -717,8 +709,6 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn map_pos_monotone_and_clamped(init in text_of(10), a0 in 0u16..4, op_a in op()) {
         use wordgard_core::Assoc;
@@ -752,7 +742,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases / 2))]
 
     #[test]
     fn undo_redo_full((init, author0, ops) in script()) {
@@ -784,8 +774,6 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn mark_toggle_undo_restores(
         // ASCII-only, non-empty: integer [from, to) is never collapsed by
@@ -846,8 +834,6 @@ fn apply_step_ref(r: &mut Ref, step: &Step, author: AuthorId) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn mark_over_replace_converges(
         init in text_of(12),
@@ -909,8 +895,6 @@ fn mark_attr_step(r: &Ref, from: usize, to: usize, key: &str, value: Option<&str
 // concurrent valued marks: per key, the authority's value wins the overlap
 // under both application orders.
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
     #[test]
     fn mark_attr_over_replace_converges(
         init in text_of(12),
@@ -1265,7 +1249,7 @@ fn block_op() -> impl Strategy<Value = BOp> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     #[test]
     fn block_kinds_match_reference(
@@ -1348,7 +1332,7 @@ fn table_meets(e: &Editor, pos: usize) -> (bool, Option<bool>) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     #[test]
     fn table_ops_preserve_balance_and_depth_invariants(
@@ -1489,7 +1473,7 @@ fn history_op() -> impl Strategy<Value = HOp> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     #[test]
     fn undo_and_redo_step_through_every_prior_doc_hash(
@@ -1547,7 +1531,7 @@ fn typing_op() -> impl Strategy<Value = TOp> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     #[test]
     fn coalesced_undo_and_redo_land_only_on_prior_doc_hashes(
@@ -1685,7 +1669,7 @@ fn remote_typing_op() -> impl Strategy<Value = ROp> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 32))]
 
     #[test]
     fn coalesced_undo_and_redo_with_remote_batches_land_only_on_prior_local_states(

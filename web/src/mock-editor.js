@@ -1900,6 +1900,10 @@ export class WgEditor {
     return this.collabPending();
   }
 
+  collabPendingCount() {
+    return this._unconfirmed.length;
+  }
+
   // Mirrors Editor::collab_pending: a look at collabSendable(), which an undo
   // may still take steps off.
   collabPending() {

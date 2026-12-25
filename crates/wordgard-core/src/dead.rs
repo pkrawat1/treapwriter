@@ -10,6 +10,7 @@ use crate::block_tree::BlockMeta;
 use crate::change::{depth_step, AuthorId, ChangeSet, Section};
 use crate::names::{self, By, Named, Rename, Stood};
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
+use crate::typed::Joined;
 
 /// Runs kept. What went longest ago is forgotten first, and text of which
 /// nothing is known goes behind the other as any two inserts would.
@@ -337,6 +338,11 @@ impl Dead {
                 }));
             }
         }
+    }
+
+    /// This client's `Replace` steps have the serials `joined` says.
+    pub(crate) fn renumber(&mut self, joined: &Joined) {
+        self.runs.iter_mut().for_each(|r| r.name.by = joined.by(r.name.by));
     }
 
     /// Forget what this client's `Replace` steps from serial `next` on took:

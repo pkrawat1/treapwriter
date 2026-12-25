@@ -33,7 +33,7 @@ use crate::names::{self, By, Named, Stood};
 use crate::past::{Past, Peer, Role, Steps, What};
 use crate::rebase::{inserts, text_change, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{answers_in, changed_again, Answer, Entry, History, Replayed};
+use crate::history::{answers_in, changed_again, is_span, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::schema;
 use crate::step::{slice_runs, Step};
@@ -163,6 +163,10 @@ pub struct Editor {
     /// See [`Editor::take_unanswered`].
     unanswered: Vec<Answer>,
     collab: CollabClient,
+    /// What [`Editor::collab_base`] is, once a peer's batch asked for it with
+    /// steps of ours waiting. The batches of a peer who types come one for each
+    /// key, and after a long time offline it is slow to take back all that waits.
+    base: Option<Doc>,
     log: VecDeque<LogEntry>,
     local_author: AuthorId,
     last_time: f64,
@@ -618,6 +622,7 @@ impl Editor {
             past: Past::default(),
             unanswered: Vec::new(),
             collab: CollabClient::new(),
+            base: None,
             log: VecDeque::new(),
             local_author: 0,
             last_time: 0.0,
@@ -685,6 +690,7 @@ impl Editor {
         self.history_rebased = false;
         self.remote_unbalanced = false;
         self.collab.reset(author);
+        self.base = None;
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
@@ -2132,7 +2138,7 @@ impl Editor {
                 link = Some(serial);
                 serial += 1;
             }
-            back.push(Entry::new(inverse, link, Vec::new()));
+            back.push(Entry::new(inverse, link, Vec::new()).of_repair(true));
         }
         back.reverse();
         (caret, back, tables)
@@ -2296,6 +2302,9 @@ impl Editor {
             self.rebase_typing_run(live, &steps);
         } else if !caller_grouping {
             self.coalesce_typing(shape, author, time_ms, generation);
+        }
+        if self.collab.many_wait() {
+            self.join_typed();
         }
         self.doc.len()
     }
@@ -3373,15 +3382,18 @@ impl Editor {
             let worn = self.styles_to_redo(&entry.step);
             redo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
             let styles = self.styles_replaced(&entry.step);
+            let again = self.is_span_off_already(&entry.step);
             let (c, redo_step) = self.apply_undo_step(entry.step, moves);
             caret.record(c, is_text);
             let mut redo = match styles {
                 Some(styles) => styles.into_iter().map(Entry::from).collect(),
-                None => vec![Entry::new(redo_step, link, entry.moved)],
+                None => vec![Entry::new(redo_step, link, entry.moved).of_repair(entry.repair)],
             };
-            // All of them together take back what this entry just did.
+            // All of them together take back what this entry just did, unless
+            // that was nothing and they do something all the same. Forgotten as
+            // two changes that cancel out, no one else would hear of it.
             let to = self.collab.next_step();
-            for (i, e) in redo.iter_mut().enumerate() {
+            for (i, e) in redo.iter_mut().enumerate().filter(|_| !again) {
                 e.takes_back = Some((if i == 0 { from } else { to }, to));
             }
             redo_steps.extend(redo);
@@ -3458,7 +3470,8 @@ impl Editor {
             let (c, undo_step) = self.apply_redo_step(step, moves);
             caret.record(c, is_text);
             let to = self.collab.next_step();
-            undo_steps.push(Entry::new(undo_step, link, entry.moved).taking_back(from, to));
+            let back = Entry::new(undo_step, link, entry.moved).of_repair(entry.repair);
+            undo_steps.push(back.taking_back(from, to));
         }
         self.take_back(unsent, &mut undo_steps, &role);
         let caret = caret.get(self.doc.len());
@@ -3690,8 +3703,7 @@ impl Editor {
                 prev,
             } => {
                 let there = self.blocks.attrs_at(*open_pos)?.get(key);
-                let span = matches!(key.as_str(), attr::COLSPAN | attr::ROWSPAN);
-                let again = if span && there == value.as_ref() { prev.as_ref() } else { there };
+                let again = if self.is_span_off_already(step) { prev.as_ref() } else { there };
                 out.push(Step::BlockAttr {
                     open_pos: *open_pos,
                     key: key.clone(),
@@ -3701,6 +3713,12 @@ impl Editor {
             }
         }
         Some(out)
+    }
+
+    fn is_span_off_already(&self, step: &Step) -> bool {
+        let Step::BlockAttr { open_pos, key, value, .. } = step else { return false };
+        let attrs = self.blocks.attrs_at(*open_pos).filter(|_| is_span(step));
+        attrs.is_some_and(|there| there.get(key) == value.as_ref())
     }
 
     /// The redo step `step`, with what it replaces read from the doc: another
@@ -4597,10 +4615,13 @@ impl Editor {
     }
 
     /// Debug invariant: live authorship length equals the document length,
-    /// and the document's sentinel structure is well-formed (see
-    /// [`Editor::validate`] for the detailed checks).
+    /// the document's sentinel structure is well-formed (see
+    /// [`Editor::validate`] for the detailed checks), and what is kept of the
+    /// authority's document is what the unconfirmed steps were made on.
     pub fn check_invariants(&self) -> bool {
-        self.authors.live_len() == self.doc.len() && self.validate()
+        let same = |base: &Doc| base.to_string() == self.without_unconfirmed().to_string();
+        let base = self.base.as_ref().map_or(true, same);
+        base && self.authors.live_len() == self.doc.len() && self.validate()
     }
 
     /// Full structural validator (tree-design spec §1 invariants + §6's
@@ -4682,6 +4703,7 @@ impl Editor {
     pub fn collab_join(&mut self, version: u64) {
         self.collab.version = version;
         self.collab.discard();
+        self.base = None;
         self.past.clear(self.collab.next_id(), version);
     }
 
@@ -4696,6 +4718,11 @@ impl Editor {
     /// What [`Editor::collab_sendable`] would return.
     pub fn collab_pending(&self) -> Option<Sendable> {
         self.collab.pending()
+    }
+
+    /// How many changes that has.
+    pub fn collab_pending_count(&self) -> usize {
+        self.collab.unconfirmed.len()
     }
 
     /// Receive a batch from the hub.
@@ -4727,8 +4754,10 @@ impl Editor {
                 // The doc is the batch's base, so its kinds are the base's
                 // too. The authority always checks here.
                 crate::validate::validate_batch_in(&self.doc, &self.blocks, &batch.changes)?;
+                self.base = None;
             } else {
-                crate::validate::validate_batch(&self.collab_base(), &batch.changes)?;
+                let base = crate::validate::validate_batch_doc(&self.collab_base(), &batch.changes)?;
+                self.base = Some(base);
             }
         }
         // With nothing unconfirmed the batch lands with no repair, so its
@@ -4759,6 +4788,10 @@ impl Editor {
     /// the unconfirmed steps taken back off. Rope clones share their nodes,
     /// so this costs the unconfirmed edits, not the document.
     fn collab_base(&self) -> Doc {
+        self.base.clone().unwrap_or_else(|| self.without_unconfirmed())
+    }
+
+    fn without_unconfirmed(&self) -> Doc {
         let mut doc = self.doc.clone();
         for step in self.collab.unconfirmed.iter().rev() {
             if let Step::Replace(cs) = step {
@@ -4853,7 +4886,14 @@ impl Editor {
     ) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
+            let sent = self.collab.unconfirmed.iter().take(n).filter_map(text_change);
+            if let Some(base) = &mut self.base {
+                sent.for_each(|cs| crate::validate::apply_text(base, cs));
+            }
             let renames = self.collab.confirm(n);
+            if self.collab.unconfirmed.is_empty() {
+                self.base = None;
+            }
             self.collab.version += n as u64;
             self.history.confirmed(&renames, self.collab.first_replace_serial());
             self.stamp_block_splice((0, 0, 0));
@@ -4884,6 +4924,11 @@ impl Editor {
             return positions.to_vec();
         }
 
+        // The batch has the place of what the server was sent last.
+        self.collab.refused();
+        if self.collab.some_wait() {
+            self.join_typed();
+        }
         let without_ours = self.give_way(&batch.changes, positions);
         let gave_way = without_ours.is_some();
         let positions = without_ours.as_deref().unwrap_or(positions);
@@ -4972,7 +5017,9 @@ impl Editor {
         let lost = |link: u64| lost.get(usize::try_from(link.checked_sub(first_serial)?).ok()?);
         self.history.rebase_over_lost(&applied, &lost, &renames);
         self.history_rebased = true;
-        may_unbalance |= applied.iter().any(moves_sentinels);
+        // Of two merges of the same cells the later one may be down to a span.
+        let mut both = applied.iter().chain(&self.collab.unconfirmed);
+        may_unbalance |= both.any(|step| moves_sentinels(step) || is_span(step));
         let from_peer = applied.len();
         let mending = Arc::new(Role::Repair);
         self.past.enter(mending.clone());

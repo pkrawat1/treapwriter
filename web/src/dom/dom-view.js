@@ -792,6 +792,8 @@ export class DomView {
 
   _onPress() {
     this._pressedAt = performance.now();
+    // The user may mean the very place the caret strayed to.
+    this._strayDomSel = null;
   }
 
   _onFocus() {
@@ -1775,6 +1777,8 @@ export class DomView {
     const key = this._domSelKey(ds);
     const last = this._lastDomSel;
     if (last && key.every((v, i) => v === last[i])) return false;
+    if (this._strayDomSel?.every((v, i) => v === key[i])) return false;
+    this._strayDomSel = null;
     this._lastDomSel = key;
     const anchor = this._selEnd(ds.anchorNode, ds.anchorOffset);
     const head = this._selEnd(ds.focusNode, ds.focusOffset);
@@ -1825,7 +1829,14 @@ export class DomView {
     if (this.composing) return;
     const ds = this.doc.getSelection();
     if (!ds) return;
-    if (!this.hasFocus() && !force) return;
+    if (!this.hasFocus() && !force) {
+      // A render moves the DOM's caret off the text it replaced. Putting it
+      // back would take the focus from where the user is, so it is known here
+      // as no move of theirs, and _recoverCaret puts it right.
+      this._strayDomSel = ds.rangeCount ? this._domSelKey(ds) : null;
+      return;
+    }
+    this._strayDomSel = null;
     const a = this.posToDom(this.sel.anchor);
     const h = this.posToDom(this.sel.head);
     if (!a || !h) return;

@@ -246,7 +246,7 @@ async function main() {
 
   function status() {
     for (const c of clients.values()) {
-      const pending = c.editor.collabPending()?.batch.changes.length ?? 0;
+      const pending = c.editor.collabPendingCount();
       c.ui.status.textContent = `v${c.editor.collabVersion()} | ${pending} unconfirmed${c.offline ? ' | offline' : ''}`;
     }
     $('server-version').textContent = api.serverVersion();

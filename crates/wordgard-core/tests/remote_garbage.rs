@@ -129,7 +129,7 @@ fn snapshot(e: &Editor) -> (u64, usize, u64, String) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 16))]
 
     #[test]
     fn garbage_batches_never_panic_and_refusals_change_nothing(
@@ -188,7 +188,7 @@ fn names() -> impl Strategy<Value = Vec<Named>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases * 25 / 16))]
 
     /// A peer can say anything about what its text is. The document is as
     /// long and as sound as the text makes it, here and for whoever has no

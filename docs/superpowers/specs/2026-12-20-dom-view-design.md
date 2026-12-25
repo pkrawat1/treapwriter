@@ -90,7 +90,9 @@ an autocorrect. The core records no undo entry for it and carries the
 existing entries over it, so undo takes the user's own last edit and leaves
 the host's text. The view moves its selection and its undo selections
 through the change feed, and a typing run the edit did not touch stays one
-undo step.
+undo step. What the host puts inside text of the user's goes with that text when
+the user undoes it. An empty paragraph that a redo had to make, because the
+document cannot be without one, is not the user's, and text in it stays.
 
 ## Rendering
 
@@ -195,6 +197,22 @@ and the digest of that much. A server whose log lost its end in a crash soon
 has the same version numbers again for other text; the digest tells the two
 apart, and the client reloads and offers its copy.
 
+Text typed without a connection was a step for each key, which its writer had to
+rebase over every batch of the others and everybody else had to take one by one.
+10,500 keys took 7 seconds to land and held up both pages. So once 64 steps wait,
+the core joins those that one insertion could have made: the text goes on where
+it was, looks the same, and no undo or redo still to come tells its parts from
+each other. What the server may have already keeps its steps, since an answer
+confirms them by number. Joined steps are ordinary ones, so clients and servers
+on older code take them. The core also keeps the server's document between the
+batches of a peer, where it used to take back all that waits for each of them.
+The 10,500 keys now land in 0.03 seconds, and in one second when a peer has typed
+5,000 keys meanwhile (optimized build, both clients in Node).
+
+A client that was away while others wrote gets all of it at once. `WsTransport`
+applies it for 10 ms at a time and then lets the page take keys and draw. What
+the server sends in between waits, and nothing is submitted before the end.
+
 ## Shortcuts, read-only and teardown
 
 A keymap names keys as `Mod-Shift-x`. The view tries what the key types and
@@ -240,6 +258,8 @@ Thread content (author, text, replies, resolved, deleted) lives in a `CommentSto
 
 The margin panel places a card from the anchor's rendered position, or from the view's height estimate when its block is outside the virtualized window, and builds only cards near the viewport. When the scroller is narrower than 900 px the panel lies over the page and shows only the card of the comment in use, so the text keeps its width.
 
+The card in use is the one the caret is in, and it goes out of use when the caret leaves, so a card over a narrow page never stays on text its reader has left. Typing there opens none, and neither does a peer's edit. Alt+F12 goes from the text to the card at the caret and Escape goes back. After a button on a card the keyboard is in the text again, because Mod+Z is a key of the text. A half-written comment stays on its words while its writer goes back to the text, until the words are gone or the writer presses Cancel. The field for a reply is kept when its card is drawn again, so a peer's answer does not interrupt one being written.
+
 `AnchorIndex` (comments-core.js) keeps where every run of one valued mark sits. After an edit it asks the core for the text that changed (`touchedSince`), moves the runs outside it and reads only the blocks inside it; the whole document is read once after a load, in time slices.
 
 ## Suggestion mode
@@ -274,7 +294,7 @@ Accepting and rejecting are ordinary edits in one undo group. Accept keeps sugge
 
 Of two people who answer one suggestion in opposite ways at the same moment, the one whose answer reaches the server first is right. `noteAnswer` ties an undo group to the suggestions it answers, and a client whose answer met an opposite one takes its own back; an accept all or reject all is then given again for the suggestions nobody else answered. Two people who strike the same text keep one `del`, the later one.
 
-`SuggestionIndex` (suggest.js) keeps which blocks hold suggestions the way `AnchorIndex` keeps comment anchors. For that the core's `touchedSince` also names a block whose attribute changed, by its open token, because a suggested merge changes no text. The cards (suggest-ui.js) and the word count share one index per editor. The cards share the comment margin: `MarginCards` lays both kinds out as one column in the order of their text, with the active card beside its own.
+`SuggestionIndex` (suggest.js) keeps which blocks hold suggestions the way `AnchorIndex` keeps comment anchors. For that the core's `touchedSince` also names a block whose attribute changed, by its open token, because a suggested merge changes no text. The cards (suggest-ui.js) and the word count share one index per editor. The cards share the comment margin: `MarginCards` lays both kinds out as one column in the order of their text, with the active card beside its own. Where the cards need more room than their text the column would end up pages behind it, so `columnShift` moves it as the page scrolls and the cards of the lines in view come by with them. Over a narrow page the comment and the suggestion in use share the room and do not cover each other.
 
 HTML and Word exports say what is suggested: `<ins>` and `<del>` with `data-wg-sug`, and `w:ins` and `w:del` with author and date, on runs, paragraph marks and table rows. HTML allows neither element around a row or cell, so there the attributes `data-wg-ins` and `data-wg-del` say it, and Word has `w:cellIns` and `w:cellDel` for the cells of a column. A changed format is `data-wg-was-<format>` in HTML, and `w:rPrChange` or `w:pPrChange` with the properties before in Word (`w:trPrChange` and `w:tblPrChange` for a header row). Opening either brings them back as suggestions. So do the tracked changes of a file Word wrote, except those to cells that make up no whole column or to a format that has no counterpart here, as of the text in an equation, which are accepted and counted in the message. Word keeps one change of format per run and paragraph, so where several people changed the same one the last of them gets it all. It tracks neither the address of a link, which is written as the text struck and added again, nor the size and alternative text of an image, of which the file has the new ones. Word tracks each run on its own, so what one person did at one time and place is one suggestion here. An author Word names gets an id made from the name, and the name shows only on the page that opened the file, because the document holds ids and no names. Markdown has no way to say "suggested", so it exports a copy of the document with every suggestion rejected. A copy keeps all the text and none of the marks, and the word count leaves struck text out.
 
