@@ -674,7 +674,9 @@ impl Editor {
         time: f64,
     ) {
         let put = self.collab.next_replace_serial();
+        self.history.put_back_in(Some((taken, from, frag.len)));
         self.put_fragment_over(at, at, frag, author, time);
+        self.history.put_back_in(None);
         let names = self.collab.name_moved(taken, from, put);
         self.history.dead().came_back(&names);
         for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
@@ -1202,6 +1204,7 @@ impl Editor {
                 moved.push((c.open - row.open, g.insert_pos(r + 1, c.col + 1), frag));
             }
             let taken = e.collab.next_replace_serial();
+            e.history.take_out(taken, row.open, row.close + 1);
             e.t_replace(rec, row.open, row.close + 1, "", None)?;
             for (from, at, frag) in moved {
                 let at = at - (row.close + 1 - row.open);
@@ -1597,6 +1600,7 @@ impl Editor {
             let mut taken: BTreeMap<usize, u64> = BTreeMap::new();
             for c in gone {
                 taken.insert(c.open, e.collab.next_replace_serial());
+                e.history.take_out(taken[&c.open], c.open, c.close + 1);
                 e.t_replace(rec, c.open, c.close + 1, "", None);
             }
             let anchor_blank = e.cell_is_blank(a);

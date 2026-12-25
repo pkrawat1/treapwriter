@@ -287,6 +287,16 @@ pub fn answers_in(steps: &[Step]) -> Vec<Answer> {
     out
 }
 
+/// By entry id, the parts of a text that were in the document before the edit
+/// the entry is for.
+type Older = Vec<(u64, Ranges)>;
+
+/// The text that the step with this serial takes out.
+struct Taken {
+    serial: u64,
+    older: Older,
+}
+
 /// What a peer's batch did to the text a linked step deleted, by the step's
 /// serial.
 pub type LostTo<'a> = &'a dyn Fn(u64) -> Option<&'a Lost>;
@@ -326,6 +336,10 @@ pub struct History {
     /// Depth of `begin_untracked` calls. While above 0 a pushed step makes
     /// no entry: the stacks are carried over it as over a peer's step.
     untracked: u32,
+    /// What an untracked edit in hand took out, to put in somewhere else.
+    untracked_takes: Vec<Taken>,
+    /// What of the text about to be put in by one was there before each entry.
+    moving: Older,
     /// Whether block tokens moved since the entries were last evened out.
     unsettled: bool,
     /// By entry id, the suggestions the entry accepted or rejected.
@@ -350,6 +364,8 @@ impl Default for History {
             generation: 0,
             limit: DEFAULT_UNDO_LIMIT,
             untracked: 0,
+            untracked_takes: Vec::new(),
+            moving: Older::new(),
             unsettled: false,
             dead: Arc::default(),
             settled: Vec::new(),
@@ -433,6 +449,7 @@ impl History {
     pub fn end_untracked(&mut self) {
         self.untracked = self.untracked.saturating_sub(1);
         if self.untracked == 0 {
+            self.untracked_takes.clear();
             self.settle();
         }
     }
@@ -553,6 +570,46 @@ impl History {
         halves
     }
 
+    /// The step with serial `serial` is about to take out `[from, to)`, for
+    /// [`History::put_back_in`] to have some of it put in again.
+    pub fn take_out(&mut self, serial: u64, from: usize, to: usize) {
+        if self.untracked == 0 {
+            return;
+        }
+        // By entry, from the newest on. A stack at a time: neither is over a
+        // document that the other leads to.
+        let mut older = Older::new();
+        let mut units = Traced::whole(from, to);
+        if let Some(steps) = &self.pending {
+            units.pass(steps.iter().rev());
+            older.push((self.next_id, units.ranges()));
+        }
+        for group in self.undo.iter().rev() {
+            units.pass(group.steps.iter().rev());
+            older.push((group.id, units.ranges()));
+        }
+        let mut units = Traced::whole(from, to);
+        for group in self.redo.iter().rev() {
+            units.pass(group.steps.iter());
+            older.push((group.id, units.ranges()));
+        }
+        self.untracked_takes.push(Taken { serial, older });
+    }
+
+    /// The next text put in is the `len` units from `from` on of what the step
+    /// with serial `taken` took out. `None` is for text that is new.
+    pub fn put_back_in(&mut self, taken: Option<(u64, usize, usize)>) {
+        self.moving.clear();
+        let Some((serial, from, len)) = taken else { return };
+        let Some(taken) = self.untracked_takes.iter().find(|t| t.serial == serial) else { return };
+        let part = |r: &(usize, usize)| {
+            let (a, b) = (r.0.max(from), r.1.min(from + len));
+            (a < b).then(|| (a - from, b - from))
+        };
+        let parts = |of: &Ranges| of.iter().filter_map(part).collect();
+        self.moving = taken.older.iter().map(|(id, of)| (*id, parts(of))).collect();
+    }
+
     /// Note that the open group answers a suggestion. Without one there is
     /// no entry to give way with, and nothing is noted.
     pub fn note_answer(&mut self, answer: Answer) {
@@ -636,7 +693,11 @@ impl History {
         if self.untracked > 0 {
             // The pushed step inverts the one just applied, and the stacks
             // are still over the document from before it.
-            self.carry_over(Vec::new(), vec![item.step.invert()], &|_| None);
+            let older = match item.step {
+                Step::Replace(_) => std::mem::take(&mut self.moving),
+                _ => Older::new(),
+            };
+            self.carry_over_untracked(item.step.invert(), older);
             return;
         }
         self.generation += 1;
@@ -802,7 +863,7 @@ impl History {
     /// `renames` what that text is called since (see the module docs).
     pub fn rebase_over_lost(&mut self, remote: &[Step], lost: LostTo, renames: &[Rename]) {
         self.rename(renames);
-        self.carry_over(remote.to_vec(), Vec::new(), lost);
+        self.carry_over(remote.to_vec(), lost);
     }
 
     /// [`History::rebase_over`] for what the undo or redo in hand did beyond
@@ -894,17 +955,25 @@ impl History {
         }
     }
 
-    fn carry_over(&mut self, peers: Vec<Step>, host: Vec<Step>, lost: LostTo) {
+    /// `older` says what of the text it puts in was there before each entry.
+    fn carry_over_untracked(&mut self, step: Step, older: Older) {
+        self.unsettled |= moves_sentinels(&step);
+        let over = Over { host: vec![step], older, ..self.over() };
+        self.carry_all_over(over, &|_| None);
+    }
+
+    fn carry_over(&mut self, peers: Vec<Step>, lost: LostTo) {
+        self.unsettled |= peers.iter().any(moves_sentinels);
+        let peers = peers.into_iter().map(Passing::from).collect();
+        self.carry_all_over(Over { peers, ..self.over() }, lost);
+    }
+
+    fn carry_all_over(&mut self, mut over: Over, lost: LostTo) {
         self.generation += 1;
-        self.unsettled |= peers.iter().chain(&host).any(moves_sentinels);
-        let mut over = Over {
-            peers: peers.into_iter().map(Passing::from).collect(),
-            host,
-            ..self.over()
-        };
         let none_left = rebase_topdown(&mut self.redo, over.clone(), Replay::FrontToBack, lost);
         self.settled.extend(none_left);
         if let Some(buf) = self.pending.take() {
+            over.enter(self.next_id);
             self.pending = Some(rebase_group(buf, &mut over, Replay::BackToFront, lost));
         }
         self.settled.extend(rebase_topdown(&mut self.undo, over, Replay::BackToFront, lost));
@@ -1005,7 +1074,111 @@ struct Over {
     /// one does not have: what the entries above put back. A host never saw
     /// that text, so its own is not inside it, whichever side it lands on.
     absent: Ranges,
+    /// What of the text that `host` puts in was there before each entry, if it
+    /// only moved it. That is no more the entry's to take away than a peer's.
+    older: Older,
+    /// The same for the entry in hand.
+    stays: Ranges,
     dead: Arc<Dead>,
+}
+
+impl Over {
+    /// The entry with `id` is next.
+    fn enter(&mut self, id: u64) {
+        let of = self.older.iter().find(|o| o.0 == id);
+        self.stays = of.map_or_else(Ranges::new, |o| o.1.clone());
+    }
+
+    /// The entry in hand takes along the parts `cuts` of the text put in.
+    fn absorbed(&mut self, cuts: &[(usize, usize)]) {
+        let of_entries = self.older.iter_mut().map(|o| &mut o.1);
+        for ranges in of_entries.chain([&mut self.stays]) {
+            *ranges = without(ranges, cuts);
+        }
+    }
+}
+
+/// `ranges` of a text once the parts `cuts` of it are gone.
+fn without(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
+    let gone = |upto: usize| cuts.iter().map(|c| c.1.min(upto).saturating_sub(c.0)).sum::<usize>();
+    let left = ranges.iter().map(|r| (r.0 - gone(r.0), r.1 - gone(r.1)));
+    left.filter(|r| r.0 < r.1).collect()
+}
+
+/// The parts of `ranges` that are not in `but`.
+fn except(ranges: &[(usize, usize)], but: &[(usize, usize)]) -> Ranges {
+    let mut out = Ranges::new();
+    for &(start, to) in ranges {
+        let mut from = start;
+        for &(a, b) in but.iter().filter(|b| b.1 > start && b.0 < to) {
+            if from < a {
+                out.push((from, a));
+            }
+            from = from.max(b);
+        }
+        if from < to {
+            out.push((from, to));
+        }
+    }
+    out
+}
+
+/// Which units of a text there are on the way down a stack, and where.
+struct Traced {
+    /// `(unit, position, length)`, ascending.
+    there: Vec<(usize, usize, usize)>,
+    /// Units that an entry puts back somewhere else, which are there further
+    /// down as well.
+    moved: Ranges,
+}
+
+impl Traced {
+    fn whole(from: usize, to: usize) -> Self {
+        Traced { there: vec![(0, from, to - from)], moved: Ranges::new() }
+    }
+
+    fn pass<'a>(&mut self, entries: impl Iterator<Item = &'a Entry>) {
+        for entry in entries {
+            let Step::Replace(cs) = &entry.step else { continue };
+            let mut left = Vec::new();
+            let (mut old, mut new, mut off) = (0usize, 0usize, 0usize);
+            for s in &cs.sections {
+                let (len, put) = match s {
+                    Section::Retain(n) => (*n, *n),
+                    Section::Replace { ins_len_u16, del_len_u16, .. } => (*del_len_u16, *ins_len_u16),
+                };
+                for &(unit, at, n) in &self.there {
+                    let (from, to) = (at.max(old), (at + n).min(old + len));
+                    if from >= to {
+                        continue;
+                    }
+                    if matches!(s, Section::Retain(_)) {
+                        left.push((unit + from - at, new + from - old, to - from));
+                        continue;
+                    }
+                    for m in &entry.moved {
+                        let (a, b) = ((off + from - old).max(m.at), (off + to - old).min(m.at + m.len));
+                        if a < b {
+                            let unit = unit + (a + old - off) - at;
+                            self.moved.push((unit, unit + b - a));
+                        }
+                    }
+                }
+                if matches!(s, Section::Replace { .. }) {
+                    off += len;
+                }
+                (old, new) = (old + len, new + put);
+            }
+            self.there = left;
+        }
+    }
+
+    fn ranges(&self) -> Ranges {
+        let there = self.there.iter().map(|&(unit, _, n)| (unit, unit + n));
+        let mut all: Ranges = there.chain(self.moved.iter().copied()).collect();
+        all.sort_unstable();
+        union(all, Ranges::new())
+    }
 }
 
 /// Which end of a group is over the newest doc state: the entry its replay
@@ -1207,6 +1380,8 @@ fn rebase_text(
     let mut entry = entry.into_step();
 
     let mut absent = over.absent.clone();
+    // How much text the steps of `host` seen so far put in.
+    let mut put = 0usize;
     if let (Step::Replace(cs), false) = (&entry, host.is_empty()) {
         over.absent = cs.map_ranges(&over.absent, true);
     }
@@ -1229,11 +1404,19 @@ fn rebase_text(
             let Step::Replace(cs) = &entry else { break };
             less_moved(&mut moved, cs, &part, gone);
             // `moved` counts in the entry's deleted text, which has to stay.
-            let inside = if moved.is_empty() && !repair {
+            let mut inside = if moved.is_empty() && !repair {
                 cs.inserts_inside_deletes(&part, &absent)
             } else {
                 Vec::new()
             };
+            if !over.stays.is_empty() && !inside.is_empty() {
+                let shifted = |r: &(usize, usize)| (r.0.saturating_sub(put), r.1.saturating_sub(put));
+                let stays: Ranges = over.stays.iter().map(shifted).collect();
+                inside = except(&inside, &stays);
+            }
+            let cuts: Ranges = inside.iter().map(|r| (r.0 + put, r.1 + put)).collect();
+            over.absorbed(&cuts);
+            put += part.inserted_text().len() - cuts.iter().map(|c| c.1 - c.0).sum::<usize>();
             let (mapped, down) = if inside.is_empty() {
                 (cs.map(&part, before), part.map(cs, !before))
             } else {
@@ -1412,6 +1595,7 @@ fn rebase_topdown(
     // carries down past everything already unwound above each group.
     for Group { id, steps, of } in old.into_iter().rev() {
         let was_full = !steps.is_empty();
+        over.enter(id);
         let steps = rebase_group(steps, &mut over, replay, lost);
         if was_full && steps.is_empty() {
             none_left.push(of.clone());

@@ -871,3 +871,54 @@ fn neighbouring_words_two_people_bring_back_at_once_keep_their_order() {
         }
     }
 }
+
+/// A host merges cells of a row or column that the user has just added with
+/// some that were there. The merged cell is in the user's part of the table, but
+/// the text in it is not theirs, and nobody else could have brought it back.
+#[test]
+fn an_undone_row_or_column_leaves_the_text_a_host_merged_into_it() {
+    let merges = |row: bool| if row { [(0, 0, 1, 1), (0, 1, 1, 2), (0, 0, 2, 2)] } else { [(0, 0, 1, 1), (1, 0, 1, 2), (0, 0, 1, 3)] };
+    for (row, (top, left, bottom, right)) in [true, false].into_iter().flat_map(|r| merges(r).map(|m| (r, m))) {
+        let mut n = Pair::with_table(2, 3, &["U", "V", "W", "X", "Y", "Z"]);
+        let (t, open) = (n.tick(), opens(&n.a, TABLE)[0]);
+        if row {
+            n.a.table_insert_row(open, 0, false, A, t);
+        } else {
+            n.a.table_insert_column(open, 0, false, A, t);
+        }
+        n.a.begin_untracked();
+        assert!(n.a.table_merge_cells(open, top, left, bottom, right, A, t + 1.0).is_some());
+        n.a.end_untracked();
+        n.settle();
+        n.a.undo();
+        n.settle();
+        for text in ["U", "V", "W", "X", "Y", "Z"] {
+            assert_eq!(dump(&n.b).matches(text).count(), 1, "{text} after a merge of {top},{left} to {bottom},{right}: {}", dump(&n.b));
+        }
+        n.a.redo();
+        n.settle();
+        for text in ["U", "V", "W", "X", "Y", "Z"] {
+            assert_eq!(dump(&n.b).matches(text).count(), 1, "{text}, redone: {}", dump(&n.b));
+        }
+    }
+}
+
+/// What the user typed in the row they added goes with it, also where a host
+/// has merged it into another cell of that row.
+#[test]
+fn an_undone_row_takes_along_what_the_user_wrote_in_it() {
+    let mut n = Pair::with_table(1, 2, &["U", "V"]);
+    let before = dump(&n.a);
+    let (t, open) = (n.tick(), opens(&n.a, TABLE)[0]);
+    n.a.table_insert_row(open, 0, true, A, t);
+    let (t, cell) = (n.tick(), cells(&n.a)[3]);
+    n.a.apply_edit(cell, cell, "typed", A, t, None);
+    n.a.begin_untracked();
+    assert!(n.a.table_merge_cells(open, 1, 0, 1, 1, A, t + 1.0).is_some());
+    n.a.end_untracked();
+    n.settle();
+    assert!(dump(&n.b).contains("(0:typed)"), "{}", dump(&n.b));
+    while n.a.undo().is_some() {}
+    n.settle();
+    assert_eq!(dump(&n.b), before);
+}
