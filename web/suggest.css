@@ -36,7 +36,7 @@
 
 /* Of a paragraph that is split off or merged only the mark changes: its text
    stays, and would look struck or added. */
-.wg-dom .wg-sug-active:is(.wg-sug-split, .wg-sug-join, .wg-sug-ins.wg-sug-block:not(table, .wg-atom-block)) {
+.wg-dom .wg-sug-active:is(.wg-sug-split, .wg-sug-join, .wg-sug-ins.wg-sug-block:not(table, td, .wg-atom-block)) {
   background: none;
 }
 
