@@ -809,7 +809,6 @@ impl Past {
     }
 
     fn find_same_edits(&self, role: &Arc<Role>, own: &dyn Own, looked: &mut Looked) -> Option<Before> {
-        let of = role.of()?;
         if looked.in_vain.iter().any(|r| Arc::ptr_eq(r, role)) {
             return None;
         }
@@ -818,26 +817,36 @@ impl Past {
         // others was found without it.
         let mut alone = HashMap::new();
         let walks = if standing.next.is_some() { &mut alone } else { &mut looked.walks };
-        let first = self.presses.iter().find(|p| Arc::ptr_eq(&p.role, role));
-        let changed = first.and_then(|p| self.reach(p.from() - self.gone, |e| Arc::ptr_eq(&e.role, role)));
-        let stretch = changed.or_else(|| self.reach(0, |e| e.is_about(of)));
-        let found = stretch.and_then(|(mut from, mut to)| {
-            for _ in 0..64 {
-                let walk = walks.entry((from, to)).or_insert_with(|| self.walk(from, to, &standing));
-                let (a, b) = match walk {
-                    Walk::Found(before, (a, b)) if from <= *a && *b <= to => return Some(before.clone()),
-                    Walk::Found(_, reach) => *reach,
-                    Walk::Wider(a, b) => (*a, *b),
-                    Walk::None => return None,
-                };
-                (from, to) = (from.min(a), to.max(b));
-            }
-            None
-        });
+        let found = self.find(role, walks, |from, to| self.walk(from, to, &standing));
         if found.is_none() {
             looked.in_vain.push(role.clone());
         }
         found
+    }
+
+    /// What `walk` finds for the text around the undo or redo with `role`, which
+    /// is what it changed, or what its edit had if it changed nothing, and more if
+    /// something else reaches out of that. `walks` has what it found before.
+    fn find(
+        &self,
+        role: &Arc<Role>,
+        walks: &mut HashMap<(usize, usize), Walk>,
+        walk: impl Fn(usize, usize) -> Walk,
+    ) -> Option<Before> {
+        let of = role.of()?;
+        let first = self.presses.iter().find(|p| Arc::ptr_eq(&p.role, role));
+        let changed = first.and_then(|p| self.reach(p.from() - self.gone, |e| Arc::ptr_eq(&e.role, role)));
+        let (mut from, mut to) = changed.or_else(|| self.reach(0, |e| e.is_about(of)))?;
+        for _ in 0..64 {
+            let (a, b) = match walks.entry((from, to)).or_insert_with(|| walk(from, to)) {
+                Walk::Found(before, (a, b)) if from <= *a && *b <= to => return Some(before.clone()),
+                Walk::Found(_, reach) => *reach,
+                Walk::Wider(a, b) => (*a, *b),
+                Walk::None => return None,
+            };
+            (from, to) = (from.min(a), to.max(b));
+        }
+        None
     }
 
     /// Where all that the events from place `since` on changed is now, of those
@@ -980,80 +989,30 @@ impl Past {
 
     /// Go back from the text `[a, b)` of the document as it is, event by event.
     fn walk(&self, a: usize, b: usize, standing: &Standing) -> Walk {
-        let (now_from, now_to) = (a, b);
-        let (mut a, mut b) = (a, b);
-        let mut back = Vec::new();
-        // What others changed in the stretch and stays: its place, how long the
-        // text was before, and how long it is now.
-        let mut kept: Vec<(usize, usize, usize)> = Vec::new();
+        let mut way = Way::from(a, b);
         let mut passed = Passed::new();
         let mut dispute = Dispute::default();
         let mut edits = false;
         for (i, e) in self.events.iter().enumerate().rev() {
             count(1);
-            let grown = e.old.text.len() as isize - e.new as isize;
-            let shift = |p: usize| (p as isize + grown) as usize;
             dispute.go_back_over(e);
             if e.unseen && *e.role == Role::Edit && standing.stands(e.id) {
                 // That text may be back by now, and looks as the edit has it.
                 return Walk::None;
             }
-            if let Some(at) = e.at {
-                let end = at + e.new;
-                let edit = *e.role == Role::Edit;
-                // Most are clear of the stretch, and whether those stand takes
-                // long to find out.
-                if end < a {
-                    (a, b) = (shift(a), shift(b));
-                    kept.iter_mut().for_each(|k| k.0 = shift(k.0));
-                } else if at <= b && edit && standing.stands(e.id) {
-                    if at < b && end > a {
-                        // Whether an undo has put some of what it took away back
-                        // is not to tell.
-                        let clear = e.what == What::Look || (e.what == What::Text && e.old.text.is_empty());
-                        let inside = clear && a <= at && end <= b;
-                        if !inside || kept.iter().any(|k| k.0 < end && k.0 + k.1 > at) {
-                            return Walk::None;
-                        }
-                        let behind = kept.partition_point(|k| k.0 < end);
-                        kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
-                        kept.insert(behind, (at, e.old.text.len(), e.new));
-                        b = shift(b);
-                    } else if e.new == 0 && a <= at && at <= b {
-                        return Walk::None;
-                    } else if end <= a {
-                        (a, b) = (shift(a), shift(b));
-                        kept.iter_mut().for_each(|k| k.0 = shift(k.0));
-                    }
-                } else if at <= b {
-                    if at < a || end > b {
-                        let wide = (a.min(at), b.max(end));
-                        let later = self.events.range(i + 1..);
-                        let (from, to) = later.fold(wide, |h, e| e.forward(h));
-                        return Walk::Wider(from.min(now_from), to.max(now_to));
-                    }
-                    if kept.iter().any(|k| k.0 <= end && k.0 + k.1 >= at) {
-                        return Walk::None;
-                    }
-                    let behind = kept.partition_point(|k| k.0 < at);
-                    let more: isize = kept[..behind].iter().map(|k| k.2 as isize - k.1 as isize).sum();
-                    back.push((((at - a) as isize + more) as usize, e.new, i));
-                    kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
-                    b = shift(b);
-                    if edit {
-                        edits = true;
-                        if let Some(p) = standing.last(e.id, usize::MAX) {
-                            passed.pass(p.role, standing);
-                        }
-                    } else if e.role.of().is_some() {
-                        passed.pass(&e.role, standing);
+            match way.go_back_over(i, self, standing) {
+                Met::Nothing => {}
+                Met::Lost(walk) => return walk,
+                Met::Undone if *e.role == Role::Edit => {
+                    edits = true;
+                    if let Some(p) = standing.last(e.id, usize::MAX) {
+                        passed.pass(p.role, standing);
                     }
                 }
+                Met::Undone if e.role.of().is_some() => passed.pass(&e.role, standing),
+                Met::Undone => {}
             }
-            // What it was ahead of an edit or undo of which the first steps are
-            // forgotten is not known: they had begun by then.
-            let before = if i > 0 { Some(self.events[i - 1].op) } else { self.gone_op };
-            if before == Some(e.op) {
+            if !self.begins(i) {
                 continue;
             }
             // Either the edits were all made since then and are undone now, or
@@ -1070,22 +1029,115 @@ impl Past {
                 !passed.of.is_empty() && passed.all_stand && e.role.of().is_some() && passed.all_stood(i, standing)
             };
             if same {
-                if dispute.is_there((a, b), i, edits.then_some(&passed.peers), standing) {
+                if dispute.is_there((way.a, way.b), i, edits.then_some(&passed.peers), standing) {
                     continue;
                 }
-                let about = passed.steps();
-                let reach = self.reach(i, |e| {
-                    *e.role == Role::Repair
-                        || match e.role.of() {
-                            Some(toggled) => toggled.ids().any(|id| about.covers(id)),
-                            None => about.covers(e.id),
-                        }
-                });
-                let before = Before { from: now_from, to: now_to, back };
-                return Walk::Found(before, reach.unwrap_or((now_from, now_to)));
+                return way.found(i, &passed.steps(), self);
             }
         }
         Walk::None
+    }
+
+    /// Whether a press or batch begins with event `i`. What the document was ahead
+    /// of an edit or undo of which the first steps are forgotten is not known:
+    /// they had begun by then.
+    fn begins(&self, i: usize) -> bool {
+        let before = if i > 0 { Some(self.events[i - 1].op) } else { self.gone_op };
+        before != Some(self.events[i].op)
+    }
+}
+
+/// A stretch of the document on the way back from what it is.
+struct Way {
+    now: (usize, usize),
+    a: usize,
+    b: usize,
+    /// See [`Before::back`].
+    back: Vec<(usize, usize, usize)>,
+    /// What others changed in the stretch and stays: its place, how long the
+    /// text was before, and how long it is now.
+    kept: Vec<(usize, usize, usize)>,
+}
+
+/// What an event has to do with a stretch.
+enum Met {
+    /// It is clear of it, or stays.
+    Nothing,
+    /// It is taken back.
+    Undone,
+    Lost(Walk),
+}
+
+impl Way {
+    fn from(a: usize, b: usize) -> Self {
+        Way { now: (a, b), a, b, back: Vec::new(), kept: Vec::new() }
+    }
+
+    /// Go back over event `i` of `past`, which is the last not gone back over yet.
+    fn go_back_over(&mut self, i: usize, past: &Past, standing: &Standing) -> Met {
+        let e = &past.events[i];
+        let Some(at) = e.at else { return Met::Nothing };
+        let (end, a, b) = (at + e.new, self.a, self.b);
+        let grown = e.old.text.len() as isize - e.new as isize;
+        let shift = |p: usize| (p as isize + grown) as usize;
+        // Most are clear of the stretch, and whether those stand takes long to
+        // find out.
+        if end < a {
+            (self.a, self.b) = (shift(a), shift(b));
+            self.kept.iter_mut().for_each(|k| k.0 = shift(k.0));
+            return Met::Nothing;
+        }
+        if at > b {
+            return Met::Nothing;
+        }
+        if *e.role == Role::Edit && standing.stands(e.id) {
+            if at < b && end > a {
+                // Whether an undo has put some of what it took away back is not
+                // to tell.
+                let clear = e.what == What::Look || (e.what == What::Text && e.old.text.is_empty());
+                let inside = clear && a <= at && end <= b;
+                if !inside || self.kept.iter().any(|k| k.0 < end && k.0 + k.1 > at) {
+                    return Met::Lost(Walk::None);
+                }
+                let behind = self.kept.partition_point(|k| k.0 < end);
+                self.kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
+                self.kept.insert(behind, (at, e.old.text.len(), e.new));
+                self.b = shift(b);
+            } else if e.new == 0 && a <= at && at <= b {
+                return Met::Lost(Walk::None);
+            } else if end <= a {
+                (self.a, self.b) = (shift(a), shift(b));
+                self.kept.iter_mut().for_each(|k| k.0 = shift(k.0));
+            }
+            return Met::Nothing;
+        }
+        if at < a || end > b {
+            let wide = (a.min(at), b.max(end));
+            let (from, to) = past.events.range(i + 1..).fold(wide, |h, e| e.forward(h));
+            return Met::Lost(Walk::Wider(from.min(self.now.0), to.max(self.now.1)));
+        }
+        if self.kept.iter().any(|k| k.0 <= end && k.0 + k.1 >= at) {
+            return Met::Lost(Walk::None);
+        }
+        let behind = self.kept.partition_point(|k| k.0 < at);
+        let more: isize = self.kept[..behind].iter().map(|k| k.2 as isize - k.1 as isize).sum();
+        self.back.push((((at - a) as isize + more) as usize, e.new, i));
+        self.kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
+        self.b = shift(b);
+        Met::Undone
+    }
+
+    /// The same edits stood ahead of event `i`. Since then it was about `about`.
+    fn found(self, i: usize, about: &About, past: &Past) -> Walk {
+        let reach = past.reach(i, |e| {
+            *e.role == Role::Repair
+                || match e.role.of() {
+                    Some(toggled) => toggled.ids().any(|id| about.covers(id)),
+                    None => about.covers(e.id),
+                }
+        });
+        let before = Before { from: self.now.0, to: self.now.1, back: self.back };
+        Walk::Found(before, reach.unwrap_or(self.now))
     }
 }
 
