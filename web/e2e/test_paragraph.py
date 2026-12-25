@@ -358,6 +358,23 @@ def a_new_line_after_a_hebrew_one_starts_at_the_right(ed):
 
 
 @test
+def an_empty_line_drawn_from_the_right_is_left_both_ways(ed):
+    """Beside a formula the view moves the caret itself, forward for Right.
+    On a line drawn from the right Right is back, as on the Hebrew line above
+    it, so one of the two arrows has to lead back up there."""
+    fresh(ed, [[0, HEBREW], [0, ''], [0, '$$x^2$$'], [0, 'end']])
+    above, empty, formula = ed.js('wg.view.leaves.slice(0, 3).map((l) => [l.start, l.start + l.len, getComputedStyle(l.el).direction, Boolean(l.atom)])')
+    eq([above[2], empty[2], formula[3]], ['rtl', 'rtl', True])
+
+    def after(key):
+        ed.select(empty[0], empty[0])
+        ed.press(key)
+        return ed.sel()['head']
+    eq(after('ArrowRight'), above[1], 'Right is back: to the end of the line above')
+    eq(after('ArrowLeft') > empty[0], True, 'Left is on')
+
+
+@test
 def a_direction_is_picked_copied_and_exported(ed):
     fresh(ed, [[0, 'abc 123'], [0, '']])
     ed.caret('abc')
