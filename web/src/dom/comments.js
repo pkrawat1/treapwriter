@@ -13,7 +13,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import {
-  COMMENT_KEY, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, newThreadId,
+  COMMENT_KEY, TEXT_MAX, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, takenOver, newThreadId,
 } from './comments-core.js';
 import { MarginCards, orderCards } from './margin-cards.js';
 import { scrollTableTo } from './wide-table.js';
@@ -66,6 +66,7 @@ export class Comments {
     this.index = null;
     this.cards = new Map();
     this.heights = new Map();
+    this.drafts = new Map(); // thread id -> a reply that is not sent
     this._unhooks = [];
     this._raf = 0;
     this._button = null;
@@ -173,7 +174,8 @@ export class Comments {
       comments: this,
       keymap: { 'Alt-F12': () => this.focusCard() },
       readOnlyChanged: (v, on) => {
-        if (on && this.pending) this.cancel();
+        // The words wait in the field until a comment can be made again.
+        if (on && this.pending) this._close();
         this._schedule();
       },
       destroy: () => this._unbind(),
@@ -204,6 +206,7 @@ export class Comments {
     this._raf = 0;
     this.index?.dispose();
     this.index = null;
+    this._own = null;
     this.view = null;
     this.pending = null;
   }
@@ -222,7 +225,17 @@ export class Comments {
   _syncButton() {
     if (!this._button || !this.view) return;
     const { anchor, head } = this.view.sel;
-    this._button.disabled = this.view.readOnly || (anchor === head && !this.pending);
+    this._button.disabled = this.view.readOnly || !(this.pending || this._hasText(Math.min(anchor, head), Math.max(anchor, head)));
+  }
+
+  // Only text carries a comment, not the image or the empty line that a
+  // selection may consist of.
+  _hasText(from, to) {
+    const { index } = this.view;
+    for (let leaf = from < to ? index.leafAt(from) : null; leaf && leaf.start < to; leaf = index.nextLeaf(leaf)) {
+      if (!leaf.atom && Math.min(to, leaf.start + leaf.len) > Math.max(from, leaf.start)) return true;
+    }
+    return false;
   }
 
   // --- composing
@@ -233,8 +246,9 @@ export class Comments {
     const { anchor, head } = view.getSelection();
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
-    if (from === to) return false;
+    if (!this._hasText(from, to)) return false;
     this.pending = { from, to, seq: view.editor.changeSeq() };
+    this._say('');
     this.active = null;
     this._margin.pick();
     this._highlightPending();
@@ -249,13 +263,21 @@ export class Comments {
     const { from, to, seq } = this.pending;
     const start = this.composerText.value.trim() && this.view.mapPositions([from], seq);
     const end = start && this.view.mapPositions([to], seq, -1);
-    if (!end || end[0] <= start[0]) this.cancel();
+    // A peer took the words away, not the writer: what was written waits for
+    // others.
+    const gone = from >= to;
+    if (!end || (!gone && end[0] <= start[0])) this.cancel();
+    else if (gone) this.pending = { from: start[0], to: start[0], seq: this.view.editor.changeSeq() };
     else this.pending = { from: start[0], to: end[0], seq: this.view.editor.changeSeq() };
   }
 
   cancel() {
-    this.pending = null;
     this._empty(this.composerText);
+    this._close();
+  }
+
+  _close() {
+    this.pending = null;
     this._clearPendingHighlight();
     this._schedule();
   }
@@ -266,16 +288,16 @@ export class Comments {
     if (!text || !p || !this.view) return null;
     const id = newThreadId();
     const view = this.view;
-    this.pending = null;
-    this._empty(this.composerText);
-    this._clearPendingHighlight();
     // The mark first: a peer sees the thread arrive (or not) independently of
     // the document step, and a mark without a thread draws nothing.
     const done = view.command((ctx, f, t, sel) => (addAnchor(ctx, p.from, p.to, id) ? sel : null), 'comment');
     if (!done) {
-      this._schedule();
+      this._say(t('comments.wordsGone'));
       return null;
     }
+    this.pending = null;
+    this._empty(this.composerText);
+    this._clearPendingHighlight();
     const thread = this.store.addThread({ id, author: this.user, text });
     this.active = id;
     this._noteSelection();
@@ -295,7 +317,10 @@ export class Comments {
   reply(id, text) {
     const body = text.trim();
     if (!body) return null;
-    return this.store.reply(id, { author: this.user, text: body });
+    const reply = this.store.reply(id, { author: this.user, text: body });
+    // Nobody would see an answer to a comment that is resolved.
+    if (reply) this.store.setResolved(id, false);
+    return reply;
   }
 
   resolve(id, resolved = true) {
@@ -423,6 +448,25 @@ export class Comments {
     return null;
   }
 
+  // Of two comments made on the same words at once, the document keeps the
+  // one that came last. The other one's author puts it back beside it, and
+  // nobody else, or it would come back from every side.
+  _keepOwn() {
+    const { view } = this;
+    const was = this._own;
+    const lost = was && !view.readOnly ? takenOver(this.index, was, (positions, assoc) => view.mapPositions(positions, was.seq, assoc)) : [];
+    const still = lost.filter(({ id }) => this.store.get(id)?.deleted === false);
+    if (still.length) {
+      view.applyUntracked((editor, ctx) => {
+        for (const { id, from, to } of still) addAnchor(ctx, from, to, id);
+      }, 'comment');
+      this.index.update();
+    }
+    const mine = [];
+    for (const a of this.anchors.values()) if (this.store.get(a.id)?.author.id === this.user.id) mine.push(a);
+    this._own = { seq: view.editor.changeSeq(), known: new Set(this.anchors.keys()), mine };
+  }
+
   // --- painting
 
   // Highlight classes from the store alone: shown threads light up, the
@@ -483,11 +527,13 @@ export class Comments {
       this._revive = false;
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
     }
+    if (this.index.ready) this._keepOwn();
     this._paintSpans();
     this._syncButton();
     if (this.pending) this._highlightPending();
 
-    const shown = this.store.list({ resolved: this.showResolved }).filter((t) => this.anchors.has(t.id));
+    const written = this._writtenIn();
+    const shown = this.store.list({ resolved: true }).filter((t) => this.anchors.has(t.id) && (this.showResolved || !t.resolved || t.id === written));
     const resolvedCount = this.store.list({ resolved: true }).filter((t) => t.resolved && this.anchors.has(t.id)).length;
     this.toggle.hidden = resolvedCount === 0;
     this.toggle.textContent = this.showResolved ? t('comments.hideResolved') : t('comments.showResolved', resolvedCount);
@@ -562,6 +608,8 @@ export class Comments {
         keep.add(it.id);
         const card = it.id === NEW_ID ? { el: this.composer } : this._card(it.thread);
         if (card.el.parentNode !== this.panel) this.panel.appendChild(card.el);
+        if (card.grow) this._grow(card.reply);
+        card.grow = false;
         card.el.style.top = `${Math.round(top)}px`;
         if (it.id !== NEW_ID) card.el.classList.toggle('wg-active', it.id === this.active);
         const measured = card.el.offsetHeight;
@@ -594,6 +642,14 @@ export class Comments {
       this._sig = sig;
       if (sig) this._schedule();
     }
+  }
+
+  // The thread somebody is writing a reply to, whose card stays under their
+  // hands when a peer resolves it.
+  _writtenIn() {
+    const active = activeBy(this.panel);
+    for (const [id, card] of this.cards) if (card.reply === active && active.value.trim()) return id;
+    return null;
   }
 
   _card(thread) {
@@ -667,9 +723,19 @@ export class Comments {
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (this.reply(id, reply.value)) this._empty(reply);
+      if (!this.reply(id, reply.value)) return;
+      this._empty(reply);
+      this.drafts.delete(id);
     });
     this._growing(reply);
+    // A card goes when it is far from the screen, and what is half written
+    // in it has to be there when it comes back.
+    reply.value = this.drafts.get(id) ?? '';
+    reply.addEventListener('input', () => {
+      if (reply.value) this.drafts.set(id, reply.value);
+      else this.drafts.delete(id);
+    });
+    reply.addEventListener('blur', () => this._schedule());
     reply.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
@@ -700,18 +766,30 @@ export class Comments {
       this._margin.pick();
       this.setActive(id);
     });
-    return { el: root, form, reply, sig: null };
+    return { el: root, form, reply, sig: null, grow: Boolean(reply.value) };
   }
 
   // A field shows all that is written in it, up to a third of the window.
   _growing(field) {
+    // More than a comment holds would be cut off without a word.
+    field.maxLength = TEXT_MAX;
     field.addEventListener('input', () => {
-      field.style.height = '';
-      const border = field.offsetHeight - field.clientHeight;
-      const most = this.doc.defaultView.innerHeight / 3;
-      if (field.scrollHeight > field.clientHeight) field.style.height = `${Math.min(field.scrollHeight + border, most)}px`;
+      this._grow(field);
       this._schedule();
     });
+  }
+
+  _grow(field) {
+    field.style.height = '';
+    const border = field.offsetHeight - field.clientHeight;
+    const most = this.doc.defaultView.innerHeight / 3;
+    if (field.scrollHeight > field.clientHeight) field.style.height = `${Math.min(field.scrollHeight + border, most)}px`;
+  }
+
+  // Why the comment being written could not be made.
+  _say(why) {
+    this.composerNote.textContent = why;
+    this._schedule();
   }
 
   _empty(field) {
@@ -733,7 +811,10 @@ export class Comments {
     const no = el(doc, 'button', 'wg-cc-cancel', t('comments.cancel'));
     no.type = 'button';
     row.append(ok, no);
-    root.append(text, row);
+    const note = el(doc, 'div', 'wg-cc-note');
+    note.setAttribute('role', 'alert');
+    this.composerNote = note;
+    root.append(text, note, row);
     root.addEventListener('submit', (e) => {
       e.preventDefault();
       this.submit();

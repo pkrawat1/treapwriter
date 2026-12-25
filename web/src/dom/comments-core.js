@@ -567,6 +567,32 @@ export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) 
   return rewriteComments(ctx, anchor.from, anchor.to, (v) => (commentIds(v).includes(id) ? withoutId(v, id) : v));
 }
 
+// Where a comment that came since `was` took the place of an older one, as
+// [{ id, from, to }] of the older. `was` is what the index had then: `known`,
+// the ids of all, and `mine`, the anchors to look after. `map(positions,
+// assoc)` moves positions from then to now. A run changes hands so only when
+// neither author had seen the other's comment; who had would have added to it.
+export function takenOver(index, was, map) {
+  const fresh = index.runs.filter((run) => index.ids(run.value).some((id) => !was.known.has(id)));
+  if (!fresh.length || !was.mine.length) return [];
+  const old = was.mine.flatMap((a) => a.ranges.map((r) => ({ id: a.id, ...r })));
+  const from = map(old.map((r) => r.from), 1);
+  const to = from && map(old.map((r) => r.to), -1);
+  if (!to) return [];
+  const out = [];
+  for (const run of fresh) {
+    const ids = index.ids(run.value);
+    // A full run drops its oldest one, and would drop another for this.
+    if (ids.length >= MAX_IDS) continue;
+    old.forEach(({ id }, i) => {
+      const a = Math.max(from[i], run.from);
+      const b = Math.min(to[i], run.to);
+      if (a < b && !ids.includes(id)) out.push({ id, from: a, to: b });
+    });
+  }
+  return out;
+}
+
 // --- margin layout
 
 // Marks on one line of text start at most this far apart: a superscript or a

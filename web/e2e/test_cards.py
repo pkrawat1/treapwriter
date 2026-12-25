@@ -416,5 +416,119 @@ def a_card_over_a_narrow_page_goes_when_the_caret_does(ed):
     eq(p.evaluate(shown), [], 'nor when a peer types')
 
 
+
+REPLY = "document.querySelector('.wg-cc-reply-input')?.value"
+
+
+def thread(ed, value):
+    """A peer resolves the one thread there is, or opens it again."""
+    ed.js(f"void wg.comments.store.apply({{ op: 'resolve', id: [...wg.comments.anchors.keys()][0], value: {value} }})")
+    settle(ed)
+
+
+@test
+def a_reply_half_written_is_there_when_its_card_comes_back(ed):
+    fresh(ed, 'Title', TEXT, *[f'Paragraph {n}' for n in range(150)], 'End', mode='edit')
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    ed.page.click('.wg-cc-reply-input')
+    ed.type('The one in the north, I think, which has the two floors and the garden behind it.')
+    settle(ed)
+    tall = ed.js("document.activeElement.clientHeight")
+    ed.press('Escape')
+    ed.caret('The', 0)
+    ed.js('void (wg.view.scroller.scrollTop = 1e6)')
+    settle(ed)
+    settle(ed)
+    eq(ed.js("document.querySelectorAll('.wg-comment-card').length"), 0)
+    ed.js('void (wg.view.scroller.scrollTop = 0)')
+    settle(ed)
+    settle(ed)
+    eq(ed.js(REPLY), 'The one in the north, I think, which has the two floors and the garden behind it.')
+    eq(ed.js("document.querySelector('.wg-cc-reply-input').clientHeight"), tall, 'all of it shows')
+    ed.page.click('.wg-cc-reply-send')
+    settle(ed)
+    eq(ed.js(REPLY), '')
+    thread(ed, 'true')
+    thread(ed, 'false')
+    eq(ed.js(REPLY), '', 'what was sent does not come back')
+
+
+@test
+def a_card_stays_while_a_reply_is_written_in_it_and_a_peer_resolves_the_comment(ed):
+    fresh(ed, 'Title', TEXT, 'End', mode='edit')
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    ed.page.click('.wg-cc-reply-input')
+    ed.type('Not so ')
+    thread(ed, 'true')
+    ed.type('fast')
+    eq(ed.js(REPLY), 'Not so fast')
+    ed.press('Mod+Enter')
+    ed.press('Escape')
+    settle(ed)
+    # An answer nobody can see is no answer.
+    eq(ed.js("[...document.querySelectorAll('.wg-cc-reply .wg-cc-body')].map((e) => e.textContent)"), ['Not so fast'])
+    # Without one the card goes once its writer has left it, and the words wait.
+    ed.page.click('.wg-cc-reply-input')
+    ed.type('And')
+    thread(ed, 'true')
+    ed.press('Escape')
+    settle(ed)
+    eq(ed.js("document.querySelectorAll('.wg-comment-card').length"), 0)
+    thread(ed, 'false')
+    eq(ed.js(REPLY), 'And')
+
+
+@test
+def a_comment_is_kept_when_a_peer_takes_its_words_away_while_it_is_written(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0')
+    bob = '[data-client=bob]'
+    r = leaf(p, 'bob', 'Each ')
+    at = r['text'].index('hub')
+    place(p, 'bob', 'Each ', at, at + 3)
+    p.click(f'{bob} .wg-comment-btn')
+    ed.type('What is a hub?')
+    p.evaluate("(a) => wgc.clients.get('alice').view.applyUntracked((e) => e.applyEdit(a - 1, a + 4, '', 1, 0, 0))", r['start'] + at)
+    p.wait_for_function("(() => { const { pending } = wgc.clients.get('bob').comments; return pending.from === pending.to; })()")
+    ed.press('Mod+Enter')
+    field = f"document.querySelector('{bob} .wg-cc-new')?.value"
+    note = f"document.querySelector('{bob} .wg-comment-composer [role=alert]')?.textContent"
+    eq(p.evaluate(field), 'What is a hub?')
+    assert 'gone' in (p.evaluate(note) or ''), 'it says why'
+    # It goes on whatever its writer picks next.
+    ed.press('Escape')
+    place(p, 'bob', 'Each ', 4, 4)
+    ed.type(' new')
+    place(p, 'bob', 'Each ', 0, 4)
+    p.click(f'{bob} .wg-comment-btn')
+    eq([p.evaluate(field), p.evaluate(note)], ['What is a hub?', ''])
+    ed.press('Mod+Enter')
+    p.wait_for_selector(f'{bob} .wg-comment-card:not(.wg-comment-composer)')
+    eq(p.evaluate(f"[...document.querySelectorAll('{bob} .wg-comment-card')].map((c) => [c.querySelector('.wg-cc-quote').textContent, c.querySelector('.wg-cc-body').textContent])"), [['Each', 'What is a hub?']])
+
+
+@test
+def a_comment_half_written_outlasts_a_lock(ed):
+    fresh(ed, 'Title', TEXT, 'End', mode='edit')
+    pick(ed, 'The', 'Berlin')
+    ed.page.click('#comment-btn')
+    ed.type('Which one?')
+    ed.js('void wg.view.setReadOnly(true)')
+    settle(ed)
+    ed.js('void wg.view.setReadOnly(false)')
+    pick(ed, 'The', 'Berlin')
+    ed.page.click('#comment-btn')
+    eq(ed.js("document.querySelector('.wg-cc-new').value"), 'Which one?')
+
+
+@test
+def the_comment_button_is_off_where_there_is_no_text_to_comment_on(ed):
+    fresh(ed, 'Title', '![cat](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)', 'End', mode='edit')
+    pick(ed, 'End', 'End')
+    eq(ed.js("document.querySelector('#comment-btn').disabled"), False)
+    ed.js("(() => { const r = wg.view.leaves[1]; wg.view.setSelection(r.start, r.start + r.len); })()")
+    settle(ed)
+    eq(ed.js("[document.querySelector('#comment-btn').disabled, wg.comments.beginComment()]"), [True, False])
+
+
 if __name__ == '__main__':
     run()

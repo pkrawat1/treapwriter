@@ -191,6 +191,7 @@ export const PHRASES = {
   'comments.comment': 'Comment',
   'comments.cancel': 'Cancel',
   'comments.you': 'You',
+  'comments.wordsGone': 'The text this comment was on is gone. Select other text and press Comment.',
 
   'suggest.label': 'Suggestions',
   'suggest.menu': 'Suggestions (Alt+F12 goes to the card of the one at the caret)',

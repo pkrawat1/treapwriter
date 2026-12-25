@@ -2,6 +2,8 @@
 highlight and margin card, focusing either from the other, replies, resolve,
 delete as one undo step, overlap, layout through edits and virtualization,
 copy and paste not carrying ids, and two editors syncing threads."""
+import json
+
 from harness import test, eq, run, BASE, MOD
 
 
@@ -515,6 +517,46 @@ def offline_comment_arrives_on_reconnect_and_delete_syncs(ed):
     wait_converged(page)
     page.wait_for_function(f"document.querySelectorAll('{sec('alice')} .wg-comment-card').length === 0", timeout=5000)
     eq(page.evaluate(f"document.querySelectorAll('{sec('alice')} .wg-comment-on').length"), 0)
+
+
+
+THREADS = """(who) => {
+  const { comments, view } = wgc.clients.get(who);
+  comments.refresh();
+  return [...comments.anchors.values()].map((a) => [comments.store.get(a.id)?.text, a.quote]).sort();
+}"""
+
+
+def says(page, who, prefix, word, text):
+    r = leaf(page, who, prefix)
+    at = page.evaluate("(a) => wgc.clients.get(a.who).view.leaves.find((r) => r.text.includes(a.prefix)).text.indexOf(a.word)", {'who': who, 'prefix': prefix, 'word': word})
+    page.evaluate("(a) => void wgc.clients.get(a.who).comments.addComment(a.text, a.from, a.to)", {'who': who, 'text': text, 'from': r['start'] + at, 'to': r['start'] + at + len(word)})
+
+
+@test
+def two_comments_made_on_the_same_words_at_once_both_stay(ed):
+    page = ed.page
+    for away in ('alice', 'bob'):
+        open_collab(page, ed.backend)
+        word = page.evaluate("wgc.clients.get('alice').view.leaves.find((r) => r.text.includes('Each ')).text.split(' ').slice(0, 3)")
+        page.evaluate(f"wgc.setOffline('{away}', true)")
+        says(page, 'alice', 'Each ', ' '.join(word[:2]), 'from Alice')
+        says(page, 'bob', 'Each ', ' '.join(word[1:]), 'from Bob')
+        page.evaluate(f"wgc.setOffline('{away}', false)")
+        want = [['from Alice', ' '.join(word[:2])], ['from Bob', ' '.join(word[1:])]]
+        for who in ('alice', 'bob'):
+            try:
+                page.wait_for_function(f"JSON.stringify(({THREADS})('{who}')) === {json.dumps(json.dumps(want, separators=(',', ':')))}", timeout=4000)
+            except Exception:
+                eq(page.evaluate(THREADS, who), want, f'{who}, with {away} away')
+        wait_converged(page)
+        # One that is deleted after all goes, and the other one stays.
+        page.evaluate("(() => { const { comments } = wgc.clients.get('bob'); comments.remove([...comments.anchors.keys()].find((id) => comments.store.get(id).text === 'from Bob')); })()")
+        page.wait_for_function(f"({THREADS})('alice').length === 1", timeout=4000)
+        wait_converged(page)
+        page.wait_for_timeout(200)
+        for who in ('alice', 'bob'):
+            eq(page.evaluate(THREADS, who), want[:1], who)
 
 
 if __name__ == '__main__':
