@@ -1098,15 +1098,26 @@ impl ChangeSet {
     /// `swap.mid` stays with the first. The flag says whether the change's
     /// own deleted or inserted text now runs in another order.
     pub fn over_swap(&self, swap: Swap) -> (ChangeSet, Swap, bool) {
+        self.over_swap_joining(swap, [0, 1, 3])
+    }
+
+    /// [`ChangeSet::over_swap`] where inserts at `swap.from`, `swap.mid` and
+    /// `swap.to` go with the parts `joins` of the document: 0 is before both
+    /// stretches, 1 and 2 are the stretches as they come before the swap, and 3 is
+    /// behind both.
+    pub(crate) fn over_swap_joining(&self, swap: Swap, joins: [usize; 3]) -> (ChangeSet, Swap, bool) {
         let ends = [swap.from, swap.mid, swap.to, usize::MAX];
         let mut parts: [Vec<Tok>; 4] = Default::default();
         let mut at = 0usize;
         for t in flatten(self, TokOrder::InsFirst) {
             if let Tok::Ins { .. } = t {
                 let part = match at {
-                    p if p <= swap.from => 0,
-                    p if p <= swap.mid => 1,
+                    p if p < swap.from => 0,
+                    p if p == swap.from => joins[0],
+                    p if p < swap.mid => 1,
+                    p if p == swap.mid => joins[1],
                     p if p < swap.to => 2,
+                    p if p == swap.to => joins[2],
                     _ => 3,
                 };
                 parts[part].push(t);
@@ -1801,7 +1812,7 @@ impl Serialize for ChangeSet {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let sent = |n: &Named| match n.by {
             By::Sent(step) => Some((step, *n)),
-            By::Own(_) | By::Nobody => None,
+            By::Own(_) | By::Nobody | By::Along(_) => None,
         };
         let (back, also) = (&self.names.back, &self.names.also);
         let stood = self.names.stood.iter().filter_map(|n| match n.by {

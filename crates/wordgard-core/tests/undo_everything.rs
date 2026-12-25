@@ -447,6 +447,21 @@ fn a_deleted_letter_that_a_merge_moved_is_no_place_to_go_by() {
     there_and_back(true, &rounds, &[false], false).unwrap();
 }
 
+/// The second person's merge moves a paragraph that the first one's edits then
+/// join to the one next to it. Only its open token is left to move, and an undo
+/// that took that along left the redo nothing to delete the letter from.
+#[test]
+fn a_paragraph_a_peer_joined_to_its_neighbour_is_not_moved_by_half() {
+    let delete = |a, b| (Edit::Delete(a, b), false);
+    let merge = |rows, cols| (Edit::Merge(rows, cols), false);
+    let rounds = [
+        [delete(39892, 0), merge([32768, 0], [21846, 21846])],
+        [delete(0, 0), delete(0, 39892)],
+        [merge([0, 32768], [0, 43691]), delete(30248, 30248)],
+    ];
+    letters_there_and_back(&rounds, &[true, false, false, true, true], false).unwrap();
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(

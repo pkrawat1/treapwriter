@@ -22,7 +22,7 @@
 //! stays on the stack without any, and a press passes it by unless
 //! `Editor::has_more` says there is something left to do after all.
 //!
-//! Six things the mapping alone gets wrong:
+//! Seven things the mapping alone gets wrong:
 //!
 //! - Text a peer deleted too. The entry of whoever deleted it second still
 //!   puts it back, and so does the first one's. Both know it by the same names
@@ -34,6 +34,9 @@
 //!   place and re-inserts it in the old one, and a peer who deleted it from
 //!   the new place meant the text. The half that re-inserts it loses what
 //!   the other half no longer finds (see [`Moved`]).
+//! - Text a peer's op moved. An entry about it goes along (see
+//!   [`crate::moves`]), unless it moves text itself: of two moves of one text
+//!   the later one stands, and the entry of the other has none of it left.
 //! - The place of an entry that re-inserts text where a peer deleted what was
 //!   next to it. Both ends of the peer's delete are then one position, and
 //!   when the peer's text comes back there, nothing in the two steps says
@@ -55,10 +58,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::block::attr;
-use crate::change::{ChangeSet, Section, Source, Swap};
+use crate::change::{depth_step, ChangeSet, Section, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
+use crate::moves::{self, outside, Move, Part};
 use crate::names::{self, By, Named, Rename};
 use crate::passing::{glide, past_style, Passing};
 use crate::past::push_range;
@@ -87,6 +91,9 @@ struct Group {
     id: u64,
     steps: Vec<Entry>,
     of: Edit,
+    /// The number after those of the steps that made the edit last. They are not
+    /// `of` once it was undone and redone.
+    until: u64,
 }
 
 /// The steps that made an edit, by the numbers this client keeps for its own
@@ -106,6 +113,11 @@ pub struct Entry {
     /// Whether it only puts back a style of text the `Replace` replayed right
     /// before it puts back.
     pub restores: bool,
+    /// Whether it only takes that off again, right before the `Replace` that
+    /// deletes the text.
+    pub strips: bool,
+    /// The move ([`Moved::id`]) that it only gives the text of the look it had.
+    pub look: Option<u64>,
     /// Whether a repair made the text it is about, so that no text in it is part
     /// of what the user did.
     pub repair: bool,
@@ -115,6 +127,13 @@ pub struct Entry {
     pub takes_back: Option<(u64, u64)>,
 }
 
+/// What [`Entry`] says of a step that is only about what text looked like.
+pub struct OnLook {
+    restores: bool,
+    strips: bool,
+    look: Option<u64>,
+}
+
 impl Entry {
     pub fn new(step: Step, link: Option<u64>, moved: Vec<Moved>) -> Self {
         Entry {
@@ -122,9 +141,21 @@ impl Entry {
             link,
             moved,
             restores: false,
+            strips: false,
+            look: None,
             repair: false,
             takes_back: None,
         }
+    }
+
+    /// This entry, for the way back over `other`.
+    pub fn back_over(self, other: &OnLook) -> Self {
+        let OnLook { restores, strips, look } = *other;
+        Entry { restores: strips, strips: restores, look, ..self }
+    }
+
+    pub fn on_look(&self) -> OnLook {
+        OnLook { restores: self.restores, strips: self.strips, look: self.look }
     }
 
     /// This entry, for the step of a repair if `repair`.
@@ -435,6 +466,7 @@ impl History {
         let into = self.undo.last_mut().unwrap();
         into.steps.extend(top.steps);
         top.of.iter().for_each(|r| push_range(&mut into.of, r.0, r.1));
+        into.until = into.until.max(top.until);
     }
 
     /// A new local edit drops what could be redone, unless the edit is
@@ -492,7 +524,8 @@ impl History {
     fn push_new(&mut self, steps: Vec<Entry>, of: Edit) {
         let id = self.next_id;
         self.next_id += 1;
-        self.undo.push(Group { id, steps, of });
+        let until = of.iter().map(|r| r.1).max().unwrap_or_default();
+        self.undo.push(Group { id, steps, of, until });
         self.trim();
     }
 
@@ -575,6 +608,10 @@ impl History {
             for step in steps.filter(|s| s.link == Some(*link)) {
                 step.moved.push(half.clone());
             }
+        }
+        let looks = self.pending.iter_mut().flatten().rev();
+        for look in looks.take_while(|e| !e.step.is_replace()) {
+            look.look = Some(id);
         }
         halves
     }
@@ -665,7 +702,7 @@ impl History {
         };
         let unsent = |g: &Group| {
             g.steps.iter().any(|e| e.link.is_some_and(|l| l >= first))
-                || (g.of.iter().any(|&(_, to)| to > first_id) && g.steps.iter().any(of_format))
+                || (g.until > first_id && g.steps.iter().any(of_format))
         };
         self.answers
             .iter()
@@ -723,21 +760,22 @@ impl History {
 
     /// Push an already-assembled group of steps as one top-level undo entry
     /// (used by `Editor::redo` when replaying a whole batched group forward).
-    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Entry>, of: Edit) {
+    /// `until` is the number after those of the steps that did.
+    pub fn push_undo_group(&mut self, id: u64, steps: Vec<Entry>, of: Edit, until: u64) {
         self.generation += 1;
         if steps.is_empty() {
             self.settled.push(of.clone());
         }
-        self.undo.push(Group { id, steps, of });
+        self.undo.push(Group { id, steps, of, until });
         self.trim();
     }
 
     /// Put an entry for `of` without steps on the stack that `replayed` adds to,
     /// for [`History::add_to_top`] to fill.
-    pub fn push_empty(&mut self, id: u64, of: Edit, replayed: Replayed) {
+    pub fn push_empty(&mut self, id: u64, of: Edit, until: u64, replayed: Replayed) {
         self.generation += 1;
         self.settled.retain(|e| *e != of);
-        let group = Group { id, steps: Vec::new(), of };
+        let group = Group { id, steps: Vec::new(), of, until };
         match replayed {
             Replayed::Undo => self.redo.push(group),
             Replayed::Redo => self.undo.push(group),
@@ -766,7 +804,7 @@ impl History {
         if steps.is_empty() {
             self.settled.push(of.clone());
         }
-        self.redo.push(Group { id, steps, of });
+        self.redo.push(Group { id, steps, of, until: 0 });
     }
 
     /// Add to the entry on top of the redo stack, or of the undo stack for a
@@ -876,12 +914,26 @@ impl History {
         self.carry_over(remote.to_vec(), lost);
     }
 
+    /// [`History::rebase_over_lost`] for a batch that moves text.
+    pub(crate) fn rebase_over_moving(&mut self, steps: Vec<Step>, lost: LostTo, renames: &[Rename]) {
+        self.rename(renames);
+        self.generation += 1;
+        self.unsettled = true;
+        let mut carried = Carried { steps, dead: self.dead.clone(), lost };
+        let mut redo = carried.clone();
+        self.settled.extend(redo.under_stack(&mut self.redo, Replay::FrontToBack));
+        if let Some(buf) = self.pending.take() {
+            self.pending = Some(carried.under(buf, Replay::BackToFront));
+        }
+        self.settled.extend(carried.under_stack(&mut self.undo, Replay::BackToFront));
+    }
+
     /// A peer set the attribute `key` of the block at `open` to `value` under the
     /// unconfirmed steps of ours that set it too, the first of which has the own
     /// number `first_id` or a later one. So `value` is what it goes back to with
     /// all of those undone, which the batch as it applies here does not show.
     pub fn stood_under(&mut self, open: usize, key: &str, value: Option<&String>, first_id: u64) {
-        let unsent = self.undo.iter_mut().rev().take_while(|g| g.of.iter().any(|r| r.1 > first_id));
+        let unsent = self.undo.iter_mut().rev().take_while(|g| g.until > first_id);
         let groups = self.pending.iter_mut().chain(unsent.map(|g| &mut g.steps));
         let mut open = open;
         let mut first = None;
@@ -1143,6 +1195,95 @@ fn after_cuts(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
     left.filter(|r| r.0 < r.1).collect()
 }
 
+/// A batch that moves text, on the way down a stack.
+#[derive(Clone)]
+struct Carried<'a> {
+    steps: Vec<Step>,
+    dead: Arc<Dead>,
+    lost: LostTo<'a>,
+}
+
+impl Carried<'_> {
+    /// Returns the edits of the groups of which nothing is left.
+    fn under_stack(&mut self, stack: &mut Vec<Group>, replay: Replay) -> Vec<Edit> {
+        let mut none_left = Vec::new();
+        for group in stack.iter_mut().rev().filter(|g| !g.steps.is_empty()) {
+            group.steps = self.under(std::mem::take(&mut group.steps), replay);
+            if group.steps.is_empty() {
+                none_left.push(group.of.clone());
+            }
+        }
+        stack.retain(|g| !g.of.is_empty() || !g.steps.is_empty());
+        none_left
+    }
+
+    /// One group after the batch, which is then the batch under the group.
+    fn under(&mut self, group: Vec<Entry>, replay: Replay) -> Vec<Entry> {
+        let mut entries = group;
+        // Of text that both moved the entry has to lose what the peer took, as
+        // it does over a delete. And the steps say more than a move does: which
+        // cell the text went to, so that it goes along when an undo of ours puts
+        // that cell back.
+        let own = entries.iter().any(|e| !e.moved.is_empty());
+        let runs = if own { Vec::new() } else { moves::runs(&self.steps) };
+        let in_turn = |i: usize| match replay {
+            Replay::BackToFront => &entries[entries.len() - 1 - i].step,
+            Replay::FrontToBack => &entries[i].step,
+        };
+        let along = !runs.is_empty() && moves::reach((0..entries.len()).map(in_turn), &self.steps, &runs);
+        let steps = std::mem::take(&mut self.steps);
+        let parts = moves::parts(steps, if along { &runs } else { &[] });
+        let mut parts = parts.into_iter().peekable();
+        // What the batch did to text of ours is told once.
+        let mut told = false;
+        while parts.peek().is_some() || !told {
+            let mut steps: Vec<Passing> = Vec::new();
+            while let Some(Part::Step(step)) = parts.next_if(|part| matches!(part, Part::Step(_))) {
+                steps.push(step.into());
+            }
+            if !steps.is_empty() || !told {
+                let mut over = Over { peers: steps, dead: self.dead.clone(), ..Over::default() };
+                let lost: LostTo = if told { &|_| None } else { self.lost };
+                entries = rebase_group(entries, &mut over, replay, lost);
+                self.steps.extend(over.peers.into_iter().map(Passing::into_step));
+                self.steps.extend(over.host);
+                told = true;
+            }
+            if let Some(Part::Move(moved)) = parts.next() {
+                let (under, below) = under_move(entries, moved, replay);
+                entries = under;
+                self.steps.extend(below.into_iter().flat_map(|moved| moved.steps()));
+            }
+        }
+        entries
+    }
+}
+
+/// `group` after `moved`, and that under the group.
+fn under_move(group: Vec<Entry>, moved: Move, replay: Replay) -> (Vec<Entry>, Option<Move>) {
+    let mut entries = group;
+    if replay == Replay::BackToFront {
+        entries.reverse();
+    }
+    let mut moved = Some(moved);
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(over) = &moved else {
+            out.push(entry);
+            continue;
+        };
+        let (steps, reordered, below) = over.over(&entry.step);
+        // Names of parts of its text by their place in it are off then.
+        let link = entry.link.filter(|_| !reordered);
+        out.extend(steps.into_iter().map(|step| Entry { step, link, takes_back: None, ..entry.clone() }));
+        moved = below;
+    }
+    if replay == Replay::BackToFront {
+        out.reverse();
+    }
+    (out, moved)
+}
+
 /// Which units of a text there are on the way down a stack, and where.
 struct Traced {
     /// `(unit, position, length)`, ascending.
@@ -1233,7 +1374,7 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
             let near = entries.iter_mut().rposition(|e| !glide(&mut e.step, &mut over.peers));
             let near = near.map_or(0, |i| i + 1);
             for e in &mut entries[near..] {
-                (e.restores, e.takes_back) = (false, None);
+                e.takes_back = None;
             }
             if near == 0 {
                 return entries;
@@ -1280,6 +1421,8 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
             let live = steps.into_iter().filter(|s| !s.is_empty());
             rebuilt.extend(live.map(|step| Entry {
                 restores: entry.restores,
+                strips: entry.strips,
+                look: entry.look,
                 ..Entry::from(step)
             }));
             continue;
@@ -1301,25 +1444,6 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
     rebuilt
 }
 
-/// What of a mark, kind or attribute step is not on `ranges` of the text.
-fn outside(step: &Step, ranges: &[(usize, usize)]) -> Vec<Step> {
-    let end = match step {
-        Step::Mark { to, .. } | Step::MarkAttr { to, .. } => *to,
-        Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => open_pos + 1,
-        Step::Replace(_) => return vec![step.clone()],
-    };
-    let len = ranges.iter().map(|r| r.1).fold(end, usize::max);
-    let mut steps = vec![step.clone()];
-    for &(from, to) in ranges {
-        let there = " ".repeat(to - from);
-        let gone = Step::Replace(ChangeSet::replace(len, from, to, ""));
-        let back = Step::Replace(ChangeSet::replace(len - (to - from), from, from, &there));
-        let left = steps.iter().flat_map(|s| s.map(&gone, false));
-        steps = left.flat_map(|s| s.map(&back, false)).collect();
-    }
-    steps
-}
-
 /// The peer had set these styles before the text came back, so the entries
 /// below are over a doc that has them.
 fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
@@ -1337,6 +1461,12 @@ fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, rep
         });
         over.host.push(step);
     }
+}
+
+/// Whether `entry` is only about what text looked like that the group it is in puts
+/// back or moves.
+pub(crate) fn is_look(entry: &Entry) -> bool {
+    entry.restores || entry.strips || entry.look.is_some()
 }
 
 /// Whether `step` sets how many rows or columns a cell spans.
@@ -1482,6 +1612,8 @@ fn rebase_text(
         link: link.filter(|_| !lost.rewritten),
         moved,
         restores: false,
+        strips: false,
+        look: None,
         repair,
         takes_back: None,
     }
@@ -1501,12 +1633,17 @@ fn less_moved(moved: &mut Vec<Moved>, cs: &ChangeSet, other: &ChangeSet, gone: &
 }
 
 /// Take the block tokens out of `entries`, a group in replay order, that have
-/// no partner in it, once it puts in or takes out more opens than closes.
+/// no partner in it, once it puts in or takes out more opens than closes, or
+/// moves a token without its partner (see [`odd_in_moves`]).
 /// Where another edit took one half of a block the group made, the other half
 /// belongs to the block it was joined to, and no repair afterwards could tell
 /// it from a token of that block. What the group no longer does goes on top of
 /// `over`.
 fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
+    let of_moves = odd_in_moves(entries);
+    if !of_moves.is_empty() {
+        leave_out(entries, of_moves, Vec::new(), over, replay);
+    }
     let texts = entries.iter().filter_map(|e| text_change(&e.step));
     if texts.clone().map(ChangeSet::depth_change).sum::<isize>() == 0 {
         return;
@@ -1523,10 +1660,9 @@ fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
         let back = names::slice(&whole.names.back, from, to);
         !back.iter().any(|n| over.dead.has(n))
     });
-    let mut leaving = deleted_places(&whole, &not_deleted);
+    let leaving = deleted_places(&whole, &not_deleted);
     let mut coming = inserted_units(&whole, &not_inserted);
 
-    // By entry: which units of its inserted and its deleted text stay out.
     let mut cuts = vec![(Ranges::new(), Ranges::new()); entries.len()];
     for (entry, cuts) in entries.iter().zip(&mut cuts).rev() {
         if let Step::Replace(cs) = &entry.step {
@@ -1543,7 +1679,56 @@ fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
         }
         cuts.0.sort_unstable();
     }
+    leave_out(entries, cuts, leaving, over, replay);
+}
 
+/// By entry, which units of its inserted and of its deleted text stay out.
+type Cuts = Vec<(Ranges, Ranges)>;
+
+/// The block tokens of a text that `entries` move of which the partner does not
+/// move along any more, in the half that takes the text out and the half that
+/// puts it in. Empty if there are none.
+///
+/// Whole blocks are moved. Once a peer has joined one of them to what is next to
+/// it, its open token belongs to a block that is not moved, and taken elsewhere
+/// it would leave that one without.
+fn odd_in_moves(entries: &[Entry]) -> Cuts {
+    let mut tokens: Vec<(u64, usize, isize)> = Vec::new();
+    for entry in entries.iter().filter(|e| !e.moved.is_empty()) {
+        let Some(cs) = text_change(&entry.step) else { continue };
+        let text = if inserts(cs) { cs.inserted_text() } else { cs.invert().inserted_text() };
+        for m in &entry.moved {
+            let of_move = text.iter().skip(m.at).take(m.len).enumerate();
+            let ways = of_move.map(|(i, &u)| (i, char::from_u32(u as u32).map_or(0, depth_step)));
+            tokens.extend(ways.filter(|w| w.1 != 0).map(|(i, way)| (m.id, m.unit + i, way)));
+        }
+    }
+    tokens.sort_unstable();
+    tokens.dedup();
+    let mut odd: Vec<(u64, usize, isize)> = Vec::new();
+    for token in tokens {
+        match odd.last() {
+            Some(last) if (last.0, last.2, token.2) == (token.0, 1, -1) => drop(odd.pop()),
+            _ => odd.push(token),
+        }
+    }
+    if odd.is_empty() {
+        return Cuts::new();
+    }
+    let units: Units = odd.into_iter().map(|(id, unit, _)| (id, unit, unit + 1)).collect();
+    let cuts = entries.iter().map(|e| {
+        let there = places(&e.moved, &units);
+        match text_change(&e.step) {
+            Some(cs) if inserts(cs) => (there, Ranges::new()),
+            _ => (Ranges::new(), there),
+        }
+    });
+    cuts.collect()
+}
+
+/// Leave `cuts` out of `entries`, a group in replay order, and with them the
+/// tokens `leaving` of the document ahead of it, which the group deletes.
+fn leave_out(entries: &mut Vec<Entry>, cuts: Cuts, mut leaving: Vec<usize>, over: &mut Over, replay: Replay) {
     // From what an entry used to leave to what it leaves now.
     let mut rest: Vec<Step> = Vec::new();
     let mut evened = Vec::with_capacity(entries.len());
@@ -1627,7 +1812,7 @@ fn rebase_topdown(
     let mut rebuilt: Vec<Group> = Vec::with_capacity(old.len());
     // Walk top (over the current doc) to bottom, group by group, so `over`
     // carries down past everything already unwound above each group.
-    for Group { id, steps, of } in old.into_iter().rev() {
+    for Group { id, steps, of, until } in old.into_iter().rev() {
         let was_full = !steps.is_empty();
         over.enter(id);
         let steps = rebase_group(steps, &mut over, replay, lost);
@@ -1635,7 +1820,7 @@ fn rebase_topdown(
             none_left.push(of.clone());
         }
         if !of.is_empty() || !steps.is_empty() {
-            rebuilt.push(Group { id, steps, of });
+            rebuilt.push(Group { id, steps, of, until });
         }
     }
     rebuilt.reverse();

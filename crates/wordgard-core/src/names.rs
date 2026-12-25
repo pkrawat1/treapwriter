@@ -29,7 +29,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The delete that took a text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum By {
     /// The step with this number at the server.
     Sent(u64),
@@ -39,6 +39,10 @@ pub enum By {
     /// Only of a [`Stood`]: the unit before is still there, and whoever put
     /// the text in wrote that unit too. Never sent.
     Nobody,
+    /// Nothing did. Text this client put in and has yet to send goes along with
+    /// what a peer's batch moves, and this is what the two halves of that move
+    /// call it here. Never sent.
+    Along(u64),
 }
 
 /// Units `at..at + len` of a step's inserted or deleted text, every section's

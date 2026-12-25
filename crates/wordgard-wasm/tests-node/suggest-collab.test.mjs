@@ -564,6 +564,36 @@ test('undoing the line break in front of an image leaves what others did with th
   }
 });
 
+// The redo is an edit of its own at the server, and it is under that one that
+// the other's size comes in.
+test('an image resized at once with a redo of another resize has a card for the size that is left as they undo', () => {
+  const image = (e) => leaves(e).find((r) => r.atom);
+  for (const order of [[0, 1], [1, 0]]) {
+    for (const who of [[0], [1], [0, 1], [1, 0]]) {
+      const label = `sent ${order}, undone ${who}`;
+      const net = peers(`one two\n${IMAGE}`, 2, looks);
+      const before = net.sync('loaded');
+      changeImage(sug(net.es[0], 1), image(net.es[0]), { width: 120 });
+      net.sync(label);
+      net.es[0].undo();
+      net.sync(label);
+      net.es[0].redo();
+      changeImage(sug(net.es[1], 2), image(net.es[1]), { width: 80 });
+      net.sync(label, order);
+      for (const i of who) {
+        net.es[i].undo();
+        net.sync(label, order);
+      }
+      const e = net.es[0];
+      const said = [...summarize(scanSuggestions(e), e).values()].filter((s) => s.formats.length);
+      assert.equal(said.length, who.length < 2 ? 1 : 0, label);
+      if (who.length < 2) assert.match(image(e).text, new RegExp(` =${said[0].formats[0].now.split(':')[0]}\\)$`), label);
+      rejectAll(edit(e, 9));
+      assert.deepEqual(net.sync(label, order), before, label);
+    }
+  }
+});
+
 // Both sizes stay in the text, but one record wins, and its author is the one
 // who undoes.
 test('an image that several people resized at once has a card for the size that is left as they undo', () => {

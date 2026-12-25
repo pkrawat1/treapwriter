@@ -290,14 +290,55 @@ pub(super) enum Rec<'a> {
 /// attributes, all relative to the fragment start.
 pub(super) struct Fragment {
     text: String,
-    len: usize,
+    pub(super) len: usize,
     spans: Vec<(usize, AuthorId)>,
-    bits: Vec<(u8, Vec<(usize, bool)>)>,
-    attrs: Vec<(String, AttrRuns)>,
-    blocks: Vec<(usize, BlockKind, BlockAttrs)>,
+    pub(super) bits: Vec<(u8, Vec<(usize, bool)>)>,
+    pub(super) attrs: Vec<(String, AttrRuns)>,
+    pub(super) blocks: Vec<(usize, BlockKind, BlockAttrs)>,
 }
 
 type AttrRuns = Vec<(usize, Option<String>)>;
+
+impl Fragment {
+    /// On which units of `[from, to)` it had already what `style` sets.
+    pub(super) fn had(&self, style: &Step, from: usize, to: usize) -> Ranges {
+        fn like<T>(runs: Option<&Vec<(usize, T)>>, is: impl Fn(&T) -> bool, unset: bool, len: usize) -> Ranges {
+            let Some(runs) = runs else {
+                return if unset { vec![(0, len)] } else { Ranges::new() };
+            };
+            let mut at = 0usize;
+            let mut out = Ranges::new();
+            for (n, value) in runs {
+                if is(value) {
+                    out.push((at, at + n));
+                }
+                at += n;
+            }
+            out
+        }
+        let all: Ranges = match style {
+            Step::Mark { mark, on, .. } => {
+                let runs = self.bits.iter().find(|b| b.0 == *mark).map(|b| &b.1);
+                like(runs, |is| is == on, !on, self.len)
+            }
+            Step::MarkAttr { key, value, .. } => {
+                let runs = self.attrs.iter().find(|a| a.0 == *key).map(|a| &a.1);
+                like(runs, |is| is == value, value.is_none(), self.len)
+            }
+            Step::Block { kind, .. } => {
+                let blocks = self.blocks.iter().filter(|b| b.1 == *kind);
+                blocks.map(|b| (b.0, b.0 + 1)).collect()
+            }
+            Step::BlockAttr { key, value, .. } => {
+                let blocks = self.blocks.iter().filter(|b| b.2.get(key).map(|v| &**v) == value.as_deref());
+                blocks.map(|b| (b.0, b.0 + 1)).collect()
+            }
+            Step::Replace(_) => Ranges::new(),
+        };
+        let part = |r: (usize, usize)| (r.0.max(from), r.1.min(to));
+        all.into_iter().map(part).filter(|r| r.0 < r.1).collect()
+    }
+}
 
 /// `n` empty cells, each `CELL > PARAGRAPH`. CELL opens sit every 4 units.
 fn cell_skeleton(n: usize) -> String {
@@ -731,10 +772,13 @@ impl Editor {
     ) {
         let put = self.collab.next_replace_serial();
         self.history.put_back_in(Some((taken, from, frag.len)));
+        let step = self.collab.next_step();
         self.put_fragment_over(at, at, frag, author, time);
+        self.collab.note_edits();
+        self.collab.note_looks(step, self.collab.next_step());
         self.history.put_back_in(None);
         let names = self.collab.name_moved(taken, from, put);
-        self.history.dead().came_back(&names);
+        self.history.dead().went_to(&names, at);
         for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
             self.collab.note_moved(serial, half);
         }

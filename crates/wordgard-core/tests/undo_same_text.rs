@@ -670,6 +670,23 @@ fn any_two_merges_come_undone_and_redone() {
     }
 }
 
+/// One merges the cells of A and B, the other those of B and C. B went from the
+/// cell it shared with A to the one it shares with C, and back with the undo.
+#[test]
+fn an_undone_merge_leaves_the_letters_of_an_overlapping_one_together() {
+    let mut room = Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
+    room.on_tables(|e, t, who, i| {
+        let (top, left, bottom, right) = [(0, 0, 0, 1), (0, 1, 0, 2)][i];
+        e.table_merge_cells(t, top, left, bottom, right, who, 2.0)
+    });
+    room.settle(&[0, 1]);
+    room.undo(0);
+    let rows = cells(&room.people[0]);
+    // The row may have an empty cell too many, but none of its text elsewhere.
+    let letters: Vec<Vec<&str>> = rows.iter().map(|r| r.split_whitespace().collect()).collect();
+    assert_eq!(letters, [vec!["A", "BC"], vec!["D", "E", "F"]], "{}", room.doc());
+}
+
 /// Every merge beside a delete of the text of some of the cells.
 #[test]
 fn a_merge_beside_a_delete_in_its_cells_comes_undone_and_redone() {

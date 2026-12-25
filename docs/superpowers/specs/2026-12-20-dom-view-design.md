@@ -189,7 +189,9 @@ delete that took it and its place in that delete, and steps that bring text
 back carry the names. A delete that was undone before the peer's arrived came
 to nothing, so the text stays deleted until the peer undoes theirs. A redo is
 a new delete of whoever redid it. Texts from one place go back in the order
-they had, whichever comes first.
+they had, whichever comes first. For that a client remembers the last 1,024
+deleted texts, and longest its own and those right beside them, as they are what
+its undo puts in order.
 
 What the page holds follows from which edits stand, not from the order they were
 undone in: with every edit undone it is the page people started from, and with
@@ -233,9 +235,14 @@ counts is a source that was a whole line, here or in the server's text.
 Text an op moves (the cells of a merge, a tall cell whose first row is deleted)
 is one insert and one delete to the core, which remembers that they belong
 together. When a peer has moved or deleted the same text first, the later move
-takes that over instead of putting in a second copy. Two people who restore
-the same copy of a lost document at once end up with it once; different copies
-come one after the other.
+takes that over instead of putting in a second copy. What others did to the text
+goes where it goes: an undo, an edit that is not sent yet and a caret. An undo of
+the move keeps what was set on the text since, such as a comment or bold. Past
+some 180 cells in one merge that would take too long, and undos, unsent edits and
+carets stay where the text was. An entry that itself moves text, as the undo of a
+merge, does not go along with a peer's move of the same text. Two people who
+restore the same copy of a lost document at once end up with it once; different
+copies come one after the other.
 
 A client that comes back to wordgard-server says how much of the log it has,
 and the digest of that much. A server whose log lost its end in a crash soon

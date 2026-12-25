@@ -131,6 +131,10 @@ impl Step {
         }
     }
 
+    pub fn is_replace(&self) -> bool {
+        matches!(self, Step::Replace(_))
+    }
+
     /// Map `self` to apply after `over` (both over the same base). Returns a
     /// *list* because a `Mark` over a `Replace` can split around foreign
     /// insertions. `before` is the insertion tie-break for `Replace`/`Replace`

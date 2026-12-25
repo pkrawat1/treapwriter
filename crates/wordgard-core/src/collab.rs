@@ -16,6 +16,7 @@ use crate::rebase::{rebase_unconfirmed, text_change, Moved, Rebased};
 use crate::step::Step;
 use crate::typed::{self, Joined};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Stretches of own numbers kept with what the server called them.
@@ -61,6 +62,8 @@ struct Known {
     role: Arc<Role>,
     /// The version it was made at.
     knew: u64,
+    /// See [`crate::rebase::Origin`].
+    look: bool,
 }
 
 /// Per-client collaboration state (held inside the `Editor`).
@@ -167,7 +170,7 @@ impl CollabClient {
     pub(crate) fn note(&mut self, role: &Arc<Role>) {
         let next = self.next_id();
         let knew = self.version;
-        let new = (self.next_id..next).map(|id| Known { ids: (id, id + 1), role: role.clone(), knew });
+        let new = (self.next_id..next).map(|id| Known { ids: (id, id + 1), role: role.clone(), knew, look: false });
         self.roles.extend(new);
         self.next_id = next;
     }
@@ -180,6 +183,31 @@ impl CollabClient {
     /// The role of the step with number `step` (see [`CollabClient::next_step`]).
     pub(crate) fn role_of(&self, step: u64) -> Option<&Arc<Role>> {
         self.roles.get(step.checked_sub(self.gone)? as usize).map(|r| &r.role)
+    }
+
+    /// The styles set with the numbers `[from, to)` give moved text back what it
+    /// looked like. They are looks (see [`crate::rebase::Origin`]), except for a
+    /// kind of style that this client has set itself and yet to send: it may be
+    /// that.
+    pub(crate) fn note_looks(&mut self, from: u64, to: u64) {
+        let [from, to] = [from, to].map(|n| n.saturating_sub(self.gone) as usize);
+        if from >= to {
+            return;
+        }
+        fn sets(step: &Step) -> Option<(u8, &str)> {
+            match step {
+                Step::Mark { mark, .. } => Some((*mark, "")),
+                Step::MarkAttr { key, .. } => Some((0, key)),
+                Step::Block { .. } => Some((1, "block")),
+                Step::BlockAttr { key, .. } => Some((2, key)),
+                Step::Replace(_) => None,
+            }
+        }
+        let before = self.unconfirmed.iter().zip(&self.roles).take(from);
+        let own: HashSet<_> = before.filter(|(_, known)| !known.look).filter_map(|(s, _)| sets(s)).collect();
+        for (s, known) in self.unconfirmed.iter().zip(&mut self.roles).take(to).skip(from) {
+            known.look = sets(s).is_some_and(|what| !own.contains(&what));
+        }
     }
 
     pub(crate) fn note_edits(&mut self) {
@@ -492,9 +520,9 @@ impl CollabClient {
         }
     }
 
-    /// Rebase the unconfirmed steps over a peer's batch, whose steps have their
+    /// Rebase the unconfirmed steps over a batch of `peer`, whose steps have their
     /// numbers. The result has everything but the unconfirmed steps.
-    pub fn rebase(&mut self, batch: &[Step], dead: &mut Dead) -> Rebased {
+    pub fn rebase(&mut self, batch: &[Step], peer: AuthorId, dead: &mut Dead) -> Rebased {
         let first = self.replaces_gone;
         let place = |serial: u64| (serial - first) as usize;
         let inverses: Vec<_> = self
@@ -511,13 +539,15 @@ impl CollabClient {
                 of_step.push(m);
             }
         }
+        let looks: Vec<bool> = self.roles.iter().map(|r| r.look).collect();
         let mut done = rebase_unconfirmed(
-            std::mem::take(&mut self.unconfirmed),
+            (std::mem::take(&mut self.unconfirmed), &looks),
             batch,
             first,
             &inverses,
             &mut moved,
             dead,
+            (self.author, peer),
         );
         let ours = std::mem::take(&mut done.ours);
         debug_assert_eq!(replaces(&ours), count);
@@ -532,7 +562,7 @@ impl CollabClient {
         // What could not be joined before a peer's batch cannot be after it.
         self.joined = if whole { ours.len() } else { 0 };
         self.unconfirmed = ours;
-        self.roles = done.origin.iter().map(|&i| self.roles[i].clone()).collect();
+        self.roles = done.origin.iter().map(|o| Known { look: o.look, ..self.roles[o.step].clone() }).collect();
         (self.counted, self.counted_replaces) = (0, 0);
         done
     }

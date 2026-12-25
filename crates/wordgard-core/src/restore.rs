@@ -18,6 +18,9 @@ const MAX_TEXT: usize = 1 << 18;
 const MAX_COMPARED: usize = 1 << 21;
 /// Most stretches of text moved to put one right.
 const MAX_MOVED: usize = 256;
+/// Most characters looked at to find them. In a line of one letter over and over,
+/// a stretch can start anywhere and goes on to the end.
+const MAX_LOOKED_AT: usize = 1 << 24;
 
 struct OwnSteps<'a> {
     collab: &'a CollabClient,
@@ -581,7 +584,7 @@ struct Run {
 }
 
 /// The letters of `now` that `then` has somewhere else, in the order of `now`.
-/// `None` if they are in too many pieces.
+/// `None` if they are in too many pieces, or take too long to find.
 fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
     let (old, new) = (glyphs(now), glyphs(then));
     let mut free: Vec<bool> = old.iter().map(|g| !is_token(g.1.c)).collect();
@@ -590,6 +593,7 @@ fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
         (free[i], wanted[j]) = (false, false);
     }
     let mut runs = Vec::new();
+    let mut looked_at = 0usize;
     let mut j = 0;
     while j < new.len() {
         // Most of a long text is where it was, or all of it where only formats
@@ -602,8 +606,22 @@ fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
             free.get(i) == Some(&true) && wanted.get(j) == Some(&true) && old[i].1 == new[j].1
         };
         let run = |i: usize| (0..).take_while(|n| same(i + n, j + n)).count();
-        let starts = (0..old.len()).filter(|&i| same(i, j));
-        let Some((n, i)) = starts.map(|i| (run(i), i)).max_by_key(|&(n, i)| (n, std::cmp::Reverse(i))) else {
+        looked_at += old.len();
+        let mut best: Option<(usize, usize)> = None;
+        for i in (0..old.len()).filter(|&i| same(i, j)) {
+            let n = run(i);
+            looked_at += n;
+            if looked_at > MAX_LOOKED_AT {
+                return None;
+            }
+            if best.map_or(true, |b| n > b.0) {
+                best = Some((n, i));
+            }
+        }
+        if looked_at > MAX_LOOKED_AT {
+            return None;
+        }
+        let Some((n, i)) = best else {
             j += 1;
             continue;
         };
@@ -761,4 +779,43 @@ fn in_common(a: &[(usize, Glyph)], b: &[(usize, Glyph)]) -> Vec<(usize, usize)> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runs(now: &str, then: &str) -> Option<Vec<(usize, usize, usize)>> {
+        let content = |text: &str| Content { text: text.encode_utf16().collect(), ..Content::default() };
+        let runs = moved_runs(&content(now), &content(then))?;
+        Some(runs.iter().map(|r| (r.from, r.to, r.len)).collect())
+    }
+
+    #[test]
+    fn a_long_text_that_changed_places_is_found() {
+        let mut seed = 1u32;
+        let mut text = |first: u8| -> String {
+            let mut letter = || {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(first + (seed >> 16) as u8 % 26)
+            };
+            (0..60_000).map(|_| letter()).collect()
+        };
+        let (one, other) = (text(b'a'), text(b'A'));
+        let n = one.len();
+        assert_eq!(runs(&[&*one, &other].concat(), &[&*other, &one].concat()), Some(vec![(0, n, n), (n, 0, n)]));
+    }
+
+    /// As long as an undo may compare. It took a minute, and four times as long
+    /// for a text twice as long.
+    #[test]
+    fn one_letter_over_and_over_is_not_compared_by_the_square() {
+        let line = "a".repeat(MAX_TEXT - 2);
+        let start = std::time::Instant::now();
+        assert_eq!(runs(&format!("x{line}y"), &format!("y{line}x")), None);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        let short = "a".repeat(3000);
+        let moved = runs(&format!("x{short}y"), &format!("y{short}x")).unwrap();
+        assert_eq!(moved, [(0, 3001, 1), (1, 1, 3000), (3001, 0, 1)]);
+    }
 }
