@@ -990,6 +990,9 @@ export class DomView {
       return;
     }
     const type = e.inputType;
+    // Committing a composition draws its block again, and the ranges the
+    // event names were taken in the nodes that went.
+    let named = true;
     if (this.composing) {
       // The composition's own input runs natively. Any other input means
       // the composition is over although no compositionend came: Chrome
@@ -1004,6 +1007,7 @@ export class DomView {
         return;
       }
       this._flushComposition();
+      named = false;
     } else if (type === 'insertCompositionText' || e.isComposing) {
       // Composition input the view is not tracking: no compositionstart
       // came for it, or the view ended its own tracking early. It is
@@ -1023,7 +1027,7 @@ export class DomView {
     let typed = false;
     if (type === 'insertText' || type === 'insertTranspose') {
       const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
-      const [a, b] = this._otherTarget(e) ?? [from, to];
+      const [a, b] = (named ? this._otherTarget(e) : null) ?? [from, to];
       const done = this._run((ctx) => insertText(ctx, a, b, text, this._marksArg(), this._attrsArg()));
       typed = done && text.length > 0 && type === 'insertText';
     } else if (type === 'insertReplacementText') {
