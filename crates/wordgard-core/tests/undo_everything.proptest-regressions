@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c3e3b828054fd73cf4d1305bdd8db6fbbae874c71df8bd2315a5e96fafa623ce # shrinks to rounds = [[(Delete(0, 39322), false), (Delete(26215, 4370), false)], [(Delete(0, 10923), true), (Delete(26215, 32768), true)], [(Delete(0, 13108), false), (Delete(0, 0), false)]], turns = [false], apart = true
+cc c81bc4ca4725537f15d208b8092b8bceebae4149658acca325e53f3452089e55 # shrinks to rounds = [[(Merge([0, 0], [0, 21846]), false), (Delete(0, 0), false)], [(Merge([32768, 0], [0, 0]), false), (Merge([32768, 0], [21846, 21846]), true)], [(Delete(31344, 31344), false), (Merge([0, 0], [21846, 0]), false)]], turns = [false], apart = false
+cc 59f9dcd45549e6ac4b6bde8b00737256009270777a31abd791106852886a2cc4 # shrinks to table = true, rounds = [[(Delete(28494, 28494), false), (Delete(28494, 0), false)], [(Merge([0, 0], [43691, 0]), false), (Merge([0, 0], [43691, 21846]), false)]], turns = [false], apart = true

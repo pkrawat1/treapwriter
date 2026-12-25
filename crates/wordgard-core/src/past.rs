@@ -332,9 +332,11 @@ impl<'a> Standing<'a> {
     }
 
     /// Whether it stood ahead of event `at` and does not now, or the other way
-    /// round, and what did that found nothing here to change.
+    /// round, and what did that found nothing here to change. The page is the
+    /// same with a settled one and without it, so that one never counts.
     fn changed_unseen(&self, id: StepId, at: usize) -> bool {
-        self.toggle(id, usize::MAX).is_some_and(|t| t.from >= at && !t.seen)
+        !self.settled(id)
+            && self.toggle(id, usize::MAX).is_some_and(|t| t.from >= at && !t.seen)
             && self.stood(id, at) != self.stood(id, usize::MAX)
     }
 
