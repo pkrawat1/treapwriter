@@ -57,7 +57,7 @@ use crate::past::push_range;
 use crate::rebase::{
     gone_with, inserted_places, insertion_point, inserts, meet, order_at, places, respace,
     same_rewrite, split_insert, styled, swallows, take_out, text_change, union, whole_if_spent,
-    Form, Lost, Moved, Ranges, Units,
+    without, Form, Lost, Moved, Ranges, Units,
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
 use crate::typed::Joined;
@@ -1094,34 +1094,16 @@ impl Over {
     fn absorbed(&mut self, cuts: &[(usize, usize)]) {
         let of_entries = self.older.iter_mut().map(|o| &mut o.1);
         for ranges in of_entries.chain([&mut self.stays]) {
-            *ranges = without(ranges, cuts);
+            *ranges = after_cuts(ranges, cuts);
         }
     }
 }
 
 /// `ranges` of a text once the parts `cuts` of it are gone.
-fn without(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
+fn after_cuts(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
     let gone = |upto: usize| cuts.iter().map(|c| c.1.min(upto).saturating_sub(c.0)).sum::<usize>();
     let left = ranges.iter().map(|r| (r.0 - gone(r.0), r.1 - gone(r.1)));
     left.filter(|r| r.0 < r.1).collect()
-}
-
-/// The parts of `ranges` that are not in `but`.
-fn except(ranges: &[(usize, usize)], but: &[(usize, usize)]) -> Ranges {
-    let mut out = Ranges::new();
-    for &(start, to) in ranges {
-        let mut from = start;
-        for &(a, b) in but.iter().filter(|b| b.1 > start && b.0 < to) {
-            if from < a {
-                out.push((from, a));
-            }
-            from = from.max(b);
-        }
-        if from < to {
-            out.push((from, to));
-        }
-    }
-    out
 }
 
 /// Which units of a text there are on the way down a stack, and where.
@@ -1413,7 +1395,7 @@ fn rebase_text(
             if !over.stays.is_empty() && !inside.is_empty() {
                 let shifted = |r: &(usize, usize)| (r.0.saturating_sub(put), r.1.saturating_sub(put));
                 let stays: Ranges = over.stays.iter().map(shifted).collect();
-                inside = except(&inside, &stays);
+                inside = without(&inside, &stays);
             }
             let cuts: Ranges = inside.iter().map(|r| (r.0 + put, r.1 + put)).collect();
             over.absorbed(&cuts);
