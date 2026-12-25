@@ -62,12 +62,15 @@ The canvas view stays as an optional mode for very large documents.
    block (code lines take a leading tab); it never replaces the selection.
 4. Because the view prevents the browser's own edits, it owes the writer what
    those edits would have done besides changing the text:
-   - Typed text goes over the range the event names (`getTargetRanges`) when
-     that is not the selection. Ctrl+T on a Mac arrives as the two letters
-     swapped, to go over the two at the caret, and the full stop that Apple
-     systems make of two spaces arrives as ". " over the first space. After a
-     composition was committed in the same event the ranges are stale and the
-     selection is used.
+   - Text typed at a caret goes over the range the event names
+     (`getTargetRanges`) when that is not the caret. Ctrl+T on a Mac arrives
+     as the two letters swapped, to go over the two at the caret, and the full
+     stop that Apple systems make of two spaces arrives as ". " over the first
+     space. After a composition was committed in the same event the ranges are
+     stale and the selection is used. Text typed over a selected range always
+     replaces that range and no more: for a selection that ends where a line
+     ends, Firefox names a range that runs on to the gap before the next line,
+     and going by it would join the two lines.
    - Ctrl+K and the other word and line deletes on a Mac fill the browser's
      kill ring only when the browser deletes, so the view keeps the text they
      took (two in a row add up) and Ctrl+Y, which arrives as an empty
