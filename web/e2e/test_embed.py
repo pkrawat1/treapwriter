@@ -541,5 +541,47 @@ def print_is_dark_on_white_on_a_dark_page(ed):
         eq(seen[how], seen['light'], how)
 
 
+@test
+def a_shadow_root_keeps_the_caret_on_its_text_and_a_drop_under_the_pointer(ed):
+    """A page that keeps the editor in a shadow root, as a web component does,
+    has that component as its active element and never the text itself."""
+    open_page(ed)
+    ed.js("""(async () => {
+      const shell = document.createElement('div');
+      document.body.appendChild(shell);
+      const box = document.createElement('div');
+      shell.attachShadow({ mode: 'open' }).appendChild(box);
+      window.wg = await wordgard.createEditor({ parent: box, ...common, doc: '<p>Hello world</p><p>second line</p>' });
+    })()""")
+    ed.js('wg.focus()')
+    ed.js('wg.view.setCaret(wg.view.leaves[1].start + 3)')
+    eq(ed.js('wg.view.hasFocus()'), True)
+    # Text nobody here typed, as a peer's would be, in front of the caret.
+    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[1].start, wg.view.leaves[1].start, 'AB', 2, 0, -1))")
+    shown = ed.js("""(() => {
+      const s = document.getSelection();
+      return wg.view.domToPos(s.focusNode, s.focusOffset) - wg.view.leaves[1].start;
+    })()""")
+    eq(shown, 5, 'the caret the browser shows is still behind "sec"')
+    ed.press('ArrowRight')
+    ed.type('X')
+    eq(ed.js('wg.view.leaves[1].text'), 'ABsecoXnd line')
+    # What is dropped goes in under the pointer, which the browser only finds
+    # in a shadow root when told to look there.
+    ed.js("""(() => {
+      const t = wg.view.leaves[0].el.firstChild;
+      const r = document.createRange();
+      r.setStart(t, 5); r.setEnd(t, 6);
+      const b = r.getBoundingClientRect();
+      const dt = new DataTransfer();
+      dt.setData('text/plain', ' dear');
+      for (const type of ['dragover', 'drop']) {
+        wg.view.leaves[0].el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: b.left + 1, clientY: b.top + b.height / 2, bubbles: true, cancelable: true, composed: true }));
+      }
+    })()""")
+    eq(ed.js('wg.view.leaves[0].text'), 'Hello dear world')
+    ed.js('wg.destroy()')
+
+
 if __name__ == '__main__':
     run()

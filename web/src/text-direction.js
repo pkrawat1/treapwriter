@@ -7,3 +7,10 @@ export function directionOf(attrs, text = '') {
   if (dir === 'rtl' || dir === 'ltr') return dir;
   return isRTLText(text) ? 'rtl' : 'ltr';
 }
+
+// The direction the text itself has, null when it has no letter to give it
+// one: an empty line, a number, a dash.
+export function ownDirection(text = '') {
+  if (isRTLText(text)) return 'rtl';
+  return /\p{L}/u.test(text) ? 'ltr' : null;
+}

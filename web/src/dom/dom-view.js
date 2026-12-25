@@ -8,7 +8,7 @@ import { ModelIndex, fetchRows, bisectLeaf, isListKind, tableCells, SOFT_BREAK, 
 import { directionOf } from '../text-direction.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
-import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
+import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
@@ -56,6 +56,8 @@ const PLAIN_PASTE = new Set(['Mod-Shift-v', 'Mod-Shift-Alt-v']);
 const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
 const FORWARD_DELETES = new Set(['deleteContentForward', 'deleteWordForward', 'deleteSoftLineForward', 'deleteHardLineForward']);
 const RANGE_DELETES = new Set(['deleteByCut', 'deleteContent', 'deleteEntireSoftLine']);
+// These go where Ctrl+Y finds them, as the browser's own do (its kill ring).
+const KILLS = new Set(['deleteWordBackward', 'deleteWordForward', 'deleteSoftLineBackward', 'deleteSoftLineForward', 'deleteHardLineBackward', 'deleteHardLineForward']);
 const DATA_INSERTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromYank', 'insertFromPasteAsQuotation']);
 const FORMAT_MARKS = { formatBold: MARK_BOLD, formatItalic: MARK_ITALIC, formatUnderline: MARK_UNDERLINE };
 const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$/;
@@ -287,7 +289,9 @@ export class DomView {
   }
 
   hasFocus() {
-    const active = this.doc.activeElement;
+    // In a shadow root the document's active element is the element that
+    // holds that root, so the tree the text is in is asked.
+    const active = this.root.getRootNode().activeElement ?? this.doc.activeElement;
     return active === this.root || this.root.contains(active);
   }
 
@@ -859,7 +863,10 @@ export class DomView {
     const box = e.currentTarget;
     if (e.target !== box || e.button !== 0 || e.defaultPrevented) return;
     const r = box.getBoundingClientRect();
-    const onScrollbar = e.clientX - r.left - box.clientLeft >= box.clientWidth || e.clientY - r.top - box.clientTop >= box.clientHeight;
+    // The box counts its width in its own pixels, which a host's zoom makes
+    // larger or smaller than the window's.
+    const k = this._boxScale(box);
+    const onScrollbar = (e.clientX - r.left) / k - box.clientLeft >= box.clientWidth || (e.clientY - r.top) / k - box.clientTop >= box.clientHeight;
     if (onScrollbar) return;
     const pos = this._posNear(e.clientX, e.clientY);
     if (pos === null) return;
@@ -885,7 +892,10 @@ export class DomView {
     if (leaf === this.leaves[this.leaves.length - 1] && y > r.bottom) return end;
     const cx = Math.max(r.left + 1, Math.min(r.right - 1, x));
     const cy = Math.max(r.top + 1, Math.min(r.bottom - 1, y));
-    const at = this.doc.caretPositionFromPoint?.(cx, cy);
+    // In a shadow root the browser answers with the element that holds the
+    // root, unless it is told that it may look inside.
+    const home = this.root.getRootNode();
+    const at = this.doc.caretPositionFromPoint?.(cx, cy, home.host ? { shadowRoots: [home] } : undefined);
     const range = at ? null : this.doc.caretRangeFromPoint?.(cx, cy);
     const node = at?.offsetNode ?? range?.startContainer;
     if (!node || !leaf.el.contains(node)) return y > r.bottom ? end : leaf.start;
@@ -1005,6 +1015,9 @@ export class DomView {
       return;
     }
     const type = e.inputType;
+    // Committing a composition draws its block again, and the ranges the
+    // event names were taken in the nodes that went.
+    let named = true;
     if (this.composing) {
       // The composition's own input runs natively. Any other input means
       // the composition is over although no compositionend came: Chrome
@@ -1019,6 +1032,7 @@ export class DomView {
         return;
       }
       this._flushComposition();
+      named = false;
     } else if (type === 'insertCompositionText' || e.isComposing) {
       // Composition input the view is not tracking: no compositionstart
       // came for it, or the view ended its own tracking early. It is
@@ -1036,9 +1050,11 @@ export class DomView {
     const { from, to } = this._range();
     let handled = true;
     let typed = false;
-    if (type === 'insertText') {
+    if (type === 'insertText' || type === 'insertTranspose') {
       const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
-      typed = this._run((ctx) => insertText(ctx, from, to, text, this._marksArg(), this._attrsArg())) && text.length > 0;
+      const [a, b] = (named && from === to ? this._otherTarget(e) : null) ?? [from, to];
+      const done = this._run((ctx) => insertText(ctx, a, b, text, this._marksArg(), this._attrsArg()));
+      typed = done && text.length > 0 && type === 'insertText';
     } else if (type === 'insertReplacementText') {
       // Spellcheck and autocorrect name the word they replace in the
       // target range; the selection is often just a caret beside it.
@@ -1055,12 +1071,18 @@ export class DomView {
       this._run((ctx) => softBreak(ctx, from, to));
     } else if (BACKWARD_DELETES.has(type) || FORWARD_DELETES.has(type) || RANGE_DELETES.has(type)) {
       const hint = this._targetRange(e);
+      const killed = KILLS.has(type) ? this._killText(from, to, hint) : null;
+      const len = this.editor.len();
+      const was = { seq: this.editor.changeSeq(), head: this.sel.head };
+      let done = false;
       if (from === to && type === 'deleteContentBackward' && this._undoInputRule()) {
         // The typed characters are back; none of them goes with this key.
-      } else if (from !== to) this._run((ctx) => deleteRange(ctx, from, to));
-      else if (BACKWARD_DELETES.has(type)) this._run((ctx) => deleteBackward(ctx, from, hint));
-      else if (FORWARD_DELETES.has(type)) this._run((ctx) => deleteForward(ctx, from, hint));
+      } else if (from !== to) done = this._run((ctx) => deleteRange(ctx, from, to));
+      else if (BACKWARD_DELETES.has(type)) done = this._run((ctx) => deleteBackward(ctx, from, hint));
+      else if (FORWARD_DELETES.has(type)) done = this._run((ctx) => deleteForward(ctx, from, hint));
       else if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
+      // A line's end only counts when it went, not when a list item left its list.
+      if (done && killed !== null && (killed !== '\n' || this.editor.len() < len)) this._keepKilled(killed, FORWARD_DELETES.has(type), was);
     } else if (type === 'deleteByDrag') {
       const hint = this._targetRange(e);
       if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
@@ -1073,7 +1095,9 @@ export class DomView {
     } else if (DATA_INSERTS.has(type)) {
       const hint = type === 'insertFromDrop' ? this._targetRange(e) : null;
       const [a, b] = hint ?? [from, to];
-      this._insertDataTransfer(e.dataTransfer, a, b, e.data, false, e);
+      const yank = type === 'insertFromYank' && !e.data && !e.dataTransfer?.getData('text/plain') ? this._kill : null;
+      if (yank) this._insertIR(this._transformPasted(plainTextToIR(yank.text)), a, b, true);
+      else this._insertDataTransfer(e.dataTransfer, a, b, e.data, false, e);
     } else if (!e.cancelable) {
       // Nothing to prevent; the mutation observer reads the result back.
       handled = false;
@@ -1098,6 +1122,48 @@ export class DomView {
     const b = this._posFromDom(r.endContainer, r.endOffset);
     if (a === null || b === null) return null;
     return [Math.min(a, b), Math.max(a, b)];
+  }
+
+  // Ctrl+K on a Mac deletes to the end of the line and Ctrl+Y puts that back
+  // somewhere else. The browser keeps the text for Ctrl+Y only when it does
+  // the deleting itself, which the view never lets it, so the view keeps it:
+  // what a word or line delete at the selection takes, as plain text.
+  _killText(from, to, hint) {
+    if (from === to) {
+      const leaf = this.index.leafAt(from);
+      if (!leaf || leaf.atom) return null;
+      const a = Math.max(leaf.start, Math.min(from, hint?.[0] ?? from));
+      const b = Math.min(leaf.start + leaf.len, Math.max(from, hint?.[1] ?? from));
+      // Nothing of this line is left to take, so its end goes.
+      if (a === b) return '\n';
+      [from, to] = [a, b];
+    }
+    return irToText(readCopy(() => rangeToClipIR(this.index, from, to))).replace(SOFT_BREAK_RE, '\n');
+  }
+
+  // One such delete right after another adds to what is kept, as in every Mac
+  // text field: Ctrl+K twice takes a line and then its end. `was` is the
+  // document and the caret before this delete: only when both are as the last
+  // one left them did nothing come between the two.
+  _keepKilled(text, forward, was) {
+    const last = this._kill;
+    const more = last && last.seq === was.seq && last.head === was.head;
+    this._kill = { text: more ? (forward ? last.text + text : text + last.text) : text, head: this.sel.head, seq: this.editor.changeSeq() };
+  }
+
+  // What an insert at a caret replaces when the browser names something
+  // other than the caret: the two letters Ctrl+T swaps on a Mac, or the space
+  // that Apple systems turn into a full stop when a second one is typed. Null
+  // when it names the selection, which the model knows better than the DOM
+  // shows it. Never asked for a selected range: typing replaces what is
+  // selected, and Firefox names more than that when the selection ends where
+  // a line does (up to the gap before the next line, which would join them).
+  _otherTarget(e) {
+    const hint = this._targetRange(e);
+    const ds = this.doc.getSelection();
+    if (!hint || !ds?.rangeCount) return hint;
+    const ends = [this._posFromDom(ds.anchorNode, ds.anchorOffset), this._posFromDom(ds.focusNode, ds.focusOffset)];
+    return Math.min(...ends) === hint[0] && Math.max(...ends) === hint[1] ? null : hint;
   }
 
   _onKeyDown(e) {
@@ -1188,7 +1254,8 @@ export class DomView {
   //
   // Chrome's triple click selects up to the start of the next block, so
   // typing over it would join the two. Select just the block's text, as
-  // ProseMirror and CKEditor do.
+  // ProseMirror and CKEditor do. Every click after the third does the same
+  // in the browser, and here.
   _onMouseDown(e) {
     if (this.cells.mouseDown(e)) return;
     if (taskMouseDown(this, e)) return;
@@ -1205,7 +1272,7 @@ export class DomView {
       this.cells.collapse(row.start, row.start + row.len);
       return;
     }
-    if (e.detail !== 3) return;
+    if (e.detail < 3) return;
     e.preventDefault();
     this.setSelection(row.start, row.start + row.len);
   }
@@ -1962,8 +2029,19 @@ export class DomView {
       const vv = win.visualViewport;
       return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
     }
-    const top = box.getBoundingClientRect().top + box.clientTop;
-    return { top, bottom: top + box.clientHeight };
+    const k = this._boxScale(box);
+    const top = box.getBoundingClientRect().top + box.clientTop * k;
+    return { top, bottom: top + box.clientHeight * k };
+  }
+
+  // How many pixels of the window one pixel of the box's own takes. A host
+  // that zooms the editor or shows it scaled makes that other than one, and
+  // the box still scrolls and counts its height in its own.
+  _boxScale(box) {
+    if (this._isPage(box) || !box.offsetHeight) return 1;
+    const { height } = box.getBoundingClientRect();
+    // offsetHeight is a whole number, which is no zoom.
+    return Math.abs(height - box.offsetHeight) < 1 ? 1 : height / box.offsetHeight;
   }
 
   // Returns how far the box moved.
@@ -1973,8 +2051,9 @@ export class DomView {
     // which in Firefox undoes a wheel tick the page has not heard of yet. From
     // a fraction of a pixel Firefox moves on to a whole one, which now and then
     // undoes one as well.
-    box.scrollBy({ top: Math.round(before + dy) - before, behavior: 'instant' });
-    return box.scrollTop - before;
+    const k = this._boxScale(box);
+    box.scrollBy({ top: Math.round(before + dy / k) - before, behavior: 'instant' });
+    return (box.scrollTop - before) * k;
   }
 
   // Pins both ends to a leaf's content: block sentinels have no DOM spot.
@@ -2107,6 +2186,7 @@ export class DomView {
       const end = this._ranges[this._ranges.length - 1]?.[1] ?? 0;
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
+    followDirections(rows);
     this._reconcile(rows);
     if (place) this._keepInView(place);
     this._place = hm ? place : null;
@@ -2413,8 +2493,10 @@ export class DomView {
     const hm = this._heights;
     const view = this._viewport();
     const at = place?.blocks[0];
-    const top = at ? hm.yOfBlock(at.idx) - at.y : view.top - this._contentTop();
-    const bottom = top + view.bottom - view.top;
+    // The window is in its own pixels and the heights in the text's.
+    const k = this._textScale();
+    const top = at ? hm.yOfBlock(at.idx) - at.y / k : (view.top - this._contentTop()) / k;
+    const bottom = top + (view.bottom - view.top) / k;
     return [hm.blockAtY(Math.max(0, top - extra)), Math.min(hm.count, hm.blockAtY(Math.max(0, bottom + extra)) + 1)];
   }
 
@@ -2439,7 +2521,21 @@ export class DomView {
   // Where the first block starts, in window coordinates.
   _contentTop() {
     const pad = parseFloat(this.doc.defaultView.getComputedStyle(this.root).paddingTop) || 0;
-    return this.root.getBoundingClientRect().top + this.root.clientTop + pad;
+    return this.root.getBoundingClientRect().top + (this.root.clientTop + pad) * this._textScale();
+  }
+
+  // How many pixels of the window one pixel of the text's own takes: other
+  // than one where a host zooms the editor or shows it scaled. The height map
+  // is kept in the text's own, since the spacers that stand for blocks not
+  // drawn are sized from it, while every rectangle the browser reports is in
+  // the window's. Mixed, a pull of the scrollbar led to another part of a
+  // long document.
+  _textScale() {
+    const own = this.root.offsetWidth;
+    if (!own) return 1;
+    const { width } = this.root.getBoundingClientRect();
+    // offsetWidth is a whole number, which is no zoom.
+    return Math.abs(width - own) < 1 ? 1 : width / own;
   }
 
   // The browser's scroll anchoring and the spacers correct for the same
@@ -2479,10 +2575,11 @@ export class DomView {
       blocks.push({ idx: leaf.idx, y: y - view.top });
     }
     if (blocks.length) return { blocks };
-    const y = view.top - this._contentTop();
+    const k = this._textScale();
+    const y = (view.top - this._contentTop()) / k;
     if (y <= 0) return null;
     const idx = this._heights.blockAtY(y);
-    return { blocks: [{ idx, y: this._heights.yOfBlock(idx) - y }] };
+    return { blocks: [{ idx, y: (this._heights.yOfBlock(idx) - y) * k }] };
   }
 
   // Scrolls so that what _topOfView found is where it was, whatever the
@@ -2512,6 +2609,7 @@ export class DomView {
   // between them count. A table's is on its own entry, none on its cells'.
   _measure(hm = this._heights) {
     if (this._hidden()) return;
+    const k = this._textScale();
     let open = null;
     let openTop = 0;
     for (const r of this.rows) {
@@ -2521,11 +2619,11 @@ export class DomView {
         continue;
       }
       const { top } = r.el.getBoundingClientRect();
-      if (open) hm.setMeasured(open.idx, top - openTop);
+      if (open) hm.setMeasured(open.idx, (top - openTop) / k);
       open = r.spacer ? null : r;
       openTop = top;
     }
-    if (open) hm.setMeasured(open.idx, open.el.getBoundingClientRect().height);
+    if (open) hm.setMeasured(open.idx, open.el.getBoundingClientRect().height / k);
   }
 
   _onScroll(e) {

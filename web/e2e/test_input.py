@@ -1,7 +1,7 @@
 """Requirement 2: beforeinput editing goes through the model."""
 import sys
 
-from harness import test, eq, run, MOD
+from harness import test, eq, run, MOD, FIREFOX
 
 SMILE = '\U0001F600'
 
@@ -699,6 +699,131 @@ def anything_after_an_autoformat_makes_backspace_plain(ed):
     ed.press('Delete')
     ed.press('Mod+Backspace' if MOD == 'Meta' else 'Control+Backspace')
     eq(ed.texts(), ['top', ''], 'deleting a line or word')
+
+
+def target_input(ed, text, off, kind, data, a, b):
+    """A beforeinput of `kind` whose target range is [a, b) of the line starting
+    with `text`, sent with the caret `off` into that line."""
+    ed.caret(text, off)
+    return ed.js("""(q) => {
+      const row = wg.view.leaves.find((r) => r.text.startsWith(q.text));
+      const t = row.el.firstChild;
+      const range = new StaticRange({ startContainer: t, startOffset: q.a, endContainer: t, endOffset: q.b });
+      const ev = new InputEvent('beforeinput', { inputType: q.kind, data: q.data, targetRanges: [range], bubbles: true, cancelable: true });
+      row.el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }""", {'text': text, 'kind': kind, 'data': data, 'a': a, 'b': b})
+
+
+@test
+def typed_text_that_names_more_than_the_caret_replaces_all_it_names(ed):
+    """Two spaces that an Apple system turns into a full stop arrive as
+    ". " typed over the first space, with the caret behind that space."""
+    doc(ed, [[0, 'One two'], [0, 'last']])
+    start = ed.leaf('One')['start']
+    eq(target_input(ed, 'One', 4, 'insertText', '. ', 3, 4), True)
+    eq(ed.texts(), ['One. two', 'last'])
+    eq(ed.sel(), {'anchor': start + 5, 'head': start + 5})
+    ed.press('Mod+z')
+    eq(ed.texts(), ['One two', 'last'], 'one step to undo')
+
+
+@test
+def ctrl_t_swaps_the_two_letters_at_the_caret(ed):
+    doc(ed, [[0, 'Hlelo'], [0, 'last']])
+    start = ed.leaf('Hlelo')['start']
+    eq(target_input(ed, 'Hlelo', 2, 'insertTranspose', 'el', 1, 3), True)
+    eq(ed.texts(), ['Hello', 'last'])
+    eq(ed.sel(), {'anchor': start + 3, 'head': start + 3}, 'the caret is behind the pair, as in every Mac text field')
+    # Firefox has no such command, and the driver for it sends no Mac key bindings.
+    if MAC and not FIREFOX:
+        ed.caret('Hello', 2)
+        ed.press('Control+t')
+        eq(ed.texts(), ['Hlelo', 'last'], 'the key itself, in Chrome')
+        eq(ed.sel()['head'], start + 3)
+
+
+@test
+def ctrl_y_brings_back_only_what_was_taken_in_one_go(ed):
+    """Deletes add up while nothing else happens between them, backward ones
+    in front. Anything typed in between starts over, also when the caret is
+    back where it was."""
+    if not MAC or FIREFOX:
+        return
+    doc(ed, [[0, 'aaa bbb'], [0, 'last']])
+    ed.caret('aaa', 4)
+    ed.press('Control+k')
+    ed.type('zz')
+    ed.press('ArrowLeft')
+    ed.press('ArrowLeft')
+    ed.press('Control+k')
+    eq(ed.texts(), ['aaa ', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['aaa ', 'zzlast'], 'not what was taken before the typing')
+    doc(ed, [[0, 'one two three'], [0, 'last']])
+    ed.caret('one', None)
+    ed.press('Alt+Backspace')
+    ed.press('Alt+Backspace')
+    eq(ed.texts(), ['one ', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['one ', 'two threelast'], 'two words taken one after the other')
+
+
+@test
+def typing_over_lines_selected_to_a_lines_end_leaves_the_line_below_alone(ed):
+    """For a selection that ends where a line ends, Firefox names a range that
+    runs on to the gap before the next line. The typed text still replaces
+    what is selected and no more."""
+    doc(ed, [[0, 'one'], [0, 'two'], [0, 'three']])
+    ed.select(ed.leaf('one')['start'] + 2, ed.leaf('two')['start'] + 3)
+    ed.type('c')
+    eq(ed.texts(), ['onc', 'three'])
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', 'two', 'three'])
+    # The same named range in every browser.
+    ed.select(ed.leaf('one')['start'] + 2, ed.leaf('two')['start'] + 3)
+    eq(ed.js("""(() => {
+      const [one, , three] = wg.view.leaves;
+      const root = three.el.parentNode;
+      const range = new StaticRange({ startContainer: one.el.firstChild, startOffset: 2, endContainer: root, endOffset: [...root.childNodes].indexOf(three.el) });
+      const ev = new InputEvent('beforeinput', { inputType: 'insertText', data: 'c', targetRanges: [range], bubbles: true, cancelable: true });
+      one.el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()"""), True)
+    eq(ed.texts(), ['onc', 'three'])
+
+
+@test
+def ctrl_y_brings_back_what_ctrl_k_took(ed):
+    """The browser keeps what Ctrl+K deletes for Ctrl+Y only when it does the
+    deleting itself, so the view has to keep it."""
+    if not MAC or FIREFOX:
+        return
+    doc(ed, [[0, 'Hello world'], [0, 'second'], [0, 'last']])
+    ed.caret('Hello', 5)
+    ed.press('Control+k')
+    eq(ed.texts(), ['Hello', 'second', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['Hello', 'second', ' worldlast'])
+    eq(ed.sel()['head'], ed.leaf(' worldlast')['start'] + 6)
+    # Twice in a row takes the line and then its end, and both come back.
+    ed.caret('second', 0)
+    ed.press('Control+k')
+    ed.press('Control+k')
+    eq(ed.texts(), ['Hello', ' worldlast'])
+    ed.caret('Hello', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['second', 'Hello', ' worldlast'])
+    # A word taken with Alt+Backspace comes back as well, and typing in
+    # between does not add to it.
+    ed.caret('Hello', None)
+    ed.press('Alt+Backspace')
+    ed.type('Bye ')
+    ed.press('Control+y')
+    eq(ed.texts(), ['second', 'Bye Hello', ' worldlast'])
 
 
 @test

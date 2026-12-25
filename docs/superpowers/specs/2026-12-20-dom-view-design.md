@@ -60,6 +60,24 @@ The canvas view stays as an optional mode for very large documents.
 3. Keyboard shortcuts go through the existing keymap plugin layer. Tab over
    a selection that spans several blocks runs before it and indents each
    block (code lines take a leading tab); it never replaces the selection.
+4. Because the view prevents the browser's own edits, it owes the writer what
+   those edits would have done besides changing the text:
+   - Text typed at a caret goes over the range the event names
+     (`getTargetRanges`) when that is not the caret. Ctrl+T on a Mac arrives
+     as the two letters swapped, to go over the two at the caret, and the full
+     stop that Apple systems make of two spaces arrives as ". " over the first
+     space. After a composition was committed in the same event the ranges are
+     stale and the selection is used. Text typed over a selected range always
+     replaces that range and no more: for a selection that ends where a line
+     ends, Firefox names a range that runs on to the gap before the next line,
+     and going by it would join the two lines.
+   - Ctrl+K and the other word and line deletes on a Mac fill the browser's
+     kill ring only when the browser deletes, so the view keeps the text they
+     took (two in a row add up) and Ctrl+Y, which arrives as an empty
+     `insertFromYank`, puts it back as plain text.
+   - Every click after the third selects the paragraph's text, like the third:
+     the browser would take in the start of the next block, and typing would
+     join the two.
 
 ## Positions
 
@@ -109,6 +127,30 @@ same measured heights, each correction set off the other. That block also
 decides which blocks the window holds, since the heights above it are mostly
 estimates. It stays put when an edit takes the document past the limit in
 either direction, and when the editor is hidden and shown again.
+A line with no letter of its own (a new line, a number, a dash) is drawn in
+the direction of the line before it in the same container, pictures passed
+over, where `dir="auto"` alone would start every new line of an Arabic or
+Hebrew text at the left. The rule is in `followDirections` (render.js); the
+alignment buttons and commands go by the same rule through
+`blockDirection(row, index)`. Nothing is stored for it, so the first letter
+typed decides again. Where the view moves the caret itself (beside a table, an
+image or a formula) it leaves such a line to the browser, as it leaves a line
+of Arabic or Hebrew text: Right is back there.
+
+A host may zoom or scale what the view is in. Rectangles the browser reports
+are in window pixels, while a box scrolls and counts its own size in its own,
+so the view scales by `_boxScale` when it scrolls to the caret or tells a
+press on a scrollbar from one beside the text, and the drop line measures a
+hundred of its own pixels before it is placed. The height map of a long
+document is kept in the text's own pixels (`_textScale`), because the spacers
+for blocks that are not drawn are sized from it; kept in window pixels, it
+sent a pull of the scrollbar to another part of the text. A host may also
+keep the view in a shadow root: the view asks the root's own tree for the
+active element and tells `caretPositionFromPoint` to look into that root. The
+add-ons (toolbar, comments, find, table handles) still ask the document for
+the active element or the element at a point and have not been taken through
+a shadow root.
+
 The block holding the selection is always rendered. A window that starts
 inside a list asks the core which lists are open there (`listsBefore`), so
 its numbers count the items above it. The element of a word being composed

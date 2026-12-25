@@ -28,6 +28,9 @@ const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDow
 const CREEP_PX = 24;
 const DELETES = /^delete/;
 const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+// A line with no letter of its own is drawn the way the line before it reads
+// (`dirAs`, followDirections in render.js), and the browser moves in it that way.
+const readsFromRight = (leaf) => leaf.dirAs === 'rtl' || RTL.test(leaf.text);
 // Characters of a block looked at for the caret spot at some x on its first
 // or last line; no visual line is longer.
 const LINE_CHARS = 1000;
@@ -317,7 +320,7 @@ export class CellSelection {
     const edge = forward ? leaf.start + leaf.len : leaf.start;
     if (head !== edge) return Boolean(leaf.atom) && go(edge);
     // Arrows follow what is on screen, so Right may well be backward here.
-    if (!leaf.atom && RTL.test(leaf.text)) return false;
+    if (!leaf.atom && readsFromRight(leaf)) return false;
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
     // Chrome stops on both sides of an image. Firefox passes over it.
     const byAtom = Boolean(next) && (leaf.atom || next.atom) && v.index.cellOf(next) === v.index.cellOf(leaf);
@@ -335,7 +338,7 @@ export class CellSelection {
     const leaf = v._leafRowAt(head);
     if (!leaf) return false;
     if (leaf.atom) return this._moveSideways(forward, extend);
-    if (head !== (forward ? leaf.start + leaf.len : leaf.start) || RTL.test(leaf.text)) return false;
+    if (head !== (forward ? leaf.start + leaf.len : leaf.start) || readsFromRight(leaf)) return false;
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
     if (!next || (next.len && !next.atom)) return false;
     const cell = v.index.cellOf(next);

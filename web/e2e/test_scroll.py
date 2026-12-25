@@ -1,5 +1,5 @@
 """Keeping the caret in view, focus, and clicks beside and below the text."""
-from harness import test, eq, run
+from harness import test, eq, run, FIREFOX
 
 SOFT = '\u2028'
 
@@ -99,6 +99,28 @@ def every_box_around_the_text_scrolls_for_the_caret(ed):
 
 
 @test
+def the_caret_stays_in_view_when_the_host_zooms_or_scales_the_box_that_scrolls(ed):
+    """A zoom control on the whole editor, or on the page it is in, makes the
+    box that scrolls count in other pixels than the window does."""
+    for style, where in [('zoom: 0.6', '#scroller'), ('zoom: 1.6', '#scroller'), ('zoom: 0.6', 'body'),
+                         ('transform: scale(0.6); transform-origin: top left', '#scroller')]:
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(150)))
+        ed.js("([q, s]) => { document.querySelector(q).style.cssText += ';' + s; }", [where, style])
+        ed.caret('paragraph 149', None)
+        in_view(ed)
+        for _ in range(8):
+            ed.press('Enter')
+        ed.type('x')
+        in_view(ed)
+        ed.caret('paragraph 70', 3)
+        in_view(ed)
+        ed.caret('paragraph 0', 3)
+        ed.type('y')
+        in_view(ed)
+
+
+@test
 def a_long_document_in_a_scrolling_page_renders_only_the_window(ed):
     ed.open()
     ed.page.add_style_tag(content=PAGE_SCROLLS)
@@ -143,6 +165,57 @@ def a_click_in_the_margin_goes_to_the_nearest_line(ed):
     eq(ed.sel()['head'], three['start'] + three['len'], 'below the text is its end')
     ed.type('!')
     eq(ed.texts()[-1], 'three!')
+
+
+@test
+def a_long_document_in_a_zoomed_box_scrolls_to_where_the_scrollbar_says(ed):
+    """A long document is drawn a window at a time, with room kept for the
+    rest by heights the view measured. Measured in the window's pixels and
+    kept in the box's own, they sent a pull of the scrollbar to another part
+    of the text."""
+    for style in ('zoom: 0.6', 'zoom: 1.6', 'transform: scale(0.6); transform-origin: top left'):
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(3000)))
+        ed.js("(s) => { document.getElementById('scroller').style.cssText += ';' + s; }", style)
+        settle(ed, 300)
+        for part in (0.5, 1):
+            asked = ed.js("(f) => { const b = document.getElementById('scroller'); b.scrollTop = f * (b.scrollHeight - b.clientHeight); return b.scrollTop; }", part)
+            settle(ed, 500)
+            first, now = ed.js("""(() => {
+              const box = document.getElementById('scroller');
+              const top = box.getBoundingClientRect().top;
+              const leaf = wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 2);
+              return [Number(leaf.text.split(' ')[1]), box.scrollTop];
+            })()""")
+            lo, hi = (1300, 1700) if part == 0.5 else (2900, 3000)
+            assert lo <= first <= hi, f'{style}: at {part} of the way down the top line is paragraph {first}'
+            assert abs(now - asked) < 400, f'{style}: asked for {asked}, now at {now}'
+
+
+@test
+def a_press_on_the_edge_of_a_zoomed_box_is_not_one_beside_the_text(ed):
+    """The view takes presses beside the text and leaves the scrollbar its own,
+    which it tells apart by where in the box the press is. Browsers without a
+    window draw no scrollbars, so a border stands in for one here."""
+    for zoom in (0.6, 1.25):
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(150)))
+        ed.js("(zoom) => { document.getElementById('scroller').style.cssText += `;zoom: ${zoom}; border-right: 20px solid gray`; }", zoom)
+        ed.caret('paragraph 3', 2)
+        before = ed.sel()
+        line = ed.leaf('paragraph 5')
+        box = ed.js("""(() => {
+          const r = document.getElementById('scroller').getBoundingClientRect();
+          const l = wg.view.leaves.find((x) => x.text === 'paragraph 5').el.getBoundingClientRect();
+          return { right: r.right, y: (l.top + l.bottom) / 2 };
+        })()""")
+        # Firefox itself puts the caret in the nearest line for a press on a
+        # border, which it does not for one on a scrollbar.
+        if not FIREFOX:
+            ed.page.mouse.click(box['right'] - 4, box['y'])
+            eq(ed.sel(), before, f'zoom {zoom}: a press on the edge')
+        ed.page.mouse.click(box['right'] - 20 * zoom - 12, box['y'])
+        eq(ed.sel()['head'], line['start'] + line['len'], f'zoom {zoom}: a press beside the line goes to its end')
 
 
 @test
