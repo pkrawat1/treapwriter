@@ -168,6 +168,73 @@ fn text_deleted_before_a_peer_moved_the_rest_comes_back_in_it() {
     );
 }
 
+/// A deletes letters in cells that B merges. Then B deletes the text around them
+/// and brings it back, before or after A brings back the letters.
+fn letters_around_a_merge(letters: usize, merged_first: bool, b_first: bool, lines: (usize, usize), whole: bool) -> String {
+    let mut n = Pair::new();
+    let merge = |n: &mut Pair| {
+        let (t, open) = (n.tick(), table(&n.b));
+        n.b.table_merge_cells(open, 0, 0, 1, 1, B, t).unwrap();
+        n.settle(true);
+    };
+    if merged_first {
+        merge(&mut n);
+    }
+    for (_, word) in ["ONE", "TWO", "SIX", "TEN"].iter().enumerate().filter(|(i, _)| letters >> i & 1 == 1) {
+        let t = n.tick();
+        let i = at(&n.a, word);
+        n.a.apply_edit(i + 1, i + 2, "", A, t, None);
+    }
+    n.settle(true);
+    if !merged_first {
+        merge(&mut n);
+    }
+    let blocks = n.b.blocks(0, n.b.block_count());
+    let cell = blocks.iter().position(|b| b.kind == CELL).unwrap();
+    let ends = |line: usize| (blocks[cell + 1 + line].pos, blocks[cell + 1 + line].pos + blocks[cell + 1 + line].text.len());
+    let off = usize::from(whole);
+    let t = n.tick();
+    n.b.apply_edit(ends(lines.0).0 - off, ends(lines.1).1 + off, "", B, t, None);
+    n.settle(true);
+    if b_first {
+        n.b.undo();
+        n.settle(true);
+    }
+    while n.a.undo().is_some() {
+        n.settle(true);
+    }
+    if !b_first {
+        n.b.undo();
+        n.settle(true);
+    }
+    page(&n.a)
+}
+
+/// While the text around them is gone, nothing but the record of what was where
+/// can say between which letters the ones of A go.
+///
+/// Not so yet if a paragraph is gone with its tokens when its letter comes back,
+/// or all that the cell has: the letter gets a paragraph of its own then, which
+/// only `Past` could join to the other, and that does not follow a move.
+#[test]
+fn letters_deleted_before_a_merge_come_back_where_they_would_without() {
+    let mut wrong = Vec::new();
+    for letters in 1..16usize {
+        for lines in (0..4).flat_map(|from| (from..4).map(move |to| (from, to))) {
+            for (b_first, whole) in [(true, true), (true, false), (false, false)] {
+                if whole && lines == (0, 3) {
+                    continue;
+                }
+                let [is, want] = [false, true].map(|m| letters_around_a_merge(letters, m, b_first, lines, whole));
+                if is != want {
+                    wrong.push(format!("{letters:04b} {b_first} {whole} {lines:?}: {is}\n  not {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn a_comment_or_bold_on_text_a_peer_moved_goes_with_an_undo() {
     orders(

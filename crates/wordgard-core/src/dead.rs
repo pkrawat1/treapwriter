@@ -150,6 +150,7 @@ impl Dead {
             self.put(r, at);
         }
         self.came_back(back);
+        self.go_along(cs);
         if self.runs.len() > KEPT + KEPT / 4 {
             let mut ages: Vec<u64> = self.runs.iter().map(|r| r.born).collect();
             let (_, &mut oldest, _) = ages.select_nth_unstable(self.runs.len() - KEPT);
@@ -157,8 +158,14 @@ impl Dead {
         }
     }
 
+    /// The text `back` names was put in at `at`, by a step that has no names.
+    pub fn went_to(&mut self, back: &[Named], at: usize) {
+        self.came_back(back);
+        back.iter().for_each(|n| self.move_along(n, at + n.at));
+    }
+
     /// The text `back` names is in the document, here or somewhere else.
-    pub fn came_back(&mut self, back: &[Named]) {
+    fn came_back(&mut self, back: &[Named]) {
         let gone = |r: &Run| !r.back && !names::common(&[r.name], back).is_empty();
         if back.is_empty() || !self.runs.iter().any(gone) {
             return;
@@ -181,6 +188,61 @@ impl Dead {
             if at < r.name.len {
                 self.runs.push(r.part(at, r.name.len));
             }
+        }
+    }
+
+    /// What `cs` puts in may have gone from another place, as when a merge moves
+    /// it. Text that was deleted between two units of it is between them there.
+    fn go_along(&mut self, cs: &ChangeSet) {
+        let (mut at, mut ins_at) = (0usize, 0usize);
+        for s in &cs.sections {
+            let len = match s {
+                Section::Retain(n) => {
+                    at += n;
+                    continue;
+                }
+                Section::Replace { ins_len_u16, .. } => *ins_len_u16,
+            };
+            for n in names::slice(&cs.names.back, ins_at, ins_at + len) {
+                self.move_along(&n, at + n.at);
+            }
+            (at, ins_at) = (at + len, ins_at + len);
+        }
+    }
+
+    /// The text that `n` names is at `place` now, with what was deleted between
+    /// its units. A text that moved more than once has older runs, which stay.
+    fn move_along(&mut self, n: &Named, place: usize) {
+        let units = n.unit..=n.unit + n.len;
+        let names = |r: &Run| {
+            let ends = [r.name.unit, r.name.unit + r.name.len];
+            r.name.by == n.by && ends.iter().all(|unit| units.contains(unit))
+        };
+        let Some(born) = self.runs.iter().filter(|r| names(r)).map(|r| r.born).max() else {
+            return;
+        };
+        let is = |r: &Run| r.born == born && names(r);
+        let (Some(first), Some(last)) = (self.runs.iter().position(is), self.runs.iter().rposition(is)) else {
+            return;
+        };
+        if self.runs[first..=last].iter().all(is) {
+            return;
+        }
+        let mut next = place;
+        let moved: Vec<Run> = self.runs[first..=last]
+            .iter()
+            .map(|r| {
+                let (at, len) = if is(r) { (place + r.name.unit - n.unit, r.name.len) } else { (next, 0) };
+                next = at + len;
+                Run { name: Named { at, ..r.name }, ..r.clone() }
+            })
+            .collect();
+        let others = || self.runs[..first].iter().chain(&self.runs[last + 1..]);
+        let here = others().take_while(|r| r.name.at <= place).count();
+        let in_order = |a: &Run, b: &Run| a.name.at <= b.name.at;
+        if moved.windows(2).all(|w| in_order(&w[0], &w[1])) && others().nth(here).map_or(true, |r| r.name.at >= next) {
+            self.runs.drain(first..=last);
+            self.runs.splice(here..here, moved);
         }
     }
 

@@ -778,7 +778,7 @@ impl Editor {
         self.collab.note_looks(step, self.collab.next_step());
         self.history.put_back_in(None);
         let names = self.collab.name_moved(taken, from, put);
-        self.history.dead().came_back(&names);
+        self.history.dead().went_to(&names, at);
         for (serial, half) in self.history.note_move(taken, from, put, frag.len) {
             self.collab.note_moved(serial, half);
         }
