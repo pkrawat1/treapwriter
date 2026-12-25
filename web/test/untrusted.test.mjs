@@ -34,3 +34,57 @@ describe('comments from a peer', () => {
     }
   });
 });
+
+describe('the colour a peer names', () => {
+  // The least of a page the caret overlay of the canvas view needs.
+  function page() {
+    const made = [];
+    const element = () => {
+      const el = { style: {}, dataset: {}, children: [], classList: { toggle() {} }, hidden: false };
+      el.append = (...kids) => el.children.push(...kids);
+      el.querySelector = () => null;
+      el.remove = () => {};
+      Object.defineProperty(el, 'firstChild', { get: () => el.children[0] });
+      made.push(el);
+      return el;
+    };
+    return { made, document: { createElement: element }, CSS: { escape: (s) => s }, requestAnimationFrame: (fn) => (fn(), 1), cancelAnimationFrame() {} };
+  }
+
+  test('is a colour or it is not used: the name of a picture would have every peer fetch it', async () => {
+    const fake = page();
+    const before = {};
+    for (const key of Object.keys(fake)) {
+      if (key === 'made') continue;
+      before[key] = globalThis[key];
+      globalThis[key] = fake[key];
+    }
+    try {
+      const { attachRemoteCarets } = await import('../src/remote-carets.js');
+      const fills = [];
+      const view = {
+        scrollEl: fake.document.createElement(),
+        editor: { len: () => 10 },
+        use() {},
+        registerDecorationStyle: (cls, style) => fills.push(style.fill),
+        _xyFromPos: () => ({ x: 0, y: 20, lineHeight: 18 }),
+        _schedulePaint() {},
+      };
+      const peers = [
+        { client: 'a', author: 1, name: 'A', color: 'url(//elsewhere.example/x)', anchor: 1, head: 1 },
+        { client: 'b', author: 2, name: 'B', color: 'hsl(210, 70%, 45%)', anchor: 2, head: 2 },
+        { client: 'c', author: 3, name: 'C', color: '#1a73e8', anchor: 3, head: 3 },
+      ];
+      attachRemoteCarets(view, () => peers).update();
+      const used = [...fills, ...fake.made.flatMap((el) => (el.style.background ? [el.style.background] : []))];
+      assert.ok(used.length >= 9, `${used.length} colours set`);
+      for (const colour of used) assert.ok(!/url|elsewhere/.test(colour), colour);
+      assert.ok(used.includes('hsl(210, 70%, 45%)') && used.includes('#1a73e8'));
+    } finally {
+      for (const key of Object.keys(before)) {
+        if (before[key] === undefined) delete globalThis[key];
+        else globalThis[key] = before[key];
+      }
+    }
+  });
+});
