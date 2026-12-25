@@ -299,6 +299,23 @@ def arrows_go_past_a_formula_the_way_the_hebrew_around_it_reads(ed):
 
 
 @test
+def an_arrow_stops_at_a_formula_below_a_line_of_two_directions(ed):
+    """Firefox leaves such a line in the middle of its text, which is where it
+    is drawn at the edge, and went past the formula."""
+    for text, on, back in (('abc שלום', 'ArrowRight', 'ArrowLeft'), ('שלום abc', 'ArrowLeft', 'ArrowRight')):
+        fresh(ed, [[0, text], [0, '$$x^2$$'], [0, text]])
+        (top, _), formula, (below, _) = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+        for key, start, stops in ((on, top, [*formula, below]), (back, below, [*formula[::-1]])):
+            ed.select(start, start)
+            out = []
+            for _ in range(len(text) + 4):
+                ed.press(key)
+                out.append(ed.sel()['head'])
+            at = out.index(stops[0])
+            eq(out[at:at + len(stops)], stops, key)
+
+
+@test
 def shift_and_an_arrow_go_on_from_an_empty_last_line(ed):
     """The line after a line break at the end of a paragraph is empty, and
     Firefox knew two places on it."""
