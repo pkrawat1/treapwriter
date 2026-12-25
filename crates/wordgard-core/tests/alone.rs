@@ -118,3 +118,18 @@ fn a_session_can_still_begin_until_steps_are_gone() {
     type_on(&mut e, 3);
     assert_eq!(e.collab_sendable().unwrap().batch.len(), 3);
 }
+
+#[test]
+fn a_change_from_somebody_else_begins_a_session() {
+    let mut e = loaded(true);
+    let mut other = loaded(true);
+    other.apply_edit(1, 1, "o", 2, 1.0, None);
+    let theirs = other.collab_sendable().unwrap().batch;
+    let count = theirs.len() as u64;
+    e.try_collab_receive(theirs, false, &[]).unwrap();
+    assert_eq!(e.collab_version(), count);
+    for i in 0..3000 {
+        e.apply_edit(1, 1, "e", 1, i as f64 * 9000.0, None);
+    }
+    assert!(!e.has_let_go());
+}

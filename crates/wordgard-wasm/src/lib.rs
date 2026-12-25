@@ -569,8 +569,8 @@ impl WgEditor {
     }
 
     /// Say that nobody else edits this document, so that a long session does
-    /// not keep every change for a server to ask for. `collabSendable` and
-    /// `collabJoin` take it back, and so does a load. Once changes are gone,
+    /// not keep every change for a server to ask for. `collabSendable`,
+    /// `collabReceive` and `collabJoin` take it back, and so does a load. Once changes are gone,
     /// `collabSendable` throws.
     #[wasm_bindgen(js_name = setAlone)]
     pub fn set_alone(&mut self, alone: bool) {

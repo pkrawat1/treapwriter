@@ -4786,8 +4786,8 @@ impl Editor {
 
     /// Say that this document is only edited here. An editor otherwise keeps
     /// every step until a server has it, which for one person writing all day
-    /// is a list that never ends. To ask for the steps, or to join or load,
-    /// makes it an editor like any other again, unless steps are gone by then
+    /// is a list that never ends. To ask for the steps, to receive somebody
+    /// else's, or to join or load, makes it an editor like any other again, unless steps are gone by then
     /// (see [`Editor::has_let_go`]).
     pub fn set_alone(&mut self, alone: bool) {
         match (alone, self.alone.get()) {
@@ -4873,6 +4873,9 @@ impl Editor {
         own: bool,
         positions: &[usize],
     ) -> Result<Vec<usize>, crate::validate::StepError> {
+        if self.alone.get() == Alone::Yes {
+            self.alone.set(Alone::No);
+        }
         if !own && !batch.changes.is_empty() {
             if self.collab.unconfirmed.is_empty() {
                 // The doc is the batch's base, so its kinds are the base's
