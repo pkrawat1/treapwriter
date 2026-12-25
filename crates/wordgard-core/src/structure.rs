@@ -23,7 +23,8 @@ use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
 /// Entries per chunk. Small enough that patching inside one chunk is cheap,
 /// large enough that the per-chunk loop over a ~200k-block doc stays short.
-const CHUNK: usize = 512;
+/// Tiny in unit tests, whose random docs would otherwise all fit in one.
+const CHUNK: usize = if cfg!(test) { 8 } else { 512 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -31,10 +32,13 @@ pub(crate) struct Entry {
     pub close: usize,
     pub depth: usize,
     /// Index distance back to the parent block; 0 for a top-level block.
-    /// Stored as a distance rather than an index so that splicing blocks in
-    /// or out elsewhere leaves it valid, unless they go between the two.
     pub up: usize,
 }
+
+/// Stored for `up` when the parent is in an earlier chunk. Blocks go in and
+/// out between the two there, and the rows of a long table would all have to
+/// be told. It is looked up by depth instead (see `StructureIndex::parent`).
+const ACROSS: usize = usize::MAX;
 
 #[derive(Default)]
 struct Chunk {
@@ -43,9 +47,37 @@ struct Chunk {
     /// every later entry.
     shift: isize,
     entries: Vec<Entry>,
+    /// Depth of the outermost block that opens in here.
+    min_depth: usize,
 }
 
 impl Chunk {
+    fn new(entries: Vec<Entry>) -> Self {
+        Chunk {
+            shift: 0,
+            min_depth: entries.iter().map(|e| e.depth).min().unwrap_or(0),
+            entries,
+        }
+    }
+
+    /// Set `up` from the depths. Only for a well-formed doc, where the parent
+    /// of a block is the last one before it that is less deep.
+    fn link(&mut self) {
+        let mut open: Vec<usize> = Vec::new();
+        for k in 0..self.entries.len() {
+            let depth = self.entries[k].depth;
+            while open.last().is_some_and(|&p| self.entries[p].depth >= depth) {
+                open.pop();
+            }
+            self.entries[k].up = match open.last() {
+                _ if depth == 0 => 0,
+                Some(&p) => k - p,
+                None => ACROSS,
+            };
+            open.push(k);
+        }
+    }
+
     fn get(&self, k: usize) -> Entry {
         let mut e = self.entries[k];
         e.pos = add(e.pos, self.shift);
@@ -266,8 +298,12 @@ impl StructureIndex {
     }
 
     fn from_entries(entries: Vec<Entry>, patchable: bool) -> Self {
+        let mut chunks = to_chunks(entries);
+        if patchable {
+            chunks.iter_mut().for_each(Chunk::link);
+        }
         let mut idx = StructureIndex {
-            chunks: to_chunks(entries),
+            chunks,
             starts: Vec::new(),
             len: 0,
             patchable,
@@ -290,10 +326,21 @@ impl StructureIndex {
         if i >= self.len {
             return None;
         }
-        let (c, k) = self.locate(i);
-        Some(self.chunks[c].get(k))
+        Some(self.linked(i, self.entry(i)))
     }
 
+    /// `e`, the entry at `i`, with the distance to its parent filled in.
+    fn linked(&self, i: usize, e: Entry) -> Entry {
+        match e.up {
+            ACROSS => Entry {
+                up: self.parent(i).map_or(0, |p| i - p),
+                ..e
+            },
+            _ => e,
+        }
+    }
+
+    /// The entry at `i` as stored: `up` can be `ACROSS`.
     fn entry(&self, i: usize) -> Entry {
         let (c, k) = self.locate(i);
         self.chunks[c].get(k)
@@ -309,7 +356,7 @@ impl StructureIndex {
         }
         let (mut c, mut k) = self.locate(from);
         while out.len() < to - from {
-            out.push(self.chunks[c].get(k));
+            out.push(self.linked(self.starts[c] + k, self.chunks[c].get(k)));
             k += 1;
             if k == self.chunks[c].entries.len() {
                 c += 1;
@@ -356,8 +403,14 @@ impl StructureIndex {
     }
 
     fn parent(&self, i: usize) -> Option<usize> {
-        let up = self.entry(i).up;
-        (up > 0).then(|| i - up)
+        let Entry { up, depth, .. } = self.entry(i);
+        if up != ACROSS {
+            return (up > 0).then(|| i - up);
+        }
+        let before = &self.chunks[..self.locate(i).0];
+        let c = before.iter().rposition(|ch| ch.min_depth < depth)?;
+        let k = before[c].entries.iter().rposition(|e| e.depth < depth)?;
+        Some(self.starts[c] + k)
     }
 
     /// Shift `pos` and `close` of every entry at index `>= j` by `delta`.
@@ -553,13 +606,9 @@ impl StructureIndex {
         let mut new = sc.out;
         if let Some(o) = outer {
             let depth = self.entry(o).depth + 1;
-            for (k, e) in new.iter_mut().enumerate() {
-                if e.depth == 0 {
-                    e.up = a + k - o;
-                }
+            for e in &mut new {
                 e.depth += depth;
             }
-            self.move_parents(o, w1, new.len() as isize - (b - a) as isize);
             let mut up = Some(o);
             while let Some(i) = up {
                 self.add_close(i, delta);
@@ -571,40 +620,12 @@ impl StructureIndex {
         true
     }
 
-    /// The blocks from `at` on whose parent is `outer` or holds it are `by`
-    /// entries further from that parent once `by` more come in between.
-    fn move_parents(&mut self, outer: usize, at: usize, by: isize) {
-        if by == 0 {
-            return;
-        }
-        let mut at = at;
-        let mut parent = Some(outer);
-        while let Some(p) = parent {
-            let close = self.entry(p).close;
-            // From sibling to sibling, over what is inside each.
-            loop {
-                let i = self.lower_bound(at);
-                if i >= self.len {
-                    break;
-                }
-                let e = self.entry(i);
-                if e.pos > close {
-                    break;
-                }
-                let (c, k) = self.locate(i);
-                self.chunks[c].entries[k].up = add(e.up, by);
-                at = e.close + 1;
-            }
-            at = close + 1;
-            parent = self.parent(p);
-        }
-    }
-
     /// Replace entries `[a, b)` with `new` (absolute positions), re-chunking
-    /// only the chunks that held them.
+    /// and linking only the chunks that held them.
     fn splice(&mut self, a: usize, b: usize, new: Vec<Entry>) {
         if self.chunks.is_empty() {
             self.chunks = to_chunks(new);
+            self.chunks.iter_mut().for_each(Chunk::link);
             self.reindex();
             return;
         }
@@ -616,7 +637,9 @@ impl StructureIndex {
             merged.extend((0..ch.entries.len()).map(|k| ch.get(k)));
         }
         merged.splice(a - first..b - first, new);
-        self.chunks.splice(ca..=cb, to_chunks(merged));
+        let mut chunks = to_chunks(merged);
+        chunks.iter_mut().for_each(Chunk::link);
+        self.chunks.splice(ca..=cb, chunks);
         self.reindex();
     }
 
@@ -640,10 +663,7 @@ fn to_chunks(entries: Vec<Entry>) -> Vec<Chunk> {
     let size = entries.len().div_ceil(n);
     entries
         .chunks(size)
-        .map(|c| Chunk {
-            shift: 0,
-            entries: c.to_vec(),
-        })
+        .map(|c| Chunk::new(c.to_vec()))
         .collect()
 }
 
