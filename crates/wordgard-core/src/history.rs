@@ -61,6 +61,7 @@ use crate::rebase::{
 };
 use crate::step::{rebase_list_over_single, rebase_lists, Step};
 use crate::typed::Joined;
+use crate::validate::map_open;
 
 /// Undo entries kept by default. Every remote batch rebases every entry on
 /// both stacks, so an unbounded stack makes each remote edit slower the
@@ -865,6 +866,32 @@ impl History {
     pub fn rebase_over_lost(&mut self, remote: &[Step], lost: LostTo, renames: &[Rename]) {
         self.rename(renames);
         self.carry_over(remote.to_vec(), lost);
+    }
+
+    /// A peer set the attribute `key` of the block at `open` to `value` under the
+    /// unconfirmed steps of ours that set it too, the first of which has the own
+    /// number `first_id` or a later one. So `value` is what it goes back to with
+    /// all of those undone, which the batch as it applies here does not show.
+    pub fn stood_under(&mut self, open: usize, key: &str, value: Option<&String>, first_id: u64) {
+        let unsent = self.undo.iter_mut().rev().take_while(|g| g.of.iter().any(|r| r.1 > first_id));
+        let groups = self.pending.iter_mut().chain(unsent.map(|g| &mut g.steps));
+        let mut open = open;
+        let mut first = None;
+        for entry in groups.flat_map(|steps| steps.iter_mut().rev()) {
+            match &mut entry.step {
+                Step::Replace(cs) => match map_open(open, cs) {
+                    Some(at) => open = at,
+                    None => break,
+                },
+                Step::BlockAttr { open_pos, key: k, value, .. } if *open_pos == open && k == key => {
+                    first = Some(value);
+                }
+                _ => {}
+            }
+        }
+        if let Some(first) = first {
+            *first = value.cloned();
+        }
     }
 
     /// [`History::rebase_over`] for what the undo or redo in hand did beyond

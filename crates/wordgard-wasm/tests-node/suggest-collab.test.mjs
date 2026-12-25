@@ -533,6 +533,35 @@ test('undoing a resize after someone else resized the image keeps their size and
   assert.equal(image(a).text, IMAGE);
 });
 
+// Both sizes stay in the text, but one record wins, and its author is the one
+// who undoes.
+test('an image that several people resized at once has a card for the size that is left as they undo', () => {
+  const image = (e) => leaves(e).find((r) => r.atom);
+  const undoes = [[0], [1], [0, 1], [1, 0], [2, 0], [0, 2], [2, 1], [1, 2]];
+  for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+    for (const who of undoes) {
+      const n = who.includes(2) ? 3 : 2;
+      const label = `sent ${order}, undone ${who}`;
+      const net = peers(`one two\n${IMAGE}`, n, looks);
+      const before = net.sync('loaded');
+      const sizes = [120, 80, 60].slice(0, n);
+      sizes.forEach((width, i) => changeImage(sug(net.es[i], i + 1), image(net.es[i]), { width }));
+      const sent = order.filter((i) => i < n);
+      net.sync(label, sent);
+      for (const i of who) {
+        net.es[i].undo();
+        net.sync(label, sent);
+      }
+      const e = net.es[0];
+      const said = [...summarize(scanSuggestions(e), e).values()].filter((s) => s.formats.length);
+      assert.equal(said.length, who.length < n ? 1 : 0, label);
+      if (who.length < n) assert.match(image(e).text, new RegExp(` =${said[0].formats[0].now.split(':')[0]}\\)$`), label);
+      rejectAll(edit(e, 9));
+      assert.deepEqual(net.sync(label, sent), before, label);
+    }
+  }
+});
+
 // Suggestions of three people, at once and over each other, some of them
 // undone: rejecting them all must give the document they began with, or a
 // change has slipped in that nobody can answer.

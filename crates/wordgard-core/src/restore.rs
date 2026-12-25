@@ -145,11 +145,13 @@ impl Editor {
     /// on its block, where the last one wins: a resize undone here takes the
     /// record off that a peer's resize of the image came with. And a line put
     /// in front of the image takes over the block that the record goes to.
-    /// Either way the size would stay with nothing to reject. Returns the steps.
+    /// Either way the size would stay with nothing to reject. And so it would
+    /// once the last of two who resized it at once undoes that, unless their
+    /// entry knows of the other record. Returns the steps.
     pub(super) fn put_back_image_records(&mut self, batch: &[Step]) -> Vec<Step> {
         let all: Vec<&Step> = batch.iter().chain(&self.collab.unconfirmed).collect();
         // By where the image is now, what they say of it last and what we do.
-        let mut said: BTreeMap<usize, [Option<String>; 2]> = BTreeMap::new();
+        let mut said: BTreeMap<usize, [Option<Option<String>>; 2]> = BTreeMap::new();
         let mut strays: Vec<(usize, usize, String)> = Vec::new();
         for (i, step) in all.iter().enumerate() {
             let Step::BlockAttr { open_pos, key, value, .. } = step else {
@@ -171,7 +173,7 @@ impl Editor {
             let Some(open) = self.blocks.open_at_or_before(at) else {
                 continue;
             };
-            said.entry(open).or_default()[side].clone_from(value);
+            said.entry(open).or_default()[side] = Some(value.clone());
             let block = since().try_fold(*open_pos, map_open);
             if let (Some(block), Some(value)) = (block.filter(|b| *b != open), value) {
                 strays.push((block, open, value.clone()));
@@ -196,7 +198,10 @@ impl Editor {
             }
         }
         for (open, [theirs, ours]) in said {
-            let value = ours.or(theirs);
+            if let (Some(theirs), Some(Some(_))) = (&theirs, &ours) {
+                self.history.stood_under(open, &key, theirs.as_ref(), self.collab.first_id());
+            }
+            let value = ours.flatten().or(theirs.flatten());
             if value.is_some() && has(self, open).is_none() && image(self, open) {
                 set(self, open, value);
             }
