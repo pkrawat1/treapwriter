@@ -55,7 +55,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::block::attr;
-use crate::change::{ChangeSet, Section, Source, Swap};
+use crate::change::{depth_step, ChangeSet, Section, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
@@ -1499,12 +1499,17 @@ fn less_moved(moved: &mut Vec<Moved>, cs: &ChangeSet, other: &ChangeSet, gone: &
 }
 
 /// Take the block tokens out of `entries`, a group in replay order, that have
-/// no partner in it, once it puts in or takes out more opens than closes.
+/// no partner in it, once it puts in or takes out more opens than closes, or
+/// moves a token without its partner (see [`odd_in_moves`]).
 /// Where another edit took one half of a block the group made, the other half
 /// belongs to the block it was joined to, and no repair afterwards could tell
 /// it from a token of that block. What the group no longer does goes on top of
 /// `over`.
 fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
+    let of_moves = odd_in_moves(entries);
+    if !of_moves.is_empty() {
+        leave_out(entries, of_moves, Vec::new(), over, replay);
+    }
     let texts = entries.iter().filter_map(|e| text_change(&e.step));
     if texts.clone().map(ChangeSet::depth_change).sum::<isize>() == 0 {
         return;
@@ -1521,10 +1526,9 @@ fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
         let back = names::slice(&whole.names.back, from, to);
         !back.iter().any(|n| over.dead.has(n))
     });
-    let mut leaving = deleted_places(&whole, &not_deleted);
+    let leaving = deleted_places(&whole, &not_deleted);
     let mut coming = inserted_units(&whole, &not_inserted);
 
-    // By entry: which units of its inserted and its deleted text stay out.
     let mut cuts = vec![(Ranges::new(), Ranges::new()); entries.len()];
     for (entry, cuts) in entries.iter().zip(&mut cuts).rev() {
         if let Step::Replace(cs) = &entry.step {
@@ -1541,7 +1545,56 @@ fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
         }
         cuts.0.sort_unstable();
     }
+    leave_out(entries, cuts, leaving, over, replay);
+}
 
+/// By entry, which units of its inserted and of its deleted text stay out.
+type Cuts = Vec<(Ranges, Ranges)>;
+
+/// The block tokens of a text that `entries` move of which the partner does not
+/// move along any more, in the half that takes the text out and the half that
+/// puts it in. Empty if there are none.
+///
+/// Whole blocks are moved. Once a peer has joined one of them to what is next to
+/// it, its open token belongs to a block that is not moved, and taken elsewhere
+/// it would leave that one without.
+fn odd_in_moves(entries: &[Entry]) -> Cuts {
+    let mut tokens: Vec<(u64, usize, isize)> = Vec::new();
+    for entry in entries.iter().filter(|e| !e.moved.is_empty()) {
+        let Some(cs) = text_change(&entry.step) else { continue };
+        let text = if inserts(cs) { cs.inserted_text() } else { cs.invert().inserted_text() };
+        for m in &entry.moved {
+            let of_move = text.iter().skip(m.at).take(m.len).enumerate();
+            let ways = of_move.map(|(i, &u)| (i, char::from_u32(u as u32).map_or(0, depth_step)));
+            tokens.extend(ways.filter(|w| w.1 != 0).map(|(i, way)| (m.id, m.unit + i, way)));
+        }
+    }
+    tokens.sort_unstable();
+    tokens.dedup();
+    let mut odd: Vec<(u64, usize, isize)> = Vec::new();
+    for token in tokens {
+        match odd.last() {
+            Some(last) if (last.0, last.2, token.2) == (token.0, 1, -1) => drop(odd.pop()),
+            _ => odd.push(token),
+        }
+    }
+    if odd.is_empty() {
+        return Cuts::new();
+    }
+    let units: Units = odd.into_iter().map(|(id, unit, _)| (id, unit, unit + 1)).collect();
+    let cuts = entries.iter().map(|e| {
+        let there = places(&e.moved, &units);
+        match text_change(&e.step) {
+            Some(cs) if inserts(cs) => (there, Ranges::new()),
+            _ => (Ranges::new(), there),
+        }
+    });
+    cuts.collect()
+}
+
+/// Leave `cuts` out of `entries`, a group in replay order, and with them the
+/// tokens `leaving` of the document ahead of it, which the group deletes.
+fn leave_out(entries: &mut Vec<Entry>, cuts: Cuts, mut leaving: Vec<usize>, over: &mut Over, replay: Replay) {
     // From what an entry used to leave to what it leaves now.
     let mut rest: Vec<Step> = Vec::new();
     let mut evened = Vec::with_capacity(entries.len());
