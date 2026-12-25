@@ -2234,33 +2234,43 @@ export class WgEditor {
   }
 
   tableInsertRow(pos, index, below, author, timeMs) {
+    return this.tableInsertRows(pos, index, below, 1, author, timeMs);
+  }
+
+  tableInsertRows(pos, index, below, count, author, timeMs) {
     const t = this._tableAtPos(pos);
-    if (!t) return -1;
+    if (!t || !(count > 0)) return -1;
     const at = this._cellOf(t, pos);
     const b = Math.min(index | 0, t.rows - 1) + (below ? 1 : 0);
     return this._tableOp(t, () => {
-      this._insertCellLines(t, t.startLine + b * t.cols, t.cols, author, timeMs);
-      spliceSlots(t, 'rowAttrs', b, 0, 1);
-      spliceSlots(t, 'cellAttrs', b * t.cols, 0, t.cols);
-      t.rows++;
-      return this._cellStart(t, at.r >= b ? at.r + 1 : at.r, at.c) + at.off;
+      this._insertCellLines(t, t.startLine + b * t.cols, count * t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', b, 0, count);
+      spliceSlots(t, 'cellAttrs', b * t.cols, 0, count * t.cols);
+      t.rows += count;
+      return this._cellStart(t, at.r >= b ? at.r + count : at.r, at.c) + at.off;
     });
   }
 
   // The last row takes the table with it, as in the core.
   tableDeleteRow(pos, index, author, timeMs) {
+    return this.tableDeleteRows(pos, index, index, author, timeMs);
+  }
+
+  tableDeleteRows(pos, first, last, author, timeMs) {
     const t = this._tableAtPos(pos);
     if (!t) return -1;
-    if (t.rows <= 1) return this.tableDelete(pos, author, timeMs);
+    const end = Math.min(last | 0, t.rows - 1);
+    const d = Math.min(first | 0, end);
+    const n = end - d + 1;
+    if (t.rows <= n) return this.tableDelete(pos, author, timeMs);
     const at = this._cellOf(t, pos);
-    const d = Math.min(index | 0, t.rows - 1);
     return this._tableOp(t, () => {
-      this._deleteCellLines(t, t.startLine + d * t.cols, t.cols, author, timeMs);
-      spliceSlots(t, 'rowAttrs', d, 1, 0);
-      spliceSlots(t, 'cellAttrs', d * t.cols, t.cols, 0);
-      t.rows--;
-      if (at.r === d) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
-      return this._cellStart(t, at.r > d ? at.r - 1 : at.r, at.c) + at.off;
+      this._deleteCellLines(t, t.startLine + d * t.cols, n * t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', d, n, 0);
+      spliceSlots(t, 'cellAttrs', d * t.cols, n * t.cols, 0);
+      t.rows -= n;
+      if (at.r >= d && at.r <= end) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
+      return this._cellStart(t, at.r > end ? at.r - n : at.r, at.c) + at.off;
     });
   }
 
