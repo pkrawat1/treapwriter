@@ -1048,6 +1048,7 @@ export class DomView {
       const hint = this._targetRange(e);
       const killed = KILLS.has(type) ? this._killText(from, to, hint) : null;
       const len = this.editor.len();
+      const was = { seq: this.editor.changeSeq(), head: this.sel.head };
       let done = false;
       if (from === to && type === 'deleteContentBackward' && this._undoInputRule()) {
         // The typed characters are back; none of them goes with this key.
@@ -1056,7 +1057,7 @@ export class DomView {
       else if (FORWARD_DELETES.has(type)) done = this._run((ctx) => deleteForward(ctx, from, hint));
       else if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
       // A line's end only counts when it went, not when a list item left its list.
-      if (done && killed !== null && (killed !== '\n' || this.editor.len() < len)) this._keepKilled(killed, FORWARD_DELETES.has(type));
+      if (done && killed !== null && (killed !== '\n' || this.editor.len() < len)) this._keepKilled(killed, FORWARD_DELETES.has(type), was);
     } else if (type === 'deleteByDrag') {
       const hint = this._targetRange(e);
       if (hint) this._run((ctx) => deleteRange(ctx, hint[0], hint[1]));
@@ -1116,12 +1117,13 @@ export class DomView {
   }
 
   // One such delete right after another adds to what is kept, as in every Mac
-  // text field: Ctrl+K twice takes a line and then its end.
-  _keepKilled(text, forward) {
+  // text field: Ctrl+K twice takes a line and then its end. `was` is the
+  // document and the caret before this delete: only when both are as the last
+  // one left them did nothing come between the two.
+  _keepKilled(text, forward, was) {
     const last = this._kill;
-    const more = last && last.seq === this._killSeq && last.head === this.sel.head;
-    this._kill = { text: more ? (forward ? last.text + text : text + last.text) : text, head: this.sel.head };
-    this._killSeq = this._kill.seq = this.editor.changeSeq();
+    const more = last && last.seq === was.seq && last.head === was.head;
+    this._kill = { text: more ? (forward ? last.text + text : text + last.text) : text, head: this.sel.head, seq: this.editor.changeSeq() };
   }
 
   // What an insert at a caret replaces when the browser names something

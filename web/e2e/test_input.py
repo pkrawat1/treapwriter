@@ -744,6 +744,34 @@ def ctrl_t_swaps_the_two_letters_at_the_caret(ed):
 
 
 @test
+def ctrl_y_brings_back_only_what_was_taken_in_one_go(ed):
+    """Deletes add up while nothing else happens between them, backward ones
+    in front. Anything typed in between starts over, also when the caret is
+    back where it was."""
+    if not MAC or FIREFOX:
+        return
+    doc(ed, [[0, 'aaa bbb'], [0, 'last']])
+    ed.caret('aaa', 4)
+    ed.press('Control+k')
+    ed.type('zz')
+    ed.press('ArrowLeft')
+    ed.press('ArrowLeft')
+    ed.press('Control+k')
+    eq(ed.texts(), ['aaa ', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['aaa ', 'zzlast'], 'not what was taken before the typing')
+    doc(ed, [[0, 'one two three'], [0, 'last']])
+    ed.caret('one', None)
+    ed.press('Alt+Backspace')
+    ed.press('Alt+Backspace')
+    eq(ed.texts(), ['one ', 'last'])
+    ed.caret('last', 0)
+    ed.press('Control+y')
+    eq(ed.texts(), ['one ', 'two threelast'], 'two words taken one after the other')
+
+
+@test
 def typing_over_lines_selected_to_a_lines_end_leaves_the_line_below_alone(ed):
     """For a selection that ends where a line ends, Firefox names a range that
     runs on to the gap before the next line. The typed text still replaces
