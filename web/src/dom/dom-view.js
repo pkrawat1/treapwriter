@@ -283,7 +283,9 @@ export class DomView {
   }
 
   hasFocus() {
-    const active = this.doc.activeElement;
+    // In a shadow root the document's active element is the element that
+    // holds that root, so the tree the text is in is asked.
+    const active = this.root.getRootNode().activeElement ?? this.doc.activeElement;
     return active === this.root || this.root.contains(active);
   }
 
