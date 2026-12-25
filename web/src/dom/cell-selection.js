@@ -263,7 +263,7 @@ export class CellSelection {
     if (!a || !h || a !== h) return false;
     const c = cellContent(v.index, h);
     const leaf = v.index.leafAt(head);
-    const ends = leaf && (leaf.dirAs ?? blockDirection(leaf)) === 'rtl' ? 'left' : 'right';
+    const ends = leaf && blockDirection(leaf) === 'rtl' ? 'left' : 'right';
     const atEdge = dir === 'up' || dir === 'down' ? this._onEdgeLine(head, c, dir === 'up')
       : dir === ends ? head >= c.to : head <= c.from;
     if (!atEdge) return false;

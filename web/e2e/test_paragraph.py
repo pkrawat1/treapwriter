@@ -1,6 +1,7 @@
 """Line and paragraph spacing, list numbering, right-to-left paragraphs,
 typography and the further block shortcuts, in the DOM view's demo."""
 import io
+import sys
 import zipfile
 
 from harness import test, eq, run
@@ -372,6 +373,8 @@ def an_empty_line_drawn_from_the_right_is_left_both_ways(ed):
         return ed.sel()['head']
     eq(after('ArrowRight'), above[1], 'Right is back: to the end of the line above')
     eq(after('ArrowLeft') > empty[0], True, 'Left is on')
+    word = 'Alt' if sys.platform == 'darwin' else 'Control'
+    eq(after(f'{word}+ArrowRight') <= above[1], True, 'and so is Right by a word')
 
 
 @test
