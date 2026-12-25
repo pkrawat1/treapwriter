@@ -261,7 +261,7 @@ pub(super) struct Fragment {
     spans: Vec<(usize, AuthorId)>,
     bits: Vec<(u8, Vec<(usize, bool)>)>,
     attrs: Vec<(String, AttrRuns)>,
-    blocks: Vec<(usize, BlockKind, BTreeMap<String, String>)>,
+    blocks: Vec<(usize, BlockKind, BlockAttrs)>,
 }
 
 type AttrRuns = Vec<(usize, Option<String>)>;
@@ -505,7 +505,7 @@ impl Editor {
             rows,
             cells,
             width,
-            attrs: self.blocks.attrs_at(open).cloned().unwrap_or_default(),
+            attrs: told(self.blocks.attrs_at(open)),
             slots,
             strays,
             cell_text,
@@ -598,9 +598,10 @@ impl Editor {
     }
 
     fn t_attr(&mut self, rec: &mut Rec, open: usize, key: &str, value: Option<String>) {
-        let Some(prev) = self.blocks.attrs_at(open).map(|a| a.get(key).cloned()) else {
+        if self.blocks.kind_at(open).is_none() {
             return;
-        };
+        }
+        let prev = self.blocks.attr_at(open, key).map(str::to_string);
         if prev == value {
             return;
         }
@@ -627,7 +628,7 @@ impl Editor {
         let mut rec = Rec::Repair(out);
         self.t_kind(&mut rec, open, block.kind);
         for (key, value) in block.attrs {
-            self.t_attr(&mut rec, open, &key, Some(value));
+            self.t_attr(&mut rec, open, &key, Some(value.to_string()));
         }
     }
 
@@ -727,7 +728,7 @@ impl Editor {
         for (off, kind, attrs) in &frag.blocks {
             self.t_kind(&mut rec, at + off, *kind);
             for (k, v) in attrs {
-                self.t_attr(&mut rec, at + off, k, Some(v.clone()));
+                self.t_attr(&mut rec, at + off, k, Some(v.to_string()));
             }
         }
         for (bit, runs) in &frag.bits {
@@ -914,8 +915,7 @@ impl Editor {
             holes(&lay_out(&rows, &mut g.cells.clone()))
         };
         let beside_text = |&i: &usize| {
-            let attrs = self.blocks.attrs_at(g.cells[i].open);
-            attrs.and_then(|a| a.get(attr::FILLER)).is_some_and(|v| v == attr::BESIDE_TEXT)
+            self.blocks.attr_at(g.cells[i].open, attr::FILLER) == Some(attr::BESIDE_TEXT)
         };
         let longer = fillers.iter().any(beside_text);
         let mut out = fillers.clone();
@@ -976,7 +976,7 @@ impl Editor {
                     .into_iter()
                     .flatten()
                     .filter(|(k, _)| attr::carries_on_split(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .map(|(k, v)| (k.clone(), v.to_string()))
                     .collect();
                 self.t_replace(rec, at, at, &SENTINEL_OPEN.to_string(), None);
                 self.t_kind(rec, at, kind_after_break(kind));
@@ -1274,7 +1274,7 @@ impl Editor {
                 let mut frag = e.capture(c.open, c.close + 1);
                 if let Some((_, _, attrs)) = frag.blocks.first_mut() {
                     match span_value(c.rowspan - 1) {
-                        Some(v) => attrs.insert(attr::ROWSPAN.to_string(), v),
+                        Some(v) => attrs.insert(attr::ROWSPAN.to_string(), v.into()),
                         None => attrs.remove(attr::ROWSPAN),
                     };
                 }
@@ -1555,12 +1555,7 @@ impl Editor {
             return false;
         };
         let value = on.then(|| "true".to_string());
-        if self
-            .blocks
-            .attrs_at(open)
-            .and_then(|a| a.get(attr::HEADER_ROW))
-            == value.as_ref()
-        {
+        if self.blocks.attr_at(open, attr::HEADER_ROW) == value.as_deref() {
             return false;
         }
         self.set_block_attr_inner(open, attr::HEADER_ROW, value.as_deref(), author, time_ms);
@@ -1592,12 +1587,7 @@ impl Editor {
         {
             return false;
         }
-        let prev = self
-            .blocks
-            .attrs_at(open)
-            .and_then(|a| a.get(attr::COLWIDTHS))
-            .cloned();
-        if prev == value {
+        if self.blocks.attr_at(open, attr::COLWIDTHS) == value.as_deref() {
             return false;
         }
         self.set_block_attr_inner(open, attr::COLWIDTHS, value.as_deref(), author, time_ms);

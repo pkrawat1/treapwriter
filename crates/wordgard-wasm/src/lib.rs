@@ -517,6 +517,27 @@ impl WgEditor {
         allowed
     }
 
+    /// What a Word file has around its text (its headers, footers and
+    /// sections, as JSON), `undefined` for none. It stays with the document
+    /// whichever block goes, and `blocks` and `blockAttrs` do not tell it.
+    pub fn page(&self) -> Option<String> {
+        self.inner.page().map(str::to_string)
+    }
+
+    /// Give the document another `page`. With `null` it has none, as when
+    /// another document takes the place of this one.
+    #[wasm_bindgen(js_name = setPage)]
+    pub fn set_page(&mut self, page: Option<String>, author: AuthorId, time_ms: f64) {
+        self.inner.set_page(page.as_deref(), author, time_ms);
+    }
+
+    /// Put the page back if the block it was on is gone. For a host to call
+    /// after each edit of the user's; it makes no undo step.
+    #[wasm_bindgen(js_name = keepPage)]
+    pub fn keep_page(&mut self, author: AuthorId, time_ms: f64) {
+        self.inner.keep_page(author, time_ms);
+    }
+
     /// Attributes of the block at flat `index`, as `{ key: value }`.
     #[wasm_bindgen(js_name = blockAttrs, unchecked_return_type = "Attrs")]
     pub fn block_attrs(&self, index: u32) -> Result<JsValue, JsError> {

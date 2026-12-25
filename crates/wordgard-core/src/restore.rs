@@ -42,9 +42,15 @@ struct Glyph {
 }
 
 impl Editor {
+    /// The page is not in it: that stays when its block goes (see
+    /// [`Editor::keep_page`]), whichever edits stand.
     fn content(&self, from: usize, to: usize) -> Content {
         let mut blocks = Vec::new();
-        self.blocks.each_in_range(from, to, &mut |pos, b| blocks.push((pos - from, b.clone())));
+        self.blocks.each_in_range(from, to, &mut |pos, b| {
+            let mut block = b.clone();
+            block.attrs.remove(attr::PAGE);
+            blocks.push((pos - from, block));
+        });
         Content {
             text: self.doc.raw(from, to).encode_utf16().collect(),
             runs: self.authors.project_styled(from, to),
@@ -181,7 +187,7 @@ impl Editor {
             }
         }
         let key = [crate::marks::attr::WAS, attr::IMAGE].concat();
-        let has = |e: &Self, open: usize| e.blocks.attrs_at(open).and_then(|a| a.get(&key)).cloned();
+        let has = |e: &Self, open: usize| e.blocks.attr_at(open, &key).map(str::to_string);
         let image = |e: &Self, open: usize| {
             let end = e.blocks.open_after(open).unwrap_or(e.doc.len());
             is_image(e.doc.raw(open + 1, end).split(SENTINELS).next().unwrap_or_default())
@@ -391,12 +397,13 @@ impl Editor {
         if kind != block.kind {
             out.push(Step::Block { open_pos: open, kind: block.kind, prev: kind });
         }
-        let empty = BTreeMap::new();
+        let empty = BlockAttrs::new();
         let there = self.blocks.attrs_at(open).unwrap_or(&empty);
         let keys: std::collections::BTreeSet<&String> = there.keys().chain(block.attrs.keys()).collect();
-        for key in keys {
-            let (value, prev) = (block.attrs.get(key).cloned(), there.get(key).cloned());
+        for key in keys.into_iter().filter(|k| *k != attr::PAGE) {
+            let (value, prev) = (block.attrs.get(key), there.get(key));
             if value != prev {
+                let [value, prev] = [value, prev].map(|v| v.map(|v| v.to_string()));
                 out.push(Step::BlockAttr { open_pos: open, key: key.clone(), value, prev });
             }
         }

@@ -14,8 +14,8 @@ function topBlocks(editor) {
 // Keeps `page` with the document, whose blocks came from `blocks`.
 export function setPage({ editor, author, now }, page, blocks) {
   if (!page) return;
+  editor.setPage(page, author, now());
   const tops = topBlocks(editor);
-  editor.setBlockAttrAt(tops[0].idx, 'page', page, author, now());
   blocks.forEach(({ section }, i) => {
     if (section && tops[i]) editor.setBlockAttrAt(tops[i].idx, 'section', String(section), author, now());
   });
@@ -24,28 +24,18 @@ export function setPage({ editor, author, now }, page, blocks) {
 // The page the document came with, or null, and the section each of its
 // `blocks` starts, on them.
 export function getPage(editor, blocks) {
-  const tops = topBlocks(editor);
-  const page = tops.find((b) => b.attrs.page)?.attrs.page ?? null;
-  if (page) tops.forEach(({ attrs }, i) => attrs.section && blocks[i] && (blocks[i].section = Number(attrs.section)));
+  const page = editor.page() ?? null;
+  if (page) topBlocks(editor).forEach(({ attrs }, i) => attrs.section && blocks[i] && (blocks[i].section = Number(attrs.section)));
   return page;
 }
 
-// Runs `edit(dropPage)`, which may take the document's first block out, and
-// gives the page to the one that is first after it: in Word the pages stay
-// when all the text is deleted. An edit that brings another document calls
-// `dropPage`. Undo brings the first block back with what it had, so this is no
-// step of its own.
+// Runs `edit(dropPage)`, which may take out the block that the page is on. In
+// Word the pages stay when all the text is deleted, so another block has it
+// then. An edit that brings another document calls `dropPage` first.
 export function keepingPage(editor, author, edit) {
-  const pageOf = () => editor.blocks(0, 1)[0]?.attrs?.page;
-  let page = pageOf();
-  const result = edit(() => (page = null));
-  if (page && !pageOf()) {
-    editor.beginUntracked();
-    try {
-      editor.setBlockAttrAt(0, 'page', page, author, Date.now());
-    } finally {
-      editor.endUntracked();
-    }
+  try {
+    return edit(() => editor.setPage(null, author, Date.now()));
+  } finally {
+    editor.keepPage(author, Date.now());
   }
-  return result;
 }

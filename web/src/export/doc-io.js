@@ -167,6 +167,7 @@ export function importIR(view, ir, { replace = false, page = null } = {}) {
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
     let done = null;
     view.applyUntracked((_editor, ctx) => {
+      ctx.editor.setPage(null, ctx.author, ctx.now());
       makePlain(ctx);
       const at = textBounds(ctx.index).from;
       done = pasteIR(ctx, at, at, ir);

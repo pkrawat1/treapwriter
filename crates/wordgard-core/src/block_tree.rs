@@ -12,13 +12,27 @@
 //! 17ms on a 192k-block doc.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::block::attr;
+
+/// The values are shared: undo keeps a copy of a block for each change to it,
+/// and [`attr::PAGE`] can be megabytes.
+pub type BlockAttrs = BTreeMap<String, Arc<str>>;
 
 /// Per-block metadata: structural kind (see [`crate::block::BlockKind`]) plus
 /// string attrs (see [`crate::block::attr`] for the keys the editor sets).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BlockMeta {
     pub kind: u8,
-    pub attrs: BTreeMap<String, String>,
+    pub attrs: BlockAttrs,
+}
+
+/// `attrs` as hosts get them, who ask for a block again with each key typed in
+/// it: without [`attr::PAGE`], which has [`BlockTree::page`].
+pub fn told(attrs: Option<&BlockAttrs>) -> BTreeMap<String, String> {
+    let told = attrs.into_iter().flatten().filter(|(k, _)| *k != attr::PAGE);
+    told.map(|(k, v)| (k.clone(), v.to_string())).collect()
 }
 
 impl BlockMeta {
@@ -45,6 +59,8 @@ struct Node {
     /// relative to whatever precedes the subtree.
     sum: usize,
     size: u32,
+    /// Whether a block of the subtree has an [`attr::PAGE`].
+    paged: bool,
     meta: BlockMeta,
 }
 
@@ -132,6 +148,7 @@ impl BlockTree {
     pub fn insert(&mut self, pos: usize, kind: u8) {
         if let Some(n) = self.find(pos) {
             self.nodes[n as usize].meta = BlockMeta::new(kind);
+            self.update_path(pos);
             return;
         }
         let (a, c) = self.split(self.root, pos, 0);
@@ -175,8 +192,13 @@ impl BlockTree {
     }
 
     /// The attrs of the block at `pos`, `None` if no block opens there.
-    pub fn attrs_at(&self, pos: usize) -> Option<&BTreeMap<String, String>> {
+    pub fn attrs_at(&self, pos: usize) -> Option<&BlockAttrs> {
         self.find(pos).map(|n| &self.nodes[n as usize].meta.attrs)
+    }
+
+    /// One attr of the block at `pos`, `None` too if no block opens there.
+    pub fn attr_at(&self, pos: usize, key: &str) -> Option<&str> {
+        self.attrs_at(pos)?.get(key).map(|v| &**v)
     }
 
     /// Set (`Some`) or remove (`None`) one attr of the block at `pos`,
@@ -186,19 +208,41 @@ impl BlockTree {
         &mut self,
         pos: usize,
         key: &str,
-        value: Option<String>,
-    ) -> Option<Option<String>> {
+        value: Option<Arc<str>>,
+    ) -> Option<Option<Arc<str>>> {
         let n = self.find(pos)?;
         let attrs = &mut self.nodes[n as usize].meta.attrs;
-        Some(match value {
+        let old = match value {
             Some(v) => attrs.insert(key.to_string(), v),
             None => attrs.remove(key),
-        })
+        };
+        if key == attr::PAGE {
+            self.update_path(pos);
+        }
+        Some(old)
+    }
+
+    /// The first block with an [`attr::PAGE`], and that.
+    pub fn page(&self) -> Option<(usize, &Arc<str>)> {
+        let (mut t, mut base) = (self.root, 0);
+        while t != NIL && self.nodes[t as usize].paged {
+            let n = &self.nodes[t as usize];
+            if self.paged(n.left) {
+                t = n.left;
+                continue;
+            }
+            base += self.sum(n.left) + n.gap;
+            if let Some(page) = n.meta.attrs.get(attr::PAGE) {
+                return Some((base, page));
+            }
+            t = n.right;
+        }
+        None
     }
 
     /// `(pos, attrs)` of every block opening within `[from, to)` that has
     /// any attrs.
-    pub fn attrs_in_range(&self, from: usize, to: usize) -> Vec<(usize, BTreeMap<String, String>)> {
+    pub fn attrs_in_range(&self, from: usize, to: usize) -> Vec<(usize, BlockAttrs)> {
         let mut out = Vec::new();
         if from < to {
             self.visit(self.root, 0, from, to, &mut |pos, m| {
@@ -349,6 +393,29 @@ impl BlockTree {
         }
     }
 
+    fn paged(&self, t: u32) -> bool {
+        t != NIL && self.nodes[t as usize].paged
+    }
+
+    /// Does `update` for the block at `pos` and all above it.
+    fn update_path(&mut self, pos: usize) {
+        let (mut t, mut base, mut path) = (self.root, 0, Vec::new());
+        while t != NIL {
+            path.push(t);
+            let n = &self.nodes[t as usize];
+            let abs = base + self.sum(n.left) + n.gap;
+            t = match pos.cmp(&abs) {
+                std::cmp::Ordering::Less => n.left,
+                std::cmp::Ordering::Greater => {
+                    base = abs;
+                    n.right
+                }
+                std::cmp::Ordering::Equal => break,
+            };
+        }
+        path.into_iter().rev().for_each(|t| self.update(t));
+    }
+
     fn update(&mut self, t: u32) {
         let (l, r) = {
             let n = &self.nodes[t as usize];
@@ -356,9 +423,11 @@ impl BlockTree {
         };
         let sum = self.sum(l) + self.sum(r);
         let size = self.size(l) + self.size(r) + 1;
+        let below = self.paged(l) || self.paged(r);
         let n = &mut self.nodes[t as usize];
         n.sum = n.gap + sum;
         n.size = size as u32;
+        n.paged = below || n.meta.attrs.contains_key(attr::PAGE);
     }
 
     /// Recomputes `sum`/`size` bottom-up over a whole subtree.
@@ -389,6 +458,7 @@ impl BlockTree {
             gap,
             sum: gap,
             size: 1,
+            paged: false,
             meta,
         };
         match self.free.pop() {
@@ -609,10 +679,10 @@ mod tests {
         assert_eq!(t.set_attr(20, "indent", Some("2".into())), Some(None));
         assert_eq!(t.set_attr(5, "align", Some("left".into())), None);
         t.rebase_replace(3, 0, 4);
-        assert_eq!(t.attrs_at(14).unwrap()["align"], "center");
+        assert_eq!(t.attr_at(14, "align"), Some("center"));
         t.rebase_replace(13, 2, 0); // deletes the open at 14
         assert_eq!(t.positions(), vec![0, 22]);
-        assert_eq!(t.attrs_at(22).unwrap()["indent"], "2");
+        assert_eq!(t.attr_at(22, "indent"), Some("2"));
         assert_eq!(t.attrs_in_range(0, 100).len(), 1);
         assert_eq!(t.set_attr(22, "indent", None), Some(Some("2".into())));
         assert!(t.attrs_in_range(0, 100).is_empty());
@@ -627,7 +697,33 @@ mod tests {
         t.insert(4, 13);
         t.set_attr(4, "colspan", Some("2".into()));
         assert_eq!(t.set_kind(4, 0), Some(13));
-        assert_eq!(t.attrs_at(4).unwrap()["colspan"], "2");
+        assert_eq!(t.attr_at(4, "colspan"), Some("2"));
+    }
+
+    #[test]
+    fn page_is_the_first_one_after_any_changes() {
+        let mut t = BlockTree::from_sorted((0..200).map(|i| (i * 10, 0)));
+        let page = |i: usize| -> Option<Arc<str>> { Some(i.to_string().into()) };
+        let mut n = 7usize;
+        for i in 0..3000 {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
+            let all = t.positions();
+            let at = all[n / 8 % all.len()];
+            match n % 8 {
+                0 | 1 => drop(t.set_attr(at, attr::PAGE, page(i))),
+                2 => drop(t.set_attr(at, attr::PAGE, None)),
+                3 => drop(t.remove(at)),
+                4 => t.insert(at + 1, 0),
+                5 => t.insert(at, 0),
+                6 => t.rebase_replace(at, 25, 3),
+                _ => t.rebase_replace(at, 0, 40),
+            }
+            if t.is_empty() {
+                t.insert(0, 0);
+            }
+            let first = t.positions().into_iter().find_map(|p| Some((p, t.attr_at(p, attr::PAGE)?)));
+            assert_eq!(t.page().map(|(p, page)| (p, &**page)), first);
+        }
     }
 
     /// The pre-treap `BTreeMap` implementation, kept as the oracle: the

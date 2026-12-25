@@ -26,7 +26,7 @@ use crate::authorship::{AuthorTree, Deletion, StyledRun};
 use crate::block::{
     attr, block_name, BlockKind, BULLET, CELL, ORDERED, PARAGRAPH, ROW, TABLE, TASK,
 };
-use crate::block_tree::{BlockMeta, BlockTree};
+use crate::block_tree::{told, BlockAttrs, BlockMeta, BlockTree};
 use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{roles_in, Batch, CollabClient, Sendable};
 use crate::names::{self, By, Named, Stood};
@@ -46,6 +46,8 @@ mod snapshot;
 mod table_ops;
 #[path = "restore.rs"]
 mod restore;
+#[path = "page.rs"]
+mod page;
 pub use self::snapshot::{Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
 pub use self::table_ops::{TableCell, TableGrid, TableRow};
 
@@ -199,6 +201,12 @@ pub struct Editor {
     /// What changed the text lately, for hosts (see [`crate::feed`]).
     feed: ChangeFeed,
     past: Past,
+    /// The [`attr::PAGE`] of a block that went, until the document has another.
+    lost_page: Option<Arc<str>>,
+    /// The pages this client's edits took off and put on.
+    page_edits: Vec<page::PageEdit>,
+    /// Whether one of them, or its undo, may not be at the server yet.
+    chose_page: bool,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -624,6 +632,9 @@ impl Editor {
             blocks: BlockTree::new(),
             history: History::new(),
             past: Past::default(),
+            lost_page: None,
+            page_edits: Vec::new(),
+            chose_page: false,
             unanswered: Vec::new(),
             collab: CollabClient::new(),
             base: None,
@@ -702,6 +713,9 @@ impl Editor {
         self.content_seq += 1;
         self.feed.reset();
         self.past.clear(self.collab.next_id(), 0);
+        self.lost_page = None;
+        self.page_edits.clear();
+        self.chose_page = false;
     }
 
     /// Forget every undo and redo entry, so a document built with ordinary
@@ -867,6 +881,9 @@ impl Editor {
             if live {
                 cache.revision = self.doc_revision;
             }
+        }
+        if let Some(page) = gone.iter().find_map(|b| b.attrs.get(attr::PAGE)) {
+            self.lost_page = Some(page.clone());
         }
         let applied = ChangeSet {
             sections,
@@ -1369,7 +1386,7 @@ impl Editor {
                 steps.push(Step::BlockAttr {
                     open_pos,
                     key,
-                    value: Some(value),
+                    value: Some(value.to_string()),
                     prev: None,
                 });
             }
@@ -2559,7 +2576,7 @@ impl Editor {
             .into_iter()
             .flatten()
             .filter(|(k, _)| crate::block::attr::carries_on_split(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.clone(), v.to_string()))
             .collect();
         let mut new_open_positions: Vec<usize> = Vec::new();
         if new_block_kind != PARAGRAPH || !carried.is_empty() {
@@ -2630,7 +2647,7 @@ impl Editor {
                 self.collab.unconfirmed.push(fwd);
             }
             for (key, value) in &carried {
-                self.blocks.set_attr(open_pos, key, Some(value.clone()));
+                self.blocks.set_attr(open_pos, key, Some(value.as_str().into()));
                 let fwd = Step::BlockAttr {
                     open_pos,
                     key: key.clone(),
@@ -2969,6 +2986,9 @@ impl Editor {
         if !block_attr_allowed(key, value) {
             return;
         }
+        if key == attr::PAGE {
+            return self.set_page(value, author, time_ms);
+        }
         let touched = self.text_blocks_touched(from, to);
         self.begin_undo_group();
         for open_pos in touched {
@@ -2978,7 +2998,9 @@ impl Editor {
     }
 
     /// [`Editor::set_block_attr`] on the single block at flat index `index`
-    /// (as [`Editor::blocks`] numbers them), table containers included.
+    /// (as [`Editor::blocks`] numbers them), table containers included. The
+    /// page of the document is that of its first block, whatever `index` is
+    /// (see [`Editor::set_page`]).
     pub fn set_block_attr_at(
         &mut self,
         index: usize,
@@ -2989,6 +3011,9 @@ impl Editor {
     ) {
         if !block_attr_allowed(key, value) {
             return;
+        }
+        if key == attr::PAGE {
+            return self.set_page(value, author, time_ms);
         }
         let open_pos = self.structure_cache().index.get(index).map(|e| e.pos);
         if let Some(open_pos) = open_pos {
@@ -3007,7 +3032,10 @@ impl Editor {
     /// kept outside the core (suggestions) has to read the block again.
     pub(crate) fn put_block_attr(&mut self, open_pos: usize, key: &str, value: Option<String>) {
         self.keep_past(open_pos, open_pos + 1, 1, What::Look);
-        if self.blocks.set_attr(open_pos, key, value).is_some() {
+        if self.blocks.set_attr(open_pos, key, value.map(Arc::from)).is_some() {
+            if key == attr::PAGE {
+                self.lost_page = None;
+            }
             self.authors.touched.push((open_pos, 1, 1));
         }
     }
@@ -3021,9 +3049,10 @@ impl Editor {
         time_ms: f64,
     ) {
         let value = value.map(str::to_string);
-        let Some(prev) = self.blocks.attrs_at(open_pos).map(|a| a.get(key).cloned()) else {
+        if self.blocks.kind_at(open_pos).is_none() {
             return;
-        };
+        }
+        let prev = self.blocks.attr_at(open_pos, key).map(str::to_string);
         if prev == value && !says_again(key, value.as_deref()) {
             return;
         }
@@ -3376,7 +3405,10 @@ impl Editor {
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
         self.feed.begin();
+        let id = self.history.undo_id();
         let caret = self.undo_group();
+        self.page_replayed(id, Replayed::Undo);
+        self.keep_page(self.local_author, self.last_time);
         self.feed.end();
         caret
     }
@@ -3472,6 +3504,10 @@ impl Editor {
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
         let (caret, mut steps, tables) = self.repair_structure_after(caret, scope, Replayed::Undo);
+        if !self.changes_page(id) {
+            // The block goes with the redo, and the page does not.
+            redo_steps.retain(|e| !matches!(&e.step, Step::BlockAttr { key, value: None, .. } if key == attr::PAGE));
+        }
         steps.extend(redo_steps);
         self.history.push_redo_group(id, steps, if was_sent { of } else { Vec::new() });
         self.history.rebase_over(&tables);
@@ -3485,7 +3521,10 @@ impl Editor {
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
         self.feed.begin();
+        let id = self.history.redo_id();
         let caret = self.redo_group();
+        self.page_replayed(id, Replayed::Redo);
+        self.keep_page(self.local_author, self.last_time);
         self.feed.end();
         caret
     }
@@ -3769,12 +3808,13 @@ impl Editor {
                 value,
                 prev,
             } => {
-                let there = self.blocks.attrs_at(*open_pos)?.get(key);
-                let again = if self.is_span_off_already(step) { prev.as_ref() } else { there };
+                self.blocks.kind_at(*open_pos)?;
+                let there = self.blocks.attr_at(*open_pos, key);
+                let again = if self.is_span_off_already(step) { prev.as_deref() } else { there };
                 out.push(Step::BlockAttr {
                     open_pos: *open_pos,
                     key: key.clone(),
-                    value: again.cloned(),
+                    value: again.map(str::to_string),
                     prev: value.clone(),
                 });
             }
@@ -3785,7 +3825,7 @@ impl Editor {
     fn is_span_off_already(&self, step: &Step) -> bool {
         let Step::BlockAttr { open_pos, key, value, .. } = step else { return false };
         let attrs = self.blocks.attrs_at(*open_pos).filter(|_| is_span(step));
-        attrs.is_some_and(|there| there.get(key) == value.as_ref())
+        attrs.is_some_and(|there| there.get(key).map(|v| &**v) == value.as_deref())
     }
 
     /// The redo step `step`, with what it replaces read from the doc: another
@@ -3817,8 +3857,8 @@ impl Editor {
                 prev,
                 ..
             } => {
-                if let Some(attrs) = self.blocks.attrs_at(*open_pos) {
-                    *prev = attrs.get(key).cloned();
+                if self.blocks.kind_at(*open_pos).is_some() {
+                    *prev = self.blocks.attr_at(*open_pos, key).map(str::to_string);
                 }
             }
         }
@@ -4047,8 +4087,8 @@ impl Editor {
                 // Already the undo-direction step, like the Block arm. An
                 // image that someone else has resized since keeps their size,
                 // and so has to keep their record of what it was.
-                let there = self.blocks.attrs_at(open_pos).and_then(|a| a.get(key));
-                if attr::was(key) != Some(attr::IMAGE) || there == prev.as_ref() {
+                let there = self.blocks.attr_at(open_pos, key);
+                if attr::was(key) != Some(attr::IMAGE) || there == prev.as_deref() {
                     self.apply_block_attr(&step);
                 }
                 (open_pos.min(self.doc.len()), step.invert())
@@ -4343,15 +4383,11 @@ impl Editor {
             .unwrap_or(PARAGRAPH)
     }
 
-    /// Attributes of the block at flat `index` (empty when out of range).
+    /// Attributes of the block at flat `index` (empty when out of range),
+    /// but for the one that [`Editor::page`] tells.
     pub fn block_attrs(&self, index: usize) -> BTreeMap<String, String> {
-        let cache = self.structure_cache();
-        cache
-            .index
-            .get(index)
-            .and_then(|e| self.blocks.attrs_at(e.pos))
-            .cloned()
-            .unwrap_or_default()
+        let open = self.structure_cache().index.get(index).map(|e| e.pos);
+        told(open.and_then(|open| self.blocks.attrs_at(open)))
     }
 
     /// The lists as they stand right before the top-level block at flat
@@ -4438,7 +4474,7 @@ impl Editor {
             self.blocks
                 .each_in_range(first.pos, last.pos + 1, &mut |_, meta| {
                     let level = meta.attrs.get(attr::INDENT).and_then(|v| v.parse().ok());
-                    let start = match meta.attrs.get(attr::START).map(String::as_str) {
+                    let start = match meta.attrs.get(attr::START).map(|v| &**v) {
                         Some("continue") => Start::Continue,
                         Some(n) => match n.parse() {
                             Ok(n) if n > 0 => Start::At(n),
@@ -4539,7 +4575,7 @@ impl Editor {
                 span_attrs,
                 depth: e.depth,
                 pos: inner_from,
-                attrs: self.blocks.attrs_at(e.pos).cloned().unwrap_or_default(),
+                attrs: told(self.blocks.attrs_at(e.pos)),
             });
         }
         out
@@ -4642,7 +4678,7 @@ impl Editor {
             // Nothing is added for a run without valued marks, so their
             // docs hash as they did before valued marks existed.
             for (k, v) in run.attrs.iter().flat_map(|m| m.iter()) {
-                for part in [k, v] {
+                for part in [k, &**v] {
                     for b in (part.len() as u64)
                         .to_le_bytes()
                         .iter()
@@ -4666,7 +4702,7 @@ impl Editor {
             h = h.wrapping_mul(PRIME);
             for (k, v) in self.blocks.attrs_at(pos).into_iter().flatten() {
                 // Length-prefixed so "ab"+"c" and "a"+"bc" hash apart.
-                for part in [k, v] {
+                for part in [k, &**v] {
                     for b in (part.len() as u64)
                         .to_le_bytes()
                         .iter()
@@ -4816,6 +4852,7 @@ impl Editor {
         own: bool,
         positions: &[usize],
     ) -> Result<Vec<usize>, crate::validate::StepError> {
+        let base = if own { Doc::default() } else { self.collab_base() };
         if !own && !batch.changes.is_empty() {
             if self.collab.unconfirmed.is_empty() {
                 // The doc is the batch's base, so its kinds are the base's
@@ -4823,8 +4860,7 @@ impl Editor {
                 crate::validate::validate_batch_in(&self.doc, &self.blocks, &batch.changes)?;
                 self.base = None;
             } else {
-                let base = crate::validate::validate_batch_doc(&self.collab_base(), &batch.changes)?;
-                self.base = Some(base);
+                self.base = Some(crate::validate::validate_batch_doc(&base, &batch.changes)?);
             }
         }
         // With nothing unconfirmed the batch lands with no repair, so its
@@ -4839,7 +4875,7 @@ impl Editor {
         if !own {
             self.feed.begin_remote();
         }
-        let mapped = self.collab_receive_checked(batch, own, positions);
+        let mapped = self.collab_receive_checked(batch, own, positions, &base);
         if !own {
             self.feed.end_remote();
         }
@@ -4945,11 +4981,13 @@ impl Editor {
         std::mem::take(&mut self.unanswered)
     }
 
+    /// `base` is the document `batch` applies to.
     fn collab_receive_checked(
         &mut self,
         mut batch: Batch,
         own: bool,
         positions: &[usize],
+        base: &Doc,
     ) -> Vec<usize> {
         if own {
             let n = batch.changes.len();
@@ -5005,6 +5043,7 @@ impl Editor {
         // touched is still the server's.
         let had_unconfirmed = !self.collab.unconfirmed.is_empty();
         let mut may_unbalance = self.collab.unconfirmed.iter().any(moves_sentinels);
+        let waiting = self.page_waiting();
         let run_live = self
             .typing
             .as_ref()
@@ -5104,6 +5143,8 @@ impl Editor {
         if had_unconfirmed {
             applied.extend(self.put_back_image_records(&batch.changes));
         }
+        let page = self.page_after(&batch.changes, base, waiting, had_unconfirmed);
+        applied.extend(page);
         let mends = &applied[from_peer..];
         let repaired = !mends.is_empty();
         if repaired && !mends.iter().any(|s| matches!(s, Step::Replace(_))) {
