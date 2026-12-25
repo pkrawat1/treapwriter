@@ -343,6 +343,26 @@ impl Editor {
         out
     }
 
+    /// The innermost CELL with all of `[from, to)` in its content.
+    pub(super) fn cell_around(&self, from: usize, to: usize) -> Option<usize> {
+        let is_cell = |p| self.blocks.kind_at(p) == Some(CELL);
+        let found = self.structure_cache().index.span_within(from, to, is_cell);
+        found.map(|(cell, _)| cell.pos)
+    }
+
+    /// Whether `[from, to)`, a run of whole blocks, has text between them.
+    fn has_bare_text(&self, (from, to): (usize, usize)) -> bool {
+        let mut depth = 0usize;
+        self.doc.raw(from, to).chars().any(|ch| {
+            match ch {
+                SENTINEL_OPEN => depth += 1,
+                SENTINEL_CLOSE => depth = depth.saturating_sub(1),
+                _ => return depth == 0,
+            }
+            false
+        })
+    }
+
     /// The close token matching the open token at `open`, by a forward scan:
     /// the structure index may be stale in the middle of an op, and a table
     /// is small next to the document.
@@ -379,6 +399,8 @@ impl Editor {
         }
         let close = self.close_of(open)?;
         let raw = self.doc.raw(open, close + 1);
+        #[cfg(test)]
+        crate::structure::work::read(raw.len());
         let mut rows: Vec<TableRow> = Vec::new();
         let mut cells: Vec<TableCell> = Vec::new();
         let mut strays: Vec<Stray> = Vec::new();
@@ -1000,8 +1022,9 @@ impl Editor {
     /// Repair, last first, every table opening in `[from, to]` or holding
     /// either end: whatever a change over that range touched. A repair only
     /// moves what follows the table it fixes, and an enclosing table opens
-    /// before what it holds.
-    fn repair_tables_over(&mut self, rec: &mut Rec, from: usize, to: usize) {
+    /// before what it holds. With `within`, only the tables in the block that
+    /// opens there.
+    fn repair_tables_over(&mut self, rec: &mut Rec, from: usize, to: usize, within: Option<usize>) {
         let mut opens: Vec<usize> = self
             .blocks
             .in_range(from, to + 1)
@@ -1011,6 +1034,7 @@ impl Editor {
             .collect();
         opens.extend(self.tables_enclosing(from));
         opens.extend(self.tables_enclosing(to));
+        opens.retain(|&open| within.map_or(true, |outer| open > outer));
         opens.sort_unstable();
         opens.dedup();
         for open in opens.into_iter().rev() {
@@ -1023,22 +1047,40 @@ impl Editor {
     /// cells can also leave a ROW or CELL under the wrong parent, which
     /// only rebases repaired before, so the edit's top-level blocks get the
     /// same retags first.
+    ///
+    /// `cell` opens a cell the whole edit was in (see [`Self::cell_around`]).
+    /// Its table still has every row and cell it had, so only what is in the
+    /// cell is looked at: reading the table again for each cell of a paste
+    /// makes a long table take seconds.
     pub(super) fn repair_tables_local(
         &mut self,
         from: usize,
         to: usize,
+        cell: Option<usize>,
         author: AuthorId,
         time: f64,
     ) {
         let mut rec = Rec::Local { author, time };
         let sent = self.collab.unconfirmed.len();
-        let window = self.structure_cache().index.top_level_span(from, to);
+        let inside = cell.and_then(|open| self.structure_cache().index.span_within(from, to, |p| p == open));
+        let window = match inside {
+            Some((_, window)) => Some(window),
+            None => self.structure_cache().index.top_level_span(from, to),
+        };
         if window.is_some() {
             for (open, kind, _) in self.kind_repair_in(window) {
                 self.t_kind(&mut rec, open, kind);
             }
         }
-        self.repair_tables_over(&mut rec, from, to);
+        // A cell left empty, or with text in no paragraph, is for the repair
+        // of its table, and so is a table in a text block, which old docs have.
+        let cell = inside.filter(|(cell, window)| {
+            let tables = self.tables_enclosing(cell.pos);
+            cell.close > cell.pos + 1
+                && !self.has_bare_text(*window)
+                && !tables.into_iter().any(|open| self.in_text_block(open))
+        });
+        self.repair_tables_over(&mut rec, from, to, cell.map(|(cell, _)| cell.pos));
         if self.collab.unconfirmed.len() > sent {
             // The edit itself may have changed nothing, and peers credit the
             // tokens the repair inserts to the batch's author.
@@ -1053,7 +1095,7 @@ impl Editor {
     pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
         let (from, to) = window.unwrap_or((0, self.doc.len()));
         let to = to.min(self.doc.len());
-        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to);
+        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to, None);
     }
 
     // -- ops ----------------------------------------------------------------

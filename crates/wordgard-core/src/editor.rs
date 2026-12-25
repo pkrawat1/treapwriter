@@ -583,6 +583,8 @@ struct EditShape {
     ins_len: usize,
     /// Inserted or deleted a block token.
     structural: bool,
+    /// Where the CELL opens that all of a structural edit was in, if one was.
+    cell: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2290,7 +2292,7 @@ impl Editor {
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         if let Some(s) = shape.filter(|s| s.structural) {
             // A range that took whole cells but not their row leaves it short.
-            self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
+            self.repair_tables_local(s.from, s.from + s.ins_len, s.cell, author, time_ms);
         }
         self.end_undo_group();
         if self.history.is_untracked() {
@@ -2568,13 +2570,14 @@ impl Editor {
 
         let restore = self.deletion_restore_steps(from, to);
         let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
+        let structural =
+            cleared || built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel);
         let shape = EditShape {
             from,
             to,
             ins_len,
-            structural: cleared
-                || built.contains(is_sentinel)
-                || self.doc.raw(from, to).contains(is_sentinel),
+            structural,
+            cell: if structural { self.cell_around(from, to) } else { None },
         };
 
         let mut cs = ChangeSet::replace(self.doc.len(), from, to, &built);
@@ -2989,7 +2992,7 @@ impl Editor {
             self.set_block_attr_inner(open_pos, key, value, author, time_ms);
             if matches!(key, crate::block::attr::COLSPAN | crate::block::attr::ROWSPAN) {
                 // A span the other rows do not make room for leaves them short.
-                self.repair_tables_local(open_pos, open_pos, author, time_ms);
+                self.repair_tables_local(open_pos, open_pos, None, author, time_ms);
             }
             self.end_undo_group();
         }
@@ -3161,17 +3164,22 @@ impl Editor {
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
         kinds.push((0, TABLE));
         built.push(SENTINEL_OPEN);
+        // Each sentinel is one unit.
+        let mut unit = 1usize;
         for _ in 0..rows {
-            kinds.push((built.encode_utf16().count(), ROW));
+            kinds.push((unit, ROW));
             built.push(SENTINEL_OPEN);
+            unit += 1;
             for _ in 0..cols {
-                kinds.push((built.encode_utf16().count(), CELL));
+                kinds.push((unit, CELL));
                 built.push(SENTINEL_OPEN);
                 built.push(SENTINEL_OPEN);
                 built.push(SENTINEL_CLOSE);
                 built.push(SENTINEL_CLOSE);
+                unit += 4;
             }
             built.push(SENTINEL_CLOSE);
+            unit += 1;
         }
         built.push(SENTINEL_CLOSE);
 

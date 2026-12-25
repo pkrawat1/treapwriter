@@ -11,9 +11,8 @@
 //!   boundary, it only shifts every position at or after the edit. Entries
 //!   live in fixed-capacity chunks with a lazy per-chunk shift, so that costs
 //!   O(chunk size + chunk count) rather than O(blocks).
-//! - a structural edit rescans only the top-level blocks that the edit
-//!   touches, which by construction start and end with an empty sentinel
-//!   stack, and splices the result in.
+//! - a structural edit rescans only the blocks around it, in the innermost
+//!   block that keeps its own two tokens, and splices the result in.
 //!
 //! Anything the patch cannot prove equal to a full rebuild (a document whose
 //! sentinels and tracked opens disagree, a window that ends unbalanced) makes
@@ -33,7 +32,7 @@ pub(crate) struct Entry {
     pub depth: usize,
     /// Index distance back to the parent block; 0 for a top-level block.
     /// Stored as a distance rather than an index so that splicing blocks in
-    /// or out of another top-level block leaves it valid.
+    /// or out elsewhere leaves it valid, unless they go between the two.
     pub up: usize,
 }
 
@@ -90,6 +89,24 @@ impl Default for StructureIndex {
     }
 }
 
+/// Counts the text read to find or check structure, so that a test can hold
+/// an edit to what it should read. A clock would fail on a busy machine.
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+
+    thread_local!(static READ: Cell<usize> = const { Cell::new(0) });
+
+    pub(crate) fn read(bytes: usize) {
+        READ.with(|n| n.set(n.get() + bytes));
+    }
+
+    /// Bytes read since the last call.
+    pub(crate) fn take() -> usize {
+        READ.with(|n| n.replace(0))
+    }
+}
+
 /// Calls `f(unit, is_open)` for every sentinel in `text`, whose first char
 /// sits at UTF-16 position `base`, and returns the position just past it.
 /// Searching for the two sentinel chars with `str::find` lets std's memchr
@@ -99,6 +116,8 @@ pub(crate) fn scan_sentinels(
     base: usize,
     mut f: impl FnMut(usize, bool) -> bool,
 ) -> Option<usize> {
+    #[cfg(test)]
+    work::read(text.len());
     let bytes = text.as_bytes();
     let mut unit = base;
     let mut i = 0usize;
@@ -341,13 +360,6 @@ impl StructureIndex {
         (up > 0).then(|| i - up)
     }
 
-    fn root(&self, mut i: usize) -> usize {
-        while let Some(p) = self.parent(i) {
-            i = p;
-        }
-        i
-    }
-
     /// Shift `pos` and `close` of every entry at index `>= j` by `delta`.
     fn shift_from(&mut self, j: usize, delta: isize) {
         if j >= self.len || delta == 0 {
@@ -413,47 +425,73 @@ impl StructureIndex {
         true
     }
 
-    /// The whole top-level blocks around `[from, to]`: the index of the first
-    /// one, where it opens (0 when none opens at or before `from`), and just
-    /// past the close of the one holding `to` (`to` itself when none does).
-    fn window(&self, from: usize, to: usize) -> (usize, usize, usize) {
-        let (a, w0) = match self.last_at_or_before(from) {
-            Some(j) => {
-                let r = self.root(j);
-                (r, self.entry(r).pos)
+    /// The whole blocks around `[from, to]` that are children of `outer` (the
+    /// top-level blocks for `None`): the index of the first one, where it
+    /// opens, and just past the close of the one holding `to`. An end that no
+    /// child is at or holds stays where it is, except that with no block
+    /// before `from` at all the window starts at 0. Both ends must be inside
+    /// `outer`.
+    fn window_in(&self, outer: Option<usize>, from: usize, to: usize) -> (usize, usize, usize) {
+        let child = |p: usize| {
+            let mut i = self.last_at_or_before(p).filter(|&i| Some(i) != outer)?;
+            while let Some(up) = self.parent(i).filter(|&up| Some(up) != outer) {
+                i = up;
             }
-            None => (0, 0),
+            Some(i)
         };
-        let w1 = match self.last_at_or_before(to) {
-            Some(m) => {
-                let close = self.entry(self.root(m)).close;
-                if close >= to {
-                    close + 1
-                } else {
-                    to
-                }
-            }
-            None => to,
+        let (a, w0) = match (child(from), outer) {
+            (Some(i), _) => (i, self.entry(i).pos),
+            (None, Some(o)) => (o + 1, from),
+            (None, None) => (0, 0),
         };
-        (a, w0, w1)
+        let w1 = child(to).map(|i| self.entry(i).close).filter(|&close| close >= to);
+        (a, w0, w1.map_or(to, |close| close + 1))
     }
 
-    /// `window` for a caller outside the patch, as `(start, end)`. `None`
-    /// when the doc is not well formed, since depth then is not the
-    /// sentinel stack's and a root need not start at depth 0.
+    /// The innermost block with both `from` and `to` in its content, so that
+    /// a change of `[from, to)` leaves its own two tokens alone.
+    fn holding(&self, from: usize, to: usize) -> Option<usize> {
+        let i = self.owner_from(from.checked_sub(1)?, to)?;
+        let e = self.entry(i);
+        (e.pos < from && to <= e.close).then_some(i)
+    }
+
+    /// `window_in` the top level for a caller outside the patch, as
+    /// `(start, end)`. `None` when the doc is not well formed, since depth
+    /// then is not the sentinel stack's and a root need not start at depth 0.
     pub(crate) fn top_level_span(&self, from: usize, to: usize) -> Option<(usize, usize)> {
         if !self.patchable {
             return None;
         }
-        let (_, w0, w1) = self.window(from, to);
+        let (_, w0, w1) = self.window_in(None, from, to);
         Some((w0, w1))
     }
 
-    /// Structural patch: rescan whole top-level blocks around the edit. The
-    /// window starts at a depth-0 open (or the doc start) and ends where the
-    /// old sentinel stack was empty, so if the new text of the window also
-    /// ends with an empty stack, every entry outside it keeps its depth,
-    /// parent distance and close, shifted by the edit's length change.
+    /// The blocks around `[from, to]` in the innermost block that `is` accepts
+    /// and that holds both ends: that block, and the `(start, end)` of the
+    /// children the range touches. `None` when there is no such block, and
+    /// when the doc is not well formed.
+    pub(crate) fn span_within(
+        &self,
+        from: usize,
+        to: usize,
+        is: impl Fn(usize) -> bool,
+    ) -> Option<(Entry, (usize, usize))> {
+        if !self.patchable {
+            return None;
+        }
+        let mut i = self.holding(from, to)?;
+        while !is(self.entry(i).pos) {
+            i = self.parent(i)?;
+        }
+        let (_, w0, w1) = self.window_in(Some(i), from, to);
+        Some((self.entry(i), (w0, w1)))
+    }
+
+    /// Structural patch: rescan the blocks around the edit, at the innermost
+    /// level where that is enough. An edit in one cell of a long table is
+    /// patched from the paragraphs of that cell: filling a table cell by cell
+    /// would otherwise read the whole of it once for each cell.
     fn rescan_window(
         &mut self,
         doc: &Doc,
@@ -462,7 +500,34 @@ impl StructureIndex {
         del: usize,
         ins: usize,
     ) -> bool {
-        let (a, w0, w1) = self.window(from, from + del);
+        let mut outer = self.holding(from, from + del);
+        loop {
+            if self.rescan_in(outer, doc, blocks, from, del, ins) {
+                return true;
+            }
+            match outer {
+                Some(i) => outer = self.parent(i),
+                None => return false,
+            }
+        }
+    }
+
+    /// Rescan the children of `outer` around the edit. The window starts at
+    /// the open of a child, or at the edit itself, and ends where the old
+    /// sentinel stack was back at `outer`. So if the new text of the window
+    /// also ends with nothing open and never closes `outer`, every entry
+    /// outside it keeps its depth and its parent, and its close shifts by the
+    /// edit's length change. Returns `false`, with nothing changed, if not.
+    fn rescan_in(
+        &mut self,
+        outer: Option<usize>,
+        doc: &Doc,
+        blocks: &BlockTree,
+        from: usize,
+        del: usize,
+        ins: usize,
+    ) -> bool {
+        let (a, w0, w1) = self.window_in(outer, from, from + del);
         let b = self.lower_bound(w1);
         let delta = ins as isize - del as isize;
         let w1_new = w1 as isize + delta;
@@ -480,14 +545,59 @@ impl StructureIndex {
         let text = doc.raw(w0, w1_new);
         let scanned = scan_sentinels(&text, w0, |u, open| {
             sc.visit(u, open);
-            !sc.untracked
+            !sc.untracked && !sc.stray_close
         });
         if scanned != Some(w1_new) || !sc.well_formed() {
             return false;
         }
+        let mut new = sc.out;
+        if let Some(o) = outer {
+            let depth = self.entry(o).depth + 1;
+            for (k, e) in new.iter_mut().enumerate() {
+                if e.depth == 0 {
+                    e.up = a + k - o;
+                }
+                e.depth += depth;
+            }
+            self.move_parents(o, w1, new.len() as isize - (b - a) as isize);
+            let mut up = Some(o);
+            while let Some(i) = up {
+                self.add_close(i, delta);
+                up = self.parent(i);
+            }
+        }
         self.shift_from(b, delta);
-        self.splice(a, b, sc.out);
+        self.splice(a, b, new);
         true
+    }
+
+    /// The blocks from `at` on whose parent is `outer` or holds it are `by`
+    /// entries further from that parent once `by` more come in between.
+    fn move_parents(&mut self, outer: usize, at: usize, by: isize) {
+        if by == 0 {
+            return;
+        }
+        let mut at = at;
+        let mut parent = Some(outer);
+        while let Some(p) = parent {
+            let close = self.entry(p).close;
+            // From sibling to sibling, over what is inside each.
+            loop {
+                let i = self.lower_bound(at);
+                if i >= self.len {
+                    break;
+                }
+                let e = self.entry(i);
+                if e.pos > close {
+                    break;
+                }
+                let (c, k) = self.locate(i);
+                self.chunks[c].entries[k].up = add(e.up, by);
+                at = e.close + 1;
+            }
+            at = close + 1;
+            parent = self.parent(p);
+        }
     }
 
     /// Replace entries `[a, b)` with `new` (absolute positions), re-chunking
