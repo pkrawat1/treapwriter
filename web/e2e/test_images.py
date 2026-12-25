@@ -547,6 +547,38 @@ def text_and_html_from_outside_land_at_the_pointer(ed):
     eq(ed.texts(), ['one plain two', 'threeand html'])
 
 
+@test
+def the_drop_line_is_under_the_pointer_on_a_page_the_host_zooms_or_scales(ed):
+    """Zoom on the page, as a zoom control sets it, scales the line's place and
+    size along with the text, and a scaled page moves what is fixed in it."""
+    for style in ('', 'zoom: 1.5', 'transform: scale(1.3); transform-origin: top left'):
+        load(ed, 'one two', image(), 'three')
+        ed.js("(s) => { document.getElementById('page').style.cssText += ';' + s; }", style)
+        got = ed.js("""() => {
+          const v = wg.view;
+          const over = (leaf, x, y) => {
+            const dt = new DataTransfer();
+            dt.setData('text/plain', 'zz');
+            leaf.el.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+            const l = document.querySelector('.wg-drop-cursor').getBoundingClientRect();
+            return [l.left, l.top, l.width, l.height];
+          };
+          const text = v.leaves[0];
+          const c = v._caretRect(text, text.start + 4);
+          const pic = v.leaves[1];
+          const p = pic.el.getBoundingClientRect();
+          return {
+            caret: [c.left, c.top, c.bottom - c.top], line: over(text, c.left, (c.top + c.bottom) / 2),
+            block: [p.left, p.bottom, p.width], under: over(pic, p.left + 5, p.bottom - 3),
+          };
+        }""")
+        near = lambda a, b: abs(a - b) <= 2
+        x, top, width, height = got['line']
+        assert near(x + width / 2, got['caret'][0]) and near(top, got['caret'][1]) and near(height, got['caret'][2]), (style, got)
+        x, top, width, height = got['under']
+        assert near(x, got['block'][0]) and near(top + height / 2, got['block'][1]) and near(width, got['block'][2]), (style, got)
+
+
 @test(backends=['wasm'])
 def cells_dropped_on_a_table_fill_its_cells(ed):
     load(ed, 'end')

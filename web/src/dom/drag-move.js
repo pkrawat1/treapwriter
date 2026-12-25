@@ -226,11 +226,20 @@ class DragMove {
     const { line, view } = this;
     const r = (edge ? null : view._caretRect(leaf, pos)) ?? leaf.el.getBoundingClientRect();
     line.classList.toggle('wg-drop-block', Boolean(edge));
-    line.style.left = `${r.left}px`;
-    line.style.top = `${edge === 'bottom' ? r.bottom : r.top}px`;
-    line.style.width = edge ? `${r.width}px` : '';
-    line.style.height = edge ? '' : `${r.bottom - r.top}px`;
     line.hidden = false;
+    // A page the host zooms scales the line's place and size with the text,
+    // and one it shows scaled also moves what is fixed in it. A hundred
+    // pixels at the corner show how much, so the line goes where `r` is.
+    Object.assign(line.style, { left: '0px', top: '0px', width: '100px', height: '100px' });
+    const unit = line.getBoundingClientRect();
+    const margins = view.doc.defaultView.getComputedStyle(line);
+    const sx = unit.width / 100 || 1;
+    const sy = unit.height / 100 || 1;
+    const top = edge === 'bottom' ? r.bottom : r.top;
+    line.style.left = `${(r.left - unit.left) / sx + (parseFloat(margins.marginLeft) || 0)}px`;
+    line.style.top = `${(top - unit.top) / sy + (parseFloat(margins.marginTop) || 0)}px`;
+    line.style.width = edge ? `${r.width / sx}px` : '';
+    line.style.height = edge ? '' : `${(r.bottom - r.top) / sy}px`;
   }
 
   _hide() {
