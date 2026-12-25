@@ -11,10 +11,11 @@ import { shownBox, keepPlaced } from './place.js';
 import { Toast } from './toast.js';
 import { t } from './phrases.js';
 
-// What to say of a table change that suggest mode makes at once (see
-// unmarked in suggest-tables.js).
+// What to say of a table change that suggest mode makes at once, and in any
+// mode of one that leaves a suggestion nothing to stand on (see unmarked and
+// mergeBesideSuggestions in suggest-tables.js).
 const UNMARKED = {
-  merge: 'table.unmarkedMerge', split: 'table.unmarkedSplit', widths: 'table.unmarkedWidths', columns: 'table.unmarkedColumns',
+  merge: 'table.unmarkedMerge', mergeStays: 'table.mergeStays', split: 'table.unmarkedSplit', widths: 'table.unmarkedWidths', columns: 'table.unmarkedColumns',
 };
 const GAP = 4;
 

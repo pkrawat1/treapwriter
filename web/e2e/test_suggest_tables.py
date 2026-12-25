@@ -248,6 +248,24 @@ def a_table_change_without_a_card_says_so(ed):
         tool(ed, 'split')
         eq(ed.js(TOASTS), ['Cell split. This cannot be a suggestion, so it applies right away.'])
     eq(cards(ed), [])
+    # Whoever leaves somebody's column no cell of its own hears that, however
+    # they edit.
+    if ed.backend != 'mock':
+        for mode in ('suggest', 'edit'):
+            table(ed)
+            ed.caret('b3', None)
+            tool(ed, 'col-right')
+            eq(cards(ed), [['Alice', 'Add column']])
+            ed.js(f"wg.view.setMode('{mode}')")
+            ed.js("""(() => {
+              const { cells } = wg.editor.tableAt(wg.view.getSelection().head);
+              wg.view.cells.select(cells.find((c) => c.col === 2).pos, cells.at(-1).pos);
+            })()""")
+            tool(ed, 'merge')
+            eq(ed.js(TOASTS), ['Cells merged. The suggested column has no cell of its own left, so it stays. Undo brings the suggestion back.'])
+            eq(cards(ed), [])
+            ed.press('Mod+z')
+            eq(cards(ed), [['Alice', 'Add column']])
     # Nobody who edits directly needs to hear it.
     table(ed, mode='edit')
     ed.caret('b2', None)

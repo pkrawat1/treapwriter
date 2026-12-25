@@ -282,13 +282,57 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(s.show()[0], op === 'insertCol' ? '|a1|a2|a3' : '|a1|a2a3');
       assert.deepEqual(rejectedAndAccepted(s), op === 'insertCol'
         ? [['|a1|a2|a3', '|b1|b2|b3'], ['|a1|a2|a3', '|b1||b2|b3']]
-        : [['|a1|a2a3', '|b1|b2|b3'], ['|a1|a2a3', '|b1|b3']]);
+        : [['|a1|a2a3', '|b1|b2|b3'], ['|a1|a3', '|b1|b3']]);
       // All of a struck column merged is still that.
       const t = setup(WgEditor, 2, 3);
       t.run(t.sug(1), op, 1);
       mergeRect(t.edit(), t.grid(), { top: 0, left: 1, bottom: 1, right: 1 });
       assert.match(t.show()[0], op === 'insertCol' ? /^\|a1\|\+t0\|/ : /^\|a1\|-t0a2b2\|/);
     }
+  });
+
+  test(`${name}: text of a struck row or column stays struck in the cell it is merged into`, { skip: !merges && 'no merges here' }, () => {
+    const at = (top, left, bottom, right) => ({ top, left, bottom, right });
+    for (const [op, line, rect, merged, rest] of [
+      ['deleteCol', 1, at(0, 0, 0, 1), ['|a1a2', '|b1|-t0b2'], ['|a1', '|b1']],
+      ['deleteCol', 0, at(0, 0, 0, 1), ['|a1a2', '|-t0b1|b2'], ['|a2', '|b2']],
+      ['deleteRow', 1, at(0, 1, 1, 1), ['|a1|a2b2', '-t0|b1'], ['|a1|a2']],
+      ['deleteRow', 0, at(0, 0, 1, 0), ['-t0|a1b1|a2', '|b2'], ['|b1|b2']],
+    ]) {
+      const s = setup(WgEditor, 2, 2);
+      s.run(s.sug(2), op, line);
+      const before = s.doc();
+      mergeRect(s.sug(1), s.grid(), rect);
+      assert.deepEqual(s.show(), merged);
+      const [entry] = summarize(scanSuggestions(s.editor), s.editor).values();
+      assert.equal(entry.author, 2, 'it is still theirs');
+      const [rejected, accepted] = rejectedAndAccepted(s);
+      assert.deepEqual(rejected, merged.map((row) => row.replace('-t0', '')));
+      assert.deepEqual(accepted, rest);
+      // One step back and the suggestion is about the line again.
+      s.editor.undo();
+      assert.deepEqual(s.doc(), before);
+    }
+  });
+
+  test(`${name}: whoever merges away the last cell of a suggested column is told, in any mode`, { skip: !merges && 'no merges here' }, () => {
+    for (const op of ['insertCol', 'deleteCol']) {
+      for (const mode of ['edit', 'sug']) {
+        const s = setup(WgEditor, 2, 3);
+        const said = [];
+        const ctx = () => ({ ...s[mode](), tell: (what) => said.push(what) });
+        s.run(s.sug(2), op, 1);
+        mergeRect(ctx(), s.grid(), { top: 0, left: 1, bottom: 0, right: 2 });
+        assert.deepEqual(said, [], 'the row below still has a cell of it');
+        mergeRect(ctx(), s.grid(), { top: 1, left: 1, bottom: 1, right: 2 });
+        assert.deepEqual(said, ['mergeStays'], `${op} ${mode}`);
+      }
+    }
+    // Two columns of one suggestion merged with each other are still in it.
+    const t = setup(WgEditor, 2, 3);
+    t.run(t.sug(2), 'deleteCol', 0, 1);
+    mergeRect({ ...t.edit(), tell: (what) => assert.fail(what) }, t.grid(), { top: 0, left: 0, bottom: 1, right: 1 });
+    assert.deepEqual(t.show(), ['|-t0a1a2b1b2|a3', '|b3']);
   });
 
   test(`${name}: a table of one column keeps its empty first row when the rows below go`, () => {

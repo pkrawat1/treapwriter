@@ -331,6 +331,21 @@ function strikeText(ctx, row, s, e, V, out) {
   return removed;
 }
 
+// Strikes the content [from, to) of a table cell as part of the suggestion V,
+// whoever made it: all of it stays, and with `joins` the block break in front
+// of it goes as well.
+export function strikeContent(ctx, from, to, V, joins) {
+  strike({ ...ctx, suggest: { author: NaN } }, from, to, V);
+  if (joins) joinToAbove(ctx, from, V);
+}
+
+// Suggests that the block at `pos` joins the one before it, unless something
+// says so already.
+export function joinToAbove(ctx, pos, V) {
+  const row = ctx.index.leafAt(pos);
+  if (row && !row.atom && !parseSuggestion(row.attrs.join)) setBlockSug(ctx, row.start, 'join', V);
+}
+
 // What [from, to) covers, as the things the delete rule acts on, last first:
 // text of a leaf (with `join` when the block boundary before it is inside
 // the range and the leaf before it is text too), a whole image or formula,
