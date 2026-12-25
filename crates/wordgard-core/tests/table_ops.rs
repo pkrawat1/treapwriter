@@ -102,6 +102,105 @@ fn insert_row_above_and_below_keep_the_table_whole() {
 }
 
 #[test]
+fn rows_inserted_at_once_are_those_inserted_one_by_one() {
+    // Between the rows of a merged cell, at either end, and past the last.
+    for (index, below) in [(0, false), (0, true), (1, true), (2, true), (9, true)] {
+        let start = || {
+            let (mut e, t) = table(3, 3);
+            e.table_merge_cells(t, 0, 1, 1, 2, A, 0.0);
+            let caret = grid(&e, t).cell_at(2, 0).unwrap().pos + 1;
+            (e, t, caret)
+        };
+        let (mut e, t, caret) = start();
+        let before = e.doc_hash();
+        let at = e.table_insert_rows(caret, index, below, 4, A, 1.0);
+        let (mut slow, _, mut p) = start();
+        for _ in 0..4 {
+            p = slow.table_insert_row(p, index, below, A, 1.0).unwrap();
+        }
+        assert_eq!(texts(&e, t), texts(&slow, t), "{index} {below}");
+        assert_eq!(e.doc_hash(), slow.doc_hash(), "{index} {below}");
+        assert_eq!(at, Some(p), "{index} {below}");
+        assert_one_exact_step(&mut e, before);
+    }
+    let (mut e, t) = table(1, 1);
+    assert_eq!(e.table_insert_rows(t, 0, true, 0, A, 1.0), None);
+}
+
+/// A 6 x 4 table with merged cells that touch, hold text and reach the edges.
+fn merged_table() -> (Editor, usize) {
+    let (mut e, t) = table(6, 4);
+    for [r0, c0, r1, c1] in MERGED {
+        e.table_merge_cells(t, r0, c0, r1, c1, A, 0.0);
+    }
+    (e, t)
+}
+
+const MERGED: [[usize; 4]; 5] = [[0, 0, 1, 0], [0, 1, 2, 2], [2, 3, 5, 3], [3, 0, 3, 1], [4, 1, 5, 2]];
+
+#[test]
+fn rows_deleted_at_once_are_those_deleted_one_by_one() {
+    for first in 0..6 {
+        for last in first..6 {
+            let (mut e, t) = merged_table();
+            let (mut slow, _) = merged_table();
+            let before = e.doc_hash();
+            e.table_delete_rows(t, first, last, A, 1.0).unwrap();
+            for r in (first..=last).rev() {
+                slow.table_delete_row(t, r, A, 1.0).unwrap();
+            }
+            assert_eq!(e.doc_hash(), slow.doc_hash(), "{first} to {last}");
+            if last - first < 5 {
+                assert_eq!(texts(&e, t), texts(&slow, t), "{first} to {last}");
+            }
+            assert_one_exact_step(&mut e, before);
+        }
+    }
+}
+
+#[test]
+fn cells_merged_and_split_at_once_are_those_done_one_by_one() {
+    let (slow, t) = merged_table();
+    let (mut e, _) = table(6, 4);
+    let before = e.doc_hash();
+    e.table_merge_rects(t, &MERGED, A, 0.0).unwrap();
+    assert_eq!(texts(&e, t), texts(&slow, t));
+    assert_eq!(e.doc_hash(), slow.doc_hash());
+    assert_one_exact_step(&mut e, before);
+
+    // What takes in a cell of one before it, and what is one cell already.
+    let (mut odd, _) = table(3, 3);
+    odd.table_merge_rects(t, &[[0, 0, 1, 1], [1, 1, 2, 2], [2, 0, 2, 0]], A, 0.0).unwrap();
+    assert_eq!(grid(&odd, t).cells.iter().filter(|c| c.rowspan * c.colspan > 1).count(), 1);
+    assert_eq!(odd.table_merge_rects(t, &[[2, 0, 2, 0]], A, 0.0), None);
+
+    for area in [[0, 0, 5, 3], [0, 0, 0, 0], [2, 2, 3, 3], [5, 0, 5, 0]] {
+        let (mut e, t) = merged_table();
+        let (mut slow, _) = merged_table();
+        let before = e.doc_hash();
+        let [r0, c0, r1, c1] = area;
+        let split = e.table_split_cells(t, r0, c0, r1, c1, A, 1.0);
+        let mut any = false;
+        while let Some((r, c)) = grid(&slow, t)
+            .cells
+            .iter()
+            .filter(|c| c.rowspan * c.colspan > 1)
+            .find(|c| c.row <= r1 && c.row + c.rowspan > r0 && c.col <= c1 && c.col + c.colspan > c0)
+            .map(|c| (c.row, c.col))
+        {
+            slow.table_split_cell(t, r, c, A, 1.0).unwrap();
+            any = true;
+        }
+        assert_eq!(split, any, "{area:?}");
+        assert_eq!(texts(&e, t), texts(&slow, t), "{area:?}");
+        assert_eq!(e.doc_hash(), slow.doc_hash(), "{area:?}");
+        if any {
+            assert_one_exact_step(&mut e, before);
+        }
+    }
+}
+
+#[test]
 fn insert_column_left_and_right() {
     let (mut e, t) = table(2, 2);
     let h = e.doc_hash();
