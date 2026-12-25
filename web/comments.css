@@ -104,6 +104,7 @@
 .wg-cc-replyform,
 .wg-cc-row {
   display: flex;
+  align-items: flex-end;
   gap: 4px;
   margin-top: 8px;
 }
@@ -117,6 +118,13 @@
   border: 1px solid var(--wg-border);
   border-radius: 4px;
   padding: 3px 6px;
+  background: var(--wg-page-bg);
+  color: inherit;
+}
+
+.wg-comments textarea::placeholder {
+  color: var(--wg-text-muted);
+  opacity: 1;
 }
 
 .wg-comment-composer textarea {
@@ -125,7 +133,7 @@
 
 .wg-cc-toggle {
   position: absolute;
-  top: -28px;
+  top: 0;
   left: 0;
 }
 

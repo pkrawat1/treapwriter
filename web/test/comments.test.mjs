@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, PARAGRAPH } from '../src/dom/model.js';
 import {
-  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, isThreadId,
+  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, columnShift, isThreadId,
   AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
 import { MarginCards } from '../src/dom/margin-cards.js';
@@ -520,6 +520,22 @@ describe('layoutCards', () => {
     assert.equal(tops.get('b'), 200);
   });
 
+  test('cards of one line stand in the order of its text, whatever box each mark has', () => {
+    const items = [{ id: 'a', y: 98, h: 60, at: 40 }, { id: 'b', y: 100, h: 60, at: 3 }, { id: 'c', y: 101, h: 60, at: 20 }, { id: 'd', y: 125, h: 60, at: 60 }];
+    const tops = layoutCards(items);
+    assert.deepEqual([...items].sort((x, y) => tops.get(x.id) - tops.get(y.id)).map((it) => it.id), ['b', 'c', 'a', 'd']);
+    noOverlap(items, tops);
+  });
+
+  test('what stands above the cards keeps its room, whichever card is in use', () => {
+    const items = [{ id: 'a', y: 4, h: 60, at: 1 }, { id: 'b', y: 30, h: 60, at: 2 }, { id: 'c', y: 60, h: 60, at: 3 }];
+    for (const pinned of [null, 'a', 'b', 'c']) {
+      const tops = layoutCards(items, { pinned, floor: 28 });
+      assert.equal(Math.min(...tops.values()), 28, `pinned ${pinned}`);
+      noOverlap(items, tops);
+    }
+  });
+
   test('cards on the same line stack without overlapping', () => {
     const items = [{ id: 'a', y: 100, h: 60 }, { id: 'b', y: 100, h: 60 }, { id: 'c', y: 110, h: 60 }];
     noOverlap(items, layoutCards(items));
@@ -570,6 +586,31 @@ describe('layoutCards', () => {
     b.remove();
     assert.deepEqual([...a.tops], [['x', 82], ['z', 140]]);
     assert.equal(moves.at(-1)[0], 'a');
+  });
+
+  test('a column longer than its text keeps pace with it, and leaves none out', () => {
+    // Three cards of 100 to each paragraph of 100.
+    const items = Array.from({ length: 90 }, (_, i) => ({ id: `c${i}`, y: 100 * Math.floor(i / 3), h: 92, at: i }));
+    const height = 3100;
+    const screen = 800;
+    const tops = layoutCards(items);
+    const seen = new Set();
+    let last = null;
+    for (let lo = -24; lo <= height - screen + 48; lo += 4) {
+      const shown = { lo, hi: lo + screen, height };
+      const shift = columnShift(items, tops, shown);
+      if (last !== null) assert.ok(Math.abs(shift - last) < 24, `no jump at ${lo}: ${last} to ${shift}`);
+      last = shift;
+      const on = items.filter((it) => tops.get(it.id) - shift + it.h > lo && tops.get(it.id) - shift < shown.hi);
+      for (const it of on) seen.add(it.id);
+      assert.ok(on.some((it) => it.y >= lo && it.y < shown.hi), `cards of the text on screen at ${lo}`);
+      // The one in use stays with its text.
+      assert.equal(columnShift(items, tops, { ...shown, pinned: items.find((it) => it.y >= lo).id }), 0);
+    }
+    // The last ones stand below the page, where the window scrolls on to.
+    assert.ok(seen.size >= items.length - 6, `${seen.size} came by`);
+    assert.equal(columnShift(items.slice(0, 3), layoutCards(items.slice(0, 3)), { lo: 0, hi: screen, height }), 0, 'a few cards stay');
+    assert.equal(columnShift(items, tops, { lo: 0, hi: screen, height: 700 }), 0, 'nothing to scroll');
   });
 
   test('random layouts never overlap, with or without a pinned card', () => {

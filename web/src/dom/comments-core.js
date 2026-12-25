@@ -561,30 +561,46 @@ export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) 
 
 // --- margin layout
 
-// Top offsets for cards that want to sit at `y` and are `h` tall: sorted by
-// y, none overlapping, none above 0. With `pinned` (a card id) that card
+// Marks on one line of text start at most this far apart: a superscript or a
+// mark's own padding moves its box a little.
+const SAME_LINE = 10;
+
+// Cards from top to bottom, and those of one line by `at`, their place in
+// the text.
+function inTextOrder(items) {
+  const sorted = [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
+  for (let i = 0, k; i < sorted.length; i = k) {
+    k = i + 1;
+    while (k < sorted.length && sorted[k].y - sorted[i].y < SAME_LINE) k++;
+    if (k - i > 1) sorted.splice(i, k - i, ...sorted.slice(i, k).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)));
+  }
+  return sorted;
+}
+
+// Top offsets for cards that want to sit at `y` and are `h` tall: in the
+// order of the text, none overlapping, none above `floor`. With `pinned` (a card id) that card
 // stays on its anchor and the others make room around it, like Docs. Cards
 // anchored above it that have no room there push it down, but no further than
 // `reach`: past that the first of them go below it instead.
-export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity } = {}) {
-  const sorted = [...items].sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
+export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity, floor = 0 } = {}) {
+  const sorted = inTextOrder(items);
   const tops = new Map();
   const stack = (cards, bottom) => {
     for (const it of cards) {
-      const top = Math.max(it.y, bottom + gap, 0);
+      const top = Math.max(it.y, bottom + gap);
       tops.set(it.id, top);
       bottom = top + it.h;
     }
   };
   const k = pinned == null ? -1 : sorted.findIndex((it) => it.id === pinned);
   if (k < 0) {
-    stack(sorted, -gap);
+    stack(sorted, floor - gap);
     return tops;
   }
   const pin = sorted[k];
-  const y = Math.max(0, pin.y);
+  const y = Math.max(floor, pin.y);
   let first = 0;
-  let room = sorted.slice(0, k).reduce((sum, it) => sum + it.h + gap, 0);
+  let room = sorted.slice(0, k).reduce((sum, it) => sum + it.h + gap, floor);
   if (room - y > reach) {
     while (room > y + pin.h) room -= sorted[first++].h + gap;
   }
@@ -599,4 +615,36 @@ export function layoutCards(items, { gap = 8, pinned = null, reach = Infinity } 
   }
   stack([...sorted.slice(0, first), ...sorted.slice(k + 1)], below);
   return tops;
+}
+
+// Cards take more room than the text they are about, so in a paper full of
+// suggestions the ones further down stand ever lower, beside text they have
+// nothing to do with. This is how far to move the whole column up while the
+// page shows `lo` to `hi` of its `height`: so far that beside the line being
+// read a card is at most a quarter of a screen below its text. That line goes
+// from the top of the window to its bottom as the page is scrolled, so every
+// card comes by. The one in use, `pinned`, stays beside its text for as long
+// as that is on screen.
+export function columnShift(items, tops, { lo, hi, height, pinned = null }) {
+  const screen = hi - lo;
+  if (!items.length || !(screen > 0) || height <= screen) return 0;
+  const line = lo + screen * Math.min(1, Math.max(0, lo / (height - screen)));
+  const sorted = inTextOrder(items);
+  let drift = 0;
+  let from = null;
+  for (const it of sorted) {
+    if (from && it.y - from.y < SAME_LINE) continue;
+    const next = tops.get(it.id) - it.y;
+    if (it.y > line) {
+      drift = from ? drift + ((next - drift) * (line - from.y)) / (it.y - from.y) : next;
+      break;
+    }
+    drift = next;
+    from = it;
+  }
+  const shift = Math.max(0, drift - screen / 4);
+  const pin = pinned === null ? null : sorted.find((it) => it.id === pinned);
+  if (!pin) return shift;
+  const away = Math.max(0, lo - pin.y, pin.y - hi);
+  return shift * Math.min(1, away / (screen / 4));
 }

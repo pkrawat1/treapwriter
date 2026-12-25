@@ -212,6 +212,30 @@ def suggestions_are_readable_on_both(ed):
         ed.page.wait_for_selector('.wg-sug-card')
         got = ed.js("['ins.wg-sug-ins', 'del.wg-sug-del', '.wg-sug-card', '.wg-sug-card .wg-sug-accept', '.wg-sug-card .wg-sug-reject'].map((q) => [q, theme.contrast(q)])")
         assert all(c >= 4.5 for _, c in got), (scheme, got)
+        # The card in use is outlined in its author's colour.
+        edges = "(() => { const s = getComputedStyle(document.querySelector('.wg-sug-card')); return [s.borderRightColor, s.borderLeftColor]; })()"
+        assert ed.js("document.querySelector('.wg-sug-card.wg-active') !== null")
+        eq(*ed.js(edges))
+        ed.caret('Lists')
+        ed.page.wait_for_function("!document.querySelector('.wg-sug-card.wg-active')")
+        assert len(set(ed.js(edges))) == 2, ed.js(edges)
+
+
+@test
+def the_field_for_a_reply_is_readable_on_both(ed):
+    for scheme in ('light', 'dark'):
+        ed.page.emulate_media(color_scheme=scheme)
+        ed.open()
+        ed.js(HELPERS)
+        at = ed.leaf('This page edits')['start']
+        ed.js("(at) => wg.comments.addComment('Hello', at, at + 4)", at)
+        ed.page.wait_for_selector('.wg-cc-reply-input')
+        got = ed.js("""(() => {
+          const el = document.querySelector('.wg-cc-reply-input');
+          const { over, ratio, behind, rgba, contrast } = theme;
+          return [contrast(el), ratio(over(rgba(getComputedStyle(el, '::placeholder').color), behind(el)), behind(el))];
+        })()""")
+        assert all(c >= 4.5 for c in got), (scheme, got)
 
 
 @test

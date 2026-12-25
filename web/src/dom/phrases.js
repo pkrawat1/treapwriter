@@ -183,6 +183,7 @@ export const PHRASES = {
   'comments.you': 'You',
 
   'suggest.label': 'Suggestions',
+  'suggest.menu': 'Suggestions (Alt+F12 goes to the card of the one at the caret)',
   'suggest.mode': 'Editing mode',
   'suggest.modeEdit': 'Editing',
   'suggest.modeSuggest': 'Suggesting',

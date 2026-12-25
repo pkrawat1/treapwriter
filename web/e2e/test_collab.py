@@ -488,6 +488,51 @@ def a_composition_goes_on_the_word_before_it_when_a_peer_types_there(ed):
 
 
 @test
+def the_caret_stays_in_a_paragraph_a_peer_types_in_while_the_focus_is_elsewhere(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=20')
+
+    def leave_and_let_bob_type():
+        place(p, 'alice', PARA2, None)
+        # A button takes the focus and leaves the DOM's selection in the text.
+        p.evaluate("""() => {
+          const i = document.getElementById('elsewhere') ?? document.body.appendChild(document.createElement('button'));
+          i.id = 'elsewhere';
+          i.focus();
+        }""")
+        for ch in 'abc':
+            n = leaf(p, 'alice', PARA2)['len']
+            at = leaf(p, 'bob', PARA2)['start'] + 8
+            p.evaluate("(a) => wgc.edit('bob', a.at, a.at, a.ch)", {'at': at, 'ch': ch})
+            p.wait_for_function("([t, n]) => wgc.clients.get('alice').view.leaves.find((r) => r.text.startsWith(t)).len > n", arg=[PARA2, n], timeout=5000)
+        eq(p.evaluate("document.activeElement.id"), 'elsewhere', 'the focus is left alone')
+
+    leave_and_let_bob_type()
+    r = leaf(p, 'alice', PARA2)
+    end = r['start'] + r['len']
+    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end})
+    # Back as Tab brings it, without the view being told where to go.
+    p.evaluate("wgc.clients.get('alice').view.root.focus()")
+    p.wait_for_timeout(100)
+    eq(dom_caret(p, 'alice'), end)
+    p.keyboard.type('!')
+    assert leaf(p, 'alice', PARA2)['text'].endswith('!'), leaf(p, 'alice', PARA2)['text']
+
+    # A click at the start, which is where the browser left the caret.
+    leave_and_let_bob_type()
+    r = leaf(p, 'alice', PARA2)
+    box = p.evaluate("""(at) => {
+      const v = wgc.clients.get('alice').view, d = v.posToDom(at), g = document.createRange();
+      g.setStart(d.node, d.offset); g.setEnd(d.node, d.offset + 1);
+      const b = g.getBoundingClientRect();
+      return { x: b.left + 1, y: b.top + b.height / 2 };
+    }""", r['start'])
+    p.mouse.click(box['x'], box['y'])
+    p.wait_for_timeout(100)
+    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': r['start'], 'head': r['start']})
+    wait_converged(p)
+
+
+@test
 def undo_after_a_remote_edit_undoes_only_local_text(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
     original = leaf(p, 'alice', PARA2)['text']
