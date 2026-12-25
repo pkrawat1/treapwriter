@@ -22,7 +22,7 @@
 //! stays on the stack without any, and a press passes it by unless
 //! `Editor::has_more` says there is something left to do after all.
 //!
-//! Four things the mapping alone gets wrong:
+//! Six things the mapping alone gets wrong:
 //!
 //! - Text a peer deleted too. The entry of whoever deleted it second still
 //!   puts it back, and so does the first one's. Both know it by the same names
@@ -42,6 +42,14 @@
 //!   `Editor::lift_table_out_of_rows`). The entries below were recorded
 //!   against the place the entry named, and [`History::swap_undo`] and
 //!   [`History::swap_redo`] carry them to the new one.
+//! - Text that a host moves into what an entry put in, as when it merges cells
+//!   into a row the user added. What a host writes there goes when the entry is
+//!   undone, but this was in the document before the entry and stays
+//!   (see `Older`).
+//! - The record of what an image was, set by a peer at the same time as by us.
+//!   Ours wins, so the batch as it applies here shows nothing of theirs, but
+//!   with ours undone it is theirs that the image needs
+//!   ([`History::stood_under`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

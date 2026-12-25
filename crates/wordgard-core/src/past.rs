@@ -15,6 +15,11 @@
 //! undo that does not say so counts as one more edit, after which nothing is
 //! put right.
 //!
+//! Letters go again only with a redo, and only those deleted by an edit of the
+//! user's that stands or by one that its author redid ([`Past::taken`]). The
+//! time looked for can be one before somebody's undo brought a letter back, and
+//! if that left them nothing more to undo, nobody could bring it back again.
+//!
 //! For the same reason an entry that other people's edits left empty may have
 //! something to do after all (see `Editor::has_more`).
 
