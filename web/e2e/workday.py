@@ -61,9 +61,12 @@ SETUP = """() => {
   document.addEventListener('keydown', (e) => {
     if (e.key.length !== 1 || e.metaKey || e.ctrlKey || !wd.timing) return;
     requestAnimationFrame(() => {
-      const from = performance.now(), c = new MessageChannel();
-      c.port1.onmessage = () => { c.port1.close(); wd.keys.push(performance.now() - from + me().view.stats.lastInputMs); };
-      c.port2.postMessage(0);
+      const from = performance.now();
+      const done = () => wd.keys.push(performance.now() - from + me().view.stats.lastInputMs);
+      // An ordinary task would wait for every key that is already queued,
+      // and nobody types without a gap as this test does.
+      if (window.scheduler?.postTask) scheduler.postTask(done, { priority: 'user-blocking' });
+      else setTimeout(done);
     });
   }, true);
   try {
