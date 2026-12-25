@@ -441,10 +441,26 @@ impl WgEditor {
     /// at the start or end of a block's text it goes before or after the
     /// block, in the middle the block is split around it as Enter would,
     /// and among a table's rows or cells it goes after that table.
+    /// `spans` merges cells: four numbers for each, its row, its column and
+    /// the rows and columns it spans. One that overlaps another before it is
+    /// left out.
     #[wasm_bindgen(js_name = insertTable)]
-    pub fn insert_table(&mut self, pos: u32, rows: u32, cols: u32, author: AuthorId, time_ms: f64) -> u32 {
+    pub fn insert_table(
+        &mut self,
+        pos: u32,
+        rows: u32,
+        cols: u32,
+        author: AuthorId,
+        time_ms: f64,
+        spans: Option<Vec<u32>>,
+    ) -> u32 {
+        let spans: Vec<[usize; 4]> = spans
+            .unwrap_or_default()
+            .chunks_exact(4)
+            .map(|s| [s[0] as usize, s[1] as usize, s[2] as usize, s[3] as usize])
+            .collect();
         self.inner
-            .insert_table(pos as usize, rows as usize, cols as usize, author, time_ms) as u32
+            .insert_table_spanned(pos as usize, rows as usize, cols as usize, &spans, author, time_ms) as u32
     }
 
     /// Set the block kind for every block touched by content range `[from, to)`,

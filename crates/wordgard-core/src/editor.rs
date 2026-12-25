@@ -3067,8 +3067,25 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
+        self.insert_table_spanned(pos, rows, cols, &[], author, time_ms)
+    }
+
+    /// [`Editor::insert_table`] with merged cells: each of `spans` is the
+    /// row and column of a cell and the rows and columns it spans, cut off at
+    /// the table's edge. One that would cover a slot of another before it is
+    /// left out. Merging the cells one by one afterwards reads the table
+    /// again for each.
+    pub fn insert_table_spanned(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        spans: &[[usize; 4]],
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
         self.begin_undo_group();
-        let result = self.insert_table_inner(pos, rows, cols, author, time_ms);
+        let result = self.insert_table_inner(pos, rows, cols, spans, author, time_ms);
         self.end_undo_group();
         result
     }
@@ -3120,13 +3137,14 @@ impl Editor {
         pos: usize,
         rows: usize,
         cols: usize,
+        spans: &[[usize; 4]],
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
         let Some(pos) = self.table_slot(self.doc.snap(pos), author, time_ms) else {
             return self.doc.len();
         };
-        self.insert_table_at(pos, rows, cols, author, time_ms)
+        self.insert_table_at(pos, rows, cols, spans, author, time_ms)
     }
 
     /// A table nested wherever `pos` is, as `insert_table` built them before
@@ -3143,22 +3161,42 @@ impl Editor {
     ) -> usize {
         self.begin_undo_group();
         let pos = self.doc.snap(pos);
-        let result = self.insert_table_at(pos, rows, cols, author, time_ms);
+        let result = self.insert_table_at(pos, rows, cols, &[], author, time_ms);
         self.end_undo_group();
         result
     }
 
-    /// The skeleton and kinds of a `rows` x `cols` table, exactly at `pos`.
+    /// The skeleton and kinds of a `rows` x `cols` table, exactly at `pos`,
+    /// with `spans` as [`Editor::insert_table_spanned`] has them.
     fn insert_table_at(
         &mut self,
         pos: usize,
         rows: usize,
         cols: usize,
+        spans: &[[usize; 4]],
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
         let rows = rows.max(1);
         let cols = cols.max(1);
+
+        // The slots a merged cell covers, all but its first, which HTML
+        // leaves out and so do rows here.
+        let mut covered: std::collections::BTreeSet<(usize, usize)> = Default::default();
+        let mut merged: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+        for &[r, c, high, wide] in spans {
+            if r >= rows || c >= cols {
+                continue;
+            }
+            let (high, wide) = (high.clamp(1, rows - r), wide.clamp(1, cols - c));
+            let slots = || (r..r + high).flat_map(|y| (c..c + wide).map(move |x| (y, x)));
+            if high * wide == 1 || slots().any(|at| covered.contains(&at) || merged.contains_key(&at)) {
+                continue;
+            }
+            covered.extend(slots().skip(1));
+            merged.insert((r, c), (high, wide));
+        }
+        let mut attrs: Vec<(usize, &str, usize)> = Vec::new();
 
         let mut built = String::new();
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
@@ -3166,11 +3204,18 @@ impl Editor {
         built.push(SENTINEL_OPEN);
         // Each sentinel is one unit.
         let mut unit = 1usize;
-        for _ in 0..rows {
+        for r in 0..rows {
             kinds.push((unit, ROW));
             built.push(SENTINEL_OPEN);
             unit += 1;
-            for _ in 0..cols {
+            for c in 0..cols {
+                if covered.contains(&(r, c)) {
+                    continue;
+                }
+                if let Some(&(high, wide)) = merged.get(&(r, c)) {
+                    attrs.push((unit, crate::block::attr::ROWSPAN, high));
+                    attrs.push((unit, crate::block::attr::COLSPAN, wide));
+                }
                 kinds.push((unit, CELL));
                 built.push(SENTINEL_OPEN);
                 built.push(SENTINEL_OPEN);
@@ -3214,6 +3259,9 @@ impl Editor {
             };
             self.history.push_undo(fwd.invert(), self.collab.next_step());
             self.collab.unconfirmed.push(fwd);
+        }
+        for (offset, key, n) in attrs.into_iter().filter(|a| a.2 > 1) {
+            self.set_block_attr_inner(pos + offset, key, Some(&n.to_string()), author, time_ms);
         }
 
         self.doc.len()

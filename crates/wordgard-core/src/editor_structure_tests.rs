@@ -1385,3 +1385,37 @@ fn a_cell_of_a_long_table_costs_what_a_cell_of_a_short_one_does() {
         assert!(long <= short * 2, "{what}: {short} bytes a cell in 20 rows, {long} in 200");
     }
 }
+
+#[test]
+fn a_table_inserted_with_merged_cells_is_the_one_merging_them_makes() {
+    let table = |spans: &[[usize; 4]]| {
+        let mut e = Editor::new();
+        e.load("before\nafter", 0);
+        e.insert_table_spanned(8, 4, 3, spans, 1, 0.0);
+        check(&e);
+        assert!(e.tables_valid(), "{spans:?}");
+        e
+    };
+    let shape = |e: &Editor| {
+        let cells = e.table_at(9).expect("a table").cells;
+        cells.iter().map(|c| (c.row, c.col, c.rowspan, c.colspan)).collect::<Vec<_>>()
+    };
+    // A whole row, a block of slots, and a column down to the last row.
+    let spans = [[0, 0, 1, 3], [1, 0, 2, 2], [1, 2, 3, 1]];
+    let mut e = table(&spans);
+    let mut merged = table(&[]);
+    for [r, c, high, wide] in spans {
+        merged.table_merge_cells(9, r, c, r + high - 1, c + wide - 1, 1, 0.0);
+    }
+    assert_eq!(e.doc.to_string(), merged.doc.to_string());
+    assert_eq!(shape(&e), shape(&merged));
+    let made = e.doc_hash();
+    e.undo();
+    assert_eq!(e.block_count(), 2);
+    e.redo();
+    assert_eq!(e.doc_hash(), made);
+    check(&e);
+    // Past the edge, over another, and outside the table.
+    let odd = table(&[[3, 1, 9, 9], [2, 2, 2, 1], [7, 0, 2, 2], [0, 0, 0, 0]]);
+    assert_eq!(shape(&odd).iter().filter(|s| (s.2, s.3) != (1, 1)).collect::<Vec<_>>(), [&(3, 1, 1, 2)]);
+}
