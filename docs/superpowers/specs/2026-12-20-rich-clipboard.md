@@ -49,13 +49,18 @@ deeper than its first level nests `ul` directly in `ul`, as Google Docs does,
 because a wrapper `li` pastes elsewhere as an empty bullet.
 
 A selection inside one table cell copies as text. One that crosses cells
-or leaves the table copies the rows it touches as a table.
+or leaves the table copies the rows it touches as a table. A cut or a drag
+takes those rows with only the selected text in them, because the rest stays
+where it is and would be there twice.
 
 ## Paste
 
 - HTML wins over image files, because Word and web pages put a picture of
   the selection next to the real markup. Then image files, then text.
 - Mod-Shift-V and any paste into a code block read only the plain text.
+- Plain text takes the format that text typed there would have, as in Word and
+  Google Docs. Anything pasted strictly inside a commented text belongs to the
+  comment, or the comment would be about two separate pieces.
 - A paste over a selection first deletes what typing over it would, so
   tables the selection only reaches into keep their cells.
 - An image or formula lands in a paragraph of its own, since text beside it
@@ -86,7 +91,9 @@ or leaves the table copies the rows it touches as a table.
   marker in `mso-list:Ignore` decides bullet or numbered and is dropped;
   `o:p`, conditional comments and `file:` images are dropped; `MsoTitle`,
   `MsoSubtitle` and `MsoQuote` map to H1, H2 and quote; cell widths become
-  column widths.
+  column widths. A numbered heading stays a heading with its number as text,
+  since a block here is a heading or a list item and other text may refer to the
+  number. The `<tr height=0>` that ends a table of uneven columns is dropped.
 - Google Docs: the `docs-internal-guid` `<b>` wrapper's `font-weight:normal`
   cancels its bold; span `font-weight`, `font-style`, `text-decoration` and
   `vertical-align` become marks; `aria-level` sets list indent; a `<br>`
@@ -95,6 +102,14 @@ or leaves the table copies the rows it touches as a table.
 - LibreOffice and web pages: `<font color>`, margins in cm, pt, px or em
   become indent steps of 36pt; classes, ids, event handlers and unknown
   styles are never read.
+- Table rows and cells that the source hides stay out, as in Excel.
+- What follows code, a picture, a table or a nested list within a list item
+  becomes an indented paragraph, because another item would add a number that
+  the source does not show.
+- A picture whose alternative text is an emoji becomes that emoji: mail and
+  chat programs draw them so, and a picture here is a paragraph of its own.
+  Foreign pictures one pixel wide or high are dropped, because they tell a
+  sender who opened a mail, and every reader of the document would load them.
 
 Foreign fonts and sizes are dropped, as are the default black text and
 white or transparent backgrounds that Docs and Word stamp on every run:
@@ -118,7 +133,9 @@ a peer sent.
 A table is drawn whole, and the browser lays all of it out again after each
 letter typed in it. `web/src/table-limits.js` therefore holds a table that
 comes in to 16,000 cells, 2000 rows and 63 columns. 16,000 cells are where a
-letter takes about a frame. Word has no more than 63 columns.
+letter takes about a frame. Word has no more than 63 columns. Pasted HTML whose
+grid would have over a million slots, nine in ten of them empty, comes in as
+paragraphs.
 
 Nothing is dropped. `pasteIR` turns the rest into further tables, down first and
 then across, and it serves the clipboard as well as the files that are opened.
