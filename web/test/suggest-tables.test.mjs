@@ -257,6 +257,23 @@ for (const { name, WgEditor } of backends) {
     assert.equal(said.length, 3);
   });
 
+  test(`${name}: column widths set beside suggested columns stay with their columns`, () => {
+    for (const [op, kept, gone] of [['insertCol', '10,20,30,40', '10,30,40'], ['deleteCol', '10,20,30', '10,30']]) {
+      for (const accept of [true, false]) {
+        const s = setup(WgEditor, 2, 3);
+        const widths = () => s.all().find((r) => r.kind === TABLE).attrs.colwidths;
+        s.run(s.sug(1), op, 1);
+        setColumnWidths(s.sug(2), s.grid(), kept.split(',').map(Number));
+        assert.equal(s.say().length, 1);
+        (accept ? acceptAll : rejectAll)(s.edit());
+        assert.equal(widths(), accept === (op === 'insertCol') ? kept : gone);
+        s.editor.undo();
+        assert.equal(widths(), kept);
+        assert.equal(s.say().length, 1);
+      }
+    }
+  });
+
   test(`${name}: a cell merged out of a suggested column and another is not marked as if all of it were`, { skip: !merges && 'no merges here' }, () => {
     for (const op of ['insertCol', 'deleteCol']) {
       const s = setup(WgEditor, 2, 3);
