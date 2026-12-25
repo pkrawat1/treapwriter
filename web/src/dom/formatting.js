@@ -12,6 +12,7 @@ import {
 } from './format-commands.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
+import { selectionBy } from './tree.js';
 
 // Runs a ctx-level format command over the selection, cell by cell when
 // cells are selected, and keeps the selection where it was.
@@ -225,7 +226,7 @@ export function linkClick(view, e) {
   if (!a || !view.root.contains(a)) return false;
   e.preventDefault();
   // The click that ends a drag over the link's text selects it.
-  if (!mod && !view.doc.getSelection().isCollapsed) return true;
+  if (!mod && !selectionBy(view.root).isCollapsed) return true;
   const href = safeHref(a.getAttribute('href'));
   if (href) view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
   return true;

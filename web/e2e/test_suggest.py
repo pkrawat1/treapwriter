@@ -503,6 +503,20 @@ def lists_in_table_cells_and_merged_cells_keep_their_shape(ed):
 
 
 @test
+def a_peer_who_types_on_in_a_suggestion_does_not_scroll_back_to_its_card(ed):
+    ed.open()
+    ed.js("(() => { const v = wg.view, at = wg.editor.len(); v.applyUntracked((e) => e.applyEdit(at, at, '\\nmore'.repeat(120), 2, 0, -1)); v.setMode('suggest'); v.focus(); v.setCaret(3); })()")
+    ed.type('new')
+    ed.page.wait_for_selector('.wg-sug-card')
+    ed.js("document.querySelector('.wg-sug-accept').focus()")
+    ed.js("wg.view.scroller.scrollTop = 1200")
+    ed.page.wait_for_timeout(100)
+    ed.js("wg.view.applyUntracked((e) => e.applyEdit(4, 4, 'AB', 2, 0, -1))")
+    ed.page.wait_for_function("document.querySelector('.wg-sug-what').textContent.includes('nABew')")
+    eq(ed.js("[wg.view.scroller.scrollTop, document.activeElement.className]"), [1200, 'wg-sug-accept'])
+
+
+@test
 def suggestion_cards_keep_clear_of_comment_cards(ed):
     fresh(ed, 'hello world', 'second')
     r = ed.leaf('hello')

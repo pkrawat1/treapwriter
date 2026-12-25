@@ -8,7 +8,9 @@
   color-scheme: light dark;
 }
 
-:root {
+/* In a shadow root there is no :root, only the element that holds it. */
+:root,
+:host {
   --wg-text: light-dark(#1f2328, #e6edf3);
   --wg-text-muted: light-dark(#57606a, #9da7b3);
   --wg-text-subtle: light-dark(#6e7781, #929ba6);

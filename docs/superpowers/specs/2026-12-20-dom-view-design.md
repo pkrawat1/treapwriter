@@ -134,8 +134,11 @@ Hebrew text at the left. The rule is in `followDirections` (render.js); the
 alignment buttons and commands go by the same rule through
 `blockDirection(row, index)`. Nothing is stored for it, so the first letter
 typed decides again. Where the view moves the caret itself (beside a table, an
-image or a formula) it leaves such a line to the browser, as it leaves a line
-of Arabic or Hebrew text: Right is back there.
+image or a formula) Right is back on such a line, as it is in Arabic or Hebrew
+text, and past an image or a formula the arrows go by the line before it.
+Firefox extends a selection in the order of the text whichever way that is
+drawn, and so does the view there. A line that ends in words of the other
+direction is left to the browser, which alone knows where the caret is drawn.
 
 A host may zoom or scale what the view is in. Rectangles the browser reports
 are in window pixels, while a box scrolls and counts its own size in its own,
@@ -362,6 +365,7 @@ Rows and columns are suggested with the same two keys (suggest-tables.js): `ins`
 - Answering takes lines out with the core's own commands, so merged cells that went through them are as they were: rows by `tableDeleteRow`, columns by `tableDeleteCells`, which is told the cells and not a number. After two people change a table at once the cells of one column can be one off in some row. Where rows differ about a column most of them say what it is, and a row that misses one gives up an empty cell before one with text.
 - Columns are answered before rows, and both after the text in them.
 - A row or column that its author takes back while someone types in it stays for that text. If the text is a suggestion, the row or cell the core keeps for it belongs to the same one, so rejecting the text takes both out.
-- Merging and splitting cells and column widths apply at once, and the table toolbar says so in a message (`wg-unmarked-change`), as Word does. Word files have no way to track a merge across columns, and a merge moves text between cells, which rejecting could only undo as long as nobody typed there. The same goes for a column that only merged cells are in, which has no cell to mark. In a table the author suggested it is all part of that, without a message.
-- Splitting a merged cell puts its text in a slot that no suggested row or column crosses, if there is one, and marks the new cells that such a line does cross. The text would otherwise go with an answer about that line. A merge that takes in the last cell of a suggested column takes its suggestion too, and the column stays.
+- Merging and splitting cells and column widths apply at once, and the table toolbar says so in a message (`wg-unmarked-change`), as Word warns before a merge or a split. Word files have no way to track a merge across columns, and a merge moves text between cells, which rejecting could only undo as long as nobody typed there. The same goes for a column that only merged cells are in, which has no cell to mark. In a table the author suggested it is all part of that, without a message.
+- Splitting a merged cell puts its text in a slot that no suggested row or column crosses, if there is one, and marks the new cells that such a line does cross. The text would otherwise go with an answer about that line.
+- Text of a struck row or column that is merged into a cell which stays is struck there as text, in the same suggestion: it would otherwise read as if nobody had suggested taking it out. A merge that takes in the last cell of a suggested column leaves nothing to mark the column with, so the column stays, and whoever merged is told so in any mode (`mergeStays`).
 - A paste over cells adds the rows and columns it needs as suggestions. It keeps cells apart that were merged where they were copied, and splits merged ones it lands on, with the message.

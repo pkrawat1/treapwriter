@@ -14,6 +14,7 @@ import { isMac } from './keymap.js';
 import { keepPlaced, placeBy } from './place.js';
 import { TEXT_COLORS, HIGHLIGHT_COLORS } from './palettes.js';
 import { t } from './phrases.js';
+import { activeBy, targetBy } from './tree.js';
 
 const BULLET = 9;
 const ORDERED = 10;
@@ -100,13 +101,14 @@ export class FormatToolbar {
     }, { signal });
     // A palette closes when the user presses anywhere else.
     this.doc.addEventListener('mousedown', (e) => {
-      if (this.openPalette && !this.openPalette.wrap.contains(e.target)) this._closePalette();
-      if (!this.more.menu.hidden && !this.more.wrap.contains(e.target)) this._toggleMore(false);
+      const at = targetBy(e, host);
+      if (this.openPalette && !this.openPalette.wrap.contains(at)) this._closePalette();
+      if (!this.more.menu.hidden && !this.more.wrap.contains(at)) this._toggleMore(false);
     }, { signal });
     // One opened with the mouse leaves the focus in the text, where Escape has
     // to put it away all the same.
     this.doc.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || host.contains(e.target) || (!this.openPalette && this.more.menu.hidden)) return;
+      if (e.key !== 'Escape' || host.contains(targetBy(e, host)) || (!this.openPalette && this.more.menu.hidden)) return;
       e.preventDefault();
       e.stopPropagation();
       if (this.openPalette) this._closePalette();
@@ -218,7 +220,7 @@ export class FormatToolbar {
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', (e) => {
       if (!this.view) return;
-      const focused = this.doc.activeElement;
+      const focused = this._active();
       // A click without a pointer came from the keyboard.
       if (popup) this._togglePalette(popup, e.detail === 0);
       else run(this.view);
@@ -268,12 +270,16 @@ export class FormatToolbar {
     return g;
   }
 
+  _active() {
+    return activeBy(this.host, this.view?.root);
+  }
+
   // `focused` is what had focus before the command ran.
   _after(focused = null) {
     // What is open in the menu lives in it, so keep both.
     if (this.openPalette) return;
     this._toggleMore(false);
-    const at = this.doc.activeElement;
+    const at = this._active();
     const moved = at !== focused && at !== this.doc.body && !this.host.contains(at) && !this.view?.root.contains(at);
     if (at && focused && moved) return;
     this.view?.focus();
@@ -447,7 +453,7 @@ export class FormatToolbar {
   }
 
   _showValue(select, value) {
-    if (this.doc.activeElement === select) return;
+    if (this._active() === select) return;
     const v = value ?? '';
     let extra = select.querySelector('option[data-extra]');
     const known = [...select.options].some((o) => o.value === v && !o.hasAttribute('data-extra'));
@@ -508,7 +514,7 @@ export class FormatToolbar {
     b.addEventListener('mousedown', (e) => e.preventDefault());
     b.addEventListener('click', () => {
       this._closePalette();
-      const focused = this.doc.activeElement;
+      const focused = this._active();
       if (this.view) run(this.view);
       this._after(focused);
     });
@@ -597,7 +603,7 @@ export class FormatToolbar {
       btn.disabled = locked || (isEnabled ? !isEnabled(view, st) : false);
     }
     for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect, this.more.btn]) c.disabled = locked;
-    if (this.doc.activeElement !== this.styleSelect) {
+    if (this._active() !== this.styleSelect) {
       const v = String(st.kind);
       this.styleSelect.value = [...this.styleSelect.options].some((o) => o.value === v) ? v : '0';
     }

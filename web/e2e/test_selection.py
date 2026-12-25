@@ -2,6 +2,8 @@
 from harness import test, eq, run, MOD
 import sys
 
+from test_formatting import fresh
+
 MAC = sys.platform == 'darwin'
 WORD = 'Alt' if MAC else 'Control'
 
@@ -258,6 +260,69 @@ def arrows_stop_at_a_formula_and_an_image(ed):
     ed.select(after + 6, after + 6)
     up = walk('ArrowUp', after + 6, 2)
     eq(up, [image[0], formula[0]])
+
+
+@test
+def arrows_go_past_a_formula_the_way_the_hebrew_around_it_reads(ed):
+    """Left is on in Hebrew. At the formula it led back, so nobody got past it
+    in Chrome, and Firefox never stopped there."""
+    hebrew = 'שלום עולם'
+    fresh(ed, [[0, hebrew], [0, '$$x^2$$'], [0, '$$y$$'], [0, ''], [0, hebrew]])
+    rows = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+    (top, over), one, two, (empty, _), (below, _) = rows
+    stops = [over, *one, *two, empty, below]
+
+    def walk(key, start, n=len(stops) - 1):
+        ed.select(start, start)
+        out = [start]
+        for _ in range(n):
+            ed.press(key)
+            out.append(ed.sel()['head'])
+        return out
+    word = 'Alt' if sys.platform == 'darwin' else 'Control'
+    eq(walk('ArrowLeft', over), stops)
+    eq(walk('ArrowRight', below), stops[::-1])
+    eq(walk(f'{word}+ArrowLeft', over, 5), stops[:6])
+    eq(walk(f'{word}+ArrowRight', below, 5), stops[::-1][:6])
+    # Firefox extends a selection in the order of the text in Hebrew too.
+    ed.select(over - 2, over - 2)
+    ed.press('Shift+ArrowLeft')
+    on, back = ('ArrowLeft', 'ArrowRight') if ed.sel()['head'] > over - 2 else ('ArrowRight', 'ArrowLeft')
+    eq(walk(f'Shift+{on}', over), stops)
+    eq(walk(f'Shift+{back}', below), stops[::-1])
+    # At the top of the text a formula goes by the line under it, and the arrow
+    # that leads nowhere stands still.
+    fresh(ed, [[0, '$$x^2$$'], [0, hebrew]])
+    (start, end), (text, _) = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+    eq(walk('ArrowRight', text, 4), [text, end, start, start, start])
+    eq(walk('ArrowLeft', start, 2), [start, end, text])
+
+
+@test
+def shift_and_an_arrow_go_on_from_an_empty_last_line(ed):
+    """The line after a line break at the end of a paragraph is empty, and
+    Firefox knew two places on it."""
+    for bold in (False, True):
+        fresh(ed, [[0, 'one'], [0, 'two']])
+        if bold:
+            at = ed.leaf('one')['start']
+            ed.select(at, at + 3)
+            ed.press('Mod+b')
+        ed.caret('one', None)
+        ed.press('Shift+Enter')
+        end = ed.sel()['head']
+        two = ed.leaf('two')['start']
+        ed.press('Shift+ArrowRight')
+        eq(ed.sel(), {'anchor': end, 'head': two}, f'to the next paragraph, bold {bold}')
+        ed.press('Shift+ArrowLeft')
+        eq(ed.sel(), {'anchor': end, 'head': end})
+        ed.select(end, end)
+        ed.press('Shift+ArrowDown')
+        assert ed.sel()['head'] > end, f'Shift+Down stood still, bold {bold}'
+        # The caret there takes text as before.
+        ed.select(end, end)
+        ed.type('x')
+        eq(ed.texts(), ['one\u2028x', 'two'])
 
 
 @test

@@ -6,6 +6,7 @@
 import { deleteRange, deleteForward, deleteBackward } from './commands.js';
 import { isMac } from './keymap.js';
 import { PARAGRAPH } from './model.js';
+import { targetBy } from './tree.js';
 import { withUndoGroup } from '../undo-group.js';
 import { markWas } from '../format-attrs.js';
 import { rangeToClipIR, pasteIR, pastesAsPlain, withoutStruck, setKindAndAttrs } from '../clipboard-paste.js';
@@ -120,7 +121,7 @@ class DragMove {
     const opts = { capture: true, signal: done.signal };
     view.doc.addEventListener('mouseup', (up) => {
       done.abort();
-      if (up.button === 0 && view.root.contains(up.target)) up.preventDefault();
+      if (up.button === 0 && view.root.contains(targetBy(up, view.root))) up.preventDefault();
     }, opts);
     view.doc.addEventListener('dragend', () => done.abort(), opts);
     return true;

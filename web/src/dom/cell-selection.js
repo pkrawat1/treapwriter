@@ -22,15 +22,24 @@ import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
+import { targetBy, treeOf } from './tree.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 // How close to a scrolling table's edge a drag scrolls it.
 const CREEP_PX = 24;
 const DELETES = /^delete/;
 const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
-// A line with no letter of its own is drawn the way the line before it reads
-// (`dirAs`, followDirections in render.js), and the browser moves in it that way.
-const readsFromRight = (leaf) => leaf.dirAs === 'rtl' || RTL.test(leaf.text);
+// The most characters looked at for a letter and the marks on it.
+const LETTER_CHARS = 32;
+// Whether the text's end (or start) is where the line's is. Words of the other
+// direction there end inside the line, and so does a number in Hebrew text,
+// which is where the browser alone knows what an arrow leads to.
+function reachesEdge(text, atEnd, rtl) {
+  const ch = (atEnd ? text.slice(-LETTER_CHARS).match(/\P{M}\p{M}*$/u) : text.match(/^\P{M}/u))?.[0] ?? '';
+  if (RTL.test(ch)) return rtl;
+  if (/\p{L}/u.test(ch)) return !rtl;
+  return !/\p{N}/u.test(ch) || (!rtl && !RTL.test(text));
+}
 // Characters of a block looked at for the caret spot at some x on its first
 // or last line; no visual line is longer.
 const LINE_CHARS = 1000;
@@ -306,7 +315,7 @@ export class CellSelection {
 
   // Left or Right at the end of a block beside an image or formula, or in or
   // beside a table. `extend` keeps the anchor (Shift). True when handled.
-  _moveSideways(forward, extend = false) {
+  _moveSideways(right, extend = false) {
     const v = this.view;
     v._syncSelFromDom();
     const { anchor, head } = v.sel;
@@ -317,11 +326,12 @@ export class CellSelection {
       else v.setCaret(pos);
       return true;
     };
+    const forward = this._goesOn(leaf, head, right, extend);
+    if (forward === null) return false;
     const edge = forward ? leaf.start + leaf.len : leaf.start;
     if (head !== edge) return Boolean(leaf.atom) && go(edge);
-    // Arrows follow what is on screen, so Right may well be backward here.
-    if (!leaf.atom && readsFromRight(leaf)) return false;
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
+    if (leaf.atom && !next) return true;
     // Chrome stops on both sides of an image. Firefox passes over it.
     const byAtom = Boolean(next) && (leaf.atom || next.atom) && v.index.cellOf(next) === v.index.cellOf(leaf);
     if (!byAtom && leaf.depth === 0 && !(next?.depth > 0)) return false;
@@ -329,16 +339,42 @@ export class CellSelection {
     return true;
   }
 
+  // Whether an arrow goes on in the text from an end of `leaf`, as Right does
+  // unless the line is drawn from the right. An image or a formula has no
+  // direction of its own, so the arrow that led to it from the line before it
+  // leads on past it. Null when that is for the browser to tell.
+  _goesOn(leaf, head, right, extend) {
+    const { index, doc } = this.view;
+    if (!leaf.atom && head !== leaf.start && head !== leaf.start + leaf.len) return null;
+    // Firefox extends a selection in the order of the text, whichever way that
+    // is drawn.
+    if (extend && 'mozInnerScreenX' in doc.defaultView) return right;
+    let line = leaf;
+    if (leaf.atom && !leaf.attrs.dir) {
+      const cell = index.cellOf(leaf);
+      const beside = (step) => {
+        let at = leaf;
+        while (at?.atom) at = step(at);
+        return at && index.cellOf(at) === cell ? at : null;
+      };
+      line = beside((r) => index.prevLeaf(r)) ?? beside((r) => index.nextLeaf(r));
+    }
+    const rtl = Boolean(line) && blockDirection(line, index) === 'rtl';
+    const forward = right !== rtl;
+    return leaf.atom || reachesEdge(leaf.text, forward, rtl) ? forward : null;
+  }
+
   // Left or Right by a word, at an image, a formula or the end of a line with an
   // empty one next to it. Firefox looks for the next word past all of them.
-  _moveByWord(forward, extend) {
+  _moveByWord(right, extend) {
     const v = this.view;
     v._syncSelFromDom();
     const { head } = v.sel;
     const leaf = v._leafRowAt(head);
     if (!leaf) return false;
-    if (leaf.atom) return this._moveSideways(forward, extend);
-    if (head !== (forward ? leaf.start + leaf.len : leaf.start) || readsFromRight(leaf)) return false;
+    if (leaf.atom) return this._moveSideways(right, extend);
+    const forward = this._goesOn(leaf, head, right, extend);
+    if (forward === null || head !== (forward ? leaf.start + leaf.len : leaf.start)) return false;
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
     if (!next || (next.len && !next.atom)) return false;
     const cell = v.index.cellOf(next);
@@ -620,7 +656,7 @@ export class CellSelection {
       this._endDrag();
       return;
     }
-    if (this._dragTo(this._cellEl(e.target))) e.preventDefault();
+    if (this._dragTo(this._cellEl(targetBy(e, this.view.root)))) e.preventDefault();
     d.x = e.clientX;
     d.y = e.clientY;
     this._creep();
@@ -655,7 +691,7 @@ export class CellSelection {
     if (table.scrollLeft === before) return;
     const x = Math.max(left + 1, Math.min(right - 1, d.x));
     const y = Math.max(top + 1, Math.min(bottom - 1, d.y));
-    this._dragTo(this._cellEl(doc.elementFromPoint(x, y)));
+    this._dragTo(this._cellEl(treeOf(this.view.root).elementFromPoint(x, y)));
     d.frame = requestAnimationFrame(() => this._creep());
   }
 

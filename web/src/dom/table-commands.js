@@ -7,7 +7,7 @@ import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
 import { keepingPage } from './page-attr.js';
-import { suggestTableChange, carryColumns, dropMixedMarks, splitBesideSuggestions, setHeaderRow, unmarked } from './suggest-tables.js';
+import { suggestTableChange, carryColumns, mergeBesideSuggestions, splitBesideSuggestions, setHeaderRow, unmarked } from './suggest-tables.js';
 
 // Whether the editor can merge cells. The mock keeps a full grid and has no
 // merges (see its native table ops), so it says so and the UI hides them.
@@ -52,11 +52,8 @@ export function clearCells(ctx, cells) {
 export function mergeRect(ctx, grid, rect) {
   if (!canMerge(ctx.editor) || cellsInRect(grid, rect).length < 2) return null;
   return withUndoGroup(ctx.editor, () => {
-    dropMixedMarks(ctx, grid, rect);
-    const at = ctx.editor.tableMergeCells(grid.cells[0].pos, rect.top, rect.left, rect.bottom, rect.right, ctx.author, ctx.now());
-    if (at < 0) return null;
-    unmarked(ctx, grid, 'merge');
-    return at;
+    const at = mergeBesideSuggestions(ctx, grid, rect, () => ctx.editor.tableMergeCells(grid.cells[0].pos, rect.top, rect.left, rect.bottom, rect.right, ctx.author, ctx.now()));
+    return at < 0 ? null : at;
   });
 }
 

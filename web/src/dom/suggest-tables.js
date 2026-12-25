@@ -15,7 +15,8 @@ import { nativeTableOp } from '../table-native.js';
 import { ROW, blockModelOf } from './model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { blockFormat, nextRecord } from './format-changes.js';
-import { mint, parseSuggestion, takeBreakAfterTable } from './suggest.js';
+import { cellContent } from './table-grid.js';
+import { joinToAbove, mint, parseSuggestion, strikeContent, takeBreakAfterTable } from './suggest.js';
 
 // The blocks a grid is made of, each { index, attrs }: the table, its rows
 // and its cells, in the order `grid` has them.
@@ -48,19 +49,56 @@ function own(ctx, attrs, op) {
 }
 
 // Tells whoever changed the table `grid` in suggest mode that `what` was done
-// at once and has no card: 'merge', 'split', 'widths' or 'columns'. Word says
-// so too. In a table of their own suggestion it is part of that.
+// at once and has no card: 'merge', 'split', 'widths' or 'columns'. Word warns
+// of a merge or a split too. In a table of their own suggestion it is part of that.
 export function unmarked(ctx, grid, what) {
   if (ctx.suggest && !own(ctx, grid.attrs, 'ins')) ctx.suggest.unmarked?.(what);
 }
 
-// Before the cells of `grid` in `rect` become one: that cell is in columns
-// with and without a suggestion, and keeps a mark only if all of them had it.
-// Otherwise it would look and be copied as if all of its text came or went.
-export function dropMixedMarks(ctx, grid, rect) {
-  const { cells } = tableParts(ctx.editor, grid);
+// The columns of `cells` that a suggestion is about, as '<column> <value>'.
+const suggestedColumns = (cells) => new Set(cells.flatMap((c) => ['ins', 'del'].filter((op) => c.attrs[op]).flatMap((op) => columnsUnder(c).map((k) => `${k} ${c.attrs[op]}`))));
+
+// Makes one cell of those of `grid` in `rect` with `merge` and tells what
+// became of the suggestions they were part of. Returns the caret, or -1.
+export function mergeBesideSuggestions(ctx, grid, rect, merge) {
+  const { rows, cells } = tableParts(ctx.editor, grid);
   const merged = cells.filter((c) => c.row >= rect.top && c.row <= rect.bottom && c.col >= rect.left && c.col <= rect.right);
-  const first = merged.find((c) => c.row === rect.top && c.col === rect.left);
+  const had = suggestedColumns(merged);
+  keepStruck(ctx, grid, rows, merged);
+  dropMixedMarks(ctx, merged);
+  const at = merge();
+  if (at < 0) return at;
+  const has = had.size ? suggestedColumns(partsAt(ctx.editor, grid.open).cells) : had;
+  if ([...had].some((c) => !has.has(c))) ctx.tell?.('mergeStays');
+  else unmarked(ctx, grid, 'merge');
+  return at;
+}
+
+// Cells that go with a struck row or column take their text along into a cell
+// that stays, where it would read as if nobody had suggested taking it out. It
+// stays struck there, as text.
+function keepStruck(ctx, grid, rows, merged) {
+  const whole = (parts) => parts.every((p) => p.attrs.del && p.attrs.del === parts[0].attrs.del);
+  const spanned = (c) => rows.slice(c.row, c.row + c.rowspan);
+  if (whole(merged) || whole([...new Set(merged.flatMap(spanned))])) return;
+  let above = null;
+  for (const c of merged) {
+    const { from, to } = cellContent(ctx.index, grid.cells.find((x) => x.open === c.open));
+    // An empty cell brings nothing into the merged one.
+    if (from === to) continue;
+    const V = c.attrs.del || (whole(spanned(c)) && rows[c.row].attrs.del) || null;
+    const joins = above && !above.image;
+    if (V) strikeContent(ctx, from, to, V, joins);
+    else if (joins && above.V) joinToAbove(ctx, from, above.V);
+    above = { V, image: Boolean(ctx.index.leafAt(to)?.atom) };
+  }
+}
+
+// Before the cells `merged` become one: that cell is in columns with and
+// without a suggestion, and keeps a mark only if all of them had it. Otherwise
+// it would look and be copied as if all of its text came or went.
+function dropMixedMarks(ctx, merged) {
+  const first = merged[0];
   for (const op of ['ins', 'del']) {
     if (first?.attrs[op] && merged.some((c) => c.attrs[op] !== first.attrs[op])) setPart(ctx, first, op, null);
   }

@@ -148,6 +148,22 @@ def clicking_anchor_focuses_thread_and_back(ed):
 
 
 @test
+def an_answer_from_a_peer_does_not_scroll_back_to_its_card(ed):
+    ed.open()
+    tid = add_comment(ed, FIRST, 5, 4, 'question')
+    ed.js("(() => { const v = wg.view, at = wg.editor.len(); v.applyUntracked((e) => e.applyEdit(at, at, '\\nmore'.repeat(120), 2, 0, -1)); })()")
+    settle(ed)
+    ed.js("document.querySelector('.wg-cc-resolve').focus()")
+    # They read on with the wheel while the keyboard stays on the card.
+    ed.js("wg.view.scroller.scrollTop = 1200")
+    settle(ed)
+    ed.js(f"wg.comments.store.reply('{tid}', {{ author: {{ id: 'p', name: 'Peer' }}, text: 'an answer' }})")
+    settle(ed)
+    eq(ed.js(f"wg.comments.store.get('{tid}').replies.length"), 1)
+    eq(ed.js("[wg.view.scroller.scrollTop, Boolean(document.activeElement.closest('.wg-comment-card'))]"), [1200, True])
+
+
+@test
 def reply_resolve_and_reopen(ed):
     ed.open()
     tid = add_comment(ed, FIRST, 5, 4, 'question')

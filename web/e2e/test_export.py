@@ -456,6 +456,36 @@ def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
 
 
 @test
+def a_file_read_slowly_leaves_the_keyboard_and_the_page_where_the_writer_went(ed):
+    start = """(a) => {
+      const bytes = Uint8Array.from(atob(a.b64), (c) => c.charCodeAt(0));
+      const file = new File([bytes], 'a.docx');
+      const read = file.arrayBuffer.bind(file);
+      file.arrayBuffer = async () => { await new Promise((go) => { window.finish = go; }); return read(); };
+      wg.view.focus();
+      window.done = wgExport.importFile(file, { replace: a.replace });
+      if (a.away) document.querySelector('#elsewhere').focus();
+    }"""
+    for replace in (True, False):
+        for away in (True, False):
+            ed.open()
+            ed.js("document.body.prepend(Object.assign(document.createElement('input'), { id: 'elsewhere' }))")
+            ed.js(start, {'b64': base64.b64encode(fixture('word-lists-table.docx')).decode(), 'replace': replace, 'away': away})
+            ed.js('window.finish()')
+            eq(ed.js('window.done'), True)
+            eq(ed.js("document.activeElement.id === 'elsewhere'"), away, f'replace {replace}')
+            eq(ed.js('wg.view.hasFocus()'), not away)
+    # Text selected while a file is read stays beside what is inserted.
+    ed.open()
+    first = ed.js("wg.view.leaves[0].text")
+    ed.js("wg.view.focus(); wg.view.setCaret(0)")
+    ed.js(start, {'b64': base64.b64encode(fixture('word-lists-table.docx')).decode(), 'replace': False, 'away': False})
+    ed.js("(() => { const { start, len } = wg.view.leaves[0]; wg.view.setSelection(start, start + len); window.finish(); })()")
+    eq(ed.js('window.done'), True)
+    assert first in ed.js("wg.view.leaves.map((r) => r.text).join()"), ed.js("wg.view.leaves.slice(0, 6).map((r) => r.text)")
+
+
+@test
 def pictures_in_a_word_file_go_through_the_uploader(ed):
     ed.open()
     ed.page.route('https://cdn.example/**', lambda route: route.fulfill(status=200, content_type='image/png', body=b''))

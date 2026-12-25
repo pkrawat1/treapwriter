@@ -147,6 +147,7 @@ export const PHRASES = {
   'table.header': 'Header row',
   'table.headerShort': 'Header',
   'table.unmarkedMerge': 'Cells merged. This cannot be a suggestion, so it applies right away.',
+  'table.mergeStays': 'Cells merged. The suggested column has no cell of its own left, so it stays. Undo brings the suggestion back.',
   'table.unmarkedSplit': 'Cell split. This cannot be a suggestion, so it applies right away.',
   'table.unmarkedWidths': 'Column width changed. This cannot be a suggestion, so it applies right away.',
   'table.unmarkedColumns': 'Column changed. With its cells merged this cannot be a suggestion, so it applies right away.',

@@ -374,6 +374,36 @@ def a_picture_that_lands_late_leaves_the_keyboard_where_it_went(ed):
 
 
 @test
+def a_picture_that_lands_late_replaces_only_what_was_selected_when_it_was_pasted(ed):
+    slow = """() => {
+      const wait = new Promise((ok) => { window.__read = ok; });
+      for (const [on, name] of [[Blob.prototype, 'arrayBuffer'], [FileReader.prototype, 'readAsDataURL']]) {
+        const real = on[name];
+        on[name] = function (...a) { return wait.then(() => real.apply(this, a)); };
+      }
+    }"""
+    word = "(at) => { const r = wg.view.leaves[0]; wg.view.setSelection(r.start + at, r.start + at + 4); }"
+    load(ed, 'one two four')
+    ed.js(slow)
+    ed.caret('one two four', None)
+    paste_file(ed)
+    # A word they select while the file is read is no place for it.
+    ed.js(word, 8)
+    ed.js('__read()')
+    ed.page.wait_for_function("document.querySelector('#editor img')")
+    eq(ed.texts()[0], 'one two four')
+    # One that was selected all the time goes, with an edit above it or not.
+    load(ed, 'one two four')
+    ed.js(slow)
+    ed.js(word, 8)
+    paste_file(ed)
+    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[0].start, wg.view.leaves[0].start, 'AB', 2, 0, -1))")
+    ed.js('__read()')
+    ed.page.wait_for_function("document.querySelector('#editor img')")
+    eq(ed.texts()[0], 'ABone two ')
+
+
+@test
 def a_pasted_picture_shows_whole_unless_the_reader_scrolled_away(ed):
     top = "document.getElementById('scroller').scrollTop"
     tall = png(300, 300)

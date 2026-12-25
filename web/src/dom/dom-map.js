@@ -20,7 +20,7 @@ function atomLen(node) {
   return Number(node.getAttribute('data-wg-len')) || 0;
 }
 
-function isFiller(node) {
+export function isFiller(node) {
   return node.nodeName === 'BR' && node.hasAttribute('data-wg-filler');
 }
 

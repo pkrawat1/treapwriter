@@ -8,6 +8,7 @@ import { isAtomText } from './find-core.js';
 import { addHook } from './view-hooks.js';
 import { t, formatNumber } from './phrases.js';
 import { ensureStyle } from './style.js';
+import { treeOf } from './tree.js';
 
 const DOC_DEBOUNCE_MS = 150;
 const BIG_DOC_DEBOUNCE_MS = 500;
@@ -137,7 +138,7 @@ export class WordCount {
     this._selTimer = 0;
     this._restore = [];
     el.classList.add('wg-wordcount');
-    ensureStyle(el.ownerDocument, 'wg-wordcount-style', STYLE);
+    ensureStyle(treeOf(el), 'wg-wordcount-style', STYLE);
   }
 
   attach(view) {
