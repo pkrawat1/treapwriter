@@ -93,7 +93,8 @@ def probe(worker):
     }""")
     worker.page.wait_for_timeout(1500)
     worker.times()
-    worker.typed(PROBE)
+    worker.js('() => { wd.timing = true; }')
+    worker.page.keyboard.type(PROBE, delay=15)
     worker.page.wait_for_timeout(300)
     out = worker.times()
     worker.press('Mod+z', 3)
@@ -230,7 +231,7 @@ def people(browser, server, opts):
 
     def row(stretch, event, t0):
         out = {f'{w.name}': w.times() for w in team}
-        for k in ('keys', 'median', 'p99', 'pause'):
+        for k in ('keys', 'median', 'p99', 'pause', 'by'):
             show(f'  {k}', {n: v[k] for n, v in out.items()})
         for w in team:
             show(f'  {w.name}', {**kept(w.page, w.cdp), 'open': w.js("() => document.querySelectorAll('.wg-comment-card, .wg-sug-card').length")})

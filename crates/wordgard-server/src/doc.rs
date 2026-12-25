@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::Arc;
 use wordgard_core::{Assoc, AuthorId, Batch, CollabServer, Editor, Snapshot, Step};
 
 /// Upper bound on steps per submit, which only bounds abuse. Refusing an
@@ -35,19 +36,27 @@ pub enum SubmitOutcome {
     Rejected(String),
 }
 
+/// Batches kept in memory beside those the checkpoint lacks, so that a client
+/// a few keys behind right after a checkpoint does not cost a read of the file.
+const RECENT: usize = 256;
+
 struct Entry {
     from: u64,
-    client: String,
+    client: Arc<str>,
+    /// Where its line starts in the log file, if there is one.
+    at: u64,
 }
 
 pub struct DocCore {
     epoch: String,
     /// Holds the latest checkpoint, if there is one yet.
     seed: Seed,
+    /// Has the batches the checkpoint lacks and some more. The older ones are
+    /// in the file, or here as well when there is none.
     server: CollabServer,
     editor: Editor,
-    /// Parallel to the authority's log: where each batch starts and who sent
-    /// it, so catch-up can tell a reconnecting client which batches are its own.
+    /// Of every batch, where it starts and who sent it, so catch-up can tell a
+    /// reconnecting client which batches are its own.
     entries: Vec<Entry>,
     comments: Vec<CommentMsg>,
     /// The digest after each line of the log, batches and comments alike.
@@ -109,19 +118,26 @@ impl DocCore {
             doc.store = Some(LogFile::create(&path, &doc.epoch, &doc.seed, sync)?);
             return Ok(doc);
         }
-        let (file, mut loaded) = LogFile::open(&path, sync)?;
-        let bad = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-        let mut doc = match loaded.checkpoint.take() {
-            Some(cp) => DocCore::replay(&loaded, Some(cp)).or_else(|why| {
+        let bad = |why: String| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {why}", path.display()),
+            )
+        };
+        let (mut file, mut loaded) = LogFile::open(&path, sync, true)?;
+        let had_checkpoint = loaded.checkpoint.is_some();
+        let mut doc = match DocCore::replay(&mut loaded) {
+            Err(why) if had_checkpoint => {
                 eprintln!(
                     "wordgard-server: checkpoint of {} left aside: {why}",
                     path.display()
                 );
-                DocCore::replay(&loaded, None)
-            }),
-            None => DocCore::replay(&loaded, None),
+                (file, loaded) = LogFile::open(&path, sync, false)?;
+                DocCore::replay(&mut loaded)
+            }
+            replayed => replayed,
         }
-        .map_err(|why| bad(format!("{}: {why}", path.display())))?;
+        .map_err(bad)?;
         doc.digests = std::mem::take(&mut loaded.digests);
         for c in loaded.comments {
             doc.push_comment(c);
@@ -132,37 +148,53 @@ impl DocCore {
         Ok(doc)
     }
 
-    /// The document `loaded` describes, applying only the batches after
-    /// `checkpoint`.
-    fn replay(loaded: &Loaded, checkpoint: Option<Checkpoint>) -> Result<DocCore, String> {
+    /// The document `loaded` describes, applying only the batches after its
+    /// checkpoint.
+    fn replay(loaded: &mut Loaded) -> Result<DocCore, String> {
         let mut doc = DocCore::with_epoch(loaded.epoch.clone(), loaded.seed.clone());
-        let mut skip = 0;
-        if let Some(cp) = checkpoint {
-            let mut version = 0;
-            while version < cp.version {
-                let Some((r, _)) = loaded.records.get(skip) else {
+        let start = loaded.checkpoint.as_ref().map_or(0, |cp| cp.version);
+        let mut version = 0;
+        for (i, r) in loaded.records.iter_mut().enumerate() {
+            if version == start {
+                if let Some(cp) = loaded.checkpoint.take() {
+                    doc.start_from(cp)?;
+                }
+            }
+            if let Some(batch) = r.batch.take() {
+                if loaded.checkpoint.is_some() {
                     break;
-                };
-                version += r.batch.len() as u64;
-                doc.log(&r.client, r.batch.clone());
-                skip += 1;
+                }
+                doc.apply(&batch)
+                    .map_err(|why| format!("record {} does not apply: {why}", i + 1))?;
+                doc.log(&r.client, r.at, batch);
+                doc.tail += r.bytes;
+            } else {
+                doc.entries.push(Entry {
+                    from: version,
+                    client: doc.sender(&r.client),
+                    at: r.at,
+                });
             }
-            if version != cp.version {
-                return Err(format!("the log has no version {}", cp.version));
-            }
-            let size = serde_json::to_vec(&cp).map_or(0, |json| json.len());
-            doc.tail_limit = CHECKPOINT_BYTES.max(size);
-            doc.editor = checkpoint_editor(&cp)?;
-            doc.seed.checkpoint = Some(cp);
+            version += r.steps;
         }
-        for (i, (r, bytes)) in loaded.records.iter().enumerate().skip(skip) {
-            let version = doc.version();
-            if let SubmitOutcome::Rejected(why) = doc.accept(&r.client, version, r.batch.clone()) {
-                return Err(format!("record {} does not apply: {why}", i + 1));
+        if version == start {
+            if let Some(cp) = loaded.checkpoint.take() {
+                doc.start_from(cp)?;
             }
-            doc.tail += bytes;
         }
-        Ok(doc)
+        match loaded.checkpoint {
+            Some(_) => Err(format!("the log has no version {start}")),
+            None => Ok(doc),
+        }
+    }
+
+    fn start_from(&mut self, cp: Checkpoint) -> Result<(), String> {
+        let size = serde_json::to_vec(&cp).map_or(0, |json| json.len());
+        self.tail_limit = CHECKPOINT_BYTES.max(size);
+        self.editor = checkpoint_editor(&cp)?;
+        self.server = CollabServer::starting_at(cp.version);
+        self.seed.checkpoint = Some(cp);
+        Ok(())
     }
 
     pub fn epoch(&self) -> &str {
@@ -239,19 +271,46 @@ impl DocCore {
     }
 
     /// Batches at or after `version`, with `own` set for those `client` sent.
-    pub fn batches_since(&self, version: u64, client: &str) -> Vec<BatchMsg> {
+    /// Fails if they are only in the file and that cannot be read.
+    pub fn batches_since(&self, version: u64, client: &str) -> io::Result<Vec<BatchMsg>> {
         let start = self.entries.partition_point(|e| e.from < version);
-        let batches = self.server.changes_since(version);
-        self.entries[start..]
-            .iter()
-            .zip(batches)
+        let batches = self.changes_since(version)?;
+        let entries = self.entries[start..].iter().zip(batches);
+        Ok(entries
             .map(|(e, batch)| BatchMsg {
                 from: e.from,
                 version: e.from + batch.len() as u64,
-                own: e.client == client,
+                own: *e.client == *client,
                 batch,
             })
-            .collect()
+            .collect())
+    }
+
+    fn changes_since(&self, version: u64) -> io::Result<Vec<Batch>> {
+        let first = self.entries.partition_point(|e| e.from < version);
+        let here = self.entries.partition_point(|e| e.from < self.server.since());
+        let mut batches = match &self.store {
+            Some(store) if first < here => {
+                // `here` is the length only when nothing at all is in memory.
+                let end = self.entries.get(here).map_or(store.next_at(), |e| e.at);
+                store.read(self.entries[first].at, end)?
+            }
+            _ => Vec::new(),
+        };
+        batches.extend(self.server.changes_since(version));
+        Ok(batches)
+    }
+
+    /// How many batches are in memory.
+    pub fn batches_kept(&self) -> usize {
+        let since = self.server.since();
+        self.entries.len() - self.entries.partition_point(|e| e.from < since)
+    }
+
+    /// Whether opening it again would give this very document, so that nothing
+    /// is lost by letting go of it.
+    pub fn is_on_disk(&self) -> bool {
+        self.store.as_ref().is_some_and(LogFile::is_whole)
     }
 
     /// Validate and accept a client's batch, persisting it before returning.
@@ -276,41 +335,49 @@ impl DocCore {
                 version: self.version(),
             };
         }
-        let outcome = self.accept(
-            client,
-            version,
-            Batch {
-                author,
-                changes: steps,
-            },
-        );
-        if let SubmitOutcome::Accepted(msg) = &outcome {
-            let line = serde_json::to_vec(&Record {
-                client: client.to_string(),
-                batch: msg.batch.clone(),
-            });
-            // Steps are plain data, so they always encode.
-            let line = line.unwrap_or_default();
-            self.tail += line.len();
-            self.note(&line);
-            // On failure the batch is live in memory and will be broadcast:
-            // stalling the editing would be worse. The store keeps the line
-            // and tries again with the next one.
-            self.persist("append to", |store| store.append(&line));
-            self.checkpoint_if_due();
+        let batch = Batch {
+            author,
+            changes: steps,
+        };
+        if let Err(why) = self.apply(&batch) {
+            return SubmitOutcome::Rejected(why);
         }
-        outcome
+        let at = self.store.as_ref().map_or(0, LogFile::next_at);
+        self.log(client, at, batch.clone());
+        let record = Record {
+            client: client.to_string(),
+            batch,
+        };
+        // Steps are plain data, so they always encode.
+        let line = serde_json::to_vec(&record).unwrap_or_default();
+        self.tail += line.len();
+        self.note(&line);
+        // On failure the batch is live in memory and will be broadcast:
+        // stalling the editing would be worse. The store keeps the line
+        // and tries again with the next one.
+        self.persist("append to", |store| store.append(&line));
+        self.checkpoint_if_due();
+        SubmitOutcome::Accepted(BatchMsg {
+            from: version,
+            version: self.version(),
+            own: true,
+            batch: record.batch,
+        })
     }
 
-    fn persist(&mut self, what: &str, write: impl FnOnce(&mut LogFile) -> io::Result<()>) {
-        if let Some(store) = &mut self.store {
-            if let Err(e) = write(store) {
-                eprintln!(
-                    "wordgard-server: {what} {} failed: {e}",
-                    store.path().display()
-                );
-            }
+    /// Whether there is a file and it took this.
+    fn persist(&mut self, what: &str, write: impl FnOnce(&mut LogFile) -> io::Result<()>) -> bool {
+        let Some(store) = &mut self.store else {
+            return false;
+        };
+        let written = write(store);
+        if let Err(e) = &written {
+            eprintln!(
+                "wordgard-server: {what} {} failed: {e}",
+                store.path().display()
+            );
         }
+        written.is_ok()
     }
 
     fn checkpoint_if_due(&mut self) {
@@ -332,7 +399,12 @@ impl DocCore {
         self.tail = 0;
         self.tail_limit = CHECKPOINT_BYTES.max(size);
         let epoch = self.epoch.clone();
-        self.persist("checkpoint of", |store| store.write_checkpoint(&epoch, &cp));
+        // A checkpoint is written only once the file has every batch.
+        if self.persist("checkpoint of", |store| store.write_checkpoint(&epoch, &cp)) {
+            let recent = self.entries.len().saturating_sub(RECENT);
+            let recent = self.entries.get(recent).map_or(cp.version, |e| e.from);
+            self.server.forget_before(recent.min(cp.version));
+        }
         self.seed.checkpoint = Some(cp);
     }
 
@@ -372,38 +444,38 @@ impl DocCore {
         self.comments[seen..].to_vec()
     }
 
-    fn log(&mut self, client: &str, batch: Batch) -> u64 {
+    /// The id of a client, shared among all it sent.
+    fn sender(&self, client: &str) -> Arc<str> {
+        // Whoever sends now has most likely sent one of the last.
+        let last = self.entries.iter().rev().take(64);
+        let known = last.map(|e| &e.client).find(|c| ***c == *client);
+        known.map_or_else(|| client.into(), Arc::clone)
+    }
+
+    fn log(&mut self, client: &str, at: u64, batch: Batch) {
         self.entries.push(Entry {
             from: self.server.version,
-            client: client.to_string(),
+            client: self.sender(client),
+            at,
         });
         // Every caller has checked the version, so this cannot be refused.
         let _ = self.server.try_receive(self.server.version, batch);
-        self.server.version
     }
 
-    fn accept(&mut self, client: &str, version: u64, batch: Batch) -> SubmitOutcome {
-        if let Err(why) = precheck(self.editor.len(), &batch.changes) {
-            return SubmitOutcome::Rejected(why);
-        }
+    fn apply(&mut self, batch: &Batch) -> Result<(), String> {
+        precheck(self.editor.len(), &batch.changes)?;
         let applied = catch_unwind(AssertUnwindSafe(|| {
             self.editor.try_collab_receive(batch.clone(), false, &[])
         }));
-        if let Ok(Err(why)) = &applied {
-            return SubmitOutcome::Rejected(why.to_string());
+        match applied {
+            Ok(applied) => applied.map(|_| ()).map_err(|why| why.to_string()),
+            Err(_) => {
+                // The editor may be half-updated; rebuild it from the log, which
+                // still excludes this batch.
+                self.rebuild_editor();
+                Err("batch does not apply to the document".into())
+            }
         }
-        if applied.is_err() {
-            // The editor may be half-updated; rebuild it from the log, which
-            // still excludes this batch.
-            self.rebuild_editor();
-            return SubmitOutcome::Rejected("batch does not apply to the document".into());
-        }
-        SubmitOutcome::Accepted(BatchMsg {
-            from: version,
-            version: self.log(client, batch.clone()),
-            own: true,
-            batch,
-        })
     }
 
     fn rebuild_editor(&mut self) {
@@ -417,7 +489,11 @@ impl DocCore {
             editor.load(&self.seed.text, self.seed.author);
             (editor, 0)
         });
-        for batch in self.server.changes_since(version) {
+        // They are in memory from the checkpoint on. Should that not load and
+        // the file not be readable either, there is no document to go on with,
+        // and the next to join opens it anew.
+        let batches = self.changes_since(version).expect("the log can be read");
+        for batch in batches {
             editor.collab_receive(batch, false, &[]);
         }
         self.editor = editor;

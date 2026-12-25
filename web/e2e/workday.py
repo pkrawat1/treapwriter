@@ -16,6 +16,9 @@ WORDS = ('the report shows that our schools need more time for reading and every
          'smaller groups while costs in the north stay level with last year so we suggest a second '
          'visit before spring when most pupils have settled into work').split()
 
+# How much of the typing is timed.
+TIMED = 0.15
+
 # Both pages the workers use: dom.html has one editor in `wg`, and
 # dom-collab.html a list of clients, whose view changes when it reloads.
 SETUP = """() => {
@@ -63,14 +66,18 @@ SETUP = """() => {
     requestAnimationFrame(() => {
       const from = performance.now();
       const done = () => wd.keys.push(performance.now() - from + me().view.stats.lastInputMs);
-      // An ordinary task would wait for every key that is already queued,
-      // and nobody types without a gap as this test does.
-      if (window.scheduler?.postTask) scheduler.postTask(done, { priority: 'user-blocking' });
-      else setTimeout(done);
+      const c = new MessageChannel();
+      c.port1.onmessage = () => { c.port1.close(); done(); };
+      c.port2.postMessage(0);
     });
   }, true);
   try {
-    new PerformanceObserver((l) => { for (const e of l.getEntries()) wd.pauses.push(e.duration); }).observe({ type: 'longtask' });
+    new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) {
+        const s = [...e.scripts].sort((a, b) => b.duration - a.duration)[0];
+        wd.pauses.push([Math.round(e.duration), s ? `${s.sourceFunctionName || s.invoker}@${s.sourceURL.split('/').pop()} ${Math.round(s.duration)}` : 'no script']);
+      }
+    }).observe({ type: 'long-animation-frame' });
   } catch {}
 }"""
 
@@ -141,8 +148,16 @@ class Worker:
         self.keys += len(text)
 
     def typed(self, text):
+        """Types text and times some of it. That part has a gap after each key:
+        without one the browser has the next key ready before it draws, and
+        the time of one key would be that of a whole burst."""
+        if self.rng.random() > TIMED:
+            return self.type(text)
+        self.page.wait_for_timeout(30)
         self.js('() => { wd.timing = true; }')
-        self.type(text)
+        self.page.keyboard.type(text, delay=15)
+        self.keys += len(text)
+        self.page.wait_for_timeout(30)
         self.js('() => { wd.timing = false; }')
 
     def prose(self, n):
@@ -306,7 +321,8 @@ class Worker:
         """Milliseconds per key and the longest pause since the last call."""
         out = self.js("""() => {
           const k = wd.keys.sort((a, b) => a - b), at = (p) => k.length ? +k[Math.min(k.length - 1, Math.floor(k.length * p))].toFixed(2) : 0;
-          const out = { keys: k.length, median: at(0.5), p99: at(0.99), max: at(1), pause: Math.round(Math.max(0, ...wd.pauses)) };
+          const out = { keys: k.length, median: at(0.5), p99: at(0.99), max: at(1), pause: 0, by: '' };
+          for (const [ms, by] of wd.pauses) if (ms > out.pause) [out.pause, out.by] = [ms, by];
           wd.keys = []; wd.pauses = [];
           return out;
         }""")
