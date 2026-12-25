@@ -60,6 +60,11 @@ pub const MAX_SUBMIT_BYTES: usize = 4 * MAX_FRAME;
 /// thread is a few hundred bytes, so this is some hundred thousand of them.
 pub const MAX_COMMENT_BYTES: usize = 32 << 20;
 const MAX_TURN: Duration = Duration::from_secs(60);
+/// The longest a turn lasts with every extension. Each part of a submit
+/// extends it and a part can be a few bytes, so without this one client
+/// could keep a document's other submits waiting for as long as it liked.
+/// Ten minutes take 256 MB over a line of 3.5 Mbit/s.
+pub const MAX_UPLOAD: Duration = Duration::from_secs(600);
 
 pub const DEFAULT_SEED: &str = "Shared document\n\nEveryone with this page open edits the same text through the wordgard server. Open a second tab to see a remote caret.\n";
 
@@ -76,6 +81,8 @@ pub struct Config {
     /// See [`MAX_SUBMIT_BYTES`] and [`MAX_COMMENT_BYTES`].
     pub max_submit_bytes: usize,
     pub max_comment_bytes: usize,
+    /// See [`MAX_UPLOAD`].
+    pub max_upload: Duration,
 }
 
 impl Default for Config {
@@ -92,6 +99,7 @@ impl Default for Config {
             allow_origins: Vec::new(),
             max_submit_bytes: MAX_SUBMIT_BYTES,
             max_comment_bytes: MAX_COMMENT_BYTES,
+            max_upload: MAX_UPLOAD,
         }
     }
 }
@@ -221,7 +229,7 @@ fn doc_handle(state: &AppState, id: &str) -> Result<mpsc::UnboundedSender<DocCmd
     };
     core.set_comment_limit(state.cfg.max_comment_bytes);
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(Room::new(core).run(rx));
+    tokio::spawn(Room::new(core, state.cfg.max_upload).run(rx));
     docs.insert(id.to_string(), tx.clone());
     Ok(tx)
 }
@@ -283,6 +291,8 @@ struct Peer {
 struct Turn {
     conn: u64,
     until: Instant,
+    /// When it ends whatever arrives.
+    last: Instant,
 }
 
 /// One document and everyone in it.
@@ -290,6 +300,7 @@ struct Room {
     core: DocCore,
     peers: HashMap<u64, Peer>,
     turn: Option<Turn>,
+    max_upload: Duration,
     /// Submits that wait for the turn to end, in the order they came. A
     /// client has one in flight at most, which bounds them.
     held: VecDeque<Submit>,
@@ -300,16 +311,20 @@ fn send(out: &Outbox, frame: String) -> bool {
 }
 
 impl Room {
-    fn new(core: DocCore) -> Room {
+    fn new(core: DocCore, max_upload: Duration) -> Room {
         Room {
             core,
             peers: HashMap::new(),
             turn: None,
+            max_upload,
             held: VecDeque::new(),
         }
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
+        // A runtime of one thread has no other to carry on with.
+        let flavor = tokio::runtime::Handle::current().runtime_flavor();
+        let on_many_threads = flavor == tokio::runtime::RuntimeFlavor::MultiThread;
         loop {
             let until = self.turn.as_ref().map(|t| t.until);
             let cmd = tokio::select! {
@@ -321,7 +336,20 @@ impl Room {
                 }
             };
             let Some(cmd) = cmd else { break };
-            self.handle(cmd);
+            // A step that formats a whole document is a few bytes long and
+            // costs as much as the document is, and a join writes all of it
+            // out. Done on the spot, a few of those at once in as many
+            // documents would leave no thread for anyone else's socket, so
+            // the runtime is told to carry on without this one meanwhile.
+            let long = matches!(
+                cmd,
+                DocCmd::Submit(_) | DocCmd::Join { .. } | DocCmd::Snapshot { .. }
+            );
+            if long && on_many_threads {
+                tokio::task::block_in_place(|| self.handle(cmd));
+            } else {
+                self.handle(cmd);
+            }
         }
     }
 
@@ -343,7 +371,7 @@ impl Room {
             }
             DocCmd::Uploading { conn } => {
                 if let Some(turn) = self.turn.as_mut().filter(|t| t.conn == conn) {
-                    turn.until = turn.until.max(Instant::now() + MAX_TURN);
+                    turn.until = turn.until.max(Instant::now() + MAX_TURN).min(turn.last);
                 }
             }
             DocCmd::Presence {
@@ -473,9 +501,12 @@ impl Room {
                     // pair costs a slow machine about 0.1 ms.
                     let pairs = size as u64 * current.saturating_sub(version);
                     let time = (TURN + Duration::from_micros(pairs * 100)) * peer.stale;
+                    let now = Instant::now();
+                    let last = now + self.max_upload;
                     self.turn = Some(Turn {
                         conn,
-                        until: Instant::now() + time.min(MAX_TURN),
+                        until: (now + time.min(MAX_TURN)).min(last),
+                        last,
                     });
                 }
                 let msg = ServerMsg::Stale {

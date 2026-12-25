@@ -254,3 +254,114 @@ async fn a_peer_gets_no_name_of_a_picture_for_a_colour_and_no_caret_past_the_end
         assert!(p.anchor <= b.editor.len() as u64 && p.head <= b.editor.len() as u64);
     }
 }
+
+/// What `c` has to send, as one submit.
+fn sendable(c: &Client) -> Value {
+    let s = c.editor.collab_sendable().expect("something to send");
+    json!({"type": "submit", "version": s.version, "steps": s.batch.changes})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_submit_that_takes_long_in_one_document_does_not_hold_up_another() {
+    // The server here has two threads, as a small host has.
+    let server = TestServer::start(Config::default());
+    let url = server.url();
+    // A step that formats a whole document is a few bytes and costs as much
+    // as the document is long. Two hundred of them on 700 KB of text keep a
+    // debug build busy for seconds.
+    let mut writers = [Client::new("a", 1, "long-1"), Client::new("b", 1, "long-2")];
+    for w in &mut writers {
+        w.connect(&url).await;
+    }
+    let text = "word ".repeat(140_000);
+    writers[0].editor.apply_edit(1, 1, &text, 1, 1.0, None);
+    let filled = sendable(&writers[0]);
+    for w in &mut writers {
+        w.send(filled.clone()).await;
+        assert!(matches!(answer(w).await, Some(ServerMsg::Batch(_))));
+    }
+    let batch = writers[0].editor.collab_sendable().unwrap().batch;
+    writers[0].editor.collab_receive(batch, true, &[]);
+    let len = writers[0].editor.len();
+    for i in 0..200 {
+        writers[0].editor.toggle_mark(1, len - 1, 1, i % 2 == 0, 1, 2.0 + i as f64);
+    }
+    // Both documents hold the same text, so the same steps fit both.
+    let heavy = sendable(&writers[0]);
+    for w in &mut writers {
+        w.send(heavy.clone()).await;
+    }
+    // Someone opens a third document while both of those are at work.
+    let mut other = Client::new("c", 2, "short");
+    let opened = tokio::time::timeout(Duration::from_secs(2), other.connect(&url)).await;
+    assert!(opened.is_ok(), "a third document waited for the two long submits");
+    other.editor.apply_edit(1, 1, "typed meanwhile ", 2, 1.0, None);
+    other.submit().await;
+    let taken = tokio::time::timeout(Duration::from_secs(2), answer(&mut other)).await;
+    assert!(matches!(taken, Ok(Some(ServerMsg::Batch(_)))), "{taken:?}");
+    // And that was while they were at work, or this showed nothing.
+    for w in &mut writers {
+        let early = tokio::time::timeout(Duration::from_millis(20), answer(w)).await;
+        assert!(early.is_err(), "the long submit was over too soon to tell: {early:?}");
+    }
+    for w in &mut writers {
+        assert!(matches!(answer_within(w, 120).await, Some(ServerMsg::Batch(_))));
+    }
+}
+
+async fn answer_within(c: &mut Client, seconds: u64) -> Option<ServerMsg> {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
+        loop {
+            match c.recv(Duration::from_secs(seconds)).await {
+                Some(ServerMsg::Presence(_) | ServerMsg::Leave { .. } | ServerMsg::Pong) => continue,
+                other => return other,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_ends_though_its_client_keeps_saying_more_is_to_come() {
+    let cfg = Config {
+        max_upload: Duration::from_secs(2),
+        ..Config::default()
+    };
+    let server = TestServer::start(cfg);
+    let url = server.url();
+    let mut slow = Client::new("slow", 1, "turn");
+    let mut b = Client::new("b", 2, "turn");
+    slow.connect(&url).await;
+    b.connect(&url).await;
+    b.editor.apply_edit(1, 1, "first ", 2, 1.0, None);
+    b.submit().await;
+    b.pump(Duration::from_millis(200)).await;
+    // A large submit that lost the race gets the next turn.
+    let step = typed(&mut slow, "x")[0].clone();
+    slow.send(json!({"type": "submit", "version": 0, "steps": vec![step.clone(); 200]})).await;
+    loop {
+        match answer(&mut slow).await {
+            Some(ServerMsg::Batch(_)) => continue,
+            Some(ServerMsg::Stale { .. }) => break,
+            other => panic!("expected the large submit to be stale, got {other:?}"),
+        }
+    }
+    b.editor.apply_edit(1, 1, "second ", 2, 2.0, None);
+    b.submit().await;
+    // Each part of a submit gives its sender a minute more to send the
+    // rest. A part costs a few bytes, so without an end to it one client
+    // keeps everyone else's typing waiting at the server for good.
+    let started = std::time::Instant::now();
+    let mut waited = None;
+    while started.elapsed() < Duration::from_secs(6) {
+        slow.send(json!({"type": "submit", "version": 1, "more": true, "steps": [step]})).await;
+        if let Ok(Some(ServerMsg::Batch(_))) = tokio::time::timeout(Duration::from_millis(250), answer(&mut b)).await {
+            waited = Some(started.elapsed());
+            break;
+        }
+    }
+    let waited = waited.expect("the other client's typing waited for as long as parts kept coming");
+    assert!(waited >= Duration::from_secs(1), "the turn was over at once: {waited:?}");
+}

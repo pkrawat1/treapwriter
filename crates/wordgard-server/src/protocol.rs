@@ -49,7 +49,8 @@
 //! or a further submit while several of the connection's wait for their
 //! answer (`rejected`, and the socket closes); a comment op once the document
 //! holds `Config::max_comment_bytes` of them (`error` with its `comment`); a
-//! `color` that is not a plain colour (peers get none).
+//! `color` that is not a plain colour (peers get none). A turn ends after
+//! `Config::max_upload` however many parts of its submit keep arriving.
 //!
 //! `welcome`, `batch` and `comment` also carry `digest`, which stands for the
 //! whole log up to there. A server that lost the end of its log in a crash
