@@ -179,6 +179,33 @@ impl TableGrid {
         out
     }
 
+    /// The corners `[r0, c0, r1, c1]`, clamped into the table and widened until
+    /// no cell sticks out, as `(top, left, bottom, right)`.
+    fn widened(&self, [r0, c0, r1, c1]: [usize; 4]) -> Option<(usize, usize, usize, usize)> {
+        let n = self.rows.len().checked_sub(1)?;
+        let w = self.width.checked_sub(1)?;
+        let (mut top, mut bottom) = (r0.min(r1).min(n), r0.max(r1).min(n));
+        let (mut left, mut right) = (c0.min(c1).min(w), c0.max(c1).min(w));
+        loop {
+            let (mut t, mut b, mut l, mut r) = (top, bottom, left, right);
+            for row in top..=bottom {
+                for col in left..=right {
+                    let Some(cell) = self.cell_at(row, col) else {
+                        continue;
+                    };
+                    t = t.min(cell.row);
+                    l = l.min(cell.col);
+                    b = b.max(cell.row + cell.rowspan - 1);
+                    r = r.max(cell.col + cell.colspan - 1);
+                }
+            }
+            if (t, b, l, r) == (top, bottom, left, right) {
+                return Some((top, left, bottom, right));
+            }
+            (top, bottom, left, right) = (t, b, l, r);
+        }
+    }
+
     /// Where a new cell goes in `row` so it lands at grid column `col`:
     /// before the first cell anchored in that row at or past `col`.
     fn insert_pos(&self, row: usize, col: usize) -> usize {
@@ -1193,6 +1220,24 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Option<usize> {
+        self.table_insert_rows(table_pos, index, below, 1, author, time_ms)
+    }
+
+    /// [`Self::table_insert_row`] for `count` rows in one place. Each op reads
+    /// its whole table, so growing one row by row for a long paste would take
+    /// time with the square of the rows.
+    pub fn table_insert_rows(
+        &mut self,
+        table_pos: usize,
+        index: usize,
+        below: bool,
+        count: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
+        if count == 0 {
+            return None;
+        }
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
             let n = g.rows.len();
             let b = index.min(n - 1) + below as usize;
@@ -1214,18 +1259,21 @@ impl Editor {
             }
             for x in grow {
                 let c = &g.cells[x];
-                e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan + 1));
+                e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan + count));
             }
             let at = if b < n {
                 g.rows[b].open
             } else {
                 g.rows[n - 1].close + 1
             };
-            let text = format!("{SENTINEL_OPEN}{}{SENTINEL_CLOSE}", cell_skeleton(cols));
-            let cs = e.t_replace(rec, at, at, &text, None)?;
-            e.t_kind(rec, at, ROW);
-            for i in 0..cols {
-                e.t_kind(rec, at + 1 + 4 * i, CELL);
+            let row = format!("{SENTINEL_OPEN}{}{SENTINEL_CLOSE}", cell_skeleton(cols));
+            let cs = e.t_replace(rec, at, at, &row.repeat(count), None)?;
+            for k in 0..count {
+                let row = at + k * (4 * cols + 2);
+                e.t_kind(rec, row, ROW);
+                for i in 0..cols {
+                    e.t_kind(rec, row + 1 + 4 * i, CELL);
+                }
             }
             Some(if g.cell_holding(table_pos).is_some() {
                 cs.map_pos(table_pos, Assoc::After)
@@ -1246,48 +1294,65 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Option<usize> {
+        self.table_delete_rows(table_pos, index, index, author, time_ms)
+    }
+
+    /// [`Self::table_delete_row`] for rows `first..=last`, which costs what
+    /// one row does: each op reads its whole table.
+    pub fn table_delete_rows(
+        &mut self,
+        table_pos: usize,
+        first: usize,
+        last: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
         let open = self.table_open_at(self.doc.snap(table_pos))?;
-        if self.table_grid(open)?.rows.len() <= 1 {
+        let n = self.table_grid(open)?.rows.len();
+        let last = last.min(n.saturating_sub(1));
+        let first = first.min(last);
+        let count = last - first + 1;
+        if n <= count {
             return self.table_delete(table_pos, author, time_ms);
         }
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
-            let n = g.rows.len();
-            let r = index.min(n - 1);
             let (_, col) = Self::caret_slot(g, table_pos);
+            // The last row of a cell.
+            let foot = |c: &TableCell| c.row + c.rowspan - 1;
             for c in &g.cells {
-                if c.row < r && c.row + c.rowspan > r {
-                    e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan - 1));
+                if c.row < first && foot(c) >= first {
+                    let gone = foot(c).min(last) + 1 - first;
+                    e.t_attr(rec, c.open, attr::ROWSPAN, span_value(c.rowspan - gone));
                 }
             }
-            // Tops of tall cells move into the next row, rightmost first so
-            // equal insert points keep column order.
-            let mut moves: Vec<&TableCell> = g.rows[r]
-                .cells
+            // Cells that go on past the rows move into the next one, rightmost
+            // first so equal insert points keep column order.
+            let mut moves: Vec<&TableCell> = g.rows[first..=last]
                 .iter()
+                .flat_map(|row| &row.cells)
                 .map(|&i| &g.cells[i])
-                .filter(|c| c.rowspan > 1)
+                .filter(|c| foot(c) > last)
                 .collect();
             moves.sort_by(|a, b| b.col.cmp(&a.col));
-            let row = &g.rows[r];
+            let (from, to) = (g.rows[first].open, g.rows[last].close + 1);
             let mut moved: Vec<(usize, usize, Fragment)> = Vec::new();
             for c in moves {
                 let mut frag = e.capture(c.open, c.close + 1);
                 if let Some((_, _, attrs)) = frag.blocks.first_mut() {
-                    match span_value(c.rowspan - 1) {
+                    match span_value(foot(c) - last) {
                         Some(v) => attrs.insert(attr::ROWSPAN.to_string(), v.into()),
                         None => attrs.remove(attr::ROWSPAN),
                     };
                 }
-                moved.push((c.open - row.open, g.insert_pos(r + 1, c.col + 1), frag));
+                moved.push((c.open - from, g.insert_pos(last + 1, c.col + 1), frag));
             }
             let taken = e.collab.next_replace_serial();
-            e.history.take_out(taken, row.open, row.close + 1);
-            e.t_replace(rec, row.open, row.close + 1, "", None)?;
-            for (from, at, frag) in moved {
-                let at = at - (row.close + 1 - row.open);
-                e.move_fragment((taken, from), at, &frag, author, time_ms);
+            e.history.take_out(taken, from, to);
+            e.t_replace(rec, from, to, "", None)?;
+            for (off, at, frag) in moved {
+                e.move_fragment((taken, off), at - (to - from), &frag, author, time_ms);
             }
-            e.cell_pos(g.open, r.min(n - 2), col)
+            e.cell_pos(g.open, first.min(n - count - 1), col)
         })
     }
 
@@ -1611,80 +1676,135 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Option<usize> {
+        self.table_merge_rects(table_pos, &[[r0, c0, r1, c1]], author, time_ms)
+    }
+
+    /// [`Self::table_merge_cells`] for each `[r0, c0, r1, c1]`, all as the
+    /// table is now, in the time of one: each op reads its whole table. One
+    /// that takes in a cell of another before it is left out. Returns the end
+    /// of the merged content that comes first.
+    pub fn table_merge_rects(
+        &mut self,
+        table_pos: usize,
+        rects: &[[usize; 4]],
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
         let open = self.table_open_at(self.doc.snap(table_pos))?;
         let g = self.table_grid(open)?;
-        let n = g.rows.len().checked_sub(1)?;
-        let w = g.width.checked_sub(1)?;
-        let (mut top, mut bottom) = (r0.min(r1).min(n), r0.max(r1).min(n));
-        let (mut left, mut right) = (c0.min(c1).min(w), c0.max(c1).min(w));
-        loop {
-            let (mut t, mut b, mut l, mut r) = (top, bottom, left, right);
-            for row in top..=bottom {
-                for col in left..=right {
-                    let Some(cell) = g.cell_at(row, col) else {
-                        continue;
-                    };
-                    t = t.min(cell.row);
-                    l = l.min(cell.col);
-                    b = b.max(cell.row + cell.rowspan - 1);
-                    r = r.max(cell.col + cell.colspan - 1);
-                }
-            }
-            if (t, b, l, r) == (top, bottom, left, right) {
-                break;
-            }
-            (top, bottom, left, right) = (t, b, l, r);
+        /// What becomes of a cell.
+        enum Part {
+            Goes,
+            /// Takes in these cells, and spans so many rows and columns.
+            Takes(Vec<usize>, (usize, usize)),
         }
-        let mut members: Vec<usize> = Vec::new();
-        for r in top..=bottom {
-            for c in left..=right {
-                if let Some(i) = g.slot(r, c) {
-                    if !members.contains(&i) {
-                        members.push(i);
-                    }
-                }
+        let mut parts: BTreeMap<usize, Part> = BTreeMap::new();
+        for &rect in rects {
+            let Some((top, left, bottom, right)) = g.widened(rect) else {
+                continue;
+            };
+            let slots = (top..=bottom).flat_map(|r| (left..=right).map(move |c| (r, c)));
+            let mut members: Vec<usize> = slots.filter_map(|(r, c)| g.slot(r, c)).collect();
+            members.sort_unstable();
+            members.dedup();
+            let Some(anchor) = g.slot(top, left) else {
+                continue;
+            };
+            if members.len() < 2 || members.iter().any(|i| parts.contains_key(i)) {
+                continue;
             }
+            members.retain(|&i| i != anchor);
+            for &i in &members {
+                parts.insert(i, Part::Goes);
+            }
+            let spans = (bottom - top + 1, right - left + 1);
+            parts.insert(anchor, Part::Takes(members, spans));
         }
-        members.sort_by_key(|&i| (g.cells[i].row, g.cells[i].col));
-        let anchor = g.slot(top, left)?;
-        let others: Vec<usize> = members.into_iter().filter(|&i| i != anchor).collect();
-        if others.is_empty() {
+        if parts.is_empty() {
             return None;
         }
-        let (rows, cols) = (bottom - top + 1, right - left + 1);
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
-            let a = &g.cells[anchor];
-            let frags: Vec<(usize, Fragment)> = others
+            let frags: BTreeMap<usize, Fragment> = parts
                 .iter()
-                .map(|&i| &g.cells[i])
-                .filter(|c| !e.cell_is_blank(c))
-                .map(|c| (c.open, e.capture(c.open + 1, c.close)))
+                .filter(|(&i, part)| matches!(part, Part::Goes) && !e.cell_is_blank(&g.cells[i]))
+                .map(|(&i, _)| (i, e.capture(g.cells[i].open + 1, g.cells[i].close)))
                 .collect();
-            // Every other cell comes after the anchor, so deleting them
-            // back to front leaves the anchor where it was.
-            let mut gone: Vec<&TableCell> = others.iter().map(|&i| &g.cells[i]).collect();
-            gone.sort_by(|x, y| y.open.cmp(&x.open));
             let mut taken: BTreeMap<usize, u64> = BTreeMap::new();
-            for c in gone {
-                taken.insert(c.open, e.collab.next_replace_serial());
-                e.history.take_out(taken[&c.open], c.open, c.close + 1);
-                e.t_replace(rec, c.open, c.close + 1, "", None);
+            let mut caret = None;
+            // Cells are numbered as they come in the text, so from the last to
+            // the first every cell still to change is where it was, and the
+            // cells one takes in are out before it takes them.
+            for (&i, part) in parts.iter().rev() {
+                let c = &g.cells[i];
+                let Part::Takes(others, (rows, cols)) = part else {
+                    let serial = e.collab.next_replace_serial();
+                    taken.insert(i, serial);
+                    e.history.take_out(serial, c.open, c.close + 1);
+                    e.t_replace(rec, c.open, c.close + 1, "", None);
+                    continue;
+                };
+                let was_blank = e.cell_is_blank(c);
+                let mut at = c.close;
+                for other in others {
+                    let Some(frag) = frags.get(other) else {
+                        continue;
+                    };
+                    // Past the cell's own open token.
+                    e.move_fragment((taken[other], 1), at, frag, author, time_ms);
+                    at += frag.len;
+                }
+                if was_blank && at > c.close {
+                    e.t_replace(rec, c.open + 1, c.open + 3, "", None);
+                    at -= 2;
+                }
+                e.t_attr(rec, c.open, attr::COLSPAN, span_value(*cols));
+                e.t_attr(rec, c.open, attr::ROWSPAN, span_value(*rows));
+                caret = Some(e.content_end(c.open, at));
             }
-            let anchor_blank = e.cell_is_blank(a);
-            let mut at = a.close;
-            for (open, frag) in &frags {
-                // Past the cell's own open token.
-                e.move_fragment((taken[open], 1), at, frag, author, time_ms);
-                at += frag.len;
-            }
-            if anchor_blank && !frags.is_empty() {
-                e.t_replace(rec, a.open + 1, a.open + 3, "", None);
-                at -= 2;
-            }
-            e.t_attr(rec, a.open, attr::COLSPAN, span_value(cols));
-            e.t_attr(rec, a.open, attr::ROWSPAN, span_value(rows));
-            Some(e.content_end(a.open, at))
+            caret
         })
+    }
+
+    /// Split every merged cell of the table holding `table_pos` that has a
+    /// slot in rows `r0..=r1` and columns `c0..=c1`, each as
+    /// [`Self::table_split_cell`] does, in the time of one. Returns whether
+    /// there was any.
+    #[allow(clippy::too_many_arguments)]
+    pub fn table_split_cells(
+        &mut self,
+        table_pos: usize,
+        r0: usize,
+        c0: usize,
+        r1: usize,
+        c1: usize,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> bool {
+        let done = self.table_op(table_pos, author, time_ms, |e, g, rec| {
+            let merged = |c: &&TableCell| {
+                (c.rowspan, c.colspan) != (1, 1)
+                    && (c.row <= r1 && c.row + c.rowspan > r0)
+                    && (c.col <= c1 && c.col + c.colspan > c0)
+            };
+            // Where new cells go, the column of the first, and how many.
+            let mut inserts: Vec<(usize, usize, usize)> = Vec::new();
+            for c in g.cells.iter().filter(merged) {
+                e.t_attr(rec, c.open, attr::COLSPAN, None);
+                e.t_attr(rec, c.open, attr::ROWSPAN, None);
+                inserts.push((c.close + 1, c.col + 1, c.colspan - 1));
+                for r in c.row + 1..c.row + c.rowspan {
+                    inserts.push((g.insert_pos(r, c.col + 1), c.col, c.colspan));
+                }
+            }
+            // Of those for one place, the ones on the right go in first and the
+            // others push them along.
+            inserts.sort_unstable();
+            for &(at, _, n) in inserts.iter().rev() {
+                e.t_cells(rec, at, n);
+            }
+            (!inserts.is_empty()).then_some(g.open)
+        });
+        done.is_some()
     }
 
     /// Split the merged cell covering `(row, col)` of the table holding

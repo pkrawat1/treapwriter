@@ -14,7 +14,7 @@
 // view.sel moves away from that mirror (a click, an edit, undo), the cell
 // selection is over.
 import { blockDirection } from './format-commands.js';
-import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent } from './table-grid.js';
+import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent, cellContents } from './table-grid.js';
 import { insertText, marksAllOn, insertParagraphBeside, graphemeStops, overRanges } from './commands.js';
 import { setMark } from './format-changes.js';
 import { clearCells, cellAfter } from './table-commands.js';
@@ -121,7 +121,7 @@ export class CellSelection {
   // The text range of each selected cell, or null without a cell selection.
   ranges() {
     const st = this.state();
-    return st && st.cells.map((c) => ({ ...cellContent(this.view.index, c), whole: true }));
+    return st && cellContents(this.view.index, st.cells).map((r) => ({ ...r, whole: true }));
   }
 
   // Marks the history entry just recorded as ending in this cell selection,
@@ -523,7 +523,7 @@ export class CellSelection {
     const st = this.state();
     if (!st) return false;
     const v = this.view;
-    const ranges = st.cells.map((c) => cellContent(v.index, c)).filter((r) => r.to > r.from);
+    const ranges = cellContents(v.index, st.cells).filter((r) => r.to > r.from);
     if (!ranges.length) return true;
     const on = !ranges.every((r) => marksAllOn(v.index, r.from, r.to, bit));
     const sel = { ...v.sel };

@@ -444,8 +444,13 @@
     min-width: var(--wg-col, 80px);
   }
 
+  /* Without a position of its own on each cell, Chrome takes seconds after
+     every letter to sort some thousand cells that scroll into layers. Firefox
+     then paints a cell's colour over its borders, unless that ends at them. */
   .wg-dom table.wg-table-wide > tbody > tr > td {
+    position: relative;
     min-width: 0;
+    background-clip: padding-box;
   }
 
   .wg-dom table.wg-table-wide > tbody > tr > td > * {

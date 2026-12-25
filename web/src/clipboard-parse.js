@@ -11,6 +11,7 @@ import {
   safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
+import { MAX_COLSPAN, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 
@@ -313,9 +314,6 @@ function intAttr(v, lo, hi) {
   if (!Number.isFinite(n)) return null;
   return Math.max(lo, Math.min(hi, n));
 }
-
-const MAX_TABLE_ROWS = 500;
-const MAX_TABLE_COLS = 64;
 
 class Walker {
   constructor(source, lang = null) {
@@ -857,7 +855,7 @@ class Walker {
     if (!trs.length) return;
     if (ctx.inCell) {
       // A table inside a table cell flattens to its cells' paragraphs.
-      for (const tr of trs.slice(0, MAX_TABLE_ROWS)) {
+      for (const tr of trs) {
         for (const td of childrenOf(tr)) {
           const t = tagOf(td);
           if (t !== 'td' && t !== 'th') continue;
@@ -870,7 +868,8 @@ class Walker {
       return;
     }
     const grid = [];
-    const rowCount = Math.min(trs.length, MAX_TABLE_ROWS);
+    const rowCount = trs.length;
+    const fits = spanRoom();
     for (let r = 0; r < rowCount; r++) {
       grid[r] = grid[r] ?? [];
       let c = 0;
@@ -878,9 +877,9 @@ class Walker {
         const t = tagOf(td);
         if (t !== 'td' && t !== 'th') continue;
         while (grid[r][c]) c++;
-        if (c >= MAX_TABLE_COLS) break;
-        const cs = Math.min(intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1, MAX_TABLE_COLS - c);
-        const rs = Math.min(intAttr(attr(td, 'rowspan'), 1, MAX_TABLE_ROWS) ?? 1, rowCount - r);
+        let cs = intAttr(attr(td, 'colspan'), 1, MAX_COLSPAN) ?? 1;
+        let rs = intAttr(attr(td, 'rowspan'), 1, rowCount - r) ?? 1;
+        if (cs * rs > 1 && !fits(cs * rs)) cs = rs = 1;
         const cell = { blocks: cellBlocks(td, this.source, ctx.dir) };
         const attrs = {};
         if (cs > 1) attrs.colspan = String(cs);
@@ -896,13 +895,9 @@ class Walker {
         c += cs;
       }
     }
-    const cols = Math.max(0, ...grid.map((row) => row.length));
+    const rows = squareRows(grid);
+    const cols = rows[0].length;
     if (!cols) return;
-    const rows = grid.map((row) => {
-      const full = [];
-      for (let c = 0; c < cols; c++) full.push(row[c] ?? { blocks: [] });
-      return full;
-    });
     const table = { rows };
     const own = openAttrsOf(node);
     if (Object.keys(own).length) table.attrs = own;
@@ -995,7 +990,7 @@ function colWidths(table, cols) {
     if (tagOf(c) !== 'colgroup') continue;
     for (const col of childrenOf(c)) {
       if (tagOf(col) !== 'col') continue;
-      const span = intAttr(attr(col, 'span'), 1, MAX_TABLE_COLS) ?? 1;
+      const span = intAttr(attr(col, 'span'), 1, MAX_COLSPAN) ?? 1;
       const st = styleOf(col);
       let px = null;
       const w = attr(col, 'width') ?? st.width ?? '';
@@ -1014,7 +1009,7 @@ function firstRowWidths(tr, cols) {
   for (const td of childrenOf(tr)) {
     const t = tagOf(td);
     if (t !== 'td' && t !== 'th') continue;
-    if ((intAttr(attr(td, 'colspan'), 1, MAX_TABLE_COLS) ?? 1) !== 1) return null;
+    if ((intAttr(attr(td, 'colspan'), 1, MAX_COLSPAN) ?? 1) !== 1) return null;
     // A percentage is a share of a page this one is not.
     const own = attr(td, 'width') ?? '';
     const w = /%/.test(own) ? null : intAttr(own, 1, 99999);
