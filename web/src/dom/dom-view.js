@@ -4,11 +4,10 @@
 // the touched blocks re-render and the DOM selection is put back from the
 // model. Composition and any DOM change the view did not make are read back
 // from the DOM, diffed against the model and applied as an edit.
-import { ModelIndex, fetchRows, bisectLeaf, isListKind, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
-import { directionOf } from '../text-direction.js';
+import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
-import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections } from './render.js';
+import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections, followDirection } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
@@ -960,6 +959,22 @@ export class DomView {
     return at ? { anchor: at[0], head: at[1] } : { anchor: 0, head: 0 };
   }
 
+  // For an edit that has to wait: a file to read, the browser's question about
+  // the clipboard. Returns what runs it. The writer may have gone on to another
+  // field by then, and the caret would take the keyboard away from there.
+  _forLater() {
+    const active = () => this.root.getRootNode().activeElement ?? this.doc.activeElement;
+    const was = active();
+    return (edit) => {
+      this._leftAlone = !this.hasFocus() && active() !== was;
+      try {
+        edit();
+      } finally {
+        this._leftAlone = false;
+      }
+    };
+  }
+
   // Draws, records and tells an edit that is in the core.
   _show(before, result, kind) {
     this.sel = { anchor: result.anchor, head: result.head ?? result.anchor };
@@ -970,8 +985,8 @@ export class DomView {
       this.stickyMarks = null;
       if (result.format) this._handOnFormat(result.format);
     }
-    this._restoreSelection(true);
-    this._scrollSelectionIntoView();
+    this._restoreSelection(!this._leftAlone);
+    if (!this._leftAlone) this._scrollSelectionIntoView();
     if (!result.selectOnly) this._tell(kind);
     this.onSelectionChange(this.getSelection());
   }
@@ -1334,6 +1349,7 @@ export class DomView {
     this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
     if (!plain) return;
     this._pasteSeen = false;
+    const later = this._forLater();
     // Chrome on macOS binds paste-and-match-style to Cmd-Opt-Shift-V only,
     // so Cmd-Shift-V (Google Docs' shortcut) fires no paste event. The
     // async clipboard API reads the text instead; the browser asks the
@@ -1344,7 +1360,7 @@ export class DomView {
         const ir = this._transformPasted(plainTextToIR(text));
         if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
         const { from, to } = this._range();
-        this._insertIR(ir, from, to, true);
+        later(() => this._insertIR(ir, from, to, true));
       }, () => {});
     }, 100);
   }
@@ -1447,13 +1463,14 @@ export class DomView {
   // for the host page to show. `alt` describes a single file, whose name does
   // so otherwise.
   async _insertImageFiles(files, { alt = '' } = {}) {
+    const later = this._forLater();
     const uploads = this.uploads.uploader() ? this.uploads.place(files, { alt }) : null;
     const { ir, rejected } = uploads ?? await readImageFiles(files, { alt });
     if (this._destroyed) return;
     this._rejectFiles(rejected);
     if (!ir.length || !this._canEdit()) return;
     const { from, to } = this._range();
-    this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);
+    later(() => this._pasteBlocks(ir, from, to, uploads?.jobs ?? []));
   }
 
   // --- drag and drop
@@ -2225,8 +2242,9 @@ export class DomView {
     // No break came or went, neither in the block nor around it.
     if (more || !row?.leaf || row.atom || row.start !== old.start || row.len !== old.len + grown) return false;
     if (row.kind !== old.kind || row.depth !== old.depth) return false;
-    // The side a list's markers are on goes by the text of its first item.
-    if (isListKind(row.kind) && directionOf(row.attrs, row.text) !== directionOf(old.attrs, old.text)) return false;
+    // The lines after it, and the side a list's markers are on, go by its side.
+    const k = this.rows.indexOf(old);
+    if (!followDirection(this.rows, k, row)) return false;
     const place = windowed ? this._reading() : null;
     row.el = old.el;
     this._seenSeq = editor.changeSeq();
@@ -2244,7 +2262,6 @@ export class DomView {
     this.leaves[at] = row;
     // A table, row or cell around the block keeps the text it was read with,
     // which nothing takes from a drawn row.
-    const k = this.rows.indexOf(old);
     this.rows[k] = row;
     if (grown) for (let i = k + 1; i < this.rows.length; i++) if (!this.rows[i].spacer) this.rows[i].start += grown;
     this.stats.rebuiltLeaves = 1;

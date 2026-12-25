@@ -153,6 +153,8 @@ function applyBlockAttrs(el, row) {
   suggestedBlock(el, row);
 }
 
+const rowDirection = (r) => r.attrs.dir ?? (r.kind === CODE ? 'ltr' : ownDirection(r.text));
+
 // A line with no letter of its own reads the way the line before it does, as
 // in Word and Docs. Left to dir="auto", every new line of an Arabic or Hebrew
 // text would begin at the left, caret and bullet, until its first letter came.
@@ -171,7 +173,7 @@ export function followDirections(rows) {
       continue;
     }
     if (r.atom) continue;
-    const own = r.attrs.dir ?? (r.kind === CODE ? 'ltr' : ownDirection(r.text));
+    const own = rowDirection(r);
     const dir = own ?? last[r.depth] ?? null;
     if (!own && dir === 'rtl') {
       r.dirAs = dir;
@@ -179,6 +181,24 @@ export function followDirections(rows) {
     }
     last[r.depth] = dir;
   }
+}
+
+// The same for the one leaf `row`, drawn anew in place of rows[k]. Says whether
+// it still reads the way that one did: if not, the lines after it may turn too.
+export function followDirection(rows, k, row) {
+  const own = rowDirection(row);
+  let dir = own;
+  for (let i = k - 1; !dir && i >= 0 && rows[i].depth >= row.depth; i--) {
+    const r = rows[i];
+    if (r.depth > row.depth || r.atom) continue;
+    if (!r.leaf) break;
+    dir = r.dirAs ?? rowDirection(r);
+  }
+  if (!own && dir === 'rtl') {
+    row.dirAs = dir;
+    row.sig += '|rtl';
+  }
+  return (dir === 'rtl') === ((rows[k].dirAs ?? rowDirection(rows[k])) === 'rtl');
 }
 
 // Moves the selected look from the atom in `was` (what the last call returned)

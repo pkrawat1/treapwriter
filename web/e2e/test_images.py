@@ -343,6 +343,37 @@ def settle(ed, url=URL, i=0):
 
 
 @test
+def a_picture_that_lands_late_leaves_the_keyboard_where_it_went(ed):
+    """It is read first, and by then the writer may be in the title above."""
+    load(ed, 'one')
+    ed.js("""() => {
+      const title = document.createElement('input');
+      title.id = 'title';
+      document.body.prepend(title);
+      const wait = new Promise((ok) => { window.__read = ok; });
+      for (const [on, name] of [[Blob.prototype, 'arrayBuffer'], [FileReader.prototype, 'readAsDataURL']]) {
+        const real = on[name];
+        on[name] = function (...a) { return wait.then(() => real.apply(this, a)); };
+      }
+    }""")
+    ed.caret('one', None)
+    paste_file(ed)
+    ed.page.click('#title')
+    ed.page.keyboard.type('My ')
+    ed.js('__read()')
+    ed.page.wait_for_function("document.querySelector('#editor img')")
+    ed.page.keyboard.type('title')
+    eq(ed.js("document.getElementById('title').value"), 'My title')
+    eq(ed.texts()[0], 'one')
+    # Who stayed goes on typing after the picture.
+    ed.caret('one', None)
+    paste_file(ed, 'two.png')
+    ed.page.wait_for_function("document.querySelectorAll('#editor img').length === 2")
+    ed.type('x')
+    assert 'x' in ''.join(t for t in ed.texts() if 'data:' not in t), ed.texts()
+
+
+@test
 def a_pasted_picture_shows_whole_unless_the_reader_scrolled_away(ed):
     top = "document.getElementById('scroller').scrollTop"
     tall = png(300, 300)
