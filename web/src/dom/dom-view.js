@@ -2402,8 +2402,10 @@ export class DomView {
     const hm = this._heights;
     const view = this._viewport();
     const at = place?.blocks[0];
-    const top = at ? hm.yOfBlock(at.idx) - at.y : view.top - this._contentTop();
-    const bottom = top + view.bottom - view.top;
+    // The window is in its own pixels and the heights in the text's.
+    const k = this._textScale();
+    const top = at ? hm.yOfBlock(at.idx) - at.y / k : (view.top - this._contentTop()) / k;
+    const bottom = top + (view.bottom - view.top) / k;
     return [hm.blockAtY(Math.max(0, top - extra)), Math.min(hm.count, hm.blockAtY(Math.max(0, bottom + extra)) + 1)];
   }
 
@@ -2428,7 +2430,21 @@ export class DomView {
   // Where the first block starts, in window coordinates.
   _contentTop() {
     const pad = parseFloat(this.doc.defaultView.getComputedStyle(this.root).paddingTop) || 0;
-    return this.root.getBoundingClientRect().top + this.root.clientTop + pad;
+    return this.root.getBoundingClientRect().top + (this.root.clientTop + pad) * this._textScale();
+  }
+
+  // How many pixels of the window one pixel of the text's own takes: other
+  // than one where a host zooms the editor or shows it scaled. The height map
+  // is kept in the text's own, since the spacers that stand for blocks not
+  // drawn are sized from it, while every rectangle the browser reports is in
+  // the window's. Mixed, a pull of the scrollbar led to another part of a
+  // long document.
+  _textScale() {
+    const own = this.root.offsetWidth;
+    if (!own) return 1;
+    const { width } = this.root.getBoundingClientRect();
+    // offsetWidth is a whole number, which is no zoom.
+    return Math.abs(width - own) < 1 ? 1 : width / own;
   }
 
   // The browser's scroll anchoring and the spacers correct for the same
@@ -2468,10 +2484,11 @@ export class DomView {
       blocks.push({ idx: leaf.idx, y: y - view.top });
     }
     if (blocks.length) return { blocks };
-    const y = view.top - this._contentTop();
+    const k = this._textScale();
+    const y = (view.top - this._contentTop()) / k;
     if (y <= 0) return null;
     const idx = this._heights.blockAtY(y);
-    return { blocks: [{ idx, y: this._heights.yOfBlock(idx) - y }] };
+    return { blocks: [{ idx, y: (this._heights.yOfBlock(idx) - y) * k }] };
   }
 
   // Scrolls so that what _topOfView found is where it was, whatever the
@@ -2501,6 +2518,7 @@ export class DomView {
   // between them count. A table's is on its own entry, none on its cells'.
   _measure(hm = this._heights) {
     if (this._hidden()) return;
+    const k = this._textScale();
     let open = null;
     let openTop = 0;
     for (const r of this.rows) {
@@ -2510,11 +2528,11 @@ export class DomView {
         continue;
       }
       const { top } = r.el.getBoundingClientRect();
-      if (open) hm.setMeasured(open.idx, top - openTop);
+      if (open) hm.setMeasured(open.idx, (top - openTop) / k);
       open = r.spacer ? null : r;
       openTop = top;
     }
-    if (open) hm.setMeasured(open.idx, open.el.getBoundingClientRect().height);
+    if (open) hm.setMeasured(open.idx, open.el.getBoundingClientRect().height / k);
   }
 
   _onScroll(e) {

@@ -168,6 +168,31 @@ def a_click_in_the_margin_goes_to_the_nearest_line(ed):
 
 
 @test
+def a_long_document_in_a_zoomed_box_scrolls_to_where_the_scrollbar_says(ed):
+    """A long document is drawn a window at a time, with room kept for the
+    rest by heights the view measured. Measured in the window's pixels and
+    kept in the box's own, they sent a pull of the scrollbar to another part
+    of the text."""
+    for style in ('zoom: 0.6', 'zoom: 1.6', 'transform: scale(0.6); transform-origin: top left'):
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(3000)))
+        ed.js("(s) => { document.getElementById('scroller').style.cssText += ';' + s; }", style)
+        settle(ed, 300)
+        for part in (0.5, 1):
+            asked = ed.js("(f) => { const b = document.getElementById('scroller'); b.scrollTop = f * (b.scrollHeight - b.clientHeight); return b.scrollTop; }", part)
+            settle(ed, 500)
+            first, now = ed.js("""(() => {
+              const box = document.getElementById('scroller');
+              const top = box.getBoundingClientRect().top;
+              const leaf = wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 2);
+              return [Number(leaf.text.split(' ')[1]), box.scrollTop];
+            })()""")
+            lo, hi = (1300, 1700) if part == 0.5 else (2900, 3000)
+            assert lo <= first <= hi, f'{style}: at {part} of the way down the top line is paragraph {first}'
+            assert abs(now - asked) < 400, f'{style}: asked for {asked}, now at {now}'
+
+
+@test
 def a_press_on_the_edge_of_a_zoomed_box_is_not_one_beside_the_text(ed):
     """The view takes presses beside the text and leaves the scrollbar its own,
     which it tells apart by where in the box the press is. Browsers without a
