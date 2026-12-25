@@ -286,11 +286,26 @@ fn a_checkpoint_and_its_tail_are_the_document() {
 
         let (before, version) = (doc.doc_hash(), doc.version());
         drop(doc);
-        let doc = DocCore::open_or_create(&dir, &id, seed(), false).unwrap();
+        let mut doc = DocCore::open_or_create(&dir, &id, seed(), false).unwrap();
         assert_eq!((doc.doc_hash(), doc.version()), (before, version));
         // One who was away the whole time still catches up from the start.
         catch_up(&doc, &mut b);
         assert_eq!(hash(&b.editor), doc.doc_hash());
+        // The restarted server knows the document from its checkpoint on, and
+        // those who saw every step go on, undoing what they did before it too.
+        for _ in 0..25 {
+            for _ in 0..1 + rng.below(3) {
+                a.random_edit(&mut rng);
+                b.random_edit(&mut rng);
+            }
+            accept(&mut doc, &mut a);
+            catch_up(&doc, &mut b);
+            accept(&mut doc, &mut b);
+            catch_up(&doc, &mut a);
+        }
+        assert_eq!(hash(&a.editor), doc.doc_hash());
+        assert_eq!(hash(&b.editor), doc.doc_hash());
+        assert!(doc.snapshot().is_some());
     }
     assert!(checkpoints >= 3, "only {checkpoints} checkpoints were made");
     let _ = std::fs::remove_dir_all(&dir);

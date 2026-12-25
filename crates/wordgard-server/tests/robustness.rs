@@ -370,3 +370,85 @@ fn letters_put_where_no_text_goes_are_refused_and_the_others_go_on() {
     assert!(doc.snapshot().is_some());
     assert_eq!(doc.doc_hash(), format!("{:016x}", good.doc_hash()));
 }
+
+/// What to try, where, and with which kind, key or value.
+type Pick = (u8, u16, u16, u8, u8);
+
+/// One step that fits the document `m` as far as its length, its text and
+/// its blocks go, so that it gets past the checks of each step and what it
+/// leaves is all there is to refuse it for.
+fn fitting_step(m: &Editor, p: Pick) -> Value {
+    let text = m.text(0, m.len());
+    let (what, a, b, k, v) = p;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let len = units.len();
+    let (x, y) = (a as usize % (len + 1), b as usize % (len + 1));
+    let (from, to) = (x.min(y), x.max(y));
+    let blocks = m.blocks(0, m.block_count());
+    let open = blocks[a as usize % blocks.len()].pos;
+    let replace = |from: usize, to: usize, ins: &str| {
+        let deleted = String::from_utf16_lossy(&units[from..to]);
+        json!({ "replace": { "sections": [
+            { "retain": from },
+            { "replace": { "insert": ins, "deleted": deleted, "deletedSpans": [] } },
+            { "retain": len - to },
+        ] } })
+    };
+    match what % 8 {
+        0 => replace(from, from, "x"),
+        1 => {
+            // A delete that holds no token.
+            let mut to = from;
+            while to < len && to < from + 3 && units[to] != 0xFDD0 && units[to] != 0xFDD1 {
+                to += 1;
+            }
+            replace(from, to, "")
+        }
+        2 => replace(from, to.min(from + 6), ""),
+        3 => replace(from, from, ["\u{FDD1}\u{FDD0}", "\u{FDD0}\u{FDD1}", "\u{FDD0}x\u{FDD1}"][k as usize % 3]),
+        4 => json!({ "block": { "openPos": open, "kind": k % 15, "prev": m.block_kind(open) } }),
+        5 => {
+            let key = ["colspan", "rowspan", "align", "indent", "checked", "widths", "header"][k as usize % 7];
+            let value = [Value::Null, json!("2"), json!("center"), json!("1"), json!("true"), json!("40,40")][v as usize % 6].clone();
+            json!({ "blockAttr": { "openPos": open, "key": key, "value": value, "prev": null } })
+        }
+        6 => json!({ "mark": { "from": from, "to": to, "mark": 1u8 << (k % 8), "on": v % 2 == 0, "prev": [[to - from, v % 2 != 0]] } }),
+        _ => {
+            let key = ["link", "color", "zzz"][k as usize % 3];
+            let value = [Value::Null, json!("https://a.example"), json!("red"), json!("javascript:x")][v as usize % 4].clone();
+            json!({ "markAttr": { "from": from, "to": to, "key": key, "value": value, "prev": [[to - from, null]] } })
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    /// Whatever one page sends, plain letters and marks too, the document
+    /// has a snapshot after each batch that is taken.
+    #[test]
+    fn every_batch_taken_leaves_a_snapshot(picks in prop::collection::vec(any::<Pick>(), 1..40)) {
+        let s = seed();
+        // What the server has, to make steps that fit it.
+        let mut m = Editor::new();
+        m.load(&s.text, s.author);
+        let mut good = Editor::new();
+        good.load(&s.text, s.author);
+        good.insert_table(1, 2, 2, 1, 1.0);
+        let table = good.collab_sendable().unwrap().batch;
+        let mut doc = DocCore::new(seed());
+        let taken = doc.submit("good", 1, 0, table.changes.clone());
+        prop_assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+        m.collab_receive(table, false, &[]);
+        for p in picks {
+            let raw = fitting_step(&m, p);
+            let Ok(steps) = serde_json::from_value::<Vec<Step>>(json!([raw.clone()])) else {
+                continue;
+            };
+            if let SubmitOutcome::Accepted(msg) = doc.submit("bad", 9, doc.version(), steps) {
+                m.collab_receive(msg.batch, false, &[]);
+                prop_assert!(doc.snapshot().is_some(), "no snapshot after {} was taken", raw);
+            }
+        }
+    }
+}
