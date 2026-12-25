@@ -138,12 +138,15 @@ A host may zoom or scale what the view is in. Rectangles the browser reports
 are in window pixels, while a box scrolls and counts its own size in its own,
 so the view scales by `_boxScale` when it scrolls to the caret or tells a
 press on a scrollbar from one beside the text, and the drop line measures a
-hundred of its own pixels before it is placed. A host may also keep the view
-in a shadow root: the view asks the root's own tree for the active element
-and tells `caretPositionFromPoint` to look into that root. The add-ons
-(toolbar, comments, find, table handles) still ask the document for the
-active element or the element at a point and have not been taken through a
-shadow root.
+hundred of its own pixels before it is placed. The height map of a long
+document is kept in the text's own pixels (`_textScale`), because the spacers
+for blocks that are not drawn are sized from it; kept in window pixels, it
+sent a pull of the scrollbar to another part of the text. A host may also
+keep the view in a shadow root: the view asks the root's own tree for the
+active element and tells `caretPositionFromPoint` to look into that root. The
+add-ons (toolbar, comments, find, table handles) still ask the document for
+the active element or the element at a point and have not been taken through
+a shadow root.
 
 The block holding the selection is always rendered. A window that starts
 inside a list asks the core which lists are open there (`listsBefore`), so
