@@ -22,6 +22,14 @@ class Server(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+# No inline script or style, no eval and nothing from another host. The core
+# is WebAssembly, which a page has to allow by name.
+STRICT_CSP = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+    "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'"
+)
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
     # http.server's own HTTP/1.0 takes a new connection for each of a page's
     # 113 files. A socket filter, such as a VPN client installs, has to let
@@ -42,6 +50,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     #   python3 web/e2e/serve.py 8000 web
     def end_headers(self):
         self.send_header('Cache-Control', 'no-cache')
+        # A page asked for with ?csp=strict comes with the policy of a host
+        # that lets nothing in but its own files (test_csp.py).
+        if 'csp=strict' in self.path.partition('?')[2]:
+            self.send_header('Content-Security-Policy', STRICT_CSP)
         super().end_headers()
 
 

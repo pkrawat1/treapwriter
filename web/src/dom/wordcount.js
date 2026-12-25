@@ -7,6 +7,7 @@ import { suggestionIndexFor, struckRanges } from './suggest.js';
 import { isAtomText } from './find-core.js';
 import { addHook } from './view-hooks.js';
 import { t, formatNumber } from './phrases.js';
+import { ensureStyle } from './style.js';
 
 const DOC_DEBOUNCE_MS = 150;
 const BIG_DOC_DEBOUNCE_MS = 500;
@@ -122,14 +123,6 @@ const STYLE = `
 .wg-statusbar .wg-wordcount{font-variant-numeric:tabular-nums}
 `;
 
-function ensureStyle(doc) {
-  if (doc.getElementById('wg-wordcount-style')) return;
-  const s = doc.createElement('style');
-  s.id = 'wg-wordcount-style';
-  s.textContent = STYLE;
-  doc.head.append(s);
-}
-
 export class WordCount {
   // `el` receives the text.
   constructor(el, { debounceMs = null } = {}) {
@@ -144,7 +137,7 @@ export class WordCount {
     this._selTimer = 0;
     this._restore = [];
     el.classList.add('wg-wordcount');
-    ensureStyle(el.ownerDocument);
+    ensureStyle(el.ownerDocument, 'wg-wordcount-style', STYLE);
   }
 
   attach(view) {

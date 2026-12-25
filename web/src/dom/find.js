@@ -10,11 +10,13 @@ import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
 import { scanSuggestions, struckRanges, suggestionIndexFor } from './suggest.js';
 import { Highlights } from './decorations.js';
+import { ensureStyle } from './style.js';
 import { Pacer, runSliced, drain } from './sliced.js';
 import { clipToTable, scrollTableTo } from './wide-table.js';
 import {
-  compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound,
+  compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound, needsTrial,
 } from './find-core.js';
+import { Trial } from './find-trial.js';
 
 const BIG_DOC_LEN = 2000000;
 const MAX_PAINTED = 5000;
@@ -46,14 +48,6 @@ const HIGHLIGHTS = {
   'find-current': 'background:var(--wg-find-current,#ff9632);color:#000',
 };
 
-function ensureStyle(doc) {
-  if (doc.getElementById('wg-find-style')) return;
-  const s = doc.createElement('style');
-  s.id = 'wg-find-style';
-  s.textContent = STYLE;
-  doc.head.append(s);
-}
-
 function button(doc, cls, text, title) {
   const b = doc.createElement('button');
   b.type = 'button';
@@ -78,6 +72,7 @@ export class FindBar {
     this.res = null;
     this.index = -1;
     this.stats = { lastSearchMs: 0, lastReplaceMs: 0, lastReplaceCount: 0, searches: 0 };
+    this.trial = new Trial(this.doc.defaultView);
     this._compiled = null;
     this._snap = null;
     this._docVersion = 0;
@@ -96,7 +91,7 @@ export class FindBar {
     this._unrevealed = false;
     this._hooks = [];
     this._layer = null;
-    ensureStyle(this.doc);
+    ensureStyle(this.doc, 'wg-find-style', STYLE);
     this._build(container);
     this._onKeyDown = this._onKeyDown.bind(this);
     this.doc.addEventListener('keydown', this._onKeyDown, true);
@@ -226,6 +221,7 @@ export class FindBar {
     this.doc.removeEventListener('keydown', this._onKeyDown, true);
     window.removeEventListener('resize', this._onResize);
     this._abort.abort();
+    this.trial.dispose();
     this._layer?.remove();
     this.el.remove();
   }
@@ -453,7 +449,7 @@ export class FindBar {
     const t0 = performance.now();
     const snap = this._snapshot();
     const pacer = new Pacer(8);
-    const run = runSliced(searchGen(snap, compiled, { pacer }), pacer, (res) => {
+    const search = () => runSliced(searchGen(snap, compiled, { pacer }), pacer, (res) => {
       this._run = null;
       this.stats.lastSearchMs = performance.now() - t0;
       this.stats.searches++;
@@ -473,19 +469,32 @@ export class FindBar {
       if (this.index < 0) this._unrevealed = false;
       else if (this._unrevealed) this._reveal(this.index);
     });
+    const tooSlow = () => {
+      this._run = null;
+      this.res = null;
+      this.index = -1;
+      this._stale = false;
+      this._clearHighlights();
+      this.input.classList.add('invalid');
+      this._updateLabel(t('find.slowHint'), t('find.slow'));
+    };
+    const tried = compiled.regex && needsTrial(compiled.re.source, snap.raw);
+    const run = tried ? this.trial.run(snap.raw, compiled.re, search, tooSlow) : search();
     if (!run.finished) {
       this._run = run;
       this.countEl.textContent = t('find.searching');
     }
   }
 
-  _updateLabel(error = null) {
+  // `error` is what a pattern cannot be read for, or with `label` what else
+  // is wrong with it.
+  _updateLabel(error = null, label = t('find.invalid')) {
     const c = this.countEl;
     c.classList.toggle('invalid', Boolean(error));
     c.title = error ?? '';
     const n = this.res?.starts.length ?? 0;
     let text;
-    if (error) text = t('find.invalid');
+    if (error) text = label;
     else if (this._notice) text = this._notice;
     else if (!this.input.value) text = '';
     else if (!n) text = t('find.none');

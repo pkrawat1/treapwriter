@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { CommentStore } from '../src/dom/comments-core.js';
 import { irToDocx } from '../src/export/docx.js';
 import { markdownToHtml } from '../src/export/md-import.js';
+import { needsTrial, compileQuery, SEP_SOURCE } from '../src/dom/find-core.js';
+import { Trial } from '../src/dom/find-trial.js';
 
 const P = 0;
 
@@ -146,5 +148,132 @@ describe('a Markdown file made to be slow', () => {
     assert.equal(markdownToHtml('#no'), '<p>#no</p>');
     assert.equal(markdownToHtml('```js extra\nx\n```'), '<pre data-lang="js"><code class="language-js">x</code></pre>');
     assert.equal(markdownToHtml('``` a`b'), '<p>``` a`b</p>');
+  });
+});
+
+describe('a pattern typed into the find bar', () => {
+  const text = 'one two three\nfour five';
+
+  test('is tried out first when its worst case is more than a moment', () => {
+    const tried = (query, raw = text) => needsTrial(compileQuery(query, { regex: true }).re.source, raw);
+    const plain = [
+      'cat', 'c[aeiou]ts$', 'two\\s*three', '\\w+$', 'a[*+{|?]b', '\\p{L}+', 'x\\{', '[\\]*+]x', 'colou?r|gr[ae]y', '(?:ab)+', '\\w+?x', 'a\\?b+',
+      'two.three', '(\\w+)@(\\w+)', '\\d{4}-\\d{2}', 'https?://\\S+', '(?<u>\\w+) at', '(a+)?b', '.*x.*',
+    ];
+    for (const query of plain) assert.equal(tried(query), false, query);
+    // A repeat around a repeat or a choice, at any depth, and a look back at a group.
+    for (const risky of ['(a+)+$', '(\\w+\\s?)+$', '(a|aa)+$', '(aa?)+$', '((a+)b?)*c', '(x(a|b))+', '(a)\\1+', '(?<n>a)\\k<n>', '(a*)*', '(a+){2}']) {
+      assert.equal(tried(risky), true, risky);
+    }
+    // Choices alone double the work each, with nothing repeated.
+    assert.equal(tried(`${'a?'.repeat(19)}b`), false);
+    assert.equal(tried(`${'a?'.repeat(30)}${'a'.repeat(30)}`), true);
+    // Repeats in a row are a matter of how long a paragraph is.
+    assert.equal(tried('a+b', 'a'.repeat(14000)), false);
+    assert.equal(tried('a+b', 'a'.repeat(15000)), true);
+    assert.equal(tried('a*a*b', 'a'.repeat(580)), false);
+    assert.equal(tried('a*a*b', 'a'.repeat(600)), true);
+    assert.equal(tried('a*a*b', `${'a'.repeat(500)}\n${'a'.repeat(500)}`), false);
+    assert.equal(tried('a*a*a*b', 'a'.repeat(150)), true);
+    // What was not typed as a pattern is none.
+    assert.equal(compileQuery('(a+)+$', { regex: false }).regex, false);
+  });
+
+  // A window with timers and a worker that answers when the test says so.
+  function fakeWindow({ loads = true } = {}) {
+    const win = { made: [], timers: new Map(), next: 1 };
+    win.setTimeout = (fn, ms) => (win.timers.set(win.next, { fn, ms }), win.next++);
+    win.clearTimeout = (id) => win.timers.delete(id);
+    win.Worker = class {
+      constructor(url) {
+        this.url = String(url);
+        this.sent = [];
+        this.ended = false;
+        win.made.push(this);
+        if (!loads) throw new Error('refused by the policy of the page');
+      }
+
+      postMessage(m) {
+        this.sent.push(m);
+      }
+
+      terminate() {
+        this.ended = true;
+      }
+    };
+    return win;
+  }
+
+  test('runs on the page once it got through the text in the worker', () => {
+    const win = fakeWindow();
+    const trial = new Trial(win, { budgetMs: 50 });
+    const calls = [];
+    const inner = { finished: false, cancel: () => calls.push('cancel inner') };
+    const run = trial.run(text, /(\w+\s?)+$/gi, () => (calls.push('go'), inner), () => calls.push('slow'));
+    assert.equal(run.finished, false);
+    assert.deepEqual(calls, []);
+    const [worker] = win.made;
+    assert.ok(worker.url.endsWith('/find-worker.js'));
+    assert.deepEqual({ ...worker.sent[0], id: 0 }, { id: 0, raw: text, source: '(\\w+\\s?)+$', flags: 'gi', sep: SEP_SOURCE, limit: 200000 });
+    worker.onmessage({ data: { id: worker.sent[0].id } });
+    assert.deepEqual(calls, ['go']);
+    assert.equal(win.timers.size, 0);
+    run.cancel();
+    assert.deepEqual(calls, ['go', 'cancel inner']);
+    // The worker that came through is kept for the next pattern.
+    trial.run(text, /a*a*b/g, () => inner, () => {});
+    assert.equal(win.made.length, 1);
+    assert.equal(worker.ended, false);
+    trial.dispose();
+    assert.equal(worker.ended, true);
+  });
+
+  test('is given up, and its worker ended, when the time runs out', () => {
+    const win = fakeWindow();
+    const trial = new Trial(win, { budgetMs: 50 });
+    const calls = [];
+    trial.run(text, /(a+)+$/g, () => calls.push('go'), () => calls.push('slow'));
+    const [timer] = win.timers.values();
+    assert.equal(timer.ms, 50);
+    timer.fn();
+    assert.deepEqual(calls, ['slow']);
+    assert.equal(win.made[0].ended, true);
+    // An answer that comes after all is for nobody.
+    win.made[0].onmessage({ data: { id: win.made[0].sent[0].id } });
+    assert.deepEqual(calls, ['slow']);
+    // The next pattern gets a worker of its own.
+    trial.run(text, /a+a+/g, () => calls.push('go'), () => calls.push('slow'));
+    assert.equal(win.made.length, 2);
+    win.made[1].onmessage({ data: { id: win.made[1].sent[0].id } });
+    assert.deepEqual(calls, ['slow', 'go']);
+  });
+
+  test('a new pattern ends the trial of the one before it', () => {
+    const win = fakeWindow();
+    const trial = new Trial(win);
+    const calls = [];
+    trial.run(text, /(a+)+$/g, () => calls.push('first'), () => calls.push('slow'));
+    trial.run(text, /a+b+/g, () => calls.push('second'), () => calls.push('slow'));
+    assert.equal(win.made[0].ended, true);
+    assert.equal(win.timers.size, 1);
+    win.made[1].onmessage({ data: { id: win.made[1].sent[0].id } });
+    assert.deepEqual(calls, ['second']);
+  });
+
+  test('runs at once where there is no worker to try it in', () => {
+    const inner = { finished: true, cancel() {} };
+    assert.equal(new Trial({}).run(text, /(a+)+$/g, () => inner, () => {}), inner);
+    assert.equal(new Trial(undefined).run(text, /(a+)+$/g, () => inner, () => {}), inner);
+    const refused = fakeWindow({ loads: false });
+    assert.equal(new Trial(refused).run(text, /(a+)+$/g, () => inner, () => {}), inner);
+    // One whose script the page's policy keeps from loading says so later.
+    const win = fakeWindow();
+    const trial = new Trial(win);
+    const calls = [];
+    trial.run(text, /(a+)+$/g, () => calls.push('go'), () => calls.push('slow'));
+    win.made[0].onerror({});
+    assert.deepEqual(calls, ['go']);
+    assert.equal(trial.run(text, /(a+)+$/g, () => inner, () => {}), inner);
+    assert.equal(win.made.length, 1);
   });
 });

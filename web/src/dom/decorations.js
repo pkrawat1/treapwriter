@@ -19,6 +19,7 @@
 //     the answer depends on something else (a dictionary that has loaded),
 //     call view.redecorate().
 import { bisectLeaf } from './model.js';
+import { Style } from './style.js';
 
 const MARGIN_PX = 900;
 const MAX_RANGES = 10000;
@@ -114,11 +115,7 @@ export class Highlights {
       return;
     }
     if (!root.isConnected || !Highlights.supported(doc.defaultView)) return;
-    if (!this._style) {
-      this._style = doc.createElement('style');
-      const home = root.getRootNode();
-      (home === doc ? doc.head : home).append(this._style);
-    }
+    this._style ??= new Style(root.getRootNode());
     const rules = [];
     for (const { styles, screen } of this._styles) {
       for (const [name, css] of Object.entries(styles)) {
@@ -127,7 +124,7 @@ export class Highlights {
         rules.push(screen ? `@media screen{${rule}}` : rule);
       }
     }
-    this._style.textContent = rules.join('\n');
+    this._style.set(rules.join('\n'));
   }
 
   destroy() {

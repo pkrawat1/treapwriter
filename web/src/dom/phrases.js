@@ -168,6 +168,8 @@ export const PHRASES = {
   'find.replaceAllTitle': 'Replace all matches',
   'find.searching': 'Searching\u2026',
   'find.invalid': 'Invalid pattern',
+  'find.slow': 'Pattern takes too long',
+  'find.slowHint': 'This pattern can match the same text in too many ways. A simpler one will do.',
   'find.none': 'No results',
   'find.count': '{0} of {1}',
   'find.countMore': '{0} of {1}+',
