@@ -745,7 +745,9 @@ fn add_to_rightmost_live(link: &mut Link, extra: usize) {
     }
 }
 
-/// The pieces of a subtree in order, each on its own.
+/// The pieces of a subtree in order, each on its own. They stay boxed because they
+/// go back into a tree.
+#[allow(clippy::vec_box)]
 fn in_order(link: Link, out: &mut Vec<Box<Node>>) {
     if let Some(mut n) = link {
         let right = n.right.take();
