@@ -648,6 +648,9 @@ export class WsTransport {
     const ops = [];
     for (const m of msgs) {
       if (m.seq <= this.commentSeq) continue;
+      // As in `_applyBatch`: the digest is of the log before this op, and the
+      // page may throw before the message is through.
+      this.digest = null;
       this.commentSeq = m.seq;
       if (m.client === this.clientId) this.unsentComments = this.unsentComments.filter((c) => c.n > m.n);
       ops.push(m.op);

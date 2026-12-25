@@ -575,3 +575,27 @@ test('local presence is sent in confirmed coordinates', async () => {
   assert.deepEqual([inside.anchor, inside.head, inside.back], [0, 4, [2, 0]]);
   t.close();
 });
+
+test('a comment the page fails on is not counted under the digest from before it', async () => {
+  let fail = false;
+  const { t, ws } = await watched({
+    onComments: () => {
+      if (fail) throw new Error('a fault of the page');
+    },
+  });
+  try {
+    ws.deliver({ type: 'batch', ...batch(0, 1), digest: 'd1' });
+    fail = true;
+    assert.throws(() => ws.deliver({ type: 'comment', seq: 1, client: 'x', n: 1, op: {}, digest: 'd2' }), /a fault of the page/);
+    ws.close();
+    await wait(20);
+    const join = FakeSocket.last.sent[0];
+    // The server looks the digest up by these two numbers. With the one from
+    // before the comment they read as another history, which it answers with
+    // a seed, and loading that takes what was typed offline out of the document.
+    assert.deepEqual([join.version, join.comments], [1, 1]);
+    assert.notEqual(join.digest, 'd1');
+  } finally {
+    t.close();
+  }
+});
