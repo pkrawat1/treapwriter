@@ -5,7 +5,7 @@
 import {
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK, SOFT_BREAK, isHeading, isListKind, runsFromSpans, tableCells,
 } from './model.js';
-import { directionOf } from '../text-direction.js';
+import { directionOf, ownDirection } from '../text-direction.js';
 import { ListNumbering } from '../list-numbering.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import {
@@ -128,7 +128,7 @@ function applyBlockAttrs(el, row) {
   setStyleProp(el, 'marginBottom', attrs.spaceafter && `${attrs.spaceafter}pt`);
   // Each block takes its direction from its own text. Source code reads left
   // to right whatever its comments are written in.
-  const dir = attrs.dir ?? (row.atom ? null : row.kind === CODE ? 'ltr' : 'auto');
+  const dir = attrs.dir ?? (row.atom ? null : row.kind === CODE ? 'ltr' : row.dirAs ?? 'auto');
   if (dir === null) el.removeAttribute('dir');
   else if (el.getAttribute('dir') !== dir) el.setAttribute('dir', dir);
   const indent = indentOf(attrs);
@@ -151,6 +151,34 @@ function applyBlockAttrs(el, row) {
   else delete el.dataset.lang;
   applyOpenAttrs(el, attrs);
   suggestedBlock(el, row);
+}
+
+// A line with no letter of its own reads the way the line before it does, as
+// in Word and Docs. Left to dir="auto", every new line of an Arabic or Hebrew
+// text would begin at the left, caret and bullet, until its first letter came.
+// Such rows get `dirAs` and a signature that says so. Only lines of one
+// container follow each other, and a picture between two is passed over.
+export function followDirections(rows) {
+  const last = [];
+  for (const r of rows) {
+    if (r.spacer) {
+      last.length = 0;
+      continue;
+    }
+    last.length = Math.min(last.length, r.depth + 1);
+    if (!r.leaf) {
+      last[r.depth] = null;
+      continue;
+    }
+    if (r.atom) continue;
+    const own = r.attrs.dir ?? (r.kind === CODE ? 'ltr' : ownDirection(r.text));
+    const dir = own ?? last[r.depth] ?? null;
+    if (!own && dir === 'rtl') {
+      r.dirAs = dir;
+      r.sig += '|rtl';
+    }
+    last[r.depth] = dir;
+  }
 }
 
 // Moves the selected look from the atom in `was` (what the last call returned)
@@ -412,7 +440,7 @@ function placeListRun(doc, items, used, pin, numbering) {
     const list = reuse(children, (c) => c.nodeName === tag, () => doc.createElement(tag));
     if (list.dataset.level !== String(level)) list.dataset.level = String(level);
     // The markers' side and the list's padding follow its first item.
-    const rtl = first && directionOf(first.attrs, first.text) === 'rtl';
+    const rtl = first && (first.dirAs ?? directionOf(first.attrs, first.text)) === 'rtl';
     if (rtl) list.setAttribute('dir', 'rtl');
     else list.removeAttribute('dir');
     const tasks = kind === TASK;

@@ -7,7 +7,7 @@
 import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
-import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
+import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections } from './render.js';
 import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
@@ -2150,6 +2150,7 @@ export class DomView {
       const end = this._ranges[this._ranges.length - 1]?.[1] ?? 0;
       if (end < hm.count) rows.push(this._spacerRow('end', hm.totalHeight() - hm.yOfBlock(end)));
     }
+    followDirections(rows);
     this._reconcile(rows);
     if (place) this._keepInView(place);
     this._place = hm ? place : null;

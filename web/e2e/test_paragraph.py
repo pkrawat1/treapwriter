@@ -318,6 +318,46 @@ def a_hebrew_paragraph_reads_from_the_right(ed):
 
 
 @test
+def a_new_line_after_a_hebrew_one_starts_at_the_right(ed):
+    """A line has no direction of its own until it has a letter. It takes that
+    of the line before it, or every Enter would send the caret, and in a list
+    the bullet, to the left edge until the first letter came."""
+    fresh(ed, [[0, 'left to right'], [0, HEBREW], [9, HEBREW], [0, 'end']])
+    dirs = lambda: [row[3] for row in look(ed)]
+    ed.caret(HEBREW, None)
+    ed.press('Enter')
+    eq(dirs()[:3], ['ltr', 'rtl', 'rtl'], 'the new line')
+    ed.press('Enter')
+    eq(dirs()[:4], ['ltr', 'rtl', 'rtl', 'rtl'], 'and the one after it')
+    # The toolbar goes by what is on screen, and so does its button.
+    pressed = lambda side: ed.js(f'document.querySelector(\'#format-toolbar [data-cmd="align-{side}"]\').getAttribute("aria-pressed")')
+    eq([pressed('right'), pressed('left')], ['true', 'false'])
+    ed.page.click('#format-toolbar [data-cmd="align-left"]')
+    eq(ed.js('getComputedStyle(wg.view.leaves[3].el).textAlign'), 'left')
+    ed.press('Mod+z')
+    ed.type('2024 ')
+    eq(dirs()[3], 'rtl', 'a number is no letter')
+    ed.type('a')
+    eq(dirs()[3], 'ltr', 'a Latin letter is one')
+    ed.press('Backspace')
+    eq(dirs()[3], 'rtl')
+    ed.caret(HEBREW, None, nth=1)
+    ed.press('Enter')
+    item = ed.js("""(() => {
+      const l = wg.view._leafRowAt(wg.view.sel.head);
+      return [l.kind, l.text, getComputedStyle(l.el).direction, l.el.parentNode.dir];
+    })()""")
+    eq(item, [9, '', 'rtl', 'rtl'], 'a new item has its bullet on the right')
+    ed.caret('left to right', None)
+    ed.press('Enter')
+    eq(dirs()[:2], ['ltr', 'ltr'], 'after a line from the left, a line from the left')
+    # A line somebody gave a direction keeps it, and gives it on.
+    ed.js("wg.view.applyUntracked((e, ctx) => e.setBlockAttr(wg.view.sel.head, wg.view.sel.head, 'dir', 'rtl', ctx.author, ctx.now()))")
+    ed.press('Enter')
+    eq(dirs()[:3], ['ltr', 'rtl', 'rtl'])
+
+
+@test
 def a_direction_is_picked_copied_and_exported(ed):
     fresh(ed, [[0, 'abc 123'], [0, '']])
     ed.caret('abc')
