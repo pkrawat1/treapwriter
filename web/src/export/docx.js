@@ -1,6 +1,7 @@
 // IR to a .docx, written as a minimal OOXML package with no library. Only
 // the parts Word needs to open the file and show structure are emitted:
-// document, styles, numbering, settings, comments, relationships and media. Element
+// document, styles, numbering, settings, comments, relationships and media,
+// and the headers and footers of the file the document came from. Element
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
@@ -18,6 +19,7 @@ import { suggestionValid } from '../format-attrs.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
 import { commentIds } from '../dom/comments-core.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
+import { PAGE_RELS, pageWriter } from './docx-page.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -139,6 +141,7 @@ class Package {
     // docx-import.js reads "Author 7" back as author 7.
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
+    this.page = pageWriter(opts.page);
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
@@ -168,7 +171,7 @@ class Package {
     // avif and unknown containers are not something Word shows.
     if (info) {
       const name = `image${this.media.length + 1}.${info.ext}`;
-      this.media.push({ name, bytes });
+      this.media.push({ name, bytes, type: info.type });
       result = { rid: this.rel('image', `media/${name}`), info };
     }
     this.mediaBySrc.set(src, result);
@@ -328,6 +331,16 @@ function withParaChange(xml, was, rev) {
   const change = `<w:pPrChange ${rev}><w:pPr>${was}</w:pPr></w:pPrChange>`;
   if (xml.startsWith('<w:p><w:pPr>')) return xml.replace('</w:pPr>', () => `${change}</w:pPr>`);
   return xml.replace('<w:p>', () => `<w:p><w:pPr>${change}</w:pPr>`);
+}
+
+// The paragraph in `xml` with the section `sect` ending at it. That comes
+// after all in w:pPr but a tracked change.
+function withSection(xml, sect) {
+  if (!xml.startsWith('<w:p><w:pPr>')) return xml.replace('<w:p>', () => `<w:p><w:pPr>${sect}</w:pPr>`);
+  const end = xml.indexOf('</w:pPr>');
+  const change = xml.indexOf('<w:pPrChange ');
+  const at = change >= 0 && change < end ? change : end;
+  return xml.slice(0, at) + sect + xml.slice(at);
 }
 
 // The paragraph in `xml` with its runs inside `tag`.
@@ -578,8 +591,22 @@ function orderedNumbering(pkg) {
   };
 }
 
-function blocksXml(blocks, pkg, availTwips) {
+// The sections of `blocks` as [the block one starts at, its number], or none
+// where the document did not come with any. The first starts with the text,
+// whatever is left of it.
+function sectionStarts(blocks, page) {
+  if (!page) return [];
+  const known = (n) => n > 0 && n < page.sections.length;
+  const later = blocks.flatMap(({ section }, i) => (i > 0 && known(section) ? [[i, section]] : []));
+  return [[0, known(blocks[0]?.section) ? blocks[0].section : 0], ...later];
+}
+
+const pageRel = (pkg) => (kind, part) => pkg.rel(kind, `${kind}${part + 1}.xml`);
+
+function blocksXml(blocks, pkg, availTwips, sections = []) {
   let out = '';
+  const starts = new Map(sections);
+  let section = 0;
   const ordered = orderedNumbering(pkg);
   const numbers = numberBlocks(blocks);
   const changesOf = blocks.map((b) => blockChanges({ kind: b.kind, attrs: { ...b.attrs, ...b.sug } }));
@@ -588,7 +615,13 @@ function blocksXml(blocks, pkg, availTwips) {
   // rejected change puts an item back in the list it was in.
   const wasNumbers = changesOf.some((c) => c.length) ? numberBlocks(former) : null;
   const wasOrdered = orderedNumbering(pkg);
+  // `xml` of the last block before another section, with the end of its own.
+  const ended = (i, xml) => (starts.has(i + 1) ? withSection(xml, pkg.page.xml(section, pageRel(pkg))) : xml);
   for (const [i, b] of blocks.entries()) {
+    if (starts.has(i)) {
+      section = starts.get(i);
+      availTwips = pkg.page.width(section) ?? TEXT_TWIPS;
+    }
     const from = out.length;
     const text = b.inlines?.map((r) => r.text).join('') ?? '';
     const changes = changesOf[i];
@@ -605,7 +638,8 @@ function blocksXml(blocks, pkg, availTwips) {
         // Two tables in a row would merge into one without a paragraph between,
         // and Word wants one to end the document or the cell. Its style is how
         // the importer tells it from an empty line someone left there.
-        if (i === blocks.length - 1 || blocks[i + 1].table) out += paraXml({ style: AFTER_TABLE }, '');
+        // A section ends in a paragraph as well.
+        if (i === blocks.length - 1 || blocks[i + 1].table || starts.has(i + 1)) out += ended(i, paraXml({ style: AFTER_TABLE }, ''));
       }
     } else {
       out += paraXml(look, boxXml(b, former[i], changes, pkg) + (b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, pkg)));
@@ -636,7 +670,7 @@ function blocksXml(blocks, pkg, availTwips) {
       const was = paraProps(paraLook(former[i], wasId, pkg));
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
     }
-    out = out.slice(0, from) + para;
+    out = out.slice(0, from) + ended(i, para);
   }
   return out;
 }
@@ -670,13 +704,16 @@ function numberingXml(orderedStarts) {
   return `${x}</w:numbering>`;
 }
 
-function stylesXml(codeLangs) {
+// With a `page`, the document's defaults are those its headers and footers were
+// written for, and Normal has ours, so the text looks the same.
+function stylesXml(codeLangs, page = null) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
-  x += '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>';
-  x += '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
-  x += '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>';
+  const ourRun = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr>';
+  const ourPara = (before) => `<w:pPr><w:spacing ${before}w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>`;
+  x += page?.defaults ?? `<w:docDefaults><w:rPrDefault>${ourRun}</w:rPrDefault><w:pPrDefault>${ourPara('')}</w:pPrDefault></w:docDefaults>`;
+  x += `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${page ? ourPara('w:before="0" ') + ourRun : ''}</w:style>`;
   x += '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>';
   x += '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>';
   x += para('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="56"/><w:szCs w:val="56"/>');
@@ -698,11 +735,15 @@ function stylesXml(codeLangs) {
   // The bold and the shade of a header row are its look, so they are in a style
   // and not on its text.
   x += '<w:style w:type="table" w:customStyle="1" w:styleId="HeaderGrid"><w:name w:val="Grid With Header"/><w:basedOn w:val="TableGrid"/><w:uiPriority w:val="39"/><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:bCs/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F1F3F4"/></w:tcPr></w:tblStylePr></w:style>';
-  return `${x}</w:styles>`;
+  return `${x}${page?.styles ?? ''}</w:styles>`;
 }
 
-function documentXml(body) {
-  const sect = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
+// The ids and names of the styles above in lower case, for the import to keep
+// those of a header apart from them.
+export const ownStyleNames = () => new Set([...stylesXml([]).matchAll(/(?:w:styleId|<w:name w:val)="([^"]*)"/g)].map((m) => m[1].toLowerCase()));
+
+function documentXml(body, section) {
+  const sect = section ?? '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
   return `${XML_DECL}<w:document ${NS}><w:body>${body}${sect}</w:body></w:document>`;
 }
 
@@ -712,23 +753,48 @@ const REL_TYPES = {
   styles: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles',
   numbering: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
   settings: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
+  ...PAGE_RELS,
   ...Object.fromEntries(COMMENT_PARTS),
 };
 
+const RELATIONSHIPS = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+const relXml = ({ id, type, target, external }) => `<Relationship Id="${id}" Type="${REL_TYPES[type]}" Target="${xmlEscape(target)}"${external ? ' TargetMode="External"' : ''}/>`;
+
 function documentRels(pkg) {
-  let x = `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`;
+  let x = `${XML_DECL}${RELATIONSHIPS}`;
   x += `<Relationship Id="rId1" Type="${REL_TYPES.styles}" Target="styles.xml"/>`;
   x += `<Relationship Id="rId2" Type="${REL_TYPES.numbering}" Target="numbering.xml"/>`;
   x += `<Relationship Id="rId3" Type="${REL_TYPES.settings}" Target="settings.xml"/>`;
-  for (const r of pkg.rels) {
-    x += `<Relationship Id="${r.id}" Type="${REL_TYPES[r.type]}" Target="${xmlEscape(r.target)}"${r.external ? ' TargetMode="External"' : ''}/>`;
-  }
-  return `${x}</Relationships>`;
+  return `${x}${pkg.rels.map(relXml).join('')}</Relationships>`;
 }
 
-function contentTypes(pkg, commentParts) {
+// The headers and footers that sections refer to, the pictures in them and
+// the theme, as entries of the archive.
+function pageEntries({ page }) {
+  if (!page) return [];
+  const pictures = new Set();
+  const entries = [];
+  for (const at of page.ids.keys()) {
+    const { kind, xml, rels } = page.parts[at];
+    const name = `${kind}${at + 1}.xml`;
+    entries.push({ name: `word/${name}`, data: XML_DECL + xml, type: kind });
+    if (!rels.length) continue;
+    const own = rels.map(([id, type, to]) => {
+      if (type === 'hyperlink') return { id, type, target: to, external: true };
+      pictures.add(to);
+      return { id, type, target: `media/page${to + 1}.${page.media[to].ext}` };
+    });
+    entries.push({ name: `word/_rels/${name}.rels`, data: `${XML_DECL}${RELATIONSHIPS}${own.map(relXml).join('')}</Relationships>` });
+  }
+  if (page.theme) entries.push({ name: 'word/theme/theme1.xml', data: XML_DECL + page.theme, type: 'theme' });
+  for (const n of pictures) entries.push({ name: `word/media/page${n + 1}.${page.media[n].ext}`, data: page.media[n].bytes });
+  return entries;
+}
+
+function contentTypes(pkg, commentParts, pageParts) {
   const exts = new Map();
-  for (const m of pkg.media) exts.set(m.name.split('.').pop(), `image/${m.name.endsWith('.jpeg') ? 'jpeg' : m.name.split('.').pop()}`);
+  for (const m of pkg.media) exts.set(m.name.split('.').pop(), m.type);
+  for (const m of pkg.page?.media ?? []) exts.set(m.ext, m.type);
   let x = `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`;
   x += '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>';
   for (const [ext, type] of exts) x += `<Default Extension="${ext}" ContentType="${type}"/>`;
@@ -738,33 +804,42 @@ function contentTypes(pkg, commentParts) {
   x += `<Override PartName="/word/numbering.xml" ContentType="${W}.numbering+xml"/>`;
   x += `<Override PartName="/word/settings.xml" ContentType="${W}.settings+xml"/>`;
   for (const [name] of commentParts) x += `<Override PartName="/word/${name}.xml" ContentType="${W}.${name}+xml"/>`;
+  for (const { name, type } of pageParts) {
+    if (type) x += `<Override PartName="/${name}" ContentType="${type === 'theme' ? 'application/vnd.openxmlformats-officedocument.theme' : `${W}.${type}`}+xml"/>`;
+  }
   x += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
   return `${x}</Types>`;
 }
 
-// opts: title; resolveImage(src) => Uint8Array | null (data URLs by default);
+// opts: title; page, the `page` attribute of the document (docx-page.js), whose
+// sections start at the blocks that have a `section`; resolveImage(src) => Uint8Array | null (data URLs by default);
 // comments(id) => the thread of that id (dom/comments-core.js), or null, for
 // runs that have a `comment`; now: Date for the core properties, so tests get
 // stable bytes.
 export function irToDocx(blocks, opts = {}) {
   const pkg = new Package(opts);
   const title = opts.title ?? documentTitle(blocks);
-  const body = pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS) || '<w:p/>');
+  const sections = sectionStarts(blocks, pkg.page);
+  const body = pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS, sections) || '<w:p/>');
+  const section = pkg.page?.xml(sections.at(-1)[1], pageRel(pkg));
+  if (pkg.page?.theme) pkg.rel('theme', 'theme/theme1.xml');
+  const pageParts = pageEntries(pkg);
   const commentParts = pkg.comments.parts(NS);
   for (const [name] of commentParts) pkg.rel(name, `${name}.xml`);
   const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
   const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
   const entries = [
-    { name: '[Content_Types].xml', data: contentTypes(pkg, commentParts) },
+    { name: '[Content_Types].xml', data: contentTypes(pkg, commentParts, pageParts) },
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
-    { name: 'word/document.xml', data: documentXml(body) },
+    { name: 'word/document.xml', data: documentXml(body, section) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
-    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs) },
+    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page) },
     { name: 'word/numbering.xml', data: numberingXml(pkg.orderedStarts) },
-    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/></w:settings>` },
+    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}</w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
   for (const [name, data] of commentParts) entries.push({ name: `word/${name}.xml`, data });
+  entries.push(...pageParts);
   for (const m of pkg.media) entries.push({ name: `word/media/${m.name}`, data: m.bytes });
   return zipStore(entries);
 }

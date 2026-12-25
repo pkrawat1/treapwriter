@@ -23,7 +23,8 @@ import { textFormat } from '../dom/format-changes.js';
 import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
 import { commentIds, MAX_IDS } from '../dom/comments-core.js';
 import { importedAuthor } from '../colors.js';
-import { imageInfo, AFTER_TABLE, FORMULA } from './docx.js';
+import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA } from './docx.js';
+import { readPage } from './docx-page.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
 import { ommlToLatex, ommlToLine } from './docx-math.js';
@@ -394,6 +395,10 @@ class Importer {
     this.noted = new Map();
     this.noteNumber = 0;
     this.note = null;
+    // The w:sectPr of each section but the last, and the one that starts at
+    // the next block of the text.
+    this.sections = [];
+    this.section = 0;
   }
 
   skip(what, n = 1) {
@@ -504,10 +509,10 @@ class Importer {
 
   // --- blocks
 
-  // The blocks of a body or a cell.
-  blocks(container) {
+  // The blocks of a body or a cell. Only the body itself is in sections.
+  blocks(container, sectioned = false) {
     // `next` is what is suggested about the break before the next block.
-    const flow = { out: [], next: null };
+    const flow = { out: [], next: null, sectioned };
     this._flow(container, flow);
     const former = flow.out.some((b) => b.former) ? flow.out.map((b) => ({ ...b, ...b.former })) : null;
     this._numberLists(flow.out);
@@ -590,14 +595,26 @@ class Importer {
   _put(block, flow) {
     if (flow.next && !block.table) block.sug = { ...flow.next, ...block.sug };
     flow.next = null;
+    if (flow.sectioned && this.section) {
+      block.section = this.section;
+      this.section = 0;
+    }
     flow.out.push(block);
+  }
+
+  // A section ends with the paragraph that has its properties.
+  _endSection(pPr, flow) {
+    const sect = flow.sectioned && child(pPr, 'sectPr');
+    if (sect) this.section = this.sections.push(sect);
   }
 
   _flow(container, flow) {
     for (const el of container.kids) {
       if (typeof el === 'string') continue;
-      if (el.name === 'p') this._paragraph(el, flow);
-      else if (el.name === 'tbl') this._table(el, flow);
+      if (el.name === 'p') {
+        this._paragraph(el, flow);
+        this._endSection(child(el, 'pPr'), flow);
+      } else if (el.name === 'tbl') this._table(el, flow);
       else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
       else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
       else if (el.name === 'altChunk') this.skip('embedded');
@@ -1463,11 +1480,16 @@ function fieldLink(code) {
 
 // --- the package
 
-async function readPart(zip, name) {
+async function readText(zip, name) {
   if (!name || !zip.has(name)) return null;
   const bytes = await zip.read(name, MAX_PART_BYTES);
   if (!bytes) throw new DocxError(`${name} is too large`, { why: 'tooLarge' });
-  return parseXml(decodeXml(bytes));
+  return decodeXml(bytes);
+}
+
+async function readPart(zip, name) {
+  const src = await readText(zip, name);
+  return src === null ? null : parseXml(src);
 }
 
 const base64 = (bytes) => {
@@ -1529,21 +1551,24 @@ function placePictures(blocks) {
   }
 }
 
-// How many headers and footers say something. Word adds empty ones freely.
-async function countMargins(zip, doc, rels) {
-  const parts = new Set();
-  for (const sect of descendants(doc, 'sectPr')) {
-    for (const ref of [...children(sect, 'headerReference'), ...children(sect, 'footerReference')]) {
-      const rel = rels.get(ref.attrs.id);
-      if (rel && !rel.external) parts.add(rel.target);
-    }
-  }
-  let n = 0;
-  for (const part of parts) {
-    const root = await readPart(zip, part).catch(() => null);
-    if (descendants(root, 't').some((x) => x.kids.length)) n++;
-  }
-  return n;
+const SECTIONS = new Set(['sectPr']);
+
+const relsPartOf = (part) => part.replace(/[^/]*$/, (name) => `_rels/${name}.rels`);
+
+// The headers and footers, as readPage gives them. `src` is the document that
+// `sections` are elements of.
+async function loadPage(zip, src, sections, rels) {
+  const refs = sections.flatMap((sect) => [...children(sect, 'headerReference'), ...children(sect, 'footerReference')]);
+  if (!refs.length) return { value: null, kept: 0, lost: 0 };
+  return readPage({
+    sections: sections.map(({ at }) => src.slice(at[0], at[3])),
+    rels,
+    text: async (part) => await readText(zip, part) ?? '',
+    bytes: (part, max) => zip.read(part, max),
+    relsOf: async (part) => readRels(await readPart(zip, relsPartOf(part)).catch(() => null), part.slice(0, part.lastIndexOf('/') + 1)),
+    styles: await readText(zip, targetOf(rels, 'styles')).catch(() => null),
+    own: ownStyleNames(),
+  });
 }
 
 const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
@@ -1577,8 +1602,8 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const zip = new ZipReader(bytes);
   const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
-  const root = await readPart(zip, main);
-  const body = child(child(root, 'document'), 'body');
+  const src = await readText(zip, main) ?? '';
+  const body = child(child(parseXml(src, SECTIONS), 'document'), 'body');
   if (!body) throw new DocxError('no document in the file', { why: 'notWord' });
   const folder = main.slice(0, main.lastIndexOf('/') + 1);
   const rels = readRels(await readPart(zip, `${folder}_rels/${main.slice(folder.length)}.rels`), folder);
@@ -1594,22 +1619,28 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const importer = new Importer(body, {
     styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, authorId, comments: comments?.byId,
   });
-  let blocks = importer.blocks(body);
+  let blocks = importer.blocks(body, true);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
   blocks.push(...importer.noteBlocks());
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);
-  const margins = await countMargins(zip, body, rels);
-  if (margins) importer.skip('margins', margins);
+  const last = child(body, 'sectPr');
+  const page = await loadPage(zip, src, last ? [...importer.sections, last] : importer.sections, rels);
+  if (page.lost) importer.skip('margins', page.lost);
   const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
   if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
-  return { ir: isEmpty(blocks) ? [] : blocks, skipped: importer.skipped, comments: threads };
+  // A letterhead has nothing but its header.
+  if (page.value && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
+  return { ir: isEmpty(blocks) && !page.value ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
 }
 
-// The bytes of a .docx to { ir, skipped, comments }, `skipped` being a Map from
-// what was left out (a `docx.` phrase) to how often. `uploadImage(file)` returns a
+// The bytes of a .docx to { ir, skipped, comments, page, kept }, `skipped` being
+// a Map from what was left out (a `docx.` phrase) to how often. `page` is what
+// to keep of the headers and footers (docx-page.js), or null, `kept` how many
+// there are in it, and blocks that start a section have its number in it.
+// `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go
 // into the document as data URLs. `authorId(name)` says whose id a tracked
 // change gets, or null for one made up for that name. With `comments` set, runs

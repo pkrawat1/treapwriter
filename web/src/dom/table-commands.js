@@ -6,6 +6,7 @@ import { cellContent, cellsInRect, cellAtSlot } from './table-grid.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
+import { keepingPage } from './page-attr.js';
 import { suggestTableChange, carryColumns, dropMixedMarks, setHeaderRow, unmarked } from './suggest-tables.js';
 
 // Whether the editor can merge cells. The mock keeps a full grid and has no
@@ -96,7 +97,7 @@ export function cellAfter(editor, firstCellPos, r, c) {
 export function runTableEdit(view, fn, keepSel = false) {
   if (view.readOnly) return false;
   const before = view._selBefore();
-  const res = fn(view._ctx());
+  const res = keepingPage(view.editor, view.authorId(), () => fn(view._ctx()));
   if (res === null || res === undefined) return false;
   const caret = res.caret ?? res;
   const after = keepSel || res.keep ? before : { anchor: caret, head: caret };

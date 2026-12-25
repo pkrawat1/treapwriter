@@ -292,6 +292,7 @@ export const PHRASES = {
   'export.tooLarge': 'This file is too large to open.',
   'export.encoding': 'The text of this file could not be read. Save it as UTF-8 and open it again.',
   'export.skipped': 'Not everything in the file could be imported: {0}.',
+  'export.kept': 'Headers and footers ({0}) are not shown here, but stay in the document and in the Word files saved from it.',
   'export.cannotOpen': 'Cannot open .{0} files. Word (.docx), HTML, Markdown and text files can be opened.',
   'export.noType': 'Cannot open a file with no type in its name. Word (.docx), HTML, Markdown and text files can be opened.',
   'export.empty': 'The file has nothing to import.',

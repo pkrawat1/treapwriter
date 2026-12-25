@@ -36,6 +36,7 @@ import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
 import { suggestContext } from './suggest.js';
+import { keepingPage } from './page-attr.js';
 
 export { isMac };
 
@@ -720,7 +721,7 @@ export class DomView {
     let caret;
     let keep = false;
     if (this.editor.tableAt?.(this.sel.head)) {
-      const change = changeTable(this._ctx(), op, this.sel.head, index, index, cross ?? crossDefault);
+      const change = keepingPage(this.editor, this.authorId(), () => changeTable(this._ctx(), op, this.sel.head, index, index, cross ?? crossDefault));
       if (!change) return null;
       ({ caret, keep = false } = change);
     } else caret = tableOps[op](this, model, t.table.idx, index, cross ?? crossDefault).caretPos;
@@ -901,7 +902,7 @@ export class DomView {
     const was = [this.editor.changeSeq(), this.editor.undoStep()];
     let result;
     try {
-      result = fn(ctx);
+      result = keepingPage(this.editor, ctx.author, (dropPage) => fn({ ...ctx, dropPage }));
     } catch (err) {
       // What it did before it threw is there to see and to undo.
       const kept = this._selAfter(was);

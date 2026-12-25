@@ -6,6 +6,7 @@ import { PARAGRAPH, parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
+import { getPage, setPage } from '../dom/page-attr.js';
 import { ModelIndex } from '../dom/model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
@@ -47,6 +48,11 @@ export function documentIR(index, { suggestions = 'strip', comments = false } = 
   }
   return ir;
 }
+
+// The headers and footers the document came with, as irToDocx takes them, or
+// null. Says on the blocks of `ir`, the whole document, which section starts
+// at them.
+export const documentPage = (index, ir) => getPage(index.editor, ir);
 
 export const IMPORT_EXTENSIONS = ['md', 'markdown', 'html', 'htm', 'txt', 'docx'];
 
@@ -95,12 +101,12 @@ export function decodeText(bytes, name = '') {
   throw new FileError('no known encoding', { why: 'encoding' });
 }
 
-// A File to { ir, skipped, comments }: any type above, the last two as docxToIR
-// gives them. `uploadImage` is for the pictures stored in a .docx; the other
+// A File to { ir, skipped, comments, page, kept }: any type above, all but the
+// first as docxToIR gives them. `uploadImage` is for the pictures stored in a .docx; the other
 // types only ever name an address. `authorId(name)` says whose a .docx's
 // tracked change is, and `comments` that the caller has a place for those.
 export async function importFileToIR(file, { parse, uploadImage, authorId, comments } = {}) {
-  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map(), comments: [] };
+  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map(), comments: [], page: null, kept: 0 };
   if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId, comments });
 }
@@ -153,7 +159,10 @@ function isBlankDocument(index) {
 // On a page nobody has written on, opening a file is where the document
 // starts, so there is nothing for Undo to go back to. An opened document is
 // read from its start; one that was put in leaves the caret behind it.
-export function importIR(view, ir, { replace = false } = {}) {
+//
+// `page` is that of the file, which goes with a whole document only: text that
+// is put in goes on the pages that are there.
+export function importIR(view, ir, { replace = false, page = null } = {}) {
   if (!ir.length || view.readOnly) return false;
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
     let done = null;
@@ -161,12 +170,14 @@ export function importIR(view, ir, { replace = false } = {}) {
       makePlain(ctx);
       const at = textBounds(ctx.index).from;
       done = pasteIR(ctx, at, at, ir);
+      if (done) setPage(ctx, page, ir);
     });
     if (done) view.setCaret(textBounds(view.index).from);
     return Boolean(done);
   }
   return view.command((ctx, from, to) => withUndoGroup(ctx.editor, () => {
     let at = from;
+    if (replace) ctx.dropPage?.();
     // Opening a file is no suggestion, whatever mode the view is in.
     if (replace) ctx = { ...ctx, suggest: null };
     if (replace) {
@@ -178,6 +189,7 @@ export function importIR(view, ir, { replace = false } = {}) {
     }
     const caret = pasteIR(ctx, at, at, ir);
     if (!replace || !caret) return caret;
+    setPage(ctx, page, ir);
     const top = textBounds(ctx.index).from;
     return { anchor: top, head: top };
   }), 'paste');
