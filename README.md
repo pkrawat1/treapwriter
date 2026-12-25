@@ -36,7 +36,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | Option | Meaning |
 |---|---|
 | `doc` | A snapshot from `getJSON()`, an HTML string or plain text. A string counts as HTML when it holds markup. `{ html }` and `{ text }` say which it is. |
-| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. |
+| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. An editor made from `doc` is for one person: it does not keep its changes for a server, and `collabSendable()` throws once some are gone. For an editor of your own that no session will ever use, `editor.setAlone(true)` saves that memory too. |
 | `author` | The number edits are attributed to, or a function that returns it. Default 1. |
 | `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |

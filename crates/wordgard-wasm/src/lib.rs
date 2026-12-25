@@ -568,12 +568,26 @@ impl WgEditor {
         self.inner.collab_join(version as u64);
     }
 
+    /// Say that nobody else edits this document, so that a long session does
+    /// not keep every change for a server to ask for. `collabSendable` and
+    /// `collabJoin` take it back, and so does a load. Once changes are gone,
+    /// `collabSendable` throws.
+    #[wasm_bindgen(js_name = setAlone)]
+    pub fn set_alone(&mut self, alone: bool) {
+        self.inner.set_alone(alone);
+    }
+
     /// `{ version, batch }` with the unconfirmed local changes, or null
     /// when there is nothing to send. Call it only to send them: undoing a
     /// change this has returned makes a second change, while one it has not
     /// is taken off the list.
     #[wasm_bindgen(js_name = collabSendable, unchecked_return_type = "Sendable | null")]
     pub fn collab_sendable(&self) -> Result<JsValue, JsError> {
+        if self.inner.has_let_go() {
+            return Err(JsError::new(
+                "this editor was for one person, and changes are gone that a session needs; make a WgEditor for the session, or load the document again",
+            ));
+        }
         sendable_to_js(self.inner.collab_sendable())
     }
 

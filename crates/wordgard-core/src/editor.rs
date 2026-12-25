@@ -18,7 +18,7 @@
 //! counts balance. Because normalization happens up front, the `ChangeSet`
 //! itself is always a plain `Replace` — OT/collab/history need no new theory.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -102,6 +102,18 @@ pub struct LogEntry {
 }
 
 const LOG_CAP: usize = 500;
+
+/// Steps an editor of one person has at most before it lets go of them.
+const ALONE_KEPT: usize = 1024;
+
+/// See [`Editor::set_alone`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alone {
+    No,
+    Yes,
+    /// Some steps are gone, so it is too late to begin sending them.
+    LetGo,
+}
 const TREE_SEED: u64 = 0x2545_F491_4F6C_DD1D;
 
 /// If `kind` is a heading, the block that follows it (Enter/paste-split)
@@ -199,6 +211,7 @@ pub struct Editor {
     /// What changed the text lately, for hosts (see [`crate::feed`]).
     feed: ChangeFeed,
     past: Past,
+    alone: Cell<Alone>,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -624,6 +637,7 @@ impl Editor {
             blocks: BlockTree::new(),
             history: History::new(),
             past: Past::default(),
+            alone: Cell::new(Alone::No),
             unanswered: Vec::new(),
             collab: CollabClient::new(),
             base: None,
@@ -695,6 +709,7 @@ impl Editor {
         self.history_rebased = false;
         self.remote_unbalanced = false;
         self.collab.reset(author);
+        self.alone.set(Alone::No);
         self.base = None;
         self.log.clear();
         self.local_author = author;
@@ -2288,6 +2303,7 @@ impl Editor {
         marks: Option<u8>,
         attrs: Option<&BTreeMap<String, String>>,
     ) -> usize {
+        self.let_go_if_alone();
         // A caller's own open group already decides what one press undoes.
         let caller_grouping = self.history.is_grouping();
         let generation = self.history.generation();
@@ -3276,6 +3292,7 @@ impl Editor {
     /// matching `end_undo_group()` coalesce into a single undo/redo unit —
     /// one `undo()` press unwinds all of them together. Nestable.
     pub fn begin_undo_group(&mut self) {
+        self.let_go_if_alone();
         // The outermost group is also one application of the change feed.
         if !self.history.is_grouping() {
             self.feed.begin();
@@ -4761,13 +4778,49 @@ impl Editor {
     // -- collaboration ------------------------------------------------------
 
     pub fn collab_version(&self) -> u64 {
-        self.collab.version
+        match self.alone.get() {
+            Alone::No => self.collab.version,
+            Alone::Yes | Alone::LetGo => 0,
+        }
+    }
+
+    /// Say that this document is only edited here. An editor otherwise keeps
+    /// every step until a server has it, which for one person writing all day
+    /// is a list that never ends. To ask for the steps, or to join or load,
+    /// makes it an editor like any other again, unless steps are gone by then
+    /// (see [`Editor::has_let_go`]).
+    pub fn set_alone(&mut self, alone: bool) {
+        match (alone, self.alone.get()) {
+            (true, Alone::No) => self.alone.set(Alone::Yes),
+            (false, Alone::Yes) => self.alone.set(Alone::No),
+            _ => {}
+        }
+    }
+
+    /// Whether steps are gone that a server would need. Only a load or a join
+    /// makes such an editor fit for a session.
+    pub fn has_let_go(&self) -> bool {
+        self.alone.get() == Alone::LetGo
+    }
+
+    /// Takes the steps off the list as a server's confirmation would, which
+    /// the undo history knows how to follow at any point between two edits.
+    fn let_go_if_alone(&mut self) {
+        let due = self.collab.unconfirmed.len() >= ALONE_KEPT && !self.history.is_grouping();
+        if !due || self.alone.get() == Alone::No {
+            return;
+        }
+        self.alone.set(Alone::LetGo);
+        if let Some(s) = self.collab.sendable() {
+            self.collab_receive_checked(s.batch, true, &[]);
+        }
     }
 
     /// Anchor a freshly loaded snapshot at `version`: the loaded doc already
     /// reflects the authority's log up to that point, so late joiners start
     /// confirming from there instead of replaying the whole log.
     pub fn collab_join(&mut self, version: u64) {
+        self.alone.set(Alone::No);
         self.collab.version = version;
         self.collab.discard();
         self.base = None;
@@ -4779,6 +4832,10 @@ impl Editor {
     /// newer takes it off the list instead. To look without sending, use
     /// [`Editor::collab_pending`].
     pub fn collab_sendable(&self) -> Option<Sendable> {
+        if self.has_let_go() {
+            return None;
+        }
+        self.alone.set(Alone::No);
         self.collab.sendable()
     }
 
