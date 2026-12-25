@@ -106,6 +106,29 @@ def a_format_suggested_over_a_line_is_drawn_as_one_piece(ed):
     eq(ed.js("document.querySelectorAll('#editor .wg-sug-format, #editor strong').length"), 0)
 
 
+# The block has the colour of the first one, for all its runs to share.
+@test
+def suggestions_of_two_people_in_a_line_have_their_own_colours(ed):
+    ready(ed)
+    out = ed.js(r"""() => {
+      const v = wg.view;
+      Big.reset('edit');
+      const { start } = v.index.firstLeaf();
+      wg.editor.setMarkAttr(start, start + 1, 'ins', 'sa:1:a', 1, 0);
+      wg.editor.setMarkAttr(start + 1, start + 2, 'ins', 'sb:2:a', 2, 0);
+      v.refresh();
+      const read = () => [...v.root.querySelectorAll('ins')].map((n) => getComputedStyle(n).getPropertyValue('--wg-sug-color').trim());
+      const both = read();
+      wg.editor.setMarkAttr(start, start + 1, 'ins', null, 1, 0);
+      v.refresh();
+      return [both, read()];
+    }""")
+    both, left = out
+    eq(len(set(both)), 2)
+    # The other one keeps its colour when the first is gone.
+    eq(left, both[1:])
+
+
 # The command, the view, the toolbar and the suggestions each look at the whole
 # selection. Only the first look after a change has to go to the core.
 @test(backends=['wasm'])
