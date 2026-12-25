@@ -4821,6 +4821,7 @@ impl Editor {
                 // The doc is the batch's base, so its kinds are the base's
                 // too. The authority always checks here.
                 crate::validate::validate_batch_in(&self.doc, &self.blocks, &batch.changes)?;
+                crate::validate::check_attr_counts(&self.blocks, &self.authors, &batch.changes)?;
                 self.base = None;
             } else {
                 let base = crate::validate::validate_batch_doc(&self.collab_base(), &batch.changes)?;

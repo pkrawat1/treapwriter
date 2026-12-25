@@ -19,6 +19,9 @@
 //! client with nothing unconfirmed repairs nothing: blocks nested past
 //! [`MAX_DEPTH`], and a block the batch tags ROW or CELL outside the TABLE
 //! or ROW that kind needs.
+//!
+//! An authority also holds a batch to [`MAX_FREE_ATTRS`], on the blocks and
+//! runs it has ([`check_attr_counts`]).
 
 use std::fmt;
 
@@ -43,6 +46,74 @@ pub(crate) fn max_block_value(key: &str) -> usize {
         crate::block::attr::PAGE => crate::block::attr::MAX_PAGE,
         _ => MAX_VALUE,
     }
+}
+
+/// The most attributes that are not the editor's own on one block, or on one
+/// run of text. A host's plugins set a handful; every reading of a block or a
+/// run goes through all it has, so thousands are a document nobody can use.
+pub(crate) const MAX_FREE_ATTRS: usize = 64;
+
+/// Refuses a batch that could leave a block or a run of text with more than
+/// [`MAX_FREE_ATTRS`] attributes outside the editor's own (an `x-` key, or
+/// one this version does not know). The editor's own are few and not
+/// counted. `kinds` and `authors` are the document the batch was built for.
+///
+/// It counts the most any block or run has now and adds every such key the
+/// batch sets, wherever it sets it, so it may refuse a batch that would have
+/// stayed under the limit. Only a document already near it is held to that.
+pub(crate) fn check_attr_counts(
+    kinds: &BlockTree,
+    authors: &crate::authorship::AuthorTree,
+    steps: &[Step],
+) -> Result<(), StepError> {
+    use crate::{block, marks};
+    let free_block = |key: &str| !block::attr::KEYS.contains(&key) && block::attr::was(key).is_none();
+    let free_mark = |key: &str| !marks::attr::KEYS.contains(&key) && marks::attr::was(key).is_none();
+    let mut on_blocks: Vec<&str> = Vec::new();
+    let mut on_runs: Vec<&str> = Vec::new();
+    let (mut first_block, mut first_run) = (0, 0);
+    for (i, step) in steps.iter().enumerate() {
+        match step {
+            Step::BlockAttr { key, value: Some(_), .. } if free_block(key) => {
+                if on_blocks.is_empty() {
+                    first_block = i;
+                }
+                on_blocks.push(key);
+            }
+            Step::MarkAttr { key, value: Some(_), .. } if free_mark(key) => {
+                if on_runs.is_empty() {
+                    first_run = i;
+                }
+                on_runs.push(key);
+            }
+            _ => {}
+        }
+    }
+    let distinct = |keys: &mut Vec<&str>| {
+        keys.sort_unstable();
+        keys.dedup();
+        keys.len()
+    };
+    let refuse = |step: usize, what: &str| StepError {
+        step,
+        reason: format!("more than {MAX_FREE_ATTRS} attributes of a host's own on one {what}"),
+    };
+    // Most batches set none, and only one that does pays for the count.
+    if !on_blocks.is_empty() {
+        let mut most = 0;
+        kinds.each_in_range(0, usize::MAX, &mut |_, meta| {
+            if meta.attrs.len() > most {
+                most = most.max(meta.attrs.keys().filter(|k| free_block(k)).count());
+            }
+        });
+        if most + distinct(&mut on_blocks) > MAX_FREE_ATTRS {
+            return Err(refuse(first_block, "block"));
+        }
+    }
+    if !on_runs.is_empty() && authors.most_attrs(free_mark) + distinct(&mut on_runs) > MAX_FREE_ATTRS {
+        return Err(refuse(first_run, "run of text"));
+    }
+    Ok(())
 }
 
 /// Why a batch was refused: the index of the first bad step and what was

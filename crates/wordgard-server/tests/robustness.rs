@@ -237,3 +237,28 @@ proptest! {
         prop_assert_eq!(doc.doc_hash(), replayed_hash(&accepted));
     }
 }
+
+/// Each step well formed, and together a block that every page reads two
+/// thousand attributes of from then on.
+#[test]
+fn a_batch_of_attributes_without_end_is_refused_and_the_others_go_on() {
+    let s = seed();
+    let mut doc = DocCore::new(s.clone());
+    let keys: Vec<Step> = (0..2000)
+        .map(|i| Step::BlockAttr {
+            open_pos: 0,
+            key: format!("x-k{i}"),
+            value: Some("v".into()),
+            prev: None,
+        })
+        .collect();
+    let out = doc.submit("x", 9, 0, keys);
+    assert!(matches!(out, SubmitOutcome::Rejected(_)), "two thousand keys on one block were taken");
+    assert_eq!(doc.version(), 0);
+    let mut honest = Editor::new();
+    honest.load(&s.text, s.author);
+    honest.apply_edit(1, 1, "hello ", 1, 1.0, None);
+    let mine = honest.collab_sendable().unwrap();
+    let out = doc.submit("a", 1, mine.version, mine.batch.changes);
+    assert!(matches!(out, SubmitOutcome::Accepted(_)));
+}

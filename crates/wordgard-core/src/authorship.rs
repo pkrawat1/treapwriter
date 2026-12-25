@@ -364,6 +364,18 @@ impl AuthorTree {
         out
     }
 
+    /// The most valued marks whose key `counted` says yes to on any one
+    /// live piece.
+    pub(crate) fn most_attrs(&self, counted: impl Fn(&str) -> bool) -> usize {
+        let mut most = 0;
+        self.walk_live(0, self.live_len(), |_, n| {
+            if let Some(attrs) = n.attrs.as_deref().filter(|a| a.len() > most) {
+                most = most.max(attrs.keys().filter(|k| counted(k)).count());
+            }
+        });
+        most
+    }
+
     /// Set (`Some`) or remove (`None`) valued mark `key` over live
     /// `[from, to)`, leaving authors, bits and other keys alone.
     pub fn set_attr(&mut self, from: usize, to: usize, key: &str, value: Option<&str>) {

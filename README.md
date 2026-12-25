@@ -134,7 +134,7 @@ script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blo
 
 A pattern typed into the find bar that could take very long (`(a+)+$`) is tried in a worker first (`web/src/dom/find-worker.js`, loaded from beside `find-trial.js`) and given up after 5 seconds. Where a page allows no worker, the pattern runs on the page as it is. Replace all runs a pattern on the page without the trial.
 
-`wordgard-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. It takes a socket only from a page it served itself, or from an origin named with `--allow-origin`. Behind a proxy that changes the `Host` header, name the public origin there. One submit is at most 256 MB and has ten minutes to arrive while others wait for it, a document keeps at most 32 MB of comment operations, and nothing limits how many documents there are or how long their logs get.
+`wordgard-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. It takes a socket only from a page it served itself, or from an origin named with `--allow-origin`. Behind a proxy that changes the `Host` header, name the public origin there. One submit is at most 256 MB and has ten minutes to arrive while others wait for it, a document keeps at most 32 MB of comment operations, and nothing limits how many documents there are or how long their logs get. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).
 
 ## Layout
 
