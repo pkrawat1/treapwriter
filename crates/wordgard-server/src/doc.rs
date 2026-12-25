@@ -401,7 +401,10 @@ impl DocCore {
             self.rebuild_editor();
             return SubmitOutcome::Rejected("batch does not apply to the document".into());
         }
-        if whole && was_whole && self.editor.waits_for_repair() {
+        // The editor's own answer is a quick look that may say yes too often,
+        // so a snapshot has the last word.
+        let halved = || self.editor.waits_for_repair() && self.editor.snapshot().is_err();
+        if whole && was_whole && halved() {
             // An editor sends its own repair in the batch that needs it, so
             // this is not one of ours. Nobody else would mend it: every other
             // editor leaves a block to the one that broke it, and meanwhile
