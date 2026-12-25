@@ -261,7 +261,7 @@ def open_word_file_replaces_the_document_in_one_undo_step(ed):
     eq(ed.js("[...document.querySelectorAll('#editor img')].map((i) => [i.src.slice(0, 15), i.alt])"), [['data:image/png;', 'A dot']])
     eq(ed.js("[...document.querySelectorAll('#editor a')].map((a) => a.href)"), ['https://example.com/a', 'https://example.com/f'])
     notice = ed.page.inner_text('.wg-toast')
-    assert ed.page.is_visible('.wg-toast') and 'text boxes (1)' in notice and 'footnotes' in notice, notice
+    assert ed.page.is_visible('.wg-toast') and 'text boxes, now in the text (1)' in notice and 'footnotes' in notice, notice
     eq(outside, [], 'nothing the file links to is fetched')
     ed.js('wg.view.focus()')
     ed.press('Mod+z')
