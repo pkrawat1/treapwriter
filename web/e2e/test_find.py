@@ -352,6 +352,45 @@ def finds_and_scrolls_to_a_match_in_an_unrendered_block(ed):
 
 
 @test(backends=['wasm'])
+def the_end_of_the_read_for_suggestions_searches_again_only_for_struck_text(ed):
+    load_big(ed)
+    # Near the end, which is read last.
+    row = ed.js("""(() => {
+      for (let idx = 150000; ; idx++) {
+        const { text, pos: start } = wg.editor.blocks(idx, idx + 1)[0];
+        if (text.length > 60 && !text.startsWith('class Node')) return { start, text: text.slice(0, 40) };
+      }
+    })()""")
+    settled = """() => { const f = wg.find;
+      return Boolean(f.res) && !f._research && !f._timer && !f._run && !f._stale; }"""
+    for struck in (False, True):
+        if struck:
+            ed.js("wg.view.setMode('suggest')")
+            ed.select(row['start'], row['start'] + 40)
+            ed.press('Backspace')
+        open_find(ed, row['text'])
+        ed.page.wait_for_function(settled, timeout=30000)
+        # As in a document just opened: a search while it is still being read.
+        pending = ed.js("""() => {
+          const f = wg.find, index = f._suggested;
+          index.entries = [];
+          index._pending = [[0, wg.editor.len()]];
+          f._docVersion++;
+          f._runSearch();
+          window.stales = 0;
+          const real = f._onDocChange;
+          f._onDocChange = function () { window.stales++; return real.call(this); };
+          return Boolean(f._research);
+        }""")
+        assert pending, 'the document is still being read'
+        ed.page.wait_for_function(settled, timeout=30000)
+        eq(ed.js('window.stales'), int(struck))
+        at = ed.js('(s) => wg.find.res.starts.includes(s)', row['start'])
+        eq(at, not struck, 'struck text is not found')
+        ed.js('() => { delete wg.find._onDocChange; }')
+
+
+@test(backends=['wasm'])
 def a_search_made_again_still_brings_the_match_into_view(ed):
     load_big(ed)
     # A peer's edit, or the end of the read for suggestions, searches again.
