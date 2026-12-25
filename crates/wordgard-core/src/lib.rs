@@ -26,6 +26,7 @@ pub mod editor;
 pub mod feed;
 pub mod history;
 pub mod marks;
+mod moves;
 pub mod names;
 mod passing;
 mod past;

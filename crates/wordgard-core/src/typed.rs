@@ -57,7 +57,7 @@ impl Joined {
     pub fn by(&self, by: By) -> By {
         match by {
             By::Own(serial) => By::Own(self.serial(serial)),
-            By::Sent(_) | By::Nobody => by,
+            By::Sent(_) | By::Nobody | By::Along(_) => by,
         }
     }
 

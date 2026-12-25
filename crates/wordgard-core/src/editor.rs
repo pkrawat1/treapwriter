@@ -31,10 +31,11 @@ use crate::change::{Assoc, AuthorId, ChangeSet, Section, Swap};
 use crate::collab::{roles_in, Batch, CollabClient, Sendable};
 use crate::names::{self, By, Named, Stood};
 use crate::past::{Past, Peer, Role, Steps, What};
-use crate::rebase::{inserts, text_change, Rebased};
+use crate::rebase::{inserts, text_change, Form, Ranges, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
 use crate::history::{answers_in, changed_again, is_span, Answer, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
+use crate::moves::{self, Part};
 use crate::schema;
 use crate::step::{slice_runs, Step};
 use crate::structure::{has_sentinel, scan_sentinels, StructureIndex};
@@ -44,6 +45,8 @@ use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 mod snapshot;
 #[path = "table_ops.rs"]
 mod table_ops;
+#[path = "worn.rs"]
+mod worn;
 #[path = "restore.rs"]
 mod restore;
 use restore::JoinedImage;
@@ -3489,7 +3492,16 @@ impl Editor {
         let mut silent = !group.iter().any(|e| matches!(e.step, Step::Replace(_)));
         let mut caret = GroupCaret::default();
         let mut redo_steps = Vec::with_capacity(group.len());
-        for entry in group {
+        let mut on_move = self.looks_kept(&group, unsent);
+        let mut group = VecDeque::from(group);
+        while let Some(entry) = group.pop_front() {
+            if let Some(left) = on_move.as_ref().and_then(|m| m.less(&entry)) {
+                left.into_iter().rev().for_each(|e| group.push_front(e));
+                continue;
+            }
+            if let Some(on_move) = &mut on_move {
+                self.take_look(on_move, &entry);
+            }
             let is_text = matches!(entry.step, Step::Replace(_));
             let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
@@ -3501,8 +3513,10 @@ impl Editor {
             let styles = self.styles_replaced(&entry.step);
             let again = self.is_span_off_already(&entry.step);
             let images = self.images_joined_by(&entry.step);
+            let on_look = entry.on_look();
             let (c, redo_step) = self.apply_undo_step(entry.step, moves);
             caret.record(c, is_text);
+            let looks = self.looks_put(&mut on_move, &entry.moved, &redo_step, Form::Forward);
             let mut redo = match styles {
                 Some(styles) => styles.into_iter().map(Entry::from).collect(),
                 None => vec![Entry::new(redo_step, link, entry.moved).of_repair(entry.repair)],
@@ -3514,7 +3528,8 @@ impl Editor {
             for (i, e) in redo.iter_mut().enumerate().filter(|_| !again) {
                 e.takes_back = Some((if i == 0 { from } else { to }, to));
             }
-            redo_steps.extend(redo);
+            redo_steps.extend(redo.into_iter().map(|e| e.back_over(&on_look)));
+            redo_steps.extend(looks);
             let records = self.records_after(images);
             if !records.is_empty() {
                 unsent = None;
@@ -3537,6 +3552,7 @@ impl Editor {
         self.history.rebase_over(&tables);
         self.history.settle();
         let caret = self.finish_replay(&role, caret);
+        self.looks_are_put(on_move);
         Some(caret)
     }
 
@@ -3587,7 +3603,16 @@ impl Editor {
         let mut silent = again && !group.iter().any(|e| matches!(e.step, Step::Replace(_)));
         let mut caret = GroupCaret::default();
         let mut undo_steps = Vec::with_capacity(group.len());
-        for entry in group {
+        let mut on_move = self.looks_kept(&group, unsent);
+        let mut group = VecDeque::from(group);
+        while let Some(entry) = group.pop_front() {
+            if let Some(left) = on_move.as_ref().and_then(|m| m.less(&entry)) {
+                left.into_iter().rev().for_each(|e| group.push_front(e));
+                continue;
+            }
+            if let Some(on_move) = &mut on_move {
+                self.take_look(on_move, &entry);
+            }
             let is_text = matches!(entry.step, Step::Replace(_));
             let (link, moves) = self.note_replay(&entry);
             let from = self.collab.next_step();
@@ -3596,13 +3621,16 @@ impl Editor {
             }
             let worn = self.styles_to_undo(&entry.step);
             undo_steps.extend(worn.into_iter().map(|s| Entry::restoring(s, from)));
+            let on_look = entry.on_look();
             let step = self.with_styles_there(entry.step);
             let images = self.images_joined_by(&step);
             let (c, undo_step) = self.apply_redo_step(step, moves);
             caret.record(c, is_text);
             let to = self.collab.next_step();
+            let looks = self.looks_put(&mut on_move, &entry.moved, &undo_step, Form::Undo);
             let back = Entry::new(undo_step, link, entry.moved).of_repair(entry.repair);
-            undo_steps.push(back.taking_back(from, to));
+            undo_steps.push(back.taking_back(from, to).back_over(&on_look));
+            undo_steps.extend(looks);
             let records = self.records_after(images);
             if !records.is_empty() {
                 unsent = None;
@@ -3620,6 +3648,7 @@ impl Editor {
         self.history.rebase_over(&tables);
         self.history.settle();
         let caret = self.finish_replay(&role, caret);
+        self.looks_are_put(on_move);
         Some(caret)
     }
 
@@ -5161,7 +5190,7 @@ impl Editor {
             lost,
             renames,
             ..
-        } = self.collab.rebase(&batch.changes, self.history.dead());
+        } = self.collab.rebase(&batch.changes, batch.author, self.history.dead());
         self.renumbered();
         // A delete of ours that found the text gone takes it once a peer has
         // put it back.
@@ -5189,7 +5218,14 @@ impl Editor {
                 self.past.missed();
             }
         }
-        for (step, nth) in r_applied.into_iter().zip(origin_theirs) {
+        // What the batch moves, and what that looked like before it did.
+        let runs = moves::runs(&r_applied);
+        let runs = if moves::few(&runs) { runs } else { Vec::new() };
+        let mut looks: Vec<Option<table_ops::Fragment>> = runs.iter().map(|_| None).collect();
+        for (at, (step, nth)) in r_applied.into_iter().zip(origin_theirs).enumerate() {
+            for (run, look) in runs.iter().zip(&mut looks).filter(|(run, _)| run.taken == at) {
+                *look = Some(self.capture(run.from, run.to));
+            }
             let (role, knew) = roles[nth].clone();
             let peer = Peer { author: batch.author, knew };
             self.past.enter(role);
@@ -5224,7 +5260,15 @@ impl Editor {
         // batch did to its text, which the batch as it applies here no
         // longer shows.
         let lost = |link: u64| lost.get(usize::try_from(link.checked_sub(first_serial)?).ok()?);
-        self.history.rebase_over_lost(&applied, &lost, &renames);
+        let had = |run: usize, style: &Step, from: usize, to: usize| {
+            looks[run].as_ref().map_or_else(Vec::new, |look| look.had(style, from, to))
+        };
+        let parts = moves::parts(applied.clone(), &runs, &had);
+        if runs.is_empty() {
+            self.history.rebase_over_lost(&applied, &lost, &renames);
+        } else {
+            self.history.rebase_over_parts(parts.clone(), &lost, &renames);
+        }
         self.history_rebased = true;
         // Of two merges of the same cells the later one may be down to a span.
         let mut both = applied.iter().chain(&self.collab.unconfirmed);
@@ -5264,16 +5308,19 @@ impl Editor {
         }
         self.rebase_typing_run(run_live, &applied);
 
+        // A caret in text that a peer moved is in that text still.
+        let after = |p: usize, step: &Step| match step {
+            Step::Replace(cs) => cs.map_pos(p, Assoc::After),
+            _ => p,
+        };
         positions
             .iter()
             .map(|&p| {
-                let mut q = p;
-                for s in &applied {
-                    if let Step::Replace(cs) = s {
-                        q = cs.map_pos(q, Assoc::After);
-                    }
-                }
-                q
+                let there = parts.iter().fold(p, |p, part| match part {
+                    Part::Step(step) => after(p, step),
+                    Part::Move(moved) => moved.place(p),
+                });
+                applied[from_peer..].iter().fold(there, after)
             })
             .collect()
     }

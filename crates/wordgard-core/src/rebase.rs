@@ -19,6 +19,7 @@
 
 use crate::change::{inside_image, slice_spans, whole_chars, AuthorId, ChangeSet, Section};
 use crate::dead::{Dead, Order, Text};
+use crate::moves::{self, Part};
 use crate::names::{self, By, Named, Names, Rename, Stood};
 use crate::passing::Passing;
 use crate::step::{map_over_list, Step};
@@ -68,7 +69,7 @@ pub struct Rebased {
     /// Our steps after the peer's batch.
     pub ours: Vec<Step>,
     /// Which of our steps each of those comes from.
-    pub origin: Vec<usize>,
+    pub origin: Vec<Origin>,
     /// The peer's batch after our steps.
     pub theirs: Vec<Step>,
     /// Which step of the batch each of those comes from.
@@ -77,6 +78,16 @@ pub struct Rebased {
     pub lost: Vec<Lost>,
     /// The new names, in turn, of text our steps deleted.
     pub renames: Vec<Rename>,
+}
+
+/// Where a step comes from that a client has yet to send.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin {
+    /// Its place on the list, or that of the step it was made for.
+    pub step: usize,
+    /// It gives text of a move what others had set on it, which is not for its
+    /// sender to say. What a peer sets on the same text stands.
+    pub look: bool,
 }
 
 /// Which way a history step runs: an undo step restores the `prev` it
@@ -125,7 +136,7 @@ pub(crate) fn styled(step: &Step, from: usize, to: usize, form: Form) -> Step {
 /// Rebase a client's unconfirmed steps `a` over a peer's batch `b`, which the
 /// server put first and whose steps have their numbers
 /// ([`ChangeSet::number`]). `first` is the serial of the first `Replace` of
-/// `a`.
+/// `a`, and `looks` says of each step of it whether it is a look ([`Origin`]).
 ///
 /// Text `a` put back that `b`'s author deleted, not knowing it had been
 /// away, goes: their delete stands and the two steps of `a` came to nothing.
@@ -141,13 +152,19 @@ pub(crate) fn styled(step: &Step, from: usize, to: usize, form: Form) -> Step {
 ///
 /// Where both put deleted text back in one place, `dead` knows the order it
 /// had, which the server's order says nothing about. It gets the new names.
+///
+/// What `a`, by `author`, put in or set in text that `b` moves goes along with
+/// it (see [`crate::moves`]). At the server the moved text is new and has none of
+/// that yet, and `b` as it applies here has to move what `a` made of it. What `b`,
+/// by `peer`, typed into text that `a` moves goes along with that.
 pub fn rebase_unconfirmed(
-    a: Vec<Step>,
+    (a, looks): (Vec<Step>, &[bool]),
     b: &[Step],
     first: u64,
     inverses: &[(usize, usize)],
     moved: &mut [Vec<Moved>],
     dead: &mut Dead,
+    (author, peer): (AuthorId, AuthorId),
 ) -> Rebased {
     let replaces = a.iter().filter(|s| matches!(s, Step::Replace(_))).count();
     debug_assert_eq!(moved.len(), replaces);
@@ -159,10 +176,14 @@ pub fn rebase_unconfirmed(
     }
     let mut lost: Vec<Lost> = vec![Lost::default(); replaces];
     let mut renames: Vec<Rename> = Vec::new();
+    let b = parts_for(&a, moved, b, peer);
     let returned: Vec<(usize, Named)> = b
         .iter()
         .enumerate()
-        .filter_map(|(i, s)| Some((i, text_change(s)?)))
+        .filter_map(|(i, (_, part))| match part {
+            Part::Step(s) => Some((i, text_change(s)?)),
+            Part::Move(_) => None,
+        })
         .flat_map(|(i, cs)| cs.names.back.iter().map(move |n| (i, *n)))
         .collect();
     // Where a step of `b` puts back what an earlier one deleted, `dead` does
@@ -170,14 +191,57 @@ pub fn rebase_unconfirmed(
     let among_dead = |s: &Step| text_change(s).is_some_and(|cs| cs.names.among_dead());
     let mut since = (b.len() > 1 && !returned.is_empty() && a.iter().any(among_dead)).then(|| dead.clone());
     // With the place in `a` of the step each comes from.
-    let mut a_cur: Vec<(Passing, usize)> = a.into_iter().map(Passing::from).zip(0..).collect();
-    let mut a_next: Vec<(Passing, usize)> = Vec::with_capacity(a_cur.len());
+    let origins = looks.iter().enumerate().map(|(step, &look)| Origin { step, look });
+    let mut a_cur: Vec<(Passing, Origin)> = a.into_iter().map(Passing::from).zip(origins).collect();
+    let mut a_next: Vec<(Passing, Origin)> = Vec::with_capacity(a_cur.len());
     let mut b_out = Vec::with_capacity(b.len());
     let mut origin_theirs = Vec::with_capacity(b.len());
-    for (b_at, b_step) in b.iter().enumerate() {
+    for (at, (b_at, part)) in b.iter().enumerate() {
+        let b_at = *b_at;
+        let done = b_out.len();
+        let b_step = match part {
+            Part::Step(step) => step,
+            Part::Move(moved) => {
+                let mut left = Some(moved.clone());
+                // What our steps make the moved text look like.
+                let mut looks: Vec<Step> = Vec::new();
+                for (l, origin) in a_cur.drain(..) {
+                    let l = l.into_step();
+                    let Some(over) = left.take() else {
+                        a_next.push((l.into(), origin));
+                        continue;
+                    };
+                    let (steps, below) = over.over_own(&l, author);
+                    for step in &steps {
+                        match step {
+                            Step::Replace(_) if looks.is_empty() => {}
+                            Step::Replace(_) => looks = looks.iter().flat_map(|s| s.map(step, false)).collect(),
+                            style if over.has(style) => looks.push(style.clone()),
+                            _ => {}
+                        }
+                    }
+                    a_next.extend(steps.into_iter().map(|s| (s.into(), origin)));
+                    left = below;
+                }
+                std::mem::swap(&mut a_cur, &mut a_next);
+                if let Some(mut moved) = left {
+                    moved.name_along(at as u64);
+                    b_out.extend(moved.steps());
+                    b_out.append(&mut looks);
+                }
+                if let Some(dead) = &mut since {
+                    for cs in b_out[done..].iter().filter_map(text_change) {
+                        dead.apply(cs, Vec::new());
+                        dead.came_ahead(cs);
+                    }
+                }
+                origin_theirs.resize(b_out.len(), b_at);
+                continue;
+            }
+        };
         // Text the same batch puts back, here or somewhere else, was never
         // meant to go.
-        let kept: Vec<Named> = returned.iter().filter(|r| r.0 > b_at).map(|r| r.1).collect();
+        let kept: Vec<Named> = returned.iter().filter(|r| r.0 > at).map(|r| r.1).collect();
         // What `b`'s author wanted gone.
         let mut unwanted: Vec<Named> = Vec::new();
         if let Step::Replace(cs) = b_step {
@@ -197,6 +261,9 @@ pub fn rebase_unconfirmed(
         // what it had when it was deleted are through.
         let mut held: Vec<Step> = Vec::new();
         let mut repeated: Option<Repeated> = None;
+        // Text of `b` inside text of ours on the move, taken up and not put
+        // down yet.
+        let mut carried: Vec<Rider> = Vec::new();
         // One source step stays one `Replace` or a set of the others as it
         // passes the list, so no inner ladder is needed.
         let mut over = vec![Passing::from(b_step.clone())];
@@ -236,10 +303,11 @@ pub fn rebase_unconfirmed(
             let l = &l.into_step();
             let mut theirs: Vec<Step> = over.drain(..).map(Passing::into_step).collect();
             let mut ours: Vec<Step> = Vec::new();
+            let relayed = if l.is_replace() { held.len() } else { 0 };
             over = 'met: {
                 let Step::Replace(l_cs) = l else {
-                    ours.extend(map_over_list(l.clone(), &theirs, false));
-                    break 'met theirs.iter().flat_map(|o| o.map(l, true)).collect();
+                    ours.extend(map_over_list(l.clone(), &theirs, origin.look));
+                    break 'met theirs.iter().flat_map(|o| o.map(l, !origin.look)).collect();
                 };
                 ours.extend(held.iter().cloned());
                 theirs.append(&mut held);
@@ -267,6 +335,18 @@ pub fn rebase_unconfirmed(
                         lost[n].void = true;
                         ours.push(unchanged(l_cs.len_after()));
                         break 'met Vec::new();
+                    }
+                    let own = By::Own(first + n as u64);
+                    let rider = Rider::of(l_cs, &moved[n], (o_cs, peer), &moved[n + 1..], own);
+                    if let Some((rider, at)) = rider {
+                        let len = rider.len();
+                        let (_, mut gone) = rider.text.without_inserted(&[(0, len)]);
+                        gone.names.gone = vec![rider.named(0)];
+                        make_room(&mut moved[n], at, len);
+                        moved[n].push(rider.moved(at));
+                        carried.push(rider);
+                        ours.push(Step::Replace(gone.compose(l_cs)));
+                        break 'met vec![unchanged(l_cs.len_after())];
                     }
                     let rewrites = l_cs.rewrites_in_deleted_images(o_cs);
                     let both = gone_with(l_cs, o_cs, &rewrites);
@@ -352,6 +432,18 @@ pub fn rebase_unconfirmed(
                     if let Some(same) = met.same {
                         take_out(&mut moved[n], &same);
                     }
+                    carried.retain(|rider| {
+                        let Some(at) = rider.place(&moved[n]).filter(|_| inserts(l_cs)) else { return true };
+                        let Some(&(_, to)) = inserted_places(&met.ours, at - 1, at).first() else { return true };
+                        let len = met.ours.len_after();
+                        make_room(&mut moved[n], at, rider.len());
+                        moved[n].push(rider.moved(at));
+                        met.theirs = met.theirs.compose(&moves::put_at(&rider.text, to, len));
+                        let mut put = moves::put_at(&rider.text, to, len);
+                        put.names.back = vec![rider.named(0)];
+                        met.ours = met.ours.compose(&put);
+                        false
+                    });
                     ours.push(Step::Replace(met.ours));
                     break 'met vec![Step::Replace(met.theirs)];
                 } else if theirs.is_empty() && undone(&repeated, undoes[n], l_cs, b_step) {
@@ -408,13 +500,14 @@ pub fn rebase_unconfirmed(
             .into_iter()
             .map(Passing::from)
             .collect();
+            let from = |nth: usize| Origin { look: origin.look || nth < relayed, ..origin };
             let ours = ours.into_iter().map(Passing::from);
-            a_next.extend(ours.inspect(|l| any_also |= !l.names().also.is_empty()).map(|l| (l, origin)));
+            let ours = ours.inspect(|l| any_also |= !l.names().also.is_empty());
+            a_next.extend(ours.enumerate().map(|(nth, l)| (l, from(nth))));
         }
-        let last = a_next.last().map_or(0, |l| l.1);
-        a_next.extend(held.iter().map(|s| (s.clone().into(), last)));
+        let last = a_next.last().map_or(0, |l| l.1.step);
+        a_next.extend(held.iter().map(|s| (s.clone().into(), Origin { step: last, look: true })));
         std::mem::swap(&mut a_cur, &mut a_next);
-        let done = b_out.len();
         b_out.extend(over.into_iter().map(Passing::into_step));
         b_out.append(&mut held);
         if let Some(dead) = &mut since {
@@ -612,6 +705,110 @@ pub(crate) fn respace(moved: &mut Vec<Moved>, both: &[(usize, usize)], rewrites:
         }
         *moved = left;
     }
+}
+
+/// The steps of `b`, by `peer`, each with its place among them. What it moves is
+/// a part of its own if that matters to `a`.
+fn parts_for(a: &[Step], moved: &[Vec<Moved>], b: &[Step], peer: AuthorId) -> Vec<(usize, Part)> {
+    let runs = if a.is_empty() { Vec::new() } else { moves::runs(b) };
+    if !runs.is_empty() && moves::few(&runs) {
+        // A move says who wrote the text.
+        let by_peer = |step: &Step| match step {
+            Step::Replace(cs) => Step::Replace(cs.clone().with_insert_author(peer)),
+            style => style.clone(),
+        };
+        let (parts, runs) = moves::whole(b.iter().map(by_peer).collect(), runs);
+        if moves::concern(a, moved, b, &runs) {
+            return parts;
+        }
+    }
+    b.iter().cloned().map(Part::Step).enumerate().collect()
+}
+
+/// Units of moved text that a peer typed into it have their numbers from here
+/// on, past any that the text had when it was moved.
+const RIDERS: usize = 1 << 29;
+
+/// Text a peer typed into text that a step of ours takes out to put in somewhere
+/// else. It stands in the middle of that text and goes where that goes. What it
+/// stood in is gone, and in a table it would get a cell of its own.
+struct Rider {
+    /// The peer's insert.
+    text: ChangeSet,
+    /// Which moved text, the unit it stands behind, and what its first unit is
+    /// called as a part of that text.
+    id: u64,
+    behind: usize,
+    unit: usize,
+    /// The step of ours that takes it out.
+    taken: By,
+}
+
+impl Rider {
+    /// What `theirs`, by `peer`, types into the text `moved` of what `ours` deletes, if it does
+    /// nothing else and one of the steps after it, whose moved text is `later`,
+    /// puts that text in. And where in all that `ours` deletes.
+    fn of(
+        ours: &ChangeSet,
+        moved: &[Moved],
+        (theirs, peer): (&ChangeSet, AuthorId),
+        later: &[Vec<Moved>],
+        taken: By,
+    ) -> Option<(Rider, usize)> {
+        let deletes = |s: &Section| matches!(s, Section::Replace { del_len_u16, .. } if *del_len_u16 > 0);
+        if moved.is_empty() || inserts(ours) || theirs.names.among_dead() || theirs.sections.iter().any(deletes) {
+            return None;
+        }
+        let gap = insertion_point(theirs)?;
+        if !swallows(ours, gap) {
+            return None;
+        }
+        let at = deleted_pieces(ours, gap - 1, gap).first()?.1;
+        let ends = |m: &&Moved| m.at < at && at <= m.at + m.len;
+        let before = moved.iter().find(ends)?;
+        moved.iter().find(|m| m.id == before.id && m.at <= at && at < m.at + m.len)?;
+        let behind = before.unit + at - 1 - before.at;
+        let has = |m: &Moved| m.id == before.id && (m.unit..m.unit + m.len).contains(&behind);
+        later.iter().flatten().find(|m| has(m))?;
+        let known = moved.iter().chain(later.iter().flatten()).filter(|m| m.id == before.id);
+        let unit = known.map(|m| m.unit + m.len).fold(RIDERS, usize::max);
+        Some((Rider { text: theirs.clone().with_insert_author(peer), id: before.id, behind, unit, taken }, at))
+    }
+
+    fn len(&self) -> usize {
+        inserted_len(&self.text)
+    }
+
+    /// Where it goes in a text of which `moved` is on the move.
+    fn place(&self, moved: &[Moved]) -> Option<usize> {
+        let has = |m: &&Moved| m.id == self.id && (m.unit..m.unit + m.len).contains(&self.behind);
+        moved.iter().find(has).map(|m| m.at + self.behind - m.unit + 1)
+    }
+
+    fn moved(&self, at: usize) -> Moved {
+        Moved { id: self.id, unit: self.unit, at, len: self.len() }
+    }
+
+    fn named(&self, at: usize) -> Named {
+        Named::new(self.taken, self.unit, at, self.len())
+    }
+}
+
+/// `moved` of a text that gets `len` more units at `at`.
+fn make_room(moved: &mut Vec<Moved>, at: usize, len: usize) {
+    let mut out = Vec::with_capacity(moved.len() + 2);
+    for m in moved.drain(..) {
+        if m.at >= at {
+            out.push(Moved { at: m.at + len, ..m });
+        } else if m.at + m.len > at {
+            let n = at - m.at;
+            out.push(Moved { len: n, ..m.clone() });
+            out.push(Moved { unit: m.unit + n, at: at + len, len: m.len - n, ..m });
+        } else {
+            out.push(m);
+        }
+    }
+    *moved = out;
 }
 
 /// `ranges` without the parts in `cuts`, all of one text.

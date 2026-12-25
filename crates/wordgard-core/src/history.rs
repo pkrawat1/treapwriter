@@ -22,7 +22,7 @@
 //! stays on the stack without any, and a press passes it by unless
 //! `Editor::has_more` says there is something left to do after all.
 //!
-//! Six things the mapping alone gets wrong:
+//! Seven things the mapping alone gets wrong:
 //!
 //! - Text a peer deleted too. The entry of whoever deleted it second still
 //!   puts it back, and so does the first one's. Both know it by the same names
@@ -34,6 +34,9 @@
 //!   place and re-inserts it in the old one, and a peer who deleted it from
 //!   the new place meant the text. The half that re-inserts it loses what
 //!   the other half no longer finds (see [`Moved`]).
+//! - Text a peer's op moved. An entry about it goes along (see
+//!   [`crate::moves`]), unless it moves text itself: of two moves of one text
+//!   the later one stands, and the entry of the other has none of it left.
 //! - The place of an entry that re-inserts text where a peer deleted what was
 //!   next to it. Both ends of the peer's delete are then one position, and
 //!   when the peer's text comes back there, nothing in the two steps says
@@ -59,6 +62,7 @@ use crate::change::{depth_step, ChangeSet, Section, Source, Swap};
 use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
+use crate::moves::{self, outside, Move, Part};
 use crate::names::{self, By, Named, Rename};
 use crate::passing::{glide, past_style, Passing};
 use crate::past::push_range;
@@ -106,6 +110,11 @@ pub struct Entry {
     /// Whether it only puts back a style of text the `Replace` replayed right
     /// before it puts back.
     pub restores: bool,
+    /// Whether it only takes that off again, right before the `Replace` that
+    /// deletes the text.
+    pub strips: bool,
+    /// The move ([`Moved::id`]) that it only gives the text of the look it had.
+    pub look: Option<u64>,
     /// Whether a repair made the text it is about, so that no text in it is part
     /// of what the user did.
     pub repair: bool,
@@ -115,6 +124,13 @@ pub struct Entry {
     pub takes_back: Option<(u64, u64)>,
 }
 
+/// What [`Entry`] says of a step that is only about what text looked like.
+pub struct OnLook {
+    restores: bool,
+    strips: bool,
+    look: Option<u64>,
+}
+
 impl Entry {
     pub fn new(step: Step, link: Option<u64>, moved: Vec<Moved>) -> Self {
         Entry {
@@ -122,9 +138,21 @@ impl Entry {
             link,
             moved,
             restores: false,
+            strips: false,
+            look: None,
             repair: false,
             takes_back: None,
         }
+    }
+
+    /// This entry, for the way back over `other`.
+    pub fn back_over(self, other: &OnLook) -> Self {
+        let OnLook { restores, strips, look } = *other;
+        Entry { restores: strips, strips: restores, look, ..self }
+    }
+
+    pub fn on_look(&self) -> OnLook {
+        OnLook { restores: self.restores, strips: self.strips, look: self.look }
     }
 
     /// This entry, for the step of a repair if `repair`.
@@ -576,6 +604,10 @@ impl History {
                 step.moved.push(half.clone());
             }
         }
+        let looks = self.pending.iter_mut().flatten().rev();
+        for look in looks.take_while(|e| !e.step.is_replace()) {
+            look.look = Some(id);
+        }
         halves
     }
 
@@ -876,6 +908,24 @@ impl History {
         self.carry_over(remote.to_vec(), lost);
     }
 
+    /// [`History::rebase_over_lost`] for a batch in `parts`, some of which move
+    /// text.
+    pub(crate) fn rebase_over_parts(&mut self, parts: Vec<Part>, lost: LostTo, renames: &[Rename]) {
+        self.rename(renames);
+        self.generation += 1;
+        self.unsettled |= parts.iter().any(|part| match part {
+            Part::Step(step) => moves_sentinels(step),
+            Part::Move(_) => true,
+        });
+        let mut carried = Carried { parts, dead: self.dead.clone(), lost };
+        let mut redo = carried.clone();
+        self.settled.extend(redo.under_stack(&mut self.redo, Replay::FrontToBack));
+        if let Some(buf) = self.pending.take() {
+            self.pending = Some(carried.under(buf, Replay::BackToFront));
+        }
+        self.settled.extend(carried.under_stack(&mut self.undo, Replay::BackToFront));
+    }
+
     /// A peer set the attribute `key` of the block at `open` to `value` under the
     /// unconfirmed steps of ours that set it too, the first of which has the own
     /// number `first_id` or a later one. So `value` is what it goes back to with
@@ -1141,6 +1191,98 @@ fn after_cuts(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
     left.filter(|r| r.0 < r.1).collect()
 }
 
+/// A batch that moves text, on the way down a stack.
+#[derive(Clone)]
+struct Carried<'a> {
+    parts: Vec<Part>,
+    dead: Arc<Dead>,
+    lost: LostTo<'a>,
+}
+
+impl Carried<'_> {
+    /// Returns the edits of the groups of which nothing is left.
+    fn under_stack(&mut self, stack: &mut Vec<Group>, replay: Replay) -> Vec<Edit> {
+        let mut none_left = Vec::new();
+        for group in stack.iter_mut().rev().filter(|g| !g.steps.is_empty()) {
+            group.steps = self.under(std::mem::take(&mut group.steps), replay);
+            if group.steps.is_empty() {
+                none_left.push(group.of.clone());
+            }
+        }
+        stack.retain(|g| !g.of.is_empty() || !g.steps.is_empty());
+        none_left
+    }
+
+    /// One group after the batch, which is then the batch under the group.
+    fn under(&mut self, group: Vec<Entry>, replay: Replay) -> Vec<Entry> {
+        let mut entries = group;
+        // Of text that both moved the entry has to lose what the peer took, as
+        // it does over a delete.
+        let own = entries.iter().any(|e| !e.moved.is_empty());
+        let parts = std::mem::take(&mut self.parts);
+        let mut parts = parts.into_iter().peekable();
+        // What the batch did to text of ours is told once.
+        let mut told = false;
+        while parts.peek().is_some() || !told {
+            let mut steps: Vec<Passing> = Vec::new();
+            while let Some(part) = parts.next_if(|part| own || matches!(part, Part::Step(_))) {
+                match part {
+                    Part::Step(step) => steps.push(step.into()),
+                    Part::Move(moved) => steps.extend(moved.steps().map(Passing::from)),
+                }
+            }
+            if !steps.is_empty() || !told {
+                let mut over = Over { peers: steps, dead: self.dead.clone(), ..Over::default() };
+                let lost: LostTo = if told { &|_| None } else { self.lost };
+                entries = rebase_group(entries, &mut over, replay, lost);
+                self.parts.extend(over.peers.into_iter().map(|p| Part::Step(p.into_step())));
+                self.parts.extend(over.host.into_iter().map(Part::Step));
+                told = true;
+            }
+            if let Some(Part::Move(moved)) = parts.next() {
+                let (under, below) = under_move(entries, moved, replay);
+                entries = under;
+                self.parts.extend(below.map(Part::Move));
+            }
+        }
+        if own {
+            let steps = std::mem::take(&mut self.parts).into_iter().flat_map(|part| match part {
+                Part::Step(step) => vec![step],
+                Part::Move(moved) => moved.steps().to_vec(),
+            });
+            let steps: Vec<Step> = steps.collect();
+            let runs = moves::runs(&steps);
+            self.parts = moves::parts(steps, &runs, &|_, _, _, _| Ranges::new());
+        }
+        entries
+    }
+}
+
+/// `group` after `moved`, and that under the group.
+fn under_move(group: Vec<Entry>, moved: Move, replay: Replay) -> (Vec<Entry>, Option<Move>) {
+    let mut entries = group;
+    if replay == Replay::BackToFront {
+        entries.reverse();
+    }
+    let mut moved = Some(moved);
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(over) = &moved else {
+            out.push(entry);
+            continue;
+        };
+        let (steps, reordered, below) = over.over(&entry.step);
+        // Names of parts of its text by their place in it are off then.
+        let link = entry.link.filter(|_| !reordered);
+        out.extend(steps.into_iter().map(|step| Entry { step, link, takes_back: None, ..entry.clone() }));
+        moved = below;
+    }
+    if replay == Replay::BackToFront {
+        out.reverse();
+    }
+    (out, moved)
+}
+
 /// Which units of a text there are on the way down a stack, and where.
 struct Traced {
     /// `(unit, position, length)`, ascending.
@@ -1231,7 +1373,7 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
             let near = entries.iter_mut().rposition(|e| !glide(&mut e.step, &mut over.peers));
             let near = near.map_or(0, |i| i + 1);
             for e in &mut entries[near..] {
-                (e.restores, e.takes_back) = (false, None);
+                e.takes_back = None;
             }
             if near == 0 {
                 return entries;
@@ -1278,6 +1420,8 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
             let live = steps.into_iter().filter(|s| !s.is_empty());
             rebuilt.extend(live.map(|step| Entry {
                 restores: entry.restores,
+                strips: entry.strips,
+                look: entry.look,
                 ..Entry::from(step)
             }));
             continue;
@@ -1299,25 +1443,6 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
     rebuilt
 }
 
-/// What of a mark, kind or attribute step is not on `ranges` of the text.
-fn outside(step: &Step, ranges: &[(usize, usize)]) -> Vec<Step> {
-    let end = match step {
-        Step::Mark { to, .. } | Step::MarkAttr { to, .. } => *to,
-        Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => open_pos + 1,
-        Step::Replace(_) => return vec![step.clone()],
-    };
-    let len = ranges.iter().map(|r| r.1).fold(end, usize::max);
-    let mut steps = vec![step.clone()];
-    for &(from, to) in ranges {
-        let there = " ".repeat(to - from);
-        let gone = Step::Replace(ChangeSet::replace(len, from, to, ""));
-        let back = Step::Replace(ChangeSet::replace(len - (to - from), from, from, &there));
-        let left = steps.iter().flat_map(|s| s.map(&gone, false));
-        steps = left.flat_map(|s| s.map(&back, false)).collect();
-    }
-    steps
-}
-
 /// The peer had set these styles before the text came back, so the entries
 /// below are over a doc that has them.
 fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
@@ -1335,6 +1460,12 @@ fn set_held(held: &mut Vec<Step>, rebuilt: &mut Vec<Entry>, over: &mut Over, rep
         });
         over.host.push(step);
     }
+}
+
+/// Whether `entry` is only about what text looked like that the group it is in puts
+/// back or moves.
+pub(crate) fn is_look(entry: &Entry) -> bool {
+    entry.restores || entry.strips || entry.look.is_some()
 }
 
 /// Whether `step` sets how many rows or columns a cell spans.
@@ -1480,6 +1611,8 @@ fn rebase_text(
         link: link.filter(|_| !lost.rewritten),
         moved,
         restores: false,
+        strips: false,
+        look: None,
         repair,
         takes_back: None,
     }
