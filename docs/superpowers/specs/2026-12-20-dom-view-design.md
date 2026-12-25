@@ -130,7 +130,9 @@ over, where `dir="auto"` alone would start every new line of an Arabic or
 Hebrew text at the left. The rule is in `followDirections` (render.js); the
 alignment buttons and commands go by the same rule through
 `blockDirection(row, index)`. Nothing is stored for it, so the first letter
-typed decides again.
+typed decides again. Where the view moves the caret itself (beside a table, an
+image or a formula) it leaves such a line to the browser, as it leaves a line
+of Arabic or Hebrew text: Right is back there.
 
 A host may zoom or scale what the view is in. Rectangles the browser reports
 are in window pixels, while a box scrolls and counts its own size in its own,
