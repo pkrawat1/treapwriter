@@ -976,12 +976,22 @@ export class DomView {
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there. The
-  // edit is told whether they have.
+  // edit is told whether they have. It goes in where the caret is by then, but
+  // text selected only since the wait began is not what it was to replace.
   _forLater() {
     const was = activeBy(this.root);
+    this.getSelection();
+    const asked = this._range();
+    const seq = this.editor.changeSeq();
     return (edit) => {
+      this.getSelection();
+      const { from, to } = this._range();
       this._leftAlone = !this.hasFocus() && activeBy(this.root) !== was;
       try {
+        if (from < to) {
+          const at = this.editor.mapPositions([asked.from, asked.to], seq);
+          if (at?.[0] !== from || at[1] !== to) this._select(to, to);
+        }
         edit(this._leftAlone);
       } finally {
         this._leftAlone = false;
@@ -1373,8 +1383,10 @@ export class DomView {
       navigator.clipboard.readText().then((text) => {
         const ir = this._transformPasted(plainTextToIR(text));
         if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
-        const { from, to } = this._range();
-        later(() => this._insertIR(ir, from, to, true));
+        later(() => {
+          const { from, to } = this._range();
+          this._insertIR(ir, from, to, true);
+        });
       }, () => {});
     }, 100);
   }
@@ -1483,8 +1495,10 @@ export class DomView {
     if (this._destroyed) return;
     this._rejectFiles(rejected);
     if (!ir.length || !this._canEdit()) return;
-    const { from, to } = this._range();
-    later(() => this._pasteBlocks(ir, from, to, uploads?.jobs ?? []));
+    later(() => {
+      const { from, to } = this._range();
+      this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);
+    });
   }
 
   // --- drag and drop

@@ -475,6 +475,14 @@ def a_file_read_slowly_leaves_the_keyboard_and_the_page_where_the_writer_went(ed
             eq(ed.js('window.done'), True)
             eq(ed.js("document.activeElement.id === 'elsewhere'"), away, f'replace {replace}')
             eq(ed.js('wg.view.hasFocus()'), not away)
+    # Text selected while a file is read stays beside what is inserted.
+    ed.open()
+    first = ed.js("wg.view.leaves[0].text")
+    ed.js("wg.view.focus(); wg.view.setCaret(0)")
+    ed.js(start, {'b64': base64.b64encode(fixture('word-lists-table.docx')).decode(), 'replace': False, 'away': False})
+    ed.js("(() => { const { start, len } = wg.view.leaves[0]; wg.view.setSelection(start, start + len); window.finish(); })()")
+    eq(ed.js('window.done'), True)
+    assert first in ed.js("wg.view.leaves.map((r) => r.text).join()"), ed.js("wg.view.leaves.slice(0, 6).map((r) => r.text)")
 
 
 @test
