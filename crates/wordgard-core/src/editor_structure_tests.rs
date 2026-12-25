@@ -575,6 +575,24 @@ fn load_builds_the_index_without_a_scan() {
 /// Typing at every position of a doc holding a table grows the closes of
 /// whichever paragraph, cell, row and table enclose the keystroke, and the
 /// patches accumulate across the whole run without a rebuild in between.
+/// An authority draws nothing, so nothing else asks it for the index. Without
+/// one each key looks for half a block in the whole document.
+#[test]
+fn a_batch_received_after_loading_a_snapshot_leaves_a_live_index() {
+    let mut peer = Editor::new();
+    peer.load("one\ntwo\nthree", 1);
+    let mut authority = Editor::new();
+    authority.load_snapshot(&peer.snapshot().unwrap()).unwrap();
+    for n in 0..3 {
+        peer.apply_edit(2, 2, "x", 1, f64::from(n), None);
+        let batch = peer.collab_sendable().unwrap().batch;
+        peer.collab_receive(batch.clone(), true, &[]);
+        authority.try_collab_receive(batch, false, &[]).unwrap();
+        assert!(live(&authority), "after batch {n}");
+        check(&authority);
+    }
+}
+
 #[test]
 fn typing_at_every_position_around_a_table_stays_exact() {
     let mut e = Editor::new();

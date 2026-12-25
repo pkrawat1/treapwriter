@@ -60,6 +60,10 @@ pub struct DocCore {
     /// in the file, or here as well when there is none.
     server: CollabServer,
     editor: Editor,
+    /// The document when a batch was last refused, if that is since the
+    /// checkpoint. Whoever sent it may send more, and going back to the
+    /// checkpoint for each would hold up everyone else.
+    last_good: Option<Checkpoint>,
     /// Whether the document could be saved as a snapshot after the last batch
     /// that might have changed that.
     whole: bool,
@@ -113,6 +117,7 @@ impl DocCore {
             seed,
             server: CollabServer::new(),
             editor,
+            last_good: None,
             whole: true,
             entries: Vec::new(),
             comments: Vec::new(),
@@ -430,6 +435,7 @@ impl DocCore {
             self.server.forget_before(recent.min(cp.version));
         }
         self.seed.checkpoint = Some(cp);
+        self.last_good = None;
     }
 
     /// How many bytes of comment ops the document keeps before it takes no
@@ -537,7 +543,7 @@ impl DocCore {
                 // join it from a checkpoint.
                 let why = format!("batch leaves a document that cannot be saved ({why})");
                 self.rebuild_editor();
-                if self.editor.snapshot().is_ok() {
+                if self.keep_last_good() {
                     return Err(why);
                 }
                 // The document was like that before, through a batch that
@@ -549,12 +555,19 @@ impl DocCore {
         Ok(())
     }
 
+    /// Returns whether the document can be saved as it is.
+    fn keep_last_good(&mut self) -> bool {
+        let version = self.version();
+        if !self.last_good.as_ref().is_some_and(|good| good.version == version) {
+            let hash = self.doc_hash();
+            self.last_good = self.snapshot().map(|snapshot| Checkpoint { version, hash, snapshot });
+        }
+        self.last_good.is_some()
+    }
+
     fn rebuild_editor(&mut self) {
-        let from_checkpoint = self
-            .seed
-            .checkpoint
-            .as_ref()
-            .and_then(|cp| Some((checkpoint_editor(cp).ok()?, cp.version)));
+        let mut known = self.last_good.iter().chain(&self.seed.checkpoint);
+        let from_checkpoint = known.find_map(|cp| Some((checkpoint_editor(cp).ok()?, cp.version)));
         let (mut editor, version) = from_checkpoint.unwrap_or_else(|| {
             let mut editor = Editor::new();
             editor.load(&self.seed.text, self.seed.author);
@@ -565,6 +578,8 @@ impl DocCore {
         // and the next to join opens it anew.
         let batches = self.changes_since(version).expect("the log can be read");
         for batch in batches {
+            #[cfg(test)]
+            REPLAYED.with(|r| r.set(r.get() + 1));
             editor.collab_receive(batch, false, &[]);
         }
         self.editor = editor;
@@ -730,6 +745,10 @@ fn clamp_usize(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
 
+// Batches of the log applied again to rebuild an editor.
+#[cfg(test)]
+thread_local!(static REPLAYED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +788,32 @@ mod tests {
         assert_eq!(doc.version(), 2);
         // And the look is not paid for again with each batch after it.
         assert!(!doc.whole);
+    }
+
+    /// One who sends a batch that is refused may well send more, and everyone
+    /// else in the document waits for each.
+    #[test]
+    fn refusing_a_batch_again_does_not_apply_the_whole_log_again() {
+        let seed = Seed {
+            text: "alpha\nbeta".into(),
+            author: 0,
+            checkpoint: None,
+        };
+        let mut doc = DocCore::new(seed);
+        let mut replayed = Vec::new();
+        for typed in [50, 3, 0] {
+            for _ in 0..typed {
+                let key = insert(doc.len(), 2, "x");
+                assert!(matches!(doc.submit("good", 1, doc.version(), key), SubmitOutcome::Accepted(_)));
+            }
+            let hash = doc.doc_hash();
+            let outside = insert(doc.len(), 0, "x");
+            REPLAYED.with(|r| r.set(0));
+            let refused = doc.submit("bad", 2, doc.version(), outside);
+            assert!(matches!(refused, SubmitOutcome::Rejected(_)));
+            assert_eq!(doc.doc_hash(), hash);
+            replayed.push(REPLAYED.with(|r| r.get()));
+        }
+        assert_eq!(replayed, [50, 3, 0]);
     }
 }
