@@ -608,7 +608,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: whatever is merged and split among suggestions, answering them loses no text and leaves none of them`, { skip: !merges && 'no merges here' }, () => {
     const words = (s) => (s.editor.text(0, 1e9).match(/[a-h]\d|x/g) ?? []).sort().join();
-    for (let seed = 1; seed <= 60; seed++) {
+    for (let seed = 1; seed <= 80; seed++) {
       let x = seed * 7919;
       const rand = (n) => {
         x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;

@@ -49,15 +49,25 @@
   opacity: 0.65;
 }
 
-.wg-cc-head {
+.wg-cc-head,
+.wg-cc-by {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 0 6px;
+}
+
+/* A long name wraps beside the buttons, unless words of theirs in another
+   language leave it no room to be read in. */
+.wg-cc-by {
+  flex: 1 1 90px;
+  min-width: 0;
 }
 
 .wg-cc-author {
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .wg-cc-time {

@@ -346,6 +346,16 @@ export class Comments {
     this.setActive(id, { reveal: true });
   }
 
+  // Makes a thread the active one and selects the text it is on, which also
+  // brings that on screen, as Suggestions.select does.
+  select(id) {
+    this.index.update();
+    const at = this.anchors.get(id);
+    if (at) this.view.setSelection(at.from, at.to);
+    this._margin.pick();
+    this.focusThread(id);
+  }
+
   _pickId(span) {
     const ids = commentIds(span.dataset.comment).filter((id) => this._shown(id));
     return ids.includes(this.active) ? this.active : ids[ids.length - 1] ?? null;
@@ -607,7 +617,9 @@ export class Comments {
   _cardParts(thread) {
     const doc = this.doc;
     const head = el(doc, 'div', 'wg-cc-head');
-    head.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
+    const by = el(doc, 'span', 'wg-cc-by');
+    by.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
+    head.append(by);
     const actions = el(doc, 'span', 'wg-cc-actions');
     const act = (cls, label, fn) => {
       const b = el(doc, 'button', cls, label);
@@ -673,8 +685,14 @@ export class Comments {
     });
     root.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
-      this._margin.pick();
-      this.focusThread(id);
+      // Whoever goes to the field keeps the selection they come back to.
+      if (e.target.closest('textarea')) {
+        this._margin.pick();
+        this.focusThread(id);
+        return;
+      }
+      this.select(id);
+      this.view?.focus();
     });
     root.addEventListener('focusin', () => {
       this._margin.pick();

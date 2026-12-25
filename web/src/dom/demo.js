@@ -32,7 +32,7 @@ async function main() {
       editor,
       toolbar: { host: $('format-toolbar'), undo: $('undo-btn'), redo: $('redo-btn') },
       find: { container: document.body, scope: document, highlightApi: !params.has('findOverlay') },
-      comments: { user: { id: 'you', name: 'You' } },
+      comments: { user: { id: 'alice', name: 'Alice' } },
       suggestions: { modeHost: $('mode-host') },
       wordCount: $('wordcount'),
       // The File menu below prepares the page for print.

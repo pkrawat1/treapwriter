@@ -671,6 +671,8 @@ export class Suggestions {
     root.addEventListener('mousedown', (e) => e.preventDefault());
     root.addEventListener('click', () => {
       this.select(s.id);
+      // The text can have a comment too.
+      this._margin.pick();
       this.view?.focus();
     });
     // A peer who types on in it must not take the keyboard off its buttons.

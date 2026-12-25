@@ -219,12 +219,15 @@
 
 .wg-sug-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 0 6px;
 }
 
 .wg-sug-author {
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .wg-sug-time {
