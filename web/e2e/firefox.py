@@ -101,16 +101,22 @@ WATCH_DRAG = """() => {
     if (!e.isTrusted || e.defaultPrevented) return;
     const data = new DataTransfer();
     for (const type of e.dataTransfer.types) data.setData(type, e.dataTransfer.getData(type));
-    window.__drag = { data, source: e.target, over: null };
+    window.__drag = { data, source: e.composedPath()[0], over: null };
   });
   addEventListener('dragover', (e) => {
     if (window.__drag && !e.isTrusted) window.__drag.over = { taken: e.defaultPrevented, effect: e.dataTransfer.dropEffect };
   });
+  // Nothing here can look into a closed shadow root.
+  const under = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) el = el.shadowRoot.elementFromPoint(x, y);
+    return el;
+  };
   window.__overDrag = (x, y, keys) => {
     const { data } = window.__drag;
     const over = new DragEvent('dragover', { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, ...keys, dataTransfer: data });
     data.dropEffect = 'none';
-    document.elementFromPoint(x, y)?.dispatchEvent(over);
+    under(x, y)?.dispatchEvent(over);
   };
   window.__endDrag = (x, y, keys) => {
     const { data, source, over } = window.__drag;
@@ -119,7 +125,7 @@ WATCH_DRAG = """() => {
     if (over?.taken && over.effect !== 'none') {
       const drop = new DragEvent('drop', { ...at, dataTransfer: data });
       data.dropEffect = over.effect;
-      document.elementFromPoint(x, y)?.dispatchEvent(drop);
+      under(x, y)?.dispatchEvent(drop);
     }
     if (source.isConnected) source.dispatchEvent(new DragEvent('dragend', { ...at, dataTransfer: data }));
   };

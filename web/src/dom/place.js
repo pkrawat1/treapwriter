@@ -1,5 +1,7 @@
 // Puts a bar or a menu beside what it belongs to, where all of it shows.
 
+import { onScroll, parentOf, treeOf } from './tree.js';
+
 const EDGE = 4;
 
 // The part of the window in which something in `el`'s place can be seen:
@@ -8,7 +10,7 @@ export function shownBox(el) {
   const doc = el.ownerDocument;
   const win = doc.defaultView;
   const box = { left: 0, top: 0, right: doc.documentElement.clientWidth, bottom: win.innerHeight };
-  for (let at = el; at && at !== doc.body && at !== doc.documentElement; at = at.parentElement) {
+  for (let at = el; at && at !== doc.body && at !== doc.documentElement; at = parentOf(at)) {
     const style = win.getComputedStyle(at);
     if (at !== el && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
       const r = at.getBoundingClientRect();
@@ -27,10 +29,12 @@ export function shownBox(el) {
 
 // Puts a menu or a notice for something at `near` where it shows over the
 // page: in its body, or in the modal dialog, popover or full screen element
-// that holds the editor, as the browser draws all else behind those.
+// that holds the editor, as the browser draws all else behind those. The
+// styles of an editor in a shadow root do not reach out of it.
 export function putOver(el, near) {
-  const home = near.closest(':modal, :fullscreen, :popover-open') ?? el.ownerDocument.body;
-  if (el.parentElement !== home) home.append(el);
+  const tree = treeOf(near);
+  const home = near.closest(':modal, :fullscreen, :popover-open') ?? (tree.host ? tree : tree.body);
+  if (el.parentNode !== home) home.append(el);
 }
 
 // Puts `el`, which is shown and positioned, under `anchor` (a box in window
@@ -78,6 +82,6 @@ export function keepPlaced(el, place, signal) {
   const again = (e) => {
     if (!el.hidden && !(e.target.nodeType === 1 && el.contains(e.target))) place();
   };
-  win.addEventListener('scroll', again, { capture: true, passive: true, signal });
+  onScroll(el, again, signal);
   win.addEventListener('resize', again, { signal });
 }

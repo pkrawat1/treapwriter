@@ -9,6 +9,7 @@ import { ORDERED } from './model.js';
 import { follow, tableHere } from './table-grid.js';
 import { placeBy, putOver } from './place.js';
 import { t } from './phrases.js';
+import { activeBy, onScroll, targetBy } from './tree.js';
 
 export class TableMenu {
   constructor(host) {
@@ -25,7 +26,7 @@ export class TableMenu {
     // Capture, so the editor never sees a click that only closes the menu
     // as a caret move, and Escape closes the menu before anything else.
     doc.addEventListener('mousedown', (e) => {
-      if (!this.el.hidden && !this.el.contains(e.target)) this.close();
+      if (!this.el.hidden && !this.el.contains(targetBy(e, this.el))) this.close();
     }, { capture: true, signal });
     doc.addEventListener('keydown', (e) => this._key(e), { capture: true, signal });
     // The Menu key and Shift+F10 open it at the caret.
@@ -39,9 +40,9 @@ export class TableMenu {
       const box = el.getBoundingClientRect();
       this._show(at, box.left + 8, box.top + 8, true);
     }, { signal });
-    doc.addEventListener('scroll', (e) => {
+    onScroll(page, (e) => {
       if (e.target !== this.el) this.close();
-    }, { capture: true, signal });
+    }, signal);
   }
 
   close(refocus = false) {
@@ -66,9 +67,9 @@ export class TableMenu {
       return;
     }
     // A number being typed keeps the arrows, Enter and Space to itself.
-    if (e.target.nodeName === 'INPUT') return;
+    if (targetBy(e, this.el).nodeName === 'INPUT') return;
     const items = this._items();
-    const at = items.indexOf(this.el.ownerDocument.activeElement);
+    const at = items.indexOf(activeBy(this.el));
     let to = null;
     if (e.key === 'ArrowDown') to = items[(at + 1) % items.length];
     else if (e.key === 'ArrowUp') to = items[(at <= 0 ? items.length : at) - 1];
@@ -204,11 +205,8 @@ export class TableMenu {
   }
 
   _caretInto(view, el, e) {
-    const doc = view.doc;
-    let pos = null;
-    const r = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
-    if (r && el.contains(r.startContainer)) pos = view.domToPos(r.startContainer, r.startOffset);
-    if (pos === null) pos = (el.wgRow?.leaf ? el.wgRow : view._edgeLeafIn(el, false))?.start ?? null;
+    let pos = view._posNear(e.clientX, e.clientY);
+    if (!el.contains(view.posToDom(pos)?.node ?? null)) pos = (el.wgRow?.leaf ? el.wgRow : view._edgeLeafIn(el, false))?.start ?? null;
     if (pos === null) return;
     const head = view.posToDom(view.getSelection().head)?.node ?? null;
     if (!el.contains(head)) view.setSelection(pos);

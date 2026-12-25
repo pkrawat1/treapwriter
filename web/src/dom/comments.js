@@ -17,6 +17,7 @@ import {
 } from './comments-core.js';
 import { MarginCards, orderCards } from './margin-cards.js';
 import { scrollTableTo } from './wide-table.js';
+import { activeBy } from './tree.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 120;
@@ -382,7 +383,7 @@ export class Comments {
     this._syncButton();
     const carried = this._carried;
     this._carried = false;
-    if (!this._noteSelection() || carried || this.panel.contains(this.doc.activeElement)) return;
+    if (!this._noteSelection() || carried || this.panel.contains(activeBy(this.panel))) return;
     const { anchor, head } = this.view.sel;
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
@@ -603,13 +604,13 @@ export class Comments {
     card.sig = sig;
     // All but the form: a reply is being written there while a peer answers
     // or edits the text the comment is on.
-    const { activeElement } = this.doc;
-    const at = [...card.el.querySelectorAll('button')].indexOf(activeElement);
+    const active = activeBy(this.panel);
+    const at = [...card.el.querySelectorAll('button')].indexOf(active);
     while (card.el.firstChild !== card.form) card.el.firstChild.remove();
     card.form.before(...this._cardParts(thread));
     card.el.classList.toggle('wg-resolved', Boolean(thread.resolved));
     card.el.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
-    if (at >= 0 && this.doc.activeElement !== activeElement) card.reply.focus();
+    if (at >= 0 && activeBy(this.panel) !== active) card.reply.focus();
     return card;
   }
 
@@ -677,7 +678,7 @@ export class Comments {
     root.append(form);
     root.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.isComposing) return;
-      this.doc.activeElement?.blur();
+      activeBy(root)?.blur();
       this.view?.focus();
     });
     root.addEventListener('mousedown', (e) => {

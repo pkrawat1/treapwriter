@@ -22,6 +22,7 @@ import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
+import { targetBy, treeOf } from './tree.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 // How close to a scrolling table's edge a drag scrolls it.
@@ -620,7 +621,7 @@ export class CellSelection {
       this._endDrag();
       return;
     }
-    if (this._dragTo(this._cellEl(e.target))) e.preventDefault();
+    if (this._dragTo(this._cellEl(targetBy(e, this.view.root)))) e.preventDefault();
     d.x = e.clientX;
     d.y = e.clientY;
     this._creep();
@@ -655,7 +656,7 @@ export class CellSelection {
     if (table.scrollLeft === before) return;
     const x = Math.max(left + 1, Math.min(right - 1, d.x));
     const y = Math.max(top + 1, Math.min(bottom - 1, d.y));
-    this._dragTo(this._cellEl(doc.elementFromPoint(x, y)));
+    this._dragTo(this._cellEl(treeOf(this.view.root).elementFromPoint(x, y)));
     d.frame = requestAnimationFrame(() => this._creep());
   }
 

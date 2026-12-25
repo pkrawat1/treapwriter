@@ -37,6 +37,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
 import { suggestContext } from './suggest.js';
 import { keepingPage } from './page-attr.js';
+import { activeBy, holds, parentOf, selectionBy, treesAround } from './tree.js';
 
 export { isMac };
 
@@ -222,7 +223,7 @@ export class DomView {
     // The page can have lost its selection while no caret was needed. Asked
     // before the text is editable again, since Firefox then puts a caret of
     // its own at the start.
-    const lost = !on && this.hasFocus() && !this.doc.getSelection()?.rangeCount;
+    const lost = !on && this.hasFocus() && !selectionBy(this.root)?.rangeCount;
     this._applyReadOnly();
     if (lost) this._restoreSelection(true);
     for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
@@ -290,7 +291,7 @@ export class DomView {
   hasFocus() {
     // In a shadow root the document's active element is the element that
     // holds that root, so the tree the text is in is asked.
-    const active = this.root.getRootNode().activeElement ?? this.doc.activeElement;
+    const active = activeBy(this.root);
     return active === this.root || this.root.contains(active);
   }
 
@@ -794,8 +795,8 @@ export class DomView {
     on(this.root, 'load', this._onImageLoad, true);
     on(this.root, 'blur', this._onBlur);
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
-    // Captured at the document, so whichever ancestor scrolls is heard.
-    on(this.doc, 'scroll', this._onScroll, { passive: true, capture: true });
+    // Captured from the top, so whichever ancestor scrolls is heard.
+    for (const tree of treesAround(this.root)) on(tree, 'scroll', this._onScroll, { passive: true, capture: true });
     on(this.doc, 'keydown', (e) => {
       if (e.key === 'Tab') keepFocusOff(this._tables());
     }, true);
@@ -848,7 +849,7 @@ export class DomView {
   _recoverCaret() {
     if (!this._caretLost || this._destroyed) return;
     this._caretLost = false;
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     const last = this._lastDomSel;
     if (!this.hasFocus() || !this.rows[0]?.el.isConnected) return;
     if (ds && last && this._domSelKey(ds).every((v, i) => v === last[i])) return;
@@ -963,10 +964,9 @@ export class DomView {
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there.
   _forLater() {
-    const active = () => this.root.getRootNode().activeElement ?? this.doc.activeElement;
-    const was = active();
+    const was = activeBy(this.root);
     return (edit) => {
-      this._leftAlone = !this.hasFocus() && active() !== was;
+      this._leftAlone = !this.hasFocus() && activeBy(this.root) !== was;
       try {
         edit();
       } finally {
@@ -1175,7 +1175,7 @@ export class DomView {
   // a line does (up to the gap before the next line, which would join them).
   _otherTarget(e) {
     const hint = this._targetRange(e);
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     if (!hint || !ds?.rangeCount) return hint;
     const ends = [this._posFromDom(ds.anchorNode, ds.anchorOffset), this._posFromDom(ds.focusNode, ds.focusOffset)];
     return Math.min(...ends) === hint[0] && Math.max(...ends) === hint[1] ? null : hint;
@@ -1614,7 +1614,7 @@ export class DomView {
     }
     // Arrow keys can leave the DOM caret between two blocks, where composed
     // text would be in none. It goes where typed text would.
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     if (ds?.rangeCount && !(this._leafElFor(ds.anchorNode) && this._leafElFor(ds.focusNode))) this._restoreSelection(true);
     const leaf = this._leafRowAt(this.sel.head);
     // `touched` and `structural` collect what the composition changes
@@ -1711,7 +1711,7 @@ export class DomView {
   _delta(el, text) {
     const now = readLeafText(el, SOFT_BREAK);
     const delta = textDelta(text, now);
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     if (!delta || !ds?.rangeCount || !el.contains(ds.focusNode)) return delta;
     const caret = offsetInLeaf(el, ds.focusNode, ds.focusOffset);
     const end = now.length - (text.length - delta.to);
@@ -1809,7 +1809,7 @@ export class DomView {
       if (!el || !(adoptSel || read.has(el))) return null;
       return { row: el.wgRow, off: offsetInLeaf(el, node, offset) };
     };
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     const focus = ds && ds.rangeCount ? point(ds.focusNode, ds.focusOffset) : null;
     const anchor = focus && adoptSel ? point(ds.anchorNode, ds.anchorOffset) : null;
     const before = { ...this.sel };
@@ -1881,8 +1881,8 @@ export class DomView {
   // the DOM cannot show exactly survives the round trip.
   _syncSelFromDom() {
     this._recoverCaret();
-    const ds = this.doc.getSelection();
-    if (ds && !ds.rangeCount) this._collapseToClick(ds);
+    const ds = selectionBy(this.root);
+    if (ds && !ds.rangeCount) this._collapseToClick();
     if (!ds || !ds.rangeCount || !(this.root.contains(ds.anchorNode) || this.root.contains(ds.focusNode))) return false;
     const key = this._domSelKey(ds);
     const last = this._lastDomSel;
@@ -1904,13 +1904,13 @@ export class DomView {
   // Chrome answers a click inside the selection of a page that is not
   // editable by taking the selection away. It collapses here instead, as it
   // does in an editable one.
-  _collapseToClick(ds) {
+  _collapseToClick() {
     const click = this._click;
     this._click = null;
     if (!this._readOnly || !click || performance.now() - click.at > PRESS_FOCUS_MS) return;
     const pos = this._posNear(click.x, click.y);
     const at = pos === null ? null : this.posToDom(pos);
-    if (at) ds.collapse(at.node, at.offset);
+    if (at) this.doc.getSelection().collapse(at.node, at.offset);
   }
 
   // The position of one end of the DOM selection. In a read-only view the
@@ -1937,7 +1937,7 @@ export class DomView {
   _restoreSelection(force) {
     this._paintAtom();
     if (this.composing) return;
-    const ds = this.doc.getSelection();
+    const ds = selectionBy(this.root);
     if (!ds) return;
     if (!this.hasFocus() && !force) {
       // A render moves the DOM's caret off the text it replaced. Putting it
@@ -1951,9 +1951,9 @@ export class DomView {
     const h = this.posToDom(this.sel.head);
     if (!a || !h) return;
     if (!(ds.anchorNode === a.node && ds.anchorOffset === a.offset && ds.focusNode === h.node && ds.focusOffset === h.offset)) {
-      ds.setBaseAndExtent(a.node, a.offset, h.node, h.offset);
+      this.doc.getSelection().setBaseAndExtent(a.node, a.offset, h.node, h.offset);
     }
-    this._lastDomSel = this._domSelKey(ds);
+    this._lastDomSel = this._domSelKey(selectionBy(this.root));
     this._caretLost = false;
   }
 
@@ -2023,7 +2023,7 @@ export class DomView {
     const { body, documentElement: html } = this.doc;
     const style = (el) => this.doc.defaultView.getComputedStyle(el);
     const out = [];
-    for (let el = this.root; el && el !== html; el = el.parentElement) {
+    for (let el = this.root; el && el !== html; el = parentOf(el)) {
       const { overflowY, position } = style(el);
       // The page takes over the body's overflow while <html> has none.
       const own = el !== body || style(html).overflowY !== 'visible';
@@ -2648,7 +2648,7 @@ export class DomView {
       markMore(e.target);
       this.cells.scrolledAcross();
     }
-    if (e.target !== this.doc && !e.target.contains(this.root)) return;
+    if (!holds(e.target, this.root)) return;
     if (this._heights) this._scheduleWindow();
     this.decorations.moved();
   }

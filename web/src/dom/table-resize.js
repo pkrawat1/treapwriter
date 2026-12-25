@@ -6,6 +6,7 @@
 // not drag: the table always fills the text column.
 import { resizeColumns, columnPercents, follow } from './table-grid.js';
 import { setColumnWidths, runTableEdit } from './table-commands.js';
+import { treeOf } from './tree.js';
 
 const EDGE_PX = 5;
 
@@ -50,7 +51,7 @@ export class ColumnResizer {
   // A merged cell has no border where the columns it spans meet. The handle
   // is as tall as the table and would take the clicks meant for its text.
   _insideCell(table, x, e) {
-    const cell = this.doc.elementsFromPoint(e.clientX, e.clientY).find((el) => el.nodeName === 'TD' && table.contains(el));
+    const cell = treeOf(this.host.page).elementsFromPoint(e.clientX, e.clientY).find((el) => el.nodeName === 'TD' && table.contains(el));
     const box = cell?.getBoundingClientRect();
     return Boolean(box) && x > box.left + EDGE_PX && x < box.right - EDGE_PX;
   }

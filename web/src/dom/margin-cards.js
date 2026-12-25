@@ -2,6 +2,7 @@
 // panel each build their own cards; where a card goes depends on all of
 // them, so that both kinds stand beside their text in the order of the text.
 import { layoutCards, columnShift } from './comments-core.js';
+import { activeBy } from './tree.js';
 
 const columns = new WeakMap();
 
@@ -17,7 +18,7 @@ function topOver({ y, bottom, h }, lo, hi, gap) {
 // Puts `cards` into `panel` in this order, which is the one Tab and a screen
 // reader go by. One that has the focus is not moved, as it would lose it.
 export function orderCards(panel, cards) {
-  const active = panel.ownerDocument.activeElement;
+  const active = activeBy(panel);
   const still = active ? cards.findIndex((c) => c.contains(active)) : -1;
   let after = still < 0 ? null : cards[still];
   for (let i = (still < 0 ? cards.length : still) - 1; i >= 0; i--) {

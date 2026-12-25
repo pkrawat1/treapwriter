@@ -2,6 +2,7 @@
 // page's body or the dialog around the button, where nothing can clip it.
 
 import { keepPlaced, placeBy, putOver } from './place.js';
+import { activeBy, targetBy } from './tree.js';
 
 // `items` are { label, run, enabled } or null for a line between them, where
 // `enabled()` is asked each time the menu opens. `done()` runs after a choice
@@ -46,7 +47,7 @@ export function popupMenu(button, items, { label, className = '', done = () => {
     menu.hidden = false;
     // A narrow window puts the button itself away and presses it from another
     // menu, which leaves the focus on the button that opened that one.
-    by = button.getClientRects().length ? button : doc.activeElement;
+    by = button.getClientRects().length ? button : activeBy(button);
     place();
     button.setAttribute('aria-expanded', 'true');
     // With nothing to choose the menu still takes the keys, Escape above all.
@@ -70,7 +71,7 @@ export function popupMenu(button, items, { label, className = '', done = () => {
   button.addEventListener('click', () => (menu.hidden ? open() : close(true)), { signal });
   menu.addEventListener('keydown', (e) => {
     const list = enabled();
-    const i = list.indexOf(doc.activeElement);
+    const i = list.indexOf(activeBy(menu));
     if (e.key === 'Escape') {
       e.preventDefault();
       close(true);
@@ -86,7 +87,9 @@ export function popupMenu(button, items, { label, className = '', done = () => {
     }
   });
   doc.addEventListener('mousedown', (e) => {
-    if (!menu.hidden && !menu.contains(e.target) && !button.contains(e.target)) close(false);
+    if (menu.hidden) return;
+    const at = targetBy(e, button);
+    if (!menu.contains(at) && !button.contains(at)) close(false);
   }, { signal });
 
   return {

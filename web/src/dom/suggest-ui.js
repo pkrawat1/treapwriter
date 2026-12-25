@@ -22,6 +22,7 @@ import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { gridOfEntry, slotsOf } from './suggest-tables.js';
 import { authorColor, givenName, isImported } from '../colors.js';
 import { SOFT_BREAK } from './model.js';
+import { activeBy } from './tree.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 96;
@@ -676,7 +677,7 @@ export class Suggestions {
       this.view?.focus();
     });
     // A peer who types on in it must not take the keyboard off its buttons.
-    const at = card?.el.contains(doc.activeElement) ? [...card.el.querySelectorAll('button')].indexOf(doc.activeElement) : -1;
+    const at = card?.el.contains(activeBy(card.el)) ? [...card.el.querySelectorAll('button')].indexOf(doc.activeElement) : -1;
     card?.el.replaceWith?.(root);
     root.querySelectorAll('button')[at]?.focus();
     card = { el: root, sig };

@@ -50,6 +50,8 @@ It returns `{ view, editor, ui, getJSON, setJSON, getHTML, setHTML, setReadOnly,
 
 The colours follow the `color-scheme` of the page around the editor. `data-theme="light"` or `"dark"` on the root element picks one.
 
+In a shadow root the page's styles do not reach the editor, so link `wordgard.css` in there. Set colours of your own on the element that holds the root: the sheet sets them anew for what is inside, over what the page around it gives.
+
 `web/index.d.ts` has the types of all of this.
 
 ### Changes

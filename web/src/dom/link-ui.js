@@ -8,6 +8,7 @@ import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
 import { overRanges } from './commands.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
+import { activeBy } from './tree.js';
 
 export class LinkUi {
   constructor(host) {
@@ -206,7 +207,7 @@ export class LinkUi {
   // Whether something other than the text and the popover has the focus.
   _elsewhere() {
     const { doc, root } = this.view;
-    const at = doc.activeElement;
+    const at = activeBy(root, this.el);
     return Boolean(at) && at !== doc.body && !root.contains(at) && !this.el.contains(at);
   }
 

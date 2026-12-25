@@ -17,6 +17,7 @@ import {
   compileQuery, Snapshot, searchGen, replacementAt, replaceRange, replaceMatches, lowerBound, needsTrial,
 } from './find-core.js';
 import { Trial } from './find-trial.js';
+import { activeBy, targetBy, treeOf } from './tree.js';
 
 const BIG_DOC_LEN = 2000000;
 const MAX_PAINTED = 5000;
@@ -91,7 +92,6 @@ export class FindBar {
     this._unrevealed = false;
     this._hooks = [];
     this._layer = null;
-    ensureStyle(this.doc, 'wg-find-style', STYLE);
     this._build(container);
     this._onKeyDown = this._onKeyDown.bind(this);
     this.doc.addEventListener('keydown', this._onKeyDown, true);
@@ -248,6 +248,7 @@ export class FindBar {
   open({ replace } = {}) {
     if (!this.view) return;
     if (this.view.readOnly) replace = undefined;
+    ensureStyle(treeOf(this.el), 'wg-find-style', STYLE);
     const wasOpen = this.isOpen;
     this.isOpen = true;
     this.el.hidden = false;
@@ -316,13 +317,14 @@ export class FindBar {
   // --- keys
 
   _handles(e) {
-    const t = e.target;
+    const t = targetBy(e, this.el);
     if (this.scope === document) return true;
     return this.el.contains(t) || this.scope.contains(t) || t === this.doc.body;
   }
 
   _onKeyDown(e) {
     if (!this.view || !this._handles(e)) return;
+    const at = targetBy(e, this.el);
     const combos = keyCombos(e);
     const is = (name) => combos.includes(name);
     if (is('Mod-f')) {
@@ -336,16 +338,16 @@ export class FindBar {
     } else if (this.isOpen && (is('Mod-g') || is('Mod-Shift-g') || e.key === 'F3')) {
       e.preventDefault();
       this.step(e.shiftKey ? -1 : 1);
-    } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(e.target) || this.view.root.contains(e.target))) {
+    } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(at) || this.view.root.contains(at))) {
       e.preventDefault();
       this.close();
-    } else if (this.isOpen && this.el.contains(e.target)) {
-      this._onBarKey(e);
+    } else if (this.isOpen && this.el.contains(at)) {
+      this._onBarKey(e, at);
     }
   }
 
-  _onBarKey(e) {
-    const inFind = e.target === this.input;
+  _onBarKey(e, at) {
+    const inFind = at === this.input;
     if (e.altKey && !e.metaKey && !e.ctrlKey) {
       const opt = { KeyC: 'matchCase', KeyW: 'wholeWord', KeyR: 'regex' }[e.code];
       if (opt) {
@@ -355,7 +357,7 @@ export class FindBar {
     } else if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       if (inFind) this.step(e.shiftKey ? -1 : 1);
-      else if (e.target === this.replaceInput) this.replaceCurrent();
+      else if (at === this.replaceInput) this.replaceCurrent();
     } else if (inFind && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
       this.step(e.key === 'ArrowDown' ? 1 : -1);
@@ -540,7 +542,7 @@ export class FindBar {
       return false;
     }
     const text = replacementAt(snap, this._compiled, s, this.replaceInput.value);
-    const focused = this.doc.activeElement;
+    const focused = activeBy(this.el);
     view.command((ctx) => {
       this._origin = replaceRange(ctx, s, e, text, snap);
       return { anchor: this._origin, head: this._origin };
@@ -563,7 +565,7 @@ export class FindBar {
     const res = drain(searchGen(new Snapshot(view.editor, struckRanges(view.editor, struck)), compiled, { limit: Infinity, template }));
     const n = res.starts.length;
     if (!n) return 0;
-    const focused = this.doc.activeElement;
+    const focused = activeBy(this.el);
     view.command((ctx, from, to, sel) => replaceMatches(ctx, res, template, sel), 'replace');
     this.stats.lastReplaceMs = performance.now() - t0;
     this.stats.lastReplaceCount = n;

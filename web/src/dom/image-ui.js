@@ -18,6 +18,7 @@ import { keepPlaced, placeBy, putOver } from './place.js';
 import { Toast } from './toast.js';
 import { clipToTable } from './wide-table.js';
 import { t } from './phrases.js';
+import { activeBy, onScroll } from './tree.js';
 
 const MIN_WIDTH = 40;
 const WIDTHS = [25, 50, 75, 100];
@@ -74,7 +75,7 @@ class ImageUi {
     root.addEventListener('wg-upload-failed', (e) => this.notify(t('image.uploadFailed', e.detail.name || t('image.unnamed'))), { signal });
     // An image has its size only once it is loaded, and load does not bubble.
     root.addEventListener('load', () => this._place(), { signal, capture: true });
-    this.doc.addEventListener('scroll', () => this._place(), { signal, capture: true, passive: true });
+    onScroll(root, () => this._place(), signal);
     keepPlaced(this.form, () => this._placeForm(), signal);
     this._sizes = new ResizeObserver(() => this._place());
     this._sizes.observe(root);
@@ -238,9 +239,9 @@ class ImageUi {
       // it waits until the focus is where it was going.
       setTimeout(() => {
         if (this._abort.signal.aborted) return;
-        const at = this.doc.activeElement;
+        const at = activeBy(this.pop);
         this._commitAlt(target, value);
-        if (at && at !== this.doc.activeElement && at !== this.doc.body) at.focus({ preventScroll: true });
+        if (at && at !== activeBy(this.pop) && at !== this.doc.body) at.focus({ preventScroll: true });
       });
     });
   }
@@ -278,7 +279,7 @@ class ImageUi {
       this.target = null;
       return;
     }
-    const typing = this.doc.activeElement === this.altInput;
+    const typing = activeBy(this.pop) === this.altInput;
     this.target = { pos: from + 2, seq: view.editor.changeSeq() };
     this.pop.hidden = false;
     this.handle.hidden = false;

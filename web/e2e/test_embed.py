@@ -513,7 +513,7 @@ def every_rule_of_the_stylesheet_is_for_the_editor(ed):
         for (const r of rules) {
           if (r.styleSheet) walk(r.styleSheet.cssRules);
           else if (r instanceof CSSPageRule) r.selectorText.includes('wg-') || bad.push('@page');
-          else if (r.selectorText) bad.push(...r.selectorText.split(/,(?![^(]*\\))/).filter((s) => !/\\.wg-|^ *:root/.test(s)));
+          else if (r.selectorText) bad.push(...r.selectorText.split(/,(?![^(]*\\))/).filter((s) => !/\\.wg-|^ *:(root|host)/.test(s)));
           else if (r.cssRules && !(r instanceof CSSKeyframesRule)) walk(r.cssRules);
         }
       };

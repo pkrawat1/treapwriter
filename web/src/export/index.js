@@ -12,6 +12,7 @@ import { documentIR, documentPage, importFileToIR, importIR, IMPORT_EXTENSIONS, 
 import { FileError } from './docx-import.js';
 import { givenName, isImported } from '../colors.js';
 import { PrintPrep } from './print.js';
+import { putOver } from '../dom/place.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { t } from '../dom/phrases.js';
 
@@ -158,9 +159,10 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
   toast.className = 'wg-toast';
   toast.setAttribute('role', 'status');
   toast.hidden = true;
-  document.body.appendChild(toast);
+  putOver(toast, button);
   let toastTimer = 0;
   function notify(message, ms = 5000) {
+    putOver(toast, button);
     toast.textContent = message;
     toast.hidden = false;
     clearTimeout(toastTimer);
