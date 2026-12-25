@@ -263,7 +263,7 @@ class DragMove {
     const { index, editor } = view;
     // Read now, since a peer may have edited it since the drag began.
     const suggesting = view._suggesting;
-    let ir = rangeToClipIR(index, from, to, { keepSuggestions: suggesting });
+    let ir = rangeToClipIR(index, from, to, { keepSuggestions: suggesting, clipCells: !copy });
     if (suggesting) ir = withoutStruck(ir);
     if (pastesAsPlain(index, at.pos)) ir = plainTextToIR(irToText(ir));
     if (!ir.length) return;

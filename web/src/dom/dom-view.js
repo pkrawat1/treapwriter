@@ -1549,15 +1549,17 @@ export class DomView {
     this._syncSelFromDom();
     const { from, to } = this._range();
     if (from === to) return false;
-    const ir = this._fillTransfer(e.clipboardData, from, to);
-    if (cut) this.cutComments.remember(withComments(() => readCopy(() => rangeToClipIR(this.index, from, to))), irToClipboardHtml(ir));
+    // The text of cells a cut does not reach stays where it is.
+    const opts = { clipCells: cut };
+    const ir = this._fillTransfer(e.clipboardData, from, to, opts);
+    if (cut) this.cutComments.remember(withComments(() => readCopy(() => rangeToClipIR(this.index, from, to, opts))), irToClipboardHtml(ir));
     e.preventDefault();
     return true;
   }
 
   // Writes [from, to) as HTML and plain text, and returns its IR.
-  _fillTransfer(dt, from, to) {
-    const ir = readCopy(() => rangeToClipIR(this.index, from, to));
+  _fillTransfer(dt, from, to, opts = {}) {
+    const ir = readCopy(() => rangeToClipIR(this.index, from, to, opts));
     dt.setData('text/html', irToClipboardHtml(ir));
     dt.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
     return ir;

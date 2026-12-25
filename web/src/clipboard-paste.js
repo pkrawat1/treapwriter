@@ -89,8 +89,9 @@ function tableEntries(index, tableIdx) {
   const count = editor.blockCount();
   const depth = editor.blocks(tableIdx, tableIdx + 1)[0].depth;
   let end = tableIdx + 1;
-  for (;;) {
-    const chunk = editor.blocks(end, Math.min(count, end + 256));
+  // Most tables are small, and a document can have a great many.
+  for (let step = 32; ; step *= 2) {
+    const chunk = editor.blocks(end, Math.min(count, end + step));
     const stop = chunk.findIndex((e) => e.depth <= depth);
     if (stop >= 0) {
       end += stop;
@@ -133,14 +134,16 @@ function htmlLayout(rows) {
   return out;
 }
 
-// The table at `tableIdx` as IR, with the table row each leaf is in.
-function readTable(index, tableIdx) {
+// The table at `tableIdx` as IR, with the table row each leaf is in. `range`
+// leaves out the text that is not in it.
+function readTable(index, tableIdx, range = null) {
   const { rows, end } = tableEntries(index, tableIdx);
   const rowOf = new Map();
   const { trs } = tableCells(rows, 0);
   const grid = trs.map((tr, r) => tr.cells.map((c) => {
     for (const leaf of c.leaves) rowOf.set(leaf.idx, r);
-    const cell = { blocks: c.leaves.map((leaf) => leafBlock(leaf, leaf.attrs)) };
+    const leaves = range ? c.leaves.filter((leaf) => endOf(leaf) >= range.from && leaf.start <= range.to) : c.leaves;
+    const cell = { blocks: leaves.map((leaf) => leafBlock(leaf, leaf.attrs, ...(range ? [Math.max(0, range.from - leaf.start), Math.min(leaf.len, range.to - leaf.start)] : []))) };
     const span = cleanBlockAttrs(c.row?.attrs, ['colspan', 'rowspan']);
     if (span) cell.attrs = span;
     if (suggestions) withSuggestions(cell, c.row?.attrs);
@@ -238,8 +241,8 @@ function wholeRows(rows, top, bottom) {
 function tableIdxOf(index, row) {
   const editor = index.editor;
   let hi = row.idx;
-  while (hi > 0) {
-    const lo = Math.max(0, hi - 256);
+  for (let step = 8; hi > 0; step *= 4) {
+    const lo = Math.max(0, hi - step);
     const entries = editor.blocks(lo, hi);
     for (let i = entries.length - 1; i >= 0; i--) {
       if (entries[i].depth === 0) return entries[i].kind === TABLE ? lo + i : -1;
@@ -257,6 +260,8 @@ function tableIdxOf(index, row) {
 // `keepIndent` is for a reader that wants the document as it is, and
 // `keepSuggestions` for one that can say what is suggested: runs then keep
 // their `ins` and `del`, and blocks and tables come with a `sug` of theirs.
+// `clipCells` is for a move: the cells of those rows that are not in the range
+// come empty, as their text stays where it is.
 export function rangeToClipIR(index, from, to, opts = {}) {
   const was = suggestions;
   suggestions = opts.keepSuggestions ?? was;
@@ -359,7 +364,7 @@ export function withComments(read) {
   }
 }
 
-function readRange(index, from, to, { keepIndent = false } = {}) {
+function readRange(index, from, to, { keepIndent = false, clipCells = false } = {}) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
   const editor = index.editor;
@@ -387,7 +392,7 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
     if (r.depth > 0 && !oneCell) {
       const tableIdx = tableIdxOf(index, r);
       if (tableIdx >= 0) {
-        const { block, rowOf, end } = readTable(index, tableIdx);
+        const { block, rowOf, end } = readTable(index, tableIdx, clipCells ? { from, to } : null);
         const first = rowOf.get(r.idx) ?? 0;
         let lastRow = first;
         while (k + 1 < leaves.length && leaves[k + 1].idx < end) {
