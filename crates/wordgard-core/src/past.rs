@@ -385,7 +385,14 @@ impl<'a> Standing<'a> {
     }
 
     fn stood(&self, id: StepId, before: usize) -> bool {
-        self.last(id, before).map_or(true, |p| p.stands())
+        self.last(id, before).map_or_else(|| self.stood_at_first(id), |p| p.stands())
+    }
+
+    /// Whether it stood ahead of all undos and redos of it that are known. If the
+    /// first is a redo, the undo ahead of that is forgotten.
+    fn stood_at_first(&self, id: StepId) -> bool {
+        let role = self.past.presses.first(id).or(self.next.filter(|r| r.of().is_some_and(|of| of.covers(id))));
+        !matches!(role.map(|r| &**r), Some(Role::Redo(_)))
     }
 
     /// See [`Own::settled`].
@@ -500,8 +507,11 @@ impl<'a> Passed<'a> {
 
     /// Whether all of it stood ahead of event `at`, or is settled.
     fn all_stood(&mut self, at: usize, standing: &Standing) -> bool {
-        // One that was not undone yet stood, from its start on.
-        let ask = |id| standing.last(id, at).map(|p| (p.from, !p.stands()));
+        // How it was at first it was from its start on.
+        let ask = |id| match standing.last(id, at) {
+            Some(p) => Some((Some(p.from), !p.stands())),
+            None => (!standing.stood_at_first(id)).then_some((None, true)),
+        };
         self.fallen.turn(at, ask);
         for id in self.new.drain(..) {
             if let Some(now) = ask(id) {
@@ -571,7 +581,7 @@ impl Dispute {
                 return None;
             }
             let last = standing.last(id, at);
-            let stood = last.as_ref().map_or(true, Pressed::stands);
+            let stood = last.as_ref().map_or_else(|| standing.stood_at_first(id), Pressed::stands);
             let so = match (undo, made_by) {
                 (true, _) => !stood,
                 // Others' undos had done its work, so the walk passed it by.
@@ -582,7 +592,7 @@ impl Dispute {
                 }
                 (false, None) => false,
             };
-            Some((last.map_or(place, |p| p.from.max(place)), so))
+            Some((Some(last.map_or(place, |p| p.from.max(place))), so))
         };
         let (since, heard) = (made_by.is_some(), made_by.map_or(0, |p| p.changes));
         let goes_on = self.here == Some(now) && self.since == since && self.read <= at;

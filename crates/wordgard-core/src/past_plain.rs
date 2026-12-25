@@ -70,7 +70,12 @@ impl<'a> Standing<'a> {
     }
 
     fn stood(&self, id: StepId, before: usize) -> bool {
-        !matches!(self.last(id, before).map(|r| &**r), Some(Role::Undo(_)))
+        let covers = |t: &&Toggle| t.role.of().is_some_and(|of| of.covers(id));
+        match self.last(id, before) {
+            Some(role) => !matches!(**role, Role::Undo(_)),
+            // Ahead of a redo it was undone, if that is known or not.
+            None => !matches!(self.toggles.iter().find(covers).map(|t| &**t.role), Some(Role::Redo(_))),
+        }
     }
 
     /// See [`Own::settled`].

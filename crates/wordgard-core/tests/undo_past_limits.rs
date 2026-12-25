@@ -176,3 +176,47 @@ fn deletes_that_touch_are_undone_after_a_megabyte_came_and_went() {
         }
     });
 }
+
+/// By then the undo is forgotten and only the redo is known. The time ahead of
+/// that seemed to be one when the edit stood, and the page was put back to it.
+#[test]
+fn an_edit_undone_before_thousands_of_others_is_redone() {
+    type Act = fn(&mut Editor, usize);
+    let acts: [(&str, Act); 5] = [
+        ("a merge of two cells", |e, table| drop(e.table_merge_cells(table, 0, 0, 0, 1, A, 1e5))),
+        ("a new line", |e, _| drop(e.apply_edit(2, 2, "\n", A, 1e5, None))),
+        ("two lines made one", |e, _| drop(e.apply_edit(4, 6, "", A, 1e5, None))),
+        ("bold", |e, _| drop(e.toggle_mark(1, 4, Marks::BOLD, true, A, 1e5))),
+        ("a heading", |e, _| e.set_block_kind(1, 1, 1, A, 1e5)),
+    ];
+    for (what, act) in acts {
+        let (mut a, mut b, mut server) = (Editor::new(), Editor::new(), CollabServer::new());
+        a.load("one\ntwo\n#far away", 7);
+        b.load("one\ntwo\n#far away", 7);
+        let table = units("(one)(two)");
+        a.insert_table(table, 2, 2, A, 0.0);
+        a.clear_history();
+        act(&mut a, table);
+        // Of the lines ahead of the one that is typed in.
+        let above = |e: &Editor| look(e).swap_remove(0);
+        let made = above(&a);
+        sync(&mut a, &mut server);
+        a.undo();
+        sync(&mut a, &mut server);
+        sync(&mut b, &mut server);
+        for i in 0..4200 {
+            let end = b.len() - 1;
+            b.apply_edit(end, end, "x", B, 2e5 + i as f64 * 1e4, None);
+            if i % 40 == 0 {
+                sync(&mut b, &mut server);
+            }
+        }
+        sync(&mut b, &mut server);
+        sync(&mut a, &mut server);
+        a.redo();
+        assert_eq!(above(&a), made, "{what}");
+        a.undo();
+        a.redo();
+        assert_eq!(above(&a), made, "{what} once more");
+    }
+}

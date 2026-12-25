@@ -141,6 +141,15 @@ impl Presses {
         }
     }
 
+    /// The first undo or redo of step `id` that is known.
+    pub fn first(&self, id: StepId) -> Option<&Arc<Role>> {
+        if let Some(list) = self.over.get(&id) {
+            return list.front().map(|number| &self.all[number - self.gone].role);
+        }
+        let mut all = self.all.iter().inspect(|_| count(1));
+        all.find(|p| p.covers(id)).map(|p| &p.role)
+    }
+
     /// The last undo or redo of step `id` that began ahead of the event at
     /// `before`. `known` tells whether an edit of it is known.
     pub fn last(&self, id: StepId, before: usize, known: impl FnOnce() -> bool) -> Option<&Press> {
@@ -174,15 +183,16 @@ impl<T: Ord> Default for Watch<T> {
 }
 
 impl<T: Copy + Ord> Watch<T> {
-    /// `thing` is so or not, ahead of all events behind the place `until`.
-    pub fn put(&mut self, thing: T, (until, so): (usize, bool)) {
+    /// `thing` is so or not, ahead of all events behind the place `until`, or of
+    /// all there are.
+    pub fn put(&mut self, thing: T, (until, so): (Option<usize>, bool)) {
         self.held += usize::from(so);
-        self.due.push((until, thing, so));
+        self.due.extend(until.map(|until| (until, thing, so)));
     }
 
     /// Going back has come to ahead of event `at`. `ask` tells how a thing is
     /// there and until where, `None` if that does not matter any more.
-    pub fn turn(&mut self, at: usize, ask: impl Fn(T) -> Option<(usize, bool)>) {
+    pub fn turn(&mut self, at: usize, ask: impl Fn(T) -> Option<(Option<usize>, bool)>) {
         while self.due.peek().is_some_and(|d| d.0 >= at) {
             let Some((_, thing, so)) = self.due.pop() else { return };
             self.held -= usize::from(so);
