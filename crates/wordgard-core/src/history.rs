@@ -798,10 +798,11 @@ impl History {
     }
 
     /// The edit that the last undo took back, if the redo of that is next, or
-    /// that the last redo made again.
+    /// that the last redo made again, if nothing in an open group came after it.
     pub fn top_edit(&self, replayed: Replayed) -> Option<&Edit> {
         let stack = match replayed {
             Replayed::Undo => &self.redo,
+            Replayed::Redo if self.pending.as_ref().is_some_and(|p| !p.is_empty()) => return None,
             Replayed::Redo => &self.undo,
         };
         stack.last().map(|g| &g.of)

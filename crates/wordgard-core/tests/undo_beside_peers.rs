@@ -922,3 +922,34 @@ fn an_undone_row_takes_along_what_the_user_wrote_in_it() {
     n.settle();
     assert_eq!(dump(&n.b), before);
 }
+
+/// What a peer does can leave a redo that is not sent yet with something to put
+/// right. An edit in an open undo group was made in between, so that cannot join
+/// the entry of the redo: the undo of it would change another place than it says,
+/// and the peers refuse such a batch.
+#[test]
+fn a_redo_that_a_peer_changes_stays_below_the_open_group() {
+    let mut n = Pair::with_table(2, 3, &["U", "V", "W", "X", "Y", "Z"]);
+    let (t, open) = (n.tick(), opens(&n.a, TABLE)[0]);
+    n.a.table_insert_row(open, 1, true, A, t);
+    sync(&mut n.a, &mut n.server);
+    let t = n.tick();
+    n.b.table_delete_row(open, 0, B, t);
+    n.a.undo();
+    n.settle();
+    let before = dump(&n.a);
+    n.a.redo();
+    n.a.begin_undo_group();
+    let t = n.tick();
+    delete(&mut n.a, "t", A, t);
+    let t = n.tick();
+    n.b.table_delete_column(open, 0, B, t);
+    n.settle_b_first();
+    n.a.undo();
+    n.settle();
+    assert!(dump(&n.a).ends_with("(0:aft)"), "{}", dump(&n.a));
+    n.a.undo();
+    n.a.end_undo_group();
+    n.settle();
+    assert_eq!(dump(&n.b), before.replace("(13:(0:X))", ""));
+}
