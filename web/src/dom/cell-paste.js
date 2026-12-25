@@ -5,7 +5,7 @@
 // whole thing is one undo step, and undo brings the cell selection back.
 import { cellContent, cellAtSlot, tableHere, cellHolding } from './table-grid.js';
 import { canMerge, splitCell } from './table-commands.js';
-import { growTable } from './suggest-tables.js';
+import { growTable, tableParts } from './suggest-tables.js';
 import { deleteRange } from './commands.js';
 import { pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { withUndoGroup } from '../undo-group.js';
@@ -66,6 +66,13 @@ const lastCol = (c) => c.col + c.colspan - 1;
 function splitTouching(ctx, grid, rect) {
   if (!canMerge(ctx.editor)) return grid;
   let g = grid;
+  const { table, rows, cells } = tableParts(ctx.editor, grid);
+  // Without suggestions about rows or columns nothing tells the new cells
+  // apart, and all go in one call. Each takes a read of the whole table.
+  if (![table, ...rows, ...cells].some(({ attrs }) => attrs.ins || attrs.del) && !ctx.suggest) {
+    const split = ctx.editor.tableSplitCells(grid.open, rect.top, rect.left, rect.bottom, rect.right, ctx.author, ctx.now());
+    return split ? ctx.editor.tableAt(grid.open) : grid;
+  }
   for (;;) {
     const c = g.cells.find((x) => (x.rowspan > 1 || x.colspan > 1)
       && x.row <= rect.bottom && lastRow(x) >= rect.top && x.col <= rect.right && lastCol(x) >= rect.left);
@@ -78,7 +85,8 @@ function splitTouching(ctx, grid, rect) {
 // repeat meets the edge of `rect`. In suggest mode they stay apart, as
 // rejecting the pasted text would not take a merge back.
 function mergeSpans(ctx, open, rect, clip, height, width) {
-  if (!canMerge(ctx.editor) || ctx.suggest) return;
+  if (!canMerge(ctx.editor) || ctx.suggest || !clip.spans.length) return;
+  const rects = [];
   for (let top = rect.top; top <= rect.bottom; top += height) {
     for (let left = rect.left; left <= rect.right; left += width) {
       for (const s of clip.spans) {
@@ -86,10 +94,11 @@ function mergeSpans(ctx, open, rect, clip, height, width) {
         const bottom = Math.min(r + s.rowspan, top + height, rect.bottom + 1) - 1;
         const right = Math.min(c + s.colspan, left + width, rect.right + 1) - 1;
         if (bottom < r || right < c || (bottom === r && right === c)) continue;
-        ctx.editor.tableMergeCells(open, r, c, bottom, right, ctx.author, ctx.now());
+        rects.push(r, c, bottom, right);
       }
     }
   }
+  ctx.editor.tableMergeRects(open, new Uint32Array(rects), ctx.author, ctx.now());
 }
 
 function writeCell(ctx, cell, blocks, fromTable) {

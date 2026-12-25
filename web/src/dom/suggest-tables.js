@@ -136,7 +136,7 @@ export function setHeaderRow(ctx, grid, on) {
 export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
   const { editor } = ctx;
   const parts = tableParts(editor, grid);
-  const plain = (what, at) => nativeTableOp(editor, what, grid.open, at, cross, ctx.author, ctx.now());
+  const plain = (what, at, n = 1) => nativeTableOp(editor, what, grid.open, at, cross, ctx.author, ctx.now(), n);
   // Everything in a table the author suggested adding is part of that.
   const inOwn = own(ctx, parts.table.attrs, 'ins');
   const count = op.endsWith('Col') ? grid.width : grid.rows.length;
@@ -178,9 +178,15 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
     return strikeLines(ctx, from, to, pos, {
       mine: (r) => inOwn || own(ctx, parts.rows[r].attrs, 'ins'),
       strike: (r) => !parseSuggestion(parts.rows[r].attrs.del) && setPart(ctx, parts.rows[r], 'del', V),
-      remove: (r) => {
-        dropOnlyThere(ctx, grid.open, r);
-        return plain(op, r);
+      remove: (r, last) => {
+        // Only a row with a suggested column's cell can be the last to have one.
+        const marked = parts.cells.some((c) => c.attrs.ins);
+        for (; marked && last > r; last--) {
+          dropOnlyThere(ctx, grid.open, last);
+          plain(op, last);
+        }
+        if (marked) dropOnlyThere(ctx, grid.open, r);
+        return plain(op, r, last - r + 1);
       },
     });
   }
@@ -193,7 +199,11 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
       || own(ctx, cell.attrs, 'ins') || own(ctx, parts.rows[cell.row].attrs, 'ins'))),
     strike: (c) => parts.cells.filter((cell) => cell.col === c && within(cell, from, to) && !parseSuggestion(cell.attrs.del))
       .map((cell) => setPart(ctx, cell, 'del', V)).some(Boolean),
-    remove: (c) => plain(op, c),
+    remove: (first, last) => {
+      let caret = null;
+      for (let c = last; c >= first; c--) caret = plain(op, c);
+      return caret;
+    },
   });
   if (res) return res;
   // A column that merged cells go through all the way has no cell to strike.
@@ -205,16 +215,18 @@ export function suggestTableChange(ctx, op, grid, pos, from, to, cross) {
 }
 
 // Takes lines from..to of a table that are `mine` out and strikes the others,
-// which moves nothing and so comes first.
+// which moves nothing and so comes first. `remove` gets lines that are next to
+// each other in one call.
 function strikeLines(ctx, from, to, pos, { mine, strike, remove }) {
   const out = [];
   let struck = false;
   for (let k = from; k <= to; k++) {
-    if (mine(k)) out.push(k);
-    else struck = strike(k) || struck;
+    if (!mine(k)) struck = strike(k) || struck;
+    else if (out.at(-1)?.[1] === k - 1) out.at(-1)[1] = k;
+    else out.push([k, k]);
   }
   let caret = null;
-  for (const k of out.reverse()) caret = remove(k);
+  for (const [first, last] of out.reverse()) caret = remove(first, last);
   if (caret !== null) return { caret };
   return struck ? { caret: pos, keep: true } : null;
 }
@@ -227,9 +239,12 @@ export function growTable(ctx, grid, rows, cols) {
   const [height, { width, open }, [{ pos }]] = [grid.rows.length, grid, grid.cells];
   if (rows <= height && cols <= width) return grid;
   const old = tableParts(editor, grid);
-  for (let r = height; r < rows; r++) editor.tableInsertRow(pos, r - 1, true, author, ctx.now());
-  if (rows > height) carryColumns(ctx, open, height, rows - 1);
+  // A column takes a change in each row, so they go in while the rows are few.
   for (let c = width; c < cols; c++) editor.tableInsertColumn(pos, c - 1, true, author, ctx.now());
+  if (rows > height) {
+    editor.tableInsertRows(pos, height - 1, true, rows - height, author, ctx.now());
+    carryColumns(ctx, open, height, rows - 1);
+  }
   const now = editor.tableAt(open);
   if (ctx.suggest && !own(ctx, old.table.attrs, 'ins')) {
     const made = tableParts(editor, now);
@@ -398,8 +413,10 @@ export function resolveTable(ctx, open, hit, accept) {
   // Last first, so what was read of the rows before stays true.
   for (let r = rows.length - 1; r >= 0; r--) {
     if (hitOp(rows[r], goes)) {
+      const last = r;
       if (marked.has(r)) dropOnlyThere(ctx, open, r);
-      editor.tableDeleteRow(open, r, author, ctx.now());
+      else while (r > 0 && !marked.has(r - 1) && hitOp(rows[r - 1], goes)) r--;
+      editor.tableDeleteRows(open, r, last, author, ctx.now());
     } else if (hitOp(rows[r], stays)) setPart(ctx, left.rows[r], stays, null);
   }
 }

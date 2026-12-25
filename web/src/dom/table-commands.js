@@ -2,7 +2,7 @@
 // share. Each takes the view's command context ({ editor, index, author,
 // now }) so node tests can run them on either backend without a DOM, and
 // returns where the caret goes, or null when nothing changed.
-import { cellContent, cellsInRect, cellAtSlot } from './table-grid.js';
+import { cellContents, cellsInRect, cellAtSlot } from './table-grid.js';
 import { deleteRange } from './commands.js';
 import { nativeTableOp } from '../table-native.js';
 import { withUndoGroup } from '../undo-group.js';
@@ -27,7 +27,8 @@ export function changeTable(ctx, op, pos, from, to = from, cross = 0) {
     // Last first, so the indexes still to go stay put. The table's open
     // position survives every delete but the one that takes the table.
     let caret = null;
-    for (let k = to; k >= from; k--) caret = nativeTableOp(editor, op, from === to ? pos : grid.open, k, cross, ctx.author, ctx.now());
+    if (op === 'deleteRow') caret = nativeTableOp(editor, op, from === to ? pos : grid.open, from, cross, ctx.author, ctx.now(), to - from + 1);
+    else for (let k = to; k >= from; k--) caret = nativeTableOp(editor, op, from === to ? pos : grid.open, k, cross, ctx.author, ctx.now());
     if (op === 'insertRow') carryColumns(ctx, grid.open, Math.min(from, grid.rows.length));
     return { caret };
   });
@@ -37,7 +38,7 @@ export function changeTable(ctx, op, pos, from, to = from, cross = 0) {
 // earlier ranges stay put. A cell keeps one empty paragraph, as after
 // selecting its text and deleting it.
 export function clearCells(ctx, cells) {
-  const ranges = cells.map((c) => cellContent(ctx.index, c)).filter((r) => r.to > r.from);
+  const ranges = cellContents(ctx.index, cells).filter((r) => r.to > r.from);
   if (!ranges.length) return null;
   ranges.sort((a, b) => b.from - a.from);
   withUndoGroup(ctx.editor, () => {

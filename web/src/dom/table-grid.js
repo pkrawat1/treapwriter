@@ -91,8 +91,10 @@ export function cellContent(index, cell) {
   const depth = head ? head.depth : 0;
   let first = null;
   let last = null;
-  for (let at = cell.index + 1; at < count;) {
-    const rows = index.rowsBetween(at, Math.min(count, at + 32));
+  // Most cells hold one block, and a paste reads each cell it fills.
+  let step = 2;
+  for (let at = cell.index + 1; at < count; step = 32) {
+    const rows = index.rowsBetween(at, Math.min(count, at + step));
     let done = false;
     for (const r of rows) {
       if (r.depth <= depth) {
@@ -104,11 +106,35 @@ export function cellContent(index, cell) {
         last = r;
       }
     }
-    if (done || !rows.length) break;
-    at += rows.length;
+    if (done) break;
+    at += step;
   }
   if (!first) return { from: cell.pos, to: cell.pos };
   return { from: first.start, to: last.start + last.len };
+}
+
+// cellContent of each of `cells`, read together: the toolbar asks for all of a
+// selection after every change of it, which can be a long table.
+export function cellContents(index, cells) {
+  if (cells.length < 2) return cells.map((c) => cellContent(index, c));
+  const found = new Map(cells.map((c) => [c.index, { from: c.pos, to: c.pos }]));
+  const inOrder = [...found.keys()].sort((a, b) => a - b);
+  const last = inOrder[inOrder.length - 1];
+  let cell = null;
+  let first = true;
+  for (const r of index.rowsBetween(inOrder[0], last)) {
+    if (cell && r.depth <= cell.depth) cell = null;
+    if (!cell && !r.loose && found.has(r.idx)) {
+      cell = { depth: r.depth, range: found.get(r.idx) };
+      first = true;
+    } else if (cell && r.leaf) {
+      if (first) cell.range.from = r.start;
+      first = false;
+      cell.range.to = r.start + r.len;
+    }
+  }
+  found.set(last, cellContent(index, cells.find((c) => c.index === last)));
+  return cells.map((c) => found.get(c.index));
 }
 
 // Slot coordinates of the cell holding `pos` in the table there, with the
