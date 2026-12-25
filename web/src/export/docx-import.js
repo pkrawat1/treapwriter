@@ -17,6 +17,7 @@ import {
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
   parseImageText, blockText, indentOf,
 } from '../clipboard-ir.js';
+import { MAX_COLSPAN, spanRoom, squareRows } from '../table-limits.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { newSuggestionId } from '../dom/suggest.js';
 import { textFormat } from '../dom/format-changes.js';
@@ -36,8 +37,6 @@ const MAX_PART_BYTES = 48 * 1024 * 1024;
 // file can show one stored picture any number of times.
 const MAX_INLINED_BYTES = 48 * 1024 * 1024;
 // What the HTML paste keeps of a table.
-const MAX_TABLE_ROWS = 500;
-const MAX_TABLE_COLS = 64;
 
 const TWIPS_PER_PX = 15;
 const EMU_PER_PX = 9525;
@@ -912,8 +911,8 @@ class Importer {
       }
     };
     gather(tbl);
-    if (rows.length > MAX_TABLE_ROWS) this.skip('tableRows', rows.length - MAX_TABLE_ROWS);
-    rows.length = Math.min(rows.length, MAX_TABLE_ROWS);
+    if (!rows.length) return;
+    const fits = spanRoom();
     const outer = this.within;
     const { sug, rowSug } = this._rowChanges(rows);
     this._inside(sug);
@@ -925,19 +924,16 @@ class Importer {
     let above = [];
     rows.forEach((tr, r) => {
       const now = [];
-      let c = Math.min(MAX_TABLE_COLS, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
+      let c = Math.min(MAX_COLSPAN, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
       this.within = ofTable;
       this._inside(rowSug[r]);
       const ofRow = this.within;
       for (const tc of cellsOf(tr)) {
         this.within = ofRow;
         this._inside(cellSug.get(tc));
-        if (c >= MAX_TABLE_COLS) {
-          this.skip('tableColumns');
-          break;
-        }
         const tcPr = child(tc, 'tcPr');
-        const cs = Math.max(1, Math.min(MAX_TABLE_COLS - c, twips(valOf(tcPr, 'gridSpan')) ?? 1));
+        let cs = Math.max(1, Math.min(MAX_COLSPAN, twips(valOf(tcPr, 'gridSpan')) ?? 1));
+        if (cs > 1 && !fits(cs)) cs = 1;
         const merge = child(tcPr, 'vMerge');
         const over = merge && merge.attrs.val !== 'restart' ? above[c] : null;
         if (over && over.cs === cs) {
@@ -962,9 +958,9 @@ class Importer {
     this.within = outer;
     this.change = null;
 
-    const cols = Math.max(0, ...grid.map((row) => row.length));
+    const table = { rows: squareRows(grid) };
+    const cols = table.rows[0].length;
     if (!cols) return;
-    const table = { rows: grid.map((row) => Array.from({ length: cols }, (_, c) => row[c] ?? { blocks: [] })) };
     const trPr = child(rows[0], 'trPr');
     if (isOn(trPr, 'tblHeader')) table.headerrow = true;
     if (isOn(child(tbl, 'tblPr'), 'bidiVisual')) table.dir = 'rtl';
@@ -1022,10 +1018,10 @@ class Importer {
   _columnChanges(rows) {
     const cells = [];
     for (const tr of rows) {
-      let c = twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0;
+      let c = Math.min(MAX_COLSPAN, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
       for (const tc of cellsOf(tr)) {
         const tcPr = child(tc, 'tcPr');
-        const cs = Math.max(1, twips(valOf(tcPr, 'gridSpan')) ?? 1);
+        const cs = Math.max(1, Math.min(MAX_COLSPAN, twips(valOf(tcPr, 'gridSpan')) ?? 1));
         cells.push({ tc, tr, c, cs, ins: child(tcPr, 'cellIns'), del: child(tcPr, 'cellDel') });
         c += cs;
       }
@@ -1035,13 +1031,15 @@ class Importer {
       const marked = cells.filter((x) => x[op]);
       if (!marked.length) continue;
       const whole = new Map();
+      // By column: the first marked cell in it, and whether one stays. A row
+      // that came in later says nothing of the column.
+      const firsts = [];
+      for (const x of marked) for (let k = 0; k < x.cs; k++) firsts[x.c + k] ??= x;
+      const stays = new Set(cells.filter((x) => x.cs === 1 && !x[op] && !this._changeIn(child(x.tr, 'trPr'), 'ins')).map((x) => x.c));
       this.change = null;
-      for (let c = 0; c < MAX_TABLE_COLS; c++) {
-        const alone = cells.filter((x) => x.c === c && x.cs === 1);
-        // A row that came in later says nothing of the column.
-        const rest = alone.filter((x) => !x[op] && !this._changeIn(child(x.tr, 'trPr'), 'ins'));
-        const first = marked.find((x) => x.c <= c && c < x.c + x.cs);
-        const value = first && !rest.length ? this._suggestion({ name: op, attrs: first[op].attrs }) : null;
+      for (let c = 0; c < firsts.length; c++) {
+        const first = firsts[c];
+        const value = first && !stays.has(c) ? this._suggestion({ name: op, attrs: first[op].attrs }) : null;
         if (value) whole.set(c, value);
         else this.change = null;
       }
@@ -1555,11 +1553,9 @@ const SECTIONS = new Set(['sectPr']);
 
 const relsPartOf = (part) => part.replace(/[^/]*$/, (name) => `_rels/${name}.rels`);
 
-// The headers and footers, as readPage gives them. `src` is the document that
-// `sections` are elements of.
+// The pages with their headers and footers, as readPage gives them. `src` is
+// the document that `sections` are elements of.
 async function loadPage(zip, src, sections, rels) {
-  const refs = sections.flatMap((sect) => [...children(sect, 'headerReference'), ...children(sect, 'footerReference')]);
-  if (!refs.length) return { value: null, kept: 0, lost: 0 };
   return readPage({
     sections: sections.map(({ at }) => src.slice(at[0], at[3])),
     rels,
@@ -1632,13 +1628,13 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
   if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
   // A letterhead has nothing but its header.
-  if (page.value && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
-  return { ir: isEmpty(blocks) && !page.value ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
+  if (page.kept && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
+  return { ir: isEmpty(blocks) && !page.kept ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
 }
 
 // The bytes of a .docx to { ir, skipped, comments, page, kept }, `skipped` being
 // a Map from what was left out (a `docx.` phrase) to how often. `page` is what
-// to keep of the headers and footers (docx-page.js), or null, `kept` how many
+// to keep of the pages (docx-page.js), `kept` how many headers and footers
 // there are in it, and blocks that start a section have its number in it.
 // `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go

@@ -98,7 +98,10 @@ document cannot be without one, is not the user's, and text in it stays.
 
 Blocks re-render only when their render signature (kind, depth, attributes,
 text, spans) changes. A block that is composing is never replaced mid-
-composition. Large documents (more than about 2000 blocks) render a window of
+composition. A change that lies inside the text of one drawn block, as typing
+does, draws that block without reading the others (`_syncText`), because the
+window holds whole tables and reading a long one takes longer than a letter
+may. Large documents (more than about 2000 blocks) render a window of
 blocks around the viewport, with spacers sized from the existing HeightMap.
 While spacers exist the view turns the browser's scroll anchoring off and
 keeps the first visible block in place itself: with both correcting for the

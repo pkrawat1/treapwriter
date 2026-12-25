@@ -62,22 +62,23 @@ export const BODY = para('Summary', '<w:pStyle w:val="Heading1"/>') + para('It w
 
 const relsXml = (rels) => `${DECL}<Relationships xmlns="${O}/package/2006/relationships">${rels.map(([id, type, to, external]) => `<Relationship Id="${id}" Type="${/^http/.test(type) ? type : `${REL}/${type}`}" Target="${to}"${external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`;
 
-// The report, with `parts` in place of its own by name, null to leave one out.
-export function report({ body = BODY, parts = {}, rels = {} } = {}) {
+// The report, with `parts` in place of its own by name, null to leave one out,
+// and more `styles` and relationships of the document (`link`).
+export function report({ body = BODY, parts = {}, rels = {}, styles = '', link = [] } = {}) {
   const word = (name, data) => [`word/${name}`, DECL + data];
   const files = {
     '[Content_Types].xml': `${DECL}<Types xmlns="${O}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="emf" ContentType="image/x-emf"/><Override PartName="/word/document.xml" ContentType="${TYPE}.wordprocessingml.document.main+xml"/></Types>`,
     '_rels/.rels': relsXml([['rId1', 'officeDocument', 'word/document.xml']]),
     ...Object.fromEntries([
       word('document.xml', `<w:document ${NS}><w:body>${body}</w:body></w:document>`),
-      word('styles.xml', STYLES),
+      word('styles.xml', STYLES.replace('</w:styles>', `${styles}</w:styles>`)),
       word('settings.xml', `<w:settings ${NS}><w:evenAndOddHeaders/></w:settings>`),
       word('theme/theme1.xml', THEME),
       ...Object.entries(HEADERS).map(([name, data]) => word(name, data)),
     ]),
     'word/_rels/document.xml.rels': relsXml([
       ['rId1', 'styles', 'styles.xml'], ['rId2', 'settings', 'settings.xml'], ['rId3', 'theme', 'theme/theme1.xml'],
-      ['rId10', 'header', 'header1.xml'], ['rId11', 'header', 'header2.xml'], ['rId12', 'header', 'header3.xml'], ['rId13', 'footer', 'footer1.xml'], ['rId14', 'footer', 'footer2.xml'],
+      ['rId10', 'header', 'header1.xml'], ['rId11', 'header', 'header2.xml'], ['rId12', 'header', 'header3.xml'], ['rId13', 'footer', 'footer1.xml'], ['rId14', 'footer', 'footer2.xml'], ...link,
     ]),
     'word/_rels/header1.xml.rels': relsXml(rels['header1.xml'] ?? [['rId1', 'image', 'media/image1.png'], ['rId2', 'hyperlink', 'https://example.com/?a=1&amp;b=2', true]]),
     'word/_rels/header2.xml.rels': relsXml([['rId1', 'image', 'media/image2.emf']]),

@@ -60,8 +60,6 @@ const LEFT_OUT = [
   ['equations', 'docx.equations'],
   ['embedded', 'docx.embedded'],
   ['symbols', 'docx.symbols'],
-  ['tableRows', 'docx.tableRows'],
-  ['tableColumns', 'docx.tableColumns'],
   ['nestedTables', 'docx.nestedTables'],
   ['fields', 'docx.fields'],
   ['changes', 'docx.changes'],

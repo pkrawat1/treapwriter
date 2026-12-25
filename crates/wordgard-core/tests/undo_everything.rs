@@ -414,6 +414,39 @@ fn a_delete_that_changes_nothing_for_a_peer_counts_when_redone() {
     there_and_back(false, &rounds, &[false, true], false).unwrap();
 }
 
+/// Both had taken the empty line away, one of them with more, so the undos of
+/// the other left nothing of its delete to redo. Its line came back with the
+/// first redo and nobody took it out again.
+#[test]
+fn an_empty_line_goes_again_once_all_is_redone() {
+    let delete = |a, b, sent| (Edit::Delete(a, b), sent);
+    let joined = [
+        [delete(17477, 0, false), delete(0, 8739, false)],
+        [delete(5958, 0, false), delete(45372, 40330, false)],
+        [delete(6554, 0, false), delete(16384, 10923, false)],
+    ];
+    let emptied = [
+        [delete(0, 39322, true), delete(4370, 8739, true)],
+        [delete(0, 10923, false), delete(21846, 0, false)],
+        [delete(0, 13108, false), delete(0, 0, false)],
+    ];
+    for rounds in [joined, emptied] {
+        there_and_back(false, &rounds, &[false], true).unwrap();
+    }
+}
+
+/// The merge of one takes along the place of a letter that the other had
+/// deleted, and what the other put behind that letter stays where it was.
+#[test]
+fn a_deleted_letter_that_a_merge_moved_is_no_place_to_go_by() {
+    let rounds = [
+        [(Edit::Merge([0, 0], [0, 21846]), false), (Edit::Delete(0, 0), false)],
+        [(Edit::Merge([32768, 0], [0, 0]), false), (Edit::Merge([32768, 0], [21846, 21846]), true)],
+        [(Edit::Delete(31344, 31344), false), (Edit::Merge([0, 0], [21846, 0]), false)],
+    ];
+    there_and_back(true, &rounds, &[false], false).unwrap();
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(

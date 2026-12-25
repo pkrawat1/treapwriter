@@ -517,6 +517,27 @@ impl WgEditor {
         allowed
     }
 
+    /// What a Word file has around its text (its headers, footers and
+    /// sections, as JSON), `undefined` for none. It stays with the document
+    /// whichever block goes, and `blocks` and `blockAttrs` do not tell it.
+    pub fn page(&self) -> Option<String> {
+        self.inner.page().map(str::to_string)
+    }
+
+    /// Give the document another `page`. With `null` it has none, as when
+    /// another document takes the place of this one.
+    #[wasm_bindgen(js_name = setPage)]
+    pub fn set_page(&mut self, page: Option<String>, author: AuthorId, time_ms: f64) {
+        self.inner.set_page(page.as_deref(), author, time_ms);
+    }
+
+    /// Put the page back if the block it was on is gone. For a host to call
+    /// after each edit of the user's; it makes no undo step.
+    #[wasm_bindgen(js_name = keepPage)]
+    pub fn keep_page(&mut self, author: AuthorId, time_ms: f64) {
+        self.inner.keep_page(author, time_ms);
+    }
+
     /// Attributes of the block at flat `index`, as `{ key: value }`.
     #[wasm_bindgen(js_name = blockAttrs, unchecked_return_type = "Attrs")]
     pub fn block_attrs(&self, index: u32) -> Result<JsValue, JsError> {
@@ -879,12 +900,44 @@ impl WgEditor {
         )
     }
 
+    /// Insert `count` empty rows above or `below` row `index`, in the time
+    /// of one: every op reads its whole table.
+    #[wasm_bindgen(js_name = tableInsertRows)]
+    pub fn table_insert_rows(
+        &mut self,
+        table_pos: u32,
+        index: u32,
+        below: bool,
+        count: u32,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> f64 {
+        caret(self.inner.table_insert_rows(
+            table_pos as usize,
+            index as usize,
+            below,
+            count as usize,
+            author,
+            time_ms,
+        ))
+    }
+
     /// Delete row `index`; the last row deletes the table.
     #[wasm_bindgen(js_name = tableDeleteRow)]
     pub fn table_delete_row(&mut self, table_pos: u32, index: u32, author: AuthorId, time_ms: f64) -> f64 {
         caret(
             self.inner
                 .table_delete_row(table_pos as usize, index as usize, author, time_ms),
+        )
+    }
+
+    /// Delete rows `first..=last`, in the time of one; all of them delete
+    /// the table.
+    #[wasm_bindgen(js_name = tableDeleteRows)]
+    pub fn table_delete_rows(&mut self, table_pos: u32, first: u32, last: u32, author: AuthorId, time_ms: f64) -> f64 {
+        caret(
+            self.inner
+                .table_delete_rows(table_pos as usize, first as usize, last as usize, author, time_ms),
         )
     }
 
@@ -958,6 +1011,42 @@ impl WgEditor {
             author,
             time_ms,
         ))
+    }
+
+    /// `tableMergeCells` for each `r0, c0, r1, c1` of `rects`, all as the
+    /// table is now, in the time of one.
+    #[wasm_bindgen(js_name = tableMergeRects)]
+    pub fn table_merge_rects(&mut self, table_pos: u32, rects: Vec<u32>, author: AuthorId, time_ms: f64) -> f64 {
+        let rects: Vec<[usize; 4]> = rects
+            .chunks_exact(4)
+            .map(|r| [r[0] as usize, r[1] as usize, r[2] as usize, r[3] as usize])
+            .collect();
+        caret(self.inner.table_merge_rects(table_pos as usize, &rects, author, time_ms))
+    }
+
+    /// Split every merged cell with a slot in rows `r0..=r1` and columns
+    /// `c0..=c1`. Returns whether there was any.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = tableSplitCells)]
+    pub fn table_split_cells(
+        &mut self,
+        table_pos: u32,
+        r0: u32,
+        c0: u32,
+        r1: u32,
+        c1: u32,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> bool {
+        self.inner.table_split_cells(
+            table_pos as usize,
+            r0 as usize,
+            c0 as usize,
+            r1 as usize,
+            c1 as usize,
+            author,
+            time_ms,
+        )
     }
 
     /// Split the merged cell covering `(row, col)` back into single cells.

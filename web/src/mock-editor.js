@@ -149,6 +149,9 @@ import { markAttrAllowed, markAttrInclusive, markAttrInherited, blockAttrAllowed
 import { toSnapshot, fromSnapshot } from './mock-snapshot.js';
 import { composeSplice, TouchLog } from './touch-log.js';
 
+// The page of a document that had one before another took its place.
+const NO_PAGE = '{}';
+
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8, STRIKE: 16, SUB: 32, SUPERSCRIPT: 64 };
 const MARK_NAMES = {
@@ -759,6 +762,8 @@ export class WgEditor {
     // Counts the changes undo skips: a peer's, and untracked ones.
     this._others = 0;
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
+    // The page of the document (see page()) as it was said last.
+    this._lastPage = null;
     this._feed.reset();
   }
 
@@ -784,6 +789,7 @@ export class WgEditor {
     this.tables = s.tables.map((t) => ({
       ...t, attrs: canon(t.attrs), rowAttrs: t.rowAttrs.map(canon), cellAttrs: t.cellAttrs.map(canon),
     }));
+    this._lastPage = this._pageThere();
   }
 
   // Mirrors Editor::clear_history: undo and redo go, unconfirmed steps stay.
@@ -1464,6 +1470,7 @@ export class WgEditor {
     this._replay(group, () => {
       for (let i = group.length - 1; i >= 0; i--) caret = this._applyUndoEntry(group[i]);
     });
+    this._putPageBack();
     this._feed.end();
     this.redoStack.push(group);
     return caret;
@@ -1483,6 +1490,7 @@ export class WgEditor {
     this._replay(group, () => {
       for (const entry of group) caret = this._applyRedoEntry(entry);
     });
+    this._putPageBack();
     this._feed.end();
     this.undoStack.push(group);
     this._trimUndo();
@@ -1720,7 +1728,8 @@ export class WgEditor {
   }
 
   // blocks(fromIdx, toIdx) -> [{kind, text, spans, depth, pos, attrs}, ...] —
-  // `pos` is where the block's text starts, `attrs` its block attributes —
+  // `pos` is where the block's text starts, `attrs` its block attributes, but
+  // for the page (see page()). A
   // viewport-scoped query (§5), end-exclusive, entry-indexed (see
   // `_flatEntries`/blockAt's doc comment for why this must NOT be line-indexed
   // once tables exist).
@@ -1729,7 +1738,42 @@ export class WgEditor {
     fromIdx = Math.max(0, fromIdx | 0);
     toIdx = Math.min(entries.length, toIdx | 0);
     fromIdx = Math.min(fromIdx, toIdx);
-    return entries.slice(fromIdx, toIdx);
+    const told = ({ page, ...attrs }) => attrs;
+    return entries.slice(fromIdx, toIdx).map((entry) => (entry.attrs.page ? { ...entry, attrs: told(entry.attrs) } : entry));
+  }
+
+  // page(), setPage(page|null, author, timeMs) and keepPage(author, timeMs)
+  // mirror those of the core: what a Word file has around its text is on a
+  // block, and on another one when that goes. Two people who delete the blocks
+  // it is on at once are left to the core.
+  page() {
+    const page = this._pageThere() ?? this._lastPage;
+    return page === NO_PAGE ? undefined : page ?? undefined;
+  }
+
+  _pageThere() {
+    return this._walkEntries().find(({ entry }) => entry.attrs.page)?.entry.attrs.page ?? null;
+  }
+
+  setPage(page, author, timeMs) {
+    page ??= null;
+    if (!blockAttrAllowed('page', page) || (!page && !(this._pageThere() ?? this._lastPage))) return;
+    this.beginUndoGroup();
+    this._walkEntries().forEach(({ entry, target }, i) => i && entry.attrs.page && this._setBlockAttr(target, 'page', null, author, timeMs));
+    this._setBlockAttr(this._walkEntries()[0].target, 'page', page ?? NO_PAGE, author, timeMs);
+    this.endUndoGroup();
+  }
+
+  keepPage(author, timeMs) {
+    const page = this._lastPage;
+    if (!page || this._pageThere()) return;
+    this.beginUntracked();
+    this._setBlockAttr(this._walkEntries()[0].target, 'page', page, author, timeMs);
+    this.endUntracked();
+  }
+
+  _putPageBack() {
+    if (this._lastPage && !this._pageThere()) this.keepPage(this.logEntries.at(-1)?.author ?? 0, Date.now());
   }
 
   // setBlockKind(from, to, kind, author, timeMs) — v0.2 blocks: sets every
@@ -1772,6 +1816,7 @@ export class WgEditor {
     [from, to] = this._clampRange(from, to);
     value = value ?? null;
     if (!blockAttrAllowed(key, value)) return;
+    if (key === 'page') return void this.setPage(value, author, timeMs);
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
     this.beginUndoGroup();
@@ -1786,6 +1831,7 @@ export class WgEditor {
     value = value ?? null;
     const found = this._walkEntries()[index | 0];
     if (!found || !blockAttrAllowed(key, value)) return false;
+    if (key === 'page') return this.setPage(value, author, timeMs), true;
     this.beginUndoGroup();
     this._setBlockAttr(found.target, key, value, author, timeMs);
     this.endUndoGroup();
@@ -1795,7 +1841,8 @@ export class WgEditor {
   // blockAttrs(index) -> { key: value } for the block at flat `index`.
   blockAttrs(index) {
     const found = this._walkEntries()[index | 0];
-    return found ? { ...this._targetAttrs(found.target) } : {};
+    const { page, ...attrs } = found ? this._targetAttrs(found.target) ?? {} : {};
+    return attrs;
   }
 
   // Mirrors Editor::lists_before, counting from the start of the document.
@@ -1837,6 +1884,7 @@ export class WgEditor {
   _setBlockAttrRaw(entry, value) {
     const target = entry.pos !== undefined ? { line: lineIndexOf(this.lineStarts, entry.pos) } : entry;
     this._setTargetAttrs(target, withAttr(this._targetAttrs(target), entry.key, value));
+    if (entry.key === 'page') this._lastPage = value;
     this._blockSplice = null;
     this._touchLine(this._blockAttrCaret(entry));
     const timeMs = Date.now();
@@ -1990,6 +2038,7 @@ export class WgEditor {
             lineIndexOf(this.lineStarts, this._foldThroughUnconfirmed(u.pos, i + 1, 'left')) === line,
         );
         if (!shadowed) this.lineAttrs[line] = withAttr(this.lineAttrs[line], change.key, change.value);
+        if (change.key === 'page') this._lastPage = change.value ?? null;
         const idx = this._entryIndexOfLine(line);
         splice = composeSplice(splice, [idx, 1, 1]);
         const preview = attrPreview(change.key, change.value, '');
@@ -2097,6 +2146,7 @@ export class WgEditor {
         mapped = mapped.map(remap);
       }
     }
+    if (this._unconfirmed.length) this._putPageBack();
     this._feed.endRemote();
     this._collabVersion += batch.changes.length;
     this._blockSplice = splice || [0, 0, 0];
@@ -2234,33 +2284,43 @@ export class WgEditor {
   }
 
   tableInsertRow(pos, index, below, author, timeMs) {
+    return this.tableInsertRows(pos, index, below, 1, author, timeMs);
+  }
+
+  tableInsertRows(pos, index, below, count, author, timeMs) {
     const t = this._tableAtPos(pos);
-    if (!t) return -1;
+    if (!t || !(count > 0)) return -1;
     const at = this._cellOf(t, pos);
     const b = Math.min(index | 0, t.rows - 1) + (below ? 1 : 0);
     return this._tableOp(t, () => {
-      this._insertCellLines(t, t.startLine + b * t.cols, t.cols, author, timeMs);
-      spliceSlots(t, 'rowAttrs', b, 0, 1);
-      spliceSlots(t, 'cellAttrs', b * t.cols, 0, t.cols);
-      t.rows++;
-      return this._cellStart(t, at.r >= b ? at.r + 1 : at.r, at.c) + at.off;
+      this._insertCellLines(t, t.startLine + b * t.cols, count * t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', b, 0, count);
+      spliceSlots(t, 'cellAttrs', b * t.cols, 0, count * t.cols);
+      t.rows += count;
+      return this._cellStart(t, at.r >= b ? at.r + count : at.r, at.c) + at.off;
     });
   }
 
   // The last row takes the table with it, as in the core.
   tableDeleteRow(pos, index, author, timeMs) {
+    return this.tableDeleteRows(pos, index, index, author, timeMs);
+  }
+
+  tableDeleteRows(pos, first, last, author, timeMs) {
     const t = this._tableAtPos(pos);
     if (!t) return -1;
-    if (t.rows <= 1) return this.tableDelete(pos, author, timeMs);
+    const end = Math.min(last | 0, t.rows - 1);
+    const d = Math.min(first | 0, end);
+    const n = end - d + 1;
+    if (t.rows <= n) return this.tableDelete(pos, author, timeMs);
     const at = this._cellOf(t, pos);
-    const d = Math.min(index | 0, t.rows - 1);
     return this._tableOp(t, () => {
-      this._deleteCellLines(t, t.startLine + d * t.cols, t.cols, author, timeMs);
-      spliceSlots(t, 'rowAttrs', d, 1, 0);
-      spliceSlots(t, 'cellAttrs', d * t.cols, t.cols, 0);
-      t.rows--;
-      if (at.r === d) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
-      return this._cellStart(t, at.r > d ? at.r - 1 : at.r, at.c) + at.off;
+      this._deleteCellLines(t, t.startLine + d * t.cols, n * t.cols, author, timeMs);
+      spliceSlots(t, 'rowAttrs', d, n, 0);
+      spliceSlots(t, 'cellAttrs', d * t.cols, n * t.cols, 0);
+      t.rows -= n;
+      if (at.r >= d && at.r <= end) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
+      return this._cellStart(t, at.r > end ? at.r - n : at.r, at.c) + at.off;
     });
   }
 

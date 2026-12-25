@@ -413,8 +413,11 @@ export class ModelIndex {
   // Index of the CELL entry holding `row`, or -1 at top level.
   cellOf(row) {
     if (row.depth === 0) return -1;
-    for (let hi = row.loose ? row.idx + 1 : row.idx; hi > 0;) {
-      const lo = Math.max(0, hi - SCAN);
+    // The cell is most often the block right before, and a paste asks this for
+    // each cell it fills.
+    let step = 2;
+    for (let hi = row.loose ? row.idx + 1 : row.idx; hi > 0; step = SCAN) {
+      const lo = Math.max(0, hi - step);
       const blocks = this.editor.blocks(lo, hi);
       for (let i = blocks.length - 1; i >= 0; i--) {
         if (blocks[i].depth < row.depth) return blocks[i].kind === CELL ? lo + i : -1;

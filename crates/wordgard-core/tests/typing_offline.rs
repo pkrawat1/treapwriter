@@ -235,40 +235,66 @@ impl Room {
     }
 }
 
+/// Beside another person, with every edit joined at once, people see at each
+/// moment what they would with a step for each key.
+fn same_joined_or_not(presses: &[(usize, Press)]) -> Result<(), TestCaseError> {
+    let mut rooms = [Room::new(1), Room::new(NEVER)];
+    let mut times = [0.0; 2];
+    for (i, press) in presses {
+        for (room, time) in rooms.iter_mut().zip(&mut times) {
+            room.people[*i].press(press, time);
+            match press {
+                Press::Sync => room.sync(*i),
+                Press::Sent => drop(room.people[*i].editor.collab_sendable()),
+                _ => {}
+            }
+        }
+        let [joined, apart] = &rooms;
+        for (a, b) in joined.people.iter().zip(&apart.people) {
+            prop_assert_eq!(page(&a.editor), page(&b.editor), "after {:?}", press);
+            prop_assert!(a.editor.check_invariants() && b.editor.check_invariants());
+            prop_assert_eq!(a.caret, b.caret);
+            prop_assert_eq!(
+                (a.editor.can_undo(), a.editor.can_redo()),
+                (b.editor.can_undo(), b.editor.can_redo())
+            );
+        }
+    }
+    for room in &mut rooms {
+        room.settle();
+        while room.people.iter().any(|p| p.editor.can_undo()) {
+            room.people.iter_mut().for_each(|p| while p.editor.undo().is_some() {});
+            room.settle();
+        }
+    }
+    prop_assert_eq!(page(&rooms[0].people[0].editor), page(&rooms[1].people[0].editor));
+    Ok(())
+}
+
+/// One person deletes two letters and types two in their place, while the other
+/// types there as well and takes it back. Of the two that the first typed, the
+/// second then deletes the last. Its undo puts it behind the letters that went
+/// first, on whichever side of it those come back.
+#[test]
+fn a_key_that_a_peer_brings_back_goes_behind_what_was_deleted_before_it() {
+    let keys = |k: &str| Press::Keys(k.into(), false);
+    let presses = [
+        (0, Press::Backspace(2)),
+        (0, keys("aa")),
+        (1, Press::Go(3)),
+        (1, keys("a")),
+        (1, Press::Sync),
+        (0, Press::Sync),
+        (1, Press::Undo),
+        (1, Press::Sync),
+        (1, Press::Backspace(1)),
+    ];
+    same_joined_or_not(&presses).unwrap();
+}
+
 proptest! {
-    /// Beside another person, with every edit joined at once, people see at
-    /// each moment what they would with a step for each key.
     #[test]
     fn joined_or_not_it_is_the_same(presses in prop::collection::vec((0usize..2, press()), 1..40)) {
-        let mut rooms = [Room::new(1), Room::new(NEVER)];
-        let mut times = [0.0; 2];
-        for (i, press) in &presses {
-            for (room, time) in rooms.iter_mut().zip(&mut times) {
-                room.people[*i].press(press, time);
-                match press {
-                    Press::Sync => room.sync(*i),
-                    Press::Sent => drop(room.people[*i].editor.collab_sendable()),
-                    _ => {}
-                }
-            }
-            let [joined, apart] = &rooms;
-            for (a, b) in joined.people.iter().zip(&apart.people) {
-                prop_assert_eq!(page(&a.editor), page(&b.editor), "after {:?}", press);
-                prop_assert!(a.editor.check_invariants() && b.editor.check_invariants());
-                prop_assert_eq!(a.caret, b.caret);
-                prop_assert_eq!(
-                    (a.editor.can_undo(), a.editor.can_redo()),
-                    (b.editor.can_undo(), b.editor.can_redo())
-                );
-            }
-        }
-        for room in &mut rooms {
-            room.settle();
-            while room.people.iter().any(|p| p.editor.can_undo()) {
-                room.people.iter_mut().for_each(|p| while p.editor.undo().is_some() {});
-                room.settle();
-            }
-        }
-        prop_assert_eq!(page(&rooms[0].people[0].editor), page(&rooms[1].people[0].editor));
+        same_joined_or_not(&presses)?;
     }
 }
