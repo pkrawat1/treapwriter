@@ -630,3 +630,48 @@ proptest! {
         prop_assert_eq!(e.text_content(0, e.len()), full);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Content seq
+// ---------------------------------------------------------------------------
+
+proptest! {
+    /// A host that kept `blocks` may use them for as long as the seq is the
+    /// same, so no way to change the document may forget to count it.
+    #[test]
+    fn blocks_that_differ_have_another_content_seq(
+        ops in proptest::collection::vec((0u8..10, 0usize..40, 0usize..12), 1..40),
+    ) {
+        let mut a = editor("one two\nthree\nfour");
+        let mut b = editor("one two\nthree\nfour");
+        let blank = a.snapshot().unwrap();
+        for (t, (op, at, len)) in ops.into_iter().enumerate() {
+            let t = t as f64 * 1000.0;
+            let from = at.min(a.len());
+            let to = (from + len).min(a.len());
+            let on = len % 2 == 0;
+            let before = (a.content_seq(), a.blocks(0, usize::MAX));
+            match op {
+                0 => { a.apply_edit(from, to, "xy", 1, t, None); }
+                1 => { a.toggle_mark(from, to, 1, on, 1, t); }
+                2 => { a.set_mark_attr(from, to, "color", on.then_some("#ff0000"), 1, t); }
+                3 => { a.set_block_kind(from, to, if on { H1 } else { H2 }, 1, t); }
+                4 => { a.set_block_attr(from, to, "align", on.then_some("center"), 1, t); }
+                5 => { a.insert_table(from, 2, 2, 1, t); }
+                6 => { a.undo(); }
+                7 => { a.redo(); }
+                8 => {
+                    let at = from.min(b.len());
+                    b.apply_edit(at, at, "z", 2, t, None);
+                    b.toggle_mark(at, (at + 3).min(b.len()), 2, on, 2, t);
+                    send(&mut b, &mut a);
+                }
+                _ if len == 0 => a.load_snapshot(&blank).unwrap(),
+                _ => { a.len(); }
+            }
+            if a.blocks(0, usize::MAX) != before.1 {
+                prop_assert_ne!(a.content_seq(), before.0, "op {}", op);
+            }
+        }
+    }
+}

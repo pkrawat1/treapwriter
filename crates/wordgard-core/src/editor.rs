@@ -173,6 +173,8 @@ pub struct Editor {
     /// Bumped whenever a mutation can move sentinel positions (doc content
     /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
     doc_revision: u64,
+    /// See [`Editor::content_seq`].
+    content_seq: u64,
     structure_cache: RefCell<StructureCache>,
     /// Typing-coalescing window; 0 disables it. See `coalesce_typing`.
     coalesce_ms: f64,
@@ -583,6 +585,8 @@ struct EditShape {
     ins_len: usize,
     /// Inserted or deleted a block token.
     structural: bool,
+    /// Where the CELL opens that all of a structural edit was in, if one was.
+    cell: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -627,6 +631,7 @@ impl Editor {
             local_author: 0,
             last_time: 0.0,
             doc_revision: 0,
+            content_seq: 0,
             structure_cache: RefCell::new(StructureCache::default()),
             coalesce_ms: 0.0,
             typing: None,
@@ -694,6 +699,7 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        self.content_seq += 1;
         self.feed.reset();
         self.past.clear(self.collab.next_id(), 0);
     }
@@ -2290,7 +2296,7 @@ impl Editor {
         let shape = self.apply_edit_inner(from, to, text, author, time_ms, marks, attrs);
         if let Some(s) = shape.filter(|s| s.structural) {
             // A range that took whole cells but not their row leaves it short.
-            self.repair_tables_local(s.from, s.from + s.ins_len, author, time_ms);
+            self.repair_tables_local(s.from, s.from + s.ins_len, s.cell, author, time_ms);
         }
         self.end_undo_group();
         if self.history.is_untracked() {
@@ -2568,13 +2574,14 @@ impl Editor {
 
         let restore = self.deletion_restore_steps(from, to);
         let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
+        let structural =
+            cleared || built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel);
         let shape = EditShape {
             from,
             to,
             ins_len,
-            structural: cleared
-                || built.contains(is_sentinel)
-                || self.doc.raw(from, to).contains(is_sentinel),
+            structural,
+            cell: if structural { self.cell_around(from, to) } else { None },
         };
 
         let mut cs = ChangeSet::replace(self.doc.len(), from, to, &built);
@@ -2989,7 +2996,7 @@ impl Editor {
             self.set_block_attr_inner(open_pos, key, value, author, time_ms);
             if matches!(key, crate::block::attr::COLSPAN | crate::block::attr::ROWSPAN) {
                 // A span the other rows do not make room for leaves them short.
-                self.repair_tables_local(open_pos, open_pos, author, time_ms);
+                self.repair_tables_local(open_pos, open_pos, None, author, time_ms);
             }
             self.end_undo_group();
         }
@@ -3064,8 +3071,25 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
+        self.insert_table_spanned(pos, rows, cols, &[], author, time_ms)
+    }
+
+    /// [`Editor::insert_table`] with merged cells: each of `spans` is the
+    /// row and column of a cell and the rows and columns it spans, cut off at
+    /// the table's edge. One that would cover a slot of another before it is
+    /// left out. Merging the cells one by one afterwards reads the table
+    /// again for each.
+    pub fn insert_table_spanned(
+        &mut self,
+        pos: usize,
+        rows: usize,
+        cols: usize,
+        spans: &[[usize; 4]],
+        author: AuthorId,
+        time_ms: f64,
+    ) -> usize {
         self.begin_undo_group();
-        let result = self.insert_table_inner(pos, rows, cols, author, time_ms);
+        let result = self.insert_table_inner(pos, rows, cols, spans, author, time_ms);
         self.end_undo_group();
         result
     }
@@ -3117,13 +3141,14 @@ impl Editor {
         pos: usize,
         rows: usize,
         cols: usize,
+        spans: &[[usize; 4]],
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
         let Some(pos) = self.table_slot(self.doc.snap(pos), author, time_ms) else {
             return self.doc.len();
         };
-        self.insert_table_at(pos, rows, cols, author, time_ms)
+        self.insert_table_at(pos, rows, cols, spans, author, time_ms)
     }
 
     /// A table nested wherever `pos` is, as `insert_table` built them before
@@ -3140,38 +3165,70 @@ impl Editor {
     ) -> usize {
         self.begin_undo_group();
         let pos = self.doc.snap(pos);
-        let result = self.insert_table_at(pos, rows, cols, author, time_ms);
+        let result = self.insert_table_at(pos, rows, cols, &[], author, time_ms);
         self.end_undo_group();
         result
     }
 
-    /// The skeleton and kinds of a `rows` x `cols` table, exactly at `pos`.
+    /// The skeleton and kinds of a `rows` x `cols` table, exactly at `pos`,
+    /// with `spans` as [`Editor::insert_table_spanned`] has them.
     fn insert_table_at(
         &mut self,
         pos: usize,
         rows: usize,
         cols: usize,
+        spans: &[[usize; 4]],
         author: AuthorId,
         time_ms: f64,
     ) -> usize {
         let rows = rows.max(1);
         let cols = cols.max(1);
 
+        // The slots a merged cell covers, all but its first, which HTML
+        // leaves out and so do rows here.
+        let mut covered: std::collections::BTreeSet<(usize, usize)> = Default::default();
+        let mut merged: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
+        for &[r, c, high, wide] in spans {
+            if r >= rows || c >= cols {
+                continue;
+            }
+            let (high, wide) = (high.clamp(1, rows - r), wide.clamp(1, cols - c));
+            let slots = || (r..r + high).flat_map(|y| (c..c + wide).map(move |x| (y, x)));
+            if high * wide == 1 || slots().any(|at| covered.contains(&at) || merged.contains_key(&at)) {
+                continue;
+            }
+            covered.extend(slots().skip(1));
+            merged.insert((r, c), (high, wide));
+        }
+        let mut attrs: Vec<(usize, &str, usize)> = Vec::new();
+
         let mut built = String::new();
         let mut kinds: Vec<(usize, BlockKind)> = Vec::new();
         kinds.push((0, TABLE));
         built.push(SENTINEL_OPEN);
-        for _ in 0..rows {
-            kinds.push((built.encode_utf16().count(), ROW));
+        // Each sentinel is one unit.
+        let mut unit = 1usize;
+        for r in 0..rows {
+            kinds.push((unit, ROW));
             built.push(SENTINEL_OPEN);
-            for _ in 0..cols {
-                kinds.push((built.encode_utf16().count(), CELL));
+            unit += 1;
+            for c in 0..cols {
+                if covered.contains(&(r, c)) {
+                    continue;
+                }
+                if let Some(&(high, wide)) = merged.get(&(r, c)) {
+                    attrs.push((unit, crate::block::attr::ROWSPAN, high));
+                    attrs.push((unit, crate::block::attr::COLSPAN, wide));
+                }
+                kinds.push((unit, CELL));
                 built.push(SENTINEL_OPEN);
                 built.push(SENTINEL_OPEN);
                 built.push(SENTINEL_CLOSE);
                 built.push(SENTINEL_CLOSE);
+                unit += 4;
             }
             built.push(SENTINEL_CLOSE);
+            unit += 1;
         }
         built.push(SENTINEL_CLOSE);
 
@@ -3206,6 +3263,9 @@ impl Editor {
             };
             self.history.push_undo(fwd.invert(), self.collab.next_step());
             self.collab.unconfirmed.push(fwd);
+        }
+        for (offset, key, n) in attrs.into_iter().filter(|a| a.2 > 1) {
+            self.set_block_attr_inner(pos + offset, key, Some(&n.to_string()), author, time_ms);
         }
 
         self.doc.len()
@@ -3263,6 +3323,13 @@ impl Editor {
     /// `seq` of [`Editor::last_changes`], without copying its changes.
     pub fn change_seq(&self) -> u64 {
         self.feed.seq()
+    }
+
+    /// A number that is another one after anything [`Editor::blocks`] tells
+    /// has changed: text, marks, authors, kinds or attributes. While it is the
+    /// same, what was read before still holds.
+    pub fn content_seq(&self) -> u64 {
+        self.content_seq
     }
 
     /// `positions`, taken when [`Editor::change_seq`] was `since`, moved

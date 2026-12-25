@@ -11,9 +11,8 @@
 //!   boundary, it only shifts every position at or after the edit. Entries
 //!   live in fixed-capacity chunks with a lazy per-chunk shift, so that costs
 //!   O(chunk size + chunk count) rather than O(blocks).
-//! - a structural edit rescans only the top-level blocks that the edit
-//!   touches, which by construction start and end with an empty sentinel
-//!   stack, and splices the result in.
+//! - a structural edit rescans only the blocks around it, in the innermost
+//!   block that keeps its own two tokens, and splices the result in.
 //!
 //! Anything the patch cannot prove equal to a full rebuild (a document whose
 //! sentinels and tracked opens disagree, a window that ends unbalanced) makes
@@ -24,7 +23,8 @@ use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 
 /// Entries per chunk. Small enough that patching inside one chunk is cheap,
 /// large enough that the per-chunk loop over a ~200k-block doc stays short.
-const CHUNK: usize = 512;
+/// Tiny in unit tests, whose random docs would otherwise all fit in one.
+const CHUNK: usize = if cfg!(test) { 8 } else { 512 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -32,10 +32,13 @@ pub(crate) struct Entry {
     pub close: usize,
     pub depth: usize,
     /// Index distance back to the parent block; 0 for a top-level block.
-    /// Stored as a distance rather than an index so that splicing blocks in
-    /// or out of another top-level block leaves it valid.
     pub up: usize,
 }
+
+/// Stored for `up` when the parent is in an earlier chunk. Blocks go in and
+/// out between the two there, and the rows of a long table would all have to
+/// be told. It is looked up by depth instead (see `StructureIndex::parent`).
+const ACROSS: usize = usize::MAX;
 
 #[derive(Default)]
 struct Chunk {
@@ -44,9 +47,37 @@ struct Chunk {
     /// every later entry.
     shift: isize,
     entries: Vec<Entry>,
+    /// Depth of the outermost block that opens in here.
+    min_depth: usize,
 }
 
 impl Chunk {
+    fn new(entries: Vec<Entry>) -> Self {
+        Chunk {
+            shift: 0,
+            min_depth: entries.iter().map(|e| e.depth).min().unwrap_or(0),
+            entries,
+        }
+    }
+
+    /// Set `up` from the depths. Only for a well-formed doc, where the parent
+    /// of a block is the last one before it that is less deep.
+    fn link(&mut self) {
+        let mut open: Vec<usize> = Vec::new();
+        for k in 0..self.entries.len() {
+            let depth = self.entries[k].depth;
+            while open.last().is_some_and(|&p| self.entries[p].depth >= depth) {
+                open.pop();
+            }
+            self.entries[k].up = match open.last() {
+                _ if depth == 0 => 0,
+                Some(&p) => k - p,
+                None => ACROSS,
+            };
+            open.push(k);
+        }
+    }
+
     fn get(&self, k: usize) -> Entry {
         let mut e = self.entries[k];
         e.pos = add(e.pos, self.shift);
@@ -90,6 +121,24 @@ impl Default for StructureIndex {
     }
 }
 
+/// Counts the text read to find or check structure, so that a test can hold
+/// an edit to what it should read. A clock would fail on a busy machine.
+#[cfg(test)]
+pub(crate) mod work {
+    use std::cell::Cell;
+
+    thread_local!(static READ: Cell<usize> = const { Cell::new(0) });
+
+    pub(crate) fn read(bytes: usize) {
+        READ.with(|n| n.set(n.get() + bytes));
+    }
+
+    /// Bytes read since the last call.
+    pub(crate) fn take() -> usize {
+        READ.with(|n| n.replace(0))
+    }
+}
+
 /// Calls `f(unit, is_open)` for every sentinel in `text`, whose first char
 /// sits at UTF-16 position `base`, and returns the position just past it.
 /// Searching for the two sentinel chars with `str::find` lets std's memchr
@@ -99,6 +148,8 @@ pub(crate) fn scan_sentinels(
     base: usize,
     mut f: impl FnMut(usize, bool) -> bool,
 ) -> Option<usize> {
+    #[cfg(test)]
+    work::read(text.len());
     let bytes = text.as_bytes();
     let mut unit = base;
     let mut i = 0usize;
@@ -247,8 +298,12 @@ impl StructureIndex {
     }
 
     fn from_entries(entries: Vec<Entry>, patchable: bool) -> Self {
+        let mut chunks = to_chunks(entries);
+        if patchable {
+            chunks.iter_mut().for_each(Chunk::link);
+        }
         let mut idx = StructureIndex {
-            chunks: to_chunks(entries),
+            chunks,
             starts: Vec::new(),
             len: 0,
             patchable,
@@ -271,10 +326,21 @@ impl StructureIndex {
         if i >= self.len {
             return None;
         }
-        let (c, k) = self.locate(i);
-        Some(self.chunks[c].get(k))
+        Some(self.linked(i, self.entry(i)))
     }
 
+    /// `e`, the entry at `i`, with the distance to its parent filled in.
+    fn linked(&self, i: usize, e: Entry) -> Entry {
+        match e.up {
+            ACROSS => Entry {
+                up: self.parent(i).map_or(0, |p| i - p),
+                ..e
+            },
+            _ => e,
+        }
+    }
+
+    /// The entry at `i` as stored: `up` can be `ACROSS`.
     fn entry(&self, i: usize) -> Entry {
         let (c, k) = self.locate(i);
         self.chunks[c].get(k)
@@ -290,7 +356,7 @@ impl StructureIndex {
         }
         let (mut c, mut k) = self.locate(from);
         while out.len() < to - from {
-            out.push(self.chunks[c].get(k));
+            out.push(self.linked(self.starts[c] + k, self.chunks[c].get(k)));
             k += 1;
             if k == self.chunks[c].entries.len() {
                 c += 1;
@@ -337,15 +403,14 @@ impl StructureIndex {
     }
 
     fn parent(&self, i: usize) -> Option<usize> {
-        let up = self.entry(i).up;
-        (up > 0).then(|| i - up)
-    }
-
-    fn root(&self, mut i: usize) -> usize {
-        while let Some(p) = self.parent(i) {
-            i = p;
+        let Entry { up, depth, .. } = self.entry(i);
+        if up != ACROSS {
+            return (up > 0).then(|| i - up);
         }
-        i
+        let before = &self.chunks[..self.locate(i).0];
+        let c = before.iter().rposition(|ch| ch.min_depth < depth)?;
+        let k = before[c].entries.iter().rposition(|e| e.depth < depth)?;
+        Some(self.starts[c] + k)
     }
 
     /// Shift `pos` and `close` of every entry at index `>= j` by `delta`.
@@ -413,47 +478,73 @@ impl StructureIndex {
         true
     }
 
-    /// The whole top-level blocks around `[from, to]`: the index of the first
-    /// one, where it opens (0 when none opens at or before `from`), and just
-    /// past the close of the one holding `to` (`to` itself when none does).
-    fn window(&self, from: usize, to: usize) -> (usize, usize, usize) {
-        let (a, w0) = match self.last_at_or_before(from) {
-            Some(j) => {
-                let r = self.root(j);
-                (r, self.entry(r).pos)
+    /// The whole blocks around `[from, to]` that are children of `outer` (the
+    /// top-level blocks for `None`): the index of the first one, where it
+    /// opens, and just past the close of the one holding `to`. An end that no
+    /// child is at or holds stays where it is, except that with no block
+    /// before `from` at all the window starts at 0. Both ends must be inside
+    /// `outer`.
+    fn window_in(&self, outer: Option<usize>, from: usize, to: usize) -> (usize, usize, usize) {
+        let child = |p: usize| {
+            let mut i = self.last_at_or_before(p).filter(|&i| Some(i) != outer)?;
+            while let Some(up) = self.parent(i).filter(|&up| Some(up) != outer) {
+                i = up;
             }
-            None => (0, 0),
+            Some(i)
         };
-        let w1 = match self.last_at_or_before(to) {
-            Some(m) => {
-                let close = self.entry(self.root(m)).close;
-                if close >= to {
-                    close + 1
-                } else {
-                    to
-                }
-            }
-            None => to,
+        let (a, w0) = match (child(from), outer) {
+            (Some(i), _) => (i, self.entry(i).pos),
+            (None, Some(o)) => (o + 1, from),
+            (None, None) => (0, 0),
         };
-        (a, w0, w1)
+        let w1 = child(to).map(|i| self.entry(i).close).filter(|&close| close >= to);
+        (a, w0, w1.map_or(to, |close| close + 1))
     }
 
-    /// `window` for a caller outside the patch, as `(start, end)`. `None`
-    /// when the doc is not well formed, since depth then is not the
-    /// sentinel stack's and a root need not start at depth 0.
+    /// The innermost block with both `from` and `to` in its content, so that
+    /// a change of `[from, to)` leaves its own two tokens alone.
+    fn holding(&self, from: usize, to: usize) -> Option<usize> {
+        let i = self.owner_from(from.checked_sub(1)?, to)?;
+        let e = self.entry(i);
+        (e.pos < from && to <= e.close).then_some(i)
+    }
+
+    /// `window_in` the top level for a caller outside the patch, as
+    /// `(start, end)`. `None` when the doc is not well formed, since depth
+    /// then is not the sentinel stack's and a root need not start at depth 0.
     pub(crate) fn top_level_span(&self, from: usize, to: usize) -> Option<(usize, usize)> {
         if !self.patchable {
             return None;
         }
-        let (_, w0, w1) = self.window(from, to);
+        let (_, w0, w1) = self.window_in(None, from, to);
         Some((w0, w1))
     }
 
-    /// Structural patch: rescan whole top-level blocks around the edit. The
-    /// window starts at a depth-0 open (or the doc start) and ends where the
-    /// old sentinel stack was empty, so if the new text of the window also
-    /// ends with an empty stack, every entry outside it keeps its depth,
-    /// parent distance and close, shifted by the edit's length change.
+    /// The blocks around `[from, to]` in the innermost block that `is` accepts
+    /// and that holds both ends: that block, and the `(start, end)` of the
+    /// children the range touches. `None` when there is no such block, and
+    /// when the doc is not well formed.
+    pub(crate) fn span_within(
+        &self,
+        from: usize,
+        to: usize,
+        is: impl Fn(usize) -> bool,
+    ) -> Option<(Entry, (usize, usize))> {
+        if !self.patchable {
+            return None;
+        }
+        let mut i = self.holding(from, to)?;
+        while !is(self.entry(i).pos) {
+            i = self.parent(i)?;
+        }
+        let (_, w0, w1) = self.window_in(Some(i), from, to);
+        Some((self.entry(i), (w0, w1)))
+    }
+
+    /// Structural patch: rescan the blocks around the edit, at the innermost
+    /// level where that is enough. An edit in one cell of a long table is
+    /// patched from the paragraphs of that cell: filling a table cell by cell
+    /// would otherwise read the whole of it once for each cell.
     fn rescan_window(
         &mut self,
         doc: &Doc,
@@ -462,7 +553,34 @@ impl StructureIndex {
         del: usize,
         ins: usize,
     ) -> bool {
-        let (a, w0, w1) = self.window(from, from + del);
+        let mut outer = self.holding(from, from + del);
+        loop {
+            if self.rescan_in(outer, doc, blocks, from, del, ins) {
+                return true;
+            }
+            match outer {
+                Some(i) => outer = self.parent(i),
+                None => return false,
+            }
+        }
+    }
+
+    /// Rescan the children of `outer` around the edit. The window starts at
+    /// the open of a child, or at the edit itself, and ends where the old
+    /// sentinel stack was back at `outer`. So if the new text of the window
+    /// also ends with nothing open and never closes `outer`, every entry
+    /// outside it keeps its depth and its parent, and its close shifts by the
+    /// edit's length change. Returns `false`, with nothing changed, if not.
+    fn rescan_in(
+        &mut self,
+        outer: Option<usize>,
+        doc: &Doc,
+        blocks: &BlockTree,
+        from: usize,
+        del: usize,
+        ins: usize,
+    ) -> bool {
+        let (a, w0, w1) = self.window_in(outer, from, from + del);
         let b = self.lower_bound(w1);
         let delta = ins as isize - del as isize;
         let w1_new = w1 as isize + delta;
@@ -480,21 +598,34 @@ impl StructureIndex {
         let text = doc.raw(w0, w1_new);
         let scanned = scan_sentinels(&text, w0, |u, open| {
             sc.visit(u, open);
-            !sc.untracked
+            !sc.untracked && !sc.stray_close
         });
         if scanned != Some(w1_new) || !sc.well_formed() {
             return false;
         }
+        let mut new = sc.out;
+        if let Some(o) = outer {
+            let depth = self.entry(o).depth + 1;
+            for e in &mut new {
+                e.depth += depth;
+            }
+            let mut up = Some(o);
+            while let Some(i) = up {
+                self.add_close(i, delta);
+                up = self.parent(i);
+            }
+        }
         self.shift_from(b, delta);
-        self.splice(a, b, sc.out);
+        self.splice(a, b, new);
         true
     }
 
     /// Replace entries `[a, b)` with `new` (absolute positions), re-chunking
-    /// only the chunks that held them.
+    /// and linking only the chunks that held them.
     fn splice(&mut self, a: usize, b: usize, new: Vec<Entry>) {
         if self.chunks.is_empty() {
             self.chunks = to_chunks(new);
+            self.chunks.iter_mut().for_each(Chunk::link);
             self.reindex();
             return;
         }
@@ -506,7 +637,9 @@ impl StructureIndex {
             merged.extend((0..ch.entries.len()).map(|k| ch.get(k)));
         }
         merged.splice(a - first..b - first, new);
-        self.chunks.splice(ca..=cb, to_chunks(merged));
+        let mut chunks = to_chunks(merged);
+        chunks.iter_mut().for_each(Chunk::link);
+        self.chunks.splice(ca..=cb, chunks);
         self.reindex();
     }
 
@@ -530,10 +663,7 @@ fn to_chunks(entries: Vec<Entry>) -> Vec<Chunk> {
     let size = entries.len().div_ceil(n);
     entries
         .chunks(size)
-        .map(|c| Chunk {
-            shift: 0,
-            entries: c.to_vec(),
-        })
+        .map(|c| Chunk::new(c.to_vec()))
         .collect()
 }
 

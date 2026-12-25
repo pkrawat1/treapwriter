@@ -54,6 +54,7 @@ impl Editor {
 
     /// `[from, to)` is about to be changed into `new` units.
     pub(super) fn keep_past(&mut self, from: usize, to: usize, new: usize, what: What) {
+        self.content_seq += 1;
         let old = if from < to { self.content(from, to) } else { Content::default() };
         self.past.record(self.collab.next_id(), from, old, new, what);
     }
