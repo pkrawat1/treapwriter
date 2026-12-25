@@ -7,7 +7,8 @@
 //!   refuses a batch that leaves it without one, so an editor that sent such
 //!   a batch would be told to reload;
 //! - a snapshot of any state on the way loads as the same document, which is
-//!   what a late joiner starts from.
+//!   what a late joiner starts from;
+//! - a batch is what its JSON holds, for the authority and for every peer.
 use proptest::prelude::*;
 use wordgard_core::marks::Marks;
 use wordgard_core::{AuthorId, Batch, Editor};
@@ -39,6 +40,10 @@ fn sync(me: usize, client: &mut Editor, log: &mut Log) {
             Some(s) => {
                 // Else it lost the race, and the next round rebases it.
                 if s.version == log.version {
+                    // As it reaches the server and, from there, everyone.
+                    let wire = serde_json::to_string(&s.batch).expect("a batch encodes");
+                    let batch: Batch = serde_json::from_str(&wire).expect("and decodes");
+                    let s = wordgard_core::Sendable { version: s.version, batch };
                     let n = s.batch.changes.len() as u64;
                     if let Err(e) = log.authority.try_collab_receive(s.batch.clone(), false, &[]) {
                         log.bad.get_or_insert(format!("refused at {}: {e}", log.version));
@@ -71,7 +76,7 @@ fn table_op(e: &mut Editor, action: u8, rf: u16, rt: u16, author: AuthorId, t: f
     let r = rt as usize % (g.rows.len() + 1);
     let c = (rt as usize >> 8) % (g.width + 1);
     let flag = action & 0x80 != 0;
-    match (action / 20) % 9 {
+    match action / 20 {
         0 => drop(e.table_insert_row(p, r, flag, author, t)),
         1 => drop(e.table_insert_column(p, c, flag, author, t)),
         2 => drop(e.table_delete_row(p, r, author, t)),
@@ -80,6 +85,14 @@ fn table_op(e: &mut Editor, action: u8, rf: u16, rt: u16, author: AuthorId, t: f
         5 => drop(e.table_split_cell_to(p, (r, c), (flag as usize, c % 2), author, t)),
         6 => drop(e.table_set_header_row(p, flag, author, t)),
         7 => drop(e.table_set_column_widths(p, &vec![40 + rt as u32 % 100; g.width], author, t)),
+        8 => drop(e.table_delete(p, author, t)),
+        9 => {
+            let opens: Vec<usize> = g.cells.iter().skip(r).take(1 + c).map(|cell| cell.open).collect();
+            let _ = e.table_delete_cells(p, &opens, author, t);
+        }
+        // Beside the table that is there, or in one of its cells.
+        10 => drop(e.insert_table(at, 1 + r % 2, 1 + c % 2, author, t)),
+        11 => drop(e.insert_table_spanned(at, 2, 3, &[[0, flag as usize, 1 + r % 2, 2]], author, t)),
         _ => {
             let cell = g.cell_at(r.min(g.rows.len().max(1) - 1), c.min(g.width.max(1) - 1));
             if let Some(cell) = cell {
@@ -115,6 +128,9 @@ fn run(n: usize, authors: &[AuthorId], initial: &str, events: Vec<Event>, undo_a
             e
         })
         .collect();
+    // A copy each window kept, to put back later over what everyone made of
+    // the document since.
+    let mut kept: Vec<Option<wordgard_core::Snapshot>> = vec![None; n];
     let mut time = 0.0;
     for (ci, rf, rt, text, mask, action) in events {
         let ci = ci % n;
@@ -126,7 +142,9 @@ fn run(n: usize, authors: &[AuthorId], initial: &str, events: Vec<Event>, undo_a
         let (from, to) = (from.min(to), from.max(to));
         match action % 20 {
             0..=1 => {
-                let kind = (action / 20) % 4;
+                // Every kind, the parts of a table too, which an editor
+                // does not make of a line but must not be broken by.
+                let kind = (action / 20 + (rt >> 12) as u8) % (wordgard_core::block::MAX_KIND + 1);
                 c.set_block_kind(from, to, kind, author, time);
             }
             2..=3 => {
@@ -149,6 +167,12 @@ fn run(n: usize, authors: &[AuthorId], initial: &str, events: Vec<Event>, undo_a
                 let key = ["align", "indent", "checked"][(action / 20) as usize % 3];
                 let value = [None, Some("center"), Some("1"), Some("true")][(action / 60) as usize % 4];
                 c.set_block_attr(from, to, key, value, author, time);
+            }
+            12 => kept[ci] = c.snapshot().ok(),
+            13 => {
+                if let Some(copy) = &kept[ci] {
+                    prop_assert!(c.restore_snapshot(copy, author, time).is_ok(), "a copy does not go back");
+                }
             }
             _ => {
                 c.apply_edit(from, to, &text, author, time, None);
