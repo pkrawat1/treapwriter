@@ -574,6 +574,68 @@ fn text_typed_into_a_column_a_peer_deleted_keeps_a_cell_of_its_own() {
     );
 }
 
+/// The row or cell that is kept for suggested text is there for that suggestion
+/// alone. Unmarked, it would stay behind empty once the text is rejected.
+#[test]
+fn a_row_or_cell_kept_for_suggested_text_is_part_of_that_suggestion() {
+    let v = "s1:2:0";
+    for typist_first in [false, true] {
+        for row in [true, false] {
+            for suggested in [true, false] {
+                let (mut a, mut b, mut server, t) = pair();
+                if row {
+                    a.table_delete_row(t, 0, A, 1.0).unwrap();
+                } else {
+                    a.table_delete_column(t, 0, A, 1.0).unwrap();
+                }
+                let p = at(&b, "00", 2);
+                b.apply_edit(p, p, "typed", 2, 1.0, None);
+                if suggested {
+                    b.set_mark_attr(p, p + 5, "ins", Some(v), 2, 1.0);
+                }
+                if typist_first {
+                    sync(&mut b, &mut server, 2);
+                }
+                settle(&mut a, &mut b, &mut server);
+                let grid = a.table_at(at(&a, "typed", 0)).unwrap();
+                let first = a.block_at(grid.rows[0].open);
+                let ins = |block: usize| a.block_attrs(block).get("ins").cloned();
+                let want = suggested.then(|| v.to_string());
+                assert_eq!(ins(if row { first } else { first + 1 }), want, "{}", dump(&a));
+                assert_eq!(ins(if row { first + 1 } else { first }), None, "{}", dump(&a));
+            }
+        }
+    }
+}
+
+/// A cell kept for typed text makes its row longer. That the merged cell beside
+/// it could be narrower instead must not split what people merged, now or when
+/// the table is next looked at.
+#[test]
+fn a_cell_kept_for_text_leaves_a_merged_cell_beside_it_whole() {
+    let (mut a, mut b, mut server, t) = pair();
+    a.table_insert_column(t, 0, false, A, 1.0).unwrap();
+    let t = a.table_at(t).unwrap().cells[1].pos;
+    a.table_merge_cells(t, 0, 1, 0, 2, A, 1.0).unwrap();
+    settle(&mut a, &mut b, &mut server);
+    let new = b.table_at(at(&b, "00", 0)).unwrap().cells[0].pos;
+    a.table_delete_column(new, 0, A, 2.0).unwrap();
+    b.apply_edit(new, new, "typed", 2, 2.0, None);
+    settle(&mut a, &mut b, &mut server);
+    let spans = |e: &Editor| -> Vec<(usize, usize)> {
+        let g = e.table_at(at(e, "typed", 0)).unwrap();
+        g.cells.iter().map(|c| (c.row, c.colspan)).collect()
+    };
+    let whole = vec![(0, 1), (0, 2), (1, 1), (1, 1), (1, 1)];
+    assert_eq!(spans(&a), whole, "{}", dump(&a));
+    // Both edit the table again, which has one of them repair it afresh.
+    let (p, q) = (at(&a, "10", 0), at(&b, "11", 0));
+    a.table_insert_row(p, 1, true, A, 3.0).unwrap();
+    b.apply_edit(q, q, "z", 2, 3.0, None);
+    settle(&mut a, &mut b, &mut server);
+    assert_eq!(spans(&a)[..5], whole[..], "{}", dump(&a));
+}
+
 #[test]
 fn a_merge_into_a_cell_a_peer_deleted_keeps_the_merged_text_in_a_cell() {
     let (mut a, mut b, mut server, t) = pair();

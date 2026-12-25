@@ -601,12 +601,7 @@ test('a row that comes in as one suggested column does and another goes takes no
   assert.deepEqual(net.sync('rejected'), before);
 });
 
-// Every line outside tables and every row, with its cells and their spans. A
-// row that someone typed in while the one who suggested it took it back stays
-// for that text, as any deleted row does, and stays empty when the text is
-// rejected: such a row has one cell of its own and is left out. A column
-// stays the same way: all but one of its cells are the repair's, at the end
-// of their rows.
+// Every line outside tables and every row, with its cells and their spans.
 function linesOf(e) {
   const out = [];
   for (const r of fetchRows(e, 0, e.blockCount())) {
@@ -615,20 +610,38 @@ function linesOf(e) {
     else if (r.depth) out.at(-1)[2].at(-1)[1] += `${r.text}\n`;
     else out.push([r.kind, r.attrs, r.text]);
   }
-  const left = out.filter(([kind, , cells]) => kind !== 12 || cells.some(([, text]) => text.trim()) || cells.filter(([attrs]) => !attrs.filler).length !== 1);
-  const rows = left.filter(([kind]) => kind === 12).map(([, , cells]) => cells);
-  const filled = (row) => row.at(-1)?.[0].filler && !row.at(-1)[1].trim();
-  for (;;) {
-    const own = rows.filter((row) => !filled(row));
-    const at = own.length === 1 && rows.length > 1 ? own[0].findIndex(([attrs, text]) => !attrs.filler && !text.trim()) : -1;
-    if (at < 0) break;
-    for (const row of rows) row.splice(row === own[0] ? at : row.length - 1, 1);
-  }
-  return left;
+  return out;
 }
 
+test('a row or column someone types in while its author takes it back goes when the text is rejected', () => {
+  for (const what of ['Row', 'Col']) {
+    for (const merged of [false, true]) {
+      for (const order of [[0, 1], [1, 0]]) {
+        const label = `${what}, merged: ${merged}, first: ${order[0]}`;
+        const net = peers('above\nbelow', 2, linesOf);
+        const [a, b] = net.es;
+        insertTableAt(edit(a, 0), end(a, 0), 2, 2);
+        for (const [r, c] of [[1, 1], [1, 0], [0, 1], [0, 0]]) insertText(edit(a, 0), cellAt(a, r, c), cellAt(a, r, c), `${'ab'[r]}${c}`);
+        if (merged) a.tableMergeCells(cellAt(a, 0, 0), 0, 0, 0, 1, 0, clock++);
+        const before = net.sync('before');
+        lines(sug(a, 1), `insert${what}`, 0);
+        net.sync('added');
+        lines(sug(a, 1), `delete${what}`, 0);
+        insertText(sug(b, 2), cellAt(b, 0, 0), cellAt(b, 0, 0), 'new');
+        net.sync(label, order);
+        // What is left of it is a suggestion of the one who typed.
+        const cards = [...summarize(scanSuggestions(a), a).values()].map((s) => [s.author, s.added, s.ins]);
+        assert.deepEqual(cards, [[2, [what === 'Row' ? 'row' : 'column'], 'new']], label);
+        rejectAll(edit(a, 9));
+        assert.deepEqual(net.sync('rejected'), before, label);
+      }
+    }
+  }
+});
+
 test('whatever rows and columns people suggest at once, rejecting all of it gives the table from before', () => {
-  for (let seed = 1; seed <= TABLE_SEEDS; seed++) {
+  // In 1374 a cell is typed in as its column goes, beside a merged one.
+  for (const seed of [...Array.from({ length: TABLE_SEEDS }, (_, i) => i + 1), 1374]) {
     let state = seed * 7919;
     const rnd = (n) => {
       state = (state * 1103515245 + 12345) & 0x7fffffff;
