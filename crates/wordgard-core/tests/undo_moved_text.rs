@@ -457,6 +457,18 @@ fn cells_that_two_people_merged_away_come_back_in_their_order() {
         Act::Sync(1),
         Act::Undo(1),
     ]);
+    // The first merge is undone before its author hears of the second.
+    looks_stay(&[
+        Act::Merge(1, [0, 0], [1, 0]),
+        Act::Sync(1),
+        Act::Sync(2),
+        Act::Style(Look::Align, 3, 0),
+        Act::Undo(1),
+        Act::Merge(2, [0, 1], [0, 0]),
+        Act::Sync(1),
+        Act::Sync(2),
+        Act::Undo(2),
+    ]);
 }
 
 #[test]

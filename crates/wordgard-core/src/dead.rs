@@ -12,9 +12,12 @@ use crate::names::{self, By, Named, Rename, Stood};
 use crate::text::{SENTINEL_CLOSE, SENTINEL_OPEN};
 use crate::typed::Joined;
 
-/// Runs kept. What went longest ago is forgotten first, and text of which
-/// nothing is known goes behind the other as any two inserts would.
+/// Runs kept. Text of which nothing is known goes behind the other as any two
+/// inserts would, so of two deletes that touched, both undone, the letters would
+/// be mixed up. See [`Dead::forget`].
 const KEPT: usize = 1024;
+/// How many of them are for what is next to a text this client deleted.
+const KEPT_BY_OURS: usize = KEPT / 4 * 3;
 
 #[derive(Clone, Debug)]
 struct Run {
@@ -23,6 +26,8 @@ struct Run {
     born: u64,
     /// Whether it is in the document again.
     back: bool,
+    /// Whether this client deleted it.
+    ours: bool,
     /// Who wrote the first of it.
     author: AuthorId,
     tokens: Vec<Token>,
@@ -120,6 +125,7 @@ impl Dead {
                         name,
                         born: self.born,
                         back: false,
+                        ours: matches!(name.by, By::Own(_)),
                         author: author_at(deleted_spans, name.at),
                         tokens: of_run(&tokens, name),
                     });
@@ -152,16 +158,42 @@ impl Dead {
         self.came_back(back);
         self.go_along(cs);
         if self.runs.len() > KEPT + KEPT / 4 {
-            let mut ages: Vec<u64> = self.runs.iter().map(|r| r.born).collect();
-            let (_, &mut oldest, _) = ages.select_nth_unstable(self.runs.len() - KEPT);
-            self.runs.retain(|r| r.born >= oldest);
+            self.forget();
         }
+    }
+
+    /// Forget what went longest ago. It is this client that has to know where its
+    /// own text goes when it undoes a delete, or when a peer does whose text was
+    /// next to that. So the runs next to one of its own are the last to go: other
+    /// people's deletes elsewhere may be many.
+    fn forget(&mut self) {
+        let mut by_ours = vec![false; self.runs.len()];
+        let (mut from, mut end) = (0usize, 0usize);
+        for i in 0..=self.runs.len() {
+            let next = self.runs.get(i);
+            if next.map_or(true, |r| r.name.at > end) {
+                let ours = self.runs[from..i].iter().any(|r| r.ours);
+                by_ours[from..i].fill(ours);
+                from = i;
+            }
+            if let Some(r) = next {
+                end = end.max(r.name.at + if r.back { r.name.len } else { 0 });
+            }
+        }
+        let mut order: Vec<usize> = (0..self.runs.len()).collect();
+        order.sort_unstable_by_key(|&i| std::cmp::Reverse(self.runs[i].born));
+        let (near, far): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| by_ours[i]);
+        let near = &near[..near.len().min(KEPT_BY_OURS.max(KEPT.saturating_sub(far.len())))];
+        let mut kept = vec![false; self.runs.len()];
+        near.iter().chain(far.iter().take(KEPT - near.len())).for_each(|&i| kept[i] = true);
+        let mut kept = kept.into_iter();
+        self.runs.retain(|_| kept.next().unwrap_or_default());
     }
 
     /// The text `back` names was put in at `at`, by a step that has no names.
     pub fn went_to(&mut self, back: &[Named], at: usize) {
         self.came_back(back);
-        back.iter().for_each(|n| self.move_along(n, at + n.at));
+        back.iter().for_each(|n| self.move_along(n, at + n.at, None));
     }
 
     /// The text `back` names is in the document, here or somewhere else.
@@ -195,6 +227,7 @@ impl Dead {
     /// it. Text that was deleted between two units of it is between them there.
     fn go_along(&mut self, cs: &ChangeSet) {
         let (mut at, mut ins_at) = (0usize, 0usize);
+        let mut before = None;
         for s in &cs.sections {
             let len = match s {
                 Section::Retain(n) => {
@@ -204,7 +237,9 @@ impl Dead {
                 Section::Replace { ins_len_u16, .. } => *ins_len_u16,
             };
             for n in names::slice(&cs.names.back, ins_at, ins_at + len) {
-                self.move_along(&n, at + n.at);
+                let place = at + n.at;
+                self.move_along(&n, place, before.filter(|b: &(By, usize)| b.0 == n.by).map(|b| b.1));
+                before = Some((n.by, place + n.len));
             }
             (at, ins_at) = (at + len, ins_at + len);
         }
@@ -212,7 +247,11 @@ impl Dead {
 
     /// The text that `n` names is at `place` now, with what was deleted between
     /// its units. A text that moved more than once has older runs, which stay.
-    fn move_along(&mut self, n: &Named, place: usize) {
+    ///
+    /// `around` is the end of the units before it, which the same change put in.
+    /// If it was there as well, it comes back around text that stayed, as the
+    /// tokens of a cell do, and what was behind it is behind that text too.
+    fn move_along(&mut self, n: &Named, place: usize, around: Option<usize>) {
         let units = n.unit..=n.unit + n.len;
         let names = |r: &Run| {
             let ends = [r.name.unit, r.name.unit + r.name.len];
@@ -225,20 +264,28 @@ impl Dead {
         let (Some(first), Some(last)) = (self.runs.iter().position(is), self.runs.iter().rposition(is)) else {
             return;
         };
+        let from = self.runs[first].name.at;
+        let along = |(i, r): (usize, &Run)| {
+            (first..=last).contains(&i) || around == Some(from) && i > last && r.name.at == from && !r.back
+        };
         let mut next = place;
-        let moved: Vec<Run> = self.runs[first..=last]
-            .iter()
-            .map(|r| {
-                let (at, len) = if is(r) { (place + r.name.unit - n.unit, r.name.len) } else { (next, 0) };
-                next = at + len;
-                Run { name: Named { at, ..r.name }, ..r.clone() }
-            })
-            .collect();
-        let others = || self.runs[..first].iter().chain(&self.runs[last + 1..]);
-        let here = others().take_while(|r| r.name.at <= place).count();
-        let in_order = |a: &Run, b: &Run| a.name.at <= b.name.at;
-        if moved.windows(2).all(|w| in_order(&w[0], &w[1])) && others().nth(here).map_or(true, |r| r.name.at >= next) {
-            self.runs.drain(first..=last);
+        let mut moved = Vec::new();
+        let mut others = Vec::with_capacity(self.runs.len());
+        for (i, r) in self.runs.iter().enumerate() {
+            if !along((i, r)) {
+                others.push(i);
+                continue;
+            }
+            let (at, len) = if is(r) { (place + r.name.unit - n.unit, r.name.len) } else { (next, 0) };
+            next = at + len;
+            moved.push(Run { name: Named { at, ..r.name }, ..r.clone() });
+        }
+        let at = |i: &usize| self.runs[*i].name.at;
+        let here = others.partition_point(|i| at(i) <= place);
+        let in_order = moved.windows(2).all(|w| w[0].name.at <= w[1].name.at);
+        if in_order && others.get(here).map_or(true, |i| at(i) >= next) {
+            let mut i = 0..;
+            self.runs.retain(|r| !along((i.next().unwrap_or_default(), r)));
             self.runs.splice(here..here, moved);
         }
     }
