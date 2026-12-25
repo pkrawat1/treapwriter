@@ -209,11 +209,14 @@ def two_editors_keep_their_own_find(ed):
 def destroying_the_view_clears_its_highlights(ed):
     code(ed)
     assert ed.js('CSS.highlights.size') > 0
-    styles = ed.js("document.querySelectorAll('style').length")
+    # Its rules are a sheet the document adopted, or a <style> element in a
+    # browser that has no such sheets (dom/style.js).
+    count = "document.querySelectorAll('style').length + document.adoptedStyleSheets.length"
+    styles = ed.js(count)
     ed.js('wg.view.destroy()')
     settle(ed)
     eq(ed.js('CSS.highlights.size'), 0)
-    assert ed.js("document.querySelectorAll('style').length") < styles, 'and its style'
+    assert ed.js(count) < styles, 'and its style'
 
 
 @test

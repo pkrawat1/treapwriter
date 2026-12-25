@@ -326,3 +326,98 @@ fn a_row_tag_outside_a_table_is_refused_or_repaired_on_arrival() {
     assert!(busy.check_invariants() && busy.tables_valid());
     assert_eq!(busy.text_content(0, busy.len()), "a");
 }
+
+/// A hundred and fifty bytes from a peer: two cells in different rows that
+/// each say they are a thousand columns wide. Narrowing either alone leaves
+/// as many holes, so the repair used to fill every row out to that width,
+/// and whoever was typing got a document many times its size to send on.
+#[test]
+fn cells_a_peer_calls_a_thousand_wide_do_not_fill_the_table_with_blank_ones() {
+    const CELL: u8 = 13;
+    let mut a = Editor::new();
+    a.load("seed\n", 0);
+    let mut typing = Editor::new();
+    typing.load("seed\n", 0);
+    a.insert_table(1, 60, 8, 1, 1.0);
+    let table = a.collab_sendable().unwrap().batch;
+    typing.collab_receive(table, false, &[]);
+    let n = a.block_count();
+    let cells: Vec<usize> = a.blocks(0, n).iter().filter(|b| b.kind == CELL).map(|b| b.pos - 1).collect();
+    let wide = |open_pos: usize| Step::BlockAttr {
+        open_pos,
+        key: "colspan".into(),
+        value: Some("1000".into()),
+        prev: None,
+    };
+    let steps = vec![wide(cells[0]), wide(cells[8])];
+    // The one who repairs is the one with something of their own to send.
+    let end = typing.len();
+    typing.apply_edit(end - 1, end - 1, "typing", 2, 2.0, None);
+    let before = (typing.len(), typing.block_count());
+    typing.collab_receive(Batch { author: 9, changes: steps }, false, &[]);
+    let pending = typing.collab_sendable().map_or(0, |s| s.batch.changes.len());
+    assert!(
+        typing.len() < before.0 * 4 && pending < 4096,
+        "{} units and {} blocks became {} and {}, with {pending} steps to send",
+        before.0,
+        before.1,
+        typing.len(),
+        typing.block_count(),
+    );
+    // The merges went and the table is whole, so the document can be saved.
+    assert!(typing.table_at(cells[0]).is_some_and(|g| g.is_valid()));
+    assert!(typing.snapshot().is_ok());
+    typing.apply_edit(1, 1, "x", 2, 3.0, None);
+}
+
+/// A key nobody knows may come from a newer page, so one is taken as it is.
+/// Thousands of them on one block or one run are what no page sends: every
+/// reading of the document then goes through all of them, for everybody and
+/// from then on. An authority asks before it takes a batch.
+#[test]
+fn a_block_or_a_run_does_not_take_attributes_without_end_from_a_peer() {
+    let block = |i: usize| Step::BlockAttr {
+        open_pos: 0,
+        key: format!("x-k{i}"),
+        value: Some("v".into()),
+        prev: None,
+    };
+    let run = |i: usize, len: usize| Step::MarkAttr {
+        from: 1,
+        to: len - 1,
+        key: format!("later-{i}"),
+        value: Some("v".into()),
+        prev: vec![(len - 2, None)],
+    };
+    for of_block in [true, false] {
+        let mut e = Editor::new();
+        e.load("some words\nand more", 0);
+        let len = e.len();
+        let step = |i: usize| if of_block { block(i) } else { run(i, len) };
+        // As an authority does: ask, and take the batch only on a yes.
+        let offer = |e: &mut Editor, changes: Vec<Step>| -> bool {
+            if e.check_attr_counts(&changes).is_err() {
+                return false;
+            }
+            e.try_collab_receive(Batch { author: 9, changes }, false, &[]).expect("well formed");
+            true
+        };
+        // What a host's own plugins might set is taken, in one batch or many.
+        assert!(offer(&mut e, (0..40).map(step).collect()), "forty of a host's own");
+        assert!(offer(&mut e, vec![step(40)]), "and one more");
+        // The same key again is no new one.
+        assert!(offer(&mut e, vec![step(40)]), "a key set twice");
+        let all_at_once = offer(&mut e, (1000..1300).map(step).collect());
+        assert!(!all_at_once, "three hundred more in one batch were taken (block: {of_block})");
+        let taken = (2000..2400).filter(|&i| offer(&mut e, vec![step(i)])).count();
+        assert!(taken < 100, "{taken} more were taken one by one (block: {of_block})");
+        // Formats everybody has are not counted, and the document still takes them.
+        let align = Step::BlockAttr { open_pos: 0, key: "align".into(), value: Some("center".into()), prev: None };
+        let link = Step::MarkAttr { from: 1, to: 3, key: "link".into(), value: Some("https://example.com/".into()), prev: vec![(2, None)] };
+        assert!(offer(&mut e, vec![align, link]), "an alignment and a link");
+        assert!(e.snapshot().is_ok());
+        // A batch that some log already holds applies again as it is.
+        let old: Vec<Step> = (3000..3300).map(step).collect();
+        e.try_collab_receive(Batch { author: 9, changes: old }, false, &[]).expect("a record of a log");
+    }
+}

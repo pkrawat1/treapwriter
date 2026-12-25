@@ -4935,6 +4935,15 @@ impl Editor {
             .unwrap_or_else(|_| positions.to_vec())
     }
 
+    /// Whether `steps`, built for this document, could leave a block or a run
+    /// of text with more attributes of a host's own than an authority should
+    /// take from a peer (see `validate::check_attr_counts`). Not part of
+    /// [`Editor::try_collab_receive`]: a batch already in a log has to apply
+    /// again wherever that log is read, whatever the limit is by then.
+    pub fn check_attr_counts(&self, steps: &[Step]) -> Result<(), crate::validate::StepError> {
+        crate::validate::check_attr_counts(&self.blocks, &self.authors, steps)
+    }
+
     /// [`Editor::collab_receive`] that refuses a malformed remote batch with
     /// the reason instead of dropping it silently. Nothing changes on `Err`.
     pub fn try_collab_receive(

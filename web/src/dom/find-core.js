@@ -18,11 +18,70 @@ import { NEVER, drain } from './sliced.js';
 
 const SEP_CHARS = '\n\uFDD0\uFDD1';
 const SEP_RE = new RegExp(`[${SEP_CHARS}]`);
+export const SEP_SOURCE = SEP_RE.source;
 // A paragraph that is an image or formula draws as one atom; searching or
 // replacing inside its markup would corrupt it.
 const ATOM_START_RE = new RegExp(`(?:^|[${SEP_CHARS}])(?:!\\[|\\$\\$)`, 'g');
 
 export const MAX_MATCHES = 200000;
+
+// How many steps a pattern may come to at its worst and still be run without
+// a trial: a few tenths of a second.
+const PLAIN_STEPS = 2e8;
+
+// Whether a pattern somebody typed has to be tried out before the page runs
+// it (find-trial.js), which is when its worst case is more than a moment.
+//
+// A pattern cannot go back on a repeat more often than the block has places
+// for it to end, so one with k repeats in a row takes at most the block's
+// length to the power of k + 1, and each choice ("a?", "a|b") at most
+// doubles that: nothing on paragraphs of ordinary length. A repeat around
+// something that itself repeats or chooses ("(a+)+b", "(a|aa)+b") has no
+// such bound, and a reference back to a group is no better.
+export function needsTrial(source, raw) {
+  let repeats = 0;
+  let choices = 0;
+  // For each group still open, whether something in it repeats or chooses.
+  const open = [];
+  let closed = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    const after = closed;
+    closed = false;
+    if (c === '\\') {
+      if (/[1-9k]/.test(source[i + 1] ?? '')) return true;
+      i++;
+      // \p{L} and \u{1F600} have braces that repeat nothing.
+      if (/[pPu]/.test(source[i] ?? '') && source[i + 1] === '{') i = Math.max(i, source.indexOf('}', i));
+    } else if (c === '[') {
+      for (i++; i < source.length && source[i] !== ']'; i++) if (source[i] === '\\') i++;
+    } else if (c === '(') {
+      open.push(false);
+    } else if (c === ')') {
+      closed = open.pop() ?? false;
+      if (closed && open.length) open[open.length - 1] = true;
+    } else if (c === '*' || c === '+' || c === '{') {
+      if (after) return true;
+      repeats++;
+      if (open.length) open[open.length - 1] = true;
+    } else if (c === '|' || (c === '?' && !'(*+?}'.includes(source[i - 1] ?? '('))) {
+      // Not the "?" of "(?:" or of "+?", which choose nothing. One after a
+      // group that repeats inside is a choice like any other.
+      choices++;
+      if (open.length) open[open.length - 1] = true;
+    }
+  }
+  if (!repeats && choices < 20) return false;
+  let longest = 1;
+  const cut = new RegExp(SEP_SOURCE, 'g');
+  for (let from = 0; from <= raw.length;) {
+    cut.lastIndex = from;
+    const end = cut.exec(raw)?.index ?? raw.length;
+    longest = Math.max(longest, end - from);
+    from = end + 1;
+  }
+  return longest ** (repeats + 1) * 2 ** choices > PLAIN_STEPS;
+}
 
 export function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

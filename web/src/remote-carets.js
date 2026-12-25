@@ -8,6 +8,11 @@
 // text like widgets do.
 import { blockContentStart } from './block-pos.js';
 import { colorWithAlpha } from './colors.js';
+import { safeColor } from './dom/remote-cursors.js';
+
+// A peer names its own colour, and `background` takes the address of a
+// picture as gladly as a colour: every browser in the document would fetch it.
+const colorOf = (p) => safeColor(p.color, '#888');
 
 export function attachRemoteCarets(view, getPeers) {
   const layer = document.createElement('div');
@@ -43,7 +48,7 @@ export function attachRemoteCarets(view, getPeers) {
     for (const p of peers) {
       const cls = clsFor(p);
       if (!styled.has(cls)) {
-        view.registerDecorationStyle(cls, { fill: colorWithAlpha(p.color || '#888', 0.25) });
+        view.registerDecorationStyle(cls, { fill: colorWithAlpha(colorOf(p), 0.25) });
         styled.add(cls);
       }
     }
@@ -73,10 +78,10 @@ export function attachRemoteCarets(view, getPeers) {
       // On the first line a label above the caret would be clipped by the
       // scroll box, so it hangs below instead.
       el.classList.toggle('label-below', xy.y < 16);
-      el.style.background = p.color || '#888';
+      el.style.background = colorOf(p);
       const label = el.firstChild;
       label.textContent = p.name || `author ${p.author}`;
-      label.style.background = p.color || '#888';
+      label.style.background = colorOf(p);
     }
     for (const el of [...layer.children]) if (!seen.has(el.dataset.client)) el.remove();
     view._schedulePaint();

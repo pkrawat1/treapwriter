@@ -122,7 +122,14 @@ export function imageInfo(bytes) {
 export function dataUrlImage(src) {
   const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/=]+)$/i.exec(src ?? '');
   if (!m) return null;
-  const bin = atob(m[1]);
+  let bin;
+  try {
+    bin = atob(m[1]);
+  } catch {
+    // The right letters in no order that decodes: an address cut short in a
+    // paste, or a peer's. The file is written without the picture.
+    return null;
+  }
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;

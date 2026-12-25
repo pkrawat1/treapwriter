@@ -45,6 +45,16 @@
 //! - `leave {client}`, `pong`, `error {message, comment?}`: `comment` is the
 //!   `n` of a comment op the server does not take, now or later.
 //!
+//! What the server does not take from a client, since each would cost the
+//! others: a socket from a page of another origin than its own or one it was
+//! told to allow (the upgrade is answered 403, see `server::origin_allowed`);
+//! a submit whose parts add up to more bytes than `Config::max_submit_bytes`,
+//! or a further submit while several of the connection's wait for their
+//! answer (`rejected`, and the socket closes); a comment op once the document
+//! holds `Config::max_comment_bytes` of them (`error` with its `comment`); a
+//! `color` that is not a plain colour (peers get none). A turn ends after
+//! `Config::max_upload` however many parts of its submit keep arriving.
+//!
 //! `welcome`, `batch` and `comment` also carry `digest`, which stands for the
 //! whole log up to there. A server that lost the end of its log in a crash
 //! keeps its epoch and soon has the same versions again, for other text. The

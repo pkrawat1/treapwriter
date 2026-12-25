@@ -7,6 +7,7 @@
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
+import { fetchImages } from './fetch-images.js';
 import { documentIR, documentPage, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { FileError } from './docx-import.js';
 import { givenName, isImported } from '../colors.js';
@@ -22,29 +23,6 @@ const MIME = {
 
 function fileStem(title) {
   return (title || 'document').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'document';
-}
-
-function remoteImages(blocks, out = new Set()) {
-  for (const b of blocks) {
-    if (b.image && /^https?:/i.test(b.image.src)) out.add(b.image.src);
-    if (b.table) for (const row of b.table.rows) for (const c of row) remoteImages(c.blocks, out);
-  }
-  return out;
-}
-
-// A .docx has to carry its images, and a remote one is only reachable by
-// fetching it here. A failed fetch (CORS, offline) leaves alt text in place.
-async function fetchImages(blocks) {
-  const got = new Map();
-  await Promise.all([...remoteImages(blocks)].map(async (src) => {
-    try {
-      const res = await fetch(src);
-      if (res.ok) got.set(src, new Uint8Array(await res.arrayBuffer()));
-    } catch {
-      // Left out on purpose; the exporter writes the alt text.
-    }
-  }));
-  return got;
 }
 
 // What docxToIR counts, in the order the notice names it.

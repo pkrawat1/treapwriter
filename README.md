@@ -118,6 +118,24 @@ A mark or block attribute whose name starts with `x-` is yours: `x-`, then 1 to 
 
 Do not trust the value. It can come from a peer or from any page the user copied from.
 
+## Text from outside
+
+A pasted page, an opened file and a peer's edit are all text somebody else wrote. None of it becomes markup: the document holds text, marks and attributes, each attribute is checked where it enters (`crates/wordgard-core/src/marks.rs`, `block.rs`) and again where it is drawn or exported, and a link opens only as `http`, `https`, `mailto` or `tel`.
+
+One thing does reach the network without a click: a picture whose address is `http` or `https` is fetched when it is shown, whoever put it there, as in any page. A host that wants none of that says so with `img-src`.
+
+The editor runs under a content security policy that allows no inline script or style and no `eval`:
+
+```
+script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'
+```
+
+`'wasm-unsafe-eval'` is for the compiled core, `data:` and `blob:` for pasted and uploaded pictures, and `connect-src` for your own server. `web/e2e/test_csp.py` holds it to this.
+
+A pattern typed into the find bar that could take very long (`(a+)+$`) is tried in a worker first (`web/src/dom/find-worker.js`, loaded from beside `find-trial.js`) and given up after 5 seconds. Where a page allows no worker, the pattern runs on the page as it is. Replace all runs a pattern on the page without the trial.
+
+`wordgard-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. It takes a socket only from a page it served itself, or from an origin named with `--allow-origin`. Behind a proxy that changes the `Host` header, name the public origin there. One submit is at most 256 MB and has ten minutes to arrive while others wait for it, a document keeps at most 32 MB of comment operations, and nothing limits how many documents there are or how long their logs get. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).
+
 ## Layout
 
 ```
@@ -173,6 +191,7 @@ Reproduce with `node scripts/perf-smoke.mjs`.
 
 - HTML drops the `x-` attributes of table rows.
 - Find searches an atom's source text, not what it shows.
+- A pattern in the find bar that repeats or chooses inside a repeat is searched a moment later than others, since it is tried in a worker first.
 - The compiled editor's memory is not freed by `destroy()`. The browser frees it when nothing refers to the editor any more.
 - Opening a `.docx` leaves out what the editor has no place for, such as text boxes and charts, and names it in a message. Its page sizes, margins, sections, headers and footers are not shown, but stay in the document and are in the Word files saved from it. Lists, charts, diagrams and embedded Word, Excel and PowerPoint files in a header stay too. Of an embedded object of any other kind there is only the picture, as it could be a program. Footnotes and endnotes become text after the end of the document, each with the number that refers to it. Its comments come in where the page has `comments` on.
 - An equation in a `.docx` is a formula where it has a line of its own, and plain text among words. What the editor cannot show of it, such as a matrix, is written out in a line. TextEdit shows no equations, so a formula is missing from a Word file opened there.
