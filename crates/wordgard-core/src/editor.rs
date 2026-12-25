@@ -5264,11 +5264,16 @@ impl Editor {
         let had = |run: usize, style: &Step, from: usize, to: usize| {
             looks[run].as_ref().map_or_else(Vec::new, |look| look.had(style, from, to))
         };
-        let parts = moves::parts(applied.clone(), &runs, &had);
+        let mut parts: Vec<Part> = Vec::new();
         if runs.is_empty() {
             self.history.rebase_over_lost(&applied, &lost, &renames);
         } else {
-            self.history.rebase_over_parts(parts.clone(), &lost, &renames);
+            let steps = moves::without_looks(applied.clone(), &runs, &had);
+            let runs = moves::runs(&steps);
+            if moves::touch(positions, &steps, &runs) {
+                parts = moves::parts(steps.clone(), &runs);
+            }
+            self.history.rebase_over_moving(steps, &lost, &renames);
         }
         self.history_rebased = true;
         // Of two merges of the same cells the later one may be down to a span.
@@ -5309,6 +5314,9 @@ impl Editor {
         }
         self.rebase_typing_run(run_live, &applied);
 
+        if parts.is_empty() {
+            parts = applied[..from_peer].iter().cloned().map(Part::Step).collect();
+        }
         // A caret in text that a peer moved is in that text still.
         let after = |p: usize, step: &Step| match step {
             Step::Replace(cs) => cs.map_pos(p, Assoc::After),

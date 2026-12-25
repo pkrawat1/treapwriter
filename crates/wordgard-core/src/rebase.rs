@@ -711,7 +711,7 @@ pub(crate) fn respace(moved: &mut Vec<Moved>, both: &[(usize, usize)], rewrites:
 /// a part of its own if that matters to `a`.
 fn parts_for(a: &[Step], moved: &[Vec<Moved>], b: &[Step], peer: AuthorId) -> Vec<(usize, Part)> {
     let runs = if a.is_empty() { Vec::new() } else { moves::runs(b) };
-    if !runs.is_empty() && moves::few(&runs) {
+    if moves::few(&runs) && moves::concern(a, moved, b, &runs) {
         // A move says who wrote the text.
         let by_peer = |step: &Step| match step {
             Step::Replace(cs) => Step::Replace(cs.clone().with_insert_author(peer)),

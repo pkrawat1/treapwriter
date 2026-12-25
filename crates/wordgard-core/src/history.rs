@@ -914,16 +914,12 @@ impl History {
         self.carry_over(remote.to_vec(), lost);
     }
 
-    /// [`History::rebase_over_lost`] for a batch in `parts`, some of which move
-    /// text.
-    pub(crate) fn rebase_over_parts(&mut self, parts: Vec<Part>, lost: LostTo, renames: &[Rename]) {
+    /// [`History::rebase_over_lost`] for a batch that moves text.
+    pub(crate) fn rebase_over_moving(&mut self, steps: Vec<Step>, lost: LostTo, renames: &[Rename]) {
         self.rename(renames);
         self.generation += 1;
-        self.unsettled |= parts.iter().any(|part| match part {
-            Part::Step(step) => moves_sentinels(step),
-            Part::Move(_) => true,
-        });
-        let mut carried = Carried { parts, dead: self.dead.clone(), lost };
+        self.unsettled = true;
+        let mut carried = Carried { steps, dead: self.dead.clone(), lost };
         let mut redo = carried.clone();
         self.settled.extend(redo.under_stack(&mut self.redo, Replay::FrontToBack));
         if let Some(buf) = self.pending.take() {
@@ -1200,7 +1196,7 @@ fn after_cuts(ranges: &[(usize, usize)], cuts: &[(usize, usize)]) -> Ranges {
 /// A batch that moves text, on the way down a stack.
 #[derive(Clone)]
 struct Carried<'a> {
-    parts: Vec<Part>,
+    steps: Vec<Step>,
     dead: Arc<Dead>,
     lost: LostTo<'a>,
 }
@@ -1223,42 +1219,39 @@ impl Carried<'_> {
     fn under(&mut self, group: Vec<Entry>, replay: Replay) -> Vec<Entry> {
         let mut entries = group;
         // Of text that both moved the entry has to lose what the peer took, as
-        // it does over a delete.
+        // it does over a delete. And the steps say more than a move does: which
+        // cell the text went to, so that it goes along when an undo of ours puts
+        // that cell back.
         let own = entries.iter().any(|e| !e.moved.is_empty());
-        let parts = std::mem::take(&mut self.parts);
+        let runs = if own { Vec::new() } else { moves::runs(&self.steps) };
+        let in_turn = |i: usize| match replay {
+            Replay::BackToFront => &entries[entries.len() - 1 - i].step,
+            Replay::FrontToBack => &entries[i].step,
+        };
+        let along = !runs.is_empty() && moves::reach((0..entries.len()).map(in_turn), &self.steps, &runs);
+        let steps = std::mem::take(&mut self.steps);
+        let parts = moves::parts(steps, if along { &runs } else { &[] });
         let mut parts = parts.into_iter().peekable();
         // What the batch did to text of ours is told once.
         let mut told = false;
         while parts.peek().is_some() || !told {
             let mut steps: Vec<Passing> = Vec::new();
-            while let Some(part) = parts.next_if(|part| own || matches!(part, Part::Step(_))) {
-                match part {
-                    Part::Step(step) => steps.push(step.into()),
-                    Part::Move(moved) => steps.extend(moved.steps().map(Passing::from)),
-                }
+            while let Some(Part::Step(step)) = parts.next_if(|part| matches!(part, Part::Step(_))) {
+                steps.push(step.into());
             }
             if !steps.is_empty() || !told {
                 let mut over = Over { peers: steps, dead: self.dead.clone(), ..Over::default() };
                 let lost: LostTo = if told { &|_| None } else { self.lost };
                 entries = rebase_group(entries, &mut over, replay, lost);
-                self.parts.extend(over.peers.into_iter().map(|p| Part::Step(p.into_step())));
-                self.parts.extend(over.host.into_iter().map(Part::Step));
+                self.steps.extend(over.peers.into_iter().map(Passing::into_step));
+                self.steps.extend(over.host);
                 told = true;
             }
             if let Some(Part::Move(moved)) = parts.next() {
                 let (under, below) = under_move(entries, moved, replay);
                 entries = under;
-                self.parts.extend(below.map(Part::Move));
+                self.steps.extend(below.into_iter().flat_map(|moved| moved.steps()));
             }
-        }
-        if own {
-            let steps = std::mem::take(&mut self.parts).into_iter().flat_map(|part| match part {
-                Part::Step(step) => vec![step],
-                Part::Move(moved) => moved.steps().to_vec(),
-            });
-            let steps: Vec<Step> = steps.collect();
-            let runs = moves::runs(&steps);
-            self.parts = moves::parts(steps, &runs, &|_, _, _, _| Ranges::new());
         }
         entries
     }

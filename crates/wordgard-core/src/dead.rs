@@ -57,6 +57,19 @@ impl Run {
             ..*self
         }
     }
+
+}
+
+/// Whether `runs` have an end of a block without the other end.
+fn is_odd<'a>(runs: impl Iterator<Item = &'a Run>) -> bool {
+    let mut open = 0usize;
+    let alone = runs.flat_map(|r| &r.tokens).any(|t| {
+        let closes = t.open.is_none();
+        let alone = closes && open == 0;
+        open = if closes { open.saturating_sub(1) } else { open + 1 };
+        alone
+    });
+    alone || open > 0
 }
 
 /// The deleted texts, in the order of the text. One that came back keeps its
@@ -193,7 +206,7 @@ impl Dead {
     /// The text `back` names was put in at `at`, by a step that has no names.
     pub fn went_to(&mut self, back: &[Named], at: usize) {
         self.came_back(back);
-        back.iter().for_each(|n| self.move_along(n, at + n.at, None));
+        back.iter().for_each(|n| self.move_along(n, at + n.at));
     }
 
     /// The text `back` names is in the document, here or somewhere else.
@@ -227,7 +240,6 @@ impl Dead {
     /// it. Text that was deleted between two units of it is between them there.
     fn go_along(&mut self, cs: &ChangeSet) {
         let (mut at, mut ins_at) = (0usize, 0usize);
-        let mut before = None;
         for s in &cs.sections {
             let len = match s {
                 Section::Retain(n) => {
@@ -237,9 +249,7 @@ impl Dead {
                 Section::Replace { ins_len_u16, .. } => *ins_len_u16,
             };
             for n in names::slice(&cs.names.back, ins_at, ins_at + len) {
-                let place = at + n.at;
-                self.move_along(&n, place, before.filter(|b: &(By, usize)| b.0 == n.by).map(|b| b.1));
-                before = Some((n.by, place + n.len));
+                self.move_along(&n, at + n.at);
             }
             (at, ins_at) = (at + len, ins_at + len);
         }
@@ -248,10 +258,9 @@ impl Dead {
     /// The text that `n` names is at `place` now, with what was deleted between
     /// its units. A text that moved more than once has older runs, which stay.
     ///
-    /// `around` is the end of the units before it, which the same change put in.
-    /// If it was there as well, it comes back around text that stayed, as the
-    /// tokens of a cell do, and what was behind it is behind that text too.
-    fn move_along(&mut self, n: &Named, place: usize, around: Option<usize>) {
+    /// A merge moves whole paragraphs. A token without its partner, as of a cell
+    /// that comes back around text that stayed, takes nothing along.
+    fn move_along(&mut self, n: &Named, place: usize) {
         let units = n.unit..=n.unit + n.len;
         let names = |r: &Run| {
             let ends = [r.name.unit, r.name.unit + r.name.len];
@@ -264,30 +273,22 @@ impl Dead {
         let (Some(first), Some(last)) = (self.runs.iter().position(is), self.runs.iter().rposition(is)) else {
             return;
         };
-        let from = self.runs[first].name.at;
-        let along = |(i, r): (usize, &Run)| {
-            (first..=last).contains(&i) || around == Some(from) && i > last && r.name.at == from && !r.back
-        };
+        if is_odd(self.runs.iter().filter(|r| is(r))) || self.runs[first..=last].iter().all(is) {
+            return;
+        }
+        let old: Vec<Run> = self.runs.drain(first..=last).collect();
         let mut next = place;
-        let mut moved = Vec::new();
-        let mut others = Vec::with_capacity(self.runs.len());
-        for (i, r) in self.runs.iter().enumerate() {
-            if !along((i, r)) {
-                others.push(i);
-                continue;
-            }
+        let there = |r: &Run| {
             let (at, len) = if is(r) { (place + r.name.unit - n.unit, r.name.len) } else { (next, 0) };
             next = at + len;
-            moved.push(Run { name: Named { at, ..r.name }, ..r.clone() });
-        }
-        let at = |i: &usize| self.runs[*i].name.at;
-        let here = others.partition_point(|i| at(i) <= place);
+            Run { name: Named { at, ..r.name }, ..r.clone() }
+        };
+        let moved: Vec<Run> = old.iter().map(there).collect();
+        let here = self.runs.partition_point(|r| r.name.at <= place);
         let in_order = moved.windows(2).all(|w| w[0].name.at <= w[1].name.at);
-        if in_order && others.get(here).map_or(true, |i| at(i) >= next) {
-            let mut i = 0..;
-            self.runs.retain(|r| !along((i.next().unwrap_or_default(), r)));
-            self.runs.splice(here..here, moved);
-        }
+        let fits = in_order && self.runs.get(here).map_or(true, |r| r.name.at >= next);
+        let (here, runs) = if fits { (here, moved) } else { (first, old) };
+        self.runs.splice(here..here, runs);
     }
 
     fn put(&mut self, r: Run, at: usize) {

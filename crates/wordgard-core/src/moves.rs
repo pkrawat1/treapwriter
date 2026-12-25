@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use crate::change::{slice_spans, Assoc, AuthorId, ChangeSet, Section, Source, Swap};
 use crate::names::{self, By, Named, Names};
+use crate::past::is_token;
 use crate::rebase::{inserted_places, insertion_point, text_change, without, Moved, Ranges};
 use crate::step::Step;
 
@@ -36,6 +37,28 @@ pub(crate) struct Run {
     put_at: usize,
     /// What it is called in both.
     names: Vec<Named>,
+}
+
+impl Run {
+    /// Whether the unit at `at`, a place in the document before `steps` take the
+    /// stretch out, is no block token.
+    fn is_letter(&self, steps: &[Step], at: usize) -> bool {
+        let mut pos = 0usize;
+        for s in text_change(&steps[self.taken]).map_or(&[][..], |cs| &cs.sections) {
+            let len = match s {
+                Section::Retain(n) => *n,
+                Section::Replace { deleted, del_len_u16, .. } => {
+                    if (pos..pos + del_len_u16).contains(&at) {
+                        let unit = deleted.encode_utf16().nth(at - pos);
+                        return !unit.and_then(|u| char::from_u32(u.into())).is_some_and(is_token);
+                    }
+                    *del_len_u16
+                }
+            };
+            pos += len;
+        }
+        false
+    }
 }
 
 /// One of the parts a batch is carried over in.
@@ -128,20 +151,17 @@ fn pieces(taken: &ChangeSet, put: &ChangeSet, off: usize, at: usize, len: usize)
     out
 }
 
-/// `steps`, which have the moves `runs`, in the parts to carry an entry over.
+/// `steps`, which have the moves `runs`, for carrying entries over them.
 ///
 /// The moved text is new where it was put in, and the batch gives it back what
 /// it looked like. An entry would take that for something the peer did to it.
 /// `had` says of a run, by its place in `runs`, on which of the units
 /// `[from, to)` a style sets what they had before.
-pub(crate) fn parts(
+pub(crate) fn without_looks(
     steps: Vec<Step>,
     runs: &[Run],
     had: &dyn Fn(usize, &Step, usize, usize) -> Ranges,
-) -> Vec<Part> {
-    if runs.is_empty() || !few(runs) {
-        return steps.into_iter().map(Part::Step).collect();
-    }
+) -> Vec<Step> {
     let mut cuts: Vec<Ranges> = vec![Ranges::new(); steps.len()];
     for (nth, run) in runs.iter().enumerate() {
         let Some(put) = text_change(&steps[run.put]) else { continue };
@@ -159,12 +179,16 @@ pub(crate) fn parts(
             }
         }
     }
-    let steps = steps.into_iter().enumerate().zip(cuts);
-    let left = steps.flat_map(|((i, step), cuts)| {
-        let left = if cuts.is_empty() { vec![step] } else { outside(&step, &cuts) };
-        left.into_iter().map(move |s| (i, Part::Step(s)))
-    });
-    let mut parts: Parts = left.collect();
+    let steps = steps.into_iter().zip(cuts);
+    steps.flat_map(|(step, cuts)| if cuts.is_empty() { vec![step] } else { outside(&step, &cuts) }).collect()
+}
+
+/// `steps` in parts, with the moves `runs` in one part each.
+pub(crate) fn parts(steps: Vec<Step>, runs: &[Run]) -> Vec<Part> {
+    if runs.is_empty() || !few(runs) {
+        return steps.into_iter().map(Part::Step).collect();
+    }
+    let mut parts: Parts = steps.into_iter().map(Part::Step).enumerate().collect();
     for run in runs {
         if let Some((from, to, moved)) = as_move(&parts, run, true) {
             parts.splice(from..to, moved);
@@ -190,17 +214,14 @@ pub(crate) fn whole(steps: Vec<Step>, runs: Vec<Run>) -> (Vec<(usize, Part)>, Ve
 
 /// Whether `ours`, steps nobody has heard of, put in text or set a style in what
 /// `theirs`, a batch over the same document, moves as `runs`: that would stay
-/// behind, or go with the text it was set on. `moved` has the halves of the moves
+/// behind, or go with the text it was set on. Blocks that go in right behind it
+/// are not in it: a merge puts them in the cell that it was in, and an undo of
+/// `theirs` brings that cell back with them. `moved` has the halves of the moves
 /// each `Replace` of ours makes. Of two moves of one text the later one stands,
 /// which takes the two halves apart, so then the answer is no.
 pub(crate) fn concern(ours: &[Step], moved: &[Vec<Moved>], theirs: &[Step], runs: &[Run]) -> bool {
-    // `(unit, position, length)`, ascending. Which text it is does not matter.
-    let mut there: Vec<(usize, usize, usize)> = Vec::new();
-    for run in runs {
-        let before = theirs[..run.taken].iter().rev().filter_map(text_change);
-        there.extend(before.fold(vec![(0, run.from, run.to - run.from)], |there, cs| kept(&there, &cs.invert())));
-    }
-    there.sort_unstable_by_key(|t| t.1);
+    let mut there = at_first(theirs, runs.iter());
+    let mut ends = at_first(theirs, runs.iter().filter(|r| r.is_letter(theirs, r.to - 1)));
     let mut moved = moved.iter();
     let mut any = false;
     for step in ours {
@@ -209,11 +230,13 @@ pub(crate) fn concern(ours: &[Step], moved: &[Vec<Moved>], theirs: &[Step], runs
                 let mut at = 0usize;
                 for s in &cs.sections {
                     let (len, put) = match s {
-                        Section::Retain(n) => (*n, 0),
-                        Section::Replace { ins_len_u16, del_len_u16, .. } => (*del_len_u16, *ins_len_u16),
+                        Section::Retain(n) => (*n, ""),
+                        Section::Replace { insert, del_len_u16, .. } => (*del_len_u16, insert.as_str()),
                     };
-                    let behind = there.partition_point(|t| t.1 + t.2 < at);
-                    any |= put > 0 && there.get(behind).is_some_and(|t| t.1 < at);
+                    let behind = there.partition_point(|t| t.1 + t.2 <= at);
+                    let within = there.get(behind).is_some_and(|t| t.1 < at);
+                    let beside = !put.chars().any(is_token) && ends.iter().any(|t| t.1 + t.2 == at);
+                    any |= !put.is_empty() && (within || beside);
                     at += len;
                 }
                 let left = kept(&there, cs);
@@ -221,7 +244,7 @@ pub(crate) fn concern(ours: &[Step], moved: &[Vec<Moved>], theirs: &[Step], runs
                 if moved.next().is_some_and(|m| !m.is_empty()) && units(&left) < units(&there) {
                     return false;
                 }
-                there = left;
+                (there, ends) = (left, kept(&ends, cs));
                 continue;
             }
             Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => (*from, *to),
@@ -230,6 +253,73 @@ pub(crate) fn concern(ours: &[Step], moved: &[Vec<Moved>], theirs: &[Step], runs
         any |= there.iter().any(|t| t.1 < to && from < t.1 + t.2);
     }
     any
+}
+
+/// Whether `ours`, one after the other, change something in what `theirs`, a batch
+/// over the same document, moves as `runs`. What goes in right beside a paragraph
+/// is not in it, but letters beside others are.
+pub(crate) fn reach<'a>(ours: impl Iterator<Item = &'a Step>, theirs: &[Step], runs: &[Run]) -> bool {
+    let mut there = at_first(theirs, runs.iter());
+    let mut starts = at_first(theirs, runs.iter().filter(|r| r.is_letter(theirs, r.from)));
+    let mut ends = at_first(theirs, runs.iter().filter(|r| r.is_letter(theirs, r.to - 1)));
+    for step in ours {
+        let (from, to) = match step {
+            Step::Replace(cs) => {
+                let mut at = 0usize;
+                for s in &cs.sections {
+                    let (len, insert) = match s {
+                        Section::Retain(n) => {
+                            at += n;
+                            continue;
+                        }
+                        Section::Replace { del_len_u16, insert, .. } => (*del_len_u16, insert),
+                    };
+                    let within = |t: &(usize, usize, usize)| {
+                        at < t.1 + t.2 && if len > 0 { t.1 < at + len } else { t.1 < at }
+                    };
+                    let letters = !insert.is_empty() && !insert.chars().any(is_token);
+                    let beside = starts.iter().any(|t| t.1 == at) || ends.iter().any(|t| t.1 + t.2 == at);
+                    if there.iter().any(within) || letters && beside {
+                        return true;
+                    }
+                    at += len;
+                }
+                [&mut there, &mut starts, &mut ends].into_iter().for_each(|t| *t = kept(t, cs));
+                continue;
+            }
+            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => (*from, *to),
+            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => (*open_pos, open_pos + 1),
+        };
+        if there.iter().any(|t| t.1 < to && from < t.1 + t.2) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where the text that `theirs` moves as `runs` is before the first of them.
+fn at_first<'a>(theirs: &[Step], runs: impl Iterator<Item = &'a Run>) -> Vec<(usize, usize, usize)> {
+    let mut taken: Vec<&Run> = runs.collect();
+    taken.sort_unstable_by_key(|r| r.taken);
+    // `(unit, position, length)`, ascending. Which text it is does not matter.
+    let mut there: Vec<(usize, usize, usize)> = Vec::new();
+    let last = taken.last().map_or(0, |r| r.taken + 1);
+    for (i, step) in theirs[..last].iter().enumerate().rev() {
+        if let Some(cs) = text_change(step).filter(|_| !there.is_empty()) {
+            there = kept(&there, &cs.invert());
+        }
+        while taken.last().is_some_and(|r| r.taken == i) {
+            there.extend(taken.pop().map(|r| (0, r.from, r.to - r.from)));
+        }
+    }
+    there.sort_unstable_by_key(|t| t.1);
+    there
+}
+
+/// Whether one of `positions` is in or right beside what `theirs` moves as `runs`.
+pub(crate) fn touch(positions: &[usize], theirs: &[Step], runs: &[Run]) -> bool {
+    let there = at_first(theirs, runs.iter());
+    positions.iter().any(|&p| there.iter().any(|t| t.1 <= p && p <= t.1 + t.2))
 }
 
 /// Where the units `there`, `(unit, position, length)`, are after `cs`.
@@ -763,7 +853,7 @@ mod tests {
                 }
             }
             let found = runs(&changes);
-            let of_entries = parts(changes.clone(), &found, &|_, _, _, _| Ranges::new());
+            let of_entries = parts(changes.clone(), &found);
             let there = with(&peer, steps(of_entries.into_iter()));
             prop_assert_eq!(there.text(0, there.len()), is.text(0, is.len()));
             let by_peer = changes.into_iter().map(|s| match s {
