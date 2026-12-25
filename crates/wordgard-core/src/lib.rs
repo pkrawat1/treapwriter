@@ -8,6 +8,7 @@
 //! - [`names`]: names for deleted text, so that it comes back once.
 //! - [`dead`]: where each deleted text was beside the others.
 //! - `past`: what the document was, to find it again when the same edits stand.
+//! - `presses`: the undos and redos in it, by the steps they are about.
 //! - `typed`: text typed key by key, as the steps of one insertion.
 //! - [`history`] — undo/redo of local changes, mapped through later edits.
 //! - [`collab`] — central-authority rebasing client + server.
@@ -29,6 +30,7 @@ pub mod marks;
 pub mod names;
 mod passing;
 mod past;
+mod presses;
 pub mod rebase;
 pub mod schema;
 pub mod step;

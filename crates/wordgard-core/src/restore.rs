@@ -2,11 +2,12 @@
 //! take away, and putting right what an undo or redo beside other people's
 //! edits left different from the last time the same edits stood.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use super::*;
 use crate::change::{first_change, is_image, SENTINELS};
-use crate::past::{is_token, Before, Content, Own, Role, What};
+use crate::past::{in_order, is_in, is_token, Before, Content, Looked, Own, Role, What};
 use crate::rebase::{text_change, Moved};
 use crate::validate::map_open;
 
@@ -18,17 +19,23 @@ const MAX_COMPARED: usize = 1 << 21;
 /// Most stretches of text moved to put one right.
 const MAX_MOVED: usize = 256;
 
-/// The last are steps that an undo or redo is about to be made of, so that there
-/// is something left of them.
-struct OwnSteps<'a>(&'a CollabClient, &'a History, &'a [(u64, u64)]);
+struct OwnSteps<'a> {
+    collab: &'a CollabClient,
+    history: &'a History,
+    /// Steps that an undo or redo is about to be made of, so that there is
+    /// something left of them.
+    but: &'a [(u64, u64)],
+    settled: OnceCell<Vec<(u64, u64)>>,
+}
 
 impl Own for OwnSteps<'_> {
     fn number(&self, id: u64) -> Option<u64> {
-        self.0.number_sent(id)
+        self.collab.number_sent(id)
     }
 
     fn settled(&self, id: u64) -> bool {
-        self.1.settled(id) && !self.2.iter().any(|r| (r.0..r.1).contains(&id))
+        let settled = self.settled.get_or_init(|| in_order(self.history.settled()));
+        is_in(settled, id) && !self.but.iter().any(|r| (r.0..r.1).contains(&id))
     }
 }
 
@@ -124,9 +131,17 @@ impl Editor {
         self.history.join(&joined, |n| self.collab.step(n));
     }
 
+    fn own_steps<'a>(&'a self, but: &'a [(u64, u64)]) -> OwnSteps<'a> {
+        OwnSteps { collab: &self.collab, history: &self.history, but, settled: OnceCell::new() }
+    }
+
     /// Put right what the undo or redo with `role`, which has just been made,
     /// left different from when the same edits stood last. Returns the steps.
     pub(super) fn put_right(&mut self, role: &Arc<Role>) -> Vec<Step> {
+        self.put_right_after(role, &mut Looked::default())
+    }
+
+    fn put_right_after(&mut self, role: &Arc<Role>, looked: &mut Looked) -> Vec<Step> {
         let replayed = match &**role {
             Role::Undo(_) => Replayed::Undo,
             _ => Replayed::Redo,
@@ -135,11 +150,13 @@ impl Editor {
             return Vec::new();
         };
         let on_top = self.history.top_edit(replayed) == Some(&of.ranges);
-        let mut steps = self.put_right_as(role, replayed, on_top);
+        let mut steps = self.put_right_as(role, replayed, on_top, looked);
         for owed in self.past.owed().iter().rev().filter(|o| !Arc::ptr_eq(o, role)) {
-            steps.extend(self.put_right_as(owed, replayed, on_top));
+            steps.extend(self.put_right_as(owed, replayed, on_top, looked));
         }
-        self.history.settle();
+        if self.history.settle() {
+            *looked = Looked::default();
+        }
         steps
     }
 
@@ -153,8 +170,9 @@ impl Editor {
             }
         }
         let mut all = Vec::new();
+        let mut looked = Looked::default();
         for role in roles {
-            all.extend(self.put_right(&role));
+            all.extend(self.put_right_after(&role, &mut looked));
         }
         all
     }
@@ -306,9 +324,14 @@ impl Editor {
 
     /// `on_top` says that the last entry of the stack that `replayed` adds to
     /// takes the undo or redo back, and is to take this back too.
-    fn put_right_as(&mut self, role: &Arc<Role>, replayed: Replayed, on_top: bool) -> Vec<Step> {
-        let own = OwnSteps(&self.collab, &self.history, &[]);
-        let Some(before) = self.past.same_edits(role, &own) else {
+    fn put_right_as(
+        &mut self,
+        role: &Arc<Role>,
+        replayed: Replayed,
+        on_top: bool,
+        looked: &mut Looked,
+    ) -> Vec<Step> {
+        let Some(before) = self.past.same_edits(role, &self.own_steps(&[]), looked) else {
             return Vec::new();
         };
         self.past.paid(role);
@@ -318,6 +341,7 @@ impl Editor {
         let Some((now, then)) = self.differs(&before, redone) else {
             return Vec::new();
         };
+        *looked = Looked::default();
         let grown = then.text.len() as isize - now.text.len() as isize;
         let scope = self.repair_scope_around(before.from, before.to, grown);
         let (mut steps, entries) = self.restore(before.from, &now, &then, replayed);
@@ -347,8 +371,7 @@ impl Editor {
         // the typing, and an undo of theirs may have brought it back since.
         let mut gone = missing(letters(&now.text), letters(&then.text));
         if let Some(role) = redone.filter(|_| !gone.is_empty()) {
-            let own = OwnSteps(&self.collab, &self.history, &[]);
-            let taken = self.past.taken(role, &own, (before.from, before.to));
+            let taken = self.past.taken(role, &self.own_steps(&[]), (before.from, before.to));
             gone = missing(gone, letters(&taken));
         }
         let allowed = gone.is_empty() && missing(letters(&then.text), letters(&now.text)).is_empty();
@@ -362,8 +385,7 @@ impl Editor {
     /// edits stood tells what it still has to do.
     pub(super) fn has_more(&self, of: &[(u64, u64)], replayed: Replayed) -> bool {
         let role = self.role_for(of, replayed);
-        let own = OwnSteps(&self.collab, &self.history, of);
-        let before = self.past.same_edits(&role, &own);
+        let before = self.past.same_edits(&role, &self.own_steps(of), &mut Looked::default());
         let redone = (replayed == Replayed::Redo).then_some(&role);
         before.is_some_and(|b| self.differs(&b, redone).is_some())
     }

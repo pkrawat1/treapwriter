@@ -800,10 +800,10 @@ impl History {
         last
     }
 
-    /// Whether nothing is left to undo or to redo of the edit of which the step
-    /// with the kept number `id` is a part.
-    pub fn settled(&self, id: u64) -> bool {
-        self.settled.iter().flatten().any(|r| (r.0..r.1).contains(&id))
+    /// The kept numbers of the steps of all edits of which nothing is left to undo
+    /// or to redo.
+    pub fn settled(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.settled.iter().flatten().copied()
     }
 
     /// The edit that the last undo took back, if the redo of that is next, or
@@ -1018,9 +1018,10 @@ impl History {
     /// Take the block tokens out of every entry that another edit left it one
     /// half of a block of. For when an edit is through: an op can take several
     /// steps, and in between an entry may miss a half the next step puts back.
-    pub fn settle(&mut self) {
+    /// Returns whether there was something to look for.
+    pub fn settle(&mut self) -> bool {
         if !std::mem::take(&mut self.unsettled) {
-            return;
+            return false;
         }
         let mut over = self.over();
         self.settled.extend(even_topdown(&mut self.redo, over.clone(), Replay::FrontToBack));
@@ -1032,6 +1033,7 @@ impl History {
         self.settled.extend(even_topdown(&mut self.undo, over, Replay::BackToFront));
         let forgotten = self.settled.len().saturating_sub(SETTLED_KEPT);
         self.settled.drain(..forgotten);
+        true
     }
 
     /// Carry the undo entries over `swap`: the document they are over has
