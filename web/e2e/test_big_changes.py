@@ -66,13 +66,15 @@ def a_long_table_takes_as_long_for_each_row_as_a_short_one(ed):
         return best;
       };
       for (const mode of ['edit', 'suggest']) {
-        const [short, long] = [measure(50, mode), measure(300, mode)];
+        const [short, long] = [measure(100, mode), measure(400, mode)];
         for (const what in short) steps[`${mode} ${what}`] = [+short[what].toFixed(1), +long[what].toFixed(1)];
       }
       return steps;
     }""")
-    # Six times the rows. Before, each cell read the whole table and it was 30.
-    slow = {k: v for k, v in out.items() if v[1] > 12 * max(v[0], 4)}
+    # Four times the rows, both too long to be drawn whole. Where each cell
+    # reads the whole table it is 16 times the work. What takes a few
+    # milliseconds for the short one says little, so that counts as 15.
+    slow = {k: v for k, v in out.items() if v[1] > 10 * max(v[0], 15)}
     assert not slow, (slow, out)
     return out
 
