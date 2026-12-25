@@ -134,8 +134,11 @@ Hebrew text at the left. The rule is in `followDirections` (render.js); the
 alignment buttons and commands go by the same rule through
 `blockDirection(row, index)`. Nothing is stored for it, so the first letter
 typed decides again. Where the view moves the caret itself (beside a table, an
-image or a formula) it leaves such a line to the browser, as it leaves a line
-of Arabic or Hebrew text: Right is back there.
+image or a formula) Right is back on such a line, as it is in Arabic or Hebrew
+text, and past an image or a formula the arrows go by the line before it.
+Firefox extends a selection in the order of the text whichever way that is
+drawn, and so does the view there. A line that ends in words of the other
+direction is left to the browser, which alone knows where the caret is drawn.
 
 A host may zoom or scale what the view is in. Rectangles the browser reports
 are in window pixels, while a box scrolls and counts its own size in its own,
