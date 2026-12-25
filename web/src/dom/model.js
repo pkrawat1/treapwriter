@@ -207,6 +207,25 @@ export function signatureOf(entry, leaf) {
   return s;
 }
 
+// The last long run of blocks read from each editor. One command over a long
+// selection has the document read by the command, the view, the toolbar and
+// the suggestions, and most of the time of each read goes into copying it out
+// of the core. A short read costs less than keeping it, and a very long one
+// would hold the memory of a whole big document.
+const lastRead = new WeakMap();
+const KEPT = [32, 8192];
+
+// `editor.blocks(from, to)`, which nobody may write to.
+function readBlocks(editor, from, to) {
+  if (to - from < KEPT[0] || typeof editor.contentSeq !== 'function') return editor.blocks(from, to);
+  const seq = editor.contentSeq();
+  const last = lastRead.get(editor);
+  if (last?.seq === seq && last.from <= from && to <= last.to) return last.blocks.slice(from - last.from, to - last.from);
+  const blocks = editor.blocks(from, to);
+  if (to - from <= KEPT[1]) lastRead.set(editor, { seq, from, to, blocks });
+  return blocks;
+}
+
 // Rows for entries [from, to) with content starts. One entry past the slice
 // is fetched to tell whether the last one is a leaf. Text outside every leaf
 // comes as `loose` leaf rows with the `idx` of the block it is in or, at top
@@ -215,7 +234,7 @@ export function fetchRows(editor, from, to, model = blockModelOf(editor), atoms 
   const count = editor.blockCount();
   to = Math.min(to, count);
   if (to <= from) return [];
-  const fetched = editor.blocks(from, Math.min(to + 1, count));
+  const fetched = readBlocks(editor, from, Math.min(to + 1, count));
   const entries = fetched.slice(0, to - from);
   const after = fetched[entries.length] ?? null;
   const nextDepth = after ? after.depth : -1;

@@ -83,6 +83,66 @@ def the_card_in_use_is_the_one_the_caret_is_in(ed):
 
 
 @test
+def a_click_on_a_comment_card_selects_its_text(ed):
+    fresh(ed, 'Title', TEXT, 'Another paragraph', *['More'] * 60, 'End')
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    pick(ed, 'The', 'office in Berlin')
+    ed.press('Mod+b')
+    r = ed.leaf('The')
+    at = r['start'] + r['text'].index('Berlin')
+    ed.caret('End')
+    settle(ed)
+    ed.js('wg.view.scroller.scrollTop = 0')
+    settle(ed)
+    ed.page.click('.wg-comment-card .wg-cc-body')
+    eq(active(ed), ['Which one?'], 'and not the suggestion that is there too')
+    eq(ed.sel(), {'anchor': at, 'head': at + 6})
+    eq(ed.js('getSelection().toString()'), 'Berlin')
+    assert ed.js('wg.view.hasFocus()'), 'as after a click on a suggestion'
+    ed.page.click('.wg-sug-card .wg-sug-what')
+    eq(active(ed), ['Format: bold'], 'nor the comment')
+    # Someone who goes to answer keeps the place they are writing at.
+    ed.caret('Title')
+    ed.page.click('.wg-comment-card .wg-cc-reply-input')
+    eq(active(ed), ['Which one?'])
+    ed.type('That one')
+    eq(ed.js("document.querySelector('.wg-cc-reply-input').value"), 'That one')
+    eq(ed.sel()['anchor'], ed.leaf('Title')['start'])
+
+
+@test
+def a_long_name_leaves_the_buttons_of_a_card_where_they_are(ed):
+    fresh(ed, 'Title', TEXT, 'End')
+    boxes = """() => [...document.querySelectorAll('.wg-comment-card, .wg-sug-card')].map((card) => {
+      const box = (s) => card.querySelector(s)?.getBoundingClientRect();
+      const [c, by, act] = [card.getBoundingClientRect(), box('.wg-cc-author, .wg-sug-author'), box('.wg-cc-actions')];
+      return { by: by.right <= (act?.left ?? c.right), top: !act || Math.abs(act.top - by.top) < 6, wide: card.scrollWidth > card.clientWidth };
+    })"""
+    for name in ['Alice', 'Dr. Maximiliana Konstantinopoulou-Featherstonehaugh', 'Donaudampfschifffahrtsgesellschaftskapitaen']:
+        ed.js("""(name) => {
+          wg.comments.user = { id: name, name };
+          wg.suggestions.authors = { name: () => name };
+        }""", name)
+        comment(ed, 'The', 'Berlin', name)
+        ed.js("(name) => wg.comments.reply([...wg.comments.store.threads.keys()].at(-1), name)", name)
+        pick(ed, 'The', 'flat')
+        ed.press('Backspace')
+        settle(ed)
+        for box in ed.js(boxes):
+            eq(box, {'by': True, 'top': True, 'wide': False}, name)
+
+
+@test
+def comments_and_suggestions_give_a_person_one_name(ed):
+    fresh(ed, 'Title', TEXT, 'End')
+    comment(ed, 'The', 'Berlin', 'Which one?')
+    pick(ed, 'The', 'flat')
+    ed.press('Backspace')
+    settle(ed)
+    eq(ed.js("[...document.querySelectorAll('.wg-cc-author, .wg-sug-author')].map((e) => e.textContent)"), ['Alice', 'Alice'])
+
+
+@test
 def undo_works_right_after_a_button_on_a_comment(ed):
     fresh(ed, 'Title', TEXT, 'End', mode='edit')
     comment(ed, 'The', 'Berlin', 'Which one?')
@@ -204,7 +264,7 @@ def the_keyboard_alone_reaches_and_answers_a_card(ed):
     ed.press('Alt+F12')
     ed.type('Yes')
     eq(ed.js("[document.activeElement.className, document.activeElement.value]"), ['wg-cc-reply-input', 'Yes'])
-    eq(ed.js(focus)[1], 'Comment by You: Really?')
+    eq(ed.js(focus)[1], 'Comment by Alice: Really?')
     ed.press('Mod+Enter')
     settle(ed)
     eq(ed.js("[...document.querySelectorAll('.wg-cc-reply .wg-cc-body')].map((e) => e.textContent)"), ['Yes'])

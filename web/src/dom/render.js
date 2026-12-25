@@ -33,7 +33,7 @@ const MARK_TAGS = [
   [MARK_UNDERLINE, 'u'], [MARK_ITALIC, 'em'], [MARK_BOLD, 'strong'],
 ];
 
-function wrapMarks(doc, node, marks, attrs) {
+function wrapMarks(doc, node, marks, attrs, before, leaf) {
   // Innermost first, so <strong><em>..</em></strong> nests the same way
   // every time and the clipboard's HTML reader sees familiar markup.
   for (const [bit, tag] of MARK_TAGS) {
@@ -66,20 +66,24 @@ function wrapMarks(doc, node, marks, attrs) {
     span.appendChild(node);
     node = span;
   }
-  return suggestedRun(doc, node, marks, attrs);
+  return suggestedRun(doc, node, marks, attrs, before, leaf);
 }
 
 // Consecutive runs with the same link share one <a>, so a link reads as
 // one element however many formats it crosses. A value that fails
 // safeHref still renders as a link-styled element with no href.
-function appendRuns(doc, host, runs) {
+function appendRuns(doc, host, runs, leaf) {
   let a = null;
   let aLink = null;
+  let last = null;
   for (const run of runs) {
-    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs);
     const link = run.attrs?.link ?? null;
+    if (link !== aLink) last = null;
+    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs, last, leaf);
+    if (node === last) continue;
+    last = node;
     if (!link) {
-      a = null;
+      a = aLink = null;
       host.appendChild(node);
       continue;
     }
@@ -164,6 +168,8 @@ export function moveAtomSelection(was, leafEl) {
 export function fillLeaf(el, row, view) {
   const doc = el.ownerDocument;
   el.textContent = '';
+  // First, since the runs go by whose colour the block has.
+  applyBlockAttrs(el, row);
   let host = el;
   if (el.nodeName === 'PRE') {
     host = doc.createElement('code');
@@ -172,7 +178,7 @@ export function fillLeaf(el, row, view) {
   if (row.atom) {
     host.appendChild(view.atoms.toDOM(row, view));
   } else {
-    appendRuns(doc, host, runsFromSpans(row.text, row.spans));
+    appendRuns(doc, host, runsFromSpans(row.text, row.spans), el);
     // An empty line, or one ending in a soft break, has no height of its
     // own without a placeholder <br>.
     if (row.len === 0 || row.text.endsWith(SOFT_BREAK)) {
@@ -181,7 +187,6 @@ export function fillLeaf(el, row, view) {
       host.appendChild(br);
     }
   }
-  applyBlockAttrs(el, row);
   el.wgText = row.text;
   return el;
 }

@@ -636,8 +636,28 @@ function insertTableBefore(ctx, before, table) {
   } else {
     at = before.start - 1;
   }
-  editor.insertTable(at, rows, cols, ctx.author, ctx.now());
-  const { tableIdx, model } = findFreshTable(editor, at, rows, cols, 'paste');
+  const spanOf = (cell, key) => Math.max(1, parseInt(cell.attrs?.[key], 10) || 1);
+  // A core with native merges builds them with the table. They are attributes
+  // where the editor cannot merge (the mock keeps the full grid).
+  const merges = [];
+  table.rows.forEach((row, r) => row.forEach((src, c) => {
+    const [rs, cs] = [spanOf(src, 'rowspan'), spanOf(src, 'colspan')];
+    if (!src.covered && (rs > 1 || cs > 1)) merges.push(r, c, rs, cs);
+  }));
+  editor.insertTable(at, rows, cols, ctx.author, ctx.now(), new Uint32Array(merges));
+  const native = index.model !== 'newline' && typeof editor.tableAt === 'function' ? editor.tableAt(at) : null;
+  let tableIdx;
+  // The flat index of the cell at a slot of the pasted table.
+  let cellIdx;
+  if (native) {
+    tableIdx = native.index;
+    const idxAt = new Map(native.cells.map((cell) => [cell.row * cols + cell.col, cell.index]));
+    cellIdx = (r, c) => idxAt.get(r * cols + c);
+  } else {
+    const fresh = findFreshTable(editor, at, rows, cols, 'paste');
+    ({ tableIdx } = fresh);
+    cellIdx = (r, c) => fresh.model.grid[r][c] && tableIdx + fresh.model.grid[r][c].entryIdx;
+  }
   const canAttrAt = typeof editor.setBlockAttrAt === 'function';
   if (canAttrAt && table.headerrow) editor.setBlockAttrAt(tableIdx, 'headerrow', 'true', ctx.author, ctx.now());
   if (canAttrAt && table.dir) editor.setBlockAttrAt(tableIdx, 'dir', table.dir, ctx.author, ctx.now());
@@ -650,18 +670,17 @@ function insertTableBefore(ctx, before, table) {
     if (canAttrAt && table.sug?.[op]) editor.setBlockAttrAt(tableIdx, op, table.sug[op], ctx.author, ctx.now());
   }
   const cells = [];
-  const spans = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const slot = model.grid[r][c];
-      if (!slot) continue;
+      const abs = cellIdx(r, c);
       const src = table.rows[r][c];
-      const abs = tableIdx + slot.entryIdx;
-      const rs = Math.max(1, parseInt(src.attrs?.rowspan, 10) || 1);
-      const cs = Math.max(1, parseInt(src.attrs?.colspan, 10) || 1);
-      if (!src.covered && (rs > 1 || cs > 1)) spans.push({ abs, r, c, rs, cs });
-      if (!src.covered) setOwn(abs, src.attrs);
-      if (!src.covered && src.blocks.length) cells.push({ abs, blocks: src.blocks });
+      if (abs === undefined || src.covered) continue;
+      setOwn(abs, src.attrs);
+      if (src.blocks.length) cells.push({ abs, blocks: src.blocks });
+      if (native || !canAttrAt) continue;
+      for (const key of ['rowspan', 'colspan']) {
+        if (spanOf(src, key) > 1) editor.setBlockAttrAt(abs, key, String(spanOf(src, key)), ctx.author, ctx.now());
+      }
     }
   }
   // Last cell first, so filling one never moves the cells still to fill.
@@ -669,20 +688,6 @@ function insertTableBefore(ctx, before, table) {
     const { abs, blocks } = cells[k];
     const [leaf] = editor.blocks(abs + 1, abs + 2);
     pasteFlow(ctx, leaf.pos, blocksForCell(index, blocks, true));
-  }
-  // A core with native merges lays spans out as HTML does, with no cell in a
-  // covered slot, so the covered placeholders are merged away. Spans are set
-  // as attributes only where the editor cannot merge (the mock keeps the
-  // full grid). Last span first, so a merge never shifts a span still to do.
-  for (let k = spans.length - 1; k >= 0; k--) {
-    const { abs, r, c, rs, cs } = spans[k];
-    const tablePos = editor.blocks(tableIdx, tableIdx + 1)[0].pos;
-    const merged = typeof editor.tableMergeCells === 'function'
-      && editor.tableMergeCells(tablePos, r, c, r + rs - 1, c + cs - 1, ctx.author, ctx.now()) >= 0;
-    if (!merged && canAttrAt) {
-      if (rs > 1) editor.setBlockAttrAt(abs, 'rowspan', String(rs), ctx.author, ctx.now());
-      if (cs > 1) editor.setBlockAttrAt(abs, 'colspan', String(cs), ctx.author, ctx.now());
-    }
   }
   if (canAttrAt && typeof editor.tableAt === 'function') markLines(ctx, tableIdx, table);
   // `before` is the first top-level entry after the table.

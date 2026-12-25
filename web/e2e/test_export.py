@@ -342,7 +342,11 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
     ed.page.wait_for_selector('.wg-comment-card.wg-resolved:has-text("Settled")')
 
     # What this user adds is by their name, which "You" is not to anyone else.
-    ed.js("""() => { const l = wg.view.leaves[0]; wg.comments.addComment('mine', l.start, l.start + 3); }""")
+    ed.js("""() => {
+      wg.comments.user = { id: 'you', name: 'You' };
+      const l = wg.view.leaves[0];
+      wg.comments.addComment('mine', l.start, l.start + 3);
+    }""")
     _, data = download(ed, 'Export as Word')
     z = zipfile.ZipFile(io.BytesIO(data))
     said = ElementTree.fromstring(z.read('word/comments.xml'))
@@ -362,6 +366,66 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
     ed.press('Mod+z')
     eq(ed.texts(), before)
     ed.page.wait_for_function("!document.querySelector('.wg-comment-card[data-thread]')")
+
+
+def report(ed, before=''):
+    """The bytes of the report in test/fixtures, which has headers and footers,
+    with `before` in front of its text."""
+    return base64.b64decode(ed.js("""(before) => import('/test/fixtures/report-docx.mjs').then(({ report, BODY }) => {
+      let bin = '';
+      for (const c of report({ body: before + BODY })) bin += String.fromCharCode(c);
+      return btoa(bin);
+    })""", before))
+
+
+def parts_of(data):
+    """The words of each header and footer the sections of a .docx refer to,
+    in order, after a look at every part."""
+    z = zipfile.ZipFile(io.BytesIO(data))
+    eq(z.testzip(), None)
+    for name in z.namelist():
+        if name.endswith(('.xml', '.rels')):
+            ElementTree.fromstring(z.read(name))
+    rels = {r.get('Id'): r.get('Target') for r in ElementTree.fromstring(z.read('word/_rels/document.xml.rels'))}
+    out = []
+    for sect in ElementTree.fromstring(z.read('word/document.xml')).iter(f'{W}sectPr'):
+        refs = [e for e in sect if e.tag.endswith('Reference')]
+        out.append([''.join(t.text for t in ElementTree.fromstring(z.read(f"word/{rels[next(v for k, v in e.items() if k.endswith('}id'))]}")).iter(f'{W}t')) for e in refs])
+    return out
+
+
+SECTIONS = [['Annual reportSiteIn a table', 'First page', 'Page 1 of 9', 'iiEvenEven'], ['Tables & figures caf\u00e9'], []]
+
+
+@test
+def the_headers_and_footers_of_a_word_file_are_in_the_one_saved(ed):
+    ed.open()
+    data = report(ed)
+    pick_file(ed, 'Open file (replace', 'report.docx', data, DOCX)
+    ed.page.wait_for_selector('.wg-toast:not([hidden])')
+    eq(ed.js("document.querySelector('.wg-toast').textContent"),
+       'Headers and footers (5) are not shown here, but stay in the document and in the Word files saved from it.')
+    assert 'Annual report' not in ed.html()
+    eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
+    # All the text goes, and the pages stay as they do in Word.
+    ed.js('wg.view.focus()')
+    ed.press('Mod+a')
+    ed.press('Backspace')
+    ed.press('Backspace')
+    ed.type('Anew')
+    eq(ed.texts(), ['Anew'])
+    eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS[:1])
+    # The block that has them can go, here a table at the top.
+    cell = '<w:tr><w:tc><w:p><w:r><w:t>In a cell</w:t></w:r></w:p></w:tc></w:tr>'
+    pick_file(ed, 'Open file (replace', 'report.docx', report(ed, f'<w:tbl><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid>{cell}</w:tbl>'), DOCX)
+    ed.page.wait_for_function("wg.view.index.firstLeaf().text === 'In a cell'")
+    ed.caret('In a cell')
+    ed.js("wg.view.tableOp('deleteTable', 0)")
+    eq(ed.texts()[0], 'Summary')
+    eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
+    # Put into another document it brings its text only.
+    pick_file(ed, 'Insert file', 'report.docx', data, DOCX)
+    ed.page.wait_for_function("document.querySelector('.wg-toast').textContent.includes('headers and footers (5)')")
 
 
 @test

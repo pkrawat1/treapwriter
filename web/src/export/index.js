@@ -7,7 +7,7 @@
 import { irToMarkdown } from './markdown.js';
 import { irToHtmlDocument, documentTitle } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
-import { documentIR, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
+import { documentIR, documentPage, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { FileError } from './docx-import.js';
 import { givenName, isImported } from '../colors.js';
 import { PrintPrep } from './print.js';
@@ -117,8 +117,9 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' })),
     async toDocx() {
       const ir = api.ir({ suggestions: 'keep', comments: true });
+      const page = documentPage(view().index, ir);
       const fetched = await fetchImages(ir);
-      return irToDocx(ir, { resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf });
+      return irToDocx(ir, { page, resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf });
     },
     download(name, data, type) {
       const url = URL.createObjectURL(new Blob([data], { type }));
@@ -156,14 +157,19 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       }
       // The view can have been locked while the file was read.
       if (view().readOnly) return false;
-      if (!importIR(view(), read.ir, { replace })) {
+      if (!importIR(view(), read.ir, { replace, page: read.page })) {
         notify(t('export.empty'));
         return false;
       }
       if (commentsOf(view())) addComments(read.comments);
       view().focus();
+      // The pages of the file are those of a whole document.
+      if (read.kept && !replace) read.skipped.set('margins', read.kept + (read.skipped.get('margins') ?? 0));
       const left = LEFT_OUT.filter(([what]) => read.skipped.has(what)).map(([what, phrase]) => t(phrase, read.skipped.get(what)));
-      if (left.length) notify(t('export.skipped', left.join(', ')), 12000);
+      const said = [];
+      if (left.length) said.push(t('export.skipped', left.join(', ')));
+      if (read.kept && replace) said.push(t('export.kept', read.kept));
+      if (said.length) notify(said.join(' '), 12000);
       return true;
     },
     print: () => window.print(),

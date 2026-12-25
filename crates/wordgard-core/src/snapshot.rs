@@ -25,7 +25,7 @@ use crate::change::AuthorId;
 use crate::marks::Marks;
 use crate::schema;
 use crate::text::{is_disallowed, Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
-use crate::validate::check_attr;
+use crate::validate::{check_attr, max_block_value, MAX_VALUE};
 
 /// The format version this build writes and reads.
 const VERSION: u32 = 1;
@@ -122,7 +122,7 @@ fn check_marks(marks: u8, attrs: &BTreeMap<String, String>) -> Result<(), String
     }
     attrs.iter().try_for_each(|(k, v)| {
         use crate::marks::attr;
-        check_attr(k, Some(v), attr::known, attr::valid)
+        check_attr(k, Some(v), MAX_VALUE, attr::known, attr::valid)
     })
 }
 
@@ -162,7 +162,8 @@ fn check(snap: &Snapshot) -> Result<(), SnapshotError> {
         }
         for (k, v) in &b.attrs {
             use crate::block::attr;
-            check_attr(k, Some(v), attr::known, attr::valid).or_else(|e| fail(i, e))?;
+            check_attr(k, Some(v), max_block_value(k), attr::known, attr::valid)
+                .or_else(|e| fail(i, e))?;
         }
         for t in b.open.iter().chain(&b.close) {
             check_marks(t.marks, &t.attrs).or_else(|e| fail(i, e))?;

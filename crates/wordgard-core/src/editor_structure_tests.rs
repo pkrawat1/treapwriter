@@ -1331,3 +1331,91 @@ fn a_first_edit_that_only_repairs_is_sent_as_its_author() {
     c.collab_receive(sent, false, &[]);
     assert_eq!(b.doc_hash(), c.doc_hash());
 }
+
+/// A `rows` x 2 table with two paragraphs in every cell, filled the way a paste
+/// fills it: last cell first, one edit each.
+fn filled_table(rows: usize) -> Editor {
+    let mut e = Editor::new();
+    e.load("before\nafter", 0);
+    e.begin_undo_group();
+    e.insert_table(8, rows, 2, 1, 0.0);
+    let cells = e.table_at(9).expect("a table").cells;
+    for c in cells.iter().rev() {
+        e.apply_edit(c.pos, c.pos, "one\ntwo", 1, 0.0, Some(0));
+    }
+    e.end_undo_group();
+    e
+}
+
+/// Bytes read per cell of a table of `rows` rows for its structure, to fill
+/// it, to undo and redo that, and for a peer to receive it.
+fn structure_read_per_cell(rows: usize) -> [usize; 4] {
+    use crate::structure::work;
+    let per_cell = |read: usize| read / (rows * 2);
+    work::take();
+    let mut e = filled_table(rows);
+    let fill = per_cell(work::take());
+    let whole = e.doc_hash();
+    let batch = e.collab_sendable().expect("steps to send").batch;
+    work::take();
+    e.undo();
+    let undo = per_cell(work::take());
+    assert_eq!(e.block_count(), 2);
+    work::take();
+    e.redo();
+    let redo = per_cell(work::take());
+    check(&e);
+    assert_eq!(e.doc_hash(), whole);
+    let mut peer = Editor::new();
+    peer.load("before\nafter", 0);
+    work::take();
+    peer.collab_receive(batch, false, &[]);
+    let receive = per_cell(work::take());
+    assert_eq!(peer.doc_hash(), whole);
+    [fill, undo, redo, receive]
+}
+
+/// Each of these once read the whole table for every cell, so a table of 300
+/// rows took seconds.
+#[test]
+fn a_cell_of_a_long_table_costs_what_a_cell_of_a_short_one_does() {
+    let short = structure_read_per_cell(20);
+    let long = structure_read_per_cell(200);
+    for (what, (short, long)) in ["fill", "undo", "redo", "receive"].iter().zip(short.iter().zip(long)) {
+        assert!(long <= short * 2, "{what}: {short} bytes a cell in 20 rows, {long} in 200");
+    }
+}
+
+#[test]
+fn a_table_inserted_with_merged_cells_is_the_one_merging_them_makes() {
+    let table = |spans: &[[usize; 4]]| {
+        let mut e = Editor::new();
+        e.load("before\nafter", 0);
+        e.insert_table_spanned(8, 4, 3, spans, 1, 0.0);
+        check(&e);
+        assert!(e.tables_valid(), "{spans:?}");
+        e
+    };
+    let shape = |e: &Editor| {
+        let cells = e.table_at(9).expect("a table").cells;
+        cells.iter().map(|c| (c.row, c.col, c.rowspan, c.colspan)).collect::<Vec<_>>()
+    };
+    // A whole row, a block of slots, and a column down to the last row.
+    let spans = [[0, 0, 1, 3], [1, 0, 2, 2], [1, 2, 3, 1]];
+    let mut e = table(&spans);
+    let mut merged = table(&[]);
+    for [r, c, high, wide] in spans {
+        merged.table_merge_cells(9, r, c, r + high - 1, c + wide - 1, 1, 0.0);
+    }
+    assert_eq!(e.doc.to_string(), merged.doc.to_string());
+    assert_eq!(shape(&e), shape(&merged));
+    let made = e.doc_hash();
+    e.undo();
+    assert_eq!(e.block_count(), 2);
+    e.redo();
+    assert_eq!(e.doc_hash(), made);
+    check(&e);
+    // Past the edge, over another, and outside the table.
+    let odd = table(&[[3, 1, 9, 9], [2, 2, 2, 1], [7, 0, 2, 2], [0, 0, 0, 0]]);
+    assert_eq!(shape(&odd).iter().filter(|s| (s.2, s.3) != (1, 1)).collect::<Vec<_>>(), [&(3, 1, 1, 2)]);
+}

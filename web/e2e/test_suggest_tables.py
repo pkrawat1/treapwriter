@@ -167,6 +167,23 @@ def columns_from_the_toolbar_are_suggestions(ed):
 
 
 @test
+def an_added_line_is_tinted_more_while_its_card_is_in_use(ed):
+    tint = """() => [...document.querySelectorAll('#editor td.wg-sug-ins, #editor tr.wg-sug-ins > td')]
+      .map((td) => getComputedStyle(td).backgroundImage)"""
+    for button, cells in [('row-below', 3), ('col-right', 4)]:
+        table(ed)
+        ed.caret('b2')
+        tool(ed, button)
+        ed.page.wait_for_selector('.wg-sug-card.wg-active')
+        on = ed.js(tint)
+        ed.caret('Above')
+        ed.page.wait_for_selector('.wg-sug-card:not(.wg-active)')
+        off = ed.js(tint)
+        eq([len(on), len(set(on)), len(off), len(set(off))], [cells, 1, cells, 1], button)
+        assert 'none' not in on + off and on[0] != off[0], f'{button}: {on[0]} and {off[0]}'
+
+
+@test
 def a_suggested_column_the_author_deletes_is_gone(ed):
     table(ed)
     ed.caret('b3')
@@ -222,14 +239,14 @@ def a_table_change_without_a_card_says_so(ed):
     m.down()
     m.move(edge[0] + 40, edge[1], steps=3)
     m.up()
-    eq(ed.js(TOASTS), ['Column widths are not marked as a suggestion.'])
+    eq(ed.js(TOASTS), ['Column width changed. This cannot be a suggestion, so it applies right away.'])
     if ed.backend != 'mock':
         ed.caret('b2', None)
         ed.press('Shift+ArrowRight')
         tool(ed, 'merge')
-        eq(ed.js(TOASTS), ['Merging cells is not marked as a suggestion.'])
+        eq(ed.js(TOASTS), ['Cells merged. This cannot be a suggestion, so it applies right away.'])
         tool(ed, 'split')
-        eq(ed.js(TOASTS), ['Splitting merged cells is not marked as a suggestion.'])
+        eq(ed.js(TOASTS), ['Cell split. This cannot be a suggestion, so it applies right away.'])
     eq(cards(ed), [])
     # Nobody who edits directly needs to hear it.
     table(ed, mode='edit')

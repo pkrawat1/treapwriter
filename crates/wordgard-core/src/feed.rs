@@ -27,6 +27,9 @@ const KEEP_APPLICATIONS: usize = 1024;
 /// pin megabytes for as long as the window takes to roll past it.
 const KEEP_CHANGES: usize = 1 << 16;
 
+/// Positions from which on `map_many` is worth its setup.
+const MANY: usize = 16;
+
 /// One replaced range, over the document as the change before it left it:
 /// `del_len` units at `from` became `ins_len` units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +123,15 @@ impl ChangeFeed {
     /// `since` had applied. `None` when the window no longer reaches back
     /// to `since`, or `since` is a seq this feed never gave out.
     pub fn map(&self, positions: &[usize], since: u64, assoc: Assoc) -> Option<Vec<usize>> {
+        let changes = self.after(since)?;
         let mut out = positions.to_vec();
-        for change in self.after(since)? {
+        // The view asks for every block it draws, and one paste or undo of a
+        // long table is thousands of changes.
+        if out.len() > MANY {
+            map_many(&mut out, changes, assoc);
+            return Some(out);
+        }
+        for change in changes {
             for p in &mut out {
                 *p = change.map_pos(*p, assoc);
             }
@@ -229,9 +239,115 @@ impl ChangeFeed {
     }
 }
 
+/// [`TextChange::map_pos`] of all `positions` through all `changes`, in time
+/// that grows with the sum of the two and not with their product.
+///
+/// No change puts two positions in another order. So only the gaps between
+/// them, in order, are kept, as a Fenwick tree: everything behind a change
+/// moves by changing one gap. The positions a change touches fall together on
+/// two places at most and stay together, so each is passed only once.
+fn map_many<'a>(positions: &mut [usize], changes: impl Iterator<Item = &'a TextChange>, assoc: Assoc) {
+    let mut order: Vec<usize> = (0..positions.len()).collect();
+    order.sort_unstable_by_key(|&i| positions[i]);
+    let mut gaps = Gaps::new(order.len());
+    let mut before = 0;
+    for (k, &i) in order.iter().enumerate() {
+        gaps.widen(k, (positions[i] - before) as isize);
+        before = positions[i];
+    }
+    for change in changes {
+        // How far everything from the last touched position on has moved.
+        let mut moved = 0isize;
+        let mut from = change.from;
+        while let Some((k, at)) = gaps.first_from(from) {
+            let was = (at as isize - moved) as usize;
+            let now = change.map_pos(was, assoc);
+            let by = now as isize - was as isize;
+            gaps.widen(k, by - moved);
+            moved = by;
+            if was > change.from + change.del_len {
+                break;
+            }
+            from = now + 1;
+        }
+    }
+    let mut at = 0;
+    for (k, gap) in gaps.into_gaps().into_iter().enumerate() {
+        at += gap;
+        positions[order[k]] = at;
+    }
+}
+
+/// Distances between neighbours of a sorted list, none negative, as a Fenwick
+/// tree, so that a place in the list and the sum up to it are found together.
+struct Gaps(Vec<usize>);
+
+impl Gaps {
+    fn new(len: usize) -> Self {
+        Gaps(vec![0; len + 1])
+    }
+
+    fn widen(&mut self, k: usize, by: isize) {
+        let mut i = k + 1;
+        while by != 0 && i < self.0.len() {
+            self.0[i] = (self.0[i] as isize + by) as usize;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    /// The first place whose position is `min` or more, and that position.
+    fn first_from(&self, min: usize) -> Option<(usize, usize)> {
+        let len = self.0.len() - 1;
+        let (mut i, mut sum) = (0, 0);
+        let mut step = (len + 1).next_power_of_two();
+        while step > 0 {
+            if i + step <= len && sum + self.0[i + step] < min {
+                i += step;
+                sum += self.0[i];
+            }
+            step /= 2;
+        }
+        (i < len).then(|| (i, self.sum(i + 1)))
+    }
+
+    fn sum(&self, mut i: usize) -> usize {
+        let mut sum = 0;
+        while i > 0 {
+            sum += self.0[i];
+            i &= i - 1;
+        }
+        sum
+    }
+
+    fn into_gaps(self) -> Vec<usize> {
+        let sums: Vec<usize> = (0..self.0.len()).map(|i| self.sum(i)).collect();
+        sums.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn many_positions_map_as_each_would_alone(
+            positions in proptest::collection::vec(0usize..60, 1..80),
+            changes in proptest::collection::vec((0usize..60, 0usize..12, 0usize..6), 0..40),
+        ) {
+            let changes: Vec<TextChange> = changes
+                .into_iter()
+                .map(|(from, del_len, ins_len)| TextChange { from, del_len, ins_len })
+                .collect();
+            for assoc in [Assoc::Before, Assoc::After] {
+                let mut many = positions.clone();
+                map_many(&mut many, changes.iter(), assoc);
+                let alone = |&p: &usize| changes.iter().fold(p, |p, c| c.map_pos(p, assoc));
+                prop_assert_eq!(&many, &positions.iter().map(alone).collect::<Vec<_>>());
+            }
+        }
+    }
     use crate::ChangeSet;
 
     #[test]

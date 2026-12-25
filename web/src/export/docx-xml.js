@@ -27,7 +27,9 @@ const local = (name) => name.slice(name.indexOf(':') + 1);
 const TAG = /<(\/?)([^\s\/>=<]+)((?:\s+[^\s=\/><]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/y;
 const ATTR = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
-export function parseXml(src) {
+// With `spans`, true or a Set of names, those elements have `at` too: where in
+// `src` the element starts, its start tag ends, its end tag starts and it ends.
+export function parseXml(src, spans = null) {
   const root = { name: '#root', attrs: {}, kids: [] };
   const stack = [root];
   let nodes = 0;
@@ -62,11 +64,13 @@ export function parseXml(src) {
       const name = local(m[2]);
       if (m[1]) {
         if (stack.length < 2 || top.name !== name) throw new XmlError(`unexpected </${m[2]}>`);
+        if (top.at) top.at.splice(2, 2, lt, i);
         stack.pop();
         continue;
       }
       if (++nodes > MAX_NODES) throw new XmlError('too many elements');
       const node = { name, attrs: Object.create(null), kids: [] };
+      if (spans === true || spans?.has(name)) node.at = [lt, i, i, i];
       if (m[3]) {
         for (const a of m[3].matchAll(ATTR)) {
           // `r:id` and `w:id` can sit on one element, so both spellings count.

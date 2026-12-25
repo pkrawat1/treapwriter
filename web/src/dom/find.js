@@ -416,17 +416,21 @@ export class FindBar {
   }
 
   // What is suggested for deletion. While a long document is still being
-  // read for suggestions nothing is, and the search runs again after that.
+  // read for suggestions nothing is, and if there was some after all, the
+  // search runs again. Otherwise its highlights would go and come back.
   _struck() {
     const index = this._suggested;
     if (!index.update() && !this._research) {
       this._research = index.listen(() => {
         this._research?.();
         this._research = null;
-        if (this.view) this._onDocChange();
+        if (!this.view) return;
+        const now = struckRanges(this.view.editor, index.entries);
+        if (String(now) !== String(this._struckThen)) this._onDocChange();
       });
     }
-    return struckRanges(this.view.editor, index.entries);
+    this._struckThen = struckRanges(this.view.editor, index.entries);
+    return this._struckThen;
   }
 
   _runSearch({ reveal = false } = {}) {

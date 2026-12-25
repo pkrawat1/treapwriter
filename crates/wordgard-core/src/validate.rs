@@ -35,7 +35,15 @@ use crate::text::{Doc, SENTINEL_CLOSE, SENTINEL_OPEN};
 const MAX_KEY: usize = 64;
 /// Longest attribute value a peer may send, in bytes. Links are the long
 /// ones; data URLs are refused anyway.
-const MAX_VALUE: usize = 8192;
+pub(crate) const MAX_VALUE: usize = 8192;
+
+/// [`MAX_VALUE`] for the block attribute `key`.
+pub(crate) fn max_block_value(key: &str) -> usize {
+    match key {
+        crate::block::attr::PAGE => crate::block::attr::MAX_PAGE,
+        _ => MAX_VALUE,
+    }
+}
 
 /// Why a batch was refused: the index of the first bad step and what was
 /// wrong with it.
@@ -141,9 +149,13 @@ fn check_shape(step: &Step) -> Result<(), String> {
             if from > to {
                 return Err(format!("range {from}..{to} is reversed"));
             }
-            check_attr(key, value.as_deref(), crate::marks::attr::known, |k, v| {
-                crate::marks::attr::valid(k, v)
-            })?;
+            check_attr(
+                key,
+                value.as_deref(),
+                MAX_VALUE,
+                crate::marks::attr::known,
+                crate::marks::attr::valid,
+            )?;
             check_runs(prev.iter().map(|r| r.0), to - from)?;
             if prev.iter().flat_map(|r| &r.1).any(|v| v.len() > MAX_VALUE) {
                 return Err("previous value too long".into());
@@ -157,10 +169,15 @@ fn check_shape(step: &Step) -> Result<(), String> {
         Step::BlockAttr {
             key, value, prev, ..
         } => {
-            check_attr(key, value.as_deref(), crate::block::attr::known, |k, v| {
-                crate::block::attr::valid(k, v)
-            })?;
-            if prev.as_ref().is_some_and(|v| v.len() > MAX_VALUE) {
+            let max = max_block_value(key);
+            check_attr(
+                key,
+                value.as_deref(),
+                max,
+                crate::block::attr::known,
+                crate::block::attr::valid,
+            )?;
+            if prev.as_ref().is_some_and(|v| v.len() > max) {
                 return Err("previous value too long".into());
             }
         }
@@ -429,6 +446,7 @@ fn check_runs(runs: impl Iterator<Item = usize>, len: usize) -> Result<(), Strin
 pub(crate) fn check_attr(
     key: &str,
     value: Option<&str>,
+    max: usize,
     known: impl Fn(&str) -> bool,
     valid: impl Fn(&str, &str) -> bool,
 ) -> Result<(), String> {
@@ -437,9 +455,10 @@ pub(crate) fn check_attr(
         return Err(format!("attribute key {key:?} is malformed"));
     }
     match value {
-        Some(v) if v.len() > MAX_VALUE => Err(format!("value for {key} too long")),
+        Some(v) if v.len() > max => Err(format!("value for {key} too long")),
         Some(v) if known(key) && !valid(key, v) => {
-            Err(format!("value {v:?} not allowed for {key}"))
+            let start: String = v.chars().take(80).collect();
+            Err(format!("value {start:?} not allowed for {key}"))
         }
         _ => Ok(()),
     }
@@ -578,6 +597,24 @@ mod tests {
             };
             assert_eq!(validate_batch(&d, &[mark]).is_ok(), ok);
             assert_eq!(validate_batch(&d, &[block]).is_ok(), ok);
+        }
+    }
+
+    #[test]
+    fn a_page_may_be_long_and_nothing_else_may() {
+        let d = doc("\u{FDD0}\u{FDD1}");
+        let long = format!("{{{}}}", " ".repeat(100_000));
+        for (key, ok) in [("page", true), ("a-newer-key", false)] {
+            let set = |value, prev| Step::BlockAttr {
+                open_pos: 0,
+                key: key.into(),
+                value,
+                prev,
+            };
+            let there = validate_batch(&d, &[set(Some(long.clone()), None)]);
+            assert_eq!(there.is_ok(), ok, "{key}");
+            let gone = validate_batch(&d, &[set(None, Some(long.clone()))]);
+            assert_eq!(gone.is_ok(), ok, "{key}");
         }
     }
 
