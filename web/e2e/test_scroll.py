@@ -1,5 +1,5 @@
 """Keeping the caret in view, focus, and clicks beside and below the text."""
-from harness import test, eq, run
+from harness import test, eq, run, FIREFOX
 
 SOFT = '\u2028'
 
@@ -165,6 +165,32 @@ def a_click_in_the_margin_goes_to_the_nearest_line(ed):
     eq(ed.sel()['head'], three['start'] + three['len'], 'below the text is its end')
     ed.type('!')
     eq(ed.texts()[-1], 'three!')
+
+
+@test
+def a_press_on_the_edge_of_a_zoomed_box_is_not_one_beside_the_text(ed):
+    """The view takes presses beside the text and leaves the scrollbar its own,
+    which it tells apart by where in the box the press is. Browsers without a
+    window draw no scrollbars, so a border stands in for one here."""
+    for zoom in (0.6, 1.25):
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(150)))
+        ed.js("(zoom) => { document.getElementById('scroller').style.cssText += `;zoom: ${zoom}; border-right: 20px solid gray`; }", zoom)
+        ed.caret('paragraph 3', 2)
+        before = ed.sel()
+        line = ed.leaf('paragraph 5')
+        box = ed.js("""(() => {
+          const r = document.getElementById('scroller').getBoundingClientRect();
+          const l = wg.view.leaves.find((x) => x.text === 'paragraph 5').el.getBoundingClientRect();
+          return { right: r.right, y: (l.top + l.bottom) / 2 };
+        })()""")
+        # Firefox itself puts the caret in the nearest line for a press on a
+        # border, which it does not for one on a scrollbar.
+        if not FIREFOX:
+            ed.page.mouse.click(box['right'] - 4, box['y'])
+            eq(ed.sel(), before, f'zoom {zoom}: a press on the edge')
+        ed.page.mouse.click(box['right'] - 20 * zoom - 12, box['y'])
+        eq(ed.sel()['head'], line['start'] + line['len'], f'zoom {zoom}: a press beside the line goes to its end')
 
 
 @test

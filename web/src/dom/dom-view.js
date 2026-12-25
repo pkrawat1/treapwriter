@@ -838,7 +838,10 @@ export class DomView {
     const box = e.currentTarget;
     if (e.target !== box || e.button !== 0 || e.defaultPrevented) return;
     const r = box.getBoundingClientRect();
-    const onScrollbar = e.clientX - r.left - box.clientLeft >= box.clientWidth || e.clientY - r.top - box.clientTop >= box.clientHeight;
+    // The box counts its width in its own pixels, which a host's zoom makes
+    // larger or smaller than the window's.
+    const k = this._boxScale(box);
+    const onScrollbar = (e.clientX - r.left) / k - box.clientLeft >= box.clientWidth || (e.clientY - r.top) / k - box.clientTop >= box.clientHeight;
     if (onScrollbar) return;
     const pos = this._posNear(e.clientX, e.clientY);
     if (pos === null) return;
