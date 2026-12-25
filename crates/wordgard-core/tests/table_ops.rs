@@ -237,7 +237,7 @@ fn merge_concatenates_content_like_google_docs_and_split_undoes_the_shape() {
         e.undo().unwrap();
         let h = e.doc_hash();
         let caret = e.table_split_cell_to(t, (0, 0), to, A, 3.0).unwrap();
-        let mut want = vec![vec![Some(""), Some(""), Some("02")], vec![Some(""), Some(""), Some("12")]];
+        let mut want = [vec![Some(""), Some(""), Some("02")], vec![Some(""), Some(""), Some("12")]];
         let (r, c) = (to.0.min(1), to.1.min(1));
         want[r][c] = Some("00|10|11");
         let want: Vec<&[Option<&str>]> = want.iter().map(Vec::as_slice).collect();
