@@ -173,6 +173,8 @@ pub struct Editor {
     /// Bumped whenever a mutation can move sentinel positions (doc content
     /// change), i.e. inside `apply_change` and `load`. See `StructureCache`.
     doc_revision: u64,
+    /// See [`Editor::content_seq`].
+    content_seq: u64,
     structure_cache: RefCell<StructureCache>,
     /// Typing-coalescing window; 0 disables it. See `coalesce_typing`.
     coalesce_ms: f64,
@@ -629,6 +631,7 @@ impl Editor {
             local_author: 0,
             last_time: 0.0,
             doc_revision: 0,
+            content_seq: 0,
             structure_cache: RefCell::new(StructureCache::default()),
             coalesce_ms: 0.0,
             typing: None,
@@ -696,6 +699,7 @@ impl Editor {
         self.log.clear();
         self.local_author = author;
         self.doc_revision += 1;
+        self.content_seq += 1;
         self.feed.reset();
         self.past.clear(self.collab.next_id(), 0);
     }
@@ -3319,6 +3323,13 @@ impl Editor {
     /// `seq` of [`Editor::last_changes`], without copying its changes.
     pub fn change_seq(&self) -> u64 {
         self.feed.seq()
+    }
+
+    /// A number that is another one after anything [`Editor::blocks`] tells
+    /// has changed: text, marks, authors, kinds or attributes. While it is the
+    /// same, what was read before still holds.
+    pub fn content_seq(&self) -> u64 {
+        self.content_seq
     }
 
     /// `positions`, taken when [`Editor::change_seq`] was `since`, moved

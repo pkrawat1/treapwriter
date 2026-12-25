@@ -1105,6 +1105,14 @@ impl WgEditor {
         self.inner.change_seq() as f64
     }
 
+    /// A number that is another one after anything `blocks()` returns has
+    /// changed, marks and attributes included. While it is the same, a
+    /// result of `blocks()` still holds.
+    #[wasm_bindgen(js_name = contentSeq)]
+    pub fn content_seq(&self) -> f64 {
+        self.inner.content_seq() as f64
+    }
+
     /// `positions`, taken when `changeSeq()` was `sinceSeq`, moved through
     /// every text change applied since: local edits, undo, redo, repairs
     /// and remote batches alike. A position on an insert ends up after the
