@@ -401,6 +401,19 @@ fn merges_of_the_same_cells_keep_their_text() {
     letters_there_and_back(&rounds, &[false], true).unwrap();
 }
 
+/// One of them had deleted the same letters already, so a delete of the other
+/// changed nothing on their page. Its redo still tells what stands.
+#[test]
+fn a_delete_that_changes_nothing_for_a_peer_counts_when_redone() {
+    let delete = |a, b| (Edit::Delete(a, b), false);
+    let rounds = [
+        [delete(21846, 0), delete(56798, 26215)],
+        [delete(26215, 6554), delete(32768, 57344)],
+        [delete(28087, 9363), delete(13108, 52429)],
+    ];
+    there_and_back(false, &rounds, &[false, true], false).unwrap();
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(

@@ -575,35 +575,38 @@ impl Past {
         taken
     }
 
+    /// The place of the first event of a step, counted with the forgotten ones,
+    /// also if it changed nothing.
+    fn made(&self, id: StepId) -> Option<usize> {
+        let changed = self.edits.get(&id)?.1;
+        changed.or_else(|| Some(self.events.iter().position(|e| e.id == id)? + self.gone))
+    }
+
     /// Whether an edit stands, going by the last press of its author that went over
     /// it. That need not have been for the edit: a press passes by those before it
     /// of which other people's undos and redos have left nothing.
     fn stands_by_presses(&self, id: StepId, standing: &Standing) -> bool {
-        let Some(&(peer, made)) = self.edits.get(&id) else { return true };
-        let author = |peer: Option<Peer>| peer.map(|p| p.author);
+        let author = |id: StepId| self.edits.get(&id).map(|e| e.0.map(|p| p.author));
         // The place of the undo, if it is undone.
         let mut undone: Option<usize> = None;
         for t in &standing.toggles {
-            let Some(first) = t.role.of().and_then(|of| of.ids().next()) else { continue };
+            let Some(of) = t.role.of() else { continue };
+            let Some(first) = of.ids().next() else { continue };
             let undo = matches!(&**t.role, Role::Undo(_));
             let at = t.from + self.gone;
-            let over = t.role.of().is_some_and(|of| of.covers(id)) || {
-                let made_first = self.edits.get(&first).filter(|e| author(e.0) == author(peer)).map(|e| e.1);
-                match made_first {
-                    None => false,
-                    Some(_) if undo => first < id && made.is_some_and(|made| made < at),
-                    // An edit made since the undo has left no redo of this one.
-                    Some(made) => first > id && undone.is_some_and(|undone| made.is_some_and(|m| m < undone)),
-                }
+            // An edit made after an undo has left no redo of what was undone.
+            let along = |id: StepId, upto: usize| self.made(id).is_some_and(|made| made < upto);
+            let passed = || match undone {
+                Some(undone) => !undo && first > id && along(first, undone),
+                None => undo && first < id && along(id, at),
             };
-            match over {
-                true if undo => undone = undone.or(Some(at)),
-                true => undone = None,
-                false => {}
+            if of.covers(id) || author(first) == author(id) && passed() {
+                undone = undo.then(|| undone.unwrap_or(at));
             }
         }
         undone.is_none()
     }
+
 
     fn standing<'a>(&'a self, latest: &'a Arc<Role>, own: &'a dyn Own) -> Standing<'a> {
         let mut toggles: Vec<Toggle> = Vec::new();
