@@ -116,6 +116,19 @@ pub mod attr {
     /// by people who do not see each other's yet.
     pub const JOIN: &str = "join";
 
+    /// What a Word file has around its text, on the first block of the
+    /// document: its headers and footers, the pages they are on, and what
+    /// those need, as JSON that `docx-page.js` writes and reads. Nothing here
+    /// shows it. It is an attribute so that it is saved, undone and sent to
+    /// peers with the text it came with.
+    pub const PAGE: &str = "page";
+    /// Which section of [`PAGE`] starts at the block, "1" to "9999" (the
+    /// first, 0, starts with the document).
+    pub const SECTION: &str = "section";
+    /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers,
+    /// and is read again with every edit of the first block.
+    pub const MAX_PAGE: usize = 4 << 20;
+
     /// The block's kind, and an image's width and alternative text, as
     /// [`was`] names them.
     pub const KIND: &str = "kind";
@@ -170,7 +183,7 @@ pub mod attr {
     /// A peer's step with
     /// any other key still applies, so a newer client's keys survive a round
     /// trip through an older one.
-    pub const KEYS: [&str; 17] = [
+    pub const KEYS: [&str; 19] = [
         INDENT,
         ALIGN,
         CHECKED,
@@ -188,6 +201,8 @@ pub mod attr {
         DELETED,
         SPLIT,
         JOIN,
+        PAGE,
+        SECTION,
     ];
 
     /// Whether the editor's own setters accept `key` at all.
@@ -250,6 +265,13 @@ pub mod attr {
             SPACE_BEFORE | SPACE_AFTER => int_in(0, 96),
             DIR => matches!(value, "ltr" | "rtl" | "auto"),
             INSERTED | DELETED | SPLIT | JOIN => crate::marks::attr::valid_suggestion(value),
+            PAGE => {
+                value.len() <= MAX_PAGE
+                    && value.starts_with('{')
+                    && value.ends_with('}')
+                    && !value.contains(char::is_control)
+            }
+            SECTION => int_in(1, 9999),
             _ => match was(key) {
                 Some(of) => {
                     let (suggestion, old) = crate::marks::attr::split_was(value);
@@ -272,6 +294,12 @@ mod tests {
         assert!(!attr::valid(attr::INDENT, "") && !attr::valid(attr::INDENT, "+1"));
         assert!(attr::valid(attr::ALIGN, "justify") && !attr::valid(attr::ALIGN, "middle"));
         assert!(attr::valid(attr::CHECKED, "true") && !attr::valid(attr::CHECKED, "yes"));
+        assert!(attr::valid(attr::SECTION, "1") && !attr::valid(attr::SECTION, "0"));
+        let page = |n: usize| format!("{{{}}}", " ".repeat(n - 2));
+        assert!(attr::valid(attr::PAGE, &page(attr::MAX_PAGE)));
+        assert!(!attr::valid(attr::PAGE, &page(attr::MAX_PAGE + 1)));
+        assert!(!attr::valid(attr::PAGE, "7") && !attr::valid(attr::PAGE, "{\n}"));
+        assert!(!attr::carries_on_split(attr::PAGE) && !attr::carries_on_split(attr::SECTION));
         assert!(attr::valid(attr::LANG, "c++") && !attr::valid(attr::LANG, "a b"));
         assert!(attr::valid(attr::COLWIDTHS, "120,80,200"));
         assert!(!attr::valid(attr::COLWIDTHS, "120,,80") && !attr::valid(attr::COLWIDTHS, "1px"));

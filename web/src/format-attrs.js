@@ -7,7 +7,11 @@ export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'co
 export const BLOCK_ATTR_KEYS = [
   'indent', 'align', 'checked', 'lang', 'colwidths', 'colspan', 'rowspan', 'headerrow',
   'start', 'lineheight', 'spacebefore', 'spaceafter', 'dir', 'ins', 'del', 'split', 'join',
+  'page', 'section',
 ];
+
+// Longest `page` value in bytes, as in wordgard-core's block::attr.
+export const MAX_PAGE = 4 << 20;
 
 const utf8 = new TextEncoder();
 const byteLen = (s) => utf8.encode(s).length;
@@ -196,6 +200,11 @@ export function blockAttrValid(key, value) {
     case 'split':
     case 'join':
       return suggestionValid(value);
+    // What a Word file has around its text (export/docx-page.js).
+    case 'page':
+      return value.length <= MAX_PAGE && /^\{[^]*\}$/.test(value) && !CONTROL.test(value) && byteLen(value) <= MAX_PAGE;
+    case 'section':
+      return intIn(1, 9999);
     default:
       return false;
   }

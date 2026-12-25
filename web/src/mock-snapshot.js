@@ -4,7 +4,7 @@
 // accepts but one line per block cannot hold (merged cells, several blocks
 // in a cell, any other nesting) is refused too, rather than flattened.
 import {
-  markAttrKnown, blockAttrKnown, markAttrValid, blockAttrValid,
+  markAttrKnown, blockAttrKnown, markAttrValid, blockAttrValid, MAX_PAGE,
 } from './format-attrs.js';
 
 const TABLE = 11;
@@ -31,8 +31,9 @@ function checkAttrs(i, attrs, known, valid) {
   if (attrs === null || typeof attrs !== 'object') fail(i, 'attrs are not an object');
   for (const [key, value] of Object.entries(attrs)) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) fail(i, `attribute key ${JSON.stringify(key)} is malformed`);
-    if (typeof value !== 'string' || utf8.encode(value).length > MAX_VALUE) fail(i, `value for ${key} is not a short string`);
-    if (known(key) && !valid(key, value)) fail(i, `value ${JSON.stringify(value)} not allowed for ${key}`);
+    const max = key === 'page' && known === blockAttrKnown ? MAX_PAGE : MAX_VALUE;
+    if (typeof value !== 'string' || utf8.encode(value).length > max) fail(i, `value for ${key} is not a short string`);
+    if (known(key) && !valid(key, value)) fail(i, `value ${JSON.stringify(value.slice(0, 80))} not allowed for ${key}`);
   }
 }
 
