@@ -4774,6 +4774,14 @@ impl Editor {
         self.past.clear(self.collab.next_id(), version);
     }
 
+    /// Whether a peer's batch left a block half open or half closed, which
+    /// only a later batch can mend. [`Editor::snapshot`] fails meanwhile. An
+    /// editor with nothing unconfirmed never sends such a batch, so an
+    /// authority may refuse one.
+    pub fn waits_for_repair(&self) -> bool {
+        self.remote_unbalanced
+    }
+
     /// The unconfirmed steps, to send to the authority. An undo or redo of
     /// what was returned here is sent as a change of its own; one of anything
     /// newer takes it off the list instead. To look without sending, use

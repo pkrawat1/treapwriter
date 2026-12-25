@@ -3,8 +3,10 @@
 //!
 //! The editor is the validator. A batch is applied to it before the authority
 //! accepts it, so a batch that the core cannot apply (and that would likely
-//! panic every client too) is rejected instead of broadcast. It also gives the
-//! server a document hash and text to compare clients against.
+//! panic every client too) is rejected instead of broadcast. So is one that
+//! leaves half a block, which no editor sends and none would mend for its
+//! sender. It also gives the server a document hash and text to compare
+//! clients against.
 
 use crate::protocol::{BatchMsg, Checkpoint, CommentMsg, PeerPresence, Seed};
 use crate::store::{digest, CommentRecord, Loaded, LogFile, Record, EMPTY_DIGEST};
@@ -157,7 +159,8 @@ impl DocCore {
         }
         for (i, (r, bytes)) in loaded.records.iter().enumerate().skip(skip) {
             let version = doc.version();
-            if let SubmitOutcome::Rejected(why) = doc.accept(&r.client, version, r.batch.clone()) {
+            let batch = r.batch.clone();
+            if let SubmitOutcome::Rejected(why) = doc.accept(&r.client, version, batch, false) {
                 return Err(format!("record {} does not apply: {why}", i + 1));
             }
             doc.tail += bytes;
@@ -276,14 +279,11 @@ impl DocCore {
                 version: self.version(),
             };
         }
-        let outcome = self.accept(
-            client,
-            version,
-            Batch {
-                author,
-                changes: steps,
-            },
-        );
+        let batch = Batch {
+            author,
+            changes: steps,
+        };
+        let outcome = self.accept(client, version, batch, true);
         if let SubmitOutcome::Accepted(msg) = &outcome {
             let line = serde_json::to_vec(&Record {
                 client: client.to_string(),
@@ -382,10 +382,13 @@ impl DocCore {
         self.server.version
     }
 
-    fn accept(&mut self, client: &str, version: u64, batch: Batch) -> SubmitOutcome {
+    /// `whole` refuses a batch that leaves half a block. A batch in the log
+    /// was taken before, and everyone has it, so opening the log takes it again.
+    fn accept(&mut self, client: &str, version: u64, batch: Batch, whole: bool) -> SubmitOutcome {
         if let Err(why) = precheck(self.editor.len(), &batch.changes) {
             return SubmitOutcome::Rejected(why);
         }
+        let was_whole = !self.editor.waits_for_repair();
         let applied = catch_unwind(AssertUnwindSafe(|| {
             self.editor.try_collab_receive(batch.clone(), false, &[])
         }));
@@ -397,6 +400,14 @@ impl DocCore {
             // still excludes this batch.
             self.rebuild_editor();
             return SubmitOutcome::Rejected("batch does not apply to the document".into());
+        }
+        if whole && was_whole && self.editor.waits_for_repair() {
+            // An editor sends its own repair in the batch that needs it, so
+            // this is not one of ours. Nobody else would mend it: every other
+            // editor leaves a block to the one that broke it, and meanwhile
+            // the document has no snapshot to save, join or checkpoint from.
+            self.rebuild_editor();
+            return SubmitOutcome::Rejected("batch leaves half a block".into());
         }
         SubmitOutcome::Accepted(BatchMsg {
             from: version,

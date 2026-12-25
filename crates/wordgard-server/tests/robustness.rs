@@ -237,3 +237,53 @@ proptest! {
         prop_assert_eq!(doc.doc_hash(), replayed_hash(&accepted));
     }
 }
+
+/// One step that spans the document and puts `insert` in at `at`.
+fn insert_at(len: usize, at: usize, insert: &str) -> Vec<Step> {
+    let step = json!({ "replace": { "sections": [
+        { "retain": at },
+        { "replace": { "insert": insert, "deleted": "", "deletedSpans": [] } },
+        { "retain": len - at },
+    ] } });
+    serde_json::from_value(json!([step])).unwrap()
+}
+
+/// A page with a fault, or one that means harm, sends half a block. Taken,
+/// that is a document nobody can save, export or join from a checkpoint, and
+/// no honest editor ever mends what another one broke.
+#[test]
+fn a_batch_that_leaves_half_a_block_is_refused_and_the_others_go_on() {
+    let dir = common::temp_dir("half-a-block");
+    let mut doc = DocCore::open_or_create(&dir, "d", seed(), false).unwrap();
+    let before = doc.doc_hash();
+    for half in ["\u{FDD1}", "\u{FDD0}", "\u{FDD1}\u{FDD1}\u{FDD0}"] {
+        let outcome = doc.submit("bad", 9, doc.version(), insert_at(doc.len(), 3, half));
+        assert!(
+            matches!(outcome, SubmitOutcome::Rejected(_)),
+            "{half:?} was taken"
+        );
+        assert!(doc.snapshot().is_some(), "after {half:?}");
+        assert_eq!((doc.version(), doc.doc_hash()), (0, before.clone()));
+    }
+    // What an honest editor sends to split a line is a whole block.
+    let split = doc.submit("good", 1, 0, insert_at(doc.len(), 3, "\u{FDD1}\u{FDD0}"));
+    assert!(matches!(split, SubmitOutcome::Accepted(_)));
+    assert!(doc.snapshot().is_some());
+
+    // A log from before this was checked still opens, with what it holds.
+    let len = doc.len();
+    drop(doc);
+    let path = dir.join("d.jsonl");
+    let mut log = std::fs::read_to_string(&path).unwrap();
+    let old = Batch {
+        author: 9,
+        changes: insert_at(len, 2, "\u{FDD1}"),
+    };
+    log.push_str(&json!({ "client": "bad", "batch": old }).to_string());
+    log.push('\n');
+    std::fs::write(&path, log).unwrap();
+    let doc = DocCore::open_or_create(&dir, "d", seed(), false).unwrap();
+    assert_eq!(doc.version(), 2);
+    assert!(doc.snapshot().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
