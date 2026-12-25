@@ -46,7 +46,7 @@ def ready(ed):
     ed.js(SETUP)
 
 
-# Best of two each: a pause of the machine only ever makes one longer.
+# Best of three each: a pause of the machine only ever makes one longer.
 @test(backends=['wasm'])
 def work_on_many_rows_takes_as_long_for_each_as_on_a_few(ed):
     ready(ed)
@@ -67,7 +67,7 @@ def work_on_many_rows_takes_as_long_for_each_as_on_a_few(ed):
       for (const [what, [before, step]] of Object.entries(steps)) {
         out[what] = [200, 1000].map((n) => {
           let best = Infinity;
-          for (let i = 0; i < 2; i++) {
+          for (let i = 0; i < 3; i++) {
             before(n);
             const was = wg.editor.docHash();
             const t = performance.now();
