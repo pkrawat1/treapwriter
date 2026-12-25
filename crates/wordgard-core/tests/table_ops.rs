@@ -200,6 +200,19 @@ fn cells_merged_and_split_at_once_are_those_done_one_by_one() {
     }
 }
 
+/// A document that cannot be saved is lost.
+#[test]
+fn a_cell_over_more_than_a_thousand_rows_is_saved() {
+    let mut e = Editor::new();
+    e.insert_table(0, 1500, 2, A, 0.0);
+    e.table_merge_cells(1, 0, 0, 1200, 0, A, 0.0).unwrap();
+    let saved = e.snapshot().unwrap();
+    let mut back = Editor::new();
+    back.load_snapshot(&saved).unwrap();
+    assert_eq!(back.doc_hash(), e.doc_hash());
+    assert_eq!(grid(&back, 1).cells[0].rowspan, 1201);
+}
+
 #[test]
 fn insert_column_left_and_right() {
     let (mut e, t) = table(2, 2);

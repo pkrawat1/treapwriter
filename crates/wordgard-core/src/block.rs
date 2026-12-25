@@ -231,7 +231,7 @@ pub mod attr {
     pub fn valid(key: &str, value: &str) -> bool {
         let int_in = |lo: u32, hi: u32| {
             !value.is_empty()
-                && value.len() <= 4
+                && value.len() <= 5
                 && value.bytes().all(|b| b.is_ascii_digit())
                 && value.parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
         };
@@ -252,7 +252,9 @@ pub mod attr {
                         !w.is_empty() && w.len() <= 5 && w.bytes().all(|b| b.is_ascii_digit())
                     })
             }
-            COLSPAN | ROWSPAN => int_in(1, 1000),
+            // As far as HTML's own go.
+            COLSPAN => int_in(1, 1000),
+            ROWSPAN => int_in(1, 65_534),
             START => {
                 value == "continue"
                     || (value.len() <= 5
