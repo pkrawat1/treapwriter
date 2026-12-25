@@ -12,8 +12,12 @@ const esc = (s) => s.replace(/&(?!#?\w+;)/g, '&amp;').replace(/</g, '&lt;').repl
 const escCode = (s) => esc(s.replace(/&/g, '&amp;'));
 const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+// The patterns here read files from anywhere, so none of them may try a
+// long run of one character from each of its places in turn: a megabyte of
+// "[a](" or of spaces took minutes that way. Where a pattern alone cannot
+// say it in one pass, a few lines of code around it do.
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+const HEADING_OPEN = /^ {0,3}(#{1,6})(?:[ \t]+|$)/;
 const HR = /^ {0,3}([-*_])(?: *\1){2,} *$/;
 const QUOTE = /^ {0,3}>/;
 const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
@@ -24,6 +28,94 @@ const ALLOWED_TAGS = /<\/?(?:u|sub|sup|br|kbd|mark|ins|strong|em|b|i|s|del)\s*\/
 
 const SPACE = /\s/;
 const PUNCTUATION = /[\p{P}\p{S}]/u;
+
+// [fence, language] of a line that opens a code block: nothing after the
+// fence may hold a backtick.
+function fenceOf(line) {
+  const m = FENCE_OPEN.exec(line);
+  if (!m) return null;
+  const info = line.slice(m[0].length);
+  return info.includes('`') ? null : [m[1], /^\s*(\S*)/.exec(info)[1]];
+}
+
+const isBlank = (c) => c === ' ' || c === '\t';
+
+// The text of an ATX heading line, or null: what follows the hashes, less the
+// spaces around it and a closing run of hashes that has a space before it.
+function headingOf(line) {
+  const m = HEADING_OPEN.exec(line);
+  if (!m || /[\u2028\u2029]/.test(line)) return null;
+  const from = m[0].length;
+  let end = line.length;
+  while (end > from && isBlank(line[end - 1])) end--;
+  let hashes = end;
+  while (hashes > from && line[hashes - 1] === '#') hashes--;
+  if (hashes < end && hashes > from && isBlank(line[hashes - 1])) {
+    end = hashes;
+    while (end > from && isBlank(line[end - 1])) end--;
+  }
+  return { level: m[1].length, text: line.slice(from, end) };
+}
+
+const IMAGE = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/y;
+const LINK = /\[([^\]]+)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)/y;
+const ADDRESS_END = /[)\s>]/;
+
+// `s` with every match of `re`, which is IMAGE or LINK, replaced by what `fn`
+// makes of it: s.replace() with the pattern, in one pass. Every opener before
+// a "]" reads on to that same one, and every address that runs through one
+// place ends at the same character, so one that is no link there says so for
+// all of them.
+function replaceLinks(s, re, fn) {
+  const open = re === IMAGE ? '![' : '[';
+  let out = '';
+  let done = 0;
+  let deadFrom = 0;
+  let deadTo = -1;
+  for (let i = 0; ;) {
+    const p = s.indexOf(open, i);
+    const close = p < 0 ? -1 : s.indexOf(']', p + open.length);
+    if (close < 0) break;
+    i = close + 1;
+    if (s[i] !== '(' || (re === LINK && close === p + 1)) continue;
+    let address = i + 1;
+    while (address < s.length && SPACE.test(s[address])) address++;
+    if (address >= deadFrom && address <= deadTo) continue;
+    re.lastIndex = p;
+    const m = re.exec(s);
+    if (m) {
+      out += s.slice(done, p) + fn(...m);
+      done = i = re.lastIndex;
+      continue;
+    }
+    deadFrom = address;
+    deadTo = address;
+    while (deadTo < s.length && !ADDRESS_END.test(s[deadTo])) deadTo++;
+  }
+  return out + s.slice(done);
+}
+
+const STRIKE = /~~(?=\S)([\s\S]+?)(?<=\S)~~/y;
+
+// ~~struck~~ as s.replace() with the pattern finds it. An opener that finds
+// no closer ends the search: those after it look for the same ones.
+function strikeToHtml(s) {
+  let out = '';
+  let done = 0;
+  for (let i = s.indexOf('~~'); i >= 0; i = s.indexOf('~~', i)) {
+    STRIKE.lastIndex = i;
+    const m = STRIKE.exec(s);
+    if (m) {
+      out += `${s.slice(done, i)}<s>${m[1]}</s>`;
+      done = i = STRIKE.lastIndex;
+    } else if (i + 2 < s.length && !SPACE.test(s[i + 2])) {
+      break;
+    } else {
+      i++;
+    }
+  }
+  return out + s.slice(done);
+}
 
 // Emphasis as CommonMark reads it: a run of * or _ may open when it leans on
 // the text after it and close when it leans on the text before it, and a run
@@ -112,16 +204,18 @@ export function inlineToHtml(src) {
   s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&])|(?<!(?<!\\)`)(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g, (m, c, _t, code) => (
     hold(c ? esc(c) : `<code>${escCode(code.replace(/^ (.*) $/s, '$1'))}</code>`)
   ));
-  s = s.replace(/<img\b[^>]*>/gi, (m) => hold(m));
+  // Up to the last ">", after which no tag can end.
+  const tags = s.lastIndexOf('>') + 1;
+  s = s.slice(0, tags).replace(/<img\b[^>]*>/gi, (m) => hold(m)) + s.slice(tags);
   s = s.replace(ALLOWED_TAGS, (m) => hold(m.toLowerCase()));
   s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi, (m, url) => hold(`<a href="${escAttr(url)}">${esc(url)}</a>`));
   s = esc(s);
-  s = s.replace(/ {2,}\n|\\\n/g, () => hold('<br>'));
-  s = s.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (m, alt, url) => hold(`<img src="${escAttr(url)}" alt="${escAttr(alt)}">`));
-  s = s.replace(/\[([^\]]+)\]\(\s*<?([^)\s>]*)>?(?:\s+"[^"]*")?\s*\)/g, (m, text, url) => `${hold(`<a href="${escAttr(decodeURIComponentSafe(url))}">`)}${text}${hold('</a>')}`);
+  s = s.replace(/(?<! ) {2,}\n|\\\n/g, () => hold('<br>'));
+  s = replaceLinks(s, IMAGE, (m, alt, url) => hold(`<img src="${escAttr(url)}" alt="${escAttr(alt)}">`));
+  s = replaceLinks(s, LINK, (m, text, url) => `${hold(`<a href="${escAttr(decodeURIComponentSafe(url))}">`)}${text}${hold('</a>')}`);
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<]+?)(?=[.,;:!?)]*(?:\s|$))/g, (m, pre, url) => `${pre}${hold(`<a href="${escAttr(url)}">${url}</a>`)}`);
   s = emphasisToHtml(s, (at) => stash[parseInt(s.slice(at + 1), 10)] === '<br>');
-  s = s.replace(/~~(?=\S)([\s\S]+?)(?<=\S)~~/g, '<s>$1</s>');
+  s = strikeToHtml(s);
   s = s.replace(/\n/g, ' ');
   // Placeholders can nest (a link around code), so unstash until none remain.
   for (let guard = 0; guard < 8 && s.includes('\u0000'); guard++) s = s.replace(/\u0000(\d+)\u0000/g, (m, i) => stash[i]);
@@ -203,7 +297,9 @@ function listHtml(lines, start) {
       restart = false;
     } else if (line.trim() === '') {
       // A blank line ends the list unless an indented line or another item follows.
-      const next = lines.slice(i + 1).find((l) => l.trim() !== '');
+      let k = i + 1;
+      while (k < lines.length && lines[k].trim() === '') k++;
+      const next = lines[k];
       if (!next || !(ITEM.test(next) || /^ {2,}\S/.test(next))) break;
     } else if (/^ {2,}\S/.test(line) || (items.length && !startsBlock(line))) {
       items[items.length - 1].body += `\n${line.trimStart()}`;
@@ -242,7 +338,7 @@ function listHtml(lines, start) {
 }
 
 function startsBlock(line) {
-  return FENCE.test(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line) || COMMENT.test(line);
+  return Boolean(fenceOf(line) || headingOf(line)) || HR.test(line) || QUOTE.test(line) || ITEM.test(line) || COMMENT.test(line);
 }
 
 export function markdownToHtml(md) {
@@ -250,7 +346,12 @@ export function markdownToHtml(md) {
   return blockHtml(lines);
 }
 
-function blockHtml(lines) {
+// Quotes inside quotes that are still read as quotes. A line of a hundred
+// thousand ">" is one call deep for each, more than there is room for, and
+// the document keeps one level of quote however many a file has.
+const MAX_QUOTES = 32;
+
+function blockHtml(lines, quotes = 0) {
   let out = '';
   let i = 0;
   while (i < lines.length) {
@@ -259,9 +360,9 @@ function blockHtml(lines) {
       i++;
       continue;
     }
-    let m = FENCE.exec(line);
+    let m = fenceOf(line);
     if (m) {
-      const [, fence, lang] = m;
+      const [fence, lang] = m;
       const code = [];
       for (i++; i < lines.length; i++) {
         const t = lines[i].trim();
@@ -278,19 +379,19 @@ function blockHtml(lines) {
       i++;
       continue;
     }
-    m = HEADING.exec(line);
+    m = headingOf(line);
     if (m) {
-      out += `<h${m[1].length}>${inlineToHtml(m[2] ?? '')}</h${m[1].length}>`;
+      out += `<h${m.level}>${inlineToHtml(m.text)}</h${m.level}>`;
       i++;
       continue;
     }
-    if (QUOTE.test(line)) {
+    if (QUOTE.test(line) && quotes < MAX_QUOTES) {
       const inner = [];
       for (; i < lines.length && lines[i].trim() !== ''; i++) {
         if (!QUOTE.test(lines[i]) && startsBlock(lines[i])) break;
         inner.push(lines[i].replace(/^ {0,3}> ?/, ''));
       }
-      out += `<blockquote>${blockHtml(inner)}</blockquote>`;
+      out += `<blockquote>${blockHtml(inner, quotes + 1)}</blockquote>`;
       continue;
     }
     if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && TABLE_SEP.test(lines[i + 1])) {
