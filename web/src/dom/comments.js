@@ -13,7 +13,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import {
-  COMMENT_KEY, TEXT_MAX, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, takenOver, newThreadId,
+  COMMENT_KEY, TEXT_MAX, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, takenOver, cutBack, newThreadId,
 } from './comments-core.js';
 import { MarginCards, orderCards } from './margin-cards.js';
 import { scrollTableTo } from './wide-table.js';
@@ -67,6 +67,7 @@ export class Comments {
     this.cards = new Map();
     this.heights = new Map();
     this.drafts = new Map(); // thread id -> a reply that is not sent
+    this._removed = new Set(); // threads deleted here, which a redo deletes again
     this._unhooks = [];
     this._raf = 0;
     this._button = null;
@@ -107,6 +108,7 @@ export class Comments {
     hook('onChange', (ev) => {
       if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this._followPending();
       if (ev?.kind === 'undo') this._revive = true;
+      if (ev?.kind === 'undo' || ev?.kind === 'redo') this._stepped = true;
       this._carried = Boolean(ev?.remote);
       this._schedule();
     });
@@ -206,7 +208,7 @@ export class Comments {
     this._raf = 0;
     this.index?.dispose();
     this.index = null;
-    this._own = null;
+    this._was = null;
     this.view = null;
     this.pending = null;
   }
@@ -341,6 +343,7 @@ export class Comments {
     const anchor = this.index.update() ? this.anchors.get(id) ?? null : undefined;
     view.command((ctx, f, to, sel) => (removeAnchor(ctx, id, anchor) ? sel : null), 'comment');
     this.store.setDeleted(id, true);
+    this._removed.add(id);
     if (this.active === id) this.active = null;
     this.refresh();
     return true;
@@ -448,23 +451,32 @@ export class Comments {
     return null;
   }
 
-  // Of two comments made on the same words at once, the document keeps the
-  // one that came last. The other one's author puts it back beside it, and
-  // nobody else, or it would come back from every side.
-  _keepOwn() {
-    const { view } = this;
-    const was = this._own;
-    const lost = was && !view.readOnly ? takenOver(this.index, was, (positions, assoc) => view.mapPositions(positions, was.seq, assoc)) : [];
-    const still = lost.filter(({ id }) => this.store.get(id)?.deleted === false);
-    if (still.length) {
-      view.applyUntracked((editor, ctx) => {
-        for (const { id, from, to } of still) addAnchor(ctx, from, to, id);
-      }, 'comment');
-      this.index.update();
+  // The comments of one stretch of text are one value in the document, and
+  // the last to write it wins. Of two made there at once one is left: the
+  // author of the other puts it back beside it, and nobody else, or it would
+  // come back from every side. And taking one's own comment back brings the
+  // value from before it, without what others have added since.
+  _keepAll() {
+    const { view, index } = this;
+    const was = this._was;
+    const stepped = this._stepped;
+    this._stepped = false;
+    // The index makes new ones when any text or mark was touched.
+    if (was?.anchors === index.anchors) return;
+    const own = (id) => this.store.get(id)?.author.id === this.user.id;
+    if (was && !view.readOnly) {
+      const map = (positions, assoc) => view.mapPositions(positions, was.seq, assoc);
+      const lost = takenOver(index, was.anchors, own, map);
+      if (stepped) lost.push(...cutBack(index, was.anchors, (id) => !own(id) && !this._removed.has(id), map));
+      const back = lost.filter(({ id }) => this.store.get(id)?.deleted === false);
+      if (back.length) {
+        view.applyUntracked((editor, ctx) => {
+          for (const { id, from, to } of back) addAnchor(ctx, from, to, id);
+        }, 'comment');
+        index.update();
+      }
     }
-    const mine = [];
-    for (const a of this.anchors.values()) if (this.store.get(a.id)?.author.id === this.user.id) mine.push(a);
-    this._own = { seq: view.editor.changeSeq(), known: new Set(this.anchors.keys()), mine };
+    this._was = { seq: view.editor.changeSeq(), anchors: index.anchors };
   }
 
   // --- painting
@@ -527,7 +539,7 @@ export class Comments {
       this._revive = false;
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
     }
-    if (this.index.ready) this._keepOwn();
+    if (this.index.ready) this._keepAll();
     this._paintSpans();
     this._syncButton();
     if (this.pending) this._highlightPending();

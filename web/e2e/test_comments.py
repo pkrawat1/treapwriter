@@ -559,5 +559,37 @@ def two_comments_made_on_the_same_words_at_once_both_stay(ed):
             eq(page.evaluate(THREADS, who), want[:1], who)
 
 
+
+@test
+def undoing_ones_own_comment_leaves_the_one_a_peer_made_there(ed):
+    page = ed.page
+    open_collab(page, ed.backend)
+
+    def both(want, why):
+        for who in ('alice', 'bob'):
+            try:
+                page.wait_for_function(f"({THREADS})('{who}').map((t) => t[0]).join() === '{want}'", timeout=3000)
+            except Exception:
+                eq(','.join(t for t, _ in page.evaluate(THREADS, who)), want, f'{who}, {why}')
+        wait_converged(page)
+
+    says(page, 'alice', 'Each ', 'Each', 'one')
+    both('one', 'made')
+    says(page, 'bob', 'Each ', 'Each', 'two')
+    both('one,two', 'both made')
+    for _ in range(2):
+        page.evaluate("void wgc.clients.get('alice').view.undo()")
+        both('two', 'after the undo')
+        page.evaluate("void wgc.clients.get('alice').view.redo()")
+        both('one,two', 'after the redo')
+    # One deleted here is deleted again by a redo.
+    page.evaluate("(() => { const { comments } = wgc.clients.get('alice'); comments.remove([...comments.anchors.keys()].find((id) => comments.store.get(id).text === 'two')); })()")
+    both('one', 'deleted')
+    page.evaluate("void wgc.clients.get('alice').view.undo()")
+    both('one,two', 'the delete undone')
+    page.evaluate("void wgc.clients.get('alice').view.redo()")
+    both('one', 'the delete redone')
+
+
 if __name__ == '__main__':
     run()
