@@ -229,8 +229,11 @@ function listOpen(block, number, level) {
   return `<${listTag(block.kind)}${start}${dir}${style}>`;
 }
 
-function itemOpen(block) {
+// `inRtl` when the list, or an item around it, goes from right to left. An item
+// that does not say which way it goes would take that on.
+function itemOpen(block, inRtl) {
   let style = blockStyle(block.attrs, false, inlineText(block));
+  if (inRtl && !/ dir="/.test(style)) style += ' dir="auto"';
   const start = block.attrs?.start;
   if (block.kind === ORDERED && start && blockAttrValid('start', start)) style += ` data-wg-start="${start}"`;
   if (block.kind !== TASK) return `<li${style}>`;
@@ -247,7 +250,7 @@ function itemOpen(block) {
 // An ordered item that does not follow on from the one above opens a new
 // list, which more readers honour than a value on the item.
 function listHtml(blocks, i, numbers) {
-  const stack = []; // { kind, liOpen, next }
+  const stack = []; // { kind, liOpen, next, rtl }
   let out = '';
   const closeTop = () => {
     const top = stack.pop();
@@ -265,8 +268,10 @@ function listHtml(blocks, i, numbers) {
       // hold it, it goes straight into the outer list, as Google Docs
       // writes it: a wrapper item would show as an empty bullet.
       out += listOpen(b, stack.length === level ? number : null, stack.length);
-      stack.push({ kind: b.kind, liOpen: false, next: 1 });
+      stack.push({ kind: b.kind, liOpen: false, next: 1, rtl: false });
     }
+    const inRtl = stack.some((list) => list.rtl);
+    if (directionOf(b.attrs, inlineText(b)) === 'rtl') stack[level].rtl = true;
     const top = stack[stack.length - 1];
     if (top.liOpen) out += '</li>';
     if (number !== null) top.next = number + 1;
@@ -274,7 +279,7 @@ function listHtml(blocks, i, numbers) {
     const hasChild = after && isListKind(after.kind) && !after.image && indentOf(after) > level;
     // An empty item needs a <br> before a nested list, or it reads as the
     // wrapper item other editors write around one.
-    out += itemOpen(b) + blockMark(b) + (inlinesToHtml(b.inlines) || (hasChild ? '<br>' : ''));
+    out += itemOpen(b, inRtl) + blockMark(b) + (inlinesToHtml(b.inlines) || (hasChild ? '<br>' : ''));
     top.liOpen = true;
   }
   while (stack.length) closeTop();
@@ -283,9 +288,10 @@ function listHtml(blocks, i, numbers) {
 
 function codeHtml(blocks, i) {
   const lang = blocks[i].attrs?.lang;
-  const own = blockOpenHtml(blocks[i].attrs);
+  const ownOf = ({ attrs }) => (/^(ltr|rtl)$/.test(attrs?.dir) ? ` dir="${attrs.dir}"` : '') + blockOpenHtml(attrs);
+  const own = ownOf(blocks[i]);
   const lines = [];
-  for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image && blockOpenHtml(blocks[i].attrs) === own; i++) {
+  for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image && ownOf(blocks[i]) === own; i++) {
     lines.push(blockMark(blocks[i]) + inlinesToHtml(blocks[i].inlines, true));
   }
   // One line break at the end of a <pre> draws nothing.

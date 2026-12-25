@@ -11,7 +11,7 @@ import {
   safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
-import { MAX_COLSPAN, spanRoom, squareRows } from './table-limits.js';
+import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 
@@ -683,8 +683,9 @@ class Walker {
     if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
     // Direction is inherited. Our own copy says it on each block, and on
     // a list only for the side its markers are on.
-    const dir = this.foreign || (tag !== 'ul' && tag !== 'ol') ? dirOf(node) : null;
-    if (dir) ctx = { ...ctx, dir };
+    const ownList = !this.foreign && (tag === 'ul' || tag === 'ol');
+    const dir = ownList ? null : dirOf(node);
+    if (dir || ownList) ctx = { ...ctx, dir };
 
     if (tag === 'br') {
       // Chrome and Safari end a copied range with this marker, also where
@@ -944,11 +945,12 @@ class Walker {
 
   pre(node, ctx) {
     this.flush();
-    const code = findTag(node, 'code');
+    const code = ctx.code ? null : findTag(node, 'code');
     const cls = `${attr(node, 'class') ?? ''} ${code ? attr(code, 'class') ?? '' : ''}`;
     const m = /(?:^|\s)(?:language|lang)-([A-Za-z0-9+\-#._]+)/.exec(cls);
     const lang = attr(node, 'data-lang') ?? attr(node, 'data-language') ?? (m ? m[1] : null);
-    const blockAttrs = { ...(lang && { lang }), ...(ctx.dir === 'rtl' && { dir: 'rtl' }), ...openAttrsOf(node) };
+    const dir = this.foreign ? ctx.dir === 'rtl' && 'rtl' : dirOf(node);
+    const blockAttrs = { ...(lang && { lang }), ...(dir && { dir }), ...openAttrsOf(node) };
     this.open(CODE, blockAttrs);
     this.codeBreak = false;
     this.ended = false;
@@ -1033,6 +1035,10 @@ class Walker {
         c += cs;
       }
     }
+    if (mostlyHoles(grid)) {
+      for (const cell of grid.flat()) for (const b of cell?.blocks ?? []) this.add(b);
+      return;
+    }
     const rows = squareRows(grid);
     const cols = rows[0].length;
     if (!cols) return;
@@ -1088,7 +1094,7 @@ function holdsOnlyLists(li) {
   let list = false;
   for (const c of childrenOf(li)) {
     if (c.nodeType === TEXT_NODE) {
-      if (/\S/.test(textOf(c))) return false;
+      if (/[^ \t\n\r\f]/.test(textOf(c))) return false;
     } else if (c.nodeType === ELEMENT_NODE || c.nodeType === undefined) {
       const t = tagOf(c);
       if (t !== 'ul' && t !== 'ol') return false;

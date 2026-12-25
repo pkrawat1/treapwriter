@@ -29,6 +29,18 @@ export function spanRoom() {
   };
 }
 
+// Whether `grid` is hardly a table: one row of ten thousand cells over as many
+// rows of one takes a hundred million, and no page anybody reads has that.
+export function mostlyHoles(grid) {
+  let cols = 0;
+  let cells = 0;
+  for (const row of grid) {
+    cols = Math.max(cols, row.length);
+    cells += row.length;
+  }
+  return grid.length * cols > MAX_SPANNED && cells * 10 < grid.length * cols;
+}
+
 // The rows of cells in `grid`, which has a hole where a row ended early, all
 // as long as the longest. Pages write a colspan of 100 for "all of them", so
 // past the limit only columns that a cell begins in count.

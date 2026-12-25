@@ -61,6 +61,14 @@ describe('hostile clipboard HTML', () => {
       assert.ok(ms < 1000, `${Math.round(ms)} ms`);
     });
   }
+  test('a table that is nearly all holes comes in as its text', () => {
+    const n = 6000;
+    const t0 = performance.now();
+    const ir = parse(`<table><tr>${'<td>a'.repeat(n)}</tr>${'<tr><td>b</td></tr>'.repeat(n)}</table>`);
+    assert.ok(performance.now() - t0 < 1000);
+    assert.equal(ir.length, 2 * n);
+    assert.ok(ir.every((b) => b.kind === P));
+  });
   test('a stylesheet with broken parts still says what its whole rules say', () => {
     const css = '<!-- /* a */ @media screen{ .a, p.b {color:red} } .c{color:blue;} {} .d{ .a{font-weight:bold} .e{color:green';
     const ir = parse(`<style>${css}</style><p class="a">a</p><p class="b">b</p><p class="c">c</p><p class="e">e</p>`);
@@ -384,6 +392,27 @@ describe('nested lists', () => {
   });
   test('an empty item with children stays an item', () => {
     const ir = [item('', 0), item('x', 1)];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+});
+
+describe('our own copy of right to left and of blank items', () => {
+  const block = (kind, text, attrs) => ({ kind, inlines: text ? [{ text, marks: 0 }] : [], ...(attrs && { attrs }) });
+  const HEBREW = '\u05e9\u05dc\u05d5\u05dd';
+  test('the direction someone gave a code block comes back', () => {
+    const ir = [block(CODE, 'a', { dir: 'rtl' }), block(CODE, 'b', { dir: 'ltr', lang: 'js' }), block(CODE, 'c')];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+  test('an item does not take on the direction of the list or the item it is in', () => {
+    const ir = [block(BULLET, 'a', { dir: 'rtl' }), block(BULLET, 'b', { indent: '1' }), block(BULLET, HEBREW), block(BULLET, 'c')];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+    // Another program reads what a browser would.
+    const html = irToHtml(ir);
+    for (const text of ['b', 'c']) assert.match(html, new RegExp(`<li[^>]* dir="auto"[^>]*>${text}<`));
+    assert.doesNotMatch(irToHtml([block(BULLET, 'a'), block(BULLET, 'b')]), /dir=/);
+  });
+  test('an item of only a space keeps it and its place above a nested item', () => {
+    const ir = [block(BULLET, ' '), block(BULLET, 'a', { indent: '1' })];
     assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
   });
 });
