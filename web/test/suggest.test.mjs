@@ -958,6 +958,118 @@ for (const { name, WgEditor } of backends) {
   });
 }
 
+// --- images on lines of their own, and answers given one by one
+
+const PASTED_TABLE = { table: { rows: [[{ blocks: [{ kind: 0, inlines: [{ text: 'c', marks: 0 }] }] }]] } };
+const PASTED_IMAGE = { kind: 0, inlines: [], image: { src: 'https://a.example/new.png', alt: 'new' } };
+const pastedLine = (text) => ({ kind: 0, inlines: text ? [{ text, marks: 0 }] : [] });
+
+for (const { name, WgEditor } of backends) {
+  test(`${name}: what is pasted behind an image or over it leaves the image there when it is rejected`, () => {
+    for (const over of [false, true]) {
+      for (const ir of [[pastedLine('p')], [pastedLine('p'), pastedLine('q')]]) {
+        const s = setup(WgEditor, `ab\n${SAMPLE_IMAGE_LINE}\ncd`);
+        const before = s.doc();
+        pasteIR(s.sug(), over ? s.at(1) : s.end(1), s.end(1), ir);
+        assert.equal(blockSug(s.leaves()[1]), over ? 'del:t0' : null);
+        rejectAll(s.edit());
+        assert.deepEqual(s.doc(), before);
+      }
+    }
+  });
+
+  test(`${name}: an image pasted behind a table onto a line of one's own is suggested too`, () => {
+    const s = setup(WgEditor, 'ab\ncd');
+    const before = s.doc();
+    splitBlock(s.sug(), s.end(0), s.end(0));
+    pasteIR(s.sug(), s.at(1), s.at(1), [PASTED_TABLE, PASTED_IMAGE]);
+    const image = s.leaves().find((r) => r.atom);
+    assert.match(blockSug(image), /ins:/);
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: an image on a line of one's own goes with that line, and with no other`, () => {
+    const s = setup(WgEditor, 'a\n\nb');
+    const before = s.doc();
+    splitBlock(s.sug(), s.end(1), s.end(1));
+    pasteIR(s.sug(), s.at(2), s.at(2), [PASTED_IMAGE]);
+    deleteRange(s.sug(), s.at(1), s.at(3));
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: text typed over one's own image is on a line that goes when it is rejected`, () => {
+    const s = setup(WgEditor, 'a\nb');
+    const before = s.doc();
+    pasteIR(s.sug(), s.end(0), s.end(0), [pastedLine('x'), PASTED_IMAGE, pastedLine('')]);
+    const image = s.leaves().find((r) => r.atom);
+    insertText(s.sug(), image.start, image.start + image.len, 'new');
+    assert.ok(s.texts().includes('new'));
+    rejectAll(s.edit());
+    assert.deepEqual(s.doc(), before);
+  });
+
+  // The two are one break and what was typed ahead of it, by two people.
+  test(`${name}: a line break rejected ahead of the text above it leaves no empty line`, () => {
+    for (const order of [['t0', 't1'], ['t1', 't0']]) {
+      const s = setup(WgEditor, `a\n${SAMPLE_IMAGE_LINE}`);
+      const before = s.doc();
+      splitBlock(s.sug(1), s.at(1), s.at(1));
+      insertText(s.sug(2), s.at(1), s.at(1), 'typed');
+      assert.deepEqual([...s.sugs().keys()].sort(), ['t0', 't1']);
+      for (const id of order) rejectSuggestion(s.edit(), id);
+      assert.deepEqual(s.doc(), before, order.join());
+    }
+  });
+
+  test(`${name}: merges over a table that goes too come out the same in any order`, () => {
+    for (const order of ['012', '021', '102', '120', '201', '210']) {
+      const s = setup(WgEditor, 'ab\ncd');
+      insertTableAt(s.edit(), s.end(0), 2, 2);
+      const [last, below] = [s.leaves().length - 1, s.leaves().length - 2];
+      assert.deepEqual([s.texts()[below], s.texts()[last]], ['', 'cd']);
+      deleteBackward(s.sug(1), s.at(last));
+      deleteBackward(s.sug(2), s.at(below));
+      deleteRange(s.sug(3), s.at(0, 1), s.at(last, 1));
+      assert.deepEqual([...s.sugs().keys()].sort(), ['t0', 't1', 't2']);
+      for (const n of order) acceptSuggestion(s.edit(), `t${n}`);
+      assert.deepEqual(s.texts(), ['ad'], order);
+    }
+  });
+
+  test(`${name}: random scripts with images and pastes reject one by one to the start, in any order`, () => {
+    for (let seed = 1; seed <= 250; seed++) {
+      const rand = rng(Number(process.env.WG_SEED ?? seed) * 13);
+      const n = (k) => Math.floor(rand() * k);
+      const lines = Array.from({ length: 1 + n(4) }, () => (rand() < 0.3 ? SAMPLE_IMAGE_LINE : 'abcdef'.slice(0, n(5))));
+      const s = setup(WgEditor, lines.join('\n'));
+      const before = s.doc();
+      const place = () => {
+        const all = s.leaves();
+        const r = all[n(all.length)];
+        return r.start + (r.atom ? n(2) * r.len : n(r.len + 1));
+      };
+      const log = [];
+      for (let i = 0; i < 7; i++) {
+        const [a, b] = [place(), place()].sort((x, y) => x - y);
+        const act = n(8);
+        const c = s.sug(1 + n(2));
+        log.push(`${c.author}:${act}:${a}-${b}`);
+        if (act === 0) insertText(c, a, a, 'x');
+        else if (act === 1) deleteRange(c, a, b);
+        else if (act === 2) deleteBackward(c, a);
+        else if (act === 3) deleteForward(c, a);
+        else if (act === 4) splitBlock(c, a, a);
+        else if (act === 5) insertText(c, a, b, 'yz');
+        else pasteIR(c, a, act === 6 ? a : b, [pastedLine('p'), pastedLine('q'), pastedLine('')].slice(n(2), 2 + n(2)));
+      }
+      for (let ids; (ids = [...s.sugs().keys()]).length;) rejectSuggestion(s.edit(), ids[n(ids.length)]);
+      assert.deepEqual(s.doc(), before, `seed ${seed}: ${JSON.stringify(lines)} ${log.join(' ')}`);
+    }
+  });
+}
+
 // --- seeded random scripts
 
 function rng(seed) {
