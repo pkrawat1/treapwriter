@@ -4,9 +4,12 @@
 //! The editor is the validator. A batch is applied to it before the authority
 //! accepts it, so a batch that the core cannot apply (and that would likely
 //! panic every client too) is rejected instead of broadcast. So is one that
-//! leaves half a block or a table whose rows do not line up, which no editor
-//! sends and none would mend for its sender. It also gives the server a document hash and text to compare
-//! clients against.
+//! leaves half a block, a table whose rows do not line up, or letters in a
+//! table but in no cell or outside every block, which no editor sends and
+//! none would mend for its sender. That holds only while the document had a
+//! snapshot before the batch: one that was broken already is nobody's to
+//! refuse edits for. The editor also gives the server a document hash and
+//! text to compare clients against.
 
 use crate::protocol::{BatchMsg, Checkpoint, CommentMsg, PeerPresence, Seed};
 use crate::store::{digest, CommentRecord, Loaded, LogFile, Record, EMPTY_DIGEST};
