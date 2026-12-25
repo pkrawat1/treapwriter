@@ -97,6 +97,23 @@ export function safeImageUrl(src) {
   return null;
 }
 
+// An image address with what a browser reads past, and the document does not,
+// put right: what would end the `![alt](src)` pattern early in a link, and in
+// a data URL line breaks and the name "jpg".
+export function imageUrl(src) {
+  const v = String(src ?? '').trim();
+  if (/^data:/i.test(v)) return v.replace(/\s+/g, '').replace(/^data:image\/(jpg|pjpeg);/i, 'data:image/jpeg;');
+  return v.replace(/\s/g, encodeURIComponent).replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+// `text` without the characters that no text has: the core leaves its two
+// markers out itself, which would put the formats behind them on the wrong
+// letters, and Word does not open a file with a control character in it. Word
+// and PowerPoint write a line break within a paragraph as \v.
+export function cleanText(text) {
+  return text.replace(/[\v\f]/g, '\n').replace(/[\u0000-\u0008\u000e-\u001f\ufdd0\ufdd1\ufffe\uffff]/g, '');
+}
+
 // The address of an image that is on its way to the host's storage (see
 // dom/image-upload.js), which means something in a document only.
 export const UPLOAD_SCHEME = 'wg-upload:';

@@ -8,7 +8,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
+  safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering } from './list-numbering.js';
 import { MAX_COLSPAN, spanRoom, squareRows } from './table-limits.js';
@@ -164,14 +164,25 @@ function applyClassRules(node, rules) {
   for (const c of childrenOf(node)) if (c.nodeType === ELEMENT_NODE) applyClassRules(c, rules);
 }
 
+// A colour written as a function, as documents hold it. With spaces between
+// its parts they stay, except in rgb(), whose alpha after a slash then has the
+// place it has with commas; another alpha is left out.
+function colorCall(c) {
+  const m = /^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(([^()]*)\)/.exec(c);
+  if (!m) return null;
+  if (m[2].includes(',')) return `${m[1]}(${m[2].replace(/\s/g, '')})`;
+  const [parts, alpha] = m[2].split('/').map((x) => x.trim());
+  if (!m[1].startsWith('rgb')) return `${m[1]}(${parts})`;
+  const all = [...parts.split(' '), ...(alpha ? [alpha] : [])];
+  return `rgb${alpha ? 'a' : ''}(${all.join(',')})`;
+}
+
 function cleanColor(v, defaults) {
   if (!v) return null;
   let c = v.trim().toLowerCase().replace(/\s+/g, ' ');
-  // Word writes "yellow" in mso-highlight and background shorthands can
-  // carry an image or position after the colour.
-  c = c.split(' url(')[0].trim();
-  if (/^(rgb|rgba|hsl|hsla)\(/.test(c)) c = c.replace(/\s/g, '');
-  else c = c.split(' ')[0];
+  // Background shorthands can carry an image or position after the colour.
+  c = /^[a-z-]+\(/.test(c) ? colorCall(c) : c.split(' ')[0];
+  if (!c) return null;
   if (defaults.has(c)) return null;
   if (/^rgba\(.*,0(\.0+)?\)$/.test(c)) return null;
   return c;
@@ -180,6 +191,9 @@ function cleanColor(v, defaults) {
 // Black, white and the greys between, slightly tinted ones too: what pages set
 // their text and background in, and a dark page the other way round.
 function isNeutral(c) {
+  // How far from grey, in the units of each of these.
+  const lab = /^(ok)?(lab|lch)\(\S+ (-?[\d.]+) (-?[\d.]+)/.exec(c);
+  if (lab) return Math.max(Math.abs(lab[3]), lab[2] === 'lab' ? Math.abs(lab[4]) : 0) <= (lab[1] ? 0.05 : 15);
   let rgb = /^rgba?\((\d+),(\d+),(\d+)/.exec(c)?.slice(1).map(Number);
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c)?.[1];
   if (hex) rgb = (hex.length === 3 ? [...hex].map((h) => h + h) : hex.match(/../g)).map((h) => Number.parseInt(h, 16));
@@ -305,8 +319,27 @@ function ownText(text, realNbsp) {
   return realNbsp ? text : text.replace(/\u00a0/g, ' ');
 }
 
+// Word's bullets are letters too, in a font of symbols, but have no full stop
+// or bracket after them.
 function isOrderedMarker(marker) {
-  return /^\(?([0-9]{1,3}|[a-zA-Z]|[ivxlcdmIVXLCDM]{1,6})[.)]/.test(marker);
+  return /^\(?(\p{Nd}|[a-zA-Z]{1,12}[.)]|\p{L}+ (\p{Nd}|[IVXLC]+\b)|[一二三四五六七八九十]+[、.)])/u.test(marker);
+}
+
+const ROMAN = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
+
+// The numbers a list marker can stand for, the likelier first: an "i." is the
+// ninth letter as well.
+function markerNumbers(marker) {
+  const text = /([0-9]{1,5}|[a-z]+)[.)]?$/i.exec(marker)?.[1].toLowerCase();
+  if (!text) return [];
+  if (/^\d/.test(text)) return [Number(text)];
+  const out = [];
+  if (/^[ivxlcdm]+$/.test(text)) {
+    const n = [...text].map((c) => ROMAN[c]);
+    out.push(n.reduce((sum, v, i) => sum + (v < n[i + 1] ? -v : v), 0));
+  }
+  if (/^([a-z])\1*$/.test(text)) out.push(text.charCodeAt(0) - 96 + 26 * (text.length - 1));
+  return /^[ivx]/.test(text) ? out : out.reverse();
 }
 
 function intAttr(v, lo, hi) {
@@ -314,6 +347,16 @@ function intAttr(v, lo, hi) {
   if (!Number.isFinite(n)) return null;
   return Math.max(lo, Math.min(hi, n));
 }
+
+// The width or height of an image in pixels, or null: a percentage is a share
+// of a page this one is not.
+function sideOf(node, side) {
+  const own = attr(node, side) ?? '';
+  const css = styleOf(node)[side] ?? '';
+  return intAttr(own && !/%/.test(own) ? own : /px$/.test(css) ? css : '', 0, 4000);
+}
+
+const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{RI}\u20e3])[\p{Extended_Pictographic}\p{RI}\p{Emoji_Modifier}\u200d\ufe0f\u20e3\u{e0020}-\u{e007f}0-9#*]+$/u;
 
 class Walker {
   constructor(source, lang = null) {
@@ -324,6 +367,11 @@ class Walker {
     this.out = [];
     this.cur = null;
     this.codeBreak = false;
+    // Set behind an element that has a line, or a part of a list item, to
+    // itself: what follows starts another.
+    this.ended = false;
+    // The list item `cur` is the first block of, see listItem.
+    this.item = null;
     // Whether the text last added had its whitespace collapsed, which leaves
     // a space at the block's end that no one typed.
     this.collapsed = true;
@@ -336,6 +384,7 @@ class Walker {
 
   open(kind, attrs) {
     this.flush();
+    this.ended = false;
     this.cur = { kind, inlines: [] };
     const clean = cleanBlockAttrs(attrs);
     if (clean) this.cur.attrs = clean;
@@ -343,14 +392,39 @@ class Walker {
   }
 
   ensure(ctx) {
-    if (!this.cur) this.open(ctx.kind, ctx.blockAttrs);
+    if (!this.cur) this.begin(ctx);
     return this.cur;
+  }
+
+  // Opens the block that text in `ctx` goes into. What a list item has after a
+  // picture, a table, code or a nested list is a paragraph set in as far as the
+  // item's text, since another item would be one bullet or number too many.
+  begin(ctx) {
+    const { item } = ctx;
+    if (!item || !isListKind(ctx.kind)) return this.open(ctx.kind, ctx.blockAttrs);
+    if (item.written) {
+      const { align, dir } = ctx.blockAttrs ?? {};
+      return this.open(PARAGRAPH, { align, dir, indent: String(Math.min(item.level + 1, MAX_INDENT)) });
+    }
+    // A picture before the item's text has ended the list since.
+    const start = item.number === null ? ctx.blockAttrs?.start : this.numbering.startFor(item.level, item.number);
+    this.open(ctx.kind, { ...ctx.blockAttrs, start });
+    this.item = item;
+    return this.cur;
+  }
+
+  // Between two parts of a list item or two lines of code, each in an element
+  // of its own.
+  endPart() {
+    if (this.cur?.inlines.length) this.ended = true;
   }
 
   flush() {
     const b = this.cur;
     if (!b) return;
     this.cur = null;
+    if (this.item) this.item.written = true;
+    this.item = null;
     // A trailing <br> only gives an empty line its height.
     const last = b.inlines[b.inlines.length - 1];
     if (last) {
@@ -379,6 +453,7 @@ class Walker {
     if (this.cur && !this.cur.inlines.length) {
       if (this.cur.sug) sug = { ...this.cur.sug, ...sug };
       this.cur = null;
+      this.item = null;
     }
     this.flush();
     const image = { src, alt: safeAlt(alt) };
@@ -405,9 +480,13 @@ class Walker {
   // --- text
 
   text(raw, ctx) {
-    let text = raw;
+    let text = cleanText(raw);
     this.collapsed = this.foreign && !ctx.pre && !ctx.code;
     if (ctx.code) {
+      if (this.ended && text) {
+        this.codeBreak = true;
+        this.ended = false;
+      }
       // Inside <pre> every newline ends a code line; the next block opens
       // only when more text follows, so a trailing newline adds nothing.
       const parts = text.replace(/\r\n?/g, '\n').split('\n');
@@ -436,8 +515,19 @@ class Walker {
       const lastText = b?.inlines[b.inlines.length - 1]?.text ?? '';
       if (!b || !lastText || lastText.endsWith(' ') || lastText.endsWith(SOFT_BREAK)) text = text.replace(/^ /, '');
     }
-    if (!text) return;
+    if (!text || (this.ended && this.collapsed && text === ' ')) return;
+    this.nextPart(ctx);
     pushInline(this.ensure(ctx).inlines, text, ctx.marks, ctx.attrs);
+  }
+
+  // Starts the next part of a list item, if one has ended: a line of the item,
+  // or behind its end a paragraph.
+  nextPart(ctx) {
+    if (!this.ended) return;
+    this.ended = false;
+    if (!ctx.item || !this.cur) return;
+    if (this.item === ctx.item) pushInline(this.cur.inlines, SOFT_BREAK, 0, null);
+    else this.begin(ctx);
   }
 
   lineBreak(ctx) {
@@ -447,10 +537,11 @@ class Walker {
     }
     // A <br> between blocks is how Docs writes an empty paragraph.
     if (!this.cur) {
-      this.open(ctx.kind, ctx.blockAttrs);
+      this.begin(ctx);
       this.flush();
       return;
     }
+    this.nextPart(ctx);
     pushInline(this.cur.inlines, SOFT_BREAK, ctx.marks, ctx.attrs);
   }
 
@@ -565,7 +656,7 @@ class Walker {
 
   hidden(node, tag) {
     const st = styleOf(node);
-    if (st.display === 'none' || st.visibility === 'hidden' || /^all/.test(st['mso-hide'] ?? '')) return true;
+    if (st.display === 'none' || /^(hidden|collapse)$/.test(st.visibility ?? '') || /^all/.test(st['mso-hide'] ?? '')) return true;
     if (/mso-list\s*:\s*ignore/i.test(attr(node, 'style') ?? '')) return true;
     // Word's comments: the mark in the text and the list of them at the end.
     const cls = attr(node, 'class') ?? '';
@@ -613,8 +704,14 @@ class Walker {
     if (tag === 'table') return this.table(node, ctx);
     if (tag === 'pre') return this.pre(node, ctx);
     if (tag === 'blockquote') {
-      this.flush();
-      const inner = { ...this.inlineCtx(node, tag, ctx), kind: ctx.item ? ctx.kind : QUOTE, blockAttrs: null };
+      // One that is all a list item has so far is the item's text.
+      const bare = ctx.item && this.item === ctx.item && !this.cur.inlines.length;
+      if (!bare) this.flush();
+      const inner = this.inlineCtx(node, tag, ctx);
+      if (!bare) {
+        const indent = ctx.item ? { indent: String(Math.min(ctx.item.level + 1, MAX_INDENT)) } : null;
+        Object.assign(inner, { kind: QUOTE, blockAttrs: indent, item: null });
+      }
       for (const c of childrenOf(node)) this.walk(c, inner);
       this.flush();
       return;
@@ -666,7 +763,7 @@ class Walker {
   // Lines copied from VS Code, a <div> each, in the colours of its theme:
   // several are a code block, one is words for the sentence it goes into.
   codeLines(node, ctx) {
-    const lines = childrenOf(node).filter((c) => c.nodeType === ELEMENT_NODE).map(textOf);
+    const lines = childrenOf(node).filter((c) => c.nodeType === ELEMENT_NODE).map((c) => cleanText(textOf(c)));
     if (lines.length < 2) return this.text(lines[0] ?? textOf(node), { ...ctx, pre: true });
     const attrs = this.lang ? { lang: this.lang } : null;
     for (const line of lines) {
@@ -681,15 +778,15 @@ class Walker {
     const cls = attr(node, 'class') ?? '';
     // Word lists are flat paragraphs whose style names the list and level.
     const msoList = /mso-list\s*:\s*l\d+\s+level(\d+)/i.exec(attr(node, 'style') ?? '');
-    if (msoList && !ctx.item) {
-      const marker = msoMarker(node) ?? '';
+    const marker = msoList && !ctx.item ? msoMarker(node) ?? '' : null;
+    if (marker !== null && !(tag in HEADING_TAGS)) {
       const kind = isOrderedMarker(marker) ? ORDERED : BULLET;
       const level = Math.min(MAX_INDENT, Math.max(0, Number(msoList[1]) - 1));
       const attrs = { ...this.blockAttrsOf(node, ctx, false), indent: level ? String(level) : undefined };
       this.flush();
       // Word writes the number it showed as the marker.
-      const shown = /^\(?(\d{1,5})[.)]$/.exec(marker);
-      if (kind === ORDERED && shown) attrs.start = this.numbering.startFor(level, Number(shown[1]));
+      const shown = kind === ORDERED ? markerNumbers(marker) : [];
+      if (shown.length && !shown.includes(this.numbering.next(level, null))) attrs.start = this.numbering.startFor(level, shown[0]);
       this.open(kind, attrs);
       const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs: null });
       for (const c of childrenOf(node)) this.walk(c, inner);
@@ -697,19 +794,28 @@ class Walker {
       return;
     }
     const isPara = tag === 'p' || tag in HEADING_TAGS;
+    if (ctx.code) {
+      // A line of code in an element of its own, in some pages every one.
+      this.endPart();
+      const inner = this.inlineCtx(node, tag, ctx);
+      for (const c of childrenOf(node)) this.walk(c, inner);
+      this.endPart();
+      return;
+    }
     if (ctx.item) {
       // Paragraphs inside one list item stay one item, joined by line
       // breaks, so the item count matches what the user copied.
       if (isPara || tag === 'div') {
         // Google Docs puts an item's spacing on the paragraph inside it.
-        if (ctx.item === this.cur && !ctx.item.inlines.length) {
-          const own = cleanBlockAttrs({ ...this.blockAttrsOf(node, ctx, false), ...ctx.item.attrs });
-          if (own) ctx.item.attrs = own;
+        if (this.item === ctx.item && !this.cur.inlines.length) {
+          const own = cleanBlockAttrs({ ...this.blockAttrsOf(node, ctx, false), ...this.cur.attrs });
+          if (own) this.cur.attrs = own;
         }
-        if (this.cur && this.cur === ctx.item && this.cur.inlines.length) pushInline(this.cur.inlines, SOFT_BREAK, 0, null);
-        else if (!this.cur) this.open(ctx.kind, ctx.blockAttrs);
+        this.endPart();
+        if (!this.cur) this.begin(ctx);
         const inner = this.inlineCtx(node, tag, ctx);
         for (const c of childrenOf(node)) this.walk(c, inner);
+        this.endPart();
         return;
       }
     }
@@ -719,10 +825,14 @@ class Walker {
     else if (this.source === 'word' && /\bMsoTitle\b/.test(cls)) kind = 1;
     else if (this.source === 'word' && /\bMsoSubtitle\b/.test(cls)) kind = 2;
     else if (this.source === 'word' && /\bMso(Intense)?Quote\b/.test(cls)) kind = QUOTE;
-    const blockAttrs = this.blockAttrsOf(node, ctx, true);
+    // A numbered heading hangs by the room its number takes.
+    const blockAttrs = this.blockAttrsOf(node, ctx, marker === null);
     if (isPara) {
       this.open(kind, blockAttrs);
       const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs });
+      // A heading cannot be a list item here, and the text around it may well
+      // name its number.
+      if (marker && isOrderedMarker(marker)) this.text(`${marker} `, inner);
       for (const c of childrenOf(node)) this.walk(c, inner);
       this.flush();
       return;
@@ -738,13 +848,19 @@ class Walker {
   image(node, ctx) {
     // Google Docs draws the box of a checklist item as a picture.
     if (attr(node, 'aria-roledescription') === 'checkbox') return;
-    const src = safeImageUrl(attr(node, 'src')) ?? uploadAddress(attr(node, UPLOAD_ATTR));
+    const alt = attr(node, 'alt') ?? '';
+    const [w, h] = ['width', 'height'].map((side) => sideOf(node, side));
+    if (this.foreign) {
+      // Mail and chat programs draw their emoji as pictures.
+      if (EMOJI.test(alt) && !(w > 72)) return this.text(alt, ctx);
+      // The dot that tells the sender of a mail who opened it.
+      if ((w !== null && w <= 1) || (h !== null && h <= 1)) return;
+    }
+    const src = safeImageUrl(imageUrl(attr(node, 'src'))) ?? uploadAddress(attr(node, UPLOAD_ATTR));
     if (!src || ctx.noImages) return;
-    const st = styleOf(node);
-    const w = intAttr(attr(node, 'width') ?? (/px$/.test(st.width ?? '') ? st.width : ''), 1, 4000);
     // Text after the image opens a new block of the paragraph's kind
     // through ctx, so the image always ends up a paragraph of its own.
-    this.pushImage(src, attr(node, 'alt') ?? '', w, ctx.blockAttrs, ctx.blockSug);
+    this.pushImage(src, alt, w, ctx.blockAttrs, ctx.blockSug);
   }
 
   list(node, tag, ctx) {
@@ -806,15 +922,21 @@ class Walker {
     const attrs = { ...this.blockAttrsOf(node, { blockAttrs: null, dir: ctx.dir }, false) };
     if (level) attrs.indent = String(level);
     if (checked !== null) attrs.checked = String(checked);
+    let number = null;
     if (kind === ORDERED && ctx.count) {
-      const number = intAttr(attr(node, 'value'), 1, 99999) ?? ctx.count.next;
+      number = intAttr(attr(node, 'value'), 1, 99999) ?? ctx.count.next;
       ctx.count.next = number + 1;
       // Our own copy says which items were given a number. The rest count on
       // wherever they are pasted.
       if (this.foreign) attrs.start = this.numbering.startFor(level, number);
-      else attrs.start = attr(node, 'data-wg-start');
+      else {
+        attrs.start = attr(node, 'data-wg-start');
+        number = null;
+      }
     }
-    const item = this.open(kind, attrs);
+    const item = { level, number, written: false };
+    this.open(kind, attrs);
+    this.item = item;
     const inner = this.inlineCtx(node, 'li', { ...ctx, kind, blockAttrs: attrs, item });
     for (const c of childrenOf(node)) this.walk(c, inner);
     this.flush();
@@ -822,13 +944,14 @@ class Walker {
 
   pre(node, ctx) {
     this.flush();
-    const code = childrenOf(node).find((c) => tagOf(c) === 'code');
+    const code = findTag(node, 'code');
     const cls = `${attr(node, 'class') ?? ''} ${code ? attr(code, 'class') ?? '' : ''}`;
     const m = /(?:^|\s)(?:language|lang)-([A-Za-z0-9+\-#._]+)/.exec(cls);
     const lang = attr(node, 'data-lang') ?? attr(node, 'data-language') ?? (m ? m[1] : null);
     const blockAttrs = { ...(lang && { lang }), ...(ctx.dir === 'rtl' && { dir: 'rtl' }), ...openAttrsOf(node) };
     this.open(CODE, blockAttrs);
     this.codeBreak = false;
+    this.ended = false;
     const inner = { ...this.inlineCtx(node, 'pre', ctx), kind: CODE, blockAttrs, code: true, pre: true };
     for (const c of childrenOf(node)) this.walk(c, inner);
     this.codeBreak = false;
@@ -843,6 +966,25 @@ class Walker {
     return found.length ? Object.fromEntries(found) : null;
   }
 
+  // Rows in order; those of a <thead> also go into `heads`. A row nobody saw
+  // stays out: one hidden in Excel, or the empty one with which Word ends a
+  // table whose columns do not line up.
+  collectRows(node, out, heads) {
+    for (const c of childrenOf(node)) {
+      const t = tagOf(c);
+      if (!['tr', 'thead', 'tbody', 'tfoot'].includes(t) || this.hidden(c, t)) continue;
+      if (t !== 'tr') this.collectRows(c, out, heads);
+      else if (this.source !== 'word' || attr(c, 'height') !== '0' || textOf(c).trim()) {
+        out.push(c);
+        if (tagOf(node) === 'thead') heads.add(c);
+      }
+    }
+  }
+
+  cellsOf(tr) {
+    return childrenOf(tr).filter((c) => ['td', 'th'].includes(tagOf(c)) && !this.hidden(c, tagOf(c)));
+  }
+
   table(node, ctx) {
     this.flush();
     for (const c of childrenOf(node)) {
@@ -851,14 +993,12 @@ class Walker {
     }
     const trs = [];
     const heads = new Set();
-    collectRows(node, trs, heads);
+    this.collectRows(node, trs, heads);
     if (!trs.length) return;
     if (ctx.inCell) {
       // A table inside a table cell flattens to its cells' paragraphs.
       for (const tr of trs) {
-        for (const td of childrenOf(tr)) {
-          const t = tagOf(td);
-          if (t !== 'td' && t !== 'th') continue;
+        for (const td of this.cellsOf(tr)) {
           this.flush();
           const inner = this.cellCtx(td, ctx);
           for (const c of childrenOf(td)) this.walk(c, inner);
@@ -873,9 +1013,7 @@ class Walker {
     for (let r = 0; r < rowCount; r++) {
       grid[r] = grid[r] ?? [];
       let c = 0;
-      for (const td of childrenOf(trs[r])) {
-        const t = tagOf(td);
-        if (t !== 'td' && t !== 'th') continue;
+      for (const td of this.cellsOf(trs[r])) {
         while (grid[r][c]) c++;
         let cs = intAttr(attr(td, 'colspan'), 1, MAX_COLSPAN) ?? 1;
         let rs = intAttr(attr(td, 'rowspan'), 1, rowCount - r) ?? 1;
@@ -903,7 +1041,7 @@ class Walker {
     if (Object.keys(own).length) table.attrs = own;
     if (heads.has(trs[0]) || isHeaderRow(trs[0])) table.headerrow = true;
     if (ctx.dir === 'rtl' || (ctx.dir === 'auto' && directionOf(null, textOf(node)) === 'rtl')) table.dir = 'rtl';
-    const widths = colWidths(node, cols) ?? firstRowWidths(trs[0], cols);
+    const widths = colWidths(node, cols) ?? firstRowWidths(this.cellsOf(trs[0]), cols);
     if (widths) table.colwidths = widths;
     const was = this.foreign ? [] : wasAttrsOf(node, true).filter(([key]) => key === 'was-headerrow');
     if (ctx.blockSug || was.length) table.sug = { ...ctx.blockSug, ...Object.fromEntries(was) };
@@ -923,6 +1061,14 @@ function isEditorCode(node) {
   const isRun = (n) => n.nodeType !== ELEMENT_NODE || (tagOf(n) === 'span' && childrenOf(n).every((c) => c.nodeType !== ELEMENT_NODE));
   const isLine = (n) => tagOf(n) === 'br' || (tagOf(n) === 'div' && childrenOf(n).every(isRun));
   return childrenOf(node).every(isLine);
+}
+
+function findTag(node, tag) {
+  for (const c of childrenOf(node)) {
+    const found = tagOf(c) === tag ? c : findTag(c, tag);
+    if (found) return found;
+  }
+  return null;
 }
 
 function findCheckbox(li) {
@@ -952,17 +1098,6 @@ function holdsOnlyLists(li) {
   return list;
 }
 
-// Rows in order; those of a <thead> also go into `heads`.
-function collectRows(node, out, heads) {
-  for (const c of childrenOf(node)) {
-    const t = tagOf(c);
-    if (t === 'tr') {
-      out.push(c);
-      if (tagOf(node) === 'thead') heads.add(c);
-    } else if (t === 'thead' || t === 'tbody' || t === 'tfoot') collectRows(c, out, heads);
-  }
-}
-
 function isHeaderRow(tr) {
   const cells = childrenOf(tr).map(tagOf).filter((t) => t === 'td' || t === 'th');
   return cells.length > 0 && cells.every((t) => t === 'th');
@@ -989,7 +1124,7 @@ function colWidths(table, cols) {
   for (const c of childrenOf(table)) {
     if (tagOf(c) !== 'colgroup') continue;
     for (const col of childrenOf(c)) {
-      if (tagOf(col) !== 'col') continue;
+      if (tagOf(col) !== 'col' || styleOf(col).display === 'none') continue;
       const span = intAttr(attr(col, 'span'), 1, MAX_COLSPAN) ?? 1;
       const st = styleOf(col);
       let px = null;
@@ -1004,11 +1139,9 @@ function colWidths(table, cols) {
 }
 
 // Word gives widths on the cells instead of a colgroup.
-function firstRowWidths(tr, cols) {
+function firstRowWidths(tds, cols) {
   const widths = [];
-  for (const td of childrenOf(tr)) {
-    const t = tagOf(td);
-    if (t !== 'td' && t !== 'th') continue;
+  for (const td of tds) {
     if ((intAttr(attr(td, 'colspan'), 1, MAX_COLSPAN) ?? 1) !== 1) return null;
     // A percentage is a share of a page this one is not.
     const own = attr(td, 'width') ?? '';
