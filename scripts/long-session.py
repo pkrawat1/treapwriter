@@ -229,17 +229,19 @@ def people(browser, server, opts):
     def offline(w, on):
         w.js("(on) => wgc.setOffline([...wgc.clients.keys()][0], on)", on)
 
-    def row(stretch, event, t0):
+    def row():
         out = {f'{w.name}': w.times() for w in team}
         for k in ('keys', 'median', 'p99', 'pause', 'by'):
             show(f'  {k}', {n: v[k] for n, v in out.items()})
         for w in team:
             show(f'  {w.name}', {**kept(w.page, w.cdp), 'open': w.js("() => document.querySelectorAll('.wg-comment-card, .wg-sug-card').length")})
-        show('  server', {'rssMB': server.rss(), **server.disk(), **ada.js(JOIN, {'url': ws, 'doc': doc})})
+        show('  server', {'rssMB': server.rss(), **server.disk(), **door.evaluate(JOIN, {'url': ws, 'doc': doc})})
 
+    # In a page of its own, or a join would show as a pause of someone's.
+    door, _ = open_page(browser, f'{server.base}/dom.html', 'window.wg && window.wg.ready')
     t0 = time.time()
     print(f'stretch 0: {opts.pages} pages', flush=True)
-    row(0, '', t0)
+    row()
     events = ['nothing', 'connections drop', 'Cy sleeps', 'Bo in the background', 'Ada offline', 'server restarts', 'nothing', 'connections drop']
     for stretch in range(opts.stretches):
         event = events[stretch % len(events)]
@@ -279,7 +281,7 @@ def people(browser, server, opts):
         ok = same() and ok
         print(f'stretch {stretch + 1}: {sum(w.keys for w in team)} keys, {event}, the same after {settled} s'
               + (f', {held} frames waited' if held else '') + f', {round(time.time() - t0)} s', flush=True)
-        row(stretch + 1, event, t0)
+        row()
     wrong = []
     for w in team:
         wrong += desk.check(lambda words: w.js('(x) => wd.count(x)', words))
