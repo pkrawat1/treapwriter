@@ -226,8 +226,7 @@ def a_click_in_a_big_document_leaves_the_caret_under_the_pointer(ed):
         ed.press('Mod+z')
         ed.page.wait_for_timeout(100)
         assert abs(top_of_leaf(ed, idx) - y) < 1, (turn, y, top_of_leaf(ed, idx))
-        ed.page.mouse.wheel(0, -3000 if turn % 2 else 3000)
-        ed.page.wait_for_timeout(500)
+        wheel(ed, -3000 if turn % 2 else 3000, 1)
 
 
 @test
