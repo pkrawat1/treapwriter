@@ -373,7 +373,7 @@ fn cells_a_peer_calls_a_thousand_wide_do_not_fill_the_table_with_blank_ones() {
 /// A key nobody knows may come from a newer page, so one is taken as it is.
 /// Thousands of them on one block or one run are what no page sends: every
 /// reading of the document then goes through all of them, for everybody and
-/// from then on.
+/// from then on. An authority asks before it takes a batch.
 #[test]
 fn a_block_or_a_run_does_not_take_attributes_without_end_from_a_peer() {
     let block = |i: usize| Step::BlockAttr {
@@ -389,30 +389,35 @@ fn a_block_or_a_run_does_not_take_attributes_without_end_from_a_peer() {
         value: Some("v".into()),
         prev: vec![(len - 2, None)],
     };
-    let batch = |changes: Vec<Step>| Batch { author: 9, changes };
     for of_block in [true, false] {
         let mut e = Editor::new();
         e.load("some words\nand more", 0);
         let len = e.len();
         let step = |i: usize| if of_block { block(i) } else { run(i, len) };
-        // What a host's own plugins might set is taken, in one batch or many.
-        e.try_collab_receive(batch((0..40).map(step).collect()), false, &[]).expect("forty of a host's own");
-        e.try_collab_receive(batch(vec![step(40)]), false, &[]).expect("and one more");
-        // The same key again is no new one.
-        e.try_collab_receive(batch(vec![step(40)]), false, &[]).expect("a key set twice");
-        let all_at_once = e.try_collab_receive(batch((1000..1300).map(step).collect()), false, &[]);
-        assert!(all_at_once.is_err(), "three hundred more in one batch were taken (block: {of_block})");
-        let mut taken = 0;
-        for i in 2000..2400 {
-            if e.try_collab_receive(batch(vec![step(i)]), false, &[]).is_ok() {
-                taken += 1;
+        // As an authority does: ask, and take the batch only on a yes.
+        let offer = |e: &mut Editor, changes: Vec<Step>| -> bool {
+            if e.check_attr_counts(&changes).is_err() {
+                return false;
             }
-        }
+            e.try_collab_receive(Batch { author: 9, changes }, false, &[]).expect("well formed");
+            true
+        };
+        // What a host's own plugins might set is taken, in one batch or many.
+        assert!(offer(&mut e, (0..40).map(step).collect()), "forty of a host's own");
+        assert!(offer(&mut e, vec![step(40)]), "and one more");
+        // The same key again is no new one.
+        assert!(offer(&mut e, vec![step(40)]), "a key set twice");
+        let all_at_once = offer(&mut e, (1000..1300).map(step).collect());
+        assert!(!all_at_once, "three hundred more in one batch were taken (block: {of_block})");
+        let taken = (2000..2400).filter(|&i| offer(&mut e, vec![step(i)])).count();
         assert!(taken < 100, "{taken} more were taken one by one (block: {of_block})");
         // Formats everybody has are not counted, and the document still takes them.
         let align = Step::BlockAttr { open_pos: 0, key: "align".into(), value: Some("center".into()), prev: None };
         let link = Step::MarkAttr { from: 1, to: 3, key: "link".into(), value: Some("https://example.com/".into()), prev: vec![(2, None)] };
-        e.try_collab_receive(batch(vec![align, link]), false, &[]).expect("an alignment and a link");
+        assert!(offer(&mut e, vec![align, link]), "an alignment and a link");
         assert!(e.snapshot().is_ok());
+        // A batch that some log already holds applies again as it is.
+        let old: Vec<Step> = (3000..3300).map(step).collect();
+        e.try_collab_receive(Batch { author: 9, changes: old }, false, &[]).expect("a record of a log");
     }
 }

@@ -281,6 +281,11 @@ impl DocCore {
                 version: self.version(),
             };
         }
+        // Here and not in `accept`: a record of the log is taken again as it
+        // is when the log is opened.
+        if let Err(why) = self.editor.check_attr_counts(&steps) {
+            return SubmitOutcome::Rejected(why.to_string());
+        }
         let outcome = self.accept(
             client,
             version,

@@ -20,8 +20,9 @@
 //! [`MAX_DEPTH`], and a block the batch tags ROW or CELL outside the TABLE
 //! or ROW that kind needs.
 //!
-//! An authority also holds a batch to [`MAX_FREE_ATTRS`], on the blocks and
-//! runs it has ([`check_attr_counts`]).
+//! An authority can also hold a new batch to [`MAX_FREE_ATTRS`], on the
+//! blocks and runs it has (`Editor::check_attr_counts`). That is asked
+//! apart, so a batch already in a log still applies when the log is read.
 
 use std::fmt;
 
