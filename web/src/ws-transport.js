@@ -217,7 +217,7 @@ export class WsTransport {
     this.maxBackoffMs = maxBackoffMs;
 
     this.epoch = null;
-    this.digest = null; // of the server's log, up to the last message taken
+    this.digest = null; // of the server's log, up to the last message taken; null halfway through one
     this.reloadReason = null; // set while the next join must ask for a seed
     this.kept = null; // what a reload under way replaces: {snapshot, lostChanges, reason}
     this.commentSeq = 0; // last comment op seen
@@ -683,6 +683,10 @@ export class WsTransport {
       this._hardReset(`cannot apply version ${b.version}`);
       return;
     }
+    // It stands for the version before this one. Should the socket go before
+    // the message is through, a join with both would look like another history,
+    // and the seed in answer would cost what was written offline.
+    this.digest = null;
     const steps = b.batch.changes;
     for (const p of this.peers.values()) {
       if (p.version !== b.from) continue;

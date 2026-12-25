@@ -237,6 +237,39 @@ test('everything typed offline arrives, however long it took', async () => {
   }
 });
 
+test('a connection lost halfway through a catch-up costs no offline work', async () => {
+  const server = await startServer();
+  try {
+    const a = makeClient(server.addr, 'node-halfway', 1);
+    const b = makeClient(server.addr, 'node-halfway', 2);
+    await Promise.all([a.t.ready(), b.t.ready()]);
+    a.t.setOffline(true);
+    a.editor.applyEdit(1, 1, 'written on a train ', 1, clock);
+    for (let i = 0; i < 40; i++) {
+      b.editor.applyEdit(b.editor.len() - 1, b.editor.len() - 1, 'p', 2, (clock += 200));
+      b.t.submit();
+      await waitFor(() => b.t.isQuiescent());
+    }
+    const { onRemote } = a.t;
+    let taken = 0;
+    a.t.onRemote = (...args) => {
+      onRemote?.(...args);
+      if (++taken === 15) a.t.setOffline(true);
+    };
+    a.t.setOffline(false);
+    await waitFor(() => taken === 15);
+    a.t.setOffline(false);
+    await settle([a, b]);
+    assert.equal(a.events.filter((e) => e === 'reset').length, 1, 'only the first load reset');
+    assert.ok(textOf(b.editor).includes('written on a train '));
+    assert.equal(a.editor.docHash(), b.editor.docHash());
+    a.t.close();
+    b.t.close();
+  } finally {
+    await stopServer(server);
+  }
+});
+
 test('long offline work lands while a peer keeps typing', async () => {
   const server = await startServer();
   let typing;

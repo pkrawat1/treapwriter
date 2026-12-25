@@ -66,6 +66,33 @@ export function dropMixedMarks(ctx, grid, rect) {
   }
 }
 
+// Splits the merged `cell` of `grid` and marks what it becomes as the columns
+// it is in are marked. Its content goes into a line that nobody suggested
+// adding or removing, where there is one: it would go with the others though
+// that is not what was suggested. Returns the caret, or -1.
+export function splitBesideSuggestions(ctx, grid, cell) {
+  const { editor, author } = ctx;
+  const { rows, cells } = tableParts(editor, grid);
+  const doubt = (attrs) => (attrs.ins ? 2 : attrs.del ? 1 : 0);
+  const column = (c) => Math.max(0, ...cells.filter((x) => x.col === c && x.colspan === 1).map((x) => doubt(x.attrs)));
+  const quietest = (count, of) => {
+    const all = Array.from({ length: count }, (_, k) => of(k));
+    return all.indexOf(Math.min(...all));
+  };
+  const down = quietest(cell.rowspan, (k) => doubt(rows[cell.row + k].attrs));
+  const right = quietest(cell.colspan, (k) => column(cell.col + k));
+  const { attrs } = cells.find((x) => x.open === cell.open);
+  const at = editor.tableSplitCellTo(cell.pos, cell.row, cell.col, down, right, author, ctx.now());
+  if (at < 0) return at;
+  const last = cell.row + cell.rowspan - 1;
+  const made = partsAt(editor, grid.open).cells.filter((x) => x.row >= cell.row && x.row <= last && x.col >= cell.col && x.col < cell.col + cell.colspan);
+  for (const op of ['ins', 'del']) {
+    if (attrs[op]) for (const x of made) if (!x.attrs[op]) setPart(ctx, x, op, attrs[op]);
+  }
+  carryColumns(ctx, grid.open, cell.row, last);
+  return at;
+}
+
 // The suggestion a change to lines from..to of a table joins: the author's
 // own of the same sort that is there or right beside, as for text. `valueOf`
 // has a line's.

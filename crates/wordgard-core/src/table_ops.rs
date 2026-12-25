@@ -774,7 +774,7 @@ impl Editor {
     /// Make the table opening at `open` valid (see the module docs).
     pub(super) fn repair_table(&mut self, rec: &mut Rec, open: usize) {
         let open = self.lift_table(rec, open);
-        self.house_strays(rec, open);
+        let longer = self.house_strays(rec, open);
         self.take_out_fillers(rec, open);
         let Some(mut g) = self.table_grid(open) else {
             return;
@@ -782,7 +782,7 @@ impl Editor {
         if g.is_tidy() {
             return;
         }
-        if let Rec::Repair(_) = rec {
+        if let (Rec::Repair(_), false) = (&rec, longer) {
             let less = g.narrower_spans();
             for &(i, (rows, cols)) in &less {
                 self.t_attr(rec, g.cells[i].open, attr::ROWSPAN, span_value(rows));
@@ -844,8 +844,9 @@ impl Editor {
                 Fix::Cells(n) => {
                     self.t_cells(rec, at, n);
                     if let Rec::Repair(_) = rec {
+                        let why = if longer { attr::BESIDE_TEXT } else { "true" };
                         for i in 0..n {
-                            self.t_attr(rec, at + 4 * i, attr::FILLER, Some("true".into()));
+                            self.t_attr(rec, at + 4 * i, attr::FILLER, Some(why.into()));
                         }
                     }
                 }
@@ -888,6 +889,11 @@ impl Editor {
             }
             holes(&lay_out(&rows, &mut g.cells.clone()))
         };
+        let beside_text = |&i: &usize| {
+            let attrs = self.blocks.attrs_at(g.cells[i].open);
+            attrs.and_then(|a| a.get(attr::FILLER)).is_some_and(|v| v == attr::BESIDE_TEXT)
+        };
+        let longer = fillers.iter().any(beside_text);
         let mut out = fillers.clone();
         // A span that outlasted its merge can need a filler in the other rows.
         let mut bare = g.clone();
@@ -899,7 +905,7 @@ impl Editor {
         for &(i, span) in &less {
             bare.cells[i].declared = span;
         }
-        if fillers.len() < g.cells.len() && holes(&lay_out(&bare.rows, &mut bare.cells)) == 0 {
+        if !longer && fillers.len() < g.cells.len() && holes(&lay_out(&bare.rows, &mut bare.cells)) == 0 {
             for (i, (rows, cols)) in less {
                 self.t_attr(rec, g.cells[i].open, attr::ROWSPAN, span_value(rows));
                 self.t_attr(rec, g.cells[i].open, attr::COLSPAN, span_value(cols));
@@ -968,10 +974,16 @@ impl Editor {
     /// keeps its author's caret in it and their undo able to take it back.
     /// A run with no text is what is left of a row or cell and just goes.
     /// Bare text in the new cell gets its paragraph from the caller.
-    fn house_strays(&mut self, rec: &mut Rec, open: usize) {
+    ///
+    /// A row or cell that only suggested text keeps here is part of that
+    /// suggestion, or it would stay behind empty once the text is rejected.
+    /// Returns whether a row got a cell more, which a merged cell in it is not
+    /// to pay for (see [`TableGrid::narrower_spans`]).
+    fn house_strays(&mut self, rec: &mut Rec, open: usize) -> bool {
         let Some(g) = self.table_grid(open) else {
-            return;
+            return false;
         };
+        let mut longer = false;
         // Strays that touch, at one level, share a cell.
         let mut runs: Vec<Stray> = Vec::new();
         for &s in &g.strays {
@@ -987,6 +999,8 @@ impl Editor {
                 self.t_replace(rec, run.from, run.to, "", None);
                 continue;
             }
+            longer |= run.in_row;
+            let suggested = self.suggestion_adding(run.from, run.to);
             let levels = if run.in_row { 1 } else { 2 };
             self.t_replace(rec, run.to, run.to, &close_token.repeat(levels), None);
             self.t_replace(rec, run.from, run.from, &open_token.repeat(levels), None);
@@ -994,7 +1008,28 @@ impl Editor {
                 self.t_kind(rec, run.from, ROW);
             }
             self.t_kind(rec, run.from + levels - 1, CELL);
+            if suggested.is_some() {
+                self.t_attr(rec, run.from, attr::INSERTED, suggested);
+            }
         }
+        longer
+    }
+
+    /// The first suggestion that adds text in `[from, to)`, or `None` when some
+    /// of the text there is not suggested.
+    fn suggestion_adding(&self, from: usize, to: usize) -> Option<String> {
+        let runs = self.authors.attr_runs(from, to, crate::marks::attr::INS);
+        let mut first = None;
+        let mut at = from;
+        for (len, value) in runs {
+            let end = at + len;
+            if !self.doc.text_content(at, end).is_empty() {
+                let value = value?;
+                first.get_or_insert(value);
+            }
+            at = end;
+        }
+        first
     }
 
     /// Repair, last first, every table opening in `[from, to]` or holding
@@ -1628,6 +1663,20 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Option<usize> {
+        self.table_split_cell_to(table_pos, (row, col), (0, 0), author, time_ms)
+    }
+
+    /// [`Self::table_split_cell`] with the content in the slot that is `to`
+    /// rows and columns from the top-left one. There may be a reason for it not
+    /// to be in that one: the row or column can be one that is about to go.
+    pub fn table_split_cell_to(
+        &mut self,
+        table_pos: usize,
+        (row, col): (usize, usize),
+        to: (usize, usize),
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Option<usize> {
         let open = self.table_open_at(self.doc.snap(table_pos))?;
         let g = self.table_grid(open)?;
         let x = g.slot(row, col)?;
@@ -1636,7 +1685,27 @@ impl Editor {
         }
         self.table_op(table_pos, author, time_ms, |e, g, rec| {
             let c = &g.cells[x];
-            let mut inserts: Vec<(usize, usize)> = vec![(c.close + 1, c.colspan - 1)];
+            let (down, right) = (to.0.min(c.rowspan - 1), to.1.min(c.colspan - 1));
+            if down > 0 {
+                let mut frag = e.capture(c.open, c.close + 1);
+                if let Some((_, _, attrs)) = frag.blocks.first_mut() {
+                    attrs.remove(attr::COLSPAN);
+                    attrs.remove(attr::ROWSPAN);
+                }
+                let taken = e.collab.next_replace_serial();
+                e.t_replace(rec, c.open, c.close + 1, "", None)?;
+                for r in (c.row + 1..c.row + c.rowspan).rev() {
+                    let at = g.insert_pos(r, c.col + 1) - (c.close + 1 - c.open);
+                    let here = r == c.row + down;
+                    e.t_cells(rec, at, c.colspan - here as usize);
+                    if here {
+                        e.move_fragment((taken, 0), at + 4 * right, &frag, author, time_ms);
+                    }
+                }
+                e.t_cells(rec, c.open, c.colspan);
+                return e.cell_pos(g.open, c.row + down, c.col + right);
+            }
+            let mut inserts: Vec<(usize, usize)> = vec![(c.open, right), (c.close + 1, c.colspan - 1 - right)];
             for r in c.row + 1..c.row + c.rowspan {
                 inserts.push((g.insert_pos(r, c.col + 1), c.colspan));
             }
@@ -1652,7 +1721,7 @@ impl Editor {
             Some(if g.cell_holding(table_pos).is_some() {
                 caret
             } else {
-                c.pos
+                c.pos + 4 * right
             })
         })
     }

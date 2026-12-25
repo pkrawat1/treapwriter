@@ -146,7 +146,7 @@ fn table_op(e: &mut Editor, action: u8, rf: u16, rt: u16, author: AuthorId, t: f
         }
         3 => drop(e.table_delete_column(p, c, author, t)),
         4 => drop(e.table_merge_cells(p, r, c, r + flag as usize, c + 1, author, t)),
-        5 => drop(e.table_split_cell(p, r, c, author, t)),
+        5 => drop(e.table_split_cell_to(p, (r, c), (flag as usize, c % 2), author, t)),
         6 => drop(e.table_set_header_row(p, flag, author, t)),
         7 => drop(e.table_set_column_widths(p, &vec![40 + rt as u32 % 100; g.width], author, t)),
         _ => {

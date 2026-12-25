@@ -92,6 +92,10 @@ pub mod attr {
     /// "true" on a CELL a repair put in to fill a row up, or a paragraph to fill
     /// a cell, until a repair finds the table whole without it.
     pub const FILLER: &str = "filler";
+    /// What [`FILLER`] is instead beside a cell that a repair put around text
+    /// typed into a column as it went. The table would also be whole with a
+    /// merged cell of that row made narrower, but nobody split that one.
+    pub const BESIDE_TEXT: &str = "text";
     /// Where an ordered item's numbering starts, "1" to "99999", or
     /// "continue" to go on from the list before it.
     pub const START: &str = "start";

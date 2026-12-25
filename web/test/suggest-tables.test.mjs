@@ -257,6 +257,23 @@ for (const { name, WgEditor } of backends) {
     assert.equal(said.length, 3);
   });
 
+  test(`${name}: column widths set beside suggested columns stay with their columns`, () => {
+    for (const [op, kept, gone] of [['insertCol', '10,20,30,40', '10,30,40'], ['deleteCol', '10,20,30', '10,30']]) {
+      for (const accept of [true, false]) {
+        const s = setup(WgEditor, 2, 3);
+        const widths = () => s.all().find((r) => r.kind === TABLE).attrs.colwidths;
+        s.run(s.sug(1), op, 1);
+        setColumnWidths(s.sug(2), s.grid(), kept.split(',').map(Number));
+        assert.equal(s.say().length, 1);
+        (accept ? acceptAll : rejectAll)(s.edit());
+        assert.equal(widths(), accept === (op === 'insertCol') ? kept : gone);
+        s.editor.undo();
+        assert.equal(widths(), kept);
+        assert.equal(s.say().length, 1);
+      }
+    }
+  });
+
   test(`${name}: a cell merged out of a suggested column and another is not marked as if all of it were`, { skip: !merges && 'no merges here' }, () => {
     for (const op of ['insertCol', 'deleteCol']) {
       const s = setup(WgEditor, 2, 3);
@@ -566,6 +583,97 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.show(), ['|a1|a2', '|b1|b2', '|c1|c2']);
     assert.equal(scanSuggestions(s.editor).length, 0);
     assert.equal(s.editor.tablesValid(), true);
+  });
+
+  test(`${name}: a cell merged with a suggested row or column and split again loses no text with it`, { skip: !merges && 'no merges here' }, () => {
+    const merge = (s, r, c) => mergeRect(s.edit(), s.grid(), { top: 0, left: 0, bottom: r, right: c });
+    const split = (s) => splitCell(s.edit(), s.grid(), s.grid().cells[0]);
+    const left = (s) => rejectedAndAccepted(s).map((rows) => rows.join(' '));
+    // A new line in front of the one the text is in.
+    const col = setup(WgEditor);
+    const before = col.doc();
+    col.run(col.sug(), 'insertCol', 0);
+    merge(col, 0, 1);
+    assert.ok(split(col) !== null);
+    assert.deepEqual(col.show(), ['|+t0|a1|a2', '|+t0|b1|b2', '|+t0|c1|c2']);
+    assert.deepEqual(left(col), ['|a1|a2 |b1|b2 |c1|c2', '||a1|a2 ||b1|b2 ||c1|c2']);
+    col.editor.undo();
+    col.editor.undo();
+    col.editor.undo();
+    assert.deepEqual(col.doc(), before);
+    const row = setup(WgEditor);
+    row.run(row.sug(), 'insertRow', 0);
+    merge(row, 1, 0);
+    const caret = split(row);
+    assert.equal(caret, row.pos(1, 0), 'the caret is with the text');
+    assert.deepEqual(row.show(), ['+t0||', '|a1|a2', '|b1|b2', '|c1|c2']);
+    // One that is struck: what was merged into it is not.
+    const struck = setup(WgEditor);
+    struck.run(struck.sug(), 'deleteCol', 0);
+    merge(struck, 0, 1);
+    split(struck);
+    assert.deepEqual(struck.show(), ['|-t0|a1a2', '|-t0b1|b2', '|-t0c1|c2']);
+    // All of it in one suggestion stays in it.
+    const own = setup(WgEditor, 1);
+    own.run(own.sug(), 'insertCol', 0);
+    own.run(own.sug(), 'insertCol', 0);
+    merge(own, 0, 1);
+    split(own);
+    assert.deepEqual(own.show(), ['|+t0|+t0|a1|a2']);
+    assert.equal(own.editor.tablesValid(), true);
+  });
+
+  test(`${name}: whatever is merged and split among suggestions, answering them loses no text and leaves none of them`, { skip: !merges && 'no merges here' }, () => {
+    const words = (s) => (s.editor.text(0, 1e9).match(/[a-h]\d|x/g) ?? []).sort().join();
+    for (let seed = 1; seed <= 80; seed++) {
+      let x = seed * 7919;
+      const rand = (n) => {
+        x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+        return (x >> 8) % n;
+      };
+      const s = setup(WgEditor, 2 + rand(3), 2 + rand(3));
+      const before = words(s);
+      const height = s.grid().rows.length;
+      const log = [];
+      let direct = false;
+      for (let k = 0; k < 8 && !direct; k++) {
+        const g = s.grid();
+        const op = ['insertRow', 'insertCol', 'deleteRow', 'deleteCol', 'type', 'merge', 'merge', 'split'][rand(8)];
+        const count = op.endsWith('Col') ? g.width : g.rows.length;
+        const at = rand(op.startsWith('insert') ? count + 1 : count);
+        const [r, c, down, right] = [rand(g.rows.length), rand(g.width), rand(2), rand(3)];
+        const who = 1 + rand(3);
+        const ctx = rand(4) ? s.sug(who) : s.edit(who);
+        const merged = g.cells.filter((q) => q.rowspan * q.colspan > 1);
+        log.push(`${who} ${op} ${at} ${r},${c} ${down},${right}`);
+        if (op === 'type') insertText(s.sug(who), s.pos(r, c), s.pos(r, c), 'x');
+        else if (op === 'merge') {
+          // As the cell selection has it, no merged cell sticks out.
+          const rect = { top: r, left: c, bottom: Math.min(g.rows.length - 1, r + down), right: Math.min(g.width - 1, c + right) };
+          const out = merged.some((q) => q.row <= rect.bottom && q.row + q.rowspan > rect.top && q.col <= rect.right && q.col + q.colspan > rect.left);
+          if (!out) mergeRect(ctx, g, rect);
+        } else if (op === 'split') {
+          if (merged.length) splitCell(ctx, g, merged[at % merged.length]);
+        } else if (count > 1) {
+          const own = s.sug(who);
+          own.suggest.unmarked = () => (direct = true);
+          s.run(own, op, at);
+        }
+      }
+      // A column of merged cells only is gone at once.
+      if (direct) continue;
+      const where = `seed ${seed}: ${log.join('; ')}`;
+      const suggested = s.doc();
+      rejectAll(s.edit());
+      assert.equal(words(s), before, where);
+      assert.equal(s.grid().rows.length, height, where);
+      assert.equal(s.editor.tablesValid(), true, where);
+      assert.equal(scanSuggestions(s.editor).length, 0, where);
+      s.editor.undo();
+      assert.deepEqual(s.doc(), suggested, where);
+      acceptAll(s.edit());
+      assert.equal(scanSuggestions(s.editor).length, 0, where);
+    }
   });
 
   test(`${name}: a column change with no cell to mark is made at once and says so`, { skip: !merges && 'no merges here' }, () => {

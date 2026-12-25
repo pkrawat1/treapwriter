@@ -342,7 +342,11 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
     ed.page.wait_for_selector('.wg-comment-card.wg-resolved:has-text("Settled")')
 
     # What this user adds is by their name, which "You" is not to anyone else.
-    ed.js("""() => { const l = wg.view.leaves[0]; wg.comments.addComment('mine', l.start, l.start + 3); }""")
+    ed.js("""() => {
+      wg.comments.user = { id: 'you', name: 'You' };
+      const l = wg.view.leaves[0];
+      wg.comments.addComment('mine', l.start, l.start + 3);
+    }""")
     _, data = download(ed, 'Export as Word')
     z = zipfile.ZipFile(io.BytesIO(data))
     said = ElementTree.fromstring(z.read('word/comments.xml'))
