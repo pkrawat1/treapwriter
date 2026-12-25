@@ -228,6 +228,7 @@ test('the page has turns during a long catch-up, and what comes meanwhile waits'
 test('a catch-up ends with its socket, and the next one goes on from there', async () => {
   const editor = slowEditor();
   const { t, ws } = await returned(editor);
+  t.digest = 'd0';
   ws.deliver(back);
   ws.deliver({ type: 'batch', ...batch(60, 1) });
   const { v } = editor;
@@ -236,6 +237,7 @@ test('a catch-up ends with its socket, and the next one goes on from there', asy
   assert.equal(editor.v, v);
   const next = FakeSocket.last;
   assert.equal(next.sent[0].version, v);
+  assert.ok(!('digest' in next.sent[0]), 'the last one known is of another version');
   next.deliver({ ...back, batches: back.batches.slice(v) });
   await until(() => t.joined);
   assert.equal(editor.v, 60);
