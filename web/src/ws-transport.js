@@ -46,6 +46,8 @@
 const HISTORY = 256;
 const PING_MS = 15000;
 const DEAD_MS = 40000;
+// How long a pong may take where the silence before it proves nothing.
+const PONG_MS = 5000;
 const PRESENCE_THROTTLE_MS = 40;
 // How long a catch-up may hold up the page at a time.
 const SLICE_MS = 10;
@@ -236,6 +238,7 @@ export class WsTransport {
     this.backoff = minBackoffMs;
     this.reconnectTimer = null;
     this.pingTimer = null;
+    this.pongTimer = null; // runs while only a pong can tell whether the server is there
     this.lastHeard = 0;
     // Recent confirmed batches, for moving a peer selection that arrives at
     // an older version.
@@ -452,7 +455,8 @@ export class WsTransport {
     this.inbox = [];
     this.taking = this.later = null;
     clearInterval(this.pingTimer);
-    this.pingTimer = null;
+    clearTimeout(this.pongTimer);
+    this.pingTimer = this.pongTimer = null;
     if (this.peers.size) {
       // Peer carets are unknown until the next welcome.
       this.peers.clear();
@@ -484,11 +488,26 @@ export class WsTransport {
 
   _startPing() {
     clearInterval(this.pingTimer);
+    clearTimeout(this.pongTimer);
+    const dead = () => {
+      this._emit('timeout', {});
+      this._restart();
+    };
+    let last = Date.now();
     this.pingTimer = setInterval(() => {
-      if (Date.now() - this.lastHeard > DEAD_MS) {
-        this._emit('timeout', {});
-        this._restart();
-        return;
+      const now = Date.now();
+      const late = now - last > 2 * PING_MS;
+      last = now;
+      if (now - this.lastHeard > DEAD_MS) {
+        if (!late) return dead();
+        // The timer was kept back, so no ping went out in all that time and a
+        // sound server had nothing to answer. Chrome runs the timers of a tab
+        // hidden for five minutes once a minute, and a laptop that slept
+        // comes back the same way. Only the answer to this ping can tell.
+        clearTimeout(this.pongTimer);
+        this.pongTimer = setTimeout(() => {
+          if (this.lastHeard < now) dead();
+        }, PONG_MS);
       }
       this._send({ type: 'ping' });
     }, PING_MS);

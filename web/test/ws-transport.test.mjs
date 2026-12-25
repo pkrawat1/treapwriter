@@ -599,3 +599,45 @@ test('a comment the page fails on is not counted under the digest from before it
     t.close();
   }
 });
+
+test('a tab whose timers run once a minute does not take a quiet server for a dead one', async () => {
+  const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout, now: Date.now };
+  let now = real.now();
+  let ping = null;
+  const waits = [];
+  globalThis.setInterval = (fn) => ((ping = fn), 0);
+  // Only the wait for a pong is held back. It is the one of five seconds.
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms === 5000 ? waits.push(fn) : real.setTimeout(fn, ms, ...rest));
+  Date.now = () => now;
+  let transport = null;
+  try {
+    const { t, ws } = await joined(fakeEditor());
+    transport = t;
+    const events = [];
+    t.onEvent = (e) => events.push(e.type);
+    // Chrome runs the timers of a tab hidden for five minutes once a minute,
+    // those that were due long before with the rest.
+    const minute = () => {
+      now += 60_000;
+      for (const fn of waits.splice(0)) fn();
+      ping();
+    };
+    for (let i = 0; i < 3; i++) {
+      minute();
+      assert.equal(FakeSocket.last, ws, 'the socket is kept');
+      assert.equal(ws.sent.at(-1).type, 'ping');
+      now += 50;
+      ws.deliver({ type: 'pong' });
+    }
+    assert.ok(!events.includes('timeout'), 'no timeout while the server answers');
+    // One that has stopped answering is still found out, a minute later.
+    minute();
+    assert.ok(!events.includes('timeout'));
+    minute();
+    assert.ok(events.includes('timeout'));
+  } finally {
+    transport?.close();
+    Object.assign(globalThis, { setInterval: real.setInterval, setTimeout: real.setTimeout });
+    Date.now = real.now;
+  }
+});
