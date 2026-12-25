@@ -696,6 +696,56 @@ fn a_merge_beside_a_delete_in_its_cells_comes_undone_and_redone() {
     }
 }
 
+/// The peer's delete left nothing to undo of the typing, so when the page was
+/// like this last seemed to be before the word was typed. The peer has brought
+/// it back since, and the redo is of something else.
+#[test]
+fn a_redo_leaves_a_typed_word_that_a_peers_undo_brought_back() {
+    for heard in [true, false] {
+        let mut room = Room::new(2, "ab\ncd");
+        room.edit(0, 2, 2, "word");
+        room.settle(&[0]);
+        room.delete(1, "word");
+        let end = room.people[0].len() - 1;
+        room.edit(0, end, end, "!");
+        room.settle(&[]);
+        room.undo(0);
+        room.undo_unsent(1);
+        if heard {
+            room.settle(&[1]);
+        }
+        room.redo(0);
+        assert_eq!(room.doc(), "(0:awordb)(0:cd!)");
+        room.undo(0);
+        assert_eq!(room.doc(), "(0:awordb)(0:cd)");
+    }
+}
+
+/// The delete of the word was undone for good: what its author typed since has
+/// left no redo of it. Redoing that typing does not make the delete again.
+#[test]
+fn a_redo_of_later_typing_leaves_the_word_an_undo_brought_back() {
+    let mut room = Room::new(2, "ab\ncd");
+    room.edit(0, 2, 2, "word");
+    room.edit(1, 3, 5, "");
+    room.sync(0);
+    room.sync(1);
+    room.delete(1, "word");
+    room.delete(0, "word");
+    room.undo_unsent(0);
+    let end = room.people[0].len() - 1;
+    room.edit(0, end - 2, end - 2, "!");
+    room.settle(&[]);
+    while room.people[0].undo().is_some() {}
+    room.settle(&[0]);
+    room.undo(1);
+    room.undo(1);
+    let words = |room: &Room| room.doc().matches("word").count();
+    assert_eq!(words(&room), 1, "{}", room.doc());
+    room.redo(0);
+    assert_eq!(words(&room), 1, "{}", room.doc());
+}
+
 proptest! {
     /// In one paragraph there is always a place to go back to, so what is on
     /// the page follows from who has undone what: each undo puts back

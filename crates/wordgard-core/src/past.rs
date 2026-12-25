@@ -551,6 +551,60 @@ impl Past {
         content
     }
 
+    /// What the edits that stand with the undo or redo with `role` took out of
+    /// what is `[a, b)` now.
+    pub fn taken(&self, role: &Arc<Role>, own: &dyn Own, (mut a, mut b): (usize, usize)) -> Vec<u16> {
+        let standing = self.standing(role, own);
+        let mut taken = Vec::new();
+        for e in self.events.iter().rev() {
+            let Some(from) = e.at else { continue };
+            let (to, old) = (from + e.new, e.old.text.len());
+            if from > b {
+                continue;
+            }
+            if to < a {
+                (a, b) = (a - e.new + old, b - e.new + old);
+                continue;
+            }
+            (a, b) = (a.min(from), b.max(to) - e.new + old);
+            // What only changed its look is in `old` as well.
+            if *e.role == Role::Edit && e.what != What::Look && self.stands_by_presses(e.id, &standing) {
+                taken.extend(&e.old.text);
+            }
+        }
+        taken
+    }
+
+    /// Whether an edit stands, going by the last press of its author that went over
+    /// it. That need not have been for the edit: a press passes by those before it
+    /// of which other people's undos and redos have left nothing.
+    fn stands_by_presses(&self, id: StepId, standing: &Standing) -> bool {
+        let Some(&(peer, made)) = self.edits.get(&id) else { return true };
+        let author = |peer: Option<Peer>| peer.map(|p| p.author);
+        // The place of the undo, if it is undone.
+        let mut undone: Option<usize> = None;
+        for t in &standing.toggles {
+            let Some(first) = t.role.of().and_then(|of| of.ids().next()) else { continue };
+            let undo = matches!(&**t.role, Role::Undo(_));
+            let at = t.from + self.gone;
+            let over = t.role.of().is_some_and(|of| of.covers(id)) || {
+                let made_first = self.edits.get(&first).filter(|e| author(e.0) == author(peer)).map(|e| e.1);
+                match made_first {
+                    None => false,
+                    Some(_) if undo => first < id && made.is_some_and(|made| made < at),
+                    // An edit made since the undo has left no redo of this one.
+                    Some(made) => first > id && undone.is_some_and(|undone| made.is_some_and(|m| m < undone)),
+                }
+            };
+            match over {
+                true if undo => undone = undone.or(Some(at)),
+                true => undone = None,
+                false => {}
+            }
+        }
+        undone.is_none()
+    }
+
     fn standing<'a>(&'a self, latest: &'a Arc<Role>, own: &'a dyn Own) -> Standing<'a> {
         let mut toggles: Vec<Toggle> = Vec::new();
         for (from, e) in self.events.iter().enumerate().filter(|(_, e)| e.role.of().is_some()) {

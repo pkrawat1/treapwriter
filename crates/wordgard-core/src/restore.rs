@@ -213,7 +213,8 @@ impl Editor {
             return Vec::new();
         };
         self.past.paid(role);
-        let Some((now, then)) = self.differs(&before, replayed, on_top) else {
+        let redone = (on_top && replayed == Replayed::Redo).then_some(role);
+        let Some((now, then)) = self.differs(&before, redone) else {
             return Vec::new();
         };
         let grown = then.text.len() as isize - now.text.len() as isize;
@@ -229,7 +230,8 @@ impl Editor {
     }
 
     /// The text of `before` as it is and as it was, if it is to be put right.
-    fn differs(&self, before: &Before, replayed: Replayed, on_top: bool) -> Option<(Content, Content)> {
+    /// `redone` has the role that is seen to, if a redo is on top or is to be.
+    fn differs(&self, before: &Before, redone: Option<&Arc<Role>>) -> Option<(Content, Content)> {
         if before.to > self.doc.len() || before.to - before.from > MAX_TEXT {
             return None;
         }
@@ -238,9 +240,17 @@ impl Editor {
         // Letters only change places. One that is missing has an entry of its own
         // to come back with, and would be there twice then. One that an undo took
         // away would come back with a redo only, and be gone with every edit
-        // undone. What a redo takes away, the entry on top gives back.
-        let may_go = on_top && replayed == Replayed::Redo;
-        let allowed = (may_go || !loses_text(&now, &then)) && !loses_text(&then, &now);
+        // undone. What a redo takes away, the entry on top gives back. But only
+        // what an edit that stands had deleted may go. The time before can also be
+        // one before the letter was typed, if peers have left nothing to undo of
+        // the typing, and an undo of theirs may have brought it back since.
+        let mut gone = missing(letters(&now.text), letters(&then.text));
+        if let Some(role) = redone.filter(|_| !gone.is_empty()) {
+            let own = OwnSteps(&self.collab, &self.history, &[]);
+            let taken = self.past.taken(role, &own, (before.from, before.to));
+            gone = missing(gone, letters(&taken));
+        }
+        let allowed = gone.is_empty() && missing(letters(&then.text), letters(&now.text)).is_empty();
         let differs = now != then && allowed && self.has_room_for(before.from, &now, &then);
         differs.then_some((now, then))
     }
@@ -253,7 +263,8 @@ impl Editor {
         let role = self.role_for(of, replayed);
         let own = OwnSteps(&self.collab, &self.history, of);
         let before = self.past.same_edits(&role, &own);
-        before.is_some_and(|b| self.differs(&b, replayed, true).is_some())
+        let redone = (replayed == Replayed::Redo).then_some(&role);
+        before.is_some_and(|b| self.differs(&b, redone).is_some())
     }
 
     pub(super) fn emptied_has_more(&self, replayed: Replayed) -> bool {
@@ -420,16 +431,22 @@ fn style_differences(from: usize, there: &[StyledRun], want: &[StyledRun], out: 
     }
 }
 
-/// Whether a letter of `now` is not in `then`.
-fn loses_text(now: &Content, then: &Content) -> bool {
-    let letters = |c: &Content| {
-        let text = String::from_utf16_lossy(&c.text);
-        let mut letters: Vec<char> = text.chars().filter(|&c| !is_token(c)).collect();
-        letters.sort_unstable();
-        letters
+/// The letters of a text, in their own order.
+fn letters(text: &[u16]) -> Vec<char> {
+    let text = String::from_utf16_lossy(text);
+    let mut letters: Vec<char> = text.chars().filter(|&c| !is_token(c)).collect();
+    letters.sort_unstable();
+    letters
+}
+
+/// The `letters` that are not `there`, or not as often.
+fn missing(letters: Vec<char>, there: Vec<char>) -> Vec<char> {
+    let mut there = there.into_iter().peekable();
+    let is_missing = |c: &char| {
+        while there.next_if(|t| t < c).is_some() {}
+        there.next_if_eq(c).is_none()
     };
-    let mut there = letters(then).into_iter();
-    letters(now).into_iter().any(|c| !there.any(|t| t == c))
+    letters.into_iter().filter(is_missing).collect()
 }
 
 /// Letters at `from` of one text and at `to` of another.
