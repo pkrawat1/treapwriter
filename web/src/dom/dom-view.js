@@ -8,7 +8,7 @@ import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAG
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
 import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections, followDirection } from './render.js';
-import { offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
+import { isFiller, offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
   marksInRanges, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
@@ -698,6 +698,18 @@ export class DomView {
     const leaf = this._leafRowAt(pos);
     if (!leaf || !leaf.el) return null;
     return pointInLeaf(leaf.el, Math.max(0, Math.min(leaf.len, pos - leaf.start)));
+  }
+
+  // The same as a place for the browser's caret. On an empty last line the
+  // browsers put it before the filler. From the end of the text Firefox gets
+  // there first, so that Shift and an arrow would seem to do nothing.
+  _caretSpot(pos) {
+    const at = this.posToDom(pos);
+    if (at?.node.nodeType !== 3 || at.offset < at.node.data.length) return at;
+    let last = at.node;
+    while (!last.nextSibling && last.parentNode !== this.root) last = last.parentNode;
+    const next = last.nextSibling;
+    return next && isFiller(next) ? { node: next.parentNode, offset: [...next.parentNode.childNodes].indexOf(next) } : at;
   }
 
   domToPos(node, offset) {
@@ -1947,8 +1959,8 @@ export class DomView {
       return;
     }
     this._strayDomSel = null;
-    const a = this.posToDom(this.sel.anchor);
-    const h = this.posToDom(this.sel.head);
+    const a = this._caretSpot(this.sel.anchor);
+    const h = this._caretSpot(this.sel.head);
     if (!a || !h) return;
     if (!(ds.anchorNode === a.node && ds.anchorOffset === a.offset && ds.focusNode === h.node && ds.focusOffset === h.offset)) {
       this.doc.getSelection().setBaseAndExtent(a.node, a.offset, h.node, h.offset);
