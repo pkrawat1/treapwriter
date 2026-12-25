@@ -27,6 +27,7 @@ async function main() {
 
   const mount = async (editor) => {
     ed?.destroy();
+    editor.setAlone?.(true);
     ed = await createEditor({
       parent: $('mount'),
       editor,

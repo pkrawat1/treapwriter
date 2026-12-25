@@ -36,7 +36,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | Option | Meaning |
 |---|---|
 | `doc` | A snapshot from `getJSON()`, an HTML string or plain text. A string counts as HTML when it holds markup. `{ html }` and `{ text }` say which it is. |
-| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. |
+| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. An editor made from `doc` is for one person: it does not keep its changes for a server, and `collabSendable()` throws once some are gone. For an editor of your own that no session will ever use, `editor.setAlone(true)` saves that memory too. |
 | `author` | The number edits are attributed to, or a function that returns it. Default 1. |
 | `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
@@ -151,6 +151,8 @@ node --test crates/wordgard-wasm/tests-node/*.test.mjs   # the core through its 
 bash web/e2e/run.sh                                      # Chrome through Playwright for Python
 WG_BROWSER=firefox bash web/e2e/run.sh                   # the same tests in an installed Firefox, over WebDriver BiDi
 python3 scripts/e2e-collab-ws.py                         # editors on the WebSocket server
+python3 scripts/long-session.py solo                     # a working day of one person, measured as it goes
+python3 scripts/long-session.py people                   # and of three, on the release server
 ```
 
 The browser tests run each case on the compiled core and on a JS mock with the same API.
@@ -172,6 +174,6 @@ Reproduce with `node scripts/perf-smoke.mjs`.
 - HTML drops the `x-` attributes of table rows.
 - Find searches an atom's source text, not what it shows.
 - The compiled editor's memory is not freed by `destroy()`. The browser frees it when nothing refers to the editor any more.
-- Opening a `.docx` leaves out what the editor has no place for, such as text boxes and charts, and names it in a message. Its headers and footers are not shown, but stay in the document with the sections and page sizes they belong to, and are in the Word files saved from it. Lists in them lose their bullets and numbers, and one that holds an embedded object or a chart is left out. A file without any gives A4 pages when it is saved, whatever it had. Footnotes and endnotes become text after the end of the document, each with the number that refers to it. Its comments come in where the page has `comments` on.
+- Opening a `.docx` leaves out what the editor has no place for, such as text boxes and charts, and names it in a message. Its page sizes, margins, sections, headers and footers are not shown, but stay in the document and are in the Word files saved from it. Lists, charts, diagrams and embedded Word, Excel and PowerPoint files in a header stay too. Of an embedded object of any other kind there is only the picture, as it could be a program. Footnotes and endnotes become text after the end of the document, each with the number that refers to it. Its comments come in where the page has `comments` on.
 - An equation in a `.docx` is a formula where it has a line of its own, and plain text among words. What the editor cannot show of it, such as a matrix, is written out in a line. TextEdit shows no equations, so a formula is missing from a Word file opened there.
 - Comments are saved in Word files only, not in Markdown or HTML. Word has one range for a comment, so one on several pieces of text also covers what is between them there.

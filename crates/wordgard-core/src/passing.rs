@@ -39,25 +39,32 @@ pub(crate) struct Passing {
     bare: bool,
 }
 
+/// The text a step touches, how much longer it makes the document, and whether
+/// it is bare.
+fn place(step: &Step) -> (i64, i64, i64, bool) {
+    let (from, to, grown, bare) = match step {
+        Step::Replace(cs) => {
+            let (from, to) = extent(cs);
+            let grown = cs.len_after() as i64 - cs.len_before() as i64;
+            let names = &cs.names;
+            let bare = !names.among_dead() && names.also.is_empty();
+            (from, to, grown, bare)
+        }
+        Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
+            (*from as i64, *to as i64, 0, true)
+        }
+        Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
+            (*open_pos as i64, *open_pos as i64 + 1, 0, true)
+        }
+    };
+    // One of no length is for `map` to drop.
+    let (from, to) = if from < to || grown != 0 || from >= NOWHERE { (from, to) } else { EVERYWHERE };
+    (from, to, grown, bare)
+}
+
 impl From<Step> for Passing {
     fn from(step: Step) -> Self {
-        let (from, to, grown, bare) = match &step {
-            Step::Replace(cs) => {
-                let (from, to) = extent(cs);
-                let grown = cs.len_after() as i64 - cs.len_before() as i64;
-                let names = &cs.names;
-                let bare = !names.among_dead() && names.also.is_empty();
-                (from, to, grown, bare)
-            }
-            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
-                (*from as i64, *to as i64, 0, true)
-            }
-            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => {
-                (*open_pos as i64, *open_pos as i64 + 1, 0, true)
-            }
-        };
-        // One of no length is for `map` to drop.
-        let (from, to) = if from < to || grown != 0 || from >= NOWHERE { (from, to) } else { EVERYWHERE };
+        let (from, to, grown, bare) = place(&step);
         Passing {
             step: Box::new(step),
             from,
@@ -153,35 +160,77 @@ impl Passing {
 
     pub fn step(&mut self) -> &Step {
         let (ahead, behind) = (std::mem::take(&mut self.ahead), std::mem::take(&mut self.behind));
-        let moved = |p: &mut usize| *p = (*p as i64 + ahead) as usize;
-        match &mut *self.step {
-            Step::Replace(cs) => {
-                if ahead != 0 {
-                    if !matches!(cs.sections.first(), Some(Section::Retain(_))) {
-                        cs.sections.insert(0, Section::Retain(0));
-                    }
-                    retain_more(&mut cs.sections, 0, ahead);
-                }
-                if behind != 0 {
-                    if !matches!(cs.sections.last(), Some(Section::Retain(_))) {
-                        cs.sections.push(Section::Retain(0));
-                    }
-                    let last = cs.sections.len() - 1;
-                    retain_more(&mut cs.sections, last, behind);
-                }
-            }
-            Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
-                moved(from);
-                moved(to);
-            }
-            Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => moved(open_pos),
-        }
+        shift(&mut self.step, ahead, behind);
         &self.step
     }
 
     pub fn into_step(mut self) -> Step {
         self.step();
         *self.step
+    }
+}
+
+/// Take the text change `step` past all of `peers`, made to the same document,
+/// where it is, if it touches none of them. Otherwise nothing is changed. Every
+/// edit of a peer goes past the whole undo history, and hardly ever near it.
+pub(crate) fn glide(step: &mut Step, peers: &mut [Passing]) -> bool {
+    let (from, to, grown, bare) = place(step);
+    let Step::Replace(cs) = &*step else { return false };
+    if from > NOWHERE / 2 {
+        return false;
+    }
+    let puts_back = |o: &Passing| !bare && !o.bare && names::share(&o.names().back, &cs.names.back);
+    let (mut ahead, mut behind) = (0, 0);
+    for o in peers.iter() {
+        if puts_back(o) {
+            return false;
+        } else if o.to < from + ahead {
+            ahead += o.grown;
+        } else if to + ahead < o.from {
+            behind += o.grown;
+        } else {
+            return false;
+        }
+    }
+    let mut at = from;
+    for o in peers {
+        if o.to < at {
+            at += o.grown;
+            o.behind += grown;
+        } else {
+            o.ahead += grown;
+            o.from += grown;
+            o.to += grown;
+        }
+    }
+    shift(step, ahead, behind);
+    true
+}
+
+/// Tell `step` that the document has grown by so much before and after it.
+fn shift(step: &mut Step, ahead: i64, behind: i64) {
+    let moved = |p: &mut usize| *p = (*p as i64 + ahead) as usize;
+    match step {
+        Step::Replace(cs) => {
+            if ahead != 0 {
+                if !matches!(cs.sections.first(), Some(Section::Retain(_))) {
+                    cs.sections.insert(0, Section::Retain(0));
+                }
+                retain_more(&mut cs.sections, 0, ahead);
+            }
+            if behind != 0 {
+                if !matches!(cs.sections.last(), Some(Section::Retain(_))) {
+                    cs.sections.push(Section::Retain(0));
+                }
+                let last = cs.sections.len() - 1;
+                retain_more(&mut cs.sections, last, behind);
+            }
+        }
+        Step::Mark { from, to, .. } | Step::MarkAttr { from, to, .. } => {
+            moved(from);
+            moved(to);
+        }
+        Step::Block { open_pos, .. } | Step::BlockAttr { open_pos, .. } => moved(open_pos),
     }
 }
 
@@ -303,5 +352,38 @@ mod tests {
             let told = |steps: (Vec<Step>, Vec<Step>)| format!("{steps:?}");
             prop_assert_eq!(told((ours, theirs)), told(rebase_lists(&a, &b, false)));
         }
+    }
+
+    fn change(doc: usize, at: usize, del: usize, ins: &str) -> Step {
+        Step::Replace(ChangeSet::replace(doc, at, at + del, ins))
+    }
+
+    #[test]
+    fn gliding_is_passing_in_place() {
+        let peers = |p: usize| vec![change(30, p, 0, "xy"), change(32, 3, 2, ""), change(30, 25, 1, "abc")];
+        let mut far = 0;
+        for p in 0..30 {
+            for at in 0..28 {
+                for (del, ins) in [(0, "q"), (2, ""), (1, "long")] {
+                    let ours = change(30, at, del, ins);
+                    let mut slow: Vec<Passing> = peers(p).into_iter().map(Passing::from).collect();
+                    let mut fast = slow.clone();
+                    let mut entry = Passing::from(ours.clone());
+                    let all = slow.iter_mut().all(|o| o.pass(&mut entry));
+                    let mut step = ours.clone();
+                    assert_eq!(glide(&mut step, &mut fast), all, "{p} {at} {del}");
+                    let done = |l: Vec<Passing>| l.into_iter().map(Passing::into_step).collect::<Vec<_>>();
+                    if all {
+                        far += 1;
+                        assert_eq!(step, entry.into_step());
+                        assert_eq!(done(fast), done(slow));
+                    } else {
+                        assert_eq!(step, ours);
+                        assert_eq!(done(fast), peers(p));
+                    }
+                }
+            }
+        }
+        assert!(far > 500, "{far}");
     }
 }

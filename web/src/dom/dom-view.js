@@ -4,7 +4,8 @@
 // the touched blocks re-render and the DOM selection is put back from the
 // model. Composition and any DOM change the view did not make are read back
 // from the DOM, diffed against the model and applied as an edit.
-import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
+import { ModelIndex, fetchRows, bisectLeaf, isListKind, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
+import { directionOf } from '../text-direction.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
 import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection } from './render.js';
@@ -116,6 +117,11 @@ export class DomView {
     // goes out of a long document's window and comes back.
     this._across = new Map();
     this._ranges = [];
+    // What touchedSince() said when `rows` were read.
+    this._readSeq = 0;
+    // Another number whenever a draw changed more than the text of one block,
+    // so what was worked out about the blocks may no longer hold.
+    this.shapeSeq = 0;
     this._rendering = false;
     this.stats = { lastInputMs: 0, inputMs: [], lastRenderMs: 0, renders: 0, rebuiltLeaves: 0 };
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
@@ -698,6 +704,25 @@ export class DomView {
   // {row, leaves}), here: {r, c}}, or null.
   tableAtSelection() {
     return this._tableAt(this._leafRowAt(this.sel.head));
+  }
+
+  // The drawn table the caret is in, as { el, grid, cell }, or null, for what
+  // is shown of it after every key: the core reads a long table to its end to
+  // give its grid. Only where a cell is in the table, its spans and the
+  // attributes hold. The positions are from before the last of the typing.
+  tableShape() {
+    const { editor } = this;
+    const td = this._leafRowAt(this.sel.head)?.el.closest('td');
+    const at = td?.wgRow?.idx;
+    if (at === undefined || typeof editor.tableAt !== 'function') return null;
+    if (this._shape?.seq !== this.shapeSeq || !this._shape.cells.has(at)) {
+      const grid = editor.tableAt(this.sel.head);
+      if (!grid) return null;
+      this._shape = { seq: this.shapeSeq, grid, cells: new Map(grid.cells.map((c) => [c.index, c])) };
+    }
+    // None in a table in a cell, which is drawn as paragraphs of the cell.
+    const cell = this._shape.cells.get(at);
+    return cell ? { el: td.closest('table'), grid: this._shape.grid, cell } : null;
   }
 
   // Row and column ops through the editor's native table API when it has
@@ -2048,6 +2073,11 @@ export class DomView {
     const t0 = performance.now();
     const count = this.editor.blockCount();
     const windowed = count > this.virtualizeAbove;
+    if (this._syncText(count, windowed)) {
+      this._drew(t0);
+      return;
+    }
+    this.shapeSeq++;
     // What the user is reading, in blocks as they are now. A document drawn
     // whole before and after leaves keeping it in place to the browser.
     let place = null;
@@ -2063,6 +2093,7 @@ export class DomView {
     this._seenSeq = this.editor.changeSeq();
     if (!windowed) this._heights = null;
     this._ranges = windowed ? this._virtualRanges(count, place) : [[0, count]];
+    this._count = count;
     const hm = this._heights;
     if (hm) this._setNativeAnchoring(false);
     const rows = [];
@@ -2081,11 +2112,71 @@ export class DomView {
     this._place = hm ? place : null;
     if (hm) this._place = this._topOfView();
     else this._setNativeAnchoring(true);
+    this._drew(t0);
+  }
+
+  _drew(t0) {
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;
     this.decorations.schedule();
     this.onRender();
+  }
+
+  // Draws a change that is all inside the text of one drawn block, as typing
+  // is, and says whether it was one. The other blocks only move along. A table
+  // is drawn whole, and to read and compare all of a long one takes longer
+  // than a letter may.
+  _syncText(count, windowed) {
+    const { editor } = this;
+    const [seq, from, oldLen, newLen] = editor.touchedSince(this._readSeq);
+    this._readSeq = seq;
+    if (from === undefined || (!oldLen && !newLen) || windowed !== Boolean(this._heights)) return false;
+    if (this._count !== count || this._forceAround || this.composing || !this._ranges.length) return false;
+    const at = bisectLeaf(this.leaves, from);
+    const old = this.leaves[at];
+    if (!old?.sig || old.atom || old.loose || from + oldLen > old.start + old.len) return false;
+    // Loose text can start where the block after it does.
+    if (this.leaves[at + 1]?.loose || this.leaves[at - 1]?.loose) return false;
+    // A block with no signature waits to be drawn again.
+    if (this.rows.some((r) => !r.sig)) return false;
+    const grown = newLen - oldLen;
+    const [row, more] = fetchRows(editor, old.idx, old.idx + 1, this.model, this.atoms);
+    // No break came or went, neither in the block nor around it.
+    if (more || !row?.leaf || row.atom || row.start !== old.start || row.len !== old.len + grown) return false;
+    if (row.kind !== old.kind || row.depth !== old.depth) return false;
+    // The side a list's markers are on goes by the text of its first item.
+    if (isListKind(row.kind) && directionOf(row.attrs, row.text) !== directionOf(old.attrs, old.text)) return false;
+    const place = windowed ? this._reading() : null;
+    row.el = old.el;
+    this._seenSeq = editor.changeSeq();
+    if (windowed) this._heightsSeq = seq;
+    if (row.sig !== old.sig) {
+      this._rendering = true;
+      try {
+        fillLeaf(row.el, row, this);
+      } finally {
+        this._observer.takeRecords();
+        this._rendering = false;
+      }
+    }
+    row.el.wgRow = row;
+    this.leaves[at] = row;
+    // A table, row or cell around the block keeps the text it was read with,
+    // which nothing takes from a drawn row.
+    const k = this.rows.indexOf(old);
+    this.rows[k] = row;
+    if (grown) for (let i = k + 1; i < this.rows.length; i++) if (!this.rows[i].spacer) this.rows[i].start += grown;
+    this.stats.rebuiltLeaves = 1;
+    if (windowed) {
+      this._measure();
+      if (place) this._keepInView(place);
+      this._place = this._topOfView();
+      this._scheduleWindow();
+      // The selection went to a block outside the window.
+      if (!this._leafRowAt(this.sel.anchor) || !this._leafRowAt(this.sel.head)) return false;
+    }
+    return true;
   }
 
   _spacerRow(key, height) {

@@ -713,8 +713,30 @@ impl CollabServer {
         CollabServer::default()
     }
 
+    /// One that goes on at `version` and does not have what led there.
+    pub fn starting_at(version: u64) -> Self {
+        CollabServer {
+            version,
+            log: Vec::new(),
+        }
+    }
+
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The first version [`CollabServer::changes_since`] can start from.
+    pub fn since(&self) -> u64 {
+        self.log.first().map_or(self.version, |b| b.0)
+    }
+
+    /// Let go of the batches before `version`, for a host that has them
+    /// elsewhere. They add up to far more than the document they made.
+    pub fn forget_before(&mut self, version: u64) {
+        let first = self.log.partition_point(|b| b.0 < version);
+        self.log.drain(..first);
+        // A drain keeps the room for all there ever were.
+        self.log.shrink_to(2 * self.log.len());
     }
 
     /// Accept `batch` iff `client_version == version`. On success returns the

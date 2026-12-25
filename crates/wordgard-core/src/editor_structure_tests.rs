@@ -162,7 +162,7 @@ fn check(e: &Editor) {
                     .collect(),
                 depth: ent.depth,
                 pos: inner_from,
-                attrs: e.blocks.attrs_at(ent.pos).cloned().unwrap_or_default(),
+                attrs: told(e.blocks.attrs_at(ent.pos)),
             }
         })
         .collect();

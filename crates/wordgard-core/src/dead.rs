@@ -287,8 +287,11 @@ impl Dead {
     /// Have what `cs`, a peer's step that was just followed, put in right
     /// ahead of text of ours be ahead of it here too. The peer had not heard
     /// that we deleted or brought back that text, so unless their own says
-    /// that it stood behind some of it, it was in front.
+    /// that it stood behind some of it, it was in front. And where it stood
+    /// behind a unit that only we have deleted, what others had deleted there
+    /// was gone when the peer put the text in, which then went behind it.
     pub fn came_ahead(&mut self, cs: &ChangeSet) {
+        let ours = |r: &Run| r.back || matches!(r.name.by, By::Own(_));
         let (mut at, mut ins_at) = (0usize, 0usize);
         for s in &cs.sections {
             let len = match s {
@@ -301,10 +304,25 @@ impl Dead {
             let end = ins_at + len;
             let known = |n: &Stood| n.at < end && ins_at < n.at + n.len;
             let names = &cs.names;
-            if names::slice(&names.back, ins_at, end).is_empty() && !names.stood.iter().any(known) {
-                let here = self.runs.iter_mut().filter(|r| r.name.at == at);
-                let ours = |r: &Run| r.back || matches!(r.name.by, By::Own(_));
-                here.skip_while(|r| !ours(r)).for_each(|r| r.name.at += len);
+            if names::slice(&names.back, ins_at, end).is_empty() {
+                if !names.stood.iter().any(known) {
+                    let here = self.runs.iter_mut().filter(|r| r.name.at == at);
+                    here.skip_while(|r| !ours(r)).for_each(|r| r.name.at += len);
+                }
+                for s in names::slice_stood(&names.stood, ins_at, end) {
+                    let (from, to) = (at + s.at, at + s.at + s.len);
+                    let of = |r: &Run| r.name.by == s.by && r.name.unit + r.name.len == s.unit + 1;
+                    let Some(i) = self.runs.iter().position(of).filter(|_| matches!(s.by, By::Own(_))) else {
+                        continue;
+                    };
+                    // A unit that a merge took elsewhere has the text not
+                    // behind it here, and the runs stay in order.
+                    if self.runs[i].name.at > from {
+                        continue;
+                    }
+                    let next = self.runs[i + 1..].iter_mut();
+                    next.take_while(|r| !ours(r) && r.name.at == to).for_each(|r| r.name.at = from);
+                }
             }
             (at, ins_at) = (at + len, end);
         }

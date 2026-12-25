@@ -17,6 +17,8 @@
 //! depends on the tree being perfectly coalesced; the splice path additionally
 //! fuses adjacent same-author live pieces to keep P bounded during typing.
 //!
+//! Only the newest tombstones are kept, up to a number and a size.
+//!
 //! Block structure (kind/attrs) no longer rides here — that moved to
 //! [`crate::block_tree::BlockTree`], keyed by explicit open-token position, as
 //! part of the sentinel-token migration (see the tree-design spec). This tree
@@ -120,6 +122,12 @@ pub struct Deletion {
     pub marks: u8,
 }
 
+/// Deletions kept, and bytes of text in them. Only a list of recent changes
+/// reads them, undo has its own record, and without a limit every word that
+/// was ever taken back stays between the live pieces and keeps them apart.
+const TOMBS_KEPT: usize = 2048;
+const TOMB_BYTES_KEPT: usize = 1 << 20;
+
 type Link = Option<Box<Node>>;
 
 struct Node {
@@ -137,8 +145,20 @@ struct Node {
     attrs: MarkAttrs,
     /// `Some` ⟺ tombstone (carrying the deleted text).
     deleted_text: Option<String>,
+    /// Tombstones are numbered in the order they were made, to drop the
+    /// oldest first. Zero for a live piece.
+    stamp: u64,
     /// Augmentation: total live length in this subtree.
     sub_live: usize,
+}
+
+/// What a tombstone carries.
+struct Tomb {
+    text: String,
+    author: AuthorId,
+    marks: u8,
+    attrs: MarkAttrs,
+    stamp: u64,
 }
 
 impl Node {
@@ -152,20 +172,22 @@ impl Node {
             marks,
             attrs,
             deleted_text: None,
+            stamp: 0,
             sub_live: len,
         })
     }
 
-    fn tomb(text: String, author: AuthorId, marks: u8, attrs: MarkAttrs, prio: u64) -> Box<Node> {
+    fn tomb(t: Tomb, prio: u64) -> Box<Node> {
         Box::new(Node {
             left: None,
             right: None,
             prio,
             len: 0,
-            author,
-            marks,
-            attrs,
-            deleted_text: Some(text),
+            author: t.author,
+            marks: t.marks,
+            attrs: t.attrs,
+            deleted_text: Some(t.text),
+            stamp: t.stamp,
             sub_live: 0,
         })
     }
@@ -198,6 +220,10 @@ pub struct AuthorTree {
     /// Kept here because every change of text or valued marks, whoever made
     /// it, reaches this tree.
     pub(crate) touched: TouchLog,
+    /// Tombstones made since the start, those in the tree, and their bytes.
+    stamps: u64,
+    tombs: usize,
+    tomb_bytes: usize,
 }
 
 impl Default for AuthorTree {
@@ -217,6 +243,9 @@ impl AuthorTree {
                 seed
             },
             touched: TouchLog::new(),
+            stamps: 0,
+            tombs: 0,
+            tomb_bytes: 0,
         }
     }
 
@@ -224,6 +253,8 @@ impl AuthorTree {
     /// (loading a big document is one piece).
     pub fn seed_initial(&mut self, len: usize, author: AuthorId) {
         let prio = self.next_prio();
+        self.tombs = 0;
+        self.tomb_bytes = 0;
         self.root = if len > 0 {
             Some(Node::live(len, author, 0, None, prio))
         } else {
@@ -286,14 +317,14 @@ impl AuthorTree {
         // Drain the removed region: live runs (returned + re-tombstoned, carrying
         // marks) and any pre-existing tombstones (preserved with theirs).
         let mut removed: Vec<StyledRun> = Vec::new();
-        let mut existing_tombs: Vec<(String, AuthorId, u8, MarkAttrs)> = Vec::new();
+        let mut existing_tombs: Vec<Tomb> = Vec::new();
         drain(m, &mut removed, &mut existing_tombs);
 
         // Build the tombstone chain: preserved first, then new (per removed run).
         let mut tombs: Link = None;
-        for (text, author, marks, attrs) in existing_tombs {
+        for tomb in existing_tombs {
             let p = self.next_prio();
-            tombs = merge(tombs, Some(Node::tomb(text, author, marks, attrs, p)));
+            tombs = merge(tombs, Some(Node::tomb(tomb, p)));
         }
         if capture_deleted && !removed.is_empty() {
             let dt: Vec<u16> = deleted_text.encode_utf16().collect();
@@ -301,10 +332,19 @@ impl AuthorTree {
             for run in &removed {
                 let end = (off + run.len).min(dt.len());
                 let slice = if off < end { &dt[off..end] } else { &[][..] };
-                let s = String::from_utf16(slice).unwrap_or_default();
+                let text = String::from_utf16(slice).unwrap_or_default();
+                self.stamps += 1;
+                self.tombs += 1;
+                self.tomb_bytes += text.len();
                 let p = self.next_prio();
-                let tomb = Node::tomb(s, run.author, run.marks, run.attrs.clone(), p);
-                tombs = merge(tombs, Some(tomb));
+                let tomb = Tomb {
+                    text,
+                    author: run.author,
+                    marks: run.marks,
+                    attrs: run.attrs.clone(),
+                    stamp: self.stamps,
+                };
+                tombs = merge(tombs, Some(Node::tomb(tomb, p)));
                 off += run.len;
             }
         }
@@ -325,6 +365,9 @@ impl AuthorTree {
         tree = merge(tree, tombs);
         tree = merge_coalesce(tree, r);
         self.root = tree;
+        if self.tombs > TOMBS_KEPT || self.tomb_bytes > TOMB_BYTES_KEPT {
+            self.forget_old_tombs();
+        }
         // `deleted_spans` in a `ChangeSet` is author-only; drop marks (retained
         // on the tombstones) and re-coalesce by author.
         let mut out: Vec<(usize, AuthorId)> = Vec::new();
@@ -332,6 +375,33 @@ impl AuthorTree {
             push_span(&mut out, run.len, run.author);
         }
         out
+    }
+
+    /// Drop the oldest tombstones down to half of what may be kept, so that
+    /// the walk over the whole tree is paid for by as many deletions.
+    fn forget_old_tombs(&mut self) {
+        let mut pieces = Vec::new();
+        in_order(self.root.take(), &mut pieces);
+        let mut newest: Vec<(u64, usize)> = pieces
+            .iter()
+            .filter_map(|n| n.deleted_text.as_ref().map(|t| (n.stamp, t.len())))
+            .collect();
+        newest.sort_unstable_by(|a, b| b.cmp(a));
+        (self.tombs, self.tomb_bytes) = (0, 0);
+        let mut oldest = u64::MAX;
+        for (stamp, bytes) in newest {
+            if self.tombs == TOMBS_KEPT / 2 || self.tomb_bytes + bytes > TOMB_BYTES_KEPT / 2 {
+                break;
+            }
+            self.tombs += 1;
+            self.tomb_bytes += bytes;
+            oldest = stamp;
+        }
+        for n in pieces {
+            if n.is_live() || n.stamp >= oldest {
+                self.root = merge_coalesce(self.root.take(), Some(n));
+            }
+        }
     }
 
     /// Coalesced same-`(author, marks)` live runs within `[from, to)` (viewport
@@ -427,6 +497,8 @@ impl AuthorTree {
         }
 
         while let Some((n, start)) = stack.pop() {
+            #[cfg(test)]
+            WALKED.with(|w| w.set(w.get() + 1));
             if n.is_live() {
                 let s = start.max(from);
                 let e = (start + n.len).min(to);
@@ -440,7 +512,8 @@ impl AuthorTree {
             // Descend the right subtree, pushing its left spine.
             let mut c = n.right.as_deref();
             let b = start + n.self_live();
-            while let Some(m) = c {
+            // Nothing but tombstones needs no visit, and there can be many.
+            while let Some(m) = c.filter(|m| m.sub_live > 0) {
                 stack.push((m, b + live_of(&m.left)));
                 c = m.left.as_deref();
             }
@@ -672,18 +745,37 @@ fn add_to_rightmost_live(link: &mut Link, extra: usize) {
     }
 }
 
+/// The pieces of a subtree in order, each on its own. They stay boxed because they
+/// go back into a tree.
+#[allow(clippy::vec_box)]
+fn in_order(link: Link, out: &mut Vec<Box<Node>>) {
+    if let Some(mut n) = link {
+        let right = n.right.take();
+        in_order(n.left.take(), out);
+        n.update();
+        out.push(n);
+        in_order(right, out);
+    }
+}
+
 /// Consume a subtree in order, appending live runs (coalesced by `(author,
 /// marks)`) and tombstones (with their marks).
 fn drain(
     link: Link,
     live_out: &mut Vec<StyledRun>,
-    tombs: &mut Vec<(String, AuthorId, u8, MarkAttrs)>,
+    tombs: &mut Vec<Tomb>,
 ) {
     if let Some(mut n) = link {
         drain(n.left.take(), live_out, tombs);
         let marks = n.marks;
         if let Some(text) = n.deleted_text.take() {
-            tombs.push((text, n.author, marks, n.attrs.take()));
+            tombs.push(Tomb {
+                text,
+                author: n.author,
+                marks,
+                attrs: n.attrs.take(),
+                stamp: n.stamp,
+            });
         } else {
             push_styled(live_out, n.len, n.author, marks, &n.attrs);
         }
@@ -731,6 +823,10 @@ fn set_bit_all(link: &mut Link, mark: u8, on: bool) {
         set_bit_all(&mut n.right, mark, on);
     }
 }
+
+// Pieces that walks over live text have visited.
+#[cfg(test)]
+thread_local!(static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
 mod tests {
@@ -955,5 +1051,46 @@ mod tests {
         assert_eq!(t.project(100, 200), vec![]);
         let removed = t.splice(2, 100, &[], "c", true);
         assert_eq!(removed, vec![(1, 9)]);
+    }
+
+    /// `n` letters typed and deleted again, in turn at twenty places.
+    fn worked_on(n: usize) -> AuthorTree {
+        let mut t = AuthorTree::new(7);
+        t.seed_initial(1000, 0);
+        for i in 0..n {
+            let at = (i % 20) * 40;
+            t.splice(at, at, &ins(&[(1, 1)]), "", true);
+            t.splice(at, at + 1, &[], if i + 1 == n { "z" } else { "a" }, true);
+        }
+        t
+    }
+
+    #[test]
+    fn old_deletions_are_let_go_and_the_newest_are_kept() {
+        let mut t = worked_on(20_000);
+        assert!(t.piece_count() < 3 * TOMBS_KEPT, "{} pieces", t.piece_count());
+        let dels = all_deletions(&t);
+        assert!(dels.len() >= TOMBS_KEPT / 2, "{} deletions", dels.len());
+        assert!(dels.iter().any(|d| d.text == "z"));
+        assert_eq!(runs(&t), vec![(1000, 0)]);
+
+        // By the text in them too: a page deleted and brought back all day.
+        let page = "x".repeat(1000);
+        for _ in 0..5000 {
+            t.splice(0, 1000, &[], &page, true);
+            t.splice(0, 0, &ins(&[(1000, 0)]), "", true);
+        }
+        let held: usize = all_deletions(&t).iter().map(|d| d.text.len()).sum();
+        assert!(held <= TOMB_BYTES_KEPT, "{held} bytes");
+        assert_eq!(runs(&t), vec![(1000, 0)]);
+    }
+
+    #[test]
+    fn reading_a_line_does_not_step_over_what_was_deleted_in_it() {
+        let t = worked_on(1000);
+        WALKED.with(|w| w.set(0));
+        assert_eq!(t.project(0, 1000).len(), 1);
+        let walked = WALKED.with(|w| w.get());
+        assert!(walked < 400, "{walked} of {} pieces", t.piece_count());
     }
 }

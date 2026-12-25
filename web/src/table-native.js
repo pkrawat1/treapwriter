@@ -9,8 +9,9 @@
 // coordinate. The caret lands where table-ops.js puts it, in the inserted
 // or following row or column at `cross`, so the toolbar and Tab behave the
 // same on either path. Returns the caret, or null when the editor has no
-// native ops or `pos` is outside every table.
-export function nativeTableOp(editor, op, pos, at, cross, author, timeMs) {
+// native ops or `pos` is outside every table. 'deleteRow' takes `count` rows
+// from `at` on.
+export function nativeTableOp(editor, op, pos, at, cross, author, timeMs, count = 1) {
   if (typeof editor.tableAt !== 'function') return null;
   const g = editor.tableAt(pos);
   if (!g) return null;
@@ -30,8 +31,8 @@ export function nativeTableOp(editor, op, pos, at, cross, author, timeMs) {
       focus = [x, Math.min(i, cols)];
       break;
     case 'deleteRow':
-      caret = editor.tableDeleteRow(pos, Math.min(i, rows - 1), author, timeMs);
-      focus = [Math.min(i, rows - 2), x];
+      caret = editor.tableDeleteRows(pos, i, i + count - 1, author, timeMs);
+      focus = [Math.min(i, rows - count - 1), x];
       break;
     case 'deleteCol':
       caret = editor.tableDeleteColumn(pos, Math.min(i, cols - 1), author, timeMs);

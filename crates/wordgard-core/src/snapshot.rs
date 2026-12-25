@@ -350,7 +350,8 @@ impl Editor {
                 }
                 if ch == SENTINEL_OPEN {
                     let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-                    let attrs = self.blocks.attrs_at(unit).cloned().unwrap_or_default();
+                    let attrs = self.blocks.attrs_at(unit).into_iter().flatten();
+                    let attrs = attrs.map(|(k, v)| (k.clone(), v.to_string())).collect();
                     reader.open(kind, attrs, &style);
                 } else if ch == SENTINEL_CLOSE {
                     reader.close(&style)?;
@@ -397,7 +398,7 @@ impl Editor {
         fresh.blocks = BlockTree::from_sorted(w.opens.iter().copied());
         for (&(pos, _), b) in w.opens.iter().zip(&snap.blocks) {
             for (key, value) in &b.attrs {
-                fresh.blocks.set_attr(pos, key, Some(value.clone()));
+                fresh.blocks.set_attr(pos, key, Some(value.as_str().into()));
             }
         }
         fresh.doc_revision += 1;

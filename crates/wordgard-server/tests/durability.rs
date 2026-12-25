@@ -202,7 +202,7 @@ fn accept(doc: &mut DocCore, c: &mut Client) {
 }
 
 fn catch_up(doc: &DocCore, c: &mut Client) {
-    for b in doc.batches_since(c.editor.collab_version(), &c.id) {
+    for b in doc.batches_since(c.editor.collab_version(), &c.id).unwrap() {
         c.handle(ServerMsg::Batch(b));
     }
 }
@@ -214,7 +214,7 @@ fn welcome(doc: &DocCore) -> ServerMsg {
         epoch: doc.epoch().into(),
         version: doc.version(),
         seed: Some(seed),
-        batches: doc.batches_since(from, ""),
+        batches: doc.batches_since(from, "").unwrap(),
         comments: doc.comments_since(0),
         peers: Vec::new(),
     }

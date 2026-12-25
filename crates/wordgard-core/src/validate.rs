@@ -346,10 +346,10 @@ fn check_parents(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), Ste
             }
             Step::Block { open_pos, kind, .. } => {
                 kinds.set_kind(*open_pos, *kind);
-                let tagged = |a: &std::collections::BTreeMap<String, String>| a.contains_key(TAGGED);
+                let tagged = |a: &crate::block_tree::BlockAttrs| a.contains_key(TAGGED);
                 // The first tag stays: it is the step a refusal names.
                 if matches!(*kind, ROW | CELL) && !kinds.attrs_at(*open_pos).is_some_and(tagged) {
-                    kinds.set_attr(*open_pos, TAGGED, Some(i.to_string()));
+                    kinds.set_attr(*open_pos, TAGGED, Some(i.to_string().into()));
                 }
             }
             _ => {}

@@ -120,8 +120,8 @@ pub mod attr {
     /// by people who do not see each other's yet.
     pub const JOIN: &str = "join";
 
-    /// What a Word file has around its text, on the first block of the
-    /// document: its headers and footers, the pages they are on, and what
+    /// What a Word file has around its text, on one block of the document
+    /// (see `Editor::page`): its headers and footers, the pages they are on, and what
     /// those need, as JSON that `docx-page.js` writes and reads. Nothing here
     /// shows it. It is an attribute so that it is saved, undone and sent to
     /// peers with the text it came with.
@@ -129,8 +129,7 @@ pub mod attr {
     /// Which section of [`PAGE`] starts at the block, "1" to "9999" (the
     /// first, 0, starts with the document).
     pub const SECTION: &str = "section";
-    /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers,
-    /// and is read again with every edit of the first block.
+    /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers.
     pub const MAX_PAGE: usize = 4 << 20;
 
     /// The block's kind, and an image's width and alternative text, as
@@ -231,7 +230,7 @@ pub mod attr {
     pub fn valid(key: &str, value: &str) -> bool {
         let int_in = |lo: u32, hi: u32| {
             !value.is_empty()
-                && value.len() <= 4
+                && value.len() <= 5
                 && value.bytes().all(|b| b.is_ascii_digit())
                 && value.parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
         };
@@ -252,7 +251,9 @@ pub mod attr {
                         !w.is_empty() && w.len() <= 5 && w.bytes().all(|b| b.is_ascii_digit())
                     })
             }
-            COLSPAN | ROWSPAN => int_in(1, 1000),
+            // As far as HTML's own go.
+            COLSPAN => int_in(1, 1000),
+            ROWSPAN => int_in(1, 65_534),
             START => {
                 value == "continue"
                     || (value.len() <= 5

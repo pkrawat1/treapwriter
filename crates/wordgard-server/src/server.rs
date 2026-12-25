@@ -58,6 +58,14 @@ pub struct Config {
     /// fsync after every appended batch.
     pub sync: bool,
     pub seed: Seed,
+    /// How long a document that is on disk stays in memory with nobody in it.
+    pub unload_after: Duration,
+    /// How long a connection may be silent before it is asked for a sign of
+    /// life. It is dropped when none came after as long again. A machine that
+    /// went to sleep or lost its network never says goodbye, and would hold its
+    /// document in memory and its caret on everyone's screen. A browser answers
+    /// by itself, also for a tab whose timers it has stopped.
+    pub ping_after: Duration,
 }
 
 impl Default for Config {
@@ -71,6 +79,8 @@ impl Default for Config {
                 author: 0,
                 checkpoint: None,
             },
+            unload_after: Duration::from_secs(60),
+            ping_after: Duration::from_secs(45),
         }
     }
 }
@@ -159,7 +169,7 @@ pub async fn serve(listener: TcpListener, cfg: Config) -> std::io::Result<()> {
 
 /// Find or start the actor for `id`. Opening the log happens here, under the
 /// registry lock, so two first joins never both create the file.
-fn doc_handle(state: &AppState, id: &str) -> Result<mpsc::UnboundedSender<DocCmd>, String> {
+fn doc_handle(state: &Arc<AppState>, id: &str) -> Result<mpsc::UnboundedSender<DocCmd>, String> {
     if !valid_doc_id(id) {
         return Err("doc id must be 1-64 characters of [A-Za-z0-9_-]".into());
     }
@@ -175,7 +185,7 @@ fn doc_handle(state: &AppState, id: &str) -> Result<mpsc::UnboundedSender<DocCmd
         None => DocCore::new(state.cfg.seed.clone()),
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(Room::new(core).run(rx));
+    tokio::spawn(Room::new(core).run(rx, state.clone(), id.to_string()));
     docs.insert(id.to_string(), tx.clone());
     Ok(tx)
 }
@@ -254,13 +264,31 @@ impl Room {
         }
     }
 
-    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<DocCmd>) {
+    async fn run(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<DocCmd>,
+        state: Arc<AppState>,
+        id: String,
+    ) {
         loop {
-            let until = self.turn.as_ref().map(|t| t.until);
+            let turn = self.turn.as_ref().map(|t| t.until);
+            let empty = self.peers.is_empty() && self.core.is_on_disk();
             let cmd = tokio::select! {
                 cmd = rx.recv() => cmd,
-                _ = tokio::time::sleep_until(until.unwrap_or_else(Instant::now)), if until.is_some() => {
+                _ = tokio::time::sleep_until(turn.unwrap_or_else(Instant::now)), if turn.is_some() => {
                     self.turn_ran_out();
+                    continue;
+                }
+                _ = tokio::time::sleep(state.cfg.unload_after), if empty => {
+                    let mut docs = state.docs.lock().unwrap_or_else(|p| p.into_inner());
+                    // Handles are given out under this lock, so with the
+                    // registry's the only one nobody is about to join.
+                    if rx.sender_strong_count() == 1 && rx.is_empty() {
+                        docs.remove(&id);
+                        // The file has to be closed before another opens it.
+                        drop(self);
+                        return;
+                    }
                     continue;
                 }
             };
@@ -353,18 +381,26 @@ impl Room {
         let resume = holds.filter(|h| {
             h.epoch == core.epoch() && core.continues(h.version, h.comments, h.digest.as_deref())
         });
-        let (seed, batches, seen) = match resume {
-            Some(h) => (
-                None,
-                core.batches_since(h.version, &info.client),
-                h.comments,
-            ),
+        let caught_up = match resume {
+            Some(h) => core
+                .batches_since(h.version, &info.client)
+                .map(|batches| (None, batches, h.comments)),
             None => {
                 let seed = core.seed().clone();
                 let version = seed.checkpoint.as_ref().map_or(0, |cp| cp.version);
                 // None is the client's own here, whoever sent it: `own` says
                 // the text is in the editor already, and a load has none of it.
-                (Some(seed), core.batches_since(version, ""), 0)
+                core.batches_since(version, "")
+                    .map(|batches| (Some(seed), batches, 0))
+            }
+        };
+        let (seed, batches, seen) = match caught_up {
+            Ok(found) => found,
+            Err(e) => {
+                // Without an outbox the socket closes, and the page tries again.
+                // A seed instead would cost it what it wrote meanwhile.
+                eprintln!("wordgard-server: cannot read back the log: {e}");
+                return;
             }
         };
         let welcome = ServerMsg::Welcome {
@@ -436,11 +472,19 @@ impl Room {
                         since: now,
                     });
                 }
-                let msg = ServerMsg::Stale {
-                    version: current,
-                    batches: self.core.batches_since(version.min(current), &client),
-                };
-                self.reply(conn, msg);
+                match self.core.batches_since(version.min(current), &client) {
+                    Ok(batches) => self.reply(
+                        conn,
+                        ServerMsg::Stale {
+                            version: current,
+                            batches,
+                        },
+                    ),
+                    Err(e) => {
+                        eprintln!("wordgard-server: cannot read back the log: {e}");
+                        self.drop_peers(vec![conn]);
+                    }
+                }
             }
             SubmitOutcome::Rejected(message) => self.reply(conn, ServerMsg::Rejected { message }),
         }
@@ -497,7 +541,8 @@ impl Room {
         // usable stored caret, and every peer can place the relay without old
         // history: each one has already been sent every batch up to `current`.
         if version < current {
-            for b in self.core.batches_since(version, "") {
+            // One that cannot be placed is as good as none.
+            for b in self.core.batches_since(version, "").unwrap_or_default() {
                 map_presence(&mut pr, &b);
             }
         }
@@ -587,9 +632,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let conn = state.next_conn.fetch_add(1, Ordering::Relaxed);
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<String>(OUTBOX);
+    let ping_after = state.cfg.ping_after;
     let mut writer = tokio::spawn(async move {
-        while let Some(frame) = rx.recv().await {
-            if sink.send(Message::Text(frame)).await.is_err() {
+        let mut ping = tokio::time::interval_at(Instant::now() + ping_after, ping_after);
+        loop {
+            let frame = tokio::select! {
+                frame = rx.recv() => match frame {
+                    Some(frame) => Message::Text(frame),
+                    None => break,
+                },
+                _ = ping.tick() => Message::Ping(Vec::new()),
+            };
+            if sink.send(frame).await.is_err() {
                 return;
             }
         }
@@ -612,7 +666,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
     loop {
         let frame = tokio::select! {
-            f = stream.next() => f,
+            f = tokio::time::timeout(2 * ping_after, stream.next()) => match f {
+                Ok(f) => f,
+                Err(_) => break,
+            },
             _ = &mut writer => break,
         };
         let text = match frame {
@@ -833,7 +890,12 @@ mod tests {
         let core = DocCore::new(Config::default().seed);
         let len = core.len();
         let (room, rx) = mpsc::unbounded_channel();
-        tokio::spawn(Room::new(core).run(rx));
+        let state = Arc::new(AppState {
+            cfg: Config::default(),
+            docs: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+        });
+        tokio::spawn(Room::new(core).run(rx, state, "doc".into()));
         let mut a = Page::join(&room, 1);
         let mut b = Page::join(&room, 2);
         b.submit(&room, 0, len, 1);

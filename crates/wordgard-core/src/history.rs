@@ -60,7 +60,7 @@ use crate::dead::{Dead, Order};
 use crate::editor::moves_sentinels;
 use crate::marks::{attr as mark_attr, mark_name};
 use crate::names::{self, By, Named, Rename};
-use crate::passing::{past_style, Passing};
+use crate::passing::{glide, past_style, Passing};
 use crate::past::push_range;
 use crate::rebase::{
     gone_with, inserted_places, insertion_point, inserts, meet, order_at, places, respace,
@@ -1223,10 +1223,23 @@ impl Replay {
 /// rebuilt group in its stored order and carries `over` down below it.
 fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo) -> Vec<Entry> {
     let mut entries = group;
+    let lost_by = |e: &Entry| e.link.and_then(lost);
+    // The first of them, as far as the change is nowhere near.
+    let mut passed = Vec::new();
     if replay == Replay::BackToFront {
+        if over.host.is_empty() && entries.iter().all(|e| lost_by(e).is_none()) {
+            let near = entries.iter_mut().rposition(|e| !glide(&mut e.step, &mut over.peers));
+            let near = near.map_or(0, |i| i + 1);
+            for e in &mut entries[near..] {
+                (e.restores, e.takes_back) = (false, None);
+            }
+            if near == 0 {
+                return entries;
+            }
+            passed = entries.split_off(near);
+        }
         entries.reverse();
     }
-    let lost_by = |e: &Entry| e.link.and_then(lost);
     // Undone before it was sent, so no step of ours shows the peer made it.
     let made_by_peer = replay == Replay::FrontToBack
         && over
@@ -1282,6 +1295,7 @@ fn rebase_group(group: Vec<Entry>, over: &mut Over, replay: Replay, lost: LostTo
     if replay == Replay::BackToFront {
         rebuilt.reverse();
     }
+    rebuilt.append(&mut passed);
     rebuilt
 }
 

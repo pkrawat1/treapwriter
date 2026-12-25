@@ -86,13 +86,24 @@ pub fn digest(prev: u64, line: &[u8]) -> u64 {
 /// The digest of a log that has only its header.
 pub const EMPTY_DIGEST: u64 = 0xcbf2_9ce4_8422_2325;
 
+/// One batch of a log that was opened.
+pub struct Logged {
+    pub client: String,
+    /// How many steps it has.
+    pub steps: u64,
+    /// Where in the file its line starts, and the bytes that takes.
+    pub at: u64,
+    pub bytes: usize,
+    /// `None` for one the checkpoint has already.
+    pub batch: Option<Batch>,
+}
+
 pub struct Loaded {
     pub epoch: String,
     pub seed: Seed,
     /// The digest after each line, batches and comments alike.
     pub digests: Vec<u64>,
-    /// Each batch and the bytes its line takes.
-    pub records: Vec<(Record, usize)>,
+    pub records: Vec<Logged>,
     pub comments: Vec<CommentRecord>,
     pub checkpoint: Option<Checkpoint>,
 }
@@ -159,8 +170,10 @@ impl LogFile {
         })
     }
 
-    /// Open an existing log and read every intact record.
-    pub fn open(path: &Path, sync: bool) -> io::Result<(LogFile, Loaded)> {
+    /// Open an existing log and read every intact record. With
+    /// `use_checkpoint`, batches the checkpoint has are checked and not kept:
+    /// all of a long log at once takes many times the memory of its document.
+    pub fn open(path: &Path, sync: bool, use_checkpoint: bool) -> io::Result<(LogFile, Loaded)> {
         let reader = BufReader::new(File::open(path)?);
         let mut offset: u64 = 0;
         let mut end: u64 = 0;
@@ -169,8 +182,11 @@ impl LogFile {
         let mut comments = Vec::new();
         let mut digests = Vec::new();
         let mut damaged: Option<usize> = None;
+        let mut checkpoint: Option<Checkpoint> = None;
+        let mut version = 0;
         for (i, line) in reader.split(b'\n').enumerate() {
             let line = line?;
+            let at = offset;
             offset += line.len() as u64 + 1;
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
@@ -185,6 +201,9 @@ impl LogFile {
                     let why = format!("unsupported log format {}", h.wordgard_log);
                     return Err(bad_data(path, why));
                 }
+                if use_checkpoint {
+                    checkpoint = Self::read_checkpoint(path, &h.epoch);
+                }
                 header = Some(h);
             } else {
                 match serde_json::from_slice(&line) {
@@ -192,7 +211,18 @@ impl LogFile {
                         client,
                         batch: Some(batch),
                         ..
-                    }) => records.push((Record { client, batch }, line.len())),
+                    }) => {
+                        let steps = batch.len() as u64;
+                        let had = checkpoint.as_ref().is_some_and(|cp| version < cp.version);
+                        version += steps;
+                        records.push(Logged {
+                            client,
+                            steps,
+                            at,
+                            bytes: line.len(),
+                            batch: (!had).then_some(batch),
+                        });
+                    }
                     Ok(Line {
                         client,
                         n,
@@ -224,7 +254,6 @@ impl LogFile {
             file.write_all(b"\n")?;
         }
         let end = file.metadata()?.len();
-        let checkpoint = Self::read_checkpoint(path, &header.epoch);
         Ok((
             LogFile {
                 file,
@@ -245,6 +274,30 @@ impl LogFile {
                 checkpoint,
             },
         ))
+    }
+
+    /// Where the next line will start. A failed write does not move it, as
+    /// what is unwritten goes in first.
+    pub fn next_at(&self) -> u64 {
+        self.end + self.unwritten.len() as u64
+    }
+
+    /// Whether the file has every line.
+    pub fn is_whole(&self) -> bool {
+        self.unwritten.is_empty()
+    }
+
+    /// The batches in the lines from `from` up to `to`, both line starts.
+    pub fn read(&self, from: u64, to: u64) -> io::Result<Vec<Batch>> {
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut batches = Vec::new();
+        for line in BufReader::new(io::Read::take(file, to - from)).split(b'\n') {
+            let line: Line =
+                serde_json::from_slice(&line?).map_err(|e| bad_data(&self.path, e))?;
+            batches.extend(line.batch);
+        }
+        Ok(batches)
     }
 
     /// Append one batch, given as the JSON of its [`Record`].
@@ -368,7 +421,7 @@ mod tests {
     }
 
     fn authors(loaded: &Loaded) -> Vec<u16> {
-        loaded.records.iter().map(|(r, _)| r.batch.author).collect()
+        loaded.records.iter().map(|r| r.batch.as_ref().unwrap().author).collect()
     }
 
     #[test]
@@ -385,7 +438,7 @@ mod tests {
         log.file.write_all(b"{\"client\":\"c\",\"ba").unwrap();
         log.append(&batch(3)).unwrap();
         log.append(&batch(4)).unwrap();
-        let (_, loaded) = LogFile::open(&path, false).unwrap();
+        let (_, loaded) = LogFile::open(&path, false, true).unwrap();
         assert_eq!(authors(&loaded), [1, 2, 3, 4]);
         assert_eq!(loaded.comments.len(), 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -401,12 +454,12 @@ mod tests {
         let whole = std::fs::read(&path).unwrap();
         for cut in 1..batch(2).len() + 2 {
             std::fs::write(&path, &whole[..whole.len() - cut]).unwrap();
-            let (mut log, loaded) = LogFile::open(&path, false).unwrap();
+            let (mut log, loaded) = LogFile::open(&path, false, true).unwrap();
             // Losing only the line break loses nothing.
             let kept: &[u16] = if cut == 1 { &[1, 2] } else { &[1] };
             assert_eq!(authors(&loaded), kept, "cut {cut}");
             log.append(&batch(3)).unwrap();
-            let (_, loaded) = LogFile::open(&path, false).unwrap();
+            let (_, loaded) = LogFile::open(&path, false, true).unwrap();
             assert_eq!(authors(&loaded), [kept, &[3]].concat(), "cut {cut}");
         }
 
@@ -414,7 +467,7 @@ mod tests {
         lines[1] = b"{\"client\":\n";
         let damaged = lines.concat();
         std::fs::write(&path, &damaged).unwrap();
-        let err = LogFile::open(&path, false).err().expect("refused");
+        let err = LogFile::open(&path, false, true).err().expect("refused");
         assert!(err.to_string().contains("line 2 is damaged"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), damaged, "left as it was");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -429,9 +482,9 @@ mod tests {
         assert_eq!(start(&path), "{\"wordgardLog\":1,");
         log.append_comment(&comment(1)).unwrap();
         assert_eq!(start(&path), "{\"wordgardLog\":2,");
-        let (mut log, _) = LogFile::open(&path, false).unwrap();
+        let (mut log, _) = LogFile::open(&path, false, true).unwrap();
         log.append_comment(&comment(2)).unwrap();
-        let (_, loaded) = LogFile::open(&path, false).unwrap();
+        let (_, loaded) = LogFile::open(&path, false, true).unwrap();
         assert_eq!((loaded.epoch.as_str(), &loaded.seed), ("e", &seed()));
         assert_eq!(authors(&loaded), [1]);
         assert_eq!(

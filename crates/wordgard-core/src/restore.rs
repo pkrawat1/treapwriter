@@ -41,10 +41,29 @@ struct Glyph {
     kind: Option<BlockKind>,
 }
 
+/// An image whose paragraph an undo or redo takes away from around it: where its
+/// text starts, that text, and what the paragraph had.
+pub(super) struct JoinedImage {
+    at: usize,
+    text: String,
+    kind: u8,
+    was: [Option<String>; 2],
+}
+
+/// The attributes with what an image, and the kind of its paragraph, were
+/// before someone suggested another.
+const IMAGE_RECORDS: [&str; 2] = ["was-image", "was-kind"];
+
 impl Editor {
+    /// The page is not in it: that stays when its block goes (see
+    /// [`Editor::keep_page`]), whichever edits stand.
     fn content(&self, from: usize, to: usize) -> Content {
         let mut blocks = Vec::new();
-        self.blocks.each_in_range(from, to, &mut |pos, b| blocks.push((pos - from, b.clone())));
+        self.blocks.each_in_range(from, to, &mut |pos, b| {
+            let mut block = b.clone();
+            block.attrs.remove(attr::PAGE);
+            blocks.push((pos - from, block));
+        });
         Content {
             text: self.doc.raw(from, to).encode_utf16().collect(),
             runs: self.authors.project_styled(from, to),
@@ -181,11 +200,8 @@ impl Editor {
             }
         }
         let key = [crate::marks::attr::WAS, attr::IMAGE].concat();
-        let has = |e: &Self, open: usize| e.blocks.attrs_at(open).and_then(|a| a.get(&key)).cloned();
-        let image = |e: &Self, open: usize| {
-            let end = e.blocks.open_after(open).unwrap_or(e.doc.len());
-            is_image(e.doc.raw(open + 1, end).split(SENTINELS).next().unwrap_or_default())
-        };
+        let has = |e: &Self, open: usize| e.blocks.attr_at(open, &key).map(str::to_string);
+        let image = |e: &Self, open: usize| is_image(&e.line_at(open));
         let mut steps = Vec::new();
         let mut set = |e: &mut Self, open_pos: usize, value: Option<String>| {
             let step = Step::BlockAttr { open_pos, key: key.clone(), prev: has(e, open_pos), value };
@@ -208,6 +224,83 @@ impl Editor {
             }
         }
         self.history.rebase_over(&steps);
+        steps
+    }
+
+    /// The images whose paragraph `step`, one of an undo or redo, takes away
+    /// from around them.
+    pub(super) fn images_joined_by(&self, step: &Step) -> Vec<JoinedImage> {
+        let mut found = Vec::new();
+        let mut pos = 0;
+        for section in text_change(step).iter().flat_map(|cs| &cs.sections) {
+            let gone = match section {
+                Section::Retain(n) => {
+                    pos += n;
+                    continue;
+                }
+                Section::Replace { del_len_u16, .. } => *del_len_u16,
+            };
+            pos += gone;
+            // Of all the paragraphs that go, only the text of the last stays.
+            let open = pos.saturating_sub(1);
+            let Some(kind) = self.blocks.kind_at(open).filter(|_| gone > 0) else {
+                continue;
+            };
+            let text = self.line_at(open);
+            if is_image(&text) {
+                let has = |key| self.blocks.attr_at(open, key).map(str::to_string);
+                found.push(JoinedImage { at: pos, text, kind, was: IMAGE_RECORDS.map(has) });
+            }
+        }
+        found
+    }
+
+    /// The text of the block at `open` before what it contains.
+    fn line_at(&self, open: usize) -> String {
+        let end = self.blocks.open_after(open).unwrap_or(self.doc.len());
+        let text = self.doc.raw(open + 1, end);
+        text.split(SENTINELS).next().unwrap_or_default().to_string()
+    }
+
+    /// Once `cs` is made, give the paragraph that each of `images` is in now
+    /// what it had on the one that is gone. Someone else has resized the image
+    /// since the line break in front of it was made, and their size would stay
+    /// with nothing to reject, or made a heading of the empty line, which would
+    /// show the image as its source. Returns the steps, which are of the same
+    /// undo or redo.
+    pub(super) fn keep_images(&mut self, images: Vec<JoinedImage>, cs: &ChangeSet) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for JoinedImage { at, text, kind, was } in images {
+            let Some(open_pos) = self.blocks.open_at_or_before(cs.map_pos(at, Assoc::After)) else {
+                continue;
+            };
+            if self.line_at(open_pos) != text {
+                continue;
+            }
+            let prev = self.blocks.kind_at(open_pos).unwrap_or(kind);
+            if prev != kind {
+                self.set_kind_at(open_pos, kind);
+                let step = Step::Block { open_pos, kind, prev };
+                self.collab.unconfirmed.push(step.clone());
+                self.push_log_block(open_pos, kind, self.local_author, self.last_time);
+                steps.push(step);
+            }
+            let [image, was_kind] = was;
+            let mut give = |key: &str, value: Option<String>| {
+                let there = self.blocks.attr_at(open_pos, key).map(str::to_string);
+                if there != value {
+                    let step = Step::BlockAttr { open_pos, key: key.to_string(), prev: there, value };
+                    self.apply_block_attr(&step);
+                    steps.push(step);
+                }
+            };
+            if image.is_some() {
+                give(IMAGE_RECORDS[0], image);
+            }
+            if prev != kind {
+                give(IMAGE_RECORDS[1], was_kind);
+            }
+        }
         steps
     }
 
@@ -391,12 +484,13 @@ impl Editor {
         if kind != block.kind {
             out.push(Step::Block { open_pos: open, kind: block.kind, prev: kind });
         }
-        let empty = BTreeMap::new();
+        let empty = BlockAttrs::new();
         let there = self.blocks.attrs_at(open).unwrap_or(&empty);
         let keys: std::collections::BTreeSet<&String> = there.keys().chain(block.attrs.keys()).collect();
-        for key in keys {
-            let (value, prev) = (block.attrs.get(key).cloned(), there.get(key).cloned());
+        for key in keys.into_iter().filter(|k| *k != attr::PAGE) {
+            let (value, prev) = (block.attrs.get(key), there.get(key));
             if value != prev {
+                let [value, prev] = [value, prev].map(|v| v.map(|v| v.to_string()));
                 out.push(Step::BlockAttr { open_pos: open, key: key.clone(), value, prev });
             }
         }

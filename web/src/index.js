@@ -100,9 +100,13 @@ export async function createEditor({
   const convert = { atoms: new AtomRegistry(atoms), author: authorId() };
   // An editor of the host's may be waiting for its text from a server. One made
   // here has nobody else to give it the line that everything goes into.
-  if (!editor) doc ??= '';
+  const alone = !editor;
+  if (alone) doc ??= '';
   editor ??= new WgEditor();
   if (doc !== undefined) editor.fromJSON(toSnapshot(WgEditor, doc, convert));
+  // Else it would keep every change of the day for a server to ask for. Each
+  // load takes this back.
+  if (alone) editor.setAlone?.(true);
 
   const page = parent.ownerDocument;
   const el = (tag, className, into) => {
@@ -189,7 +193,7 @@ export async function createEditor({
     if (ownKeys) view.use({ name: 'host-keymap', keymap: ownKeys }, { priority: 'high' });
     for (const plugin of plugins) view.use(plugin);
     refresh();
-    return handle(view, ui, convert, destroy);
+    return handle(view, ui, convert, destroy, alone);
   } catch (err) {
     destroy();
     throw err;
@@ -239,7 +243,7 @@ const svg = (d) => `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden=
 const TABLE_ICON = svg('M2 3h12v10H2zM2 6.5h12M2 9.8h12M6 3v10M10 3v10');
 const COMMENT_ICON = svg('M2 3h12v8H7l-3 2.5V11H2z');
 
-function handle(view, ui, convert, destroy) {
+function handle(view, ui, convert, destroy, alone) {
   const { editor } = view;
   const offs = {};
   const off = (type, fn) => {
@@ -259,6 +263,7 @@ function handle(view, ui, convert, destroy) {
     if (editor.collabVersion() > 0) throw new Error('wordgard: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
     const snapshot = toSnapshot(editor.constructor, doc, convert);
     view.applyUntracked((e) => e.fromJSON(snapshot), 'load');
+    if (alone) editor.setAlone?.(true);
     ui.scroller.scrollTop = 0;
   };
   return {
