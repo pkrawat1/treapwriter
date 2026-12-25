@@ -744,6 +744,30 @@ def ctrl_t_swaps_the_two_letters_at_the_caret(ed):
 
 
 @test
+def typing_over_lines_selected_to_a_lines_end_leaves_the_line_below_alone(ed):
+    """For a selection that ends where a line ends, Firefox names a range that
+    runs on to the gap before the next line. The typed text still replaces
+    what is selected and no more."""
+    doc(ed, [[0, 'one'], [0, 'two'], [0, 'three']])
+    ed.select(ed.leaf('one')['start'] + 2, ed.leaf('two')['start'] + 3)
+    ed.type('c')
+    eq(ed.texts(), ['onc', 'three'])
+    ed.press('Mod+z')
+    eq(ed.texts(), ['one', 'two', 'three'])
+    # The same named range in every browser.
+    ed.select(ed.leaf('one')['start'] + 2, ed.leaf('two')['start'] + 3)
+    eq(ed.js("""(() => {
+      const [one, , three] = wg.view.leaves;
+      const root = three.el.parentNode;
+      const range = new StaticRange({ startContainer: one.el.firstChild, startOffset: 2, endContainer: root, endOffset: [...root.childNodes].indexOf(three.el) });
+      const ev = new InputEvent('beforeinput', { inputType: 'insertText', data: 'c', targetRanges: [range], bubbles: true, cancelable: true });
+      one.el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    })()"""), True)
+    eq(ed.texts(), ['onc', 'three'])
+
+
+@test
 def ctrl_y_brings_back_what_ctrl_k_took(ed):
     """The browser keeps what Ctrl+K deletes for Ctrl+Y only when it does the
     deleting itself, so the view has to keep it."""

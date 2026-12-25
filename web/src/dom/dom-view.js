@@ -1027,7 +1027,7 @@ export class DomView {
     let typed = false;
     if (type === 'insertText' || type === 'insertTranspose') {
       const text = (e.data ?? '').replace(/\r\n?|\n/g, SOFT_BREAK);
-      const [a, b] = (named ? this._otherTarget(e) : null) ?? [from, to];
+      const [a, b] = (named && from === to ? this._otherTarget(e) : null) ?? [from, to];
       const done = this._run((ctx) => insertText(ctx, a, b, text, this._marksArg(), this._attrsArg()));
       typed = done && text.length > 0 && type === 'insertText';
     } else if (type === 'insertReplacementText') {
@@ -1124,10 +1124,13 @@ export class DomView {
     this._killSeq = this._kill.seq = this.editor.changeSeq();
   }
 
-  // What an insert replaces when the browser names something other than the
-  // selection: the two letters Ctrl+T swaps on a Mac, or the space that Apple
-  // systems turn into a full stop when a second one is typed. Null when it
-  // names the selection, which the model knows better than the DOM shows it.
+  // What an insert at a caret replaces when the browser names something
+  // other than the caret: the two letters Ctrl+T swaps on a Mac, or the space
+  // that Apple systems turn into a full stop when a second one is typed. Null
+  // when it names the selection, which the model knows better than the DOM
+  // shows it. Never asked for a selected range: typing replaces what is
+  // selected, and Firefox names more than that when the selection ends where
+  // a line does (up to the gap before the next line, which would join them).
   _otherTarget(e) {
     const hint = this._targetRange(e);
     const ds = this.doc.getSelection();
