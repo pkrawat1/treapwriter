@@ -154,7 +154,7 @@ fn check_shape(step: &Step) -> Result<(), String> {
                 value.as_deref(),
                 MAX_VALUE,
                 crate::marks::attr::known,
-                |k, v| crate::marks::attr::valid(k, v),
+                crate::marks::attr::valid,
             )?;
             check_runs(prev.iter().map(|r| r.0), to - from)?;
             if prev.iter().flat_map(|r| &r.1).any(|v| v.len() > MAX_VALUE) {
@@ -175,7 +175,7 @@ fn check_shape(step: &Step) -> Result<(), String> {
                 value.as_deref(),
                 max,
                 crate::block::attr::known,
-                |k, v| crate::block::attr::valid(k, v),
+                crate::block::attr::valid,
             )?;
             if prev.as_ref().is_some_and(|v| v.len() > max) {
                 return Err("previous value too long".into());
