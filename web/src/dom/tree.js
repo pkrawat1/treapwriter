@@ -77,7 +77,22 @@ export function treesAround(el) {
   return trees;
 }
 
-// Calls `fn` when anything around `el` or beside it scrolls.
+// Calls `fn` when anything around `el` or beside it scrolls, until `signal`
+// aborts. An element made before it is in the page, or moved to another
+// place, has other trees around it from then on, and it gets its size there.
 export function onScroll(el, fn, signal) {
-  for (const tree of treesAround(el)) tree.addEventListener('scroll', fn, { capture: true, passive: true, signal });
+  const opts = { capture: true, passive: true, signal };
+  let trees = [];
+  const listen = () => {
+    if (signal.aborted) return;
+    const now = treesAround(el);
+    for (const tree of trees) if (!now.includes(tree)) tree.removeEventListener('scroll', fn, opts);
+    for (const tree of now) if (!trees.includes(tree)) tree.addEventListener('scroll', fn, opts);
+    trees = now;
+  };
+  listen();
+  if (typeof ResizeObserver === 'undefined') return;
+  const sizes = new ResizeObserver(listen);
+  sizes.observe(el);
+  signal.addEventListener('abort', () => sizes.disconnect(), { once: true });
 }

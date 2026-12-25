@@ -37,7 +37,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
 import { suggestContext } from './suggest.js';
 import { keepingPage } from './page-attr.js';
-import { activeBy, holds, parentOf, selectionBy, treesAround } from './tree.js';
+import { activeBy, holds, onScroll, parentOf, selectionBy } from './tree.js';
 
 export { isMac };
 
@@ -579,6 +579,7 @@ export class DomView {
     this._destroyed = true;
     this._observer.disconnect();
     this._sizes.disconnect();
+    this._scrolls.abort();
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
     this.cells.drop();
     this.cells._endDrag();
@@ -808,7 +809,10 @@ export class DomView {
     on(this.root, 'blur', this._onBlur);
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
     // Captured from the top, so whichever ancestor scrolls is heard.
-    for (const tree of treesAround(this.root)) on(tree, 'scroll', this._onScroll, { passive: true, capture: true });
+    this._scrolls = new AbortController();
+    onScroll(this.root, (e) => {
+      if (!inWidgetControl(e.target)) this._onScroll(e);
+    }, this._scrolls.signal);
     on(this.doc, 'keydown', (e) => {
       if (e.key === 'Tab') keepFocusOff(this._tables());
     }, true);
