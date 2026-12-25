@@ -151,6 +151,8 @@ node --test crates/wordgard-wasm/tests-node/*.test.mjs   # the core through its 
 bash web/e2e/run.sh                                      # Chrome through Playwright for Python
 WG_BROWSER=firefox bash web/e2e/run.sh                   # the same tests in an installed Firefox, over WebDriver BiDi
 python3 scripts/e2e-collab-ws.py                         # editors on the WebSocket server
+python3 scripts/long-session.py solo                     # a working day of one person, measured as it goes
+python3 scripts/long-session.py people                   # and of three, on the release server
 ```
 
 The browser tests run each case on the compiled core and on a JS mock with the same API.
