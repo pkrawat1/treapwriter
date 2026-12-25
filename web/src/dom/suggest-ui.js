@@ -676,10 +676,11 @@ export class Suggestions {
       this._margin.pick();
       this.view?.focus();
     });
-    // A peer who types on in it must not take the keyboard off its buttons.
+    // A peer who types on in it must not take the keyboard off its buttons,
+    // nor bring back whoever has scrolled on.
     const at = card?.el.contains(activeBy(card.el)) ? [...card.el.querySelectorAll('button')].indexOf(activeBy(card.el)) : -1;
     card?.el.replaceWith?.(root);
-    root.querySelectorAll('button')[at]?.focus();
+    root.querySelectorAll('button')[at]?.focus({ preventScroll: true });
     card = { el: root, sig };
     this.cards.set(s.id, card);
     return card;

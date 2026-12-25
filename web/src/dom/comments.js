@@ -603,14 +603,15 @@ export class Comments {
     if (card.sig === sig) return card;
     card.sig = sig;
     // All but the form: a reply is being written there while a peer answers
-    // or edits the text the comment is on.
+    // or edits the text the comment is on. Whoever has scrolled on since is not
+    // brought back to the card.
     const active = activeBy(this.panel);
     const at = [...card.el.querySelectorAll('button')].indexOf(active);
     while (card.el.firstChild !== card.form) card.el.firstChild.remove();
     card.form.before(...this._cardParts(thread));
     card.el.classList.toggle('wg-resolved', Boolean(thread.resolved));
     card.el.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
-    if (at >= 0 && activeBy(this.panel) !== active) card.reply.focus();
+    if (at >= 0 && activeBy(this.panel) !== active) card.reply.focus({ preventScroll: true });
     return card;
   }
 
