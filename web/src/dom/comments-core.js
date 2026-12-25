@@ -50,6 +50,14 @@ const clip = (s, n) => {
   return s.slice(0, cut ? n - 1 : n);
 };
 
+// A time as a Date can hold it, which is 8.64e15 ms either way. A peer may
+// send any number, and the first thing to format one past that (the .docx
+// writer does) would throw, for everyone who has the thread.
+const cleanTime = (time) => {
+  const ms = Number(time);
+  return Math.abs(ms) <= 8.64e15 ? ms : 0;
+};
+
 function cleanAuthor(a) {
   return { id: clip(String(a?.id ?? ''), 64), name: clip(String(a?.name ?? 'Someone'), NAME_MAX) || 'Someone' };
 }
@@ -57,7 +65,7 @@ function cleanAuthor(a) {
 function cleanReply(r) {
   const text = clip(r?.text, TEXT_MAX);
   if (!isThreadId(r?.id) || !text.trim()) return null;
-  return { id: r.id, author: cleanAuthor(r.author), text, time: Number(r.time) || 0 };
+  return { id: r.id, author: cleanAuthor(r.author), text, time: cleanTime(r.time) };
 }
 
 function cleanThread(t) {
@@ -76,7 +84,7 @@ function cleanThread(t) {
     id: t.id,
     author: cleanAuthor(t.author),
     text,
-    time: Number(t.time) || 0,
+    time: cleanTime(t.time),
     resolved: t.resolved === true,
     deleted: t.deleted === true,
     replies,
