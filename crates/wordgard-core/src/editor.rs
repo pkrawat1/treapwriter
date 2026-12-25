@@ -4973,7 +4973,12 @@ impl Editor {
             && !batch.changes.is_empty()
             && self.collab.unconfirmed.is_empty()
             && !self.remote_unbalanced)
-            .then(|| self.repair_scope(&batch.changes))
+            .then(|| {
+                // Nobody asks an authority for the index, and without one the
+                // scope is the whole document, for this batch and each after it.
+                drop(self.structure_cache());
+                self.repair_scope(&batch.changes)
+            })
             .map(|s| s.map(|s| (s.from, (s.to as isize + s.delta) as usize)));
         if !own {
             self.feed.begin_remote();
