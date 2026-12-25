@@ -331,8 +331,9 @@ function change(pkg, tag, value) {
 // The paragraph in `xml` with `mark` in the properties of its paragraph
 // mark, which come last in w:pPr.
 function withParaMark(xml, mark) {
-  if (xml.startsWith('<w:p><w:pPr>')) return xml.replace('</w:pPr>', `<w:rPr>${mark}</w:rPr></w:pPr>`);
-  return xml.replace('<w:p>', `<w:p><w:pPr><w:rPr>${mark}</w:rPr></w:pPr>`);
+  // From a function, as a dollar sign in a name would mean something.
+  if (xml.startsWith('<w:p><w:pPr>')) return xml.replace('</w:pPr>', () => `<w:rPr>${mark}</w:rPr></w:pPr>`);
+  return xml.replace('<w:p>', () => `<w:p><w:pPr><w:rPr>${mark}</w:rPr></w:pPr>`);
 }
 
 // The paragraph in `xml` with the properties it had before the tracked

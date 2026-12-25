@@ -242,6 +242,16 @@ describe('a file that is broken, or made to do harm', () => {
   });
 });
 
+test('a name with a dollar sign in it breaks no file', async () => {
+  const blocks = [{ kind: P, inlines: [{ text: 'a', marks: 0 }], attrs: { align: 'center' } }, { kind: P, inlines: [{ text: 'b', marks: 0 }], sug: { split: 'abc:1:k' } }];
+  for (const name of ['Ca$&h', 'O$\'Hara', '$$', '$`']) {
+    const file = irToDocx(blocks, { authorName: () => name });
+    const seen = [];
+    const { ir } = await docxToIR(file, { authorId: (n) => seen.push(n) });
+    assert.deepEqual([seen, ir.map(words)], [[name], ['a', 'b']]);
+  }
+});
+
 test('saving a file takes time in step with its length', () => {
   const save = (n) => {
     const ir = Array.from({ length: n }, (_, i) => ({ kind: P, inlines: [{ text: `a paragraph of plain text, number ${i}`, marks: 0 }] }));
