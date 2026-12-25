@@ -24,24 +24,34 @@ function paint(el, s) {
 // Wraps a run's node for the suggestions in its `marks` and `attrs`. Text both
 // added and struck gets both, the deletion outside; each suggestion that
 // changed its format gets a span inside those.
-export function suggestedRun(doc, node, marks, attrs) {
+//
+// `before` is what this returned for the run ahead of it, if the two are side
+// by side. When the same suggestions are on both, the node goes in there and
+// that is returned again: a change over a whole report would otherwise be
+// thousands of elements, each with a colour for the browser to work out.
+export function suggestedRun(doc, node, marks, attrs, before = null) {
   if (!attrs) return node;
-  for (const s of new Map(textChanges(marks, attrs).map((c) => [c.id, c])).values()) {
-    const el = doc.createElement('span');
-    el.className = 'wg-sug-format';
+  const around = [...new Map(textChanges(marks, attrs).map((c) => [c.id, c])).values()].map((s) => ['span', s]);
+  for (const op of ['ins', 'del']) {
+    const s = parseSuggestion(attrs[op]);
+    if (s) around.push([op, s]);
+  }
+  if (!around.length) return node;
+  const key = around.map(([tag, s]) => `${tag} ${s.author} ${s.id}`).join();
+  if (before?.wgSuggested?.key === key) {
+    before.wgSuggested.inner.appendChild(node);
+    return before;
+  }
+  let inner = null;
+  for (const [tag, s] of around) {
+    const el = doc.createElement(tag);
+    el.className = tag === 'span' ? 'wg-sug-format' : `wg-sug-${tag}`;
     paint(el, s);
     el.appendChild(node);
+    inner ??= el;
     node = el;
   }
-  for (const key of ['ins', 'del']) {
-    const s = parseSuggestion(attrs[key]);
-    if (!s) continue;
-    const el = doc.createElement(key);
-    el.className = `wg-sug-${key}`;
-    paint(el, s);
-    el.appendChild(node);
-    node = el;
-  }
+  node.wgSuggested = { key, inner };
   return node;
 }
 

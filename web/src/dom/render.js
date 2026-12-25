@@ -33,7 +33,7 @@ const MARK_TAGS = [
   [MARK_UNDERLINE, 'u'], [MARK_ITALIC, 'em'], [MARK_BOLD, 'strong'],
 ];
 
-function wrapMarks(doc, node, marks, attrs) {
+function wrapMarks(doc, node, marks, attrs, before) {
   // Innermost first, so <strong><em>..</em></strong> nests the same way
   // every time and the clipboard's HTML reader sees familiar markup.
   for (const [bit, tag] of MARK_TAGS) {
@@ -66,7 +66,7 @@ function wrapMarks(doc, node, marks, attrs) {
     span.appendChild(node);
     node = span;
   }
-  return suggestedRun(doc, node, marks, attrs);
+  return suggestedRun(doc, node, marks, attrs, before);
 }
 
 // Consecutive runs with the same link share one <a>, so a link reads as
@@ -75,11 +75,15 @@ function wrapMarks(doc, node, marks, attrs) {
 function appendRuns(doc, host, runs) {
   let a = null;
   let aLink = null;
+  let last = null;
   for (const run of runs) {
-    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs);
     const link = run.attrs?.link ?? null;
+    if (link !== aLink) last = null;
+    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs, last);
+    if (node === last) continue;
+    last = node;
     if (!link) {
-      a = null;
+      a = aLink = null;
       host.appendChild(node);
       continue;
     }
