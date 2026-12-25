@@ -328,3 +328,45 @@ fn a_batch_that_puts_a_table_out_of_line_is_refused_and_the_others_go_on() {
     assert!(matches!(taken, SubmitOutcome::Accepted(_)));
     assert!(doc.snapshot().is_some());
 }
+
+/// Letters alone do it too, where no letter goes: between a table and its
+/// rows, between a row and its cells, and outside every block.
+#[test]
+fn letters_put_where_no_text_goes_are_refused_and_the_others_go_on() {
+    use wordgard_core::block::TABLE;
+    let s = seed();
+    let mut good = Editor::new();
+    good.load(&s.text, s.author);
+    good.insert_table(1, 2, 2, 1, 1.0);
+    let table = good.collab_sendable().unwrap().batch;
+    good.collab_receive(table.clone(), true, &[]);
+    let blocks = good.blocks(0, good.block_count());
+    let open = blocks.into_iter().find(|b| b.kind == TABLE).unwrap().pos;
+    let grid = good.table_at(open).unwrap();
+    let row_end = grid.cells[2].open - 1;
+
+    let mut doc = DocCore::new(seed());
+    let taken = doc.submit("good", 1, 0, table.changes);
+    assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+    let before = (doc.version(), doc.doc_hash());
+    for at in [open + 1, open + 2, row_end, 0, doc.len()] {
+        let outcome = doc.submit("bad", 9, doc.version(), insert_at(doc.len(), at, "x"));
+        assert!(matches!(outcome, SubmitOutcome::Rejected(_)), "x at {at} was taken");
+        assert!(doc.snapshot().is_some(), "after x at {at}");
+        assert_eq!((doc.version(), doc.doc_hash()), before);
+        // Behind a letter that may stay, the same letter is as wrong.
+        let mut both = insert_at(doc.len(), at, "x");
+        both.extend(insert_at(doc.len() + 1, at + 1, "y"));
+        let outcome = doc.submit("bad", 9, doc.version(), both);
+        assert!(matches!(outcome, SubmitOutcome::Rejected(_)), "xy at {at} was taken");
+        assert_eq!((doc.version(), doc.doc_hash()), before);
+    }
+    // Typed by an editor, into a cell and at the start of a line.
+    good.apply_edit(grid.cells[0].pos, grid.cells[0].pos, "x", 1, 2.0, None);
+    good.apply_edit(0, 0, "y", 1, 9000.0, None);
+    let typed = good.collab_sendable().unwrap();
+    let taken = doc.submit("good", 1, typed.version, typed.batch.changes);
+    assert!(matches!(taken, SubmitOutcome::Accepted(_)));
+    assert!(doc.snapshot().is_some());
+    assert_eq!(doc.doc_hash(), format!("{:016x}", good.doc_hash()));
+}

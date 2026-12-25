@@ -408,10 +408,14 @@ impl DocCore {
             self.rebuild_editor();
             return SubmitOutcome::Rejected("batch does not apply to the document".into());
         }
-        // Typing cannot take a snapshot away, so most batches cost nothing
-        // here. The editor's own look at the blocks is quick and may say yes
-        // too often, so the snapshot has the last word.
-        if live && (self.editor.waits_for_repair() || batch.changes.iter().any(shapes)) {
+        // Typing inside a line cannot take a snapshot away, so most batches
+        // cost nothing here. The editor's own look at the blocks is quick and
+        // may say yes too often, so the snapshot has the last word.
+        let suspect = || {
+            let steps = &batch.changes;
+            steps.iter().any(shapes) || at_an_edge(&self.editor, steps)
+        };
+        if live && (self.editor.waits_for_repair() || suspect()) {
             let broken = self.editor.snapshot().err();
             if let Some(why) = broken.as_ref().filter(|_| self.whole) {
                 // An editor sends its own repair in the batch that needs it,
@@ -483,6 +487,44 @@ fn shapes(step: &Step) -> bool {
         Step::Block { .. } | Step::BlockAttr { .. } => true,
         Step::Mark { .. } | Step::MarkAttr { .. } => false,
     }
+}
+
+/// Above this many steps a batch is looked at whole, which costs less than
+/// following each of its letters through the steps after it.
+const FOLLOWED: usize = 64;
+
+/// Whether `steps` put text right behind a token of `after`, the document
+/// they left, or at its very start. Letters there may be in a table but in
+/// no cell, or outside every block, and neither can be saved. The first
+/// letter of a line is there too, which costs one look for each line.
+fn at_an_edge(after: &Editor, steps: &[Step]) -> bool {
+    use wordgard_core::Section;
+    if steps.len() > FOLLOWED {
+        return true;
+    }
+    let token = |pos: usize| after.text(pos - 1, pos).contains(['\u{FDD0}', '\u{FDD1}']);
+    steps.iter().enumerate().any(|(i, step)| {
+        let Step::Replace(cs) = step else {
+            return false;
+        };
+        let mut at = 0;
+        cs.sections.iter().any(|s| match s {
+            Section::Retain(n) => {
+                at += n;
+                false
+            }
+            Section::Replace { ins_len_u16, .. } => {
+                // Where it is once the later steps have moved it. A later
+                // insert at the same place is followed on its own.
+                let pos = steps[i + 1..].iter().fold(at, |pos, later| match later {
+                    Step::Replace(cs) => cs.map_pos(pos, Assoc::Before),
+                    _ => pos,
+                });
+                at += ins_len_u16;
+                *ins_len_u16 > 0 && (pos == 0 || token(pos))
+            }
+        })
+    })
 }
 
 /// Cheap structural checks that catch most malformed steps before the core
