@@ -666,3 +666,116 @@ fn place_of(cs: &ChangeSet, at: usize, len: usize) -> Option<(usize, bool, bool)
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::TABLE;
+    use crate::collab::{Batch, CollabServer};
+    use crate::Editor;
+    use proptest::prelude::*;
+
+    /// A table of nine cells with text, and what `acts` make of it as one batch.
+    fn batch(acts: &[(u8, u8, u8)]) -> (Editor, Vec<Step>) {
+        let mut e = Editor::new();
+        e.load("bef\naft", 7);
+        e.insert_table(5, 3, 3, 1, 1.0);
+        let table = |e: &Editor| e.blocks(0, e.block_count()).iter().find(|b| b.kind == TABLE).map(|b| b.pos - 1);
+        let cells = |e: &Editor| e.table_at(table(e)?).map(|g| (g.open, g.cells));
+        let (_, all) = cells(&e).unwrap();
+        for (i, cell) in all.iter().enumerate().rev() {
+            let word = ["one", "two", "three"][i % 3];
+            e.apply_edit(cell.open + 2, cell.open + 2, word, 1, 1.0, None);
+        }
+        let mut server = CollabServer::new();
+        let send = |e: &mut Editor, server: &mut CollabServer| {
+            let Some(out) = e.collab_sendable() else { return Vec::new() };
+            server.try_receive(out.version, out.batch.clone()).unwrap();
+            e.collab_receive(out.batch, true, &[]);
+            server.changes_since(0).pop().unwrap().changes
+        };
+        send(&mut e, &mut server);
+        let mut peer = Editor::new();
+        peer.load("bef\naft", 7);
+        for b in server.changes_since(0) {
+            peer.try_collab_receive(b, false, &[]).unwrap();
+        }
+        for (i, &(act, x, y)) in acts.iter().enumerate() {
+            let time = 1e5 * (i + 1) as f64;
+            let Some((open, all)) = cells(&e) else { break };
+            let cell = &all[x as usize % all.len()];
+            match act {
+                0 | 1 => {
+                    let other = &all[y as usize % all.len()];
+                    let (rows, cols) = ((cell.row, other.row), (cell.col, other.col));
+                    let (top, left) = (rows.0.min(rows.1), cols.0.min(cols.1));
+                    e.table_merge_cells(open, top, left, rows.0.max(rows.1), cols.0.max(cols.1), 1, time);
+                }
+                2 => {
+                    e.table_split_cell(open, cell.row, cell.col, 1, time);
+                }
+                3 => {
+                    e.apply_edit(cell.open + 2, cell.open + 2, "x", 1, time, None);
+                }
+                4 => {
+                    let last = e.len() - 2;
+                    let from = cell.open + 2 + usize::from(y % 4);
+                    e.apply_edit(from.min(last), (from + usize::from(y)).min(last), "", 1, time, None);
+                }
+                5 => {
+                    e.undo();
+                }
+                _ => {
+                    e.redo();
+                }
+            }
+        }
+        (peer, send(&mut e, &mut server))
+    }
+
+    fn with(peer: &Editor, changes: Vec<Step>) -> Editor {
+        let mut e = Editor::new();
+        e.load_snapshot(&peer.snapshot().unwrap()).unwrap();
+        e.try_collab_receive(Batch { author: 1, changes }, false, &[]).expect("sound");
+        e
+    }
+
+    fn steps(parts: impl Iterator<Item = Part>) -> Vec<Step> {
+        let steps = parts.flat_map(|part| match part {
+            Part::Step(step) => vec![step],
+            Part::Move(moved) => moved.steps().to_vec(),
+        });
+        steps.collect()
+    }
+
+    proptest! {
+        #[test]
+        fn a_batch_taken_apart_comes_to_the_same(
+            acts in prop::collection::vec((0u8..7, any::<u8>(), any::<u8>()), 1..8),
+        ) {
+            let (peer, mut changes) = batch(&acts);
+            let is = with(&peer, changes.clone());
+            // Without its names, which it gets as it arrives, no step is known
+            // to put in what another took.
+            for (number, step) in (peer.collab_version()..).zip(&mut changes) {
+                if let Step::Replace(cs) = step {
+                    cs.number(number);
+                }
+            }
+            let found = runs(&changes);
+            let of_entries = parts(changes.clone(), &found, &|_, _, _, _| Ranges::new());
+            let there = with(&peer, steps(of_entries.into_iter()));
+            prop_assert_eq!(there.text(0, there.len()), is.text(0, is.len()));
+            let by_peer = changes.into_iter().map(|s| match s {
+                Step::Replace(mut cs) => {
+                    cs.fill_insert_author(1);
+                    Step::Replace(cs)
+                }
+                step => step,
+            });
+            let (of_steps, _) = whole(by_peer.collect(), found);
+            let there = with(&peer, steps(of_steps.into_iter().map(|p| p.1)));
+            prop_assert_eq!(there.doc_hash(), is.doc_hash());
+        }
+    }
+}

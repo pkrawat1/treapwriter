@@ -236,6 +236,26 @@ fn letters_deleted_before_a_merge_come_back_where_they_would_without() {
 }
 
 #[test]
+fn a_caret_stays_in_text_that_a_peer_moved() {
+    for unsent in [false, true] {
+        let mut n = Pair::new();
+        let two = at(&n.a, "TWO");
+        if unsent {
+            n.a.apply_edit(two + 1, two + 1, "x", A, 0.0, None);
+        }
+        let text = if unsent { "TxWO" } else { "TWO" };
+        let carets: Vec<usize> = (0..=text.len()).map(|off| two + off).collect();
+        n.merge();
+        sync(&mut n.b, &mut n.server);
+        let batch = n.server.changes_since(n.a.collab_version()).pop().unwrap();
+        let after = n.a.try_collab_receive(batch, false, &carets).unwrap();
+        let now = at(&n.a, text);
+        assert_ne!(now, two);
+        assert_eq!(after, (0..=text.len()).map(|off| now + off).collect::<Vec<_>>(), "unsent {unsent}");
+    }
+}
+
+#[test]
 fn a_comment_or_bold_on_text_a_peer_moved_goes_with_an_undo() {
     orders(
         |a, t| {
