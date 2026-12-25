@@ -7,6 +7,7 @@ import { irToDocx } from '../src/export/docx.js';
 import { markdownToHtml } from '../src/export/md-import.js';
 import { needsTrial, compileQuery, SEP_SOURCE } from '../src/dom/find-core.js';
 import { Trial } from '../src/dom/find-trial.js';
+import { fetchImages } from '../src/export/fetch-images.js';
 
 const P = 0;
 
@@ -275,5 +276,46 @@ describe('a pattern typed into the find bar', () => {
     assert.deepEqual(calls, ['go']);
     assert.equal(trial.run(text, /(a+)+$/g, () => inner, () => {}), inner);
     assert.equal(win.made.length, 1);
+  });
+});
+
+describe('the pictures a Word file has to carry', () => {
+  const image = (src) => ({ kind: P, inlines: [], image: { src, alt: 'a picture' } });
+  const bytes = (n) => new Uint8Array(n).fill(7);
+  const body = (chunks, { hang = false } = {}) => new ReadableStream({
+    pull(controller) {
+      if (chunks.length) controller.enqueue(chunks.shift());
+      else if (!hang) controller.close();
+      // Else it says nothing more and never ends.
+      else return new Promise(() => {});
+      return undefined;
+    },
+  });
+  // A network of five hosts, each with its own way of answering.
+  const asked = [];
+  const fetch = async (src, { signal }) => {
+    asked.push(src);
+    const { hostname } = new URL(src);
+    if (hostname === 'good.example') return new Response(body([bytes(10), bytes(5)]));
+    if (hostname === 'endless.example') return new Response(body(Array.from({ length: 50 }, () => bytes(1000))));
+    if (hostname === 'stalls.example') return new Response(body([bytes(10)], { hang: true }));
+    if (hostname === 'silent.example') return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('ended'))));
+    if (hostname === 'large.example') return new Response(body([bytes(1)]), { headers: { 'content-length': '999999999' } });
+    return new Response('', { status: 404 });
+  };
+
+  test('come in their time and size or are left out, and the file is written either way', async () => {
+    const srcs = ['good', 'endless', 'stalls', 'silent', 'large', 'gone'].map((host) => `https://${host}.example/p.png`);
+    const table = { kind: P, inlines: [], table: { rows: [[{ blocks: [image(srcs[1])] }]] } };
+    const blocks = [image(srcs[0]), table, ...srcs.slice(2).map(image), image('data:image/png;base64,AAAA')];
+    const t0 = performance.now();
+    const got = await fetchImages(blocks, { fetch, timeoutMs: 300, maxBytes: 20000 });
+    const ms = performance.now() - t0;
+    // Before there was a limit, the two that never end kept this from ever
+    // coming back, and the one without end took memory until there was none.
+    assert.ok(ms < 5000, `${Math.round(ms)} ms`);
+    assert.deepEqual([...got.keys()], [srcs[0]]);
+    assert.deepEqual(got.get(srcs[0]), bytes(15));
+    assert.deepEqual(asked.slice().sort(), srcs.slice().sort());
   });
 });
