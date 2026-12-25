@@ -492,6 +492,11 @@ class Page:
     def goto(self, url):
         self.bidi.send('browsingContext.navigate', {'context': self.id, 'url': url, 'wait': 'complete'})
 
+    def add_init_script(self, source):
+        """Runs `source` in every page this one loads, before the page's own."""
+        declaration = f'() => {{ {source} }}'
+        self.bidi.send('script.addPreloadScript', {'functionDeclaration': declaration, 'contexts': [self.id]})
+
     @property
     def url(self):
         return self.evaluate('location.href')

@@ -85,6 +85,23 @@ def find_shows_its_bar_and_marks_its_matches(ed):
 
 
 @test
+def a_find_pattern_is_tried_in_a_worker_the_policy_lets_load(ed):
+    open_strict(ed)
+    ed.js('wg.view.focus()')
+    ed.press('Mod+f')
+    ed.page.click('.wg-find-opt[title^="Regular"]')
+    ed.page.fill('.wg-find-input', '(pa|ge)+')
+    for _ in range(200):
+        if ed.js("document.querySelector('.wg-find-count').dataset.count") not in (None, '0'):
+            break
+        time.sleep(0.05)
+    assert int(ed.js("document.querySelector('.wg-find-count').dataset.count")) > 0
+    # Not the way round a worker that did not load: there was one.
+    eq(ed.js('wg.find.trial._none'), False)
+    eq(refused(ed), [])
+
+
+@test
 def the_word_count_has_its_bar(ed):
     open_strict(ed)
     frames(ed)
