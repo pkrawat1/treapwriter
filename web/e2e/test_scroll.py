@@ -99,6 +99,28 @@ def every_box_around_the_text_scrolls_for_the_caret(ed):
 
 
 @test
+def the_caret_stays_in_view_when_the_host_zooms_or_scales_the_box_that_scrolls(ed):
+    """A zoom control on the whole editor, or on the page it is in, makes the
+    box that scrolls count in other pixels than the window does."""
+    for style, where in [('zoom: 0.6', '#scroller'), ('zoom: 1.6', '#scroller'), ('zoom: 0.6', 'body'),
+                         ('transform: scale(0.6); transform-origin: top left', '#scroller')]:
+        ed.open()
+        load(ed, '\n'.join(f'paragraph {i}' for i in range(150)))
+        ed.js("([q, s]) => { document.querySelector(q).style.cssText += ';' + s; }", [where, style])
+        ed.caret('paragraph 149', None)
+        in_view(ed)
+        for _ in range(8):
+            ed.press('Enter')
+        ed.type('x')
+        in_view(ed)
+        ed.caret('paragraph 70', 3)
+        in_view(ed)
+        ed.caret('paragraph 0', 3)
+        ed.type('y')
+        in_view(ed)
+
+
+@test
 def a_long_document_in_a_scrolling_page_renders_only_the_window(ed):
     ed.open()
     ed.page.add_style_tag(content=PAGE_SCROLLS)

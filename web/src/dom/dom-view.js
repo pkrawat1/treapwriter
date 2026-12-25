@@ -1992,8 +1992,19 @@ export class DomView {
       const vv = win.visualViewport;
       return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
     }
-    const top = box.getBoundingClientRect().top + box.clientTop;
-    return { top, bottom: top + box.clientHeight };
+    const k = this._boxScale(box);
+    const top = box.getBoundingClientRect().top + box.clientTop * k;
+    return { top, bottom: top + box.clientHeight * k };
+  }
+
+  // How many pixels of the window one pixel of the box's own takes. A host
+  // that zooms the editor or shows it scaled makes that other than one, and
+  // the box still scrolls and counts its height in its own.
+  _boxScale(box) {
+    if (this._isPage(box) || !box.offsetHeight) return 1;
+    const { height } = box.getBoundingClientRect();
+    // offsetHeight is a whole number, which is no zoom.
+    return Math.abs(height - box.offsetHeight) < 1 ? 1 : height / box.offsetHeight;
   }
 
   // Returns how far the box moved.
@@ -2003,8 +2014,9 @@ export class DomView {
     // which in Firefox undoes a wheel tick the page has not heard of yet. From
     // a fraction of a pixel Firefox moves on to a whole one, which now and then
     // undoes one as well.
-    box.scrollBy({ top: Math.round(before + dy) - before, behavior: 'instant' });
-    return box.scrollTop - before;
+    const k = this._boxScale(box);
+    box.scrollBy({ top: Math.round(before + dy / k) - before, behavior: 'instant' });
+    return (box.scrollTop - before) * k;
   }
 
   // Pins both ends to a leaf's content: block sentinels have no DOM spot.
