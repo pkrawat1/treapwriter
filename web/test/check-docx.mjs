@@ -61,6 +61,14 @@ export function checkDocx(bytes) {
   assert.equal(new Set(titles).size, titles.length, 'style names are unique');
   for (const s of styles) if (child(s, 'basedOn')) assert.ok(ids.includes(child(s, 'basedOn').attrs.val), `${s.attrs.styleId} is based on a style`);
 
+  // What a list is numbered by is there, and definitions come before lists.
+  const numbering = child(trees.get('word/numbering.xml'), 'numbering')?.kids.filter((k) => k.name) ?? [];
+  const lists = new Set(children({ kids: numbering }, 'num').map((n) => n.attrs.numId));
+  const defs = new Set(children({ kids: numbering }, 'abstractNum').map((n) => n.attrs.abstractNumId));
+  assert.equal(lists.size + defs.size, numbering.length, 'list ids are unique');
+  assert.ok(numbering.slice(0, defs.size).every((n) => n.name === 'abstractNum'), 'the order in w:numbering');
+  for (const n of numbering.slice(defs.size)) assert.ok(defs.has(child(n, 'abstractNumId').attrs.val), `the list ${n.attrs.numId} has a definition`);
+
   const reached = new Set(['[Content_Types].xml']);
   for (const name of files.keys()) {
     if (name === '[Content_Types].xml') continue;
@@ -70,15 +78,16 @@ export function checkDocx(bytes) {
     const rels = new Map(children(child(trees.get(relsName) ?? { kids: [] }, 'Relationships'), 'Relationship').map((r) => [r.attrs.Id, r.attrs]));
     for (const { Target, Type, TargetMode } of rels.values()) {
       if (TargetMode === 'External') continue;
-      const target = `word/${Target}`;
+      const target = new URL(Target, `file:///${name}`).pathname.slice(1);
       assert.ok(files.has(target), `${name} refers to ${target}`);
       reached.add(target);
       const kind = Type.split('/').pop();
-      const want = { image: /^image\//, hdphoto: /^image\//, theme: /\.theme\+xml$/ }[kind] ?? new RegExp(`\\.${kind}\\+xml$`);
+      const want = { image: /^image\//, hdphoto: /^image\//, theme: /\.theme\+xml$/, package: /\.(sheet|document|presentation)$/, diagramQuickStyle: /\.diagramStyle\+xml$/ }[kind] ?? new RegExp(`\\.${{ chartUserShapes: 'chartshapes' }[kind] ?? kind}\\+xml$`, 'i');
       assert.match(typeOf(target), want, `${target} is a ${kind}`);
     }
     for (const el of all(trees.get(name))) {
       for (const [key, value] of Object.entries(el.attrs)) if (/^r:(id|embed|link|pict)$/.test(key) && value) assert.ok(rels.has(value), `${name}: ${el.name} refers to ${value}`);
+      if (el.name === 'numId') assert.ok(el.attrs.val === '0' || lists.has(el.attrs.val), `${name}: the list ${el.attrs.val}`);
       if (['pStyle', 'rStyle', 'tblStyle'].includes(el.name)) assert.ok(ids.includes(el.attrs.val), `${name}: the style ${el.attrs.val}`);
       if (el.name !== 'sectPr') continue;
       const order = el.kids.map((k) => SECT_ORDER.indexOf(k.name === 'footerReference' ? 'headerReference' : k.name));
@@ -87,6 +96,6 @@ export function checkDocx(bytes) {
       assert.equal(new Set(refs).size, refs.length, 'one header of a kind per section');
     }
   }
-  for (const name of files.keys()) if (/^word\/(header|footer|theme|media)/.test(name)) assert.ok(reached.has(name), `nothing refers to ${name}`);
+  for (const name of files.keys()) if (/^word\/(header|footer|theme|media|charts|diagrams|drawings|embeddings)[^_]*$/.test(name)) assert.ok(reached.has(name), `nothing refers to ${name}`);
   return files;
 }

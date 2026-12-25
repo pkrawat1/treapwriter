@@ -1555,11 +1555,9 @@ const SECTIONS = new Set(['sectPr']);
 
 const relsPartOf = (part) => part.replace(/[^/]*$/, (name) => `_rels/${name}.rels`);
 
-// The headers and footers, as readPage gives them. `src` is the document that
-// `sections` are elements of.
+// The pages with their headers and footers, as readPage gives them. `src` is
+// the document that `sections` are elements of.
 async function loadPage(zip, src, sections, rels) {
-  const refs = sections.flatMap((sect) => [...children(sect, 'headerReference'), ...children(sect, 'footerReference')]);
-  if (!refs.length) return { value: null, kept: 0, lost: 0 };
   return readPage({
     sections: sections.map(({ at }) => src.slice(at[0], at[3])),
     rels,
@@ -1632,13 +1630,13 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
   if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
   // A letterhead has nothing but its header.
-  if (page.value && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
-  return { ir: isEmpty(blocks) && !page.value ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
+  if (page.kept && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
+  return { ir: isEmpty(blocks) && !page.kept ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
 }
 
 // The bytes of a .docx to { ir, skipped, comments, page, kept }, `skipped` being
 // a Map from what was left out (a `docx.` phrase) to how often. `page` is what
-// to keep of the headers and footers (docx-page.js), or null, `kept` how many
+// to keep of the pages (docx-page.js), `kept` how many headers and footers
 // there are in it, and blocks that start a section have its number in it.
 // `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go

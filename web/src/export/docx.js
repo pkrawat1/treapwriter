@@ -20,6 +20,7 @@ import { blockChanges, formerBlock, formerText, textChanges } from '../dom/forma
 import { commentIds } from '../dom/comments-core.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
+import { CARRIED, PACKAGES } from './docx-carry.js';
 import { documentTitle } from './html.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
@@ -142,6 +143,7 @@ class Package {
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
     this.page = pageWriter(opts.page);
+    this.lists = this.page?.lists?.count ?? 0;
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
@@ -419,7 +421,7 @@ function paraLook(b, numId, pkg) {
   const level = indentOf(b);
   if (b.image) return { attrs: b.attrs, indent: level };
   const text = blockText(b);
-  if (isListKind(b.kind)) return { style: 'ListParagraph', num: { id: b.kind === ORDERED ? numId : 1, level }, attrs: b.attrs, text };
+  if (isListKind(b.kind)) return { style: 'ListParagraph', num: { id: b.kind === ORDERED ? numId : pkg.lists + 1, level }, attrs: b.attrs, text };
   if (b.kind === CODE) return { style: pkg.codeStyle(b.attrs?.lang), indent: 0, attrs: { dir: 'ltr', ...b.attrs }, text };
   const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : null;
   return { style, indent: level, attrs: b.attrs, text };
@@ -563,7 +565,7 @@ function orderedNumbering(pkg) {
     follow(other, level, number) {
       if (id !== other) {
         id = other;
-        starts = pkg.orderedStarts[id - 2];
+        starts = pkg.orderedStarts[id - 2 - pkg.lists];
         shown = [];
         used = new Set();
       }
@@ -580,7 +582,7 @@ function orderedNumbering(pkg) {
         starts[level] = number;
         shown = [];
         used = new Set();
-        id = 2 + pkg.orderedStarts.length;
+        id = pkg.lists + 2 + pkg.orderedStarts.length;
         pkg.orderedStarts.push(starts);
       }
       shown.length = level + 1;
@@ -677,7 +679,8 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
 
 // --- parts
 
-function numberingXml(orderedStarts) {
+// The lists of the headers have the first numbers, which the text of those has.
+function numberingXml({ orderedStarts, lists, page }) {
   const BULLETS = ['\u2022', '\u25e6', '\u25aa'];
   const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
   const levels = (kind) => {
@@ -694,12 +697,12 @@ function numberingXml(orderedStarts) {
   let x = `${XML_DECL}<w:numbering ${NS}>`;
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${levels('bullet')}</w:abstractNum>`;
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${levels('number')}</w:abstractNum>`;
-  x += '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+  x += `${page?.lists?.defs ?? ''}${page?.lists?.nums ?? ''}<w:num w:numId="${lists + 1}"><w:abstractNumId w:val="0"/></w:num>`;
   // Each separate numbered list starts over, which needs its own w:num.
   for (let n = 0; n < orderedStarts.length; n++) {
     let over = '';
     for (let i = 0; i < 9; i++) over += `<w:lvlOverride w:ilvl="${i}"><w:startOverride w:val="${orderedStarts[n][i] ?? 1}"/></w:lvlOverride>`;
-    x += `<w:num w:numId="${2 + n}"><w:abstractNumId w:val="1"/>${over}</w:num>`;
+    x += `<w:num w:numId="${lists + 2 + n}"><w:abstractNumId w:val="1"/>${over}</w:num>`;
   }
   return `${x}</w:numbering>`;
 }
@@ -712,8 +715,8 @@ function stylesXml(codeLangs, page = null) {
   let x = `${XML_DECL}<w:styles ${NS}>`;
   const ourRun = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr>';
   const ourPara = (before) => `<w:pPr><w:spacing ${before}w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>`;
-  x += page?.defaults ?? `<w:docDefaults><w:rPrDefault>${ourRun}</w:rPrDefault><w:pPrDefault>${ourPara('')}</w:pPrDefault></w:docDefaults>`;
-  x += `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${page ? ourPara('w:before="0" ') + ourRun : ''}</w:style>`;
+  x += page?.defaults || `<w:docDefaults><w:rPrDefault>${ourRun}</w:rPrDefault><w:pPrDefault>${ourPara('')}</w:pPrDefault></w:docDefaults>`;
+  x += `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${page?.defaults ? ourPara('w:before="0" ') + ourRun : ''}</w:style>`;
   x += '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>';
   x += '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>';
   x += para('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="56"/><w:szCs w:val="56"/>');
@@ -768,25 +771,41 @@ function documentRels(pkg) {
   return `${x}${pkg.rels.map(relXml).join('')}</Relationships>`;
 }
 
-// The headers and footers that sections refer to, the pictures in them and
-// the theme, as entries of the archive.
+const WORDML = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+
+// The headers and footers that sections refer to, what those have in other
+// parts and the theme, as entries of the archive.
 function pageEntries({ page }) {
   if (!page) return [];
   const pictures = new Set();
+  const carried = new Set();
   const entries = [];
+  // `up` is the way from the folder of the part to that of the document.
+  const add = (name, type, xml, rels, up = '') => {
+    entries.push({ name: `word/${name}`, data: XML_DECL + xml, type });
+    if (!rels.length) return;
+    const own = rels.map(([id, kind, to]) => {
+      if (kind === 'hyperlink') return { id, type: kind, target: to, external: true };
+      if (CARRIED[kind]) {
+        carried.add(page.carried[to]);
+        return { id, type: kind, target: up + page.carried[to].name };
+      }
+      pictures.add(to);
+      return { id, type: kind, target: `${up}media/page${to + 1}.${page.media[to].ext}` };
+    });
+    const data = `${XML_DECL}${RELATIONSHIPS}${own.map(relXml).join('')}</Relationships>`;
+    entries.push({ name: `word/${name.replace(/[^/]*$/, (last) => `_rels/${last}.rels`)}`, data });
+  };
   for (const at of page.ids.keys()) {
     const { kind, xml, rels } = page.parts[at];
-    const name = `${kind}${at + 1}.xml`;
-    entries.push({ name: `word/${name}`, data: XML_DECL + xml, type: kind });
-    if (!rels.length) continue;
-    const own = rels.map(([id, type, to]) => {
-      if (type === 'hyperlink') return { id, type, target: to, external: true };
-      pictures.add(to);
-      return { id, type, target: `media/page${to + 1}.${page.media[to].ext}` };
-    });
-    entries.push({ name: `word/_rels/${name}.rels`, data: `${XML_DECL}${RELATIONSHIPS}${own.map(relXml).join('')}</Relationships>` });
+    add(`${kind}${at + 1}.xml`, `${WORDML}.${kind}+xml`, xml, rels);
   }
-  if (page.theme) entries.push({ name: 'word/theme/theme1.xml', data: XML_DECL + page.theme, type: 'theme' });
+  // Grows as the parts name others.
+  for (const part of carried) {
+    if (part.bytes) entries.push({ name: `word/${part.name}`, data: part.bytes, type: PACKAGES[part.name.split('.').pop()] });
+    else add(part.name, part.contentType, part.xml, part.rels, '../');
+  }
+  if (page.theme) entries.push({ name: 'word/theme/theme1.xml', data: XML_DECL + page.theme, type: 'application/vnd.openxmlformats-officedocument.theme+xml' });
   for (const n of pictures) entries.push({ name: `word/media/page${n + 1}.${page.media[n].ext}`, data: page.media[n].bytes });
   return entries;
 }
@@ -798,14 +817,14 @@ function contentTypes(pkg, commentParts, pageParts) {
   let x = `${XML_DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`;
   x += '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>';
   for (const [ext, type] of exts) x += `<Default Extension="${ext}" ContentType="${type}"/>`;
-  const W = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
+  const W = WORDML;
   x += `<Override PartName="/word/document.xml" ContentType="${W}.document.main+xml"/>`;
   x += `<Override PartName="/word/styles.xml" ContentType="${W}.styles+xml"/>`;
   x += `<Override PartName="/word/numbering.xml" ContentType="${W}.numbering+xml"/>`;
   x += `<Override PartName="/word/settings.xml" ContentType="${W}.settings+xml"/>`;
   for (const [name] of commentParts) x += `<Override PartName="/word/${name}.xml" ContentType="${W}.${name}+xml"/>`;
   for (const { name, type } of pageParts) {
-    if (type) x += `<Override PartName="/${name}" ContentType="${type === 'theme' ? 'application/vnd.openxmlformats-officedocument.theme' : `${W}.${type}`}+xml"/>`;
+    if (type) x += `<Override PartName="/${name}" ContentType="${type}"/>`;
   }
   x += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>';
   return `${x}</Types>`;
@@ -834,7 +853,7 @@ export function irToDocx(blocks, opts = {}) {
     { name: 'word/document.xml', data: documentXml(body, section) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
     { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page) },
-    { name: 'word/numbering.xml', data: numberingXml(pkg.orderedStarts) },
+    { name: 'word/numbering.xml', data: numberingXml(pkg) },
     { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}</w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
