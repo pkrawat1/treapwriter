@@ -281,6 +281,16 @@ describe('a pattern typed into the find bar', () => {
 
 describe('the pictures a Word file has to carry', () => {
   const image = (src) => ({ kind: P, inlines: [], image: { src, alt: 'a picture' } });
+
+  // An address is text in the document: cut short in a paste, or typed by a
+  // peer, it is no longer the picture it says it is.
+  for (const data of ['A', '====', 'AAAA=AAA', 'iVBORw0KGgo']) {
+    test(`one whose own data is damaged (${data}) is left out, and the rest is saved`, () => {
+      const ir = [image(`data:image/png;base64,${data}`), { kind: P, inlines: [{ text: 'after', marks: 0 }] }];
+      const file = irToDocx(ir);
+      assert.ok(new TextDecoder('latin1').decode(file).includes('word/document.xml'));
+    });
+  }
   const bytes = (n) => new Uint8Array(n).fill(7);
   const body = (chunks, { hang = false } = {}) => new ReadableStream({
     pull(controller) {
