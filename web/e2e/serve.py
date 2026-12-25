@@ -1,8 +1,9 @@
-"""Static server for the e2e run: http.server with a deeper listen queue.
+"""Static server for the e2e run: http.server with a deeper listen queue and
+connections that stay open.
 
-Chrome fetches the demo's ES modules over many parallel connections, which
-overflows http.server's default backlog of 5 on macOS and resets some of
-them, so a module fails to load at random.
+Chrome fetches the demo's ES modules over parallel connections, which can
+overflow http.server's default backlog of 5 on macOS and reset some of them,
+so a module fails to load at random.
 """
 import functools
 import http.server
@@ -22,6 +23,15 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    # http.server's own HTTP/1.0 takes a new connection for each of a page's
+    # 113 files. A socket filter, such as a VPN client installs, has to let
+    # each one through, which took up to 3 s on a busy Mac, so now and then a
+    # page did not load within Playwright's 30 s.
+    protocol_version = 'HTTP/1.1'
+    # The headers and the body are written apart, and on a connection that
+    # stays open the second would wait for the first to be acknowledged.
+    disable_nagle_algorithm = True
+
     def log_message(self, *args):
         pass
 
