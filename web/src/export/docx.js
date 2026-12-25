@@ -197,8 +197,9 @@ function runProps(run) {
   // Word takes the whole of a CSS list for the name of one font.
   const font = (m & MARK_CODE) ? 'Courier New' : a.font?.split(',')[0].replace(/["']/g, '').trim();
   if (font) x += `<w:rFonts w:ascii="${xmlEscape(font)}" w:hAnsi="${xmlEscape(font)}" w:cs="${xmlEscape(font)}"/>`;
-  if (m & MARK_BOLD) x += '<w:b/>';
-  if (m & MARK_ITALIC) x += '<w:i/>';
+  // Word goes by the second of each for letters of a right-to-left script.
+  if (m & MARK_BOLD) x += '<w:b/><w:bCs/>';
+  if (m & MARK_ITALIC) x += '<w:i/><w:iCs/>';
   if (m & MARK_STRIKE) x += '<w:strike/>';
   const color = cssColorToHex(a.color);
   if (color) x += `<w:color w:val="${color}"/>`;
@@ -613,7 +614,9 @@ function sectionStarts(blocks, page) {
 const pageRel = (pkg) => (kind, part) => pkg.rel(kind, `${kind}${part + 1}.xml`);
 
 function blocksXml(blocks, pkg, availTwips, sections = []) {
-  let out = '';
+  // Joined at the end: cutting the last block out of one long string to change
+  // it copies the whole of it.
+  const done = [];
   const starts = new Map(sections);
   let section = 0;
   const ordered = orderedNumbering(pkg);
@@ -631,7 +634,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       section = starts.get(i);
       availTwips = pkg.page.width(section) ?? TEXT_TWIPS;
     }
-    const from = out.length;
+    let out = '';
     const text = b.inlines?.map((r) => r.text).join('') ?? '';
     const changes = changesOf[i];
     const ofList = isListKind(b.kind) && !b.image;
@@ -661,9 +664,12 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       else if (was.kind === ORDERED && was !== b) wasId = wasOrdered.idFor(indentOf(was), wasNumbers[i]);
       else if (numId !== null) wasOrdered.follow(numId, indentOf(was), wasNumbers[i]);
     }
-    if (b.table) continue;
+    if (b.table) {
+      done.push(out);
+      continue;
+    }
     const { ins, del } = b.sug ?? {};
-    let para = out.slice(from);
+    let para = out;
     if (b.image) {
       for (const [op, value] of [['del', del], ['ins', ins]]) {
         const rev = value ? revision(pkg, value) : null;
@@ -679,9 +685,9 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       const was = paraProps(paraLook(former[i], wasId, pkg));
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
     }
-    out = out.slice(0, from) + ended(i, para);
+    done.push(ended(i, para));
   }
-  return out;
+  return done.join('');
 }
 
 // --- parts
