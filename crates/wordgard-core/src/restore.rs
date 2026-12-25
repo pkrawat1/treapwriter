@@ -213,7 +213,9 @@ impl Editor {
             return Vec::new();
         };
         self.past.paid(role);
-        let redone = (on_top && replayed == Replayed::Redo).then_some(role);
+        // Not what an undo of a peer, still to be seen to, has brought back.
+        let redo = replayed == Replayed::Redo && matches!(**role, Role::Redo(_));
+        let redone = (on_top && redo).then_some(role);
         let Some((now, then)) = self.differs(&before, redone) else {
             return Vec::new();
         };
@@ -241,7 +243,7 @@ impl Editor {
         // to come back with, and would be there twice then. One that an undo took
         // away would come back with a redo only, and be gone with every edit
         // undone. What a redo takes away, the entry on top gives back. But only
-        // what an edit that stands had deleted may go. The time before can also be
+        // what a redone edit had deleted may go. The time before can also be
         // one before the letter was typed, if peers have left nothing to undo of
         // the typing, and an undo of theirs may have brought it back since.
         let mut gone = missing(letters(&now.text), letters(&then.text));

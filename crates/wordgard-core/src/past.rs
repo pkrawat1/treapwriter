@@ -551,8 +551,8 @@ impl Past {
         content
     }
 
-    /// What the edits that stand with the undo or redo with `role` took out of
-    /// what is `[a, b)` now.
+    /// What was taken out of what is `[a, b)` now by the edits that take it again
+    /// with the redo with `role`.
     pub fn taken(&self, role: &Arc<Role>, own: &dyn Own, (mut a, mut b): (usize, usize)) -> Vec<u16> {
         let standing = self.standing(role, own);
         let mut taken = Vec::new();
@@ -568,7 +568,7 @@ impl Past {
             }
             (a, b) = (a.min(from), b.max(to) - e.new + old);
             // What only changed its look is in `old` as well.
-            if *e.role == Role::Edit && e.what != What::Look && self.stands_by_presses(e.id, &standing) {
+            if *e.role == Role::Edit && e.what != What::Look && self.takes_again(e.id, &standing) {
                 taken.extend(&e.old.text);
             }
         }
@@ -582,11 +582,23 @@ impl Past {
         changed.or_else(|| Some(self.events.iter().position(|e| e.id == id)? + self.gone))
     }
 
-    /// Whether an edit stands, going by the last press of its author that went over
-    /// it. That need not have been for the edit: a press passes by those before it
-    /// of which other people's undos and redos have left nothing.
-    fn stands_by_presses(&self, id: StepId, standing: &Standing) -> bool {
+    /// Whether what an edit took away is to go again with a redo. If its author
+    /// redid it, it is. If they never pressed anything, the text is there because
+    /// of somebody else's undo. That can have left nothing to undo of the edit, so
+    /// that nobody could bring the text back, and only its author knows.
+    fn takes_again(&self, id: StepId, standing: &Standing) -> bool {
+        match self.last_press(id, standing) {
+            Some(redone) => redone,
+            None => matches!(id, StepId::Own(_)) && !standing.settled(id),
+        }
+    }
+
+    /// Whether the last press of its author that went over an edit was a redo.
+    /// That need not have been for the edit: a press passes by those before it of
+    /// which other people's undos and redos have left nothing.
+    fn last_press(&self, id: StepId, standing: &Standing) -> Option<bool> {
         let author = |id: StepId| self.edits.get(&id).map(|e| e.0.map(|p| p.author));
+        let mut redone = None;
         // The place of the undo, if it is undone.
         let mut undone: Option<usize> = None;
         for t in &standing.toggles {
@@ -602,11 +614,11 @@ impl Past {
             };
             if of.covers(id) || author(first) == author(id) && passed() {
                 undone = undo.then(|| undone.unwrap_or(at));
+                redone = Some(!undo);
             }
         }
-        undone.is_none()
+        redone
     }
-
 
     fn standing<'a>(&'a self, latest: &'a Arc<Role>, own: &'a dyn Own) -> Standing<'a> {
         let mut toggles: Vec<Toggle> = Vec::new();

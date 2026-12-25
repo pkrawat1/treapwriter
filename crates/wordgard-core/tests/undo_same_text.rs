@@ -746,6 +746,59 @@ fn a_redo_of_later_typing_leaves_the_word_an_undo_brought_back() {
     assert_eq!(words(&room), 1, "{}", room.doc());
 }
 
+/// Somebody else had deleted the word as well, with its table, and brought it
+/// back. That leaves the peer nothing to undo of their delete, which only they
+/// know. If it still counted, nobody could bring the word back once it is gone.
+#[test]
+fn a_redo_leaves_a_word_whose_delete_has_nothing_left_to_undo() {
+    let mut room = Room::new(3, "bef\naft");
+    let e = &mut room.people[2];
+    let table = at(e, "aft") - 1;
+    e.insert_table(table, 1, 2, author(2), 1.0);
+    room.settle(&[]);
+    room.people[2].clear_history();
+    let t = room.tick();
+    assert!(room.people[2].table_insert_row(table, 0, true, author(2), t).is_some());
+    let cell = opens(&room.people[0], CELL)[0] + 2;
+    room.edit(0, cell, cell, "word");
+    room.settle(&[]);
+    room.delete(0, "b");
+    room.delete(2, "word");
+    room.sync(2);
+    let t = room.tick();
+    assert!(room.people[1].table_delete(table, author(1), t).is_some());
+    room.delete(2, "a");
+    room.settle(&[]);
+    for i in [0, 1, 2] {
+        room.undo(i);
+    }
+    assert_eq!(room.doc().matches("word").count(), 1, "{}", room.doc());
+    room.redo(0);
+    assert_eq!(room.doc().matches("word").count(), 1, "{}", room.doc());
+}
+
+/// Person 1 redoes something on another line, and hears of person 2's undo
+/// before it is sent.
+#[test]
+fn an_unsent_redo_leaves_what_a_peers_undo_brings_back() {
+    let mut room = Room::new(3, "abcd\nefgh\nijkl");
+    let e = at(&room.people[0], "e");
+    room.edit(0, e, e + 3, "x");
+    room.sync(0);
+    let end = room.people[1].len() - 1;
+    room.edit(1, end, end, "!");
+    room.sync(1);
+    room.undo_unsent(1);
+    room.sync(1);
+    room.delete(2, "gh");
+    room.sync(2);
+    room.undo_unsent(2);
+    room.people[1].redo();
+    room.sync(2);
+    room.settle(&[]);
+    assert_eq!(room.doc(), "(0:abcd)(0:xgh)(0:ijkl!)");
+}
+
 proptest! {
     /// In one paragraph there is always a place to go back to, so what is on
     /// the page follows from who has undone what: each undo puts back
