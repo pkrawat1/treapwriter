@@ -123,6 +123,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
         notify(ext ? t('export.cannotOpen', ext) : t('export.noType'));
         return false;
       }
+      const later = view()._forLater();
       let read;
       try {
         read = await importFileToIR(file, { uploadImage: uploaderOf(view()), authorId, comments: Boolean(commentsOf(view())) });
@@ -134,12 +135,17 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       }
       // The view can have been locked while the file was read.
       if (view().readOnly) return false;
-      if (!importIR(view(), read.ir, { replace, page: read.page })) {
+      let done = false;
+      later((left) => {
+        done = importIR(view(), read.ir, { replace, page: read.page });
+        if (!done) return;
+        if (commentsOf(view())) addComments(read.comments);
+        if (!left) view().focus();
+      });
+      if (!done) {
         notify(t('export.empty'));
         return false;
       }
-      if (commentsOf(view())) addComments(read.comments);
-      view().focus();
       // The pages of the file are those of a whole document.
       if (read.kept && !replace) read.skipped.set('margins', read.kept + (read.skipped.get('margins') ?? 0));
       const left = LEFT_OUT.filter(([what]) => read.skipped.has(what)).map(([what, phrase]) => t(phrase, read.skipped.get(what)));

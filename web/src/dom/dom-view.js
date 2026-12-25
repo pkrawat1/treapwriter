@@ -306,7 +306,7 @@ export class DomView {
   setSelection(anchor, head = anchor) {
     if (this._destroyed) return;
     this._select(anchor, head);
-    this._scrollSelectionIntoView();
+    if (!this._leftAlone) this._scrollSelectionIntoView();
     this.onSelectionChange(this.getSelection());
   }
 
@@ -316,7 +316,7 @@ export class DomView {
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this.stickyMarks = null;
-    this._restoreSelection(true);
+    this._restoreSelection(!this._leftAlone);
   }
 
   setCaret(pos) {
@@ -975,13 +975,14 @@ export class DomView {
 
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
-  // field by then, and the caret would take the keyboard away from there.
+  // field by then, and the caret would take the keyboard away from there. The
+  // edit is told whether they have.
   _forLater() {
     const was = activeBy(this.root);
     return (edit) => {
       this._leftAlone = !this.hasFocus() && activeBy(this.root) !== was;
       try {
-        edit();
+        edit(this._leftAlone);
       } finally {
         this._leftAlone = false;
       }

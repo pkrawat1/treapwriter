@@ -677,7 +677,7 @@ export class Suggestions {
       this.view?.focus();
     });
     // A peer who types on in it must not take the keyboard off its buttons.
-    const at = card?.el.contains(activeBy(card.el)) ? [...card.el.querySelectorAll('button')].indexOf(doc.activeElement) : -1;
+    const at = card?.el.contains(activeBy(card.el)) ? [...card.el.querySelectorAll('button')].indexOf(activeBy(card.el)) : -1;
     card?.el.replaceWith?.(root);
     root.querySelectorAll('button')[at]?.focus();
     card = { el: root, sig };

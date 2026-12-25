@@ -180,6 +180,9 @@ export class FindBar {
       view.highlights.define(HIGHLIGHTS, { screen: true }),
       addHook(view, 'onChange', () => this._onDocChange()),
       addHook(view, 'onRender', () => this._paint()),
+      // Whoever goes back to the text while a long document is searched is not
+      // taken from it to the match that turns up.
+      addHook(view, 'onFocus', () => this._dropReveal()),
     ];
     this._remove = view.use({
       name: 'find',
@@ -379,6 +382,10 @@ export class FindBar {
     clearTimeout(this._timer);
     this._run?.cancel();
     this._run = null;
+    this._dropReveal();
+  }
+
+  _dropReveal() {
     this._revealToken++;
     this._unrevealed = false;
   }

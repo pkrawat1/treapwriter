@@ -469,5 +469,26 @@ def word_count_of_the_ten_megabyte_document_and_typing_stays_fast(ed):
     return {'words': words, 'keystroke_ms_p95': round(p95, 3)}
 
 
+@test(backends=['wasm'])
+def matches_found_late_do_not_scroll_a_writer_away(ed):
+    load_big(ed)
+    # A word that is only at the end, so that showing it scrolls far.
+    ed.js("wg.editor.applyEdit(wg.editor.len(), wg.editor.len(), ' zyzzyva', 1, 0, 0); wg.view._sync()")
+    open_find(ed, 'e')
+    wait_big_search(ed, 'e')
+    ed.js("wg.view.scroller.scrollTop = 0")
+    # Whoever goes back to the text before the search is through and writes on
+    # has the search run anew for what was written.
+    ed.page.fill(INPUT, 'zyzzyva')
+    ed.js("wg.view.focus(); wg.view.setCaret(3)")
+    ed.type('ab')
+    ed.page.wait_for_function("wg.find.res?.query === 'zyzzyva' && !wg.find._run && !wg.find._stale", timeout=30000)
+    ed.page.wait_for_timeout(400)
+    eq(ed.js("[wg.view.scroller.scrollTop < 200, wg.view.hasFocus(), wg.find.res.starts.length]"), [True, True, 1])
+    # The arrows of the bar go there all the same.
+    ed.page.click('.wg-find-next')
+    ed.page.wait_for_function("wg.view.scroller.scrollTop > 10000")
+
+
 if __name__ == '__main__':
     run()

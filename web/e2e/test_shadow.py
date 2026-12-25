@@ -312,13 +312,14 @@ def the_table_menu_and_the_borders_work(ed, mode):
 def a_suggestion_is_judged_from_its_card(ed, mode):
     shadow(ed, mode, options="mode: 'suggest'")
     select(ed, 0, 5, 5)
-    ed.type('!')
+    ed.type('!!')
     ed.page.wait_for_function("$('.wg-sug-card')")
+    ed.js("$('.wg-sug-reject').focus()")
+    # A peer types in the middle of it: the card is built anew under the keyboard.
+    ed.js("wg.view.applyUntracked((e) => { const at = wg.view.leaves[0].start + 6; e.applyEdit(at, at, 'AB', 2, 0, -1); })")
+    ed.page.wait_for_function("$('.wg-sug-what').textContent.includes('!AB!')")
+    eq(ed.js("focused()?.className"), 'wg-sug-reject')
     ed.js("$('.wg-sug-accept').focus()")
-    # A peer adds to the text: the card is built anew under the keyboard.
-    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[1].start, wg.view.leaves[1].start, 'AB', 2, 0, -1))")
-    ed.page.wait_for_timeout(100)
-    eq(ed.js("focused()?.className"), 'wg-sug-accept')
     ed.press('Enter')
     eq(ed.js("Boolean($('.wg-sug-card'))"), False)
     ed.page.mouse.click(*on_text(ed, 1, 2))
