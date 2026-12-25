@@ -864,7 +864,10 @@ export class DomView {
     if (leaf === this.leaves[this.leaves.length - 1] && y > r.bottom) return end;
     const cx = Math.max(r.left + 1, Math.min(r.right - 1, x));
     const cy = Math.max(r.top + 1, Math.min(r.bottom - 1, y));
-    const at = this.doc.caretPositionFromPoint?.(cx, cy);
+    // In a shadow root the browser answers with the element that holds the
+    // root, unless it is told that it may look inside.
+    const home = this.root.getRootNode();
+    const at = this.doc.caretPositionFromPoint?.(cx, cy, home.host ? { shadowRoots: [home] } : undefined);
     const range = at ? null : this.doc.caretRangeFromPoint?.(cx, cy);
     const node = at?.offsetNode ?? range?.startContainer;
     if (!node || !leaf.el.contains(node)) return y > r.bottom ? end : leaf.start;

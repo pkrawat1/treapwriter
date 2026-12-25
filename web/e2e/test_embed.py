@@ -542,7 +542,7 @@ def print_is_dark_on_white_on_a_dark_page(ed):
 
 
 @test
-def in_a_shadow_root_the_caret_follows_its_text_when_the_line_changes_under_it(ed):
+def a_shadow_root_keeps_the_caret_on_its_text_and_a_drop_under_the_pointer(ed):
     """A page that keeps the editor in a shadow root, as a web component does,
     has that component as its active element and never the text itself."""
     open_page(ed)
@@ -566,6 +566,20 @@ def in_a_shadow_root_the_caret_follows_its_text_when_the_line_changes_under_it(e
     ed.press('ArrowRight')
     ed.type('X')
     eq(ed.js('wg.view.leaves[1].text'), 'ABsecoXnd line')
+    # What is dropped goes in under the pointer, which the browser only finds
+    # in a shadow root when told to look there.
+    ed.js("""(() => {
+      const t = wg.view.leaves[0].el.firstChild;
+      const r = document.createRange();
+      r.setStart(t, 5); r.setEnd(t, 6);
+      const b = r.getBoundingClientRect();
+      const dt = new DataTransfer();
+      dt.setData('text/plain', ' dear');
+      for (const type of ['dragover', 'drop']) {
+        wg.view.leaves[0].el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: b.left + 1, clientY: b.top + b.height / 2, bubbles: true, cancelable: true, composed: true }));
+      }
+    })()""")
+    eq(ed.js('wg.view.leaves[0].text'), 'Hello dear world')
     ed.js('wg.destroy()')
 
 
