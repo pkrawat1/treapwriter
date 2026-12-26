@@ -70,9 +70,22 @@ export class TableToolbar {
       e.preventDefault();
       this.el.scrollBy({ left: getComputedStyle(this.el).direction === 'rtl' ? -e.deltaY : e.deltaY });
     }, { signal: this.signal, passive: false });
+    this.el.addEventListener('keydown', (e) => this._onKeyDown(e), { signal: this.signal });
     this.menu = new TableMenu(this);
     this.resizer = new ColumnResizer(this);
     this.attach(view);
+  }
+
+  // As in the toolbar: the arrow keys move between the buttons, and Escape
+  // goes back to the text.
+  _onKeyDown(e) {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (e.key === 'Escape') this.view?.focus();
+    else if (by) {
+      const list = [...this.buttons.values()].filter((b) => !b.hidden && !b.disabled);
+      list[(list.indexOf(e.target) + by + list.length) % list.length]?.focus();
+    } else return;
+    e.preventDefault();
   }
 
   attach(view) {
