@@ -403,6 +403,8 @@ export class FormatToolbar {
     const avail = this.host.clientWidth;
     if (!avail || this._abort.signal.aborted) return;
     const open = !menu.hidden;
+    const held = this._active();
+    const palette = this.openPalette;
     this.host.insertBefore(wrap, null);
     for (const g of this.groups) this.host.insertBefore(g, wrap);
     wrap.hidden = true;
@@ -424,14 +426,14 @@ export class FormatToolbar {
     }
     for (const g of this.groups) if (out.has(g)) menu.appendChild(g);
     this.overflowCount = out.size;
-    if (!this.overflowCount) {
-      wrap.hidden = true;
-      this._toggleMore(false);
-    } else if (open) {
-      this._placeMore();
-    } else {
-      this._toggleMore(false);
-    }
+    wrap.hidden = !this.overflowCount;
+    // What is in use stays open and keeps the focus, in the row or in the menu.
+    const used = menu.contains(held) || menu.contains(palette?.wrap ?? null);
+    menu.hidden = !this.overflowCount || !(open || used);
+    this.more.btn.setAttribute('aria-expanded', String(!menu.hidden));
+    if (!menu.hidden) this._placeMore();
+    if (palette) this._placePalette();
+    if (this.host.contains(held) && this._active() !== held) held.focus({ preventScroll: true });
   }
 
   // Font and size: '' is the document default and removes the mark. A

@@ -387,5 +387,30 @@ def a_column_border_is_dragged_on_in_a_table_that_was_drawn_anew(ed):
     assert all(abs(a - b) <= 1 for a, b in zip(widths(ed), shown)), (widths(ed), shown)
 
 
+# --- the window gets narrow
+
+@test
+def a_palette_stays_open_when_the_toolbar_folds(ed):
+    begin(ed)
+    do(ed, "T.select('gamma')")
+    ed.page.focus('[data-cmd=color]')
+    ed.press('Enter')
+    ed.press('ArrowDown')
+    was = ed.js('document.activeElement.dataset.value')
+    ed.page.set_viewport_size({'width': 700, 'height': 800})
+    settle(ed)
+    eq(ed.js('document.activeElement.dataset.value'), was)
+    ed.press('Enter')
+    settle(ed)
+    eq(ed.js("Boolean(document.querySelector('#editor [style*=color]'))"), True)
+    do(ed, "T.select('delta')")
+    ed.page.set_viewport_size({'width': 1300, 'height': 800})
+    settle(ed)
+    ed.page.focus('[data-cmd=bold]')
+    ed.page.set_viewport_size({'width': 420, 'height': 800})
+    settle(ed)
+    eq(ed.js('document.activeElement.dataset.cmd'), 'bold')
+
+
 if __name__ == '__main__':
     run()
