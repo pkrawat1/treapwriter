@@ -88,7 +88,7 @@ export class TableMenu {
     } else {
       // Whoever types on in the text is done with a menu the mouse opened, and
       // it would cover what they write.
-      if (at < 0 && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) this.close();
+      if (at < 0 && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace')) this.close();
       return;
     }
     e.preventDefault();
