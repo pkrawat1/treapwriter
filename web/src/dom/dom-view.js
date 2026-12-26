@@ -48,8 +48,7 @@ const BLOCK_ENDS = /[\n\uFDD0\uFDD1]/;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
-// A focus this soon after a press on the text came from that press, and a
-// selection that goes this soon after a click went because of the click.
+// A focus this soon after a press on the text came from that press.
 const PRESS_FOCUS_MS = 500;
 // Scroll events further apart than this are not of one movement.
 const SCROLL_GAP_MS = 100;
@@ -904,7 +903,15 @@ export class DomView {
     for (const type of ['pointerup', 'pointercancel', 'mouseup']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
-      this._click = { x: e.clientX, y: e.clientY, at: performance.now() };
+      if (this._readOnly) {
+        const click = (this._click = { x: e.clientX, y: e.clientY });
+        // The browser has done its part by then.
+        setTimeout(() => {
+          if (this._click !== click || this._destroyed) return;
+          this._onSelectionChange();
+          this._click = null;
+        });
+      }
       linkClick(this, e);
     });
     on(this.doc, 'selectionchange', this._onSelectionChange);
@@ -2143,7 +2150,7 @@ export class DomView {
   _collapseToClick() {
     const click = this._click;
     this._click = null;
-    if (!this._readOnly || !click || performance.now() - click.at > PRESS_FOCUS_MS) return;
+    if (!this._readOnly || !click) return;
     const pos = this._posNear(click.x, click.y);
     const at = pos === null ? null : this.posToDom(pos);
     if (at) this.doc.getSelection().collapse(at.node, at.offset);

@@ -81,5 +81,19 @@ def a_click_into_the_text_from_a_field_puts_the_caret_where_it_was_made(ed):
     eq(ed.leaf('Numb')['text'][:9], 'NumbXered')
 
 
+@test
+def a_click_in_a_read_only_selection_ends_it_on_a_busy_page_too(ed):
+    ed.open()
+    r = ed.leaf('This page')
+    ed.select(r['start'], r['start'] + 30)
+    ed.js('wg.view.setReadOnly(true)')
+    ed.js(f'void ({STALL})')
+    ed.js("document.addEventListener('click', () => stall(700))")
+    ed.page.mouse.click(*point(ed, 'This page', 9))
+    ed.page.wait_for_timeout(50)
+    eq(ed.sel(), {'anchor': r['start'] + 9, 'head': r['start'] + 9})
+    eq(ed.js(COPY), '')
+
+
 if __name__ == '__main__':
     run()
