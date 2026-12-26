@@ -30,13 +30,14 @@ export function spanRoom() {
 }
 
 // Whether `grid` is hardly a table: one row of ten thousand cells over as many
-// rows of one takes a hundred million, and no page anybody reads has that.
+// rows of one takes a hundred million, and no page anybody reads has that. A row
+// can also start a thousand columns in, so its length says little.
 export function mostlyHoles(grid) {
   let cols = 0;
   let cells = 0;
   for (const row of grid) {
     cols = Math.max(cols, row.length);
-    cells += row.length;
+    row.forEach(() => cells++);
   }
   return grid.length * cols > MAX_SPANNED && cells * 10 < grid.length * cols;
 }

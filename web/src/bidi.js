@@ -15,6 +15,8 @@ import { snapOffSurrogate } from './utf16.js';
 // enough to detect "this line is RTL" without a full bidi-class table.
 const RTL_RANGE = /[֑-߿יִ-﷽ﹰ-ﻼ]/;
 
+export const hasRTLText = (text) => RTL_RANGE.test(text);
+
 // Direction is decided by the first strong (RTL or Latin/other-letter) char in
 // the line, matching the same "first strong char wins" rule browsers use for
 // unicode-bidi: plaintext — good enough for a demo editor's single-line runs.

@@ -32,6 +32,7 @@ import { ImageUploads } from './image-upload.js';
 import { WholeAtoms } from './whole-atoms.js';
 import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
+import { t } from './phrases.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
@@ -1426,24 +1427,26 @@ export class DomView {
     const asPlain = plain || pastesAsPlain(this.index, pos);
     let ir;
     let files = [];
+    let lostPictures = 0;
     try {
       ir = asPlain ? null : this.cutComments.read(dt?.getData('text/html'), this.editor, pos, this._suggesting ? pos : to);
-      if (!ir) ({ ir, files } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
+      if (!ir) ({ ir, files, lostPictures } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
     } catch (err) {
       // The browser's own paste is already prevented, so a parser bug must
       // not also lose the text.
       console.error('Paste: could not read the HTML, using the plain text', err);
       ir = plainTextToIR(dt?.getData('text/plain') || fallbackText);
     }
-    return { ir: this._transformPasted(ir), files, asPlain };
+    return { ir: this._transformPasted(ir), files, lostPictures, asPlain };
   }
 
   // `e` is the event the data came with. A drop has asked the plugins before
   // it gets here.
   _insertDataTransfer(dt, from, to, fallbackText, plain = false, e = null) {
-    const { ir, files, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
+    const { ir, files, lostPictures, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
     if (e && e.inputType !== 'insertFromDrop' && this._offer('handlePaste', e, ir)) return;
     if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
+    this._rejectLost(lostPictures);
     if (files.length) {
       this.cells.beforePaste();
       this._insertImageFiles(files);
@@ -1485,6 +1488,12 @@ export class DomView {
   _rejectFiles(rejected) {
     if (!rejected.length) return;
     this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
+  }
+
+  // Pictures that came as an address only the program they are from can read.
+  // They have no name anyone gave them.
+  _rejectLost(n) {
+    if (n) this._rejectFiles([{ name: t('image.inPaste', n), reason: 'read' }]);
   }
 
   // Images are read asynchronously, so they go in at the selection as it
@@ -1542,6 +1551,7 @@ export class DomView {
     const ir = this.dragging?.ir ?? read?.ir ?? [];
     if (this._offer('handleDrop', e, ir, pos)) return;
     if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
+    this._rejectLost(read?.lostPictures);
     if (!files.length && !ir.length) return;
     this.root.focus({ preventScroll: true });
     this.setSelection(pos);

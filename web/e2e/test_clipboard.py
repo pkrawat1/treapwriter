@@ -429,6 +429,27 @@ def oversized_image_is_refused_and_reported(ed):
 
 
 @test
+def pictures_that_word_left_on_its_own_disk_are_reported(ed):
+    ed.open()
+    end_paragraph(ed)
+    ed.js("""() => {
+      const paste = (html) => {
+        const dt = new DataTransfer();
+        dt.setData('text/html', html);
+        document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      };
+      window.__rejected = [];
+      document.getElementById('editor').addEventListener('wg-paste-rejected', (e) => { window.__rejected.push(e.detail.rejected); });
+      paste('<p>no picture</p>');
+      const img = (n) => `<img width=60 height=60 src="file:///C:/Temp/clip_image00${n}.png">`;
+      paste(`<p class=MsoNormal>Beside ${img(1)}the text${img(2)}</p>`);
+    }""")
+    assert any('Beside' in t for t in ed.texts())
+    eq(ed.js('window.__rejected'), [[{'name': 'Images in the pasted text (2)', 'reason': 'read'}]])
+    assert ed.js("[...document.querySelectorAll('[role=status]')].some((e) => !e.hidden && e.textContent === 'Images in the pasted text (2) could not be read.')")
+
+
+@test
 def dropped_image_file_lands_where_dropped(ed):
     ed.open()
     ed.js("""(a) => {

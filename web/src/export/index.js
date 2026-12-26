@@ -28,6 +28,7 @@ function fileStem(title) {
 
 // What docxToIR counts, in the order the notice names it.
 const LEFT_OUT = [
+  ['damaged', 'docx.damaged'],
   ['textBoxes', 'docx.textBoxes'],
   ['drawings', 'docx.drawings'],
   ['images', 'docx.images'],
@@ -40,6 +41,10 @@ const LEFT_OUT = [
   ['embedded', 'docx.embedded'],
   ['symbols', 'docx.symbols'],
   ['nestedTables', 'docx.nestedTables'],
+  ['holedTables', 'docx.holedTables'],
+  ['headingNumbers', 'docx.headingNumbers'],
+  ['listNumbers', 'docx.listNumbers'],
+  ['caps', 'docx.caps'],
   ['fields', 'docx.fields'],
   ['changes', 'docx.changes'],
 ];

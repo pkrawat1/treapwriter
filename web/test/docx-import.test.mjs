@@ -7,6 +7,8 @@ import { docxToIR } from '../src/export/docx-import.js';
 import { irToDocx } from '../src/export/docx.js';
 import { readComments } from '../src/export/docx-comments.js';
 import { parseXml } from '../src/export/docx-xml.js';
+import { importFileToIR } from '../src/export/doc-io.js';
+import { parseHtml } from './html-parse.mjs';
 import { suggestionValid } from '../src/format-attrs.js';
 
 const P = 0, BULLET = 9, ORDERED = 10, TASK = 14;
@@ -159,7 +161,7 @@ describe('what an ordinary Word file has', () => {
 
   test('bold and italics are written for right-to-left letters as well', async () => {
     const xml = new TextDecoder().decode(unzipStore(irToDocx([{ kind: P, inlines: [{ text: '\u05e9', marks: BOLD | ITALIC }] }])).get('word/document.xml'));
-    assert.match(xml, /<w:rPr><w:b\/><w:bCs\/><w:i\/><w:iCs\/><\/w:rPr>/);
+    assert.match(xml, /<w:rPr><w:b\/><w:bCs\/><w:i\/><w:iCs\/><w:rtl\/><\/w:rPr>/);
   });
 
   test('a left-to-right paragraph that starts with a Hebrew word stays one, saved and opened again', async () => {
@@ -204,9 +206,141 @@ describe('lists in a Word file', () => {
     });
     assert.deepEqual(ir.map((b) => b.attrs?.start ?? null), [null, '3', null, '3', '1', null, null, null, '2', null, null]);
   });
+
+  const text = (s) => `<w:lvlText w:val="${s}"/>`;
+  const headings = [1, 2, 3].map((n) => `<w:style w:type="paragraph" w:styleId="h${n}"><w:name w:val="heading ${n}"/><w:pPr><w:numPr><w:ilvl w:val="${n - 1}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>`).join('');
+
+  test('the number of a heading stays as text in front of it, and the notice says so', async () => {
+    const { ir, skipped } = await docxToIR(docxOf(
+      [1, 2, 2, 3, 1, 3].map((n) => p(r('x'), styled(`h${n}`))).join('') + p(r('none'), styled('h1') + inList(0)) + p('', styled('h2')),
+      { styles: headings, numbering: abstract(1, level(0, text('Article %1:'), 'upperRoman') + level(1, text('%1.%2')) + level(2, `<w:isLgl/>${text('%1.%2.%3')}`)) + num(1) },
+    ));
+    assert.deepEqual(ir.map((b) => [b.kind, words(b)]), [
+      [1, 'Article I: x'], [2, 'I.1 x'], [2, 'I.2 x'], [3, '1.2.1 x'], [1, 'Article II: x'], [3, '2.1.1 x'], [1, 'none'], [2, ''],
+    ]);
+    assert.deepEqual([...skipped], [['headingNumbers', 6]]);
+    assert.deepEqual((await docxToIR(irToDocx(ir))).ir, ir, 'and stays what it is when saved and opened again');
+  });
+
+  test('items numbered in another way than here are counted, and those that look the same are not', async () => {
+    const same = [level(0, text('%1.')), level(1, text('%2.'), 'lowerLetter'), level(2, text('%3.'), 'lowerRoman')];
+    const read = async (levels, items) => {
+      const { ir, skipped } = await docxToIR(docxOf(items.map((n) => p(r('x'), inList(1, n))).join(''), { numbering: abstract(1, levels.join('')) + num(1) }));
+      return [ir.map((b) => b.kind), [...skipped]];
+    };
+    assert.deepEqual(await read(same, [0, 1, 2, 2, 0]), [[ORDERED, ORDERED, ORDERED, ORDERED, ORDERED], []]);
+    assert.deepEqual(await read([level(0), level(1, '', 'lowerLetter')], [0, 1]), [[ORDERED, ORDERED], []], 'a level that does not say how it looks');
+    assert.deepEqual(await read([level(0, text('%1.'), 'upperLetter'), level(1, text('%1.%2')), same[2]], [0, 1, 1, 2]), [[ORDERED, ORDERED, ORDERED, ORDERED], [['listNumbers', 3]]]);
+    assert.deepEqual(await read([level(0, text('(%1)'))], [0]), [[ORDERED], [['listNumbers', 1]]]);
+    assert.deepEqual(await read([level(0, text(''))], [0]), [[P], []], 'Word shows no number here');
+  });
+
+  test('a number of a thousand million in Roman numerals or letters is no work', async () => {
+    const lvl = (format) => `<w:lvl w:ilvl="0"><w:start w:val="999999999999"/><w:numFmt w:val="${format}"/>${text('%1')}</w:lvl>`;
+    for (const format of ['upperRoman', 'lowerLetter', 'decimalZero']) {
+      const ir = await read(p(r('x'), styled('h1')), { styles: headings, numbering: abstract(1, lvl(format)) + num(1) });
+      assert.ok(words(ir[0]).length < 40);
+    }
+  });
+});
+
+test('text in all caps or small caps is counted where its capitals are lost', async () => {
+  const caps = '<w:caps/>', small = '<w:smallCaps/>';
+  const { ir, skipped } = await docxToIR(docxOf(
+    p(r('Terms ', caps) + r('and', `<w:b/>${caps}`) + r(' plain') + r('Seller', small)) + p(r('Named', '<w:rStyle w:val="C"/>') + r('off', '<w:rStyle w:val="C"/><w:caps w:val="0"/>'))
+      + p(r('ALREADY 12', caps) + r('hidden', `<w:vanish/>${caps}`)),
+    { styles: '<w:style w:type="character" w:styleId="C"><w:name w:val="C"/><w:rPr><w:caps/></w:rPr></w:style>' },
+  ));
+  assert.deepEqual(ir.map(words), ['Terms and plainSeller', 'Namedoff', 'ALREADY 12'], 'the letters stay as they were typed');
+  assert.deepEqual([...skipped], [['caps', 3]]);
+});
+
+describe('right-to-left text in a saved Word file', () => {
+  const SHALOM = '\u05e9\u05dc\u05d5\u05dd', SALAM = '\u0633\u0644\u0627\u0645';
+  const xmlOf = (ir, part = 'word/document.xml') => new TextDecoder().decode(unzipStore(irToDocx(ir)).get(part));
+  // Each run as its text, in angle brackets where it is a right-to-left one.
+  const runs = (...ir) => [...xmlOf(ir).matchAll(/<w:r>(?:<w:rPr>(.*?)<\/w:rPr>)?<w:t [^>]*>(.*?)<\/w:t>/g)].map(([, rPr = '', t]) => (rPr.includes('<w:rtl/>') ? `<${t}>` : t));
+  const para = (text, attrs) => ({ kind: P, inlines: [{ text, marks: 0 }], ...(attrs && { attrs }) });
+
+  test('letters of such a script are marked, with the signs and numbers that belong to them', () => {
+    assert.deepEqual(runs(para(`${SHALOM}, ${SHALOM} 12.`)), [`<${SHALOM}, ${SHALOM} 12.>`]);
+    assert.deepEqual(runs(para(`${SALAM} (Word 97) ${SALAM}!`)), [`<${SALAM} (>`, 'Word 97', `<) ${SALAM}!>`]);
+    assert.deepEqual(runs(para(`He said ${SHALOM}, ${SHALOM}. Bye`)), ['He said ', `<${SHALOM}, ${SHALOM}>`, '. Bye']);
+    assert.deepEqual(runs(para('plain, 12.')), ['plain, 12.']);
+    assert.deepEqual(runs(para('12.', { dir: 'rtl' })), ['<12.>']);
+  });
+
+  test('a sign takes the direction of the text around it, whatever its own format', () => {
+    const at = (text, marks = 0) => ({ text, marks });
+    assert.deepEqual(runs({ kind: P, attrs: { dir: 'ltr' }, inlines: [at(SHALOM), at(' - ', BOLD), at(SHALOM), at(' a')] }), [`<${SHALOM}>`, '< - >', `<${SHALOM}>`, ' a']);
+  });
+
+  test('w:rtl comes last in the properties, and the styles are bold and italic for these letters too', () => {
+    const file = [{ kind: P, inlines: [{ text: SHALOM, marks: BOLD | 32, attrs: { highlight: '#ffff00' } }] }];
+    assert.match(xmlOf(file), /<w:b\/><w:bCs\/>.*<w:rtl\/><\/w:rPr>/);
+    const styles = xmlOf(file, 'word/styles.xml');
+    for (const id of ['Title', 'Heading1', 'Heading6']) assert.match(styles, new RegExp(`w:styleId="${id}".*?<w:b/><w:bCs/>`));
+    assert.match(styles, /w:styleId="Quote".*?<w:i\/><w:iCs\/>/);
+  });
+
+  test('it opens again as it was, formats, links and suggestions included', async () => {
+    const ins = 'abc:1:k';
+    const ir = [
+      para(`${SHALOM} Word 97, ${SHALOM}!`, { dir: 'rtl' }),
+      { kind: P, inlines: [{ text: `a ${SHALOM} 1`, marks: BOLD | ITALIC, attrs: { font: 'David', size: '20pt' } }, { text: `${SALAM} b`, marks: 0, attrs: { link: 'https://example.com/' } }] },
+      { kind: TASK, attrs: { dir: 'rtl' }, inlines: [{ text: SHALOM, marks: 0 }] },
+    ];
+    assert.deepEqual((await docxToIR(irToDocx(ir))).ir, ir);
+    const suggested = [{ kind: P, inlines: [{ text: `${SHALOM} one `, marks: 0 }, { text: `two ${SALAM} three`, marks: 0, attrs: { ins } }] }];
+    const back = (await docxToIR(irToDocx(suggested), { authorId: () => 1 })).ir;
+    assert.deepEqual(back[0].inlines.map((x) => x.text), suggested[0].inlines.map((x) => x.text));
+    assert.equal(new Set(back[0].inlines.map((x) => x.attrs?.ins).filter(Boolean)).size, 1, 'one suggestion stays one');
+  });
+});
+
+test('highlighted text in Courier New is no code when it is opened again, and code is', async () => {
+  const run = (text, marks, attrs) => ({ text, marks, ...(attrs && { attrs }) });
+  const CODE = 8, link = 'https://example.com/';
+  const ir = [{ kind: P, inlines: [
+    run('typed', 0, { highlight: '#ffff00', font: 'Courier New' }), run('grey', 0, { highlight: '#f2f2f2', font: 'Courier New' }),
+    run('code', CODE), run('marked', CODE, { highlight: '#ffff00' }), run('linked', CODE, { link }), run('link', 0, { link }),
+  ] }];
+  const file = irToDocx(ir);
+  assert.deepEqual((await docxToIR(file)).ir, ir);
+  // A file saved before code had a style of its own.
+  const old = zipStore([...unzipStore(file)].map(([name, data]) => ({ name, data: /document|styles/.test(name) ? new TextDecoder().decode(data).replace(/InlineCode(Link)?/g, 'Gone') : data })));
+  assert.deepEqual((await docxToIR(old)).ir[0].inlines.map((x) => Boolean(x.marks & CODE)), [true, true, true, true, false]);
 });
 
 describe('a file that is broken, or made to do harm', () => {
+  test('styles, lists or links that cannot be read do not keep the text from opening', async () => {
+    const good = { styles: '<w:style w:type="paragraph" w:styleId="h1"><w:name w:val="heading 1"/></w:style>', numbering: '<w:num w:numId="1"/>' };
+    for (const part of ['styles', 'numbering']) {
+      const { ir, skipped } = await docxToIR(docxOf(p(r('text'), styled('h1')) + p(r('item'), inList(1)), { ...good, [part]: '<w:broken' }));
+      assert.deepEqual([ir.map(words), [...skipped]], [['text', 'item'], [['damaged', 1]]]);
+    }
+    const page = docxOf(`${p(r('text'))}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>`, {
+      styles: '<w:broken', parts: { header: ['header1.xml', `<w:hdr ${NS}>${p(r('H'), styled('h1'))}</w:hdr>`] },
+    });
+    assert.deepEqual((await docxToIR(page)).ir.map(words), ['text']);
+    const all = [...unzipStore(docxOf(p(r('text')), good))].map(([name, data]) => ({ name, data: name.endsWith('.rels') ? '<Relationships' : data }));
+    const { ir, skipped } = await docxToIR(zipStore(all));
+    assert.deepEqual([ir.map(words), [...skipped]], [['text'], [['damaged', 1]]]);
+  });
+
+  test('a table that is nearly all holes comes in as its text', async () => {
+    const n = 6000;
+    const tc = (s) => `<w:tc>${p(r(s))}</w:tc>`;
+    const rows = (before) => `<w:tr>${tc('a').repeat(before ? 1 : n)}</w:tr>${`<w:tr>${before}${tc('b')}</w:tr>`.repeat(n)}`;
+    for (const before of ['', '<w:trPr><w:gridBefore w:val="1000"/></w:trPr>']) {
+      const file = docxOf(`<w:tbl>${rows(before)}</w:tbl>`);
+      const { ir, skipped } = await docxToIR(file);
+      assert.ok(ir.every((b) => !b.table));
+      assert.equal(ir.map(words).join(''), 'a'.repeat(before ? 1 : n) + 'b'.repeat(n));
+      assert.deepEqual([...skipped], [['holedTables', 1]]);
+    }
+  });
+
   test('settings or a theme that cannot be read do not keep the text from opening', async () => {
     const header = `<w:hdr ${NS}><w:p><w:r><w:rPr><w:color w:themeColor="accent1"/></w:rPr><w:t>H</w:t></w:r></w:p></w:hdr>`;
     const { ir, kept } = await docxToIR(docxOf(`${p(r('text'))}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr>`, {
@@ -240,6 +374,12 @@ describe('a file that is broken, or made to do harm', () => {
     assert.deepEqual(read(Array.from({ length: 12000 }, (_, i) => [i, i - 1])), [12000]);
     assert.ok(performance.now() - since < 3000);
   });
+});
+
+test('pictures of a web page or a Markdown file that lie beside it are counted', async () => {
+  const skipped = async (name, text) => [...(await importFileToIR(new File([text], name), { parse: parseHtml })).skipped];
+  assert.deepEqual(await skipped('a.html', '<p>a<img src="a_files/one.png"><img src="https://a.example/two.png"></p>'), [['linked', 1]]);
+  assert.deepEqual(await skipped('a.md', 'text\n\n![one](one.png)\n'), [['linked', 1]]);
 });
 
 test('a name with a dollar sign in it breaks no file', async () => {

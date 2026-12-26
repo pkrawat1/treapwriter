@@ -19,6 +19,7 @@ import { suggestionValid } from '../format-attrs.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
 import { commentIds } from '../dom/comments-core.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
+import { directedRuns } from './docx-rtl.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
 import { CARRIED, PACKAGES } from './docx-carry.js';
 import { documentTitle } from './html.js';
@@ -190,10 +191,15 @@ class Package {
 
 // --- runs
 
-function runProps(run) {
+// Code has a style of its own, so that the importer can tell it from other text
+// in Courier New. A run has one style, hence another for code that is a link.
+export const INLINE_CODE = 'InlineCode';
+
+function runProps(run, link) {
   const m = run.marks | 0;
   const a = run.attrs ?? {};
-  let x = '';
+  const style = (m & MARK_CODE) ? `${INLINE_CODE}${link ? 'Link' : ''}` : link ? 'Hyperlink' : null;
+  let x = style ? `<w:rStyle w:val="${style}"/>` : '';
   // Word takes the whole of a CSS list for the name of one font.
   const font = (m & MARK_CODE) ? 'Courier New' : a.font?.split(',')[0].replace(/["']/g, '').trim();
   if (font) x += `<w:rFonts w:ascii="${xmlEscape(font)}" w:hAnsi="${xmlEscape(font)}" w:cs="${xmlEscape(font)}"/>`;
@@ -211,6 +217,7 @@ function runProps(run) {
   if (fill) x += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
   if (m & MARK_SUB) x += '<w:vertAlign w:val="subscript"/>';
   else if (m & MARK_SUP) x += '<w:vertAlign w:val="superscript"/>';
+  if (run.rtl) x += '<w:rtl/>';
   return x;
 }
 
@@ -254,11 +261,11 @@ function lastRevision(pkg, changes) {
   return revision(pkg, changes.reduce((a, b) => (b.time > a.time ? b : a)).value);
 }
 
-// The properties of a run, `prefix` in front, and what they were.
-function trackedProps(run, prefix, pkg) {
-  const now = prefix + runProps(run);
+// The properties of a run, which is in a link or not, and what they were.
+function trackedProps(run, link, pkg) {
+  const now = runProps(run, link);
   const changes = textChanges(run.marks | 0, run.attrs);
-  const was = changes.length ? prefix + runProps(formerText(run)) : now;
+  const was = changes.length ? runProps({ ...formerText(run), rtl: run.rtl }, link) : now;
   if (was === now) return now;
   return `${now}<w:rPrChange ${lastRevision(pkg, changes)}><w:rPr>${was}</w:rPr></w:rPrChange>`;
 }
@@ -312,7 +319,7 @@ function formulaXml({ inlines, attrs, sug }, text, pkg) {
   const math = latexToOmml(text.slice(2, -2), xmlEscape);
   const [first] = all;
   // Someone is still at work on a formula that is suggested in parts.
-  if (!math || all.some((r) => r.attrs.ins !== first.attrs.ins || r.attrs.del !== first.attrs.del)) return inlinesXml(all, pkg);
+  if (!math || all.some((r) => r.attrs.ins !== first.attrs.ins || r.attrs.del !== first.attrs.del)) return inlinesXml(all, directionOf(attrs, text) === 'rtl', pkg);
   const jc = ['center', 'right'].includes(attrs?.align) ? attrs.align : 'left';
   let xml = `<m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>${math}</m:oMathPara>`;
   for (const op of ['del', 'ins']) {
@@ -360,21 +367,22 @@ function withRunsIn(xml, tag, rev) {
   return `${xml.slice(0, at)}<${tag} ${rev}>${xml.slice(at, -6)}</${tag}></w:p>`;
 }
 
-function inlinesXml(blockInlines, pkg) {
-  const inlines = linksAsText(blockInlines);
+// `rtl` is the direction of the paragraph.
+function inlinesXml(blockInlines, rtl, pkg) {
+  const inlines = linksAsText(directedRuns(blockInlines, rtl));
   let out = '';
   let i = 0;
   while (i < inlines.length) {
     const href = safeLink(inlines[i].attrs?.link);
     if (!href) {
-      out += runsXml(inlines[i], trackedProps(inlines[i], '', pkg), pkg);
+      out += runsXml(inlines[i], trackedProps(inlines[i], false, pkg), pkg);
       i++;
       continue;
     }
     let inner = '';
     while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) {
       const run = inlines[i++];
-      inner += runsXml(run, trackedProps(run, '<w:rStyle w:val="Hyperlink"/>', pkg), pkg);
+      inner += runsXml(run, trackedProps(run, true, pkg), pkg);
     }
     out += `<w:hyperlink r:id="${pkg.link(href)}" w:history="1">${inner}</w:hyperlink>`;
   }
@@ -440,7 +448,8 @@ function paraLook(b, numId, pkg) {
 const boxOf = (b) => (b.kind !== TASK || b.image ? '' : b.attrs?.checked === 'true' ? '\u2611 ' : '\u2610 ');
 
 function boxXml(b, former, changes, pkg) {
-  const runs = (box, deleted) => box && textRuns(box, '<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol"/>', deleted);
+  const rtl = directionOf(b.attrs, blockText(b)) === 'rtl' ? '<w:rtl/>' : '';
+  const runs = (box, deleted) => box && textRuns(box, `<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol" w:cs="Segoe UI Symbol"/>${rtl}`, deleted);
   const [now, was] = [boxOf(b), boxOf(former)];
   if (now === was) return runs(now, false);
   return (was && `<w:del ${lastRevision(pkg, changes)}>${runs(was, true)}</w:del>`)
@@ -655,7 +664,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
         if (i === blocks.length - 1 || blocks[i + 1].table || starts.has(i + 1)) out += ended(i, paraXml({ style: AFTER_TABLE }, ''));
       }
     } else {
-      out += paraXml(look, boxXml(b, former[i], changes, pkg) + (b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, pkg)));
+      out += paraXml(look, boxXml(b, former[i], changes, pkg) + (b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, directionOf(look.attrs, text) === 'rtl', pkg)));
     }
     if (!ofList) ordered.end();
     let wasId = numId;
@@ -693,17 +702,19 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
 
 // --- parts
 
+// How the editor numbers a list, by level (dom.css), over and over.
+export const LIST_FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
+
 // The lists of the headers have the first numbers, which the text of those has.
 function numberingXml({ orderedStarts, lists, page }) {
   const BULLETS = ['\u2022', '\u25e6', '\u25aa'];
-  const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
   const levels = (kind) => {
     let x = '';
     for (let i = 0; i < 9; i++) {
       const left = (i + 1) * INDENT_TWIPS;
       const body = kind === 'bullet'
         ? `<w:numFmt w:val="bullet"/><w:lvlText w:val="${BULLETS[i % 3]}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:hint="default"/></w:rPr>`
-        : `<w:numFmt w:val="${FORMATS[i % 3]}"/><w:lvlText w:val="%${i + 1}."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr>`;
+        : `<w:numFmt w:val="${LIST_FORMATS[i % LIST_FORMATS.length]}"/><w:lvlText w:val="%${i + 1}."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr>`;
       x += `<w:lvl w:ilvl="${i}"><w:start w:val="1"/>${body}</w:lvl>`;
     }
     return x;
@@ -733,12 +744,12 @@ function stylesXml(codeLangs, page = null) {
   x += `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${page?.defaults ? ourPara('w:before="0" ') + ourRun : ''}</w:style>`;
   x += '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>';
   x += '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>';
-  x += para('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="56"/><w:szCs w:val="56"/>');
+  x += para('Title', 'Title', '<w:spacing w:after="240"/>', '<w:b/><w:bCs/><w:sz w:val="56"/><w:szCs w:val="56"/>');
   for (let n = 1; n <= 6; n++) {
     const sz = SIZES[n - 1];
-    x += para(`Heading${n}`, `heading ${n}`, `<w:keepNext/><w:keepLines/><w:spacing w:before="${n < 3 ? 240 : 160}" w:after="80"/><w:outlineLvl w:val="${n - 1}"/>`, `<w:b/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>`);
+    x += para(`Heading${n}`, `heading ${n}`, `<w:keepNext/><w:keepLines/><w:spacing w:before="${n < 3 ? 240 : 160}" w:after="80"/><w:outlineLvl w:val="${n - 1}"/>`, `<w:b/><w:bCs/><w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>`);
   }
-  x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:color w:val="404040"/>');
+  x += para('Quote', 'Quote', '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="BFBFBF"/></w:pBdr><w:ind w:left="720" w:right="720"/>', '<w:i/><w:iCs/><w:color w:val="404040"/>');
   x += para('Code', 'Code', '<w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="20"/><w:szCs w:val="20"/>');
   codeLangs.forEach((lang, i) => {
     x += `<w:style w:type="paragraph" w:customStyle="1" w:styleId="Code${i + 1}"><w:name w:val="Code (${xmlEscape(lang)})"/><w:basedOn w:val="Code"/><w:qFormat/></w:style>`;
@@ -746,6 +757,8 @@ function stylesXml(codeLangs, page = null) {
   x += para(AFTER_TABLE, 'After Table', '', '');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
+  x += `<w:style w:type="character" w:customStyle="1" w:styleId="${INLINE_CODE}"><w:name w:val="Inline Code"/><w:basedOn w:val="DefaultParagraphFont"/><w:qFormat/></w:style>`;
+  x += `<w:style w:type="character" w:customStyle="1" w:styleId="${INLINE_CODE}Link"><w:name w:val="Inline Code Link"/><w:basedOn w:val="Hyperlink"/></w:style>`;
   x += COMMENT_STYLES;
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
   x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
