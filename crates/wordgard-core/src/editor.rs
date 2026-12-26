@@ -610,6 +610,8 @@ struct EditShape {
     ins_len: usize,
     /// Inserted or deleted a block token.
     structural: bool,
+    /// Inserted one.
+    breaks: bool,
     /// Where the CELL opens that all of a structural edit was in, if one was.
     cell: Option<usize>,
 }
@@ -2365,7 +2367,8 @@ impl Editor {
     /// adjacent, within `coalesce_ms` of it, and nothing else recorded in
     /// between) merges into its undo entry, so one press undoes a burst of
     /// typing or deleting rather than one character. Edits that change
-    /// block structure never merge, so Enter and joins stay their own step.
+    /// block structure never merge into the one before, so Enter and joins
+    /// stay their own step.
     fn coalesce_typing(
         &mut self,
         shape: Option<EditShape>,
@@ -2374,9 +2377,11 @@ impl Editor {
         generation_before: u64,
     ) {
         // Typing over a selection starts an insert run (so the typing after
-        // it undoes together with it) but never extends one.
+        // it undoes together with it) but never extends one. That holds for a
+        // selection of several blocks too: undo would else leave its writer
+        // with the first letter of what replaced it.
         let kind = match shape {
-            Some(s) if !s.structural && s.ins_len > 0 => TypingKind::Insert,
+            Some(s) if !s.breaks && s.ins_len > 0 => TypingKind::Insert,
             Some(s) if !s.structural && s.to > s.from => TypingKind::Delete,
             _ => {
                 self.typing = None;
@@ -2418,6 +2423,25 @@ impl Editor {
             start,
             time_ms,
             generation: self.history.generation(),
+        });
+    }
+
+    /// Let typing go on from the text at `[from, to)`, which the last undo
+    /// entry put in: what is typed at `to` within the time set by
+    /// [`Editor::set_undo_coalesce_ms`] joins that entry. For a caller whose
+    /// own undo group replaced a selection by the first letter typed over it.
+    /// Text that came in a group is otherwise taken for a paste, which typing
+    /// after it does not join.
+    pub fn start_typing_run(&mut self, from: usize, to: usize, author: AuthorId, time_ms: f64) {
+        self.typing = (from < to && to <= self.doc.len() && !self.history.is_grouping()).then(|| {
+            TypingRun {
+                author,
+                kind: TypingKind::Insert,
+                edge: to,
+                start: from,
+                time_ms,
+                generation: self.history.generation(),
+            }
         });
     }
 
@@ -2619,13 +2643,15 @@ impl Editor {
 
         let restore = self.deletion_restore_steps(from, to);
         let is_sentinel = |c: char| c == SENTINEL_OPEN || c == SENTINEL_CLOSE;
+        let breaks = built.contains(is_sentinel);
         let structural =
-            cleared || built.contains(is_sentinel) || self.doc.raw(from, to).contains(is_sentinel);
+            cleared || breaks || self.doc.raw(from, to).contains(is_sentinel);
         let shape = EditShape {
             from,
             to,
             ins_len,
             structural,
+            breaks,
             cell: if structural { self.cell_around(from, to) } else { None },
         };
 
@@ -6857,6 +6883,44 @@ mod tests {
         assert_eq!(e.text_content(0, e.len()), "hello the");
         e.undo().unwrap();
         assert_eq!(e.text_content(0, e.len()), "hello world");
+        assert!(e.undo().is_none());
+    }
+
+    #[test]
+    fn typing_over_several_blocks_then_on_is_one_undo_press() {
+        let mut e = Editor::new();
+        e.load("one\ntwo\nthree", 1);
+        e.set_undo_coalesce_ms(500.0);
+        let (from, to) = (2, e.len() - 3);
+        e.apply_edit(from, to, "x", 1, 0.0, None);
+        e.apply_edit(from + 1, from + 1, "y", 1, 10.0, None);
+        assert_eq!(e.block_count(), 1);
+        e.undo().unwrap();
+        assert_eq!(e.block_count(), 3);
+        assert!(e.undo().is_none());
+    }
+
+    #[test]
+    fn typing_goes_on_from_a_group_only_when_told_so() {
+        let mut e = Editor::new();
+        e.load("abc", 1);
+        e.set_undo_coalesce_ms(500.0);
+        let grouped = |e: &mut Editor| {
+            e.begin_undo_group();
+            e.apply_edit(1, 4, "", 1, 0.0, None);
+            e.apply_edit(1, 1, "x", 1, 0.0, None);
+            e.end_undo_group();
+        };
+        grouped(&mut e);
+        e.apply_edit(2, 2, "y", 1, 10.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "x");
+        e.undo().unwrap();
+        grouped(&mut e);
+        e.start_typing_run(1, 2, 1, 0.0);
+        e.apply_edit(2, 2, "y", 1, 10.0, None);
+        e.undo().unwrap();
+        assert_eq!(e.text_content(0, e.len()), "abc");
         assert!(e.undo().is_none());
     }
 
