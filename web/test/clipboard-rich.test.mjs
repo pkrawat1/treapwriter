@@ -445,6 +445,20 @@ describe('what other programs put on the clipboard', () => {
     assert.equal(parse(html)[0].table.colwidths, '60,70');
     assert.deepEqual(parse(`<table><tr ${hidden}><td>x</td></tr></table>`), []);
   });
+  test('a list of Word that looks different here says so, item by item', () => {
+    const changed = (...items) => {
+      const seen = [];
+      const html = WORD + items.map(([marker, level]) => listed('p', marker, 'x', `l0 level${level ?? 1}`)).join('');
+      parseClipboardHtml(html, parseHtml, { onListChange: (what) => seen.push(what) });
+      return seen;
+    };
+    assert.deepEqual(changed(['1.'], ['2.'], ['a.', 2], ['b.', 2], ['i.', 3], ['4.', 4]), []);
+    assert.deepEqual(changed(['\u00b7'], ['o', 2], ['\u00a7', 3], ['\u2022']), [], 'the bullets Word starts with');
+    assert.deepEqual(changed(['(a)'], ['1)'], ['1.1', 2], ['A.'], ['IV.']), Array(5).fill('listNumbers'));
+    assert.deepEqual(changed(['-'], ['\u00d8'], ['\u00fc', 2]), Array(3).fill('bullets'));
+    const kinds = lines(WORD + listed('p', '(a)', 'x', 'l0 level1') + listed('p', '-', 'y', 'l1 level1')).map(([kind]) => kind);
+    assert.deepEqual(kinds, [ORDERED, BULLET], 'and still is a list');
+  });
   test('a numbered heading of Word is a heading that still has its number', () => {
     assert.deepEqual(lines(WORD + listed('h1', '1', 'Intro', 'l1 level1') + listed('h2', '1.1.', 'Scope', 'l1 level2')), [[H1, '1 Intro', null], [H2, '1.1. Scope', null]]);
   });

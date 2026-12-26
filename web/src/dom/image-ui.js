@@ -1,6 +1,7 @@
 // The controls for images: a toolbar item that inserts one from a file or an
 // address, and on a selected image a popover (alt text, width, delete) and a
-// corner handle that resizes it. Also shows why an image was refused. All of
+// corner handle that resizes it. Also shows why an image was refused, and what
+// else a paste could not keep. All of
 // it lives in the page beside the editor, never inside the contentEditable
 // root. Mount with view.use(imageUi({ host, toolbar })), where `host` is the
 // positioned element around the text and `notify(message)`, when given,
@@ -72,6 +73,10 @@ class ImageUi {
     const { signal } = this._abort;
     const { root } = view;
     root.addEventListener('wg-paste-rejected', (e) => this._rejected(e.detail), { signal });
+    root.addEventListener('wg-paste-changed', (e) => {
+      const what = [...e.detail.changed].map(([name, n]) => t(`docx.${name}`, n));
+      this._say(t('paste.changed', what.join(', ')));
+    }, { signal });
     root.addEventListener('wg-upload-failed', (e) => this.notify(t('image.uploadFailed', e.detail.name || t('image.unnamed'))), { signal });
     // An image has its size only once it is loaded, and load does not bubble.
     root.addEventListener('load', () => this._place(), { signal, capture: true });
@@ -438,9 +443,22 @@ class ImageUi {
 
   // --- what went wrong
 
+  // One paste can have several things to tell, and a notice takes the place of
+  // the one before it.
+  _say(message) {
+    if (!this._said) {
+      this._said = [];
+      queueMicrotask(() => {
+        this.notify(this._said.join(' '));
+        this._said = null;
+      });
+    }
+    this._said.push(message);
+  }
+
   _rejected({ rejected, maxBytes }) {
     const keys = { size: 'image.tooBig', type: 'image.badType', read: 'image.unreadable' };
     const names = rejected.map((r) => r.name || t('image.unnamed')).join(', ');
-    this.notify(t(keys[rejected[0].reason] ?? 'image.unreadable', names, maxBytes / 1024 / 1024));
+    this._say(t(keys[rejected[0].reason] ?? 'image.unreadable', names, maxBytes / 1024 / 1024));
   }
 }

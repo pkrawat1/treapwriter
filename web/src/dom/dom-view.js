@@ -1428,24 +1428,26 @@ export class DomView {
     let ir;
     let files = [];
     let lostPictures = 0;
+    let lists;
     try {
       ir = asPlain ? null : this.cutComments.read(dt?.getData('text/html'), this.editor, pos, this._suggesting ? pos : to);
-      if (!ir) ({ ir, files, lostPictures } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
+      if (!ir) ({ ir, files, lostPictures, lists } = irFromDataTransfer(dt, { plain: asPlain, fallbackText }));
     } catch (err) {
       // The browser's own paste is already prevented, so a parser bug must
       // not also lose the text.
       console.error('Paste: could not read the HTML, using the plain text', err);
       ir = plainTextToIR(dt?.getData('text/plain') || fallbackText);
     }
-    return { ir: this._transformPasted(ir), files, lostPictures, asPlain };
+    return { ir: this._transformPasted(ir), files, lostPictures, lists, asPlain };
   }
 
   // `e` is the event the data came with. A drop has asked the plugins before
   // it gets here.
   _insertDataTransfer(dt, from, to, fallbackText, plain = false, e = null) {
-    const { ir, files, lostPictures, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
+    const { ir, files, lostPictures, lists, asPlain } = this._readTransfer(dt, from, plain, fallbackText, to);
     if (e && e.inputType !== 'insertFromDrop' && this._offer('handlePaste', e, ir)) return;
     if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
+    this._tellChanged(lists);
     this._rejectLost(lostPictures);
     if (files.length) {
       this.cells.beforePaste();
@@ -1494,6 +1496,11 @@ export class DomView {
   // They have no name anyone gave them.
   _rejectLost(n) {
     if (n) this._rejectFiles([{ name: t('image.inPaste', n), reason: 'read' }]);
+  }
+
+  // What came in but looks different here, as a Map of names to counts.
+  _tellChanged(changed) {
+    if (changed?.size) this.root.dispatchEvent(new CustomEvent('wg-paste-changed', { bubbles: true, detail: { changed } }));
   }
 
   // Images are read asynchronously, so they go in at the selection as it
@@ -1551,6 +1558,7 @@ export class DomView {
     const ir = this.dragging?.ir ?? read?.ir ?? [];
     if (this._offer('handleDrop', e, ir, pos)) return;
     if (files.length || !ir.length) this._rejectFiles(otherFilesOf(dt));
+    this._tellChanged(read?.lists);
     this._rejectLost(read?.lostPictures);
     if (!files.length && !ir.length) return;
     this.root.focus({ preventScroll: true });

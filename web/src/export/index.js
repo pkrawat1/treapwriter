@@ -44,6 +44,7 @@ const LEFT_OUT = [
   ['holedTables', 'docx.holedTables'],
   ['headingNumbers', 'docx.headingNumbers'],
   ['listNumbers', 'docx.listNumbers'],
+  ['bullets', 'docx.bullets'],
   ['caps', 'docx.caps'],
   ['fields', 'docx.fields'],
   ['changes', 'docx.changes'],

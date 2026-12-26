@@ -25,7 +25,8 @@ import { textFormat } from '../dom/format-changes.js';
 import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
 import { commentIds, MAX_IDS } from '../dom/comments-core.js';
 import { importedAuthor } from '../colors.js';
-import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA, INLINE_CODE, LIST_FORMATS } from './docx.js';
+import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA, INLINE_CODE } from './docx.js';
+import { numberText, shownNumber, isPlainBullet } from '../list-numbering.js';
 import { readPage } from './docx-page.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
@@ -285,22 +286,6 @@ class Styles {
   }
 }
 
-const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
-
-// The number `n` in a format of Word's (w:numFmt). Those with words or signs of
-// a language come out as figures, and so does what would be endless.
-function numberText(n, format) {
-  if (format === 'none' || format === 'bullet') return '';
-  if (format === 'decimalZero') return String(n).padStart(2, '0');
-  const [, upper, kind] = /^(upper|lower)(Letter|Roman)$/.exec(format) ?? [];
-  if (!kind || !(n > 0) || n > (kind === 'Roman' ? 9999 : 780)) return String(n);
-  let out = '';
-  // After z comes aa, and then bb.
-  if (kind === 'Letter') out = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
-  else for (const [value, letters] of ROMAN) for (; n >= value; n -= value) out += letters;
-  return upper === 'upper' ? out.toUpperCase() : out;
-}
-
 class Numbering {
   constructor(root, styles) {
     this.styles = styles;
@@ -366,7 +351,7 @@ class Numbering {
     const format = valOf(lvl, 'numFmt') ?? 'decimal';
     const gap = valOf(lvl, 'suff') === 'nothing' ? '' : ' ';
     const glyph = valOf(lvl, 'lvlText') ?? '';
-    if (format === 'bullet') return { kind: /^[\u2610-\u2612]$/.test(glyph) ? TASK : BULLET, level, checked: /[\u2611\u2612]/.test(glyph), label: `\u2022${gap}` };
+    if (format === 'bullet') return { kind: /^[\u2610-\u2612]$/.test(glyph) ? TASK : BULLET, level, checked: /[\u2611\u2612]/.test(glyph), sign: child(lvl, 'lvlPicBulletId') ? 'picture' : glyph, label: `\u2022${gap}` };
     // A legal number has figures only, whatever its levels have on their own.
     const legal = isOn(lvl, 'isLgl');
     const label = (valOf(lvl, 'lvlText') ?? `%${level + 1}.`).replace(/%([1-9])/g, (_, digit) => {
@@ -794,9 +779,10 @@ class Importer {
     if (!label) return '';
     if (isHeadingKind(kind)) this.skip('headingNumbers');
     if (!list) return label;
+    if (kind === BULLET && !isPlainBullet(list.sign)) this.skip('bullets');
     if (kind !== ORDERED) return '';
     const { number, level } = list;
-    const shown = number > 0 && number <= 99999 ? `${numberText(number, LIST_FORMATS[level % LIST_FORMATS.length])}.` : null;
+    const shown = number > 0 && number <= 99999 ? shownNumber(number, level) : null;
     if (label.trim() !== shown) this.skip('listNumbers');
     return '';
   }

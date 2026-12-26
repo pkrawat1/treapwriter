@@ -6,7 +6,7 @@
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
 import { blockAttrValid } from '../format-attrs.js';
-import { numberBlocks } from '../list-numbering.js';
+import { numberBlocks, LIST_FORMATS } from '../list-numbering.js';
 import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
@@ -702,9 +702,6 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
 }
 
 // --- parts
-
-// How the editor numbers a list, by level (dom.css), over and over.
-export const LIST_FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
 
 // The lists of the headers have the first numbers, which the text of those has.
 function numberingXml({ orderedStarts, lists, page }) {

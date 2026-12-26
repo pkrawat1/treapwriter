@@ -208,6 +208,16 @@ describe('lists in a Word file', () => {
   });
 
   const text = (s) => `<w:lvlText w:val="${s}"/>`;
+
+  test('the notice counts the bullets that show as another sign, and passes over those Word starts with', async () => {
+    const signs = ['\uf0b7', 'o', '\uf0a7', '\u2022', '\u2013', '\uf0d8'];
+    const { ir, skipped } = await docxToIR(docxOf(signs.map((_, i) => p(r('x'), inList(i + 1))).join('') + p(r('y'), inList(5)), {
+      numbering: signs.map((s, i) => abstract(i + 1, level(0, text(s), 'bullet'))).join('') + signs.map((_, i) => num(i + 1)).join(''),
+    }));
+    assert.deepEqual([...skipped], [['bullets', 3]]);
+    assert.ok(ir.every((b) => b.kind === BULLET));
+  });
+
   const headings = [1, 2, 3].map((n) => `<w:style w:type="paragraph" w:styleId="h${n}"><w:name w:val="heading ${n}"/><w:pPr><w:numPr><w:ilvl w:val="${n - 1}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>`).join('');
 
   test('the number of a heading stays as text in front of it, and the notice says so', async () => {

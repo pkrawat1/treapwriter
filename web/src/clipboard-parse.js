@@ -10,7 +10,7 @@ import {
   NBSP_ATTR,
   safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
-import { ListNumbering } from './list-numbering.js';
+import { ListNumbering, isPlainBullet, shownNumber } from './list-numbering.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
@@ -359,9 +359,10 @@ function sideOf(node, side) {
 const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{RI}\u20e3])[\p{Extended_Pictographic}\p{RI}\p{Emoji_Modifier}\u200d\ufe0f\u20e3\u{e0020}-\u{e007f}0-9#*]+$/u;
 
 class Walker {
-  constructor(source, lang = null, onLostPicture = null) {
+  constructor(source, lang = null, onLostPicture = null, onListChange = null) {
     this.source = source;
     this.onLostPicture = onLostPicture;
+    this.onListChange = onListChange;
     // The language of code whose HTML does not name it.
     this.lang = lang;
     this.foreign = source !== 'wordgard';
@@ -790,6 +791,9 @@ class Walker {
       // Word writes the number it showed as the marker.
       const shown = kind === ORDERED ? markerNumbers(marker) : [];
       if (shown.length && !shown.includes(this.numbering.next(level, null))) attrs.start = this.numbering.startFor(level, shown[0]);
+      if (kind === ORDERED ? !shown.some((n) => shownNumber(n, level) === marker) : !isPlainBullet(marker)) {
+        this.onListChange?.(kind === ORDERED ? 'listNumbers' : 'bullets');
+      }
       this.open(kind, attrs);
       const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs: null });
       for (const c of childrenOf(node)) this.walk(c, inner);
@@ -1169,7 +1173,7 @@ function firstRowWidths(tds, cols) {
 // rootNode: a parsed body (or any node). opts.source: what detectSource
 // returned for the raw string; defaults to a generic web page.
 export function htmlToIR(rootNode, opts = {}) {
-  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture);
+  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture, opts.onListChange);
   w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
   w.flush();
   // Google Docs ends a copied table with two line breaks no one typed.
@@ -1183,8 +1187,10 @@ export function htmlToIR(rootNode, opts = {}) {
 
 // Browser entry: raw clipboard HTML to IR with the native parser. `parse`
 // is injectable so node tests can pass their own. `onLostPicture()` is called
-// for each picture whose address is of no use here.
-export function parseClipboardHtml(html, parse, { lang = null, onLostPicture = null } = {}) {
+// for each picture whose address is of no use here, and `onListChange(what)` for
+// each item of a Word list that shows another number ('listNumbers') or bullet
+// ('bullets') here.
+export function parseClipboardHtml(html, parse, { lang = null, onLostPicture = null, onListChange = null } = {}) {
   const source = detectSource(html);
   const doParse = parse ?? ((s) => new DOMParser().parseFromString(s, 'text/html').body);
   const root = doParse(String(html));
@@ -1193,6 +1199,6 @@ export function parseClipboardHtml(html, parse, { lang = null, onLostPicture = n
     const rules = classRules(String(html));
     if (Object.keys(rules).length) applyClassRules(root, rules);
   }
-  return htmlToIR(root, { source, lang, onLostPicture });
+  return htmlToIR(root, { source, lang, onLostPicture, onListChange });
 }
 

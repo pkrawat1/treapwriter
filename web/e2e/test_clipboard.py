@@ -54,6 +54,19 @@ def end_paragraph(ed):
 
 
 @test
+def a_pasted_word_list_that_looks_different_here_says_so(ed):
+    ed.open()
+    end_paragraph(ed)
+    toast = "[...document.querySelectorAll('.wg-toast')].filter((t) => !t.hidden && t.textContent).map((t) => t.textContent).join()"
+    ed.js(PASTE_FIXTURE, 'word-mixed.html')
+    assert 'looks as it did' not in ed.js(toast), 'an ordinary list has nothing to say'
+    item = lambda sign, text: f"<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>{sign}<span>&nbsp; </span></span>{text}</p>"
+    paste(ed, '<html xmlns:o="urn:schemas-microsoft-com:office:office">' + item('(a)', 'one') + item('(b)', 'two') + item('-', 'dash') + '<p class=MsoNormal><img width=9 height=9 src="file:///C:/clip.png">.</p>')
+    said = ed.js(toast)
+    assert '(a) or 1.1 (2)' in said and 'dashes or arrows (1)' in said and 'could not be read' in said, said
+
+
+@test
 def paste_word_html(ed):
     ed.open()
     end_paragraph(ed)
