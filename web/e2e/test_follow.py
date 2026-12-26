@@ -173,6 +173,40 @@ def a_change_above_the_window_leaves_the_line_with_the_caret_in_place(ed):
 
 
 @test
+def a_host_may_scroll_away_right_after_it_put_the_caret_somewhere(ed):
+    # An outline that is clicked, say.
+    for windowed in (False, True):
+        start(ed, windowed)
+        ed.js("""(() => {
+          const b = document.getElementById('find-btn');
+          b.addEventListener('click', (e) => {
+            e.stopImmediatePropagation();
+            wg.view.focus();
+            wg.view.setSelection(wg.view.leaves[0].start);
+            document.getElementById('scroller').scrollTop = 900;
+          }, { capture: true });
+        })()""")
+        ed.page.click('#find-btn')
+        settle(ed)
+        eq(ed.js("document.getElementById('scroller').scrollTop"), 900)
+
+
+@test
+def a_document_that_comes_into_a_blank_page_is_read_from_its_top(ed):
+    # A file that is opened, or a shared document that arrives after the page.
+    ed.open()
+    ed.js("wg.editor.load('', 0); wg.view.refresh(); wg.view.focus()")
+    ed.caret('', 0)
+    settle(ed)
+    ed.js("""wg.view.applyUntracked((e) => {
+      const at = wg.view.leaves[0].start;
+      e.applyEdit(at, at, Array.from({ length: 150 }, (_, n) => `Line ${n}`).join('\\n'), 2, 1);
+    })""")
+    settle(ed)
+    eq(ed.js("document.getElementById('scroller').scrollTop"), 0)
+
+
+@test
 def typing_while_the_window_still_scrolls_ends_with_the_caret_in_sight(ed):
     out = {}
     for smooth in ('', '.wg-scroller{scroll-behavior:smooth}'):

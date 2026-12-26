@@ -830,7 +830,9 @@ export class DomView {
     for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
       this.doc.addEventListener(type, (e) => {
         this._scrollRuns = false;
-        if (type !== 'keydown' || e.key?.startsWith('Page')) this._scrolledAt = performance.now();
+        // A click may scroll too, by what the host does with it, and that is over
+        // at once.
+        if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._scrolledAt = performance.now();
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
     this._sizes = new ResizeObserver(() => {
@@ -2091,9 +2093,10 @@ export class DomView {
     const boxes = this._scrollBoxes();
     const shown = boxes.every((box) => {
       const view = this._innerBox(box);
-      return top > view.top - 1 && bottom < view.bottom + 1;
+      return top > view.top - 0.5 && bottom < view.bottom + 0.5;
     });
-    return { head, top, shown, boxes: boxes.map((box) => [box, box.scrollTop]) };
+    const blank = this.leaves.length === 1 && !leaf.kind && !leaf.text;
+    return { head, top, shown, blank, boxes: boxes.map((box) => [box, box.scrollTop]) };
   }
 
   _watchCaret() {
@@ -2110,6 +2113,8 @@ export class DomView {
   // Somebody who scrolled away from the caret is left alone, and so is a page
   // that still shows it. A smooth scroll that an edit came into does not count
   // as theirs: browsers run it to its end whatever the view scrolls meanwhile.
+  // What comes into a blank page is a document that opens, read from its top,
+  // though the caret goes behind all of it.
   _followCaret() {
     const was = this._caretSeen;
     if (!was || was.head !== this.sel.head || this.composing || this._destroyed) return;
@@ -2117,7 +2122,7 @@ export class DomView {
     if (!now) return;
     // With the button down the text would run away under the mouse.
     const theirs = this._scrolledBy(was, now) && !(this._scrollRuns && this._scrollGoesOn());
-    if (was.shown && !now.shown && !theirs && this.hasFocus() && !this._pressing) this._scrollSelectionIntoView();
+    if (was.shown && !now.shown && !was.blank && !theirs && this.hasFocus() && !this._pressing) this._scrollSelectionIntoView();
     else this._caretSeen = now;
   }
 
