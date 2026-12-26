@@ -604,7 +604,7 @@ def a_ninth_comment_on_the_same_words_says_there_is_no_room_and_loses_none(ed):
     ed.select(r['start'] + 5, r['start'] + 9)
     ed.kb.press(f'{MOD}+Alt+KeyM')
     note = ed.page.locator('.wg-cc-note')
-    assert FULL in note.text_content(), 'said before anything is written'
+    assert FULL in note.inner_text(), 'said before anything is written'
     ed.page.fill('.wg-cc-new', 'number 9')
     ed.page.click('.wg-cc-submit')
     settle(ed)
@@ -614,7 +614,7 @@ def a_ninth_comment_on_the_same_words_says_there_is_no_room_and_loses_none(ed):
     # Other words take it, with what was written.
     ed.select(r['start'], r['start'] + 4)
     ed.kb.press(f'{MOD}+Alt+KeyM')
-    eq(note.text_content(), '')
+    eq(note.inner_text(), '')
     eq(ed.page.input_value('.wg-cc-new'), 'number 9')
     ed.page.click('.wg-cc-submit')
     settle(ed)
@@ -673,7 +673,7 @@ def a_selected_picture_and_a_formula_take_a_comment(ed):
         ed.page.click('.wg-cc-submit')
         settle(ed)
         card = ed.page.locator(f'.wg-comment-card:has-text("{body}")')
-        eq(card.locator('.wg-cc-quote').text_content(), quote)
+        eq(card.locator('.wg-cc-quote').inner_text(), quote)
         assert 'wg-comment-on' in atom.get_attribute('class'), kind
         box, at = atom.bounding_box(), card.bounding_box()
         assert abs(box['y'] - at['y']) <= 6, (kind, box, at)
