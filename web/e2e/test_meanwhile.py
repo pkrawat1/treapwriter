@@ -217,5 +217,29 @@ def a_key_for_a_card_that_has_just_gone_does_not_edit_the_text(ed):
     assert 'beta x delta' in ed.js('T.text()'), 'after a pause the keys are for the text'
 
 
+@test
+def a_link_whose_words_a_peer_deletes_says_so(ed):
+    begin(ed)
+    do(ed, "T.select('gamma')")
+    ed.press('Mod+k')
+    ed.type('exam')
+    ed.js("void T.cut('gamma')")
+    ed.type('ple.org')
+    eq(ed.js('T.focus()'), 'text')
+    assert 'ple.org' not in ed.js('T.text()'), 'the rest of the address is not for the text'
+    assert 'linking is gone' in ed.js("document.querySelector('.wg-toast').textContent")
+
+
+@test
+def an_image_a_peer_deletes_while_it_is_described_says_so(ed):
+    begin(ed)
+    do(ed, "document.querySelector('#editor img').scrollIntoView({ block: 'center' })")
+    ed.page.mouse.click(*ed.js("T.box(document.querySelector('#editor img'))"))
+    ed.page.click('.wg-image-alt')
+    ed.type(' of')
+    do(ed, "T.peer((e) => { const l = wg.view.leaves.find((x) => x.text.startsWith('![pic')); e.applyEdit(l.start, l.start + l.len, '', 9, 0, 0); })")
+    assert 'describing is gone' in ed.js("document.querySelector('.wg-toast').textContent")
+
+
 if __name__ == '__main__':
     run()

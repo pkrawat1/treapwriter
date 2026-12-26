@@ -290,6 +290,7 @@ class ImageUi {
     const row = from < to && (typing || !view.readOnly) && this.form.hidden ? view._leafRowAt(from) : null;
     const on = row?.atom?.type === 'image' && row.start === from && row.start + row.len === to;
     if (!on) {
+      if (typing && this.altInput.value !== this.alt && !this._leaf()) this.notify(t('image.gone'));
       if (!this.pop.hidden && this.pop.contains(activeBy(this.pop))) this._backSoon();
       this.pop.hidden = true;
       this.handle.hidden = true;
@@ -299,7 +300,7 @@ class ImageUi {
     this.target = { pos: from + 2, seq: view.editor.changeSeq() };
     this.pop.hidden = false;
     this.handle.hidden = false;
-    if (!typing) this.altInput.value = row.atom.alt;
+    if (!typing) this.altInput.value = this.alt = row.atom.alt;
     for (const { pct, b } of this.widthButtons) {
       const { width } = row.atom;
       const pressed = pct ? width !== undefined && Math.abs(width - this._percent(pct)) <= 1 : width === undefined;

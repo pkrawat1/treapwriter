@@ -10,11 +10,15 @@ import { linkable, overRanges } from './commands.js';
 import { addBar, NEAR } from './bars.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
+import { Toast } from './toast.js';
 import { activeBy } from './tree.js';
 
 export class LinkUi {
-  constructor(host) {
+  // `notify(message)`, when given, replaces the form's own toast.
+  constructor(host, { notify = null } = {}) {
     this.host = host;
+    if (!notify) this.toast = new Toast(host);
+    this.notify = notify ?? ((message) => this.toast.show(message));
     this.view = null;
     this.mode = null;
     // The address whose chip Escape put away, while the caret stays in it.
@@ -123,6 +127,7 @@ export class LinkUi {
   destroy() {
     this.detach();
     this._abort.abort();
+    this.toast?.destroy();
     this.el.remove();
   }
 
@@ -151,6 +156,7 @@ export class LinkUi {
     this.textInput.hidden = !at.insert;
     this.textInput.value = '';
     this.urlInput.value = at.href;
+    this.href = at.href;
     this.urlInput.removeAttribute('aria-invalid');
     this._place(at.from, at.to);
     this._paint(at);
@@ -223,13 +229,6 @@ export class LinkUi {
     this.view?.highlights.delete('link-pending');
   }
 
-  // Closes the form under the user's hands, who goes on in the text.
-  _dismiss() {
-    const held = this.el.contains(activeBy(this.el));
-    this.close();
-    if (held) this.view.focus();
-  }
-
   _chipControls() {
     return [this.chipLink, ...this.editButtons].filter((c) => !c.hidden && (c !== this.chipLink || c.href));
   }
@@ -290,8 +289,10 @@ export class LinkUi {
       const at = this._target();
       // A peer took out what was to be linked. Its address would go into the
       // text as new words.
-      if (at.insert && !this.inserts) this._dismiss();
-      else {
+      if (at.insert && !this.inserts) {
+        if (this.urlInput.value !== this.href) this.notify(t('link.wordsGone'));
+        this.close();
+      } else {
         this._paint(at);
         this._place(at.from, at.to);
       }

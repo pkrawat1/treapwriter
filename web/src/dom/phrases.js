@@ -101,6 +101,7 @@ export const PHRASES = {
   'link.apply': 'Apply',
   'link.edit': 'Edit',
   'link.remove': 'Remove',
+  'link.wordsGone': 'The text you were linking is gone.',
 
   'image.insert': 'Insert image',
   'image.label': 'Image',
@@ -120,6 +121,7 @@ export const PHRASES = {
   'image.badType': '{0} is not a kind of image that can be inserted.',
   'image.unreadable': '{0} could not be read.',
   'image.inPaste': 'Images in the pasted text ({0})',
+  'image.gone': 'The image you were describing is gone.',
   'image.uploadFailed': '{0} could not be uploaded.',
 
   'table.label': 'Table',
