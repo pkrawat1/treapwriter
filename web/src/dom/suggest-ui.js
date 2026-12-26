@@ -534,8 +534,11 @@ export class Suggestions {
   // --- the panel
 
   refresh() {
-    const view = this.view;
-    if (!view || this._margin.pressed) return;
+    if (this.view && !this._margin.pressed) this.view.keepingFocus(() => this._refresh());
+  }
+
+  _refresh() {
+    const { view } = this;
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     const ready = this.index.update();

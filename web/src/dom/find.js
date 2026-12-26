@@ -139,6 +139,9 @@ export class FindBar {
     row2.className = 'wg-find-row wg-find-replace-row';
     row2.hidden = true;
     this.replaceRow = row2;
+    row2.addEventListener('focusout', (e) => {
+      if (this.view?.readOnly && !row2.contains(e.relatedTarget)) this.setReplaceVisible(false);
+    });
     this.replaceInput = d.createElement('input');
     this.replaceInput.className = 'wg-find-replace';
     this.replaceInput.type = 'text';
@@ -206,7 +209,7 @@ export class FindBar {
   // Searching goes on in a read-only view; replacing is put away.
   _syncReadOnly() {
     const locked = this.view.readOnly;
-    if (locked) this.setReplaceVisible(false);
+    if (locked && !this.replaceRow.contains(activeBy(this.el))) this.setReplaceVisible(false);
     this.toggleBtn.hidden = locked;
   }
 

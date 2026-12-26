@@ -52,6 +52,13 @@ export class TableMenu {
     if (wasOpen && refocus) this.host.view.focus();
   }
 
+  // Nothing in it can be used in a locked view. A number half typed waits.
+  lock(on) {
+    const ok = this.el.querySelector('[type=submit]');
+    if (ok) ok.disabled = on;
+    else this.close();
+  }
+
   _items() {
     return [...this.el.querySelectorAll('[role^="menuitem"]')].filter((b) => b.getAttribute('aria-disabled') !== 'true');
   }

@@ -53,6 +53,7 @@ const CARET_MARGIN_PX = 24;
 const PRESS_FOCUS_MS = 500;
 // Scroll events further apart than this are not of one movement.
 const SCROLL_GAP_MS = 100;
+const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
 const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap];
@@ -238,9 +239,11 @@ export class DomView {
     const lost = !on && this.hasFocus() && !selectionBy(this.root)?.rangeCount;
     this._applyReadOnly();
     if (lost) this._restoreSelection(true);
-    for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
-    for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
-    this.onSelectionChange(this.getSelection());
+    this.keepingFocus(() => {
+      for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
+      for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
+      this.onSelectionChange(this.getSelection());
+    });
   }
 
   // 'edit', 'suggest' or 'view'.
@@ -298,6 +301,41 @@ export class DomView {
     if (this._destroyed) return;
     this.root.focus({ preventScroll: true });
     this._restoreSelection(true);
+  }
+
+  // Runs `fn`, which redraws controls for something the user did not do. If the
+  // one with the focus goes or is turned off, the text gets it: from the page's
+  // body no key would reach the editor.
+  keepingFocus(fn) {
+    const { body } = this.doc;
+    const was = activeBy(this.root);
+    fn();
+    if (!was || was === body || this._destroyed || this.root.contains(was)) return;
+    const now = activeBy(this.root);
+    const lost = now === was ? was.disabled || !was.getClientRects().length : !now || now === body;
+    if (lost) this.takeFocus();
+  }
+
+  // Focuses the text in place of a control that has just gone. The keys still
+  // on their way to that, the rest of a word or an Enter, must not edit the
+  // text, so none does until the first pause.
+  takeFocus() {
+    this.focus();
+    this._stray?.abort();
+    const stray = new AbortController();
+    this._stray = stray;
+    const opts = { capture: true, signal: stray.signal };
+    let last = performance.now();
+    this.root.addEventListener('mousedown', () => stray.abort(), opts);
+    this.root.addEventListener('keydown', (e) => {
+      const now = performance.now();
+      if (now - last > STRAY_KEYS_MS) stray.abort();
+      else if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || /^(Enter|Backspace|Delete)$/.test(e.key))) {
+        last = now;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, opts);
   }
 
   hasFocus() {

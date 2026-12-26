@@ -36,6 +36,7 @@ export class LinkUi {
     });
     const apply = el('button', 'wg-link-apply', { type: 'submit' });
     apply.textContent = t('link.apply');
+    this.applyButton = apply;
     this.form.append(this.textInput, this.urlInput, apply);
 
     this.chip = el('div', 'wg-link-chip');
@@ -94,8 +95,10 @@ export class LinkUi {
       name: 'link-ui',
       // Alt+Enter follows a link in Google Docs.
       keymap: { 'Mod-k': () => this.open(), 'Alt-Enter': () => this._follow(), Escape: () => this._hideChip() },
-      readOnlyChanged: () => {
-        if (this.mode === 'form') this._dismiss();
+      readOnlyChanged: (v, on) => {
+        // The address waits in the form until it can be applied. A submit
+        // button that is off keeps Enter from it too.
+        this.applyButton.disabled = on;
         this.update();
       },
       destroy: () => {
@@ -279,7 +282,10 @@ export class LinkUi {
 
   // After every selection change: the chip follows a caret inside a link.
   update() {
-    if (!this.view) return;
+    this.view?.keepingFocus(() => this._update());
+  }
+
+  _update() {
     if (this.mode === 'form') {
       const at = this._target();
       // A peer took out what was to be linked. Its address would go into the

@@ -343,6 +343,14 @@ other mutating methods return without running, so an add-on that forgets to
 disable a button changes nothing. Edits made on the editor object directly are
 not covered.
 
+A lock can last a second, so a form somebody is typing in stays open with the
+keyboard in it and only its submit button is off. What cannot be used at all,
+such as a menu or a palette, closes. An add-on that hides or disables controls
+for a reason other than the user's own action does it inside
+`view.keepingFocus(fn)`: if the control with the focus goes, the text gets the
+focus, and the keys still meant for that control are dropped until the first
+pause.
+
 `toolbar.addItem` is how a feature adds a button, and `phrases.js` holds the
 text. `setPhrases` has to run before the UI is built, because labels are read
 once.

@@ -179,7 +179,7 @@ export class Comments {
       keymap: { 'Alt-F12': () => this.focusCard() },
       readOnlyChanged: (v, on) => {
         // The words wait in the field until a comment can be made again.
-        if (on && this.pending) this._close();
+        this.composerSend.disabled = on;
         this._schedule();
       },
       destroy: () => this._unbind(),
@@ -289,7 +289,7 @@ export class Comments {
   submit() {
     const text = this.composerText.value.trim();
     const p = this.pending;
-    if (!text || !p || !this.view) return null;
+    if (!text || !p || !this.view || this.view.readOnly) return null;
     const id = newThreadId();
     const view = this.view;
     // The mark first: a peer sees the thread arrive (or not) independently of
@@ -545,8 +545,11 @@ export class Comments {
   }
 
   refresh() {
-    const view = this.view;
-    if (!view || this._margin.pressed) return;
+    if (this.view && !this._margin.pressed) this.view.keepingFocus(() => this._refresh());
+  }
+
+  _refresh() {
+    const { view } = this;
     this._raf && this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     // With no threads there is nothing to place, and a document nobody
@@ -849,6 +852,7 @@ export class Comments {
     const row = el(doc, 'div', 'wg-cc-row');
     const ok = el(doc, 'button', 'wg-cc-submit', t('comments.comment'));
     ok.type = 'submit';
+    this.composerSend = ok;
     const no = el(doc, 'button', 'wg-cc-cancel', t('comments.cancel'));
     no.type = 'button';
     row.append(ok, no);

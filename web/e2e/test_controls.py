@@ -139,12 +139,17 @@ def alt_enter_opens_the_link_at_the_caret(ed):
 
 
 @test
-def locking_the_view_leaves_the_keyboard_in_the_text(ed):
+def locking_the_view_leaves_a_link_form_open_and_the_document_alone(ed):
     fresh(ed, [[0, 'go to docs now']])
     s = ed.leaf('go')['start']
     ed.select(s + 6, s + 10)
     ed.press('Mod+k')
     ed.js('wg.view.setReadOnly(true)')
+    ed.type('example.org')
+    ed.press('Enter')
+    eq(ed.js(f'{POP}.hidden'), False)
+    eq(ed.js("document.querySelectorAll('#editor a').length"), 0)
+    ed.press('Escape')
     eq(ed.js(f'{POP}.hidden'), True)
     eq(ed.js(IN_TEXT), True)
 

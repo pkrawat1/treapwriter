@@ -1,0 +1,221 @@
+"""What happens in the background while somebody is in the middle of something:
+a peer edits around or under it, or the page is locked. The keyboard, what is
+open and what was typed stay theirs."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from harness import test, run, eq  # noqa: E402
+from test_images import png, paste_file  # noqa: E402
+
+SETUP = """(b64) => {
+  const row = (r) => `<tr>${[1, 2, 3].map((c) => `<td>c${r}${c}</td>`).join('')}</tr>`;
+  const fill = (n) => '<p>some more words to fill a line of text</p>'.repeat(n);
+  wg.ed.setHTML(`<h1>Title</h1>${fill(30)}<p>alpha beta gamma delta</p><p>second beta line</p><p>go to <a href="https://example.com/">docs</a> now</p>`
+    + `<ol><li>num one</li><li>num two</li></ol><table>${row(1)}${row(2)}${row(3)}</table>`
+    + `<p><img src="data:image/png;base64,${b64}" alt="pic" width="60"></p>${fill(20)}`);
+  const text = () => wg.editor.text(0, wg.editor.len());
+  window.T = {
+    text,
+    at: (word) => text().indexOf(word),
+    select(word, from = 0, to = word.length) {
+      const p = T.at(word);
+      wg.view.focus();
+      wg.view.setSelection(p + from, p + to);
+      wg.view._leafRowAt(p).el.scrollIntoView({ block: 'center' });
+    },
+    peer: (edit) => wg.view.applyUntracked(edit),
+    put(word, text) { T.peer((e) => { const p = T.at(word); e.applyEdit(p, p, text, 9, 0, 0); }); },
+    cut(word) { T.peer((e) => { const p = T.at(word); e.applyEdit(p, p + word.length, '', 9, 0, 0); }); },
+    thread: (op) => wg.comments.store.apply({ id: [...wg.comments.store.threads.keys()][0], ...op }),
+    box(el) { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; },
+    cell: (text) => T.box([...document.querySelectorAll('#editor td')].find((td) => td.textContent === text)),
+    cells: () => [...document.querySelectorAll('#editor tr')].map((r) => [...r.cells].map((c) => c.innerText.trim()).join('/')),
+    shows: (css) => [...document.querySelectorAll(css)].some((el) => el.getClientRects().length),
+    focus: () => (wg.view.root.contains(document.activeElement) ? 'text' : document.activeElement.className || document.activeElement.nodeName),
+  };
+}"""
+ABOVE = "T.put('some', 'A peer writes a line up here that is long enough to wrap in this window. '.repeat(6))"
+# Lines above and an edit inside have the table drawn anew.
+REDRAW = "T.peer((e) => { let p = T.at('c22'); e.applyEdit(p, p, 'x', 9, 0, 0); p = T.at('some'); e.applyEdit(p, p, 'a\\nb\\nc', 9, 0, 0); })"
+CARD = '.wg-comment-card:not(.wg-comment-composer)'
+
+
+def begin(ed):
+    ed.open()
+    ed.js(f'({SETUP})', png(60, 60))
+    settle(ed)
+
+
+def settle(ed):
+    ed.js('(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r)); })()')
+
+
+def do(ed, js):
+    ed.js(f'void ({js})')
+    settle(ed)
+
+
+def lock(ed, on):
+    do(ed, f"wg.view.setReadOnly({'true' if on else 'false'})")
+
+
+def comment(ed, word, text):
+    do(ed, f"T.select('{word}')")
+    ed.press('Mod+Alt+KeyM')
+    ed.type(text)
+    ed.press('Mod+Enter')
+    settle(ed)
+
+
+def held(ed, field, value):
+    """The keyboard is in this field, with this in it."""
+    eq(ed.js("[document.activeElement.className.split(' ')[0], document.activeElement.value]"), [field, value])
+
+
+def widths(ed):
+    return ed.js("[...document.querySelectorAll('#editor col')].map((c) => c.getBoundingClientRect().width)")
+
+
+def number_field(ed):
+    do(ed, "T.select('num two', 3, 3)")
+    ed.press('Shift+F10')
+    ed.page.click('.wg-table-menu [data-action=start-at]')
+    ed.press('Mod+a')
+
+
+# --- the page is locked for a moment
+
+@test
+def a_comment_goes_on_after_a_lock(ed):
+    begin(ed)
+    do(ed, "T.select('gamma')")
+    ed.press('Mod+Alt+KeyM')
+    ed.type('Which ')
+    lock(ed, True)
+    held(ed, 'wg-cc-new', 'Which ')
+    ed.press('Mod+Enter')
+    lock(ed, False)
+    ed.type('one?')
+    held(ed, 'wg-cc-new', 'Which one?')
+    ed.press('Mod+Enter')
+    eq(ed.js('[...wg.comments.store.threads.values()].map((t) => t.text)'), ['Which one?'])
+
+
+@test
+def a_link_goes_on_after_a_lock(ed):
+    begin(ed)
+    do(ed, "T.select('gamma')")
+    ed.press('Mod+k')
+    ed.type('exam')
+    lock(ed, True)
+    ed.press('Enter')
+    lock(ed, False)
+    held(ed, 'wg-link-url', 'exam')
+    ed.type('ple.org')
+    ed.press('Enter')
+    eq(ed.js("[...document.querySelectorAll('#editor a')].map((a) => a.textContent + ' ' + a.getAttribute('href'))"), ['gamma https://example.org', 'docs https://example.com/'])
+
+
+@test
+def an_image_address_goes_on_after_a_lock(ed):
+    begin(ed)
+    do(ed, "T.select('gamma', 5, 5)")
+    ed.js('wg.formatBar.buttons.image.click()')
+    ed.type('exam')
+    lock(ed, True)
+    ed.press('Enter')
+    lock(ed, False)
+    held(ed, 'wg-image-url', 'exam')
+    ed.type('ple.org/a.png')
+    ed.press('Enter')
+    assert 'example.org/a.png' in ed.js('T.text()')
+
+
+@test
+def the_words_for_an_image_go_on_after_a_lock(ed):
+    begin(ed)
+    do(ed, "document.querySelector('#editor img').scrollIntoView({ block: 'center' })")
+    ed.page.mouse.click(*ed.js("T.box(document.querySelector('#editor img'))"))
+    ed.page.click('.wg-image-alt')
+    ed.press('End')
+    ed.type(' of')
+    lock(ed, True)
+    ed.press('Enter')
+    lock(ed, False)
+    held(ed, 'wg-image-alt', 'pic of')
+    ed.type(' me')
+    ed.press('Enter')
+    settle(ed)
+    eq(ed.js("document.querySelector('#editor img').alt"), 'pic of me')
+
+
+@test
+def a_replacement_goes_on_after_a_lock(ed):
+    begin(ed)
+    ed.press('Mod+f')
+    ed.type('gamma')
+    ed.press('Mod+h')
+    ed.page.click('.wg-find-replace')
+    ed.type('GA')
+    lock(ed, True)
+    ed.press('Enter')
+    lock(ed, False)
+    held(ed, 'wg-find-replace', 'GA')
+    ed.type('MMA')
+    ed.press('Enter')
+    assert 'beta GAMMA delta' in ed.js('T.text()')
+    # Nobody who is done there is left with a row that does nothing.
+    lock(ed, True)
+    ed.page.focus('.wg-find-input')
+    eq(ed.js("T.shows('.wg-find-replace')"), False)
+
+
+@test(backends=['wasm'])
+def a_list_number_goes_on_after_a_lock(ed):
+    begin(ed)
+    number_field(ed)
+    ed.type('1')
+    lock(ed, True)
+    ed.press('Enter')
+    lock(ed, False)
+    ed.type('7')
+    ed.press('Enter')
+    settle(ed)
+    eq(ed.js("document.querySelectorAll('#editor ol li')[1].getAttribute('value')"), '17')
+
+
+@test
+def a_lock_that_turns_a_button_off_puts_the_keyboard_in_the_text(ed):
+    begin(ed)
+    do(ed, "T.select('gamma')")
+    ed.page.focus('[data-cmd=bold]')
+    lock(ed, True)
+    eq(ed.js('T.focus()'), 'text')
+    lock(ed, False)
+    do(ed, "T.select('docs', 2, 2)")
+    ed.page.focus('.wg-link-edit')
+    lock(ed, True)
+    eq(ed.js('T.focus()'), 'text')
+
+
+# --- a peer answers, takes away or edits what is in use
+
+@test
+def a_key_for_a_card_that_has_just_gone_does_not_edit_the_text(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    do(ed, "T.select('gamma')")
+    ed.page.focus('.wg-cc-resolve')
+    before = ed.js('T.text()')
+    ed.js("void T.thread({ op: 'resolve', value: true })")
+    ed.page.wait_for_function("T.focus() === 'text'")
+    ed.press('Enter')
+    eq(ed.js('T.text()'), before)
+    ed.page.wait_for_timeout(700)
+    ed.type('x')
+    assert 'beta x delta' in ed.js('T.text()'), 'after a pause the keys are for the text'
+
+
+if __name__ == '__main__':
+    run()
