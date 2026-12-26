@@ -4,7 +4,7 @@
 // Highlights go through the CSS Custom Highlight API, or a layer of
 // rectangles beside the editor when it is missing: neither adds a node to
 // the editable DOM, which the view diffs against the model.
-import { keyCombos } from './keymap.js';
+import { isMac, keyCombos } from './keymap.js';
 import { keepPlaced, shownBox } from './place.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
@@ -119,9 +119,10 @@ export class FindBar {
     this.input.setAttribute('aria-label', t('find.find'));
     this.input.spellcheck = false;
     this.input.autocomplete = 'off';
-    this.caseBtn = button(d, 'wg-find-opt', 'Aa', t('find.matchCase'));
-    this.wordBtn = button(d, 'wg-find-opt', 'ab', t('find.wholeWord'));
-    this.regexBtn = button(d, 'wg-find-opt', '.*', t('find.regex'));
+    const option = (key) => (isMac() ? t(key).replace(/ \(Alt\+.\)$/, '') : t(key));
+    this.caseBtn = button(d, 'wg-find-opt', 'Aa', option('find.matchCase'));
+    this.wordBtn = button(d, 'wg-find-opt', 'ab', option('find.wholeWord'));
+    this.regexBtn = button(d, 'wg-find-opt', '.*', option('find.regex'));
     for (const b of [this.caseBtn, this.wordBtn, this.regexBtn]) b.setAttribute('aria-pressed', 'false');
     this.countEl = d.createElement('span');
     this.countEl.className = 'wg-find-count';
@@ -326,7 +327,8 @@ export class FindBar {
   }
 
   _onKeyDown(e) {
-    if (!this.view || !this._handles(e)) return;
+    // Escape and Enter end a composition before they mean anything here.
+    if (!this.view || e.isComposing || !this._handles(e)) return;
     const at = targetBy(e, this.el);
     const combos = keyCombos(e);
     const is = (name) => combos.includes(name);
@@ -343,7 +345,8 @@ export class FindBar {
       this.step(e.shiftKey ? -1 : 1);
     } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(at) || this.view.root.contains(at))) {
       e.preventDefault();
-      this.close();
+      // Whoever is back in the text has a caret of their own there.
+      this.close({ restore: this.el.contains(at) });
     } else if (this.isOpen && this.el.contains(at)) {
       this._onBarKey(e, at);
     }
@@ -352,15 +355,17 @@ export class FindBar {
   _onBarKey(e, at) {
     const inFind = at === this.input;
     if (e.altKey && !e.metaKey && !e.ctrlKey) {
+      // Option types letters on a Mac: a c with a cedilla, a c with an acute.
+      if (isMac()) return;
       const opt = { KeyC: 'matchCase', KeyW: 'wholeWord', KeyR: 'regex' }[e.code];
       if (opt) {
         e.preventDefault();
         this.setOption(opt, !this.options[opt]);
       }
-    } else if (e.key === 'Enter' && !e.isComposing) {
+    } else if (e.key === 'Enter' && (inFind || at === this.replaceInput)) {
       e.preventDefault();
       if (inFind) this.step(e.shiftKey ? -1 : 1);
-      else if (at === this.replaceInput) this.replaceCurrent();
+      else this.replaceCurrent();
     } else if (inFind && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
       this.step(e.key === 'ArrowDown' ? 1 : -1);
@@ -474,6 +479,7 @@ export class FindBar {
         return;
       }
       this._updateLabel();
+      this._focusBack(activeBy(this.el));
       this._paint();
       if (this.index < 0) this._unrevealed = false;
       else if (this._unrevealed) this._reveal(this.index);
@@ -514,6 +520,13 @@ export class FindBar {
     const has = n > 0;
     this.prevBtn.disabled = this.nextBtn.disabled = !has;
     this.replaceBtn.disabled = this.replaceAllBtn.disabled = !has;
+  }
+
+  // Puts the focus on `el` when it is in the bar. A button that has nothing
+  // left to do is disabled and cannot have it, so the keyboard goes to the
+  // query instead of nowhere.
+  _focusBack(el) {
+    if (el && this.el.contains(el)) (el.disabled ? this.input : el).focus();
   }
 
   step(dir) {
@@ -557,7 +570,7 @@ export class FindBar {
     this._docVersion++;
     this._notice = '';
     this._runSearch({ reveal: true });
-    if (focused && this.el.contains(focused)) focused.focus();
+    this._focusBack(focused);
     return true;
   }
 
@@ -580,7 +593,7 @@ export class FindBar {
     this._origin = 0;
     this._notice = t('find.replaced', n);
     this._runSearch({ reveal: false });
-    if (focused && this.el.contains(focused)) focused.focus();
+    this._focusBack(focused);
     return n;
   }
 
