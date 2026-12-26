@@ -289,5 +289,34 @@ def the_current_match_stays_when_a_peer_deletes_text_above(ed):
     eq(ed.page.inner_text('.wg-find-count'), '2 of 2')
 
 
+# --- a peer writes above, and the view scrolls to keep the text still
+
+@test
+def a_table_menu_stays_when_a_peer_writes_above(ed):
+    begin(ed)
+    do(ed, "T.select('c22', 1, 1)")
+    ed.press('Shift+F10')
+    do(ed, ABOVE)
+    ed.press('ArrowDown')
+    ed.press('Enter')
+    settle(ed)
+    eq(ed.js('T.cells()'), ['c11/c12/c13', 'c21/c22/c23', '//', 'c31/c32/c33'])
+    ed.press('Shift+F10')
+    do(ed, "document.querySelector('.wg-scroller').scrollBy(0, 40)")
+    eq([ed.js("T.shows('.wg-table-menu')"), ed.js('T.focus()')], [False, 'text'], 'the user scrolled')
+
+
+@test(backends=['wasm'])
+def a_list_number_stays_when_a_peer_writes_above(ed):
+    begin(ed)
+    number_field(ed)
+    ed.type('1')
+    do(ed, ABOVE)
+    ed.type('7')
+    ed.press('Enter')
+    settle(ed)
+    eq(ed.js("document.querySelectorAll('#editor ol li')[1].getAttribute('value')"), '17')
+
+
 if __name__ == '__main__':
     run()
