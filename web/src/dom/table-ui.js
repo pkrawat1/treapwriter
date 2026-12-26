@@ -7,6 +7,7 @@
 import { tableActions } from './table-actions.js';
 import { TableMenu } from './table-menu.js';
 import { ColumnResizer } from './table-resize.js';
+import { addBar, NEAR } from './bars.js';
 import { shownBox, keepPlaced } from './place.js';
 import { Toast } from './toast.js';
 import { t } from './phrases.js';
@@ -82,10 +83,21 @@ export class TableToolbar {
     const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (e.key === 'Escape') this.view?.focus();
     else if (by) {
-      const list = [...this.buttons.values()].filter((b) => !b.hidden && !b.disabled);
+      const list = this._usable();
       list[(list.indexOf(e.target) + by + list.length) % list.length]?.focus();
     } else return;
     e.preventDefault();
+  }
+
+  _usable() {
+    return [...this.buttons.values()].filter((b) => !b.hidden && !b.disabled);
+  }
+
+  // Goes to the first button; false while there is no bar.
+  focus() {
+    const first = this.el.hidden ? null : this._usable()[0];
+    first?.focus({ preventScroll: true });
+    return Boolean(first);
   }
 
   attach(view) {
@@ -99,7 +111,8 @@ export class TableToolbar {
     };
     root.addEventListener('wg-unmarked-change', unmarked);
     root.addEventListener('wg-cells-left-out', leftOut);
-    this._remove = view.use({
+    const removeBar = addBar(view, this.el, NEAR.table, () => this.focus());
+    const remove = view.use({
       name: 'table-toolbar',
       readOnlyChanged: () => {
         this._close();
@@ -113,6 +126,10 @@ export class TableToolbar {
         this.update();
       },
     });
+    this._remove = () => {
+      removeBar();
+      remove();
+    };
   }
 
   detach() {
