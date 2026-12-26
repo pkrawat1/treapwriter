@@ -291,6 +291,13 @@ The 10,500 keys now land in 0.03 seconds, and in one second when a peer has type
 A client that was away while others wrote gets all of it at once. `WsTransport`
 applies it for 10 ms at a time and then lets the page take keys and draw. What
 the server sends in between waits, and nothing is submitted before the end.
+The view draws once for each such turn, and once more after a batch that moves
+blocks, where the caret has to find its new place before the next one. The core
+still takes one batch at a time, as where a caret lands and what an undo covers
+depend on where a batch ends. A batch that touches nothing of what waits here goes
+past all of it in one pass. Someone who made 5,000 edits all over 2,000 paragraphs
+offline, while another typed 5,000 keys, has caught up in 3.4 seconds where it took
+14 to 15, and in half a second if they wrote in one place (Chrome, release build).
 
 ## Shortcuts, read-only and teardown
 
