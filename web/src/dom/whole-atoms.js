@@ -46,13 +46,14 @@ export class WholeAtoms {
   // What of the document is this client's alone, when that is not known yet.
   _ours(noted) {
     const { editor } = this.view;
-    if (noted.base) return;
-    const pending = editor.collabPending();
-    if (!pending) return;
+    if (noted.base || !editor.collabPendingCount()) return;
     noted.base = this._lines(editor.collabBaseText());
+    // The rest is only asked about a source, and to go through all that was
+    // done in a long time offline would hold up each part of the catch-up.
+    if (!noted.had.atoms.length && !noted.base.atoms.length) return;
     // A line becomes code by name, or by joining one that is.
     const joins = (c) => c.replace?.sections.some((x) => EDGES.test(x.replace?.deleted ?? ''));
-    noted.madeCode = pending.batch.changes.some((c) => c.block?.kind === CODE || joins(c));
+    noted.madeCode = editor.collabPending().batch.changes.some((c) => c.block?.kind === CODE || joins(c));
   }
 
   // `text` as { all, atoms }: its lines, and those drawn as an atom.

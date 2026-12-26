@@ -43,6 +43,8 @@ import { activeBy, holds, onScroll, parentOf, selectionBy } from './tree.js';
 export { isMac };
 
 const UNDO_COALESCE_MS = 500;
+// What the text between two blocks is made of, here and in the mock.
+const BLOCK_ENDS = /[\n\uFDD0\uFDD1]/;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
@@ -69,6 +71,13 @@ const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight
 // are its own, not edits of the document around it.
 function inWidgetControl(node) {
   return Boolean(node?.closest?.('[data-wg-atom] :is(input, textarea, select, button, [contenteditable="true"])'));
+}
+
+// Whether a peer's batch may add, take or change a block. A step that is not
+// known here counts as one that does.
+function movesBlocks(batch) {
+  const inLine = (c) => c.mark || c.markAttr || c.replace?.sections.every((s) => !BLOCK_ENDS.test((s.replace?.insert ?? '') + (s.replace?.deleted ?? '')));
+  return !(batch.changes ?? [null]).every((c) => c && inLine(c));
 }
 
 export class DomView {
@@ -459,22 +468,63 @@ export class DomView {
   // WsTransport expect from collabReceive (see routeRemote in collab.js).
   // A block under an IME composition keeps its DOM until compositionend,
   // which rebases the composed text onto whatever peers did to it meanwhile.
+  //
+  // In place of one batch of a peer's it takes several, as anything `for...of`
+  // goes through. They go in one after the other and are drawn and told of
+  // once: a client that was offline for long has thousands to catch up on.
   applyRemote(batch, own = false, extra = []) {
     if (this._destroyed) return Array.from(extra);
     if (own) {
       this._whole.confirming();
       return Array.from(this.editor.collabReceive(batch, true, extra));
     }
+    let mapped = Array.from(extra);
+    // Where the caret was when what is not drawn yet began to go in.
+    let head = null;
+    const draw = () => {
+      if (head === null) return;
+      const was = head;
+      head = null;
+      this._drawOthers(was);
+      this._tell('remote', true);
+      this.onSelectionChange(this.getSelection());
+    };
+    try {
+      for (const b of Symbol.iterator in batch ? batch : [batch]) {
+        // A host that heard of the last ones may have closed the view.
+        if (this._destroyed) break;
+        if (head === null) this._beforeRemote();
+        const at = this.sel.head;
+        mapped = this._receive(b, mapped);
+        head ??= at;
+        // A caret whose block went finds its place among those around it now,
+        // not among those there are after the next batches.
+        if (movesBlocks(b)) draw();
+      }
+    } finally {
+      // Those before one that the core refuses are in.
+      draw();
+    }
+    return mapped;
+  }
+
+  _beforeRemote() {
     const c = this.composing;
     if (!c) this._syncSelFromDom();
     else if (!c.base) this._captureCompositionBase(c);
     // An edit made on the editor directly and never announced is the host's,
     // not part of the batch.
     if (this.editor.changeSeq() !== this._toldSeq) this._noteChange('edit', false);
+    this._whole.note({ remote: true });
+  }
+
+  // Has the core take in a peer's batch, and moves the selection and all else
+  // that is kept by position. Returns where `extra` is then.
+  _receive(batch, extra) {
+    const c = this.composing;
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
     const cellPos = this.cells.positions();
-    this._whole.note({ remote: true });
     this.uploads.hear(batch);
     const seq = this.editor.changeSeq();
     const { anchor, head } = this.sel;
@@ -490,9 +540,6 @@ export class DomView {
       c.base.carets = Array.from(this.editor.mapCarets(carets, seq, this.authorId()) ?? c.base.probes);
     }
     this.cells.remap(out.slice(i + probes.length));
-    this._drawOthers(head);
-    this._tell('remote', true);
-    this.onSelectionChange(this.getSelection());
     return mapped;
   }
 
