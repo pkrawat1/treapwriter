@@ -62,11 +62,12 @@ export function extensionOf(name) {
 }
 
 // File text to IR. Markdown goes through HTML so the clipboard parser stays
-// the one gate for what enters the document. `parse` is injectable for node.
-export function importTextToIR(name, text, parse) {
+// the one gate for what enters the document. `parse` is injectable for node, and
+// `onLostPicture` as parseClipboardHtml has it.
+export function importTextToIR(name, text, parse, onLostPicture = null) {
   const ext = extensionOf(name);
-  if (ext === 'md' || ext === 'markdown') return parseClipboardHtml(markdownToHtml(text), parse);
-  if (ext === 'html' || ext === 'htm') return parseClipboardHtml(text, parse);
+  if (ext === 'md' || ext === 'markdown') return parseClipboardHtml(markdownToHtml(text), parse, { onLostPicture });
+  if (ext === 'html' || ext === 'htm') return parseClipboardHtml(text, parse, { onLostPicture });
   if (ext === 'txt') return plainTextToIR(text);
   throw new Error(`Unsupported file type: .${ext || '?'}`);
 }
@@ -106,7 +107,12 @@ export function decodeText(bytes, name = '') {
 // types only ever name an address. `authorId(name)` says whose a .docx's
 // tracked change is, and `comments` that the caller has a place for those.
 export async function importFileToIR(file, { parse, uploadImage, authorId, comments } = {}) {
-  if (extensionOf(file.name) !== 'docx') return { ir: importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse), skipped: new Map(), comments: [], page: null, kept: 0 };
+  if (extensionOf(file.name) !== 'docx') {
+    const skipped = new Map();
+    const lost = () => skipped.set('linked', (skipped.get('linked') ?? 0) + 1);
+    const ir = importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse, lost);
+    return { ir, skipped, comments: [], page: null, kept: 0 };
+  }
   if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId, comments });
 }

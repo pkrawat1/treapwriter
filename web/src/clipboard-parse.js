@@ -359,8 +359,9 @@ function sideOf(node, side) {
 const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{RI}\u20e3])[\p{Extended_Pictographic}\p{RI}\p{Emoji_Modifier}\u200d\ufe0f\u20e3\u{e0020}-\u{e007f}0-9#*]+$/u;
 
 class Walker {
-  constructor(source, lang = null) {
+  constructor(source, lang = null, onLostPicture = null) {
     this.source = source;
+    this.onLostPicture = onLostPicture;
     // The language of code whose HTML does not name it.
     this.lang = lang;
     this.foreign = source !== 'wordgard';
@@ -858,7 +859,13 @@ class Walker {
       if ((w !== null && w <= 1) || (h !== null && h <= 1)) return;
     }
     const src = safeImageUrl(imageUrl(attr(node, 'src'))) ?? uploadAddress(attr(node, UPLOAD_ATTR));
-    if (!src || ctx.noImages) return;
+    if (ctx.noImages) return;
+    if (!src) {
+      // Word names a file on the disk of the one who copied, and mail a part of
+      // itself. Pages have data: addresses only to stand in for a picture.
+      if (this.foreign && /^\s*(?!data:)\S/i.test(attr(node, 'src') ?? '')) this.onLostPicture?.();
+      return;
+    }
     // Text after the image opens a new block of the paragraph's kind
     // through ctx, so the image always ends up a paragraph of its own.
     this.pushImage(src, alt, w, ctx.blockAttrs, ctx.blockSug);
@@ -1161,7 +1168,7 @@ function firstRowWidths(tds, cols) {
 // rootNode: a parsed body (or any node). opts.source: what detectSource
 // returned for the raw string; defaults to a generic web page.
 export function htmlToIR(rootNode, opts = {}) {
-  const w = new Walker(opts.source ?? 'web', opts.lang);
+  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture);
   w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
   w.flush();
   // Google Docs ends a copied table with two line breaks no one typed.
@@ -1174,8 +1181,9 @@ export function htmlToIR(rootNode, opts = {}) {
 }
 
 // Browser entry: raw clipboard HTML to IR with the native parser. `parse`
-// is injectable so node tests can pass their own.
-export function parseClipboardHtml(html, parse, { lang = null } = {}) {
+// is injectable so node tests can pass their own. `onLostPicture()` is called
+// for each picture whose address is of no use here.
+export function parseClipboardHtml(html, parse, { lang = null, onLostPicture = null } = {}) {
   const source = detectSource(html);
   const doParse = parse ?? ((s) => new DOMParser().parseFromString(s, 'text/html').body);
   const root = doParse(String(html));
@@ -1184,6 +1192,6 @@ export function parseClipboardHtml(html, parse, { lang = null } = {}) {
     const rules = classRules(String(html));
     if (Object.keys(rules).length) applyClassRules(root, rules);
   }
-  return htmlToIR(root, { source, lang });
+  return htmlToIR(root, { source, lang, onLostPicture });
 }
 

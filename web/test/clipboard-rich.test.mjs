@@ -127,6 +127,16 @@ describe('Microsoft Word clipboard HTML', () => {
     assert.deepEqual(s[12], [P, null, [['After the picture.', 0, null]]]);
     assert.equal(s.length, 13);
   });
+  test('pictures that are on the disk of the one who copied are counted, and those of a page that show nothing are not', () => {
+    const lost = (html) => {
+      let n = 0;
+      parseClipboardHtml(html, parseHtml, { onLostPicture: () => n++ });
+      return n;
+    };
+    assert.equal(lost('<p class=MsoNormal>a<img width=60 height=60 src="file:///C:/Temp/clip_image001.png">b<img src="cid:one@mail"></p>'), 2);
+    assert.equal(lost(fixture('word-mixed.html')), 1);
+    assert.equal(lost('<p>a<img src="https://a.example/b.png"><img src="file:///dot.gif" width=1 height=1><img src="data:image/svg+xml,x"><img></p>'), 0);
+  });
 });
 
 describe('Google Docs clipboard HTML', () => {

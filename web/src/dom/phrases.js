@@ -119,6 +119,7 @@ export const PHRASES = {
   'image.tooBig': '{0} is too big. An image can be up to {1} MB.',
   'image.badType': '{0} is not a kind of image that can be inserted.',
   'image.unreadable': '{0} could not be read.',
+  'image.inPaste': 'Images in the pasted text ({0})',
   'image.uploadFailed': '{0} could not be uploaded.',
 
   'table.label': 'Table',
@@ -320,6 +321,11 @@ export const PHRASES = {
   'docx.linked': 'images stored outside the file ({0})',
   'docx.symbols': 'symbols ({0})',
   'docx.nestedTables': 'tables inside tables, kept as text ({0})',
+  'docx.holedTables': 'tables with hardly anything in them, kept as text ({0})',
+  'docx.headingNumbers': 'numbers of headings, now typed in their text ({0})',
+  'docx.listNumbers': 'list numbers of another kind, such as (a) or 1.1 ({0})',
+  'docx.caps': 'all caps and small caps, now as they were typed ({0})',
+  'docx.damaged': 'damaged parts of the file, which can hold its styles, lists or links ({0})',
 
   'cursors.anonymous': 'Anonymous',
 };
