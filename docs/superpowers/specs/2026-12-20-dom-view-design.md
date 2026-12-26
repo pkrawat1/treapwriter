@@ -229,9 +229,12 @@ too many. Two people who merged the same cells get them apart with the first und
 In 150,000 random runs in which two people make up to three merges each and undo
 and redo them, every run ended on the page it started from and on the one it had.
 On the way there 1.8% of the pages have an empty line too many in a cell. With
-deletes among the merges 8 runs in 150,000 end with another letter than before.
-In 5 the redo takes away a letter that one had deleted and the merge of the other
-had brought back. In 3 the redo of a delete leaves letters that should go again.
+deletes among the merges 4 runs in 150,000 end with a letter too many. Both had
+deleted it, and between the undo of the one delete and its redo a peer's undo of a
+merge moved the letter to another cell. The redo no longer covers it there, and
+the other's own delete has nothing left to do, so no press takes it away. A
+letter deleted in a merged cell stays deleted when a peer merges that cell at the
+same time, wherever the letter ends up.
 When three people delete across lines while out of touch, about one run in 200 ends
 with a line break too many or too few, or with letters in another order. Every
 letter is there, and once.
