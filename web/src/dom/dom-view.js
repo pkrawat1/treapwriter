@@ -936,6 +936,7 @@ export class DomView {
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
     this._still = STILL_FRAMES;
+    this._late = [];
     this._sizes = new ResizeObserver(() => {
       this._onResize();
       this._followCaret();
@@ -1128,16 +1129,29 @@ export class DomView {
   // edit is told whether they have. It goes in where it was asked for, before
   // what was typed there since, as it would have without the wait. Who has
   // selected something else meanwhile, or put the caret elsewhere, keeps that:
-  // the next key is for there.
+  // the next key is for there. Of two that wait for one place, the one asked for
+  // first stands first, whichever is ready first. Without an edit nothing goes
+  // in after all.
   _forLater() {
     const was = activeBy(this.root);
     this.getSelection();
     const asked = this._range();
-    const seq = this.editor.changeSeq();
+    const mine = { at: [asked.from, asked.to], seq: this.editor.changeSeq() };
+    const move = (one, assoc) => {
+      const at = this.editor.mapPositions(one.at, one.seq, assoc);
+      if (at) Object.assign(one, { at, seq: this.editor.changeSeq() });
+      return at;
+    };
+    this._late.push(mine);
     return (edit) => {
+      const i = this._late.indexOf(mine);
+      this._late.splice(i, 1);
+      if (!edit) return;
       this.getSelection();
       const { from, to } = this._range();
-      const at = this.editor.mapPositions([asked.from, asked.to], seq, -1);
+      const at = move(mine, -1);
+      const after = this._late.slice(i);
+      for (const one of after) move(one, -1);
       const moved = at && (at[0] !== from || at[1] !== to) ? { ...this.sel, cells: this.cells.active, seq: this.editor.changeSeq() } : null;
       const away = !this.hasFocus() && activeBy(this.root) !== was;
       this._leftAlone = away || Boolean(moved);
@@ -1145,6 +1159,7 @@ export class DomView {
         if (moved) this._select(at[0], at[1]);
         edit(away);
       } finally {
+        for (const one of after) move(one, 1);
         if (moved) this._selectAgain(moved);
         this._leftAlone = false;
       }
@@ -1565,17 +1580,20 @@ export class DomView {
     // event, and the browser would ask for nothing; the second starts when the
     // page goes on.
     setTimeout(() => setTimeout(() => {
-      if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+      if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+        later();
+        return;
+      }
       // The browser's own menu can paste next, and no event tells of that.
       this._plainPaste = false;
       navigator.clipboard.readText().then((text) => {
         const ir = this._transformPasted(plainTextToIR(text));
-        if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
-        later(() => {
+        const taken = this._pasteSeen || this._offer('handlePaste', e, ir);
+        later(taken ? null : () => {
           const { from, to } = this._range();
           this._insertIR(ir, from, to, true);
         });
-      }, () => {});
+      }, () => later());
     }, 50), 50);
   }
 
@@ -1697,7 +1715,10 @@ export class DomView {
     const { ir, rejected } = uploads ?? await readImageFiles(files, { alt });
     if (this._destroyed) return;
     this._rejectFiles(rejected);
-    if (!ir.length || !this._canEdit()) return;
+    if (!ir.length || !this._canEdit()) {
+      later();
+      return;
+    }
     later(() => {
       const { from, to } = this._range();
       this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);

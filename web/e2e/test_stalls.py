@@ -169,6 +169,36 @@ def what_is_typed_while_a_picture_is_read_goes_after_it(ed):
 
 
 @test
+def pictures_that_are_read_late_stand_in_the_order_they_were_pasted(ed):
+    for ready in (('one', 'two'), ('two', 'one')):
+        begin(ed)
+        ed.js("""() => {
+          const held = {};
+          window.read = (name) => held[name].ok();
+          for (const [on, name] of [[Blob.prototype, 'arrayBuffer'], [FileReader.prototype, 'readAsDataURL']]) {
+            const real = on[name];
+            on[name] = function (...a) {
+              const file = this.name ?? a[0].name;
+              held[file] ??= {};
+              held[file].wait ??= new Promise((ok) => { held[file].ok = ok; });
+              return held[file].wait.then(() => real.apply(this, a));
+            };
+          }
+        }""")
+        do(ed, "T.select('gamma', 5, 5)")
+        for name in ('one', 'two'):
+            paste_file(ed, f'{name}.png')
+        ed.type('xy')
+        for i, name in enumerate(ready):
+            ed.js(f"read('{name}.png')")
+            ed.page.wait_for_function(f"document.querySelectorAll('#editor img').length === {i + 2}")
+            settle(ed)
+        texts = ed.texts()
+        at = next(i for i, t in enumerate(texts) if t.startswith('alpha'))
+        eq([t[:5] for t in texts[at:at + 4]], ['alpha', '![one', '![two', 'xy de'], f'{ready[0]} is read first')
+
+
+@test
 def a_wheel_heard_of_after_the_keys_that_followed_it_does_not_hide_the_caret(ed):
     for before, hidden in ((-300, False), (300, True)):
         long_document(ed)
