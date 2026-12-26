@@ -10,7 +10,7 @@ import { clearRange, replacedFormat } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { tableParts } from './dom/suggest-tables.js';
 import { isEmptyPara } from './clipboard-parse.js';
-import { blockChanges, withoutStale } from './dom/format-changes.js';
+import { blockChanges, textChanges, withoutStale } from './dom/format-changes.js';
 import { atomLink } from './dom/format.js';
 import { blockAttrValid, blockWas, markWas } from './format-attrs.js';
 import {
@@ -72,7 +72,8 @@ function blockOf(row, attrs, a, b) {
     const img = parseImageText(row.text);
     const src = img && (safeImageUrl(img.src) ?? uploadAddress(img.src));
     const link = safeLink(atomLink(row), true);
-    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src, ...(link && { link }) } }, attrs, ATOM_ATTRS);
+    const change = suggestions && textChanges(0, row.spans[0]?.[3]).find((c) => c.key === 'link');
+    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src, ...(link && { link }), ...(change && { wasLink: change.value }) } }, attrs, ATOM_ATTRS);
   }
   return withAttrs({ kind: row.kind, inlines: runsOf(row, a, b) }, attrs);
 }
@@ -567,8 +568,8 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
-    const link = blocks[i].image?.link;
-    if (link) applyRuns(ctx, starts[i], [{ text: texts[i], attrs: { link } }]);
+    const { link, wasLink } = blocks[i].image ?? {};
+    if (link || wasLink) applyRuns(ctx, starts[i], [{ text: texts[i], attrs: { ...(link && { link }), ...(wasLink && { 'was-link': wasLink }) } }]);
     else if (!isAtom(blocks[i], index)) applyRuns(ctx, starts[i], blocks[i].inlines);
     end = starts[i] + texts[i].length;
   }

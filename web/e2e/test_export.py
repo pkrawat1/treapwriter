@@ -3,6 +3,7 @@ undo step, and the print stylesheet with a virtualized document."""
 import base64
 import io
 import os
+import re
 import sys
 import zipfile
 from xml.etree import ElementTree
@@ -366,6 +367,40 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
     ed.press('Mod+z')
     eq(ed.texts(), before)
     ed.page.wait_for_function("!document.querySelector('.wg-comment-card[data-thread]')")
+
+
+@test
+def a_word_file_that_cannot_track_every_suggestion_says_so_and_brings_the_names(ed):
+    ed.open()
+    ed.js("""async () => {
+      const { insertText, toggleMarkRange } = await import('/src/dom/commands.js');
+      const { editor, view } = wg;
+      editor.load('one two', 0);
+      view.refresh();
+      const at = view.index.firstLeaf().start;
+      const by = (author) => ({ editor, index: view.index, author, now: Date.now, suggest: { author, time: Date.now(), newId: () => `t${author}` } });
+      wg.boldBy = (author) => { toggleMarkRange(by(author), at, at + 3, author); view.refresh(); };
+      insertText(by(7), at + 7, at + 7, ' three');
+      wg.boldBy(1);
+    }""")
+    _, data = download(ed, 'Export as Word')
+    assert ed.page.is_hidden('.wg-toast'), 'Word can track these'
+    ed.js('wg.boldBy(2)')
+    download(ed, 'Export as Word')
+    ed.page.wait_for_selector('.wg-toast:not([hidden])')
+    eq(ed.page.inner_text('.wg-toast'), 'Word cannot track everything that is suggested here: changes of format by several people in one place, now under one name (1).')
+
+    # A file by someone this page knows nothing of.
+    z = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, 'w') as other:
+        for name in z.namelist():
+            other.writestr(name, re.sub(rb'w:author="[^"]*"', b'w:author="Ms Frisch"', z.read(name)))
+    pick_file(ed, 'Open file', 'marked.docx', out.getvalue(), DOCX)
+    ed.page.wait_for_function("wg.editor.page()?.includes('Ms Frisch')")
+    _, again = download(ed, 'Export as Word')
+    body = zipfile.ZipFile(io.BytesIO(again)).read('word/document.xml').decode()
+    eq(set(re.findall('w:author="([^"]*)"', body)), {'Ms Frisch'})
 
 
 def report(ed, before=''):

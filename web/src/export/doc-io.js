@@ -7,6 +7,7 @@ import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
 import { getPage, setPage } from '../dom/page-attr.js';
+import { withNames } from '../dom/file-authors.js';
 import { ModelIndex } from '../dom/model.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
@@ -103,7 +104,7 @@ export function decodeText(bytes, name = '') {
   throw new FileError('no known encoding', { why: 'encoding' });
 }
 
-// A File to { ir, skipped, comments, page, kept }: any type above, all but the
+// A File to { ir, skipped, comments, page, kept, names }: any type above, all but the
 // first as docxToIR gives them. `uploadImage` is for the pictures stored in a .docx; the other
 // types only ever name an address. `authorId(name)` says whose a .docx's
 // tracked change is, and `comments` that the caller has a place for those.
@@ -112,7 +113,7 @@ export async function importFileToIR(file, { parse, uploadImage, authorId, comme
     const skipped = new Map();
     const lost = () => skipped.set('linked', (skipped.get('linked') ?? 0) + 1);
     const ir = importTextToIR(file.name, decodeText(new Uint8Array(await file.arrayBuffer()), file.name), parse, lost);
-    return { ir, skipped, comments: [], page: null, kept: 0 };
+    return { ir, skipped, comments: [], page: null, kept: 0, names: {} };
   }
   if (file.size > MAX_DOCX_BYTES) throw new DocxError('the file is too large', { why: 'tooLarge' });
   return docxToIR(new Uint8Array(await file.arrayBuffer()), { uploadImage, authorId, comments });
@@ -168,8 +169,10 @@ function isBlankDocument(index) {
 // read from its start; one that was put in leaves the caret behind it.
 //
 // `page` is that of the file, which goes with a whole document only: text that
-// is put in goes on the pages that are there.
-export function importIR(view, ir, { replace = false, page = null } = {}) {
+// is put in goes on the pages that are there. `names` are of the authors that
+// came with the file.
+export function importIR(view, ir, { replace = false, page = null, names = {} } = {}) {
+  if (replace) page = withNames(page, names);
   if (!ir.length || view.readOnly) return false;
   if (replace && view.applyUntracked && !view.editor.canUndo() && isBlankDocument(view.index)) {
     let done = null;
@@ -196,6 +199,7 @@ export function importIR(view, ir, { replace = false, page = null } = {}) {
       at = Math.min(from, ctx.editor.len());
     }
     const caret = pasteIR(ctx, at, at, ir);
+    if (!replace && caret && Object.keys(names).length) ctx.editor.setPage(withNames(ctx.editor.page() ?? null, names), ctx.author, ctx.now());
     if (!replace || !caret) return caret;
     setPage(ctx, page, ir);
     const top = textBounds(ctx.index).from;

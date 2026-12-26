@@ -5,7 +5,7 @@
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
-import { blockAttrValid } from '../format-attrs.js';
+import { blockAttrValid, splitWas, suggestionValid } from '../format-attrs.js';
 import { numberBlocks, LIST_FORMATS } from '../list-numbering.js';
 import { directionOf } from '../text-direction.js';
 import {
@@ -15,10 +15,9 @@ import {
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
 import { latexToOmml } from './docx-math.js';
-import { suggestionValid } from '../format-attrs.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
 import { commentIds } from '../dom/comments-core.js';
-import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES } from './docx-comments.js';
+import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES, onTheClock, utc } from './docx-comments.js';
 import { directedRuns } from './docx-rtl.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
 import { CARRIED, PACKAGES } from './docx-carry.js';
@@ -30,6 +29,10 @@ const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/mai
   + 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
   + 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
   + 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+// For what is Word's own only in later versions and what is ours in a tracked
+// change (see revision). A Word that does not know them is told to pass over.
+const CHANGE_NS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+  + 'xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" xmlns:wg="urn:wordgard:docx" mc:Ignorable="w16du wg"';
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 
 // A4 with 1 inch margins: 9026 twips of text width.
@@ -150,6 +153,8 @@ class Package {
     // docx-import.js reads "Author 7" back as author 7.
     this.authorName = (id) => opts.authorName?.(id) ?? `Author ${id}`;
     this.drawingId = 0;
+    // What the file cannot say of the suggestions, by its `docx.` phrase.
+    this.skip = opts.onLost ?? (() => {});
     this.page = pageWriter(opts.page);
     this.lists = this.page?.lists?.count ?? 0;
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
@@ -247,12 +252,16 @@ function textRuns(text, rPr, deleted = false) {
 // changed the format of the same text, the last of them gets all of it.
 
 // The attributes of one tracked change, or null for a value no editor wrote.
+// Word reads w:date as the time on the clock of whoever opens the file,
+// whatever its Z says, and only later versions know of the other. Word has no
+// name for what belongs together in several places, so the suggestion is named
+// for our import, until Word saves the file.
 function revision(pkg, value) {
   if (!suggestionValid(value)) return null;
-  const [, author, time] = value.split(':');
+  const [id, author, time] = value.split(':');
   const when = new Date(parseInt(time, 36));
-  const date = Number.isNaN(when.getTime()) ? '' : ` w:date="${when.toISOString().replace(/\.\d+Z$/, 'Z')}"`;
-  return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date}`;
+  const date = Number.isNaN(when.getTime()) ? '' : ` w:date="${onTheClock(when.getTime())}" w16du:dateUtc="${utc(when.getTime())}"`;
+  return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date} wg:sug="${id}"`;
 }
 
 // The attributes of the tracked change for the last of `changes` (see
@@ -261,30 +270,50 @@ function lastRevision(pkg, changes) {
   return revision(pkg, changes.reduce((a, b) => (b.time > a.time ? b : a)).value);
 }
 
+// Counts the places where a change by one person is under the name of another.
+function mergedFormats(pkg, changes) {
+  if (new Set(changes.map((c) => c.author)).size > 1) pkg.skip('mergedFormats');
+}
+
 // The properties of a run, which is in a link or not, and what they were.
 function trackedProps(run, link, pkg) {
   const now = runProps(run, link);
   const changes = textChanges(run.marks | 0, run.attrs);
   const was = changes.length ? runProps({ ...formerText(run), rtl: run.rtl }, link) : now;
   if (was === now) return now;
+  mergedFormats(pkg, changes);
   return `${now}<w:rPrChange ${lastRevision(pkg, changes)}><w:rPr>${was}</w:rPr></w:rPrChange>`;
 }
 
 // `inlines` with text whose link someone suggested changing twice: struck
 // with the old link and added with the new one. An address is no property
 // of a run in Word.
-function linksAsText(inlines) {
+function linksAsText(inlines, pkg) {
   const out = [];
   let struck = [];
   let added = [];
   let last = null;
   const flush = () => {
+    // A comment on some of the words would reach from the ones struck over all
+    // of the new ones.
+    if (new Set(struck.map((r) => r.attrs.comment)).size > 1) struck = struck.map(({ attrs: { comment, ...attrs }, ...r }) => ({ ...r, attrs }));
     out.push(...struck, ...added);
     struck = [];
     added = [];
   };
   for (const run of inlines) {
-    const change = run.attrs?.ins || run.attrs?.del ? null : textChanges(run.marks | 0, run.attrs).find((c) => c.key === 'link');
+    let change = textChanges(run.marks | 0, run.attrs).find((c) => c.key === 'link');
+    // Text that came in or would go is there once: with the new link, or with
+    // the one it goes back to when it stays.
+    if (change && (run.attrs.ins || run.attrs.del)) {
+      const { link, 'was-link': record, ...attrs } = run.attrs;
+      const kept = attrs.ins ? link : change.was;
+      pkg.skip('mergedFormats');
+      flush();
+      last = change = undefined;
+      out.push({ ...run, attrs: { ...attrs, ...(kept && { link: kept }) } });
+      continue;
+    }
     if (change?.value !== last) flush();
     last = change?.value;
     if (!change) out.push(run);
@@ -369,7 +398,7 @@ function withRunsIn(xml, tag, rev) {
 
 // `rtl` is the direction of the paragraph.
 function inlinesXml(blockInlines, rtl, pkg) {
-  const inlines = linksAsText(directedRuns(blockInlines, rtl));
+  const inlines = linksAsText(directedRuns(blockInlines, rtl), pkg);
   let out = '';
   let i = 0;
   while (i < inlines.length) {
@@ -451,7 +480,16 @@ function boxXml(b, former, changes, pkg) {
   const rtl = directionOf(b.attrs, blockText(b)) === 'rtl' ? '<w:rtl/>' : '';
   const runs = (box, deleted) => box && textRuns(box, `<w:rFonts w:ascii="Segoe UI Symbol" w:hAnsi="Segoe UI Symbol" w:cs="Segoe UI Symbol"/>${rtl}`, deleted);
   const [now, was] = [boxOf(b), boxOf(former)];
-  if (now === was) return runs(now, false);
+  if (now === was) {
+    // A box goes or comes with its line, which in Word would leave it behind.
+    const { ins, split, del, join } = b.sug ?? {};
+    let xml = runs(now, Boolean(del ?? join));
+    for (const [op, value] of [['del', del ?? join], ['ins', ins ?? split]]) {
+      const rev = xml && value ? revision(pkg, value) : null;
+      if (rev) xml = `<w:${op} ${rev}>${xml}</w:${op}>`;
+    }
+    return xml;
+  }
   return (was && `<w:del ${lastRevision(pkg, changes)}>${runs(was, true)}</w:del>`)
     + (now && `<w:ins ${lastRevision(pkg, changes)}>${runs(now, false)}</w:ins>`);
 }
@@ -489,6 +527,53 @@ function drawingXml(pkg, image, maxPx) {
     + `<pic:blipFill><a:blip r:embed="${found.rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
     + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`
     + '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+}
+
+// The image of `b` as it was before someone suggested another size, text or
+// link for it, as { image, value }, or null. `value` is the last such change.
+function formerImage({ image, sug }) {
+  const image0 = { ...image };
+  const values = [];
+  if (sug?.['was-image'] && blockAttrValid('was-image', sug['was-image'])) {
+    const [value, was] = splitWas(sug['was-image']);
+    const colon = was.indexOf(':');
+    image0.width = Number(was.slice(0, colon)) || null;
+    image0.alt = was.slice(colon + 1);
+    values.push(value);
+  }
+  if (image.wasLink) {
+    const [value, was] = splitWas(image.wasLink);
+    image0.link = was;
+    values.push(value);
+  }
+  const time = (value) => parseInt(value.split(':')[2], 36);
+  return values.length ? { image: image0, value: values.reduce((a, b) => (time(b) > time(a) ? b : a)), by: new Set(values.map((v) => v.split(':')[1])).size } : null;
+}
+
+// The image of `b`. A new look for one is no tracked change in Word, but a
+// picture struck and another put in is.
+function imageXml(b, pkg, maxPx) {
+  const drawing = drawingXml(pkg, b.image, maxPx);
+  if (!drawing) return textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
+  const former = formerImage(b);
+  if (!former) return drawing;
+  // Within a picture that is itself suggested Word has no place for another.
+  if (b.sug?.ins || b.sug?.del) {
+    pkg.skip('pictureChanges');
+    return drawing;
+  }
+  if (former.by > 1) pkg.skip('mergedFormats');
+  return `<w:del ${revision(pkg, former.value)}>${drawingXml(pkg, former.image, maxPx)}</w:del><w:ins ${revision(pkg, former.value)}>${drawing}</w:ins>`;
+}
+
+// The blocks of a cell with what is suggested about the whole of it said of
+// each block and run as well. To Word a tracked row says nothing of what is in
+// its cells, and would leave that standing.
+function contentWith(blocks, { ins, del }) {
+  if (!ins && !del) return blocks;
+  const whole = { ...(ins && { ins }), ...(del && { del }) };
+  const all = blocks.length ? blocks : [{ kind: PARAGRAPH, inlines: [] }];
+  return all.map((b) => ({ ...b, sug: { ...whole, ...b.sug }, inlines: b.inlines.map((r) => ({ ...r, attrs: { ...whole, ...r.attrs } })) }));
 }
 
 function tableXml(table, pkg, availTwips) {
@@ -533,6 +618,7 @@ function tableXml(table, pkg, availTwips) {
     for (const op of ['ins', 'del']) {
       const value = table.sug?.[op] ?? table.rowSug?.[r]?.[op];
       if (value) props.push(change(pkg, op, value));
+      if (table.sug?.[op] && table.rowSug?.[r]?.[op]) pkg.skip('mergedCells');
     }
     if (r === 0 && header) props.push(formerly('trPr', header?.was ? '<w:tblHeader/>' : ''));
     out += props.length ? `<w:tr><w:trPr>${props.join('')}</w:trPr>` : '<w:tr>';
@@ -552,13 +638,16 @@ function tableXml(table, pkg, availTwips) {
       // Word lets a cell be added or deleted, not both. A column that would go
       // whoever wins is better struck than kept.
       const { ins, del } = origin.sug ?? {};
+      if (ins && del && r === 0) pkg.skip('mergedCells');
       const tracked = del ? change(pkg, 'cellDel', del) : ins ? change(pkg, 'cellIns', ins) : '';
       if (or !== r) {
         out += `<w:tc><w:tcPr>${tcPr}<w:vMerge/>${tracked}</w:tcPr><w:p/></w:tc>`;
         continue;
       }
       if (rs > 1) tcPr += '<w:vMerge w:val="restart"/>';
-      let body = blocksXml(origin.blocks, pkg, Math.max(300, widthOf(c, span) - 216));
+      const whole = {};
+      for (const op of ['ins', 'del']) whole[op] = table.sug?.[op] ?? table.rowSug?.[r]?.[op] ?? (op === 'ins' && del ? null : origin.sug?.[op]);
+      let body = blocksXml(contentWith(origin.blocks, whole), pkg, Math.max(300, widthOf(c, span) - 216));
       // A cell has to end in a paragraph.
       if (!body || body.endsWith('</w:tbl>')) body += '<w:p/>';
       out += `<w:tc><w:tcPr>${tcPr}${tracked}</w:tcPr>${body}</w:tc>`;
@@ -622,6 +711,39 @@ function sectionStarts(blocks, page) {
   return [[0, known(blocks[0]?.section) ? blocks[0].section : 0], ...later];
 }
 
+// Whether `op` is suggested about the whole of the table `b`, at once or row
+// by row.
+const wholeTable = ({ table }, op) => Boolean(table && (table.sug?.[op] || (table.rows.length && table.rows.every((_, r) => table.rowSug?.[r]?.[op]))));
+
+const isStruck = (b) => !b.image && b.inlines.every((r) => r.attrs?.del);
+
+// For each of `blocks` the suggestions { ins, del } on the mark of its
+// paragraph. Word tracks a break on the mark before it. A block that came in,
+// or would go, whole has that on its own mark, or where the break below it is
+// suggested too, on the one above. A table that does so has no mark: the break
+// below it is on the paragraph above. An empty line below a table that stays has
+// nothing to merge into and goes with its own. A struck picture whose line would
+// join the one above takes that break with it, not a second one.
+function breakMarks(blocks) {
+  const marks = blocks.map(() => ({}));
+  for (const [op, broke] of [['ins', 'split'], ['del', 'join']]) {
+    const put = (i, value) => {
+      while (blocks[i]?.table && wholeTable(blocks[i], op)) i--;
+      if (!blocks[i] || blocks[i].table || marks[i][op]) return false;
+      marks[i][op] = value;
+      return true;
+    };
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const { table, sug } = blocks[i];
+      if (table) continue;
+      const oneBreak = op === 'del' && sug?.[broke];
+      if (sug?.[op] && !oneBreak && !put(i, sug[op])) put(i - 1, sug[op]);
+      if (sug?.[broke] && !put(i - 1, sug[broke]) && op === 'del' && blocks[i - 1]?.table && isStruck(blocks[i])) put(i, sug[broke]);
+    }
+  }
+  return marks;
+}
+
 const pageRel = (pkg) => (kind, part) => pkg.rel(kind, `${kind}${part + 1}.xml`);
 
 function blocksXml(blocks, pkg, availTwips, sections = []) {
@@ -632,6 +754,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
   let section = 0;
   const ordered = orderedNumbering(pkg);
   const numbers = numberBlocks(blocks);
+  const marks = breakMarks(blocks);
   const changesOf = blocks.map((b) => blockChanges({ kind: b.kind, attrs: { ...b.attrs, ...b.sug } }));
   const former = blocks.map((b, i) => (changesOf[i].length ? formerBlock(b, changesOf[i]) : b));
   // The lists as they were number their items on their own, so that a
@@ -652,9 +775,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
     const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
     const look = b.table ? null : paraLook(b, numId, pkg);
     if (b.image) {
-      const drawing = drawingXml(pkg, b.image, Math.floor(availTwips / PX_TO_TWIPS));
-      const content = drawing ?? textRuns(b.image.alt ? `[image: ${safeAlt(b.image.alt)}]` : '[image]', '<w:i/>');
-      out += paraXml(look, content);
+      out += paraXml(look, imageXml(b, pkg, Math.floor(availTwips / PX_TO_TWIPS)));
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length && b.table.rows[0].length) {
         out += tableXml(b.table, pkg, availTwips);
@@ -687,13 +808,12 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
         if (rev) para = withRunsIn(para, `w:${op}`, rev);
       }
     }
-    // Word tracks a break on the paragraph mark before it. That is this
-    // block's own when the block came in, or would go, whole.
-    const next = blocks[i + 1]?.table ? null : blocks[i + 1]?.sug;
-    const mark = change(pkg, 'ins', ins ?? next?.split) + change(pkg, 'del', del ?? next?.join);
+    const mark = change(pkg, 'ins', marks[i].ins) + change(pkg, 'del', marks[i].del);
     if (mark) para = withParaMark(para, mark);
     if (changes.length) {
       const was = paraProps(paraLook(former[i], wasId, pkg));
+      const boxed = boxOf(b) !== boxOf(former[i]);
+      if (boxed || was !== paraProps(look)) mergedFormats(pkg, changes);
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
     }
     done.push(ended(i, para));
@@ -772,7 +892,7 @@ export const ownStyleNames = () => new Set([...stylesXml([]).matchAll(/(?:w:styl
 
 function documentXml(body, section) {
   const sect = section ?? '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
-  return `${XML_DECL}<w:document ${NS}><w:body>${body}${sect}</w:body></w:document>`;
+  return `${XML_DECL}<w:document ${NS} ${CHANGE_NS}><w:body>${body}${sect}</w:body></w:document>`;
 }
 
 const REL_TYPES = {
@@ -857,6 +977,7 @@ function contentTypes(pkg, commentParts, pageParts) {
 
 // opts: title; page, the `page` attribute of the document (docx-page.js), whose
 // sections start at the blocks that have a `section`; resolveImage(src) => Uint8Array | null (data URLs by default);
+// onLost(what), told of each suggestion the file cannot say in full, by its `docx.` phrase;
 // comments(id) => the thread of that id (dom/comments-core.js), or null, for
 // runs that have a `comment`; now: Date for the core properties, so tests get
 // stable bytes.
@@ -879,7 +1000,9 @@ export function irToDocx(blocks, opts = {}) {
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
     { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page) },
     { name: 'word/numbering.xml', data: numberingXml(pkg) },
-    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}</w:settings>` },
+    // Without the mode of Word 2013 and later, Word opens the file in one that
+    // is for older versions, where a comment cannot be resolved.
+    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
   for (const [name, data] of commentParts) entries.push({ name: `word/${name}.xml`, data });

@@ -20,7 +20,8 @@ import { MarginCards, orderCards } from './margin-cards.js';
 import { popupMenu } from './popup-menu.js';
 import { suggestionIndexFor, resolveSuggestions } from './suggest.js';
 import { gridOfEntry, slotsOf } from './suggest-tables.js';
-import { authorColor, givenName, isImported } from '../colors.js';
+import { authorColor, isImported } from '../colors.js';
+import { fileAuthorName } from './file-authors.js';
 import { SOFT_BREAK } from './model.js';
 import { activeBy } from './tree.js';
 
@@ -371,7 +372,7 @@ export class Suggestions {
   // The host knows nothing of the authors that came with a Word file.
   authorName(id) {
     if (this.authors && !isImported(id)) return this.authors.name(id);
-    return givenName(id) ?? t(id === this.view.authorId() ? 'comments.you' : 'suggest.someone');
+    return fileAuthorName(this.view.editor, id) ?? t(id === this.view.authorId() ? 'comments.you' : 'suggest.someone');
   }
 
   authorColor(id) {

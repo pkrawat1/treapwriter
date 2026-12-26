@@ -10,7 +10,8 @@ import { irToDocx, dataUrlImage } from './docx.js';
 import { fetchImages } from './fetch-images.js';
 import { documentIR, documentPage, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { FileError } from './docx-import.js';
-import { givenName, isImported } from '../colors.js';
+import { isImported } from '../colors.js';
+import { fileAuthorName } from '../dom/file-authors.js';
 import { PrintPrep } from './print.js';
 import { putOver } from '../dom/place.js';
 import { popupMenu } from '../dom/popup-menu.js';
@@ -50,6 +51,9 @@ const LEFT_OUT = [
   ['changes', 'docx.changes'],
 ];
 
+// What irToDocx tells of suggestions that Word has no way to track.
+const NOT_TRACKED = { mergedFormats: 'docx.mergedFormats', mergedCells: 'docx.mergedCells', pictureChanges: 'docx.pictureChanges' };
+
 // A plugin with an uploadImage(file) hook keeps pictures out of the document;
 // it resolves to the address to show one from.
 function uploaderOf(view) {
@@ -68,7 +72,7 @@ const WHY = {
 
 export function attachExport(getView, button, fileInput, { authors = null } = {}) {
   const view = () => getView();
-  const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : givenName(id));
+  const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : fileAuthorName(view().editor, id));
   const authorId = (name) => (authorName(view().authorId()) === name ? view().authorId() : null);
   // Who a comment is by. Someone who gave no name is "You" here, which in a
   // file would be whoever reads it.
@@ -98,11 +102,11 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     ir: (opts) => documentIR(view().index, opts),
     toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
     toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' })),
-    async toDocx() {
+    async toDocx({ onLost } = {}) {
       const ir = api.ir({ suggestions: 'keep', comments: true });
       const page = documentPage(view().index, ir);
       const fetched = await fetchImages(ir);
-      return irToDocx(ir, { page, resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf });
+      return irToDocx(ir, { page, resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf, onLost });
     },
     download(name, data, type) {
       const url = URL.createObjectURL(new Blob([data], { type }));
@@ -118,7 +122,11 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       const stem = fileStem(documentTitle(api.ir()));
       if (kind === 'md') api.download(`${stem}.md`, api.toMarkdown(), MIME.md);
       else if (kind === 'html') api.download(`${stem}.html`, api.toHtml(), MIME.html);
-      else if (kind === 'docx') api.download(`${stem}.docx`, await api.toDocx(), MIME.docx);
+      else if (kind === 'docx') {
+        const lost = new Map();
+        api.download(`${stem}.docx`, await api.toDocx({ onLost: (what) => lost.set(what, (lost.get(what) ?? 0) + 1) }), MIME.docx);
+        if (lost.size) notify(t('export.lost', [...lost].map(([what, n]) => t(NOT_TRACKED[what], n)).join(', ')), 12000);
+      }
     },
     // Reads a File and pastes it as one undo step; `replace` makes it the
     // whole document, which Undo brings back.
@@ -143,7 +151,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       if (view().readOnly) return false;
       let done = false;
       later((left) => {
-        done = importIR(view(), read.ir, { replace, page: read.page });
+        done = importIR(view(), read.ir, { replace, page: read.page, names: read.names });
         if (!done) return;
         if (commentsOf(view())) addComments(read.comments);
         if (!left) view().focus();
