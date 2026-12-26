@@ -541,7 +541,62 @@ fn a_letter_that_stays_deleted_does_not_keep_the_cells_apart() {
     assert_eq!(page(&room.people[0]).0, after.replace('Z', ""));
 }
 
+/// Runs `rounds` and says which letters that somebody deleted are there once all
+/// have heard of it, and which are gone that nobody deleted.
+fn back_or_lost(rounds: &[Round]) -> (Vec<char>, Vec<char>) {
+    let mut room = Room::new(true);
+    let mut left = letters(&room.people[0]);
+    for (i, (edit, send)) in rounds.iter().flat_map(|r| r.iter().enumerate()) {
+        let had = letters(&room.people[i]);
+        room.edit(i, edit);
+        let has = letters(&room.people[i]);
+        left.retain(|c| has.contains(c) || !had.contains(c));
+        if *send {
+            room.send(i);
+        }
+    }
+    room.settle();
+    let is = letters(&room.people[0]);
+    let but = |a: &[char], b: &[char]| a.iter().filter(|c| !b.contains(c)).copied().collect();
+    (but(&is, &left), but(&left, &is))
+}
+
+/// Both merge cells with "Y" in them, and one deletes it before they hear of the
+/// other's merge. That one's place is where it stays, so the delete is for it.
+#[test]
+fn a_letter_deleted_in_a_merged_cell_stays_deleted_beside_a_peers_merge() {
+    let (left, mid) = (0, 32768);
+    let merges = [[[0, mid], [left, mid]], [[0, mid], [mid, mid]], [[mid, mid], [left, mid]]];
+    for mine in merges {
+        for theirs in merges {
+            for first in [0, 1] {
+                let mut room = Room::new(true);
+                let merge = |m: [[Spot; 2]; 2]| Edit::Merge(m[0], m[1]);
+                room.edit(first, &merge(theirs));
+                room.edit(1 - first, &merge(mine));
+                let e = &mut room.people[1 - first];
+                let y = e.text(0, e.len()).chars().take_while(|c| *c != 'Y').count();
+                e.apply_edit(y, y + 1, "", author(1 - first), 1e6, None);
+                room.send(first);
+                room.settle();
+                let is = page(&room.people[0]).0;
+                assert!(!is.contains('Y'), "{mine:?} beside {theirs:?}: {is}");
+                assert!("UVWXZ".chars().all(|c| is.contains(c)), "{is}");
+                assert!(room.people[1 - first].undo().is_some());
+                room.settle();
+                let is = page(&room.people[0]).0;
+                assert_eq!(is.matches('Y').count(), 1, "undone, {mine:?} beside {theirs:?}: {is}");
+            }
+        }
+    }
+}
+
 proptest! {
+    #[test]
+    fn no_letter_comes_back_that_somebody_deleted(rounds in rounds(|| prop_oneof![delete(), merge()], 1..=3)) {
+        prop_assert_eq!(back_or_lost(&rounds), (vec![], vec![]));
+    }
+
     #[test]
     fn deletes_across_lines(
         rounds in rounds(delete, 1..=3),
