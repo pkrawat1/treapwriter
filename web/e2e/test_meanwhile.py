@@ -318,5 +318,21 @@ def a_list_number_stays_when_a_peer_writes_above(ed):
     eq(ed.js("document.querySelectorAll('#editor ol li')[1].getAttribute('value')"), '17')
 
 
+@test(backends=['wasm'])
+def a_pressed_card_stays_under_the_pointer_when_a_peer_writes_above(ed):
+    begin(ed)
+    do(ed, "T.select('gamma', 5, 5)")
+    do(ed, "wg.view.setMode('suggest')")
+    ed.type('NEW')
+    do(ed, "wg.view.setMode('edit')")
+    m = ed.page.mouse
+    m.move(*ed.js("T.box(document.querySelector('.wg-sug-reject'))"))
+    m.down()
+    do(ed, ABOVE)
+    m.up()
+    settle(ed)
+    assert 'NEW' not in ed.js('T.text()')
+
+
 if __name__ == '__main__':
     run()
