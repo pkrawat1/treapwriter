@@ -525,7 +525,7 @@ class Importer {
     const named = this._named(el, by);
     if (this.within[op]?.some((x) => (named ? x.id === named : x.author === author))) return null;
     let id = named ?? this.change.get(by) ?? newSuggestionId();
-    if (this.move !== null && el.name.startsWith('move')) {
+    if (!named && this.move !== null && el.name.startsWith('move')) {
       id = this.moves.get(this.move) ?? id;
       this.moves.set(this.move, id);
     }

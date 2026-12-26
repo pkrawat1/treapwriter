@@ -17,6 +17,7 @@ import { zipStore } from './zip.js';
 import { latexToOmml } from './docx-math.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
 import { commentIds } from '../dom/comments-core.js';
+import { findMoves } from './docx-moves.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES, onTheClock, utc } from './docx-comments.js';
 import { directedRuns } from './docx-rtl.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
@@ -157,6 +158,7 @@ class Package {
     this.skip = opts.onLost ?? (() => {});
     this.page = pageWriter(opts.page);
     this.lists = this.page?.lists?.count ?? 0;
+    this.moves = new Map();
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
@@ -248,6 +250,8 @@ function textRuns(text, rPr, deleted = false) {
 // or merge, in the properties of the rows and cells of a table, and in w:rPrChange and
 // w:pPrChange with the properties before for a format.
 //
+// Text that was moved is w:moveFrom and w:moveTo (docx-moves.js).
+//
 // Word keeps one such change to a run or paragraph, so where several people
 // changed the format of the same text, the last of them gets all of it.
 
@@ -327,12 +331,43 @@ function linksAsText(inlines, pkg) {
   return out;
 }
 
+// Where the range of a move could end: after each piece of it there is a mark,
+// and closeMoves() keeps the last, as CommentWriter does. Not the same mark, for
+// a comment can end there too.
+const moveEnd = (key) => `\x01${key}\x01`;
+
+// `xml` as text that the suggestion `value` moved from here, or to here, which
+// `move` is about.
+function movedXml(xml, op, value, move, pkg) {
+  const tag = MOVE_TAGS[op];
+  let start = '';
+  if (!move.id) {
+    const [id, ...rest] = revision(pkg, value).replace(/ (?:w16du:|wg:sug=).*$/, '').split(' ');
+    move.id = id;
+    start = `<${tag}RangeStart ${id} w:name="${move.name}" ${rest.join(' ')}/>`;
+  }
+  return `${start}<${tag} ${revision(pkg, value)}>${xml}</${tag}>${moveEnd(`${op} ${value}`)}`;
+}
+
+function closeMoves(body, pkg) {
+  if (!pkg.moves.size) return body;
+  const last = new Map();
+  for (const m of body.matchAll(/\x01([^\x01]+)\x01/g)) last.set(m[1], m.index);
+  return body.replace(/\x01([^\x01]+)\x01/g, (_, key, at) => (last.get(key) === at ? `<${MOVE_TAGS[key.slice(0, 3)]}RangeEnd ${pkg.moves.get(key).id}/>` : ''));
+}
+
+const MOVE_TAGS = { del: 'w:moveFrom', ins: 'w:moveTo' };
+
 function runsXml(run, rPr, pkg) {
-  const del = run.attrs?.del ? revision(pkg, run.attrs.del) : null;
-  const ins = run.attrs?.ins ? revision(pkg, run.attrs.ins) : null;
+  const { del: struck, ins: added } = run.attrs ?? {};
+  const [from, to] = [pkg.moves.get(`del ${struck}`), pkg.moves.get(`ins ${added}`)];
+  const del = struck && !from ? revision(pkg, struck) : null;
+  const ins = added && !to ? revision(pkg, added) : null;
   let xml = textRuns(run.text, rPr, Boolean(del));
   if (del) xml = `<w:del ${del}>${xml}</w:del>`;
   if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
+  if (from) xml = movedXml(xml, 'del', struck, from, pkg);
+  if (to) xml = movedXml(xml, 'ins', added, to, pkg);
   return pkg.comments.around(commentIds(run.attrs?.comment), xml);
 }
 
@@ -808,7 +843,11 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
         if (rev) para = withRunsIn(para, `w:${op}`, rev);
       }
     }
-    const mark = change(pkg, 'ins', marks[i].ins) + change(pkg, 'del', marks[i].del);
+    // The break after a paragraph that was moved goes with it. The last one of
+    // a cell or the document has nothing below it for the range to end in.
+    const moved = ['del', 'ins'].filter((op) => i < blocks.length - 1 && marks[i][op] && pkg.moves.get(`${op} ${marks[i][op]}`)?.blocks.has(b));
+    const mark = ['ins', 'del'].map((op) => (moved.includes(op) ? '' : change(pkg, op, marks[i][op]))).join('')
+      + moved.map((op) => change(pkg, MOVE_TAGS[op].slice(2), marks[i][op])).join('');
     if (mark) para = withParaMark(para, mark);
     if (changes.length) {
       const was = paraProps(paraLook(former[i], wasId, pkg));
@@ -816,7 +855,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       if (boxed || was !== paraProps(look)) mergedFormats(pkg, changes);
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));
     }
-    done.push(ended(i, para));
+    done.push(ended(i, para) + moved.map((op) => moveEnd(`${op} ${marks[i][op]}`)).join(''));
   }
   return done.join('');
 }
@@ -985,7 +1024,8 @@ export function irToDocx(blocks, opts = {}) {
   const pkg = new Package(opts);
   const title = opts.title ?? documentTitle(blocks);
   const sections = sectionStarts(blocks, pkg.page);
-  const body = pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS, sections) || '<w:p/>');
+  pkg.moves = findMoves(blocks);
+  const body = closeMoves(pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS, sections) || '<w:p/>'), pkg);
   const section = pkg.page?.xml(sections.at(-1)[1], pageRel(pkg));
   if (pkg.page?.theme) pkg.rel('theme', 'theme/theme1.xml');
   const pageParts = pageEntries(pkg);

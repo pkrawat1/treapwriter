@@ -81,7 +81,7 @@ function assertInOrder(xml) {
       assert.deepEqual(names, [...new Set(names)].sort((a, b) => order.indexOf(a) - order.indexOf(b)), label);
     }
     if (/^[pr]PrChange$/.test(up)) assert.ok(!names.some((n) => ['ins', 'del', 'rPr', 'sectPr', 'pPrChange', 'rPrChange'].includes(n)), label);
-    const change = el.name === 'ins' || el.name === 'del';
+    const change = ['ins', 'del', 'moveFrom', 'moveTo'].includes(el.name);
     if (change && up !== 'rPr' && up !== 'trPr') assert.ok(names.length && names.every((n) => ['r', 'oMath', 'oMathPara', 'ins', 'del'].includes(n)), label);
     if (el.name === 'p') assert.ok(!names.slice(1).includes('pPr'), label);
     if (change || /^[pr]PrChange$/.test(el.name)) {
@@ -1330,6 +1330,83 @@ for (const { name, WgEditor } of backends) {
       for (const other of [irToHtmlDocument(documentIR(new ModelIndex(ed))), irToMarkdown(documentIR(new ModelIndex(ed)))]) assert.doesNotMatch(other, /comment|unknown|two lines/);
       const none = unzipStore(irToDocx(ir));
       assert.ok(!none.has('word/comments.xml') && !/comment/i.test(text(none, 'word/document.xml')), 'an anchor alone is no comment');
+    });
+
+    // What text looks like that was dragged elsewhere while suggesting: struck
+    // where it was and added where it is, by one person in one moment.
+    const at = (n) => (1767225600000 + n * 60000).toString(36);
+    const [gone, came] = [`g1:1:${at(0)}`, `c1:1:${at(0)}`];
+    const p = (inlines, sug) => ({ kind: P, inlines: inlines.map((x) => (Array.isArray(x) ? run(x[0], x[2] ?? 0, x[1]) : run(x))), ...(sug && { sug }) });
+    const MOVED = {
+      words: [[p(['hello ', ['big ', { del: gone }], 'old world']), p(['next ', ['big ', { ins: came }], 'paragraph']), p(['end'])], 2],
+      'words in two formats': [[p([['a', { del: gone }], ['b', { del: gone }, BOLD], 'c']), p(['d', ['a', { ins: came }], ['b', { ins: came }, BOLD]])], 4],
+      'a paragraph': [[p(['one']), p([['two moves', { del: gone }]]), p(['three'], { join: gone }), p([['two moves', { ins: came }]], { ins: came }), p(['four'])], 4],
+      'a paragraph, up': [[p(['one']), p([['three moves', { ins: came }]], { ins: came }), p(['two']), p([['three moves', { del: gone }]]), p(['four'], { join: gone })], 4],
+      'the end of one and the start of the next': [[
+        p(['one']), p(['two ', ['moves', { del: gone }]]), p([['three', { del: gone }], ' too'], { join: gone }), p(['fi', ['moves', { ins: came }]]), p([['three', { ins: came }], 've'], { split: came }),
+      ], 6],
+      'words into a cell': [[p([['big ', { del: gone }], 'world']), { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [p([['big ', { ins: came }], 'cell'])] }]] } }, p(['end'])], 2],
+      // The times differ, so only the words say that they are the same.
+      'a sentence that was cut and pasted': [[p([['It was the best. ', { del: gone }], 'So it was.']), p(['Then. ', ['It was the best. ', { ins: `c1:1:${at(3)}` }]])], 2],
+    };
+    const MOVES = /<w:move(?:From|To)[ >]/g;
+
+    test('text that was moved goes to a Word file as moved, and is right whichever way it is answered', async () => {
+      for (const [label, [doc, tracked]] of Object.entries(MOVED)) {
+        const ed = new WgEditor();
+        const show = (ir) => {
+          ed.load('x', 0);
+          importIR(viewFor(ed), ir, { replace: true });
+          return documentIR(new ModelIndex(ed), { suggestions: 'keep' });
+        };
+        const flat = (ir) => ir.flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]));
+        const answered = (ir, answer) => {
+          show(ir);
+          answer({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
+          return flat(documentIR(new ModelIndex(ed), { suggestions: 'keep' })).map((b) => [b.inlines.map((r) => [r.text, r.marks]), b.sug ?? null]);
+        };
+        const kept = show(doc);
+        const file = irToDocx(kept);
+        const xml = text(unzipStore(file), 'word/document.xml');
+        assertWellFormed(xml, label);
+        assertInOrder(xml);
+        assert.equal(xml.match(MOVES)?.length, tracked, label);
+        for (const end of ['From', 'To']) {
+          const [start, name] = new RegExp(`<w:move${end}RangeStart w:id="\\d+" w:name="([^"]+)" w:author="[^"]+" w:date="[^"]+"/>`).exec(xml) ?? [];
+          assert.equal(name, 'move1', `${label}: ${end}`);
+          const id = /w:id="(\d+)"/.exec(start)[1];
+          assert.equal(xml.split(`<w:move${end}RangeEnd w:id="${id}"/>`).length, 2, label);
+          // The mark of a paragraph is at its end, though the file has it first.
+          const ends = xml.replace(/<w:p><w:pPr>((?:(?!<\/w:p>).)*?)<\/w:pPr>(.*?)<\/w:p>/g, '<w:p>$2<w:pPr>$1</w:pPr></w:p>');
+          const inside = ends.slice(ends.indexOf(start), ends.indexOf(`<w:move${end}RangeEnd`));
+          assert.equal(inside.match(new RegExp(`<w:move${end}[ >]`, 'g')).length, xml.match(new RegExp(`<w:move${end}[ >]`, 'g')).length, `${label}: all of it is in its range`);
+        }
+        const { ir, skipped } = await docxToIR(file);
+        assert.equal(skipped.size, 0, label);
+        for (const answer of [acceptAll, rejectAll]) assert.deepEqual(answered(ir, answer), answered(kept, answer), `${label}: ${answer.name}`);
+        const ids = (blocks) => new Set(flat(show(blocks)).flatMap((b) => [...Object.values(b.sug ?? {}), ...b.inlines.flatMap((r) => [r.attrs?.ins, r.attrs?.del])]).filter(Boolean).map((v) => v.split(':')[0])).size;
+        assert.equal(ids(ir), 2, `${label}: as it was`);
+      }
+    });
+
+    test('text that is not quite the same is no move in a Word file', async () => {
+      const other = `o1:2:${at(0)}`;
+      const plain = {
+        'typed over': [p(['a ', ['cat', { del: gone }], ['cat', { ins: came }], ' b'])],
+        'worked on since': [p([['big ', { del: gone }], 'a']), p(['b ', ['bigger ', { ins: came }]])],
+        'half of it struck by someone else': [p([['big old ', { del: gone }], 'a']), p(['b ', ['big ', { ins: came }], ['old ', { ins: came, del: other }]])],
+        'by two people': [p([['big old dog ', { del: gone }], 'a']), p(['b ', ['big old dog ', { ins: other }]])],
+        'one word at another time': [p([['the ', { del: gone }], 'a']), p(['b ', ['the ', { ins: `c1:1:${at(3)}` }]])],
+        'with a link of its own': [p([['big ', { 'was-link': gone, link: 'https://example.com/' }], 'a']), p(['b ', ['big ', { ins: came }]])],
+      };
+      for (const [label, doc] of Object.entries(plain)) assert.doesNotMatch(text(unzipStore(irToDocx(doc)), 'word/document.xml'), /<w:move/, label);
+    });
+
+    test('a move is one suggestion once Word has saved the file', async () => {
+      const file = irToDocx(MOVED.words[0]);
+      const xml = text(unzipStore(file), 'word/document.xml').replace(/ wg:sug="[^"]*"/g, '').replace(/^[\s\S]*<w:body>|<\/w:body>[\s\S]*$/g, '');
+      const { ir } = await docxToIR(docxOf(xml));
+      assert.equal(ir[0].inlines[1].attrs.del, ir[1].inlines[1].attrs.ins);
     });
 
     test('comments on pictures and formulas come back from a Word file on them', async () => {
