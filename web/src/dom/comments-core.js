@@ -567,6 +567,44 @@ export function removeAnchor(ctx, id, anchor = scanAnchors(ctx.editor).get(id)) 
   return rewriteComments(ctx, anchor.from, anchor.to, (v) => (commentIds(v).includes(id) ? withoutId(v, id) : v));
 }
 
+// The ranges of those anchors in `was` (what AnchorIndex.anchors gave some
+// time ago) that `ours(id)` picks, where they are now, as [{ id, from, to }].
+// `map(positions, assoc)` moves positions from then to now.
+function rangesNow(was, ours, map) {
+  const old = [...was.values()].filter((a) => ours(a.id)).flatMap((a) => a.ranges.map((r) => ({ id: a.id, ...r })));
+  const from = old.length ? map(old.map((r) => r.from), 1) : null;
+  const to = from && map(old.map((r) => r.to), -1);
+  return to ? old.map(({ id }, i) => ({ id, from: from[i], to: to[i] })).filter((r) => r.from < r.to) : [];
+}
+
+// Where a comment that is new since `was` took the place of one of `ours`.
+// That happens only when its author had not seen ours; who had would have
+// added to it.
+export function takenOver(index, was, ours, map) {
+  const fresh = index.runs.filter((run) => index.ids(run.value).some((id) => !was.has(id)));
+  if (!fresh.length) return [];
+  const out = [];
+  const ranges = rangesNow(was, ours, map);
+  for (const run of fresh) {
+    const ids = index.ids(run.value);
+    // A full run drops its oldest one, and would drop another for this.
+    if (ids.length >= MAX_IDS) continue;
+    for (const { id, from, to } of ranges) {
+      const a = Math.max(from, run.from);
+      const b = Math.min(to, run.to);
+      if (a < b && !ids.includes(id)) out.push({ id, from: a, to: b });
+    }
+  }
+  return out;
+}
+
+// Where one of `ours` is on less text than in `was`, though the text is there.
+export function cutBack(index, was, ours, map) {
+  const size = (a) => a?.ranges.reduce((n, r) => n + r.to - r.from, 0) ?? 0;
+  const now = index.anchors;
+  return rangesNow(was, (id) => ours(id) && size(now.get(id)) < size(was.get(id)), map);
+}
+
 // --- margin layout
 
 // Marks on one line of text start at most this far apart: a superscript or a

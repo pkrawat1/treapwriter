@@ -112,6 +112,10 @@
 }
 
 .wg-cc-replyform,
+.wg-cc-note:not(:empty) {
+  margin-top: 6px;
+}
+
 .wg-cc-row {
   display: flex;
   align-items: flex-end;

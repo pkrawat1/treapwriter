@@ -210,10 +210,12 @@ function removeBlock(ctx, row) {
 // Takes out a block that a suggestion added, or one it would remove. The
 // break in front of it may be an Enter that is still suggested: unless that
 // is `settled`, the line the Enter made has the mark then, or a line is left
-// for it. Returns the units removed.
+// for it. An image pasted on the line an Enter of the same author's made is on
+// that line, which goes along. Returns the units removed.
 function takeOut(ctx, row, settled = false) {
-  const { split } = row.attrs;
-  if (split == null || settled) return removeBlock(ctx, row);
+  const { split, ins } = row.attrs;
+  const pasted = row.atom && parseSuggestion(split) && parseSuggestion(split).author === parseSuggestion(ins)?.author;
+  if (split == null || settled || pasted) return removeBlock(ctx, row);
   const above = siblingBefore(ctx.index, row);
   const { id } = parseSuggestion(split) ?? {};
   const made = above && !above.atom && above.attrs.ins == null
@@ -610,9 +612,16 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
       const replaced = commands.internals.replacedFormat(index, from, to);
       if (replaced && marks === -1) marks = replaced.marks;
       if (replaced && attrs === undefined) attrs = replaced.attrs;
-      const end = typedOverAt(index, from, to);
-      if (end < to) strike(ctx, end, to, V);
-      at = end - strike(ctx, from, end, V).removed;
+      const picked = index.leafAt(from);
+      if (picked?.atom && from === picked.start && to === endOf(picked) && !picked.attrs.del
+        && parseSuggestion(picked.attrs.ins)?.author === ctx.suggest.author) {
+        // The line of the author's own image is a new one still.
+        commands.internals.replace(ctx, from, to, '');
+      } else {
+        const end = typedOverAt(index, from, to);
+        if (end < to) strike(ctx, end, to, V);
+        at = end - strike(ctx, from, end, V).removed;
+      }
     }
     const head = typeAt(ctx, at, text, marks, attrs, V);
     // As in insertText: the core drops a link at its end.
@@ -738,11 +747,15 @@ function markInserted(ctx, host, added, at, head, V) {
     }
   }
   if (keep === rows[0]) {
-    if (keep.atom) setBlockSug(ctx, keep.start, 'ins', V);
+    // The empty line became an image. One that was here before is no part of
+    // what came in behind it.
+    if (keep.atom && !host.atom) setBlockSug(ctx, keep.start, 'ins', V);
     return;
   }
   if (host.len || !own) setKindAndAttrs(ctx, keep.start, host.atom ? PARAGRAPH : host.kind, host.attrs);
-  setBlockSugs(ctx, keep.start, { ...content, split: taken ? V : split, join: spare ? V : ahead ? null : join });
+  // An image that took over a line of this author's is as new as the rest.
+  const ins = keep.atom && !host.atom ? content.ins ?? V : content.ins;
+  setBlockSugs(ctx, keep.start, { ...content, ins, split: taken ? V : split, join: spare ? V : ahead ? null : join });
 }
 
 // Whether `row` is still the kind of line `host` was.
@@ -890,10 +903,51 @@ function joinUp(ctx, row, lowerWins, op) {
       applyEdits(ctx, [dropUpTo(index, prev, row)]);
       // The break in front of the block that goes may be waiting to merge
       // upwards itself, which the one that stays then has to do for it.
-      setBlockSugs(ctx, prev.start, { ...sugsOf(row.attrs, ['ins', 'del']), ...sugsOf(prev.attrs, ['split', 'join']) });
+      setBlockSugs(ctx, prev.start, { ...sugsOf(row.attrs, ['ins', 'del']), split: joinedSugs(prev, row).split, join: prev.attrs.join ?? null });
     } else mergeUp(ctx, prev, row);
   } else if (row.len === 0 && hasSibling(index, row)) removeBlock(ctx, row);
-  else setBlockSug(ctx, row.start, op, null);
+  else leaveTo(ctx, prev, row, op);
+}
+
+// The suggestion that takes `row` or all of its text out if it is answered
+// that way (`key` is 'ins' or 'del'), or null when something of it would stay.
+function goesWith(row, key) {
+  if (!row || row.atom) return parseSuggestion(row?.attrs[key])?.value ?? null;
+  if (!row.len) return null;
+  let off = 0;
+  let first = null;
+  for (const [len, , , attrs] of row.spans) {
+    if (off >= row.len) break;
+    off += len;
+    const s = parseSuggestion(attrs?.[key]);
+    if (!s) return null;
+    first ??= s.value;
+  }
+  return first;
+}
+
+// `row` cannot merge upwards, because of an image, a table or text that is a
+// suggestion itself and still to be answered. The merge becomes part of that
+// one: else answering the two one by one would leave an empty line that
+// answering them together does not, and no card to take it away with.
+function leaveTo(ctx, prev, row, op) {
+  const { index, editor } = ctx;
+  const key = op === 'join' ? 'del' : 'ins';
+  const above = prev ?? tableAbove(index, row);
+  setBlockSug(ctx, row.start, op, (row.atom ? null : goesWith(row, key)) ?? goesWith(above, key));
+  // The line was to go, and what was typed in it since may not stay.
+  if (op === 'join' && !row.atom && row.attrs.ins == null && hasSibling(index, row)) {
+    const typed = goesWith(row, 'ins');
+    if (typed) setBlockSug(ctx, row.start, 'ins', typed);
+  }
+}
+
+// The table right before `row` as something goesWith() can read, or null.
+function tableAbove(index, row) {
+  const last = index.prevLeaf(row);
+  if (!last || last.depth <= row.depth || typeof index.editor.tableAt !== 'function') return null;
+  const grid = index.editor.tableAt(last.start);
+  return grid && { atom: true, attrs: grid.attrs ?? {} };
 }
 
 // The starts of the blocks in `todo` that keep their kind when they are
@@ -1042,7 +1096,7 @@ export function resolveSuggestions(ctx, ids, accept, entries = scanSuggestions(c
             continue;
           }
           row = index.leafAt(start);
-        } else setBlockSug(ctx, start, goes, null);
+        } else setBlockSug(ctx, start, goes, goesWith(row, goes));
       }
       for (const op of [stays, parts]) if (hitOp(row, op)) setBlockSug(ctx, start, op, null);
       if (hitOp(row, merges)) joins.push({ pos: start, at: removed, lowerWins: lower.has(start) });

@@ -384,6 +384,35 @@ def a_long_text_is_drawn_as_it_scrolls_and_what_hangs_on_it_follows(ed, mode):
 
 
 @both
+def an_editor_made_before_it_is_in_the_component_follows_what_scrolls_there(ed, mode):
+    """A framework builds an element first and puts it in the page after."""
+    shadow(ed, mode)
+    long = ''.join(f'<p>line {n} <a href="https://example.com/{n}">link</a></p>' for n in range(3000))
+    ed.js(f"""(async () => {{
+      const old = wg.ui.box.parentNode;
+      wg.destroy();
+      const made = document.createElement('div');
+      window.wg = await wordgard.createEditor({{ parent: made, backend: '{ed.backend}', doc: {json.dumps(long)} }});
+      made.style.height = wg.ui.box.style.height = 'auto';
+      wg.ui.scroller.style.cssText = 'overflow: visible; height: auto; flex: none';
+      window.pane = document.createElement('section');
+      pane.style.cssText = 'height: 400px; overflow: auto';
+      pane.append(made);
+      old.replaceWith(pane);
+    }})()""")
+    ed.page.wait_for_function('pane.scrollHeight > 20000')
+    for top in (20000, 40000):
+        ed.js(f'void (pane.scrollTop = {top})')
+        ed.page.wait_for_function("""(() => {
+          const box = pane.getBoundingClientRect();
+          return wg.view.rows.some((r) => {
+            const b = r.leaf && r.el.getBoundingClientRect();
+            return b && b.top > box.top + 50 && b.bottom < box.bottom - 50;
+          });
+        })()""", timeout=3000)
+
+
+@both
 def the_page_around_the_component_scrolls_to_the_caret(ed, mode):
     shadow(ed, mode, ''.join(f'<p>line {n}</p>' for n in range(60)))
     ed.js("""(() => {
