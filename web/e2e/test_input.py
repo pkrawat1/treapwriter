@@ -390,9 +390,7 @@ def editing_across_an_image_edge_keeps_the_image(ed):
     ed.select(img['start'] + img['len'], after['start'] + 2)
     ed.type('XY')
     eq(short(ed), ['top', 'IMAGE', 'XYter', '$$x^2$$', 'end'])
-    ed.press('Mod+z')
-    ed.press('Mod+z')
-    eq(doc_state(ed), before)
+    undoes(ed, before)
     # From a paragraph up to a formula's edge, then from a formula to an image.
     f = ed.leaf('$$')
     ed.select(after['start'] + 2, f['start'])
@@ -473,7 +471,7 @@ def selection_out_of_a_table_deletes_all_of_it(ed):
     undoes(ed, before)
     ed.type('Xyz')
     eq(ed.texts(), ['top', 'a1', 'bXyz', '', '', 'two'])
-    undoes(ed, before, 2)
+    undoes(ed, before)
     text = cut(ed)
     assert text.endswith('below one\nbelow '), text
     eq(ed.texts(), ['top', 'a1', 'b', '', '', 'two'])
@@ -488,7 +486,7 @@ def selection_into_a_table_deletes_all_of_it(ed):
     click_select(ed, 'first', 2, 'a2', 1)
     ed.type('Xyz')
     eq(ed.texts(), ['fiXyz', '', '', '2', 'b2', '', 'below'])
-    undoes(ed, before, 2)
+    undoes(ed, before)
     text = cut(ed)
     assert text.startswith('rst\ntop\n'), text
     eq(ed.texts(), ['fi', '', '', '2', 'b2', '', 'below'])
