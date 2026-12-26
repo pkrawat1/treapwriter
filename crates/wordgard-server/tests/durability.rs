@@ -6,7 +6,7 @@ mod common;
 use common::{temp_dir, Client, Rng, TestServer};
 use serde_json::json;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use wordgard_core::Editor;
@@ -47,21 +47,26 @@ async fn a_large_submit_lands_while_a_peer_types() {
     type_keys(&mut big, 1200);
 
     let done = Arc::new(AtomicBool::new(false));
+    let typed = Arc::new(AtomicUsize::new(0));
     let typing = tokio::spawn({
-        let done = done.clone();
+        let (done, typed) = (done.clone(), typed.clone());
         async move {
-            let mut typed = 0;
             while !done.load(Ordering::Relaxed) {
                 let end = peer.editor.len() - 1;
                 peer.editor.apply_edit(end, end, "p", 2, 1.0, None);
-                typed += 1;
                 peer.submit().await;
                 peer.pump(TICK).await;
+                typed.fetch_add(1, Ordering::Relaxed);
             }
-            (peer, typed)
+            peer
         }
     });
     big.connect(&url).await;
+    // It has not heard of these when it submits, however fast the machine is.
+    let joined = typed.load(Ordering::Relaxed);
+    while typed.load(Ordering::Relaxed) < joined + 10 {
+        tokio::time::sleep(TICK).await;
+    }
     big.submit().await;
     let landed = tokio::time::timeout(Duration::from_secs(60), async {
         while !big.idle() {
@@ -70,9 +75,9 @@ async fn a_large_submit_lands_while_a_peer_types() {
     })
     .await;
     done.store(true, Ordering::Relaxed);
-    let (mut peer, typed) = typing.await.unwrap();
+    let mut peer = typing.await.unwrap();
     assert!(landed.is_ok(), "stale {} times and not in yet", big.stale);
-    assert!(big.stale > 0 && typed > 10, "the peer never got in the way");
+    assert!(big.stale > 0, "the peer never got in the way");
     while !(peer.idle() && big.idle()) {
         peer.pump(TICK).await;
         big.pump(TICK).await;
