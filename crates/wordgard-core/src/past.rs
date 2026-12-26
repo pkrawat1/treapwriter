@@ -28,6 +28,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::authorship::StyledRun;
+use crate::block::CELL;
 use crate::block_tree::BlockMeta;
 use crate::change::AuthorId;
 use crate::presses::{Press, Presses, Watch};
@@ -77,6 +78,10 @@ impl Content {
             low = low.min(depth);
         }
         (depth, low)
+    }
+
+    pub fn has_cell(&self) -> bool {
+        self.blocks.iter().any(|b| b.1.kind == CELL)
     }
 
     fn has_tokens(&self) -> bool {
@@ -267,6 +272,13 @@ struct Event {
     what: What,
     /// Whether it changed how text looks that was not there.
     unseen: bool,
+    /// The letters it took and those it put there, each as [`sum_of`] them.
+    took: u32,
+    put: u32,
+    /// Whether it made a cell span more.
+    widens: bool,
+    /// Whether it only says again what the block had.
+    again: bool,
 }
 
 /// What a client knows of its own steps, by the numbers it gave them.
@@ -276,6 +288,9 @@ pub(crate) trait Own {
     /// Whether other people's undos and redos have left nothing of it to undo or
     /// to redo. The page is then the same whether it stands or not.
     fn settled(&self, id: u64) -> bool;
+    /// The steps of its edit, if nothing is left of that to undo but no undo has
+    /// passed it by yet.
+    fn waits(&self, id: u64) -> Option<&[(u64, u64)]>;
 }
 
 /// What is known of a step of an edit.
@@ -287,9 +302,45 @@ struct Known {
     changed: Option<usize>,
 }
 
+/// How many steps on either side of one are read to see whether it is part of a
+/// merge.
+const MERGE_STEPS: usize = 512;
+
+/// What a step took, what it put and whether it made a cell wider.
+#[derive(Default)]
+struct StepSum {
+    took: u32,
+    put: u32,
+    widens: bool,
+}
+
+/// The sums of the steps whose events these are, in either order.
+fn steps_of<'a>(events: impl Iterator<Item = &'a Event>) -> impl Iterator<Item = StepSum> {
+    let mut events = events.peekable();
+    std::iter::from_fn(move || {
+        let id = events.peek()?.id;
+        let mut step = StepSum::default();
+        while let Some(e) = events.next_if(|e| e.id == id) {
+            step.took = step.took.wrapping_add(e.took);
+            step.put = step.put.wrapping_add(e.put);
+            step.widens |= e.widens;
+        }
+        Some(step)
+    })
+}
+
+/// A number for each letter, added up.
+fn sum_of(text: impl Iterator<Item = u16>) -> u32 {
+    let letters = text.filter(|c| ![SENTINEL_OPEN as u16, SENTINEL_CLOSE as u16].contains(c));
+    let number = |c: u16| (u32::from(c) + 1).wrapping_mul(0x9E37_79B9).rotate_left(15).wrapping_mul(0x85EB_CA6B);
+    letters.fold(0, |sum, c| sum.wrapping_add(number(c)))
+}
+
 pub(crate) struct Past {
     events: VecDeque<Event>,
     units: usize,
+    /// How many of the events took cells away or put some there.
+    cells: usize,
     /// How many are forgotten, and the `op` of the last of them.
     gone: usize,
     gone_op: Option<u64>,
@@ -322,6 +373,8 @@ pub(crate) struct Before {
     /// In turn: the place in the stretch, how much goes, and the event that
     /// has what comes back.
     back: Vec<(usize, usize, usize)>,
+    /// With [`Whose::Ours`], a step of the edit made here.
+    pub ours: Option<u64>,
 }
 
 impl Default for Past {
@@ -329,6 +382,7 @@ impl Default for Past {
         Past {
             events: VecDeque::new(),
             units: 0,
+            cells: 0,
             gone: 0,
             gone_op: None,
             edits: BTreeMap::new(),
@@ -385,7 +439,17 @@ impl<'a> Standing<'a> {
     }
 
     fn stood(&self, id: StepId, before: usize) -> bool {
-        self.last(id, before).map_or(true, |p| p.stands())
+        self.last(id, before).map_or_else(|| self.stood_at_first(id), |p| p.stands())
+    }
+
+    /// Whether it stood ahead of all undos and redos of it that are known. If it is
+    /// forgotten itself and the first is a redo, so is the undo ahead of that.
+    fn stood_at_first(&self, id: StepId) -> bool {
+        if self.past.edits.contains_key(&id) {
+            return true;
+        }
+        let role = self.past.presses.first(id).or(self.next.filter(|r| r.of().is_some_and(|of| of.covers(id))));
+        !matches!(role.map(|r| &**r), Some(Role::Redo(_)))
     }
 
     /// See [`Own::settled`].
@@ -500,8 +564,34 @@ impl<'a> Passed<'a> {
 
     /// Whether all of it stood ahead of event `at`, or is settled.
     fn all_stood(&mut self, at: usize, standing: &Standing) -> bool {
-        // One that was not undone yet stood, from its start on.
-        let ask = |id| standing.last(id, at).map(|p| (p.from, !p.stands()));
+        // How it was at first it was from its start on.
+        let ask = |id| match standing.last(id, at) {
+            Some(p) => Some((Some(p.from), !p.stands())),
+            None => (!standing.stood_at_first(id)).then_some((None, true)),
+        };
+        self.fallen.turn(at, ask);
+        for id in self.new.drain(..) {
+            if let Some(now) = ask(id) {
+                self.fallen.put(id, now);
+            }
+        }
+        self.fallen.held == 0
+    }
+
+    /// Whether each of it stood ahead of event `at` if it stands now, and else did
+    /// not or was not made yet, or is settled.
+    fn same(&mut self, at: usize, standing: &Standing) -> bool {
+        let past = standing.past;
+        let ask = |id| {
+            let stands = standing.stands(id);
+            let made = past.edits.get(&id).map_or(0, |e| e.made.saturating_sub(past.gone));
+            if made >= at {
+                return Some((None, stands));
+            }
+            let last = standing.last(id, at);
+            let stood = last.as_ref().map_or_else(|| standing.stood_at_first(id), Pressed::stands);
+            Some((Some(last.map_or(made, |p| p.from.max(made))), stood != stands))
+        };
         self.fallen.turn(at, ask);
         for id in self.new.drain(..) {
             if let Some(now) = ask(id) {
@@ -541,6 +631,8 @@ impl About {
 /// mostly far back. So what was read for one is kept for the next.
 #[derive(Default)]
 struct Dispute {
+    /// Whether two merges may have taken the same text.
+    merges: bool,
     /// The stretch where the walk is now, if it still goes the way it went when
     /// this was asked last.
     here: Option<(usize, usize)>,
@@ -566,23 +658,27 @@ impl Dispute {
     /// whoever made the edits since then, if there were any.
     fn is_there(&mut self, now: (usize, usize), at: usize, made_by: Option<&Peers>, standing: &Standing) -> bool {
         let events = &standing.past.events;
+        let merges = self.merges;
         let ask = |(place, id, undo): (usize, StepId, bool)| {
             if place >= at {
                 return None;
             }
             let last = standing.last(id, at);
-            let stood = last.as_ref().map_or(true, Pressed::stands);
+            let stood = last.as_ref().map_or_else(|| standing.stood_at_first(id), Pressed::stands);
             let so = match (undo, made_by) {
+                (true, _) if merges => false,
                 (true, _) => !stood,
                 // Others' undos had done its work, so the walk passed it by.
                 (false, _) if standing.changed_unseen(id, at, stood) => true,
                 // Their author never saw what this one had taken.
                 (false, Some(peers)) => {
-                    stood && (standing.settled(id) || peers.unaware(id, events[place].peer, standing.own))
+                    stood
+                        && (standing.settled(id) || peers.unaware(id, events[place].peer, standing.own))
+                        && !(merges && standing.past.merges(place))
                 }
                 (false, None) => false,
             };
-            Some((last.map_or(place, |p| p.from.max(place)), so))
+            Some((Some(last.map_or(place, |p| p.from.max(place))), so))
         };
         let (since, heard) = (made_by.is_some(), made_by.map_or(0, |p| p.changes));
         let goes_on = self.here == Some(now) && self.since == since && self.read <= at;
@@ -592,7 +688,7 @@ impl Dispute {
         // Those that hold still do with one more person who may not have heard of
         // a step, but others may as well now.
         if !goes_on || self.steps.held == 0 && self.heard != heard {
-            *self = Dispute { here: Some(now), read: at, there: now, since, heard, steps: Watch::default() };
+            *self = Dispute { merges, here: Some(now), read: at, there: now, since, heard, steps: Watch::default() };
         }
         while self.steps.held == 0 && self.read > 0 {
             self.read -= 1;
@@ -620,9 +716,23 @@ impl Dispute {
 /// as long as nothing is changed. Those around which nothing could be put right
 /// yet are looked at again with each later one, and most lead to the same places.
 #[derive(Default)]
-pub(crate) struct Looked {
+pub(crate) struct Looked([Walks; 2]);
+
+/// What was found with [`Whose::Clear`], or with another.
+#[derive(Default)]
+struct Walks {
     walks: HashMap<(usize, usize), Walk>,
     in_vain: Vec<Arc<Role>>,
+}
+
+/// Whose the text has to be that two edits took of which only one stands.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Whose {
+    /// There is to be no such text.
+    Clear,
+    /// The edit that stands was made here.
+    Ours,
+    NoMatter,
 }
 
 enum Walk {
@@ -668,6 +778,10 @@ impl Past {
                 new: 0,
                 what: What::Text,
                 unseen: false,
+                took: 0,
+                put: 0,
+                widens: false,
+                again: false,
             });
         }
         if let Some(of) = role.of().filter(|of| begins && of.sent) {
@@ -732,6 +846,10 @@ impl Past {
             new: 0,
             what: What::Text,
             unseen,
+            took: 0,
+            put: 0,
+            widens: false,
+            again: false,
         });
     }
 
@@ -749,6 +867,7 @@ impl Past {
             What::Text if old.has_tokens() => What::Blocks,
             what => what,
         };
+        let took = if what == What::Look { 0 } else { sum_of(old.text.iter().copied()) };
         self.push(Event {
             op: self.op,
             id: self.sent.map_or(StepId::Own(own), |s| StepId::Sent(s.0)),
@@ -759,11 +878,82 @@ impl Past {
             new,
             what,
             unseen: false,
+            took,
+            put: 0,
+            widens: false,
+            again: false,
         });
+    }
+
+    /// The change last recorded puts `text` there.
+    pub fn puts(&mut self, text: &str) {
+        if let Some(e) = self.events.back_mut() {
+            e.put = e.put.wrapping_add(sum_of(text.encode_utf16()));
+        }
+    }
+
+    /// The change last recorded makes a cell span more.
+    pub fn widens(&mut self) {
+        if let Some(e) = self.events.back_mut() {
+            e.widens = true;
+        }
+    }
+
+    /// The change last recorded gives a block what it had.
+    pub fn says_again(&mut self) {
+        if let Some(e) = self.events.back_mut() {
+            e.again = true;
+        }
+    }
+
+    /// Whether the step of event `place` is one of those that merge cells. They
+    /// take the text of some, one after the other, and then put all of it into
+    /// another cell and make that wider. Beside a peer's merge a step can do both,
+    /// for the text then goes from cell to cell.
+    fn merges(&self, place: usize) -> bool {
+        let by = |e: &Event| (*e.role == Role::Edit).then_some(e.peer.map(|p| p.author));
+        let who = by(&self.events[place]);
+        let near = |e: &&Event| {
+            count(1);
+            by(e) == who
+        };
+        let id = self.events[place].id;
+        let start = (0..place).rev().take_while(|i| self.events[*i].id == id).last().unwrap_or(place);
+        let mut after = steps_of(self.events.range(start..).take(MERGE_STEPS).filter(near)).peekable();
+        let puts = after.peek().is_some_and(|s| s.put != 0);
+        // From the first step that only takes something, up to this one.
+        let mut sum = 0u32;
+        let mut starts = HashSet::from([0]);
+        let mut takes = false;
+        for step in steps_of(self.events.range(..start).rev().take(MERGE_STEPS).filter(near)) {
+            takes |= step.put == 0 && (step.took != 0 || !puts && !step.widens);
+            if takes && step.put != 0 {
+                break;
+            }
+            sum = sum.wrapping_add(step.put).wrapping_sub(step.took);
+            if takes {
+                starts.insert(sum);
+            }
+        }
+        let (mut put, mut widens) = (false, false);
+        sum = 0;
+        for step in after {
+            if put && step.put == 0 && step.took != 0 {
+                break;
+            }
+            put |= step.put != 0;
+            widens |= step.widens;
+            sum = sum.wrapping_add(step.put).wrapping_sub(step.took);
+            if (put || widens) && starts.contains(&sum.wrapping_neg()) {
+                return true;
+            }
+        }
+        false
     }
 
     fn push(&mut self, e: Event) {
         self.units += e.old.text.len();
+        self.cells += usize::from(e.old.has_cell());
         let place = self.gone + self.events.len();
         if *e.role == Role::Edit {
             let edit = self.edits.entry(e.id).or_insert_with(|| {
@@ -779,6 +969,7 @@ impl Past {
         while self.events.len() > kept() || self.units > KEPT_UNITS {
             let Some(e) = self.events.pop_front() else { break };
             self.units -= e.old.text.len();
+            self.cells -= usize::from(e.old.has_cell());
             self.gone += 1;
             self.gone_op = Some(e.op);
             if e.role.of().is_some() {
@@ -802,14 +993,14 @@ impl Past {
     ///
     /// `looked` has what was found for others since the last change.
     pub fn same_edits(&self, role: &Arc<Role>, own: &dyn Own, looked: &mut Looked) -> Option<Before> {
-        let found = self.find_same_edits(role, own, looked);
+        let found = self.find_same_edits(role, own, Whose::Clear, looked);
         #[cfg(test)]
-        plain::compare_same_edits(self, role, own, &found);
+        plain::compare_same_edits(self, role, own, Whose::Clear, &found);
         found
     }
 
-    fn find_same_edits(&self, role: &Arc<Role>, own: &dyn Own, looked: &mut Looked) -> Option<Before> {
-        let of = role.of()?;
+    fn find_same_edits(&self, role: &Arc<Role>, own: &dyn Own, whose: Whose, looked: &mut Looked) -> Option<Before> {
+        let looked = &mut looked.0[usize::from(whose != Whose::Clear)];
         if looked.in_vain.iter().any(|r| Arc::ptr_eq(r, role)) {
             return None;
         }
@@ -818,26 +1009,63 @@ impl Past {
         // others was found without it.
         let mut alone = HashMap::new();
         let walks = if standing.next.is_some() { &mut alone } else { &mut looked.walks };
-        let first = self.presses.iter().find(|p| Arc::ptr_eq(&p.role, role));
-        let changed = first.and_then(|p| self.reach(p.from() - self.gone, |e| Arc::ptr_eq(&e.role, role)));
-        let stretch = changed.or_else(|| self.reach(0, |e| e.is_about(of)));
-        let found = stretch.and_then(|(mut from, mut to)| {
-            for _ in 0..64 {
-                let walk = walks.entry((from, to)).or_insert_with(|| self.walk(from, to, &standing));
-                let (a, b) = match walk {
-                    Walk::Found(before, (a, b)) if from <= *a && *b <= to => return Some(before.clone()),
-                    Walk::Found(_, reach) => *reach,
-                    Walk::Wider(a, b) => (*a, *b),
-                    Walk::None => return None,
-                };
-                (from, to) = (from.min(a), to.max(b));
-            }
-            None
-        });
+        let found = self.find(role, walks, |from, to| self.walk(from, to, &standing, whose));
         if found.is_none() {
             looked.in_vain.push(role.clone());
         }
         found
+    }
+
+    /// The same if text there may have been taken by two edits of which only one
+    /// stood then, as [`Dispute`] tells.
+    pub fn same_edits_as(&self, role: &Arc<Role>, own: &dyn Own, whose: Whose, looked: &mut Looked) -> Option<Before> {
+        if self.cells == 0 {
+            return None;
+        }
+        let found = self.find_same_edits(role, own, whose, looked);
+        #[cfg(test)]
+        plain::compare_same_edits(self, role, own, whose, &found);
+        found
+    }
+
+    /// Whether the edit `of` found everything done already when it was made here.
+    pub fn changed_nothing(&self, of: &Steps) -> bool {
+        let mut made = self.events.iter().filter(|e| *e.role == Role::Edit && of.covers(e.id)).peekable();
+        made.peek().is_some() && made.all(|e| e.at.is_none() || e.again)
+    }
+
+    /// What was there just ahead of the undo or redo with `role`, from what is
+    /// there `now`, in the stretch of `before`.
+    pub fn ahead_of(&self, role: &Arc<Role>, before: &Before, now: &Content) -> Content {
+        let press = self.presses.iter().rev().find(|p| Arc::ptr_eq(&p.role, role));
+        let from = press.map_or(usize::MAX, |p| p.from() - self.gone);
+        let back = before.back.iter().take_while(|b| b.2 >= from).copied().collect();
+        self.content(&Before { back, ..*before }, now)
+    }
+
+    /// What `walk` finds for the text around the undo or redo with `role`, which
+    /// is what it changed, or what its edit had if it changed nothing, and more if
+    /// something else reaches out of that. `walks` has what it found before.
+    fn find(
+        &self,
+        role: &Arc<Role>,
+        walks: &mut HashMap<(usize, usize), Walk>,
+        walk: impl Fn(usize, usize) -> Walk,
+    ) -> Option<Before> {
+        let of = role.of()?;
+        let first = self.presses.iter().find(|p| Arc::ptr_eq(&p.role, role));
+        let changed = first.and_then(|p| self.reach(p.from() - self.gone, |e| Arc::ptr_eq(&e.role, role)));
+        let (mut from, mut to) = changed.or_else(|| self.reach(0, |e| e.is_about(of)))?;
+        for _ in 0..64 {
+            let (a, b) = match walks.entry((from, to)).or_insert_with(|| walk(from, to)) {
+                Walk::Found(before, (a, b)) if from <= *a && *b <= to => return Some(before.clone()),
+                Walk::Found(_, reach) => *reach,
+                Walk::Wider(a, b) => (*a, *b),
+                Walk::None => return None,
+            };
+            (from, to) = (from.min(a), to.max(b));
+        }
+        None
     }
 
     /// Where all that the events from place `since` on changed is now, of those
@@ -979,88 +1207,43 @@ impl Past {
     }
 
     /// Go back from the text `[a, b)` of the document as it is, event by event.
-    fn walk(&self, a: usize, b: usize, standing: &Standing) -> Walk {
-        let (now_from, now_to) = (a, b);
-        let (mut a, mut b) = (a, b);
-        let mut back = Vec::new();
-        // What others changed in the stretch and stays: its place, how long the
-        // text was before, and how long it is now.
-        let mut kept: Vec<(usize, usize, usize)> = Vec::new();
+    fn walk(&self, a: usize, b: usize, standing: &Standing, whose: Whose) -> Walk {
+        let mut way = Way::from(a, b);
         let mut passed = Passed::new();
-        let mut dispute = Dispute::default();
+        let mut dispute = Dispute { merges: whose != Whose::Clear, ..Dispute::default() };
         let mut edits = false;
         for (i, e) in self.events.iter().enumerate().rev() {
             count(1);
-            let grown = e.old.text.len() as isize - e.new as isize;
-            let shift = |p: usize| (p as isize + grown) as usize;
             dispute.go_back_over(e);
             if e.unseen && *e.role == Role::Edit && standing.stands(e.id) {
                 // That text may be back by now, and looks as the edit has it.
                 return Walk::None;
             }
-            if let Some(at) = e.at {
-                let end = at + e.new;
-                let edit = *e.role == Role::Edit;
-                // Most are clear of the stretch, and whether those stand takes
-                // long to find out.
-                if end < a {
-                    (a, b) = (shift(a), shift(b));
-                    kept.iter_mut().for_each(|k| k.0 = shift(k.0));
-                } else if at <= b && edit && standing.stands(e.id) {
-                    if at < b && end > a {
-                        // Whether an undo has put some of what it took away back
-                        // is not to tell.
-                        let clear = e.what == What::Look || (e.what == What::Text && e.old.text.is_empty());
-                        let inside = clear && a <= at && end <= b;
-                        if !inside || kept.iter().any(|k| k.0 < end && k.0 + k.1 > at) {
-                            return Walk::None;
-                        }
-                        let behind = kept.partition_point(|k| k.0 < end);
-                        kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
-                        kept.insert(behind, (at, e.old.text.len(), e.new));
-                        b = shift(b);
-                    } else if e.new == 0 && a <= at && at <= b {
-                        return Walk::None;
-                    } else if end <= a {
-                        (a, b) = (shift(a), shift(b));
-                        kept.iter_mut().for_each(|k| k.0 = shift(k.0));
-                    }
-                } else if at <= b {
-                    if at < a || end > b {
-                        let wide = (a.min(at), b.max(end));
-                        let later = self.events.range(i + 1..);
-                        let (from, to) = later.fold(wide, |h, e| e.forward(h));
-                        return Walk::Wider(from.min(now_from), to.max(now_to));
-                    }
-                    if kept.iter().any(|k| k.0 <= end && k.0 + k.1 >= at) {
-                        return Walk::None;
-                    }
-                    let behind = kept.partition_point(|k| k.0 < at);
-                    let more: isize = kept[..behind].iter().map(|k| k.2 as isize - k.1 as isize).sum();
-                    back.push((((at - a) as isize + more) as usize, e.new, i));
-                    kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
-                    b = shift(b);
-                    if edit {
-                        edits = true;
-                        if let Some(p) = standing.last(e.id, usize::MAX) {
-                            passed.pass(p.role, standing);
-                        }
-                    } else if e.role.of().is_some() {
-                        passed.pass(&e.role, standing);
+            match way.go_back_over(i, self, standing) {
+                Met::Nothing => {}
+                Met::Lost(walk) => return walk,
+                Met::Undone if *e.role == Role::Edit => {
+                    edits = true;
+                    if let Some(p) = standing.last(e.id, usize::MAX) {
+                        passed.pass(p.role, standing);
                     }
                 }
+                Met::Undone if e.role.of().is_some() => passed.pass(&e.role, standing),
+                Met::Undone => {}
             }
-            // What it was ahead of an edit or undo of which the first steps are
-            // forgotten is not known: they had begun by then.
-            let before = if i > 0 { Some(self.events[i - 1].op) } else { self.gone_op };
-            if before == Some(e.op) {
+            if !self.begins(i) {
                 continue;
             }
             // Either the edits were all made since then and are undone now, or
             // none was, and all of them stood then and stand now. With some of
             // each, whose text it is that two of them took depends on the way
             // there.
-            let same = if edits {
+            let same = if whose != Whose::Clear {
+                if passed.first.is_none() {
+                    return Walk::None;
+                }
+                !passed.of.is_empty() && passed.same(i, standing)
+            } else if edits {
                 let Some(first) = passed.first else { return Walk::None };
                 if passed.of.is_empty() || passed.some_stand {
                     return Walk::None;
@@ -1070,22 +1253,176 @@ impl Past {
                 !passed.of.is_empty() && passed.all_stand && e.role.of().is_some() && passed.all_stood(i, standing)
             };
             if same {
-                if dispute.is_there((a, b), i, edits.then_some(&passed.peers), standing) {
+                // An undone edit may have found nothing to change here.
+                let undone = edits || whose != Whose::Clear && !passed.all_stand;
+                if dispute.is_there((way.a, way.b), i, undone.then_some(&passed.peers), standing) {
                     continue;
                 }
-                let about = passed.steps();
-                let reach = self.reach(i, |e| {
-                    *e.role == Role::Repair
-                        || match e.role.of() {
-                            Some(toggled) => toggled.ids().any(|id| about.covers(id)),
-                            None => about.covers(e.id),
-                        }
-                });
-                let before = Before { from: now_from, to: now_to, back };
-                return Walk::Found(before, reach.unwrap_or((now_from, now_to)));
+                // Of a letter that somebody deleted it does matter whose it is.
+                if whose != Whose::Clear && !self.only_merged(&way.back, (way.a, way.b), i) {
+                    return Walk::None;
+                }
+                let mut ours = None;
+                if whose == Whose::Ours {
+                    ours = self.ours_if_last((way.a, way.b), i, &passed.peers, standing);
+                    if ours.is_none() {
+                        return Walk::None;
+                    }
+                }
+                return way.found(i, &passed.steps(), ours, self);
             }
         }
         Walk::None
+    }
+
+    /// Whether nobody took a letter out of what was at `stretch` ahead of event
+    /// `at`, before that or since, but to merge cells. `back` has what was changed
+    /// since, as in [`Before`].
+    fn only_merged(&self, back: &[(usize, usize, usize)], mut stretch: (usize, usize), at: usize) -> bool {
+        let merged = |place: usize| {
+            let e = &self.events[place];
+            *e.role != Role::Edit || e.took == 0 || self.merges(place)
+        };
+        back.iter().all(|b| merged(b.2))
+            && (0..at).rev().all(|place| {
+                count(1);
+                let (there, changed) = self.events[place].back(stretch);
+                stretch = there;
+                !changed || merged(place)
+            })
+    }
+
+    /// Of the edits that changed the `stretch` ahead of event `at`, stand, and
+    /// that those who `made` the others had not heard of, a step of the last one,
+    /// if that was made here.
+    fn ours_if_last(&self, mut stretch: (usize, usize), at: usize, made: &Peers, standing: &Standing) -> Option<u64> {
+        let mut last = None;
+        for e in self.events.range(..at).rev() {
+            count(1);
+            let (there, changed) = e.back(stretch);
+            stretch = there;
+            if !changed || *e.role != Role::Edit || !standing.stood(e.id, at) {
+                continue;
+            }
+            if made.unaware(e.id, e.peer, standing.own) {
+                last = last.max(Some(match e.id {
+                    StepId::Sent(n) => (n, None),
+                    StepId::Own(n) => (standing.own.number(n).unwrap_or(u64::MAX), Some(n)),
+                }));
+            }
+        }
+        last?.1.filter(|n| !standing.own.settled(*n) || standing.own.waits(*n).is_some())
+    }
+
+    /// Whether a press or batch begins with event `i`. What the document was ahead
+    /// of an edit or undo of which the first steps are forgotten is not known:
+    /// they had begun by then.
+    fn begins(&self, i: usize) -> bool {
+        let before = if i > 0 { Some(self.events[i - 1].op) } else { self.gone_op };
+        before != Some(self.events[i].op)
+    }
+}
+
+/// A stretch of the document on the way back from what it is.
+struct Way {
+    now: (usize, usize),
+    a: usize,
+    b: usize,
+    /// See [`Before::back`].
+    back: Vec<(usize, usize, usize)>,
+    /// What others changed in the stretch and stays: its place, how long the
+    /// text was before, and how long it is now.
+    kept: Vec<(usize, usize, usize)>,
+}
+
+/// What an event has to do with a stretch.
+enum Met {
+    /// It is clear of it, or stays.
+    Nothing,
+    /// It is taken back.
+    Undone,
+    Lost(Walk),
+}
+
+impl Way {
+    fn from(a: usize, b: usize) -> Self {
+        Way { now: (a, b), a, b, back: Vec::new(), kept: Vec::new() }
+    }
+
+    /// Go back over event `i` of `past`, which is the last not gone back over yet.
+    // Most are clear of the stretch, and whether those stand takes long to find
+    // out. A look goes past thousands of them.
+    #[inline(always)]
+    fn go_back_over(&mut self, i: usize, past: &Past, standing: &Standing) -> Met {
+        let e = &past.events[i];
+        let Some(at) = e.at else { return Met::Nothing };
+        if at > self.b {
+            return Met::Nothing;
+        }
+        if at + e.new < self.a {
+            let grown = e.old.text.len() as isize - e.new as isize;
+            let shift = |p: usize| (p as isize + grown) as usize;
+            (self.a, self.b) = (shift(self.a), shift(self.b));
+            self.kept.iter_mut().for_each(|k| k.0 = shift(k.0));
+            return Met::Nothing;
+        }
+        self.meet(i, at, past, standing)
+    }
+
+    /// The same for one at `at` that is not clear of the stretch.
+    fn meet(&mut self, i: usize, at: usize, past: &Past, standing: &Standing) -> Met {
+        let e = &past.events[i];
+        let (end, a, b) = (at + e.new, self.a, self.b);
+        let grown = e.old.text.len() as isize - e.new as isize;
+        let shift = |p: usize| (p as isize + grown) as usize;
+        if *e.role == Role::Edit && standing.stands(e.id) {
+            if at < b && end > a {
+                // Whether an undo has put some of what it took away back is not
+                // to tell.
+                let clear = e.what == What::Look || (e.what == What::Text && e.old.text.is_empty());
+                let inside = clear && a <= at && end <= b;
+                if !inside || self.kept.iter().any(|k| k.0 < end && k.0 + k.1 > at) {
+                    return Met::Lost(Walk::None);
+                }
+                let behind = self.kept.partition_point(|k| k.0 < end);
+                self.kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
+                self.kept.insert(behind, (at, e.old.text.len(), e.new));
+                self.b = shift(b);
+            } else if e.new == 0 && a <= at && at <= b {
+                return Met::Lost(Walk::None);
+            } else if end <= a {
+                (self.a, self.b) = (shift(a), shift(b));
+                self.kept.iter_mut().for_each(|k| k.0 = shift(k.0));
+            }
+            return Met::Nothing;
+        }
+        if at < a || end > b {
+            let wide = (a.min(at), b.max(end));
+            let (from, to) = past.events.range(i + 1..).fold(wide, |h, e| e.forward(h));
+            return Met::Lost(Walk::Wider(from.min(self.now.0), to.max(self.now.1)));
+        }
+        if self.kept.iter().any(|k| k.0 <= end && k.0 + k.1 >= at) {
+            return Met::Lost(Walk::None);
+        }
+        let behind = self.kept.partition_point(|k| k.0 < at);
+        let more: isize = self.kept[..behind].iter().map(|k| k.2 as isize - k.1 as isize).sum();
+        self.back.push((((at - a) as isize + more) as usize, e.new, i));
+        self.kept[behind..].iter_mut().for_each(|k| k.0 = shift(k.0));
+        self.b = shift(b);
+        Met::Undone
+    }
+
+    /// The same edits stood ahead of event `i`. Since then it was about `about`.
+    fn found(self, i: usize, about: &About, ours: Option<u64>, past: &Past) -> Walk {
+        let reach = past.reach(i, |e| {
+            *e.role == Role::Repair
+                || match e.role.of() {
+                    Some(toggled) => toggled.ids().any(|id| about.covers(id)),
+                    None => about.covers(e.id),
+                }
+        });
+        let before = Before { from: self.now.0, to: self.now.1, back: self.back, ours };
+        Walk::Found(before, reach.unwrap_or(self.now))
     }
 }
 

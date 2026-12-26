@@ -647,27 +647,89 @@ fn any_two_deletes_of_line_ends_come_undone_and_redone() {
     }
 }
 
-/// Every two merges that two people can make in a table at once.
-#[test]
-fn any_two_merges_come_undone_and_redone() {
+/// All merges `[top, left, bottom, right]` in a table of two rows and three
+/// columns, and every two of them that two people can make at once.
+fn pairs_of_merges() -> Vec<[[usize; 4]; 2]> {
     let spans = |n: usize| (0..n).flat_map(move |a| (a..n).map(move |b| (a, b)));
     let merges: Vec<_> = spans(2)
-        .flat_map(|r| spans(3).map(move |c| (r, c)))
-        .filter(|(r, c)| r.0 < r.1 || c.0 < c.1)
+        .flat_map(|r| spans(3).map(move |c| [r.0, c.0, r.1, c.1]))
+        .filter(|[top, left, bottom, right]| top < bottom || left < right)
         .collect();
-    let pairs = merges.iter().flat_map(|a| merges.iter().map(move |b| [a, b]));
-    for (n, by) in pairs.enumerate() {
-        let merge = |room: &mut Room| {
-            room.on_tables(|e, t, who, i| {
-                let ((top, bottom), (left, right)) = *by[i];
-                e.table_merge_cells(t, top, left, bottom, right, who, 2.0)
-            })
-        };
+    merges.iter().flat_map(|a| merges.iter().map(move |b| [*a, *b])).collect()
+}
+
+fn merge(room: &mut Room, by: &[[usize; 4]; 2]) {
+    room.on_tables(|e, t, who, i| {
+        let [top, left, bottom, right] = by[i];
+        e.table_merge_cells(t, top, left, bottom, right, who, 2.0)
+    });
+}
+
+#[test]
+fn any_two_merges_come_undone_and_redone() {
+    for (n, by) in pairs_of_merges().iter().enumerate() {
         for way in [n % 8, (n + 5) % 8] {
             let table = Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
-            undone_and_redone(table, merge, way, &format!("{by:?}"));
+            undone_and_redone(table, |room| merge(room, by), way, &format!("{by:?}"));
         }
     }
+}
+
+/// The undo of the one put letters back in their cells whose paragraphs the redo
+/// of the other had moved, and the paragraphs stayed behind empty.
+#[test]
+fn merges_that_overlap_leave_no_empty_line_when_they_are_undone_again() {
+    let mut wrong = Vec::new();
+    for by in pairs_of_merges() {
+        for first in [0, 1] {
+            let mut room = Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
+            merge(&mut room, &by);
+            room.settle(&[0, 1]);
+            for (who, redo) in [(first, false), (1 - first, false), (first, true), (1 - first, true), (first, false)] {
+                if redo { room.redo(who) } else { room.undo(who) };
+            }
+            let page = room.doc();
+            if page.contains(")(0:)") || page.contains("(0:)(0:") {
+                wrong.push(format!("{by:?}, {first} first: {page}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Each has seen the page with their own merge alone, and that is what the undo
+/// of the other leaves. Two who merged the same cells get them apart with the
+/// first undo, as a text that both deleted comes back with it.
+#[test]
+fn an_undone_merge_leaves_the_page_with_the_other_one_alone() {
+    let table = || Room::with_table(2, &["A", "B", "C", "D", "E", "F"]);
+    let page = |e: &Editor| format!("{} {:?}", dump(e), cells(e));
+    let start = page(&table().people[0]);
+    let alone = |[top, left, bottom, right]: [usize; 4]| {
+        let mut e = table().people.swap_remove(0);
+        let t = opens(&e, TABLE)[0];
+        e.table_merge_cells(t, top, left, bottom, right, author(0), 2.0).unwrap();
+        page(&e)
+    };
+    let mut wrong = Vec::new();
+    for by in pairs_of_merges() {
+        for who in [0, 1] {
+            let want = if by[0] == by[1] { start.clone() } else { alone(by[1 - who]) };
+            for first in [0, 1] {
+                let mut room = table();
+                merge(&mut room, &by);
+                room.settle(&[first, 1 - first]);
+                room.undo(who);
+                let left = page(&room.people[0]);
+                room.undo(1 - who);
+                let none = page(&room.people[0]);
+                if left != want || none != start {
+                    wrong.push(format!("{by:?}, {first} first, {who} undoes: {left}, then {none}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// One merges the cells of A and B, the other those of B and C. B went from the
@@ -681,10 +743,7 @@ fn an_undone_merge_leaves_the_letters_of_an_overlapping_one_together() {
     });
     room.settle(&[0, 1]);
     room.undo(0);
-    let rows = cells(&room.people[0]);
-    // The row may have an empty cell too many, but none of its text elsewhere.
-    let letters: Vec<Vec<&str>> = rows.iter().map(|r| r.split_whitespace().collect()).collect();
-    assert_eq!(letters, [vec!["A", "BC"], vec!["D", "E", "F"]], "{}", room.doc());
+    assert_eq!(cells(&room.people[0]), ["A BC[1x2]", "D E F"], "{}", room.doc());
 }
 
 /// Every merge beside a delete of the text of some of the cells.

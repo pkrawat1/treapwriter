@@ -8,9 +8,9 @@ use super::*;
 // Whether every answer is compared. The tests that count work leave it out.
 thread_local!(pub static COMPARES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) });
 
-pub fn compare_same_edits(past: &Past, role: &Arc<Role>, own: &dyn Own, found: &Option<Before>) {
+pub fn compare_same_edits(past: &Past, role: &Arc<Role>, own: &dyn Own, whose: Whose, found: &Option<Before>) {
     if COMPARES.with(|c| c.get()) {
-        assert_eq!(found, &Plain(past).same_edits(role, own), "for {role:?}");
+        assert_eq!(found, &Plain(past).same_edits(role, own, whose), "for {role:?}");
         // Redos of deletes that ask for this are rare.
         found.iter().for_each(|b| drop(past.taken(role, own, (b.from, b.to))));
     }
@@ -43,6 +43,7 @@ struct Toggle<'a> {
 
 /// Which edits stand, and which stood.
 struct Standing<'a> {
+    past: &'a Past,
     toggles: Vec<Toggle<'a>>,
     /// `Past::done`.
     done: &'a [(u64, u64)],
@@ -70,7 +71,13 @@ impl<'a> Standing<'a> {
     }
 
     fn stood(&self, id: StepId, before: usize) -> bool {
-        !matches!(self.last(id, before).map(|r| &**r), Some(Role::Undo(_)))
+        let covers = |t: &&Toggle| t.role.of().is_some_and(|of| of.covers(id));
+        match self.last(id, before) {
+            Some(role) => !matches!(**role, Role::Undo(_)),
+            None if self.past.edits.contains_key(&id) => true,
+            // Ahead of a redo it was undone, if that is known or not.
+            None => !matches!(self.toggles.iter().find(covers).map(|t| &**t.role), Some(Role::Redo(_))),
+        }
     }
 
     /// See [`Own::settled`].
@@ -87,13 +94,13 @@ impl<'a> Standing<'a> {
 }
 
 impl Plain<'_> {
-    fn same_edits(&self, role: &Arc<Role>, own: &dyn Own) -> Option<Before> {
+    fn same_edits(&self, role: &Arc<Role>, own: &dyn Own, whose: Whose) -> Option<Before> {
         let of = role.of()?;
         let changed = self.reach(0, |e| Arc::ptr_eq(&e.role, role));
         let (mut from, mut to) = changed.or_else(|| self.reach(0, |e| e.is_about(of)))?;
         let standing = self.standing(role, own);
         for _ in 0..64 {
-            let (a, b) = match self.walk(from, to, &standing) {
+            let (a, b) = match self.walk(from, to, &standing, whose) {
                 Walk::Found(before, (a, b)) if from <= a && b <= to => return Some(before),
                 Walk::Found(_, reach) => reach,
                 Walk::Wider(a, b) => (a, b),
@@ -195,7 +202,7 @@ impl Plain<'_> {
         if !toggles.iter().any(|t| Arc::ptr_eq(t.role, latest)) {
             toggles.push(Toggle { from: self.events.len(), role: latest, seen: false });
         }
-        Standing { toggles, done: &self.done, own }
+        Standing { past: self.0, toggles, done: &self.done, own }
     }
 
     /// The place of the first event of the steps `of`, `None` if one may have
@@ -216,7 +223,7 @@ impl Plain<'_> {
     }
 
     /// Go back from the text `[a, b)` of the document as it is, event by event.
-    fn walk(&self, a: usize, b: usize, standing: &Standing) -> Walk {
+    fn walk(&self, a: usize, b: usize, standing: &Standing, whose: Whose) -> Walk {
         let (now_from, now_to) = (a, b);
         let (mut a, mut b) = (a, b);
         let mut back = Vec::new();
@@ -309,7 +316,18 @@ impl Plain<'_> {
             // none was, and all of them stood then and stand now. With some of
             // each, whose text it is that two of them took depends on the way
             // there.
-            let same = if edits {
+            let clear = whose == Whose::Clear;
+            let same = if !clear {
+                if first.is_none() {
+                    return Walk::None;
+                }
+                let made = |id| self.edits.get(&id).map_or(0, |e| e.made.saturating_sub(self.gone));
+                let mut ids = passed.iter().filter_map(|r| r.of()).flat_map(Steps::ids);
+                !passed.is_empty()
+                    && ids.all(|id| {
+                        standing.settled(id) || standing.stands(id) == (made(id) < i && standing.stood(id, i))
+                    })
+            } else if edits {
                 let Some(first) = first else { return Walk::None };
                 if passed.is_empty() || some_stand {
                     return Walk::None;
@@ -322,72 +340,101 @@ impl Plain<'_> {
                 }
             };
             if same {
-                if self.disputed((a, b), i, edits.then_some(&peers), standing) {
+                let undone = edits || !clear && !all_stand;
+                if self.disputed((a, b), i, undone.then_some(&peers), !clear, standing) {
                     continue;
+                }
+                if !clear && !self.only_merged(&back, (a, b), i) {
+                    return Walk::None;
+                }
+                let mut ours = None;
+                if whose == Whose::Ours {
+                    ours = self.ours((a, b), i, &peers, standing);
+                    if ours.is_none() {
+                        return Walk::None;
+                    }
                 }
                 let reach = self.reach(i, |e| {
                     *e.role == Role::Repair
                         || passed.iter().filter_map(|r| r.of()).any(|of| e.is_about(of))
                 });
-                let before = Before { from: now_from, to: now_to, back };
+                let before = Before { from: now_from, to: now_to, back, ours };
                 return Walk::Found(before, reach.unwrap_or((now_from, now_to)));
             }
         }
         Walk::None
     }
 
-    /// Whether the text that was at `[a, b)` ahead of event `at` may have been
-    /// taken by two edits of which only one stood then. Whose it is depends on
-    /// the way there. `made_by` has whoever made the edits since then, if there
-    /// were any. Or whether an edit from before stands now that did not then, or
-    /// the other way round.
-    fn disputed(
-        &self,
-        (mut a, mut b): (usize, usize),
-        at: usize,
-        made_by: Option<&Vec<Peer>>,
-        standing: &Standing,
-    ) -> bool {
-        for e in self.events.range(..at).rev() {
+    /// The places of the events ahead of event `at` that changed what was at
+    /// `[a, b)` there, the last first.
+    fn changed_ahead(&self, (mut a, mut b): (usize, usize), at: usize) -> Vec<usize> {
+        let mut places = Vec::new();
+        for (place, e) in self.events.range(..at).enumerate().rev() {
             let Some(from) = e.at else { continue };
-            let to = from + e.new;
+            let (to, old) = (from + e.new, e.old.text.len());
             if from > b {
                 continue;
             }
             if to < a {
-                a = a - e.new + e.old.text.len();
-                b = b - e.new + e.old.text.len();
+                (a, b) = (a - e.new + old, b - e.new + old);
                 continue;
             }
-            (a, b) = (a.min(from), b.max(to) - e.new + e.old.text.len());
-            // Others' undos had done its work, so the walk passed it by.
-            if *e.role == Role::Edit && standing.changed_unseen(e.id, at) {
-                return true;
-            }
-            let shares = match made_by {
-                // Their author never saw what this one had taken.
-                Some(peers) => {
-                    let unknown_to = |p: &Peer| {
-                        let same_author = e.peer.is_some_and(|by| by.author == p.author);
-                        !same_author
-                            && match e.id {
-                                StepId::Sent(n) => n >= p.knew,
-                                StepId::Own(n) => !standing.own.number(n).is_some_and(|n| n < p.knew),
-                            }
-                    };
-                    *e.role == Role::Edit
-                        && standing.stood(e.id, at)
-                        && (standing.settled(e.id) || peers.iter().any(unknown_to))
-                }
-                None => match &*e.role {
-                    Role::Undo(of) => of.ids().any(|id| !standing.stood(id, at)),
-                    _ => false,
-                },
-            };
-            if shares {
-                return true;
-            }
+            (a, b) = (a.min(from), b.max(to) - e.new + old);
+            places.push(place);
         }
-        false
+        places
+    }
+
+    /// Whether one of `peers` had not heard of the step of `e` when they made theirs.
+    fn unknown(&self, e: &Event, peers: &[Peer], own: &dyn Own) -> bool {
+        peers.iter().filter(|p| !e.peer.is_some_and(|by| by.author == p.author)).any(|p| match e.id {
+            StepId::Sent(n) => n >= p.knew,
+            StepId::Own(n) => !own.number(n).is_some_and(|n| n < p.knew),
+        })
+    }
+
+    /// See [`Past::ours_if_last`].
+    fn ours(&self, stretch: (usize, usize), at: usize, peers: &[Peer], standing: &Standing) -> Option<u64> {
+        let own = standing.own;
+        let edits = self.changed_ahead(stretch, at).into_iter().map(|place| &self.events[place]);
+        let edits = edits.filter(|e| *e.role == Role::Edit && standing.stood(e.id, at) && self.unknown(e, peers, own));
+        let last = edits.max_by_key(|e| match e.id {
+            StepId::Sent(n) => (n, 0),
+            StepId::Own(n) => (own.number(n).unwrap_or(u64::MAX), n + 1),
+        });
+        match last?.id {
+            StepId::Own(n) => (!own.settled(n) || own.waits(n).is_some()).then_some(n),
+            StepId::Sent(_) => None,
+        }
+    }
+
+    /// Whether the text that was at `[a, b)` ahead of event `at` may have been
+    /// taken by two edits of which only one stood then. Whose it is depends on
+    /// the way there. `made_by` has whoever made the edits since then, if there
+    /// were any. Or whether an edit from before stands now that did not then, or
+    /// the other way round. With `merges`, two merges may have taken it.
+    fn disputed(
+        &self,
+        stretch: (usize, usize),
+        at: usize,
+        made_by: Option<&Vec<Peer>>,
+        merges: bool,
+        standing: &Standing,
+    ) -> bool {
+        self.changed_ahead(stretch, at).into_iter().any(|place| {
+            let e = &self.events[place];
+            match (&*e.role, made_by) {
+                // Others' undos had done its work, so the walk passed it by.
+                (Role::Edit, _) if standing.changed_unseen(e.id, at) => true,
+                // Their author never saw what this one had taken.
+                (Role::Edit, Some(peers)) => {
+                    standing.stood(e.id, at)
+                        && (standing.settled(e.id) || self.unknown(e, peers, standing.own))
+                        && !(merges && self.merges(place))
+                }
+                (Role::Undo(of), None) => !merges && of.ids().any(|id| !standing.stood(id, at)),
+                _ => false,
+            }
+        })
     }
 }

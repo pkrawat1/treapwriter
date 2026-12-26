@@ -39,9 +39,10 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::block::attr;
 use crate::change::push_span;
+use crate::past::Content;
 
 /// One cell of a [`TableGrid`]. Positions are flat doc positions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableCell {
     /// Grid row and column of the cell's top-left slot.
     pub row: usize,
@@ -464,6 +465,60 @@ impl Editor {
             at = end;
         }
         None
+    }
+
+    /// Whether every slot of every table around or in `[from, to)` would have a
+    /// cell, and just one, with `then` in its place.
+    pub(super) fn keeps_grids(&self, from: usize, to: usize, then: &Content) -> bool {
+        let start = self.tables_enclosing(from).last().copied().unwrap_or(from);
+        let mut end = to;
+        for open in self.tables_enclosing(to) {
+            end = end.max(self.close_of(open).map_or(end, |close| close + 1));
+        }
+        let parts = [&self.content(start, from), then, &self.content(to, end)];
+        // Of each block that is open its kind, and the rows and cells of a table.
+        let mut open: Vec<(BlockKind, Vec<TableRow>, Vec<TableCell>)> = Vec::new();
+        for part in parts {
+            let mut blocks = part.blocks.iter();
+            for unit in &part.text {
+                match char::from_u32(*unit as u32) {
+                    Some(SENTINEL_OPEN) => {
+                        let Some((_, block)) = blocks.next() else { return false };
+                        let span = |key: &str| {
+                            let span = block.attrs.get(key).and_then(|v| v.parse::<usize>().ok());
+                            span.unwrap_or(1).max(1)
+                        };
+                        let row = block.kind == ROW && open.last().is_some_and(|t| t.0 == TABLE);
+                        let cell = block.kind == CELL && open.len() > 1 && open[open.len() - 1].0 == ROW;
+                        if let Some((TABLE, rows, _)) = open.last_mut().filter(|_| row) {
+                            rows.push(TableRow { open: 0, close: 0, cells: Vec::new() });
+                        }
+                        let table = if cell { open.iter_mut().rev().nth(1) } else { None };
+                        if let Some((TABLE, rows, cells)) = table {
+                            let Some(row) = rows.last_mut() else { return false };
+                            row.cells.push(cells.len());
+                            cells.push(TableCell {
+                                declared: (span(attr::ROWSPAN), span(attr::COLSPAN)),
+                                ..TableCell::default()
+                            });
+                        }
+                        open.push((block.kind, Vec::new(), Vec::new()));
+                    }
+                    Some(SENTINEL_CLOSE) => {
+                        let Some((kind, rows, mut cells)) = open.pop() else { return false };
+                        if kind != TABLE {
+                            continue;
+                        }
+                        let holes = holes(&lay_out(&rows, &mut cells));
+                        if holes > 0 || cells.iter().any(|c| (c.rowspan, c.colspan) != c.declared) {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 
     /// Parse the table whose TABLE token opens at `open`.
@@ -1153,8 +1208,15 @@ impl Editor {
     /// either end: whatever a change over that range touched. A repair only
     /// moves what follows the table it fixes, and an enclosing table opens
     /// before what it holds. With `within`, only the tables in the block that
-    /// opens there.
-    fn repair_tables_over(&mut self, rec: &mut Rec, from: usize, to: usize, within: Option<usize>) {
+    /// opens there. With `but_tidy`, not those that have a cell for every slot.
+    fn repair_tables_over(
+        &mut self,
+        rec: &mut Rec,
+        from: usize,
+        to: usize,
+        within: Option<usize>,
+        but_tidy: bool,
+    ) {
         let mut opens: Vec<usize> = self
             .blocks
             .in_range(from, to + 1)
@@ -1168,7 +1230,10 @@ impl Editor {
         opens.sort_unstable();
         opens.dedup();
         for open in opens.into_iter().rev() {
-            self.repair_table(rec, open);
+            let tidy = || !self.in_text_block(open) && self.table_grid(open).is_some_and(|g| g.is_tidy());
+            if !(but_tidy && tidy()) {
+                self.repair_table(rec, open);
+            }
         }
     }
 
@@ -1210,7 +1275,7 @@ impl Editor {
                 && !self.has_bare_text(*window)
                 && !tables.into_iter().any(|open| self.in_text_block(open))
         });
-        self.repair_tables_over(&mut rec, from, to, cell.map(|(cell, _)| cell.pos));
+        self.repair_tables_over(&mut rec, from, to, cell.map(|(cell, _)| cell.pos), false);
         if self.collab.unconfirmed.len() > sent {
             // The edit itself may have changed nothing, and peers credit the
             // tokens the repair inserts to the batch's author.
@@ -1222,10 +1287,15 @@ impl Editor {
 
     /// [`Self::repair_tables_over`] over `window` (all of the doc for
     /// `None`) after a rebase, collecting the steps.
-    pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
+    pub(super) fn repair_tables_in(
+        &mut self,
+        window: Option<(usize, usize)>,
+        out: &mut Vec<Step>,
+        but_tidy: bool,
+    ) {
         let (from, to) = window.unwrap_or((0, self.doc.len()));
         let to = to.min(self.doc.len());
-        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to, None);
+        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to, None, but_tidy);
     }
 
     // -- ops ----------------------------------------------------------------

@@ -67,6 +67,12 @@ impl Pair {
         for a in [a_first, !a_first, a_first] {
             self.sync(a);
         }
+        // Who hears of an undo may have to put a table right, which the other is
+        // to hear of then. That has to come to an end.
+        for _ in 0..4 {
+            self.sync(!a_first);
+            self.sync(a_first);
+        }
         assert_eq!(self.a.doc_hash(), self.b.doc_hash());
     }
 }

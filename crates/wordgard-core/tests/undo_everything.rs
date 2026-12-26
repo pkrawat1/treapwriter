@@ -462,6 +462,85 @@ fn a_paragraph_a_peer_joined_to_its_neighbour_is_not_moved_by_half() {
     letters_there_and_back(&rounds, &[true, false, false, true, true], false).unwrap();
 }
 
+const ROWS: [Spot; 2] = [0, 32768];
+const COLUMNS: [Spot; 3] = [0, 21846, 43691];
+
+/// One merges a cell with the one next to it and the other with the one below.
+/// The row had got an empty cell that the merged one needs to span two columns.
+/// The page was put back as it was, and then the repair of its table took the
+/// empty cell out and the table had a column less.
+#[test]
+fn a_merged_cell_keeps_its_columns_once_all_is_redone() {
+    let (row, below) = (ROWS, [ROWS[1]; 2]);
+    let above = [ROWS[0]; 2];
+    let [a, b, c] = COLUMNS;
+    let merge = |rows, cols, sent| (Edit::Merge(rows, cols), sent);
+    let nothing = (Edit::Merge(above, [a, a]), false);
+    let first = [
+        [merge(above, [c, b], false), nothing.clone()],
+        [(Edit::Merge(below, [b, b]), true), merge(above, [b, a], true)],
+        [merge(above, [c, b], true), merge(row, [a, b], true)],
+    ];
+    let second = [[merge(below, [b, c], true), merge(below, [b, a], true)], [nothing.clone(), merge(above, [a, b], false)]];
+    let third = [[merge(below, [a, c], true), merge(below, [b, a], true)], [nothing, merge(above, [b, c], false)]];
+    there_and_back(true, &first, &[false, true], false).unwrap();
+    there_and_back(true, &second, &[true], false).unwrap();
+    there_and_back(true, &third, &[false, true, false, false, true, false, true, true], true).unwrap();
+}
+
+/// Two batches came at once, and after the first one a row had a cell too few
+/// until the second one came. No undo is to put that row back.
+#[test]
+fn a_row_that_was_short_between_two_batches_does_not_come_back() {
+    let [a, b, c] = COLUMNS;
+    let [up, down] = ROWS;
+    let merge = |rows, cols, sent| (Edit::Merge(rows, cols), sent);
+    let rounds = [
+        [merge([up, up], [b, a], false), merge([up, up], [c, a], true)],
+        [merge([up, down], [c, b], true), merge([up, up], [a, c], false)],
+        [merge([up, down], [a, a], false), merge([down, down], [c, b], true)],
+    ];
+    there_and_back(true, &rounds, &[false, true, true, false], false).unwrap();
+}
+
+/// A repair moved text that the undo had moved already, so the way back of the
+/// undo held it twice. The other's undo took the second one out, and the redo
+/// put the text nowhere.
+#[test]
+fn text_that_an_undo_moves_twice_comes_back_with_the_redo() {
+    let [a, b, c] = COLUMNS;
+    let [up, down] = ROWS;
+    let merge = |rows, cols, sent| (Edit::Merge(rows, cols), sent);
+    let rounds = [
+        [merge([down, up], [b, b], false), merge([up, down], [c, b], false)],
+        [merge([down, up], [c, c], false), merge([down, up], [b, a], false)],
+        [merge([down, up], [b, a], true), merge([down, down], [a, a], false)],
+    ];
+    let turns = [false, true, false, true, false, true, true, true, true, true, true];
+    there_and_back(true, &rounds, &turns, true).unwrap();
+}
+
+/// One deletes a letter that the merge of the other brings back. Redone, the
+/// letter stays deleted, and the cells are merged as they were all the same.
+#[test]
+fn a_letter_that_stays_deleted_does_not_keep_the_cells_apart() {
+    let [a, b, c] = COLUMNS;
+    let [up, down] = ROWS;
+    let merge = |rows, cols, sent| (Edit::Merge(rows, cols), sent);
+    let rounds = [
+        [merge([down, down], [c, a], false), merge([up, down], [b, c], true)],
+        [(Edit::Delete(50088, 41989), true), merge([down, up], [b, b], false)],
+        [merge([down, down], [a, b], false), (Edit::Delete(46736, 57387), false)],
+    ];
+    let mut room = Room::new(true);
+    room.all_edits(&rounds);
+    let after = page(&room.people[0]).0;
+    let mut turns = [false].into_iter().cycle();
+    room.press_all(false, &mut turns, false);
+    room.press_all(true, &mut turns, false);
+    assert_eq!(page(&room.people[0]).0, after.replace('Z', ""));
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(
