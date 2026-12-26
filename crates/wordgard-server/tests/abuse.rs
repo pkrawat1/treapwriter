@@ -146,7 +146,7 @@ async fn a_client_that_sends_submits_without_waiting_for_answers_is_cut_off() {
         }
         other => panic!("expected the flood to be refused during the turn, got {other:?}"),
     }
-    while answer(&mut a).await.is_some() {}
+    while answer_within(&mut a, 10).await.is_some() {}
     assert!(!a.connected(), "the socket stayed open");
     // The turn goes on and ends as it would have.
     b.editor.apply_edit(1, 1, "second ", 2, 2.0, None);
@@ -309,6 +309,8 @@ async fn a_submit_that_takes_long_in_one_document_does_not_hold_up_another() {
     }
 }
 
+/// For the end of a refused client: the server reads on for 5 seconds before it
+/// hangs up, so whoever waits for that has to wait longer.
 async fn answer_within(c: &mut Client, seconds: u64) -> Option<ServerMsg> {
     tokio::time::timeout(Duration::from_secs(seconds), async {
         loop {
