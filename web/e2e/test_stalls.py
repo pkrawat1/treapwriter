@@ -146,5 +146,36 @@ def what_is_typed_while_a_picture_is_read_goes_after_it(ed):
     eq([t[:20] for t in (texts[at], texts[at + 1][:2], texts[at + 2])], ['alpha beta gamma', '![', 'xyz delta'])
 
 
+def long_document(ed):
+    ed.open()
+    ed.js("""() => {
+      wg.view.virtualizeAbove = 50;
+      wg.editor.load(Array.from({ length: 900 }, (_, i) => `line ${i} ${'word '.repeat(i % 40)}`).join('\\n'), 0);
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(wg.view.index.firstLeaf().start + 3);
+    }""")
+    return ed.page.locator('#scroller').bounding_box()
+
+
+@test
+def a_click_into_text_that_still_scrolls_puts_the_caret_there(ed):
+    box = long_document(ed)
+    x, y = box['x'] + 300, box['y'] + 200
+    line = ed.js("([x, y]) => document.elementFromPoint(x, y).textContent.slice(0, 6)", [x, y])
+    ed.js(f'void ({STALL})')
+    # The next part of the text is drawn before the browser tells of the click.
+    ed.js("""() => {
+      document.addEventListener('pointerdown', () => {
+        wg.view.scroller.scrollTop += 4000;
+        wg.view._scheduleWindow();
+      });
+      document.addEventListener('mousedown', () => stall(60));
+    }""")
+    ed.page.mouse.click(x, y)
+    settle(ed)
+    eq(ed.js("(at) => wg.view.textBlocks(at, at)[0].text.slice(0, 6)", ed.sel()['head']), line)
+
+
 if __name__ == '__main__':
     run()

@@ -2964,6 +2964,8 @@ export class DomView {
     this._windowFrame = requestAnimationFrame(() => {
       this._windowQueued = false;
       if (!this._heights || this._hidden()) return;
+      // The browser tells of a click made while the text scrolls after this.
+      this.getSelection();
       const same = this.editor.changeSeq() === this._seenSeq;
       if (same) this._place = this._reading();
       if (same && this._windowCovered()) return;
