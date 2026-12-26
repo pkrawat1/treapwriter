@@ -179,6 +179,30 @@ def a_caret_the_browser_takes_out_of_the_document_comes_back(ed):
 
 
 @test
+def the_first_drag_keeps_where_it_began(ed):
+    # The status bar grew when its first count came, which moved the text away
+    # from under a drag. Chrome then lost the start of the selection once the
+    # mouse came back over it.
+    ed.open()
+    top = lambda: ed.js("document.querySelector('.wg-statusbar').getBoundingClientRect().top")
+    before = top()
+    start = ed.leaf('Type anywhere')['start']
+    mouse = ed.page.mouse
+    x, y = point(ed, 'Type anywhere', 5)
+    mouse.move(x, y)
+    mouse.down()
+    mouse.move(x + 40, y, steps=4)
+    mouse.move(x, before + 5, steps=8)
+    ed.page.wait_for_function("document.getElementById('wordcount').textContent")
+    eq(top(), before)
+    mouse.move(*point(ed, 'Type anywhere', 15), steps=8)
+    mouse.move(*point(ed, 'Type anywhere', 2), steps=13)
+    ed.page.wait_for_timeout(60)
+    mouse.up()
+    eq(ed.sel(), {'anchor': start + 5, 'head': start + 2})
+
+
+@test
 def shift_moves_the_end_where_the_mouse_let_go(ed):
     write(ed, 'Every town that grew beside a river owes it something.', 'The end')
     start = ed.leaf('Every')['start']
