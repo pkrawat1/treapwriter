@@ -205,15 +205,29 @@ and a client keeps its last 4,096 changes with what each took away. After an und
 or redo it looks for the last time the same edits stood there and puts back what
 differs, as part of that undo or redo. Letters only change places then, as moves
 that a peer's delete follows. It never adds one, as whoever deleted it still has
-an entry that does, and only a redo may take one away, as nothing would bring back
-what an undo took once every edit is undone. An edit that others' undos left with
+an entry that does: the rest is put back without it. Only a redo may take one away,
+as nothing would bring back what an undo took once every edit is undone. An edit that others' undos left with
 nothing to do stays on the stack, and a press passes it by unless there is
 something to put back. Beside a client on older code, which does not say what its
-undo is about, only the names apply. When people with two or more overlapping
-merges each undo and redo while out of touch, about one run in a thousand still
-ends with extra empty cells or a lost cell span. When three people do that with
-deletes across lines, about one in 200 ends with a line break too many or too few,
-or with letters in another order. Every letter is there, and once.
+undo is about, only the names apply.
+
+Two merges that share cells take the same text to two places. Once one of the two
+people undoes theirs, the page is to be what the other merge alone makes of the
+table, and only whoever made that one has seen that page. So their client puts it
+back when it hears of the undo, and sends it as a redo of their merge, which every
+client knows how to take. While they are offline the others have what the undo
+alone left: all the text, but some of it in another cell, or an empty cell or line
+too many. Two people who merged the same cells get them apart with the first undo.
+
+In 150,000 random runs in which two people make up to three merges each and undo
+and redo them, every run ended on the page it started from and on the one it had.
+On the way there 1.8% of the pages have an empty line too many in a cell. With
+deletes among the merges 8 runs in 150,000 end with another letter than before.
+In 5 the redo takes away a letter that one had deleted and the merge of the other
+had brought back. In 3 the redo of a delete leaves letters that should go again.
+When three people delete across lines while out of touch, about one run in 200 ends
+with a line break too many or too few, or with letters in another order. Every
+letter is there, and once.
 
 An image on its way to the host's storage is a placeholder in the document,
 and only the view that uploads it can swap it. That view takes it out when it
