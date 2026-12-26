@@ -886,6 +886,7 @@ export class DomView {
     };
     on(this.root, 'beforeinput', this._onBeforeInput);
     on(this.root, 'keydown', this._onKeyDown);
+    on(this.root, 'keyup', () => (this._keyAt = null));
     on(this.root, 'compositionstart', this._onCompositionStart);
     on(this.root, 'compositionend', this._onCompositionEnd);
     on(this.root, 'paste', this._onPaste);
@@ -977,6 +978,8 @@ export class DomView {
   _onBlur() {
     this.root.classList.remove('wg-focused');
     this._pressedAt = undefined;
+    this._pressing = false;
+    this._keyAt = null;
     this._caretLost = false;
     this.onBlur();
   }
@@ -1039,8 +1042,20 @@ export class DomView {
     return this._posFromDom(node, at ? at.offset : range.startOffset);
   }
 
+  // What typing is one undo step goes by the pauses of the hand. A busy page
+  // gets the keys late and all at once, so an edit has the time of its key.
+  _now() {
+    const now = Date.now();
+    if (!this._keyAt) return now;
+    // One and the same difference for every key, or two of them could come out
+    // in the wrong order. The clock can be set and the computer can sleep.
+    const apart = now - performance.now();
+    if (!(Math.abs(apart - this._clocksApart) < 50)) this._clocksApart = apart;
+    return Math.round(this._clocksApart + this._keyAt);
+  }
+
   _ctx() {
-    const time = Date.now();
+    const time = this._now();
     const author = this.authorId();
     const suggest = this._suggesting ? suggestContext(author, time) : null;
     const tell = (what) => this.root.dispatchEvent(new CustomEvent('wg-unmarked-change', { detail: { what } }));
@@ -1345,6 +1360,7 @@ export class DomView {
   }
 
   _onKeyDown(e) {
+    this._keyAt = e.timeStamp;
     // A key that is no part of the composition the view is tracking: the
     // browser dropped that composition without a compositionend (its text
     // node was replaced under it, say). Left alone, the view would ignore

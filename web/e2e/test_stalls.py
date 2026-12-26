@@ -33,6 +33,24 @@ def keys_come_late(ed, key, ms):
 
 
 @test
+def words_typed_without_a_pause_go_with_one_undo(ed):
+    ed.open()
+    before = ed.leaf('Numbered')['text']
+    ed.caret('Numbered', 0)
+    keys_come_late(ed, 'd', 900)
+    ed.type('abcd')
+    ed.press('Mod+z')
+    eq(ed.js('wg.view.leaves.map((r) => r.text)').count(before), 1, 'nothing of them is left')
+    ed.caret('Numbered', 0)
+    # A pause parts them as ever.
+    ed.type('abc')
+    ed.page.wait_for_timeout(700)
+    ed.type('def')
+    ed.press('Mod+z')
+    eq(ed.leaf('abc')['text'], 'abc' + before)
+
+
+@test
 def a_click_into_the_text_from_a_field_puts_the_caret_where_it_was_made(ed):
     ed.open()
     ed.caret('Type anywhere', 0)
