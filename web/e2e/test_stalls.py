@@ -51,6 +51,20 @@ def words_typed_without_a_pause_go_with_one_undo(ed):
 
 
 @test
+def a_late_key_for_a_card_that_has_gone_does_not_edit_the_text(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    do(ed, "T.select('gamma')")
+    ed.page.focus('.wg-cc-resolve')
+    before = ed.js('T.text()')
+    keys_come_late(ed, 'Enter', 900)
+    ed.js("void T.thread({ op: 'resolve', value: true })")
+    ed.page.wait_for_function("T.focus() === 'text'")
+    ed.press('Enter')
+    eq(ed.js('T.text()'), before)
+
+
+@test
 def a_click_into_the_text_from_a_field_puts_the_caret_where_it_was_made(ed):
     ed.open()
     ed.caret('Type anywhere', 0)

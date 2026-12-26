@@ -333,7 +333,8 @@ export class DomView {
     let last = performance.now();
     this.root.addEventListener('mousedown', () => stray.abort(), opts);
     this.root.addEventListener('keydown', (e) => {
-      const now = performance.now();
+      // When it was pressed: a busy page hears of it later.
+      const now = e.timeStamp;
       if (now - last > STRAY_KEYS_MS) stray.abort();
       else if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || /^(Enter|Backspace|Delete)$/.test(e.key))) {
         last = now;
