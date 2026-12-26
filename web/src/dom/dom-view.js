@@ -299,6 +299,8 @@ export class DomView {
 
   focus() {
     if (this._destroyed) return;
+    // Who comes here by a button of their own means the next key for the text.
+    this._stray?.abort();
     this.root.focus({ preventScroll: true });
     this._restoreSelection(true);
   }
@@ -321,7 +323,6 @@ export class DomView {
   // text, so none does until the first pause.
   takeFocus() {
     this.focus();
-    this._stray?.abort();
     const stray = new AbortController();
     this._stray = stray;
     const opts = { capture: true, signal: stray.signal };

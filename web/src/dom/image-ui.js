@@ -309,8 +309,9 @@ class ImageUi {
     this._place();
   }
 
-  // A peer who deletes the image takes the popover from under the user's hands. The view may be rendering, so the
-  // focus goes to the text a little later, unless it is somewhere else by then.
+  // A peer who deletes the image takes the popover from under the user's hands.
+  // The view may be rendering, so the focus goes to the text a little later,
+  // unless it is somewhere else by then.
   _backSoon() {
     setTimeout(() => {
       if (this._abort.signal.aborted) return;

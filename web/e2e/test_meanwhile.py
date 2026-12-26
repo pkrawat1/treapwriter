@@ -255,6 +255,16 @@ def a_key_for_a_card_that_has_just_gone_does_not_edit_the_text(ed):
 
 
 @test
+def typing_goes_on_right_after_deleting_a_comment(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    do(ed, "T.select('second')")
+    ed.page.click('.wg-cc-delete')
+    ed.page.keyboard.type('fresh')
+    assert 'fresh beta line' in ed.js('T.text()'), ed.js('T.text()')
+
+
+@test
 def a_link_whose_words_a_peer_deletes_says_so(ed):
     begin(ed)
     do(ed, "T.select('gamma')")
