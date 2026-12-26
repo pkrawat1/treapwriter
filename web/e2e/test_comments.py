@@ -591,5 +591,63 @@ def undoing_ones_own_comment_leaves_the_one_a_peer_made_there(ed):
     both('one', 'the delete redone')
 
 
+FULL = 'These words have 8 comments, as many as they can.'
+
+
+@test
+def a_ninth_comment_on_the_same_words_says_there_is_no_room_and_loses_none(ed):
+    ed.open()
+    for n in range(8):
+        add_comment(ed, FIRST, 5, 4, f'number {n + 1}')
+    eq(ed.js('wg.comments.anchors.size'), 8)
+    r = ed.leaf(FIRST)
+    ed.select(r['start'] + 5, r['start'] + 9)
+    ed.kb.press(f'{MOD}+Alt+KeyM')
+    note = ed.page.locator('.wg-cc-note')
+    assert FULL in note.text_content(), 'said before anything is written'
+    ed.page.fill('.wg-cc-new', 'number 9')
+    ed.page.click('.wg-cc-submit')
+    settle(ed)
+    eq(ed.js('wg.comments.anchors.size'), 8)
+    eq(ed.js('wg.comments.store.list().length'), 8)
+    eq(ed.page.input_value('.wg-cc-new'), 'number 9')
+    # Other words take it, with what was written.
+    ed.select(r['start'], r['start'] + 4)
+    ed.kb.press(f'{MOD}+Alt+KeyM')
+    eq(note.text_content(), '')
+    eq(ed.page.input_value('.wg-cc-new'), 'number 9')
+    ed.page.click('.wg-cc-submit')
+    settle(ed)
+    eq(ed.js('wg.comments.anchors.size'), 9)
+
+
+@test
+def a_comment_a_peer_left_no_room_for_goes_back_to_who_wrote_it(ed):
+    page = ed.page
+    open_collab(page, ed.backend)
+    for n in range(7):
+        says(page, 'alice', 'Each ', 'Each', f'number {n + 1}')
+    wait_converged(page)
+    for who in ('alice', 'bob'):
+        page.wait_for_function(f"({THREADS})('{who}').length === 7", timeout=4000)
+    page.evaluate("wgc.setOffline('bob', true)")
+    says(page, 'alice', 'Each ', 'Each', 'from Alice')
+    says(page, 'bob', 'Each ', 'Each', 'from Bob')
+    page.evaluate("wgc.setOffline('bob', false)")
+    wait_converged(page)
+    page.wait_for_function("['alice', 'bob'].some((who) => wgc.clients.get(who).comments.pending)", timeout=4000)
+    got = page.evaluate("""['alice', 'bob'].map((who) => {
+      const { comments } = wgc.clients.get(who);
+      return [who, comments.composerText.value, comments.composerNote.textContent];
+    }).filter((x) => x[1])""")
+    eq(len(got), 1, 'one of them')
+    assert got[0][1] == f'from {got[0][0].title()}' and FULL in got[0][2], got
+    page.wait_for_timeout(300)
+    for who in ('alice', 'bob'):
+        threads = [t for t, _ in page.evaluate(THREADS, who)]
+        eq(len(threads), 8, who)
+        assert got[0][1] not in threads, threads
+
+
 if __name__ == '__main__':
     run()

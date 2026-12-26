@@ -192,6 +192,7 @@ export const PHRASES = {
   'comments.comment': 'Comment',
   'comments.cancel': 'Cancel',
   'comments.you': 'You',
+  'comments.full': 'These words have {0} comments, as many as they can. Reply to one of them, or select other text and press Comment.',
   'comments.wordsGone': 'The text this comment was on is gone. Select other text and press Comment.',
 
   'suggest.label': 'Suggestions',

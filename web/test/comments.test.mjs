@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, PARAGRAPH } from '../src/dom/model.js';
 import {
-  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, layoutCards, columnShift, isThreadId,
+  CommentStore, commentIds, withId, withoutId, scanAnchors, addAnchor, removeAnchor, rewriteComments, roomFor, layoutCards, columnShift, isThreadId,
   AnchorIndex, COMMENT_KEY,
 } from '../src/dom/comments-core.js';
 import { MarginCards } from '../src/dom/margin-cards.js';
@@ -50,7 +50,7 @@ describe('comment value rules', () => {
     assert.equal(withId('a b', 'a'), 'a b');
     assert.equal(withoutId('a b', 'a'), 'b');
     assert.equal(withoutId('a', 'a'), null);
-    assert.equal(withId('1 2 3 4 5 6 7 8', '9'), '2 3 4 5 6 7 8 9');
+    assert.equal(withId('1 2 3 4 5 6 7 8', '9'), '1 2 3 4 5 6 7 8', 'a full list loses none of its own');
     assert.deepEqual(commentIds('<script>'), []);
     assert.deepEqual(commentIds(undefined), []);
   });
@@ -292,6 +292,21 @@ for (const { name, WgEditor } of backends) {
       assert.equal(scanAnchors(e).has('c1'), false);
       assert.equal(scanAnchors(e).get('c2').quote, 'beta gamma');
       assert.equal(valuesPerLeaf(e)[0][7], 'c2');
+    });
+
+    test('a ninth comment goes on the words that have room, and nowhere when none have', () => {
+      const e = seeded(WgEditor);
+      const ctx = ctxOf(e);
+      const at = leaves(e)[0].start;
+      for (let i = 1; i <= 8; i++) addAnchor(ctx, at + 6, at + 10, `c${i}`);
+      assert.equal(roomFor(e, at + 6, at + 10), false);
+      assert.equal(addAnchor(ctx, at + 6, at + 10, 'c9'), false);
+      assert.equal(scanAnchors(e).size, 8);
+      assert.equal(roomFor(e, at, at + 16), true);
+      assert.equal(addAnchor(ctx, at, at + 16, 'c9'), true);
+      const anchors = scanAnchors(e);
+      assert.equal(anchors.size, 9);
+      assert.deepEqual(anchors.get('c9').ranges, [{ from: at, to: at + 6 }, { from: at + 10, to: at + 16 }]);
     });
 
     test('a comment inside one table cell is found', () => {
