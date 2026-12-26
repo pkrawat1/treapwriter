@@ -2,7 +2,7 @@
 // which flavour to read, plain-text paste, and image files as data URLs.
 import { parseClipboardHtml } from './clipboard-parse.js';
 import { irToText } from './clipboard-html.js';
-import { SOFT_BREAK, safeAlt, safeImageUrl, isLineEnd } from './clipboard-ir.js';
+import { SOFT_BREAK, safeAlt, safeImageUrl, isLineEnd, imageUrl, cleanText } from './clipboard-ir.js';
 
 // An image goes into the document itself as a data URL, so every peer
 // receives its bytes through the collab channel. 5 MB keeps one paste from
@@ -19,7 +19,7 @@ export const IMAGE_ACCEPT = IMAGE_SUBTYPES.map((x) => `image/${x}`).join(',');
 // the kind of the block it lands in: lines pasted into a list become list
 // items and lines pasted into code stay code (Word's "keep text only").
 export function plainTextToIR(text) {
-  const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(new RegExp(SOFT_BREAK, 'g'), '\n');
+  const clean = cleanText(String(text ?? '')).replace(/\r\n?/g, '\n').replace(new RegExp(SOFT_BREAK, 'g'), '\n');
   if (!clean) return [];
   return clean.split('\n').map((line) => ({ kind: undefined, inlines: line ? [{ text: line, marks: 0 }] : [] }));
 }
@@ -167,5 +167,5 @@ export function imageAddress(input, base) {
       return null;
     }
   }
-  return safeImageUrl(v.replace(/\s/g, encodeURIComponent).replace(/\(/g, '%28').replace(/\)/g, '%29'));
+  return safeImageUrl(imageUrl(v));
 }

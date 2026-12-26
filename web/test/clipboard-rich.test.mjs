@@ -61,6 +61,14 @@ describe('hostile clipboard HTML', () => {
       assert.ok(ms < 1000, `${Math.round(ms)} ms`);
     });
   }
+  test('a table that is nearly all holes comes in as its text', () => {
+    const n = 6000;
+    const t0 = performance.now();
+    const ir = parse(`<table><tr>${'<td>a'.repeat(n)}</tr>${'<tr><td>b</td></tr>'.repeat(n)}</table>`);
+    assert.ok(performance.now() - t0 < 1000);
+    assert.equal(ir.length, 2 * n);
+    assert.ok(ir.every((b) => b.kind === P));
+  });
   test('a stylesheet with broken parts still says what its whole rules say', () => {
     const css = '<!-- /* a */ @media screen{ .a, p.b {color:red} } .c{color:blue;} {} .d{ .a{font-weight:bold} .e{color:green';
     const ir = parse(`<style>${css}</style><p class="a">a</p><p class="b">b</p><p class="c">c</p><p class="e">e</p>`);
@@ -388,6 +396,110 @@ describe('nested lists', () => {
   });
 });
 
+describe('our own copy of right to left and of blank items', () => {
+  const block = (kind, text, attrs) => ({ kind, inlines: text ? [{ text, marks: 0 }] : [], ...(attrs && { attrs }) });
+  const HEBREW = '\u05e9\u05dc\u05d5\u05dd';
+  test('the direction someone gave a code block comes back', () => {
+    const ir = [block(CODE, 'a', { dir: 'rtl' }), block(CODE, 'b', { dir: 'ltr', lang: 'js' }), block(CODE, 'c')];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+  test('an item does not take on the direction of the list or the item it is in', () => {
+    const ir = [block(BULLET, 'a', { dir: 'rtl' }), block(BULLET, 'b', { indent: '1' }), block(BULLET, HEBREW), block(BULLET, 'c')];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+    // Another program reads what a browser would.
+    const html = irToHtml(ir);
+    for (const text of ['b', 'c']) assert.match(html, new RegExp(`<li[^>]* dir="auto"[^>]*>${text}<`));
+    assert.doesNotMatch(irToHtml([block(BULLET, 'a'), block(BULLET, 'b')]), /dir=/);
+  });
+  test('an item of only a space keeps it and its place above a nested item', () => {
+    const ir = [block(BULLET, ' '), block(BULLET, 'a', { indent: '1' })];
+    assert.deepEqual(parse(irToClipboardHtml(ir)), ir);
+  });
+});
+
+describe('what other programs put on the clipboard', () => {
+  const WORD = '<html xmlns:o="urn:schemas-microsoft-com:office:office">';
+  const listed = (tag, marker, text, list) => `<${tag} style='margin-left:.5in;text-indent:-.25in;mso-list:${list} lfo1'><![if !supportLists]><span style='mso-list:Ignore'>${marker}<span>&nbsp;&nbsp; </span></span><![endif]>${text}<o:p></o:p></${tag}>`;
+  // Kind, text and attributes of each block.
+  const lines = (html) => parse(html).map((b) => [b.kind, b.image ? b.image.src : b.inlines.map((i) => i.text).join(''), b.attrs ?? null]);
+  const table = (html) => shape(parse(html))[0][1];
+
+  test('the empty row Word ends a table of uneven columns with stays out', () => {
+    assert.deepEqual(table(`${WORD}<table><tr><td colspan=2>a</td></tr><tr><td>b</td><td>c</td></tr><![if !supportMisalignedColumns]><tr height=0><td width=80 style='border:none'></td><td width=120 style='border:none'></td></tr><![endif]></table>`),
+      [['a', '^'], ['b', 'c']]);
+  });
+  test('rows and cells that are hidden in the sheet or page stay out', () => {
+    const hidden = 'style="display:none"';
+    const html = `<table><colgroup><col width=60><col width=0 ${hidden}><col width=70></colgroup><tr><td>a</td><td ${hidden}>x</td><td>b</td></tr><tr ${hidden}><td>x</td><td>x</td><td>x</td></tr><tr><td>c</td><td ${hidden}>x</td><td>d</td></tr></table>`;
+    assert.deepEqual(table(html), [['a', 'b'], ['c', 'd']]);
+    assert.equal(parse(html)[0].table.colwidths, '60,70');
+    assert.deepEqual(parse(`<table><tr ${hidden}><td>x</td></tr></table>`), []);
+  });
+  test('a numbered heading of Word is a heading that still has its number', () => {
+    assert.deepEqual(lines(WORD + listed('h1', '1', 'Intro', 'l1 level1') + listed('h2', '1.1.', 'Scope', 'l1 level2')), [[H1, '1 Intro', null], [H2, '1.1. Scope', null]]);
+  });
+  test('a list marker of Word is a number or a bullet by its look, and counts from what it shows', () => {
+    const kinds = (markers) => markers.map((m) => parse(WORD + listed('p', m, 'x', 'l0 level1'))[0]).map((b) => [b.kind, b.attrs?.start ?? '1']);
+    assert.deepEqual(kinds(['1', 'a.', 'i)', '(1)', '1.1.']), Array(5).fill([ORDERED, '1']));
+    assert.deepEqual(kinds(['c.', '(iv)', 'aa.', 'XXXVIII.', '2.3']), ['3', '4', '27', '38', '3'].map((n) => [ORDERED, n]));
+    assert.deepEqual(kinds(['·', 'o', 'v', '§', '-']), Array(5).fill([BULLET, '1']));
+    const letters = 'abcdefghijk'.split('').map((c) => listed('p', `${c}.`, c, 'l0 level1')).join('');
+    assert.deepEqual(parse(WORD + letters).filter((b) => b.attrs?.start), []);
+  });
+  test('a picture keeps an address a browser can load, and only a width in pixels', () => {
+    const image = (attrs) => parse(`<img ${attrs}>`)[0]?.image;
+    assert.equal(image('src="https://a.example/x_(1).png"')?.src, 'https://a.example/x_%281%29.png');
+    assert.equal(image('src="data:image/jpg;base64,AAAA"')?.src, 'data:image/jpeg;base64,AAAA');
+    assert.equal(image('src="data:image/png;base64, AA\nBB"')?.src, 'data:image/png;base64,AABB');
+    assert.equal(image('src="https://a.example/x.png" width="100%"').width, undefined);
+    assert.equal(image('src="https://a.example/x.png" width="100%" style="width:300px"').width, 300);
+    assert.equal(image('src="https://a.example/x.png" width="602px"').width, 602);
+  });
+  test('an emoji drawn as a picture is a letter of its sentence, and a tracking dot is nothing', () => {
+    assert.deepEqual(lines('<p>Hi <img src="https://a.example/e.png" alt="\u{1F44D}\u{1F3FD}" width="20"> all<img src="https://a.example/dot.gif" width="1" height="1"></p>'), [[P, 'Hi \u{1F44D}\u{1F3FD} all', null]]);
+    assert.equal(lines('<img src="https://a.example/big.png" alt="\u{1F44D}" width="400">')[0][1], 'https://a.example/big.png');
+    assert.equal(lines('<img src="https://a.example/3.png" alt="3">')[0][1], 'https://a.example/3.png');
+  });
+  test('colours in the newer notation keep their spaces, and what is no colour is left out', () => {
+    const color = (css, source = '') => parse(`<p><span style="${source}color:${css}">x</span></p>`)[0].inlines[0].attrs?.color;
+    assert.equal(color('rgb(255 0 0 / 50%)'), 'rgba(255,0,0,50%)');
+    assert.equal(color('rgb(255, 0, 0)'), 'rgb(255,0,0)');
+    assert.equal(color('oklch(0.6 0.2 20 / 0.5)'), 'oklch(0.6 0.2 20)');
+    assert.equal(color('hsl(120deg 50% 50%)'), 'hsl(120deg 50% 50%)');
+    assert.equal(color('var(--ink)'), undefined);
+    assert.equal(parse('<p><span style="background:linear-gradient(red,blue)">x</span></p>')[0].inlines[0].attrs, undefined);
+    const page = '-webkit-text-stroke-width:0px;';
+    assert.equal(color('oklch(0.21 0.034 264.6)', page), undefined);
+    assert.equal(color('lab(8.1 0.8 -12.2)', page), undefined);
+    assert.equal(color('oklch(0.6 0.2 20)', page), 'oklch(0.6 0.2 20)');
+  });
+  test('what a list item has behind code, a picture or a nested list is no item of its own', () => {
+    assert.deepEqual(lines('<ol><li><p>Install</p><pre>npm i</pre><p>Then run</p>\n<p>twice</p></li><li>Go</li></ol>'), [
+      [ORDERED, 'Install', null], [CODE, 'npm i', null], [P, 'Then run', { indent: '1' }], [P, 'twice', { indent: '1' }], [ORDERED, 'Go', { start: 'continue' }],
+    ]);
+    assert.deepEqual(lines('<ul><li>a<ul><li>b</li></ul>c</li><li>d</li></ul>'), [
+      [BULLET, 'a', null], [BULLET, 'b', { indent: '1' }], [P, 'c', { indent: '1' }], [BULLET, 'd', null],
+    ]);
+    assert.deepEqual(lines('<ol><li>a</li><li><img src="https://a.example/x.png">b</li><li>c</li></ol>'), [
+      [ORDERED, 'a', null], [P, 'https://a.example/x.png', null], [ORDERED, 'b', { start: 'continue' }], [ORDERED, 'c', null],
+    ]);
+  });
+  test('a quote in a list item is a quote, and one that is the whole item its text', () => {
+    assert.deepEqual(lines('<ul><li>a<blockquote><p>q</p></blockquote></li><li><blockquote><p>b</p></blockquote></li></ul>'), [[BULLET, 'a', null], [QUOTE, 'q', { indent: '1' }], [BULLET, 'b', null]]);
+  });
+  test('parts of a list item stay on lines of their own', () => {
+    assert.deepEqual(lines('<ul><li><div>Title</div>\n<span>said</span> more</li><li><p>a</p>\n<p>b</p></li></ul>'), [[BULLET, `Title${SB}said more`, null], [BULLET, `a${SB}b`, null]]);
+  });
+  test('code with an element for each line has those lines and no blank one before them', () => {
+    assert.deepEqual(lines('<pre><div>a</div><div><br></div><div>b\n</div><div>c</div></pre>').map((b) => b[1]), ['a', '', 'b', 'c']);
+    assert.deepEqual(lines('<pre><div><button>Copy</button></div><div><code class="language-js"><span>x</span> = 1\ny\n</code></div></pre>'), [[CODE, 'x = 1', { lang: 'js' }], [CODE, 'y', { lang: 'js' }]]);
+  });
+  test('characters no text has are left out, and a \\v of Word breaks the line', () => {
+    assert.deepEqual(plainTextToIR('a\u000bb\u0000c\ufdd0\td').map((b) => b.inlines[0].text), ['a', 'bc\td']);
+    assert.deepEqual(lines('<p>a\u0001b\ufdd1c</p>'), [[P, 'abc', null]]);
+  });
+});
+
 describe('text/plain of a table', () => {
   test('line breaks and tabs inside a cell do not add rows or columns', () => {
     const cell = (...texts) => ({ blocks: texts.map((text) => ({ kind: P, inlines: [{ text, marks: 0 }] })) });
@@ -473,6 +585,46 @@ for (const { name, WgEditor } of backends) {
       ed.setBlockKind(at(ed, 0), at(ed, 0), CODE, 0, 0);
       pasteIR(ctxFor(ed), at(ed, 0, 1), at(ed, 0, 1), plainTextToIR('  a\n<b>'));
       assert.deepEqual(leaves(ed), [[CODE, 'x  a', null], [CODE, '<b>', null]]);
+    });
+
+    test('plain text looks like the text it is pasted into, and formatted text as it did', () => {
+      const runs = (from, to, ir, prepare = () => {}, armed = null) => {
+        const ed = new WgEditor();
+        ed.load('one two six', 0);
+        ed.toggleMark(at(ed, 0, 4), at(ed, 0, 7), BOLD, true, 0, 0);
+        ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'color', 'red', 0, 0);
+        prepare(ed);
+        pasteIR({ ...ctxFor(ed), author: 0, armed }, at(ed, 0, from), at(ed, 0, to), ir);
+        const { text, spans } = ed.blocks(0, 1)[0];
+        let off = 0;
+        return spans.map(([len, , marks, attrs]) => [text.slice(off, (off += len)), marks, attrs ?? {}]);
+      };
+      const red = { color: 'red' };
+      const X = plainTextToIR('X');
+      const rich = parse('<p>X</p>');
+      assert.deepEqual(runs(5, 5, X), [['one ', 0, {}], ['tXwo', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(4, 7, X), [['one ', 0, {}], ['X', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(5, 5, rich), [['one ', 0, {}], ['t', BOLD, red], ['X', 0, {}], ['wo', BOLD, red], [' six', 0, {}]]);
+      assert.deepEqual(runs(1, 1, X, undefined, { marks: ITALIC, attrs: null }), [['o', 0, {}], ['X', ITALIC, {}], ['ne ', 0, {}], ['two', BOLD, red], [' six', 0, {}]]);
+      const link = (ed) => ed.setMarkAttr(at(ed, 0, 0), at(ed, 0, 3), 'link', 'https://a.example', 0, 0);
+      assert.deepEqual(runs(1, 1, X, link)[0], ['oXne', 0, { link: 'https://a.example' }]);
+      assert.deepEqual(runs(3, 3, X, link).slice(0, 2), [['one', 0, { link: 'https://a.example' }], ['X ', 0, {}]]);
+    });
+
+    test('what is pasted inside a commented text belongs to it', { skip: !isCore && 'the mock has no comments' }, () => {
+      for (const ir of [plainTextToIR('X\nY'), parse('<p><b>X</b></p><p>Y</p>')]) {
+        const ed = new WgEditor();
+        ed.load('one two six', 0);
+        ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'comment', 'c1', 0, 0);
+        pasteIR(ctxFor(ed), at(ed, 0, 5), at(ed, 0, 5), ir);
+        const commented = ed.blocks(0, 2).map((b) => {
+          let off = 0;
+          return b.spans.map(([len, , , attrs]) => [b.text.slice(off, (off += len)), attrs?.comment]).filter(([, id]) => id).map(([text]) => text).join('');
+        });
+        assert.deepEqual(commented, ['tX', 'Ywo']);
+        pasteIR(ctxFor(ed), at(ed, 1, 3), at(ed, 1, 3), plainTextToIR('Z'));
+        assert.equal(ed.blocks(1, 2)[0].spans.at(-1)[3]?.comment, undefined);
+      }
     });
 
     test('a rich block pasted into an empty paragraph takes its kind', () => {

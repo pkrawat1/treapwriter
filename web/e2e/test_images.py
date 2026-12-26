@@ -308,6 +308,43 @@ def dragging_into_and_out_of_a_merged_cell(ed):
     eq(ed.js("document.querySelectorAll('#editor td[colspan]').length"), 1)
 
 
+@test(backends=['wasm'])
+def text_dragged_with_a_part_of_a_table_is_there_once(ed):
+    """The rows it reaches into came along whole, and the cells outside the
+    selection were then in both places."""
+    ed.open()
+    for how in ('edit', 'suggest', 'cut and paste'):
+        ed.js("""() => {
+          const e = wg.editor;
+          wg.view.setMode('edit');
+          e.load(['intro', 'before', 'end'].join(String.fromCharCode(10)), 0);
+          wg.view.refresh();
+          wg.view.focus();
+          wg.view.setSelection(wg.view.leaves[2].start);
+          wg.view.insertTable(2, 2);
+          const cells = wg.view.leaves.filter((r) => r.depth > 0);
+          ['a1', 'b1', 'a2', 'b2'].map((t, i) => [cells[i].start, t]).reverse().forEach(([at, t]) => e.applyEdit(at, at, t, 1, 0, 0));
+          wg.view.refresh();
+        }""")
+        start = ed.texts()
+        ed.js("(how) => wg.view.setMode(how === 'suggest' ? how : 'edit')", how)
+        ed.select(ed.leaf('before')['start'] + 3, ed.leaf('a1')['start'] + 2)
+        if how == 'cut and paste':
+            transfer = "(type) => wg.view.root.dispatchEvent(new ClipboardEvent(type, { clipboardData: (window.dt ??= new DataTransfer()), bubbles: true, cancelable: true }))"
+            ed.js(transfer, 'cut')
+            ed.caret('intro', 2)
+            ed.js(transfer, 'paste')
+        else:
+            drag(ed, text_point(ed, 'before', 5), text_point(ed, 'intro', 2))
+        texts = ed.texts()
+        eq([texts.count(t) for t in ('b1', 'a2', 'b2')], [1, 1, 1], how)
+        eq(texts[:1], ['inore'], how)
+        eq(texts.count('a1'), 2 if how == 'suggest' else 1, how)
+        for _ in range(2 if how == 'cut and paste' else 1):
+            ed.press('Mod+z')
+        eq(ed.texts(), start, how)
+
+
 @test
 def dragging_in_a_long_document(ed):
     load(ed, *[f'line {i} here' for i in range(2600)])

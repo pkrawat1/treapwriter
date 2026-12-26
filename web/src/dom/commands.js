@@ -295,7 +295,7 @@ function caretFormat(leaf, pos) {
 // whole range is inside one. A comment stays only strictly inside its text,
 // as for text typed at a caret there, so replacing commented text whole
 // never moves the comment to the new text.
-function replacedFormat(index, from, to) {
+export function replacedFormat(index, from, to) {
   let leaf = index.leafAt(from);
   if (leaf && !leaf.atom && leaf.len && from >= endOf(leaf)) return null;
   while (leaf && leaf.start < to && (leaf.len === 0 || endOf(leaf) <= from)) leaf = index.nextLeaf(leaf);

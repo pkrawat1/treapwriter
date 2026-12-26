@@ -6,7 +6,7 @@
 import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
 import { atomOf, tableCells } from './dom/model.js';
-import { clearRange } from './dom/commands.js';
+import { clearRange, replacedFormat } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { tableParts } from './dom/suggest-tables.js';
 import { isEmptyPara } from './clipboard-parse.js';
@@ -89,8 +89,9 @@ function tableEntries(index, tableIdx) {
   const count = editor.blockCount();
   const depth = editor.blocks(tableIdx, tableIdx + 1)[0].depth;
   let end = tableIdx + 1;
-  for (;;) {
-    const chunk = editor.blocks(end, Math.min(count, end + 256));
+  // Most tables are small, and a document can have a great many.
+  for (let step = 32; ; step *= 2) {
+    const chunk = editor.blocks(end, Math.min(count, end + step));
     const stop = chunk.findIndex((e) => e.depth <= depth);
     if (stop >= 0) {
       end += stop;
@@ -133,14 +134,16 @@ function htmlLayout(rows) {
   return out;
 }
 
-// The table at `tableIdx` as IR, with the table row each leaf is in.
-function readTable(index, tableIdx) {
+// The table at `tableIdx` as IR, with the table row each leaf is in. `range`
+// leaves out the text that is not in it.
+function readTable(index, tableIdx, range = null) {
   const { rows, end } = tableEntries(index, tableIdx);
   const rowOf = new Map();
   const { trs } = tableCells(rows, 0);
   const grid = trs.map((tr, r) => tr.cells.map((c) => {
     for (const leaf of c.leaves) rowOf.set(leaf.idx, r);
-    const cell = { blocks: c.leaves.map((leaf) => leafBlock(leaf, leaf.attrs)) };
+    const leaves = range ? c.leaves.filter((leaf) => endOf(leaf) >= range.from && leaf.start <= range.to) : c.leaves;
+    const cell = { blocks: leaves.map((leaf) => leafBlock(leaf, leaf.attrs, ...(range ? [Math.max(0, range.from - leaf.start), Math.min(leaf.len, range.to - leaf.start)] : []))) };
     const span = cleanBlockAttrs(c.row?.attrs, ['colspan', 'rowspan']);
     if (span) cell.attrs = span;
     if (suggestions) withSuggestions(cell, c.row?.attrs);
@@ -238,8 +241,8 @@ function wholeRows(rows, top, bottom) {
 function tableIdxOf(index, row) {
   const editor = index.editor;
   let hi = row.idx;
-  while (hi > 0) {
-    const lo = Math.max(0, hi - 256);
+  for (let step = 8; hi > 0; step *= 4) {
+    const lo = Math.max(0, hi - step);
     const entries = editor.blocks(lo, hi);
     for (let i = entries.length - 1; i >= 0; i--) {
       if (entries[i].depth === 0) return entries[i].kind === TABLE ? lo + i : -1;
@@ -257,6 +260,8 @@ function tableIdxOf(index, row) {
 // `keepIndent` is for a reader that wants the document as it is, and
 // `keepSuggestions` for one that can say what is suggested: runs then keep
 // their `ins` and `del`, and blocks and tables come with a `sug` of theirs.
+// `clipCells` is for a move: the cells of those rows that are not in the range
+// come empty, as their text stays where it is.
 export function rangeToClipIR(index, from, to, opts = {}) {
   const was = suggestions;
   suggestions = opts.keepSuggestions ?? was;
@@ -359,7 +364,7 @@ export function withComments(read) {
   }
 }
 
-function readRange(index, from, to, { keepIndent = false } = {}) {
+function readRange(index, from, to, { keepIndent = false, clipCells = false } = {}) {
   if (from > to) [from, to] = [to, from];
   if (from === to) return [];
   const editor = index.editor;
@@ -387,7 +392,7 @@ function readRange(index, from, to, { keepIndent = false } = {}) {
     if (r.depth > 0 && !oneCell) {
       const tableIdx = tableIdxOf(index, r);
       if (tableIdx >= 0) {
-        const { block, rowOf, end } = readTable(index, tableIdx);
+        const { block, rowOf, end } = readTable(index, tableIdx, clipCells ? { from, to } : null);
         const first = rowOf.get(r.idx) ?? 0;
         let lastRow = first;
         while (k + 1 < leaves.length && leaves[k + 1].idx < end) {
@@ -809,6 +814,37 @@ export function urlToLink(index, from, to, ir) {
   return !selected.trim() || safeLink(selected) ? null : url;
 }
 
+// `ir` with what it takes from the text around it, `format` ({ marks, attrs }).
+// Plain text looks as if it was typed there, as in Word and Google Docs. All of
+// it stays within a comment that goes on around it, which would be about two
+// pieces of text otherwise.
+function inPlace(ir, { marks, attrs }) {
+  const { comment } = attrs;
+  const look = Object.fromEntries(Object.entries(attrs).filter(([key]) => INLINE_ATTRS.includes(key) || openKeys(attrs).includes(key)));
+  if (!marks && !comment && !Object.keys(look).length) return ir;
+  return ir.map((b) => {
+    if (!b.inlines?.length || b.kind === CODE) return b;
+    return { ...b, inlines: b.inlines.map((run) => {
+      const plain = b.kind === undefined && !run.marks && !run.attrs;
+      const own = plain ? look : run.attrs;
+      return { ...run, marks: plain ? marks : run.marks, attrs: comment ? { comment, ...own } : own };
+    }) };
+  });
+}
+
+// The format that text typed over [from, to) would have: `replaced`, or that of
+// the text at `pos` where the range has none to give.
+function formatAt({ editor, armed }, host, pos, replaced) {
+  const none = host.atom || host.kind === CODE || typeof editor.markAttrsAt !== 'function';
+  if (none) return { marks: 0, attrs: {} };
+  const here = replaced ?? (host.len ? { marks: editor.marksAt(pos), attrs: editor.markAttrsAt(pos) } : { marks: 0, attrs: {} });
+  const { link, comment } = here.attrs;
+  return {
+    marks: armed?.marks ?? here.marks,
+    attrs: armed?.attrs ? { ...(link && { link }), ...(comment && { comment }), ...armed.attrs } : here.attrs,
+  };
+}
+
 // Pastes IR over [from, to) as one undo step and returns the caret after
 // it, for DomView._run. `ctx` is the view's command context. What the range
 // loses is what typing over it would delete: cells empty, tables stay.
@@ -819,11 +855,13 @@ export function pasteIR(ctx, from, to, ir) {
   if (!ir.length) return null;
   return withUndoGroup(editor, () => {
     const over = from < to;
+    const replaced = over ? replacedFormat(index, from, to) : null;
     let pos = over ? clearRange(ctx, from, to) : from;
     const host = index.leafAt(pos);
     if (!host) return null;
     // Text put between two blocks' sentinels would be in no block.
     pos = Math.max(host.start, Math.min(pos, endOf(host)));
+    ir = inPlace(ir, formatAt(ctx, host, pos, replaced));
     if (host.depth > 0 && index.cellOf(host) !== -1) {
       const blocks = blocksForCell(index, ir, host.len === 0);
       if (!over && (!blocks.length || (blocks.length === 1 && !blockText(blocks[0])))) return null;

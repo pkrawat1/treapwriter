@@ -327,7 +327,7 @@ export class CellSelection {
       return true;
     };
     const forward = this._goesOn(leaf, head, right, extend);
-    if (forward === null) return false;
+    if (forward === null) return !extend && this._stopAtAtom(leaf, right, go);
     const edge = forward ? leaf.start + leaf.len : leaf.start;
     if (head !== edge) return Boolean(leaf.atom) && go(edge);
     const next = forward ? v.index.nextLeaf(leaf) : v.index.prevLeaf(leaf);
@@ -336,6 +336,25 @@ export class CellSelection {
     const byAtom = Boolean(next) && (leaf.atom || next.atom) && v.index.cellOf(next) === v.index.cellOf(leaf);
     if (!byAtom && leaf.depth === 0 && !(next?.depth > 0)) return false;
     if (next) go(forward ? next.start : next.start + next.len);
+    return true;
+  }
+
+  // Where Hebrew and Latin meet in a line, only the browser knows from which
+  // letter an arrow leaves it, and Firefox then goes past an image or formula
+  // next to it. So the browser moves first, and the caret comes back to what it
+  // went past. True when handled.
+  _stopAtAtom(leaf, right, go) {
+    const v = this.view;
+    const { index, doc } = v;
+    const [prev, next] = [index.prevLeaf(leaf), index.nextLeaf(leaf)];
+    const cell = index.cellOf(leaf);
+    const stops = (r) => Boolean(r?.atom) && index.cellOf(r) === cell;
+    if (!('mozInnerScreenX' in doc.defaultView) || !RTL.test(leaf.text) || !(stops(prev) || stops(next))) return false;
+    doc.getSelection().modify('move', right ? 'right' : 'left', 'character');
+    v._syncSelFromDom();
+    const { head } = v.sel;
+    if (stops(next) && head > next.start) go(next.start);
+    else if (stops(prev) && head < prev.start + prev.len) go(prev.start + prev.len);
     return true;
   }
 
