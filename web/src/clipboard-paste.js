@@ -19,6 +19,7 @@ import {
   isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd,
 } from './clipboard-ir.js';
 import { splitTable } from './table-limits.js';
+import { joinStruck, suggestedBlocks, suggestedRuns, tabBefore } from './table-lines.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
 
 const endOf = (row) => row.start + row.len;
@@ -764,14 +765,17 @@ export function flattenToBlock(ir) {
       continue;
     }
     if (b.table) {
-      for (const row of b.table.rows) {
+      const { rows, sug, rowSug } = b.table;
+      rows.forEach((row, r) => {
         lineBreak();
-        row.filter((c) => !c.covered).forEach((c, i) => {
-          if (i) pushInline(inlines, '\t', 0, null);
-          const inner = flattenToBlock(c.blocks).inlines;
-          for (const run of inner) pushInline(inlines, run.text, run.marks, run.attrs ?? null);
+        const line = [];
+        const cells = row.filter((c) => !c.covered);
+        cells.forEach((c, i) => {
+          if (i) line.push({ text: '\t', marks: 0, attrs: tabBefore(cells, i) });
+          line.push(...suggestedRuns(flattenToBlock(c.blocks).inlines, c.sug));
         });
-      }
+        for (const run of suggestedRuns(line, { ...sug, ...rowSug?.[r] })) pushInline(inlines, run.text, run.marks, run.attrs ?? null);
+      });
       continue;
     }
     lineBreak();
@@ -788,24 +792,34 @@ export function flattenToBlock(ir) {
 function blocksForCell(index, ir, whole) {
   if (index.model === 'newline') return whole && ir.length === 1 && ir[0].image ? ir : [flattenToBlock(ir)];
   const out = [];
+  const struck = [];
   for (const b of ir) {
     if (!b.table) {
       out.push(b);
+      struck.push(null);
       continue;
     }
-    for (const row of b.table.rows) {
+    b.table.rows.forEach((row, r) => {
+      const sug = { ...b.table.sug, ...b.table.rowSug?.[r] };
       const cells = row.filter((c) => !c.covered);
+      let lines;
+      let del = sug.del ?? null;
       if (cells.length === 1) {
-        out.push(...blocksForCell(index, cells[0].blocks, whole));
-        continue;
+        lines = suggestedBlocks(blocksForCell(index, suggestedBlocks(cells[0].blocks, cells[0].sug), whole), sug);
+        del ??= cells[0].sug?.del ?? null;
+      } else {
+        const isText = (x) => !x.image;
+        const line = { ...b, table: { rows: [cells.map((c) => ({ ...c, blocks: c.blocks.filter(isText) }))] } };
+        lines = suggestedBlocks([
+          { kind: PARAGRAPH, inlines: flattenToBlock([line]).inlines },
+          ...cells.flatMap((c) => suggestedBlocks(c.blocks.filter((x) => x.image), c.sug)),
+        ], sug);
       }
-      const isText = (x) => !x.image;
-      const line = { ...b, table: { rows: [cells.map((c) => ({ ...c, blocks: c.blocks.filter(isText) }))] } };
-      out.push({ kind: PARAGRAPH, inlines: flattenToBlock([line]).inlines });
-      for (const c of cells) out.push(...c.blocks.filter((x) => x.image));
-    }
+      out.push(...lines);
+      for (const x of lines) struck.push(x.image ? null : del);
+    });
   }
-  return out;
+  return struck.some(Boolean) ? joinStruck(out, struck) : out;
 }
 
 // The URL a paste over selected text should link that text to, or null when

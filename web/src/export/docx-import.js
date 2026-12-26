@@ -18,6 +18,7 @@ import {
   parseImageText, blockText, indentOf,
 } from '../clipboard-ir.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from '../table-limits.js';
+import { suggestedBlocks } from '../table-lines.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { directionOf } from '../text-direction.js';
 import { newSuggestionId } from '../dom/suggest.js';
@@ -1178,7 +1179,14 @@ class Importer {
 
     if (mostlyHoles(grid)) {
       this.skip('holedTables');
-      grid.forEach((row) => row.forEach((cell) => cell.blocks.forEach((b) => this._put(b, flow))));
+      grid.forEach((row, r) => {
+        const ofRow = { ...sug, ...rowSug[r] };
+        row.forEach((cell) => suggestedBlocks(suggestedBlocks(cell.blocks, cell.sug), ofRow).forEach((b) => {
+          this._put(b, flow);
+          const del = ofRow.del ?? cell.sug?.del;
+          if (del && !b.image) flow.next = { ...flow.next, join: del };
+        }));
+      });
       return;
     }
     const table = { rows: squareRows(grid) };

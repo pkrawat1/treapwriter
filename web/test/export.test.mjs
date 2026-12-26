@@ -28,6 +28,7 @@ import { ModelIndex } from '../src/dom/model.js';
 import { suggestionValid } from '../src/format-attrs.js';
 import { authorName } from '../src/colors.js';
 import { acceptAll, rejectAll } from '../src/dom/suggest.js';
+import { blockText } from '../src/clipboard-ir.js';
 
 const P = 0, H1 = 1, H2 = 2, QUOTE = 7, CODE = 8, BULLET = 9, ORDERED = 10, TABLE = 11, TASK = 14;
 const BOLD = 1, ITALIC = 2, UNDERLINE = 4, CODEM = 8, STRIKE = 16, SUB = 32, SUP = 64;
@@ -1400,6 +1401,45 @@ for (const { name, WgEditor } of backends) {
         'with a link of its own': [p([['big ', { 'was-link': gone, link: 'https://example.com/' }], 'a']), p(['b ', ['big ', { ins: came }]])],
       };
       for (const [label, doc] of Object.entries(plain)) assert.doesNotMatch(text(unzipStore(irToDocx(doc)), 'word/document.xml'), /<w:move/, label);
+    });
+
+    // The editor has no table in a cell. Its rows come in as lines, and what
+    // was suggested about them has to be about those lines then. A cell of the
+    // mock is one line.
+    test('suggested rows and columns of a table in a cell of a Word file are suggested lines', { skip: name === 'mock' }, async () => {
+      const change = (tag, who) => `<w:${tag} w:id="1" w:author="${who}" w:date="2026-01-01T00:00:00Z"/>`;
+      const line = (words) => `<w:p>${words ? `<w:r><w:t>${words}</w:t></w:r>` : ''}</w:p>`;
+      const tr = (cells, trPr = '', tcPr = []) => `<w:tr><w:trPr>${trPr}</w:trPr>${cells.map((c, i) => `<w:tc><w:tcPr>${tcPr[i] ?? ''}</w:tcPr>${line(c)}</w:tc>`).join('')}</w:tr>`;
+      const [ins, del] = [change('ins', 'Ada'), change('del', 'Ada')];
+      const NESTED = {
+        'a new row': [[tr(['a', 'b']), tr(['c', 'd'], ins), tr(['e', 'f'])], ['a\tb', 'c\td', 'e\tf'], ['a\tb', 'e\tf']],
+        'a new last row': [[tr(['a', 'b']), tr(['c', 'd'], ins)], ['a\tb', 'c\td'], ['a\tb']],
+        'a struck first row': [[tr(['a', 'b'], del), tr(['c', 'd'])], ['c\td'], ['a\tb', 'c\td']],
+        'struck rows at the end': [[tr(['a', 'b']), tr(['c', 'd'], del), tr(['e', 'f'], del)], ['a\tb'], ['a\tb', 'c\td', 'e\tf']],
+        'rows of one cell': [[tr(['a']), tr(['b'], del), tr(['c'], ins)], ['a', 'c'], ['a', 'b']],
+        'a new and a struck column': [
+          [tr(['a', 'b', 'c'], '', ['', change('cellIns', 'Ada'), change('cellDel', 'Ada')]), tr(['d', 'e', 'f'], '', ['', change('cellIns', 'Ada'), change('cellDel', 'Ada')])],
+          ['a\tb', 'd\te'], ['a\tc', 'd\tf']],
+        'a new table': [[tr(['a', 'b'], ins), tr(['c', 'd'], ins)], ['a\tb', 'c\td'], []],
+      };
+      for (const [label, [rows, accepted, rejected]] of Object.entries(NESTED)) {
+        const file = zipStore([{
+          name: 'word/document.xml',
+          data: `<w:document xmlns:w="w"><w:body>${line('above')}<w:tbl><w:tr><w:tc><w:tbl>${rows.join('')}</w:tbl>${line('')}</w:tc><w:tc>${line('beside')}</w:tc></w:tr></w:tbl>${line('below')}</w:body></w:document>`,
+        }]);
+        const { ir, skipped } = await docxToIR(file);
+        assert.deepEqual([...skipped], [['nestedTables', 1]], label);
+        for (const [answer, want] of [[acceptAll, accepted], [rejectAll, rejected]]) {
+          const ed = new WgEditor();
+          ed.load('x', 0);
+          importIR(viewFor(ed), ir, { replace: true });
+          answer({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
+          const [above, table, below] = documentIR(new ModelIndex(ed), { suggestions: 'keep' });
+          const [cell, beside] = table.table.rows[0].map((c) => c.blocks);
+          assert.deepEqual([blockText(above), cell.map(blockText), beside.map(blockText), blockText(below)], ['above', want, ['beside'], 'below'], `${label}, ${answer.name}`);
+          assert.ok(cell.every((b) => !b.sug && b.inlines.every((x) => !x.attrs?.ins && !x.attrs?.del)), label);
+        }
+      }
     });
 
     test('a move is one suggestion once Word has saved the file', async () => {
