@@ -631,7 +631,10 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
   // Plain typing is one core edit and no undo group, so the core joins the
   // letters of a word into one undo step as it does in edit mode.
   const typing = from === to && !text.includes('\n') && !index.leafAt(from)?.atom;
-  return typing ? run() : withUndoGroup(editor, run);
+  if (typing) return run();
+  const typed = withUndoGroup(editor, run);
+  commands.internals.typingGoesOn(ctx, typed.head, text);
+  return typed;
 }
 
 export function suggestSoftBreak(ctx, from, to) {

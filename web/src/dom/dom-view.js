@@ -1231,6 +1231,7 @@ export class DomView {
     // composition starts.
     if (e.keyCode === 229) return;
     const [combo] = combos;
+    if (e.shiftKey && NAV_KEY.test(combo)) this._keepAnchor(false);
     // Tab moves on from a document nobody can type in.
     if (this._readOnly) {
       this._runKeymaps(combos, e, false);
@@ -1294,7 +1295,7 @@ export class DomView {
 
   // A press on an image or formula selects it whole, as ProseMirror's node
   // selection does; the browser would leave the caret where it was.
-  // Shift+click still extends the selection natively.
+  // Shift+click still extends the selection natively, from where it began.
   //
   // Chrome's triple click selects up to the start of the next block, so
   // typing over it would join the two. Select just the block's text, as
@@ -1304,6 +1305,8 @@ export class DomView {
     if (this.cells.mouseDown(e)) return;
     if (taskMouseDown(this, e)) return;
     if (e.button !== 0) return;
+    if (e.shiftKey) this._keepAnchor(!this._pickedWord && !this._selectedAtom);
+    else this._pickedWord = e.detail > 1;
     const row = this._leafElFor(e.target)?.wgRow;
     if (!row) return;
     if (row.atom) {
@@ -1319,6 +1322,21 @@ export class DomView {
     if (e.detail < 3) return;
     e.preventDefault();
     this.setSelection(row.start, row.start + row.len);
+  }
+
+  // On a Mac, Chrome gives what the mouse selected no start and end, as other
+  // Mac programs do: Shift+Left then adds a letter at the front, and
+  // Shift+click moves whichever end is nearer. In Word and Google Docs the end
+  // where the mouse let go is the one that moves. `drop` lets go of all but
+  // the start, for a click inside the selection. After a double click the
+  // whole word stays selected, whichever side the next click is on.
+  _keepAnchor(drop) {
+    const ds = selectionBy(this.root);
+    if (!ds?.rangeCount || ds.isCollapsed || !this.root.contains(ds.anchorNode) || !this.root.contains(ds.focusNode)) return;
+    if (drop) this.doc.getSelection().collapse(ds.anchorNode, ds.anchorOffset);
+    else if (ds.direction !== 'forward' && ds.direction !== 'backward') {
+      this.doc.getSelection().setBaseAndExtent(ds.anchorNode, ds.anchorOffset, ds.focusNode, ds.focusOffset);
+    }
   }
 
   // --- tables
@@ -1916,12 +1934,26 @@ export class DomView {
 
   _onSelectionChange() {
     if (this.composing) return;
-    if (this._syncSelFromDom() || this._movedEarly) {
+    if (this._bringCaretHome() || this._syncSelFromDom() || this._movedEarly) {
       this._movedEarly = false;
       this.cells.selectionMoved();
       this.onSelectionChange(this.getSelection());
       if (this._heights) this._scheduleWindow();
     }
+  }
+
+  // Firefox takes Down from the last line into whatever text the host shows
+  // below the editor, a status bar say, when the key repeats quickly. What is
+  // typed there goes nowhere, so the caret stops at the edge of the document.
+  _bringCaretHome() {
+    if (this._readOnly || !this.hasFocus()) return false;
+    const ds = selectionBy(this.root);
+    if (!ds?.rangeCount || (this.root.contains(ds.anchorNode) && this.root.contains(ds.focusNode))) return false;
+    const anchor = this._selEnd(ds.anchorNode, ds.anchorOffset);
+    const head = this._selEnd(ds.focusNode, ds.focusOffset);
+    if (anchor === null || head === null) return false;
+    this._select(anchor, head);
+    return true;
   }
 
   _domSelKey(ds) {
@@ -1965,9 +1997,9 @@ export class DomView {
     if (at) this.doc.getSelection().collapse(at.node, at.offset);
   }
 
-  // The position of one end of the DOM selection. In a read-only view the
-  // browser lets that run past the text, which takes in all of it on that
-  // side.
+  // The position of one end of the DOM selection. Where the browser lets that
+  // run past the text, as it does in a read-only view, it takes in all of the
+  // text on that side.
   _selEnd(node, offset) {
     if (this.root.contains(node)) return this._posFromDom(node, offset);
     const start = this.doc.createRange();

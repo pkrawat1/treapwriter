@@ -1099,6 +1099,34 @@ describe('undo coalescing and limit (core parity)', () => {
     assert.equal(ed.text(0, ed.len()), 'hello');
   });
 
+  test('typing over several lines and on is one press', () => {
+    const ed = new WgEditor();
+    ed.load('one\ntwo\nthree', 1);
+    ed.setUndoCoalesceMs(500);
+    const before = ed.text(0, ed.len());
+    ed.applyEdit(1, 9, 'x', 1, 0);
+    ed.applyEdit(2, 2, 'y', 1, 80);
+    ed.undo();
+    assert.equal(ed.text(0, ed.len()), before);
+    assert.equal(ed.undo(), -1);
+  });
+
+  test('typing goes on from an undo group when told so', () => {
+    for (const told of [false, true]) {
+      const ed = new WgEditor();
+      ed.load('abc', 1);
+      ed.setUndoCoalesceMs(500);
+      ed.beginUndoGroup();
+      ed.applyEdit(0, 3, '', 1, 0);
+      ed.applyEdit(0, 0, 'x', 1, 0);
+      ed.endUndoGroup();
+      if (told) ed.startTypingRun(0, 1, 1, 0);
+      ed.applyEdit(1, 1, 'y', 1, 80);
+      ed.undo();
+      assert.equal(ed.text(0, ed.len()), told ? 'abc' : 'x');
+    }
+  });
+
   test('backspacing is one press, and never merges with the typing before it', () => {
     const ed = new WgEditor();
     ed.load('', 1);
