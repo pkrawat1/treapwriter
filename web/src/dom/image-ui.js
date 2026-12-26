@@ -171,6 +171,7 @@ class ImageUi {
 
   closeForm() {
     if (this.form.hidden) return;
+    if (this.form.contains(activeBy(this.form))) this._backSoon();
     this.form.hidden = true;
     this.update();
   }
@@ -274,6 +275,7 @@ class ImageUi {
     const row = from < to && !view.readOnly && this.form.hidden ? view._leafRowAt(from) : null;
     const on = row?.atom?.type === 'image' && row.start === from && row.start + row.len === to;
     if (!on) {
+      if (!this.pop.hidden && this.pop.contains(activeBy(this.pop))) this._backSoon();
       this.pop.hidden = true;
       this.handle.hidden = true;
       this.target = null;
@@ -290,6 +292,17 @@ class ImageUi {
       b.setAttribute('aria-pressed', String(pressed));
     }
     this._place();
+  }
+
+  // A peer who deletes the image, or a host that locks the document, takes the
+  // popover from under the user's hands. The view may be rendering, so the
+  // focus goes to the text a little later, unless it is somewhere else by then.
+  _backSoon() {
+    setTimeout(() => {
+      if (this._abort.signal.aborted) return;
+      const at = activeBy(this.pop);
+      if (!at || at === this.doc.body || this.pop.contains(at) || this.form.contains(at)) this.view.focus();
+    });
   }
 
   // The rendered image, found anew each time: any render may replace it.
@@ -317,7 +330,7 @@ class ImageUi {
 
   // Rewrites the image's text with `change` as one undo step.
   _rewrite(target, change) {
-    this.view.command((ctx, from, to, sel) => {
+    return this.view.command((ctx, from, to, sel) => {
       const leaf = this._leaf(target);
       const { editor } = ctx;
       const seq = editor.changeSeq();
@@ -383,13 +396,14 @@ class ImageUi {
         show(`${start.width}px`);
       },
       onEnd: () => {
-        const { width, from } = start;
+        const { width, from, style } = start;
         if (width === undefined || width === Math.round(from)) {
           revert();
           return;
         }
         start = null;
-        this._rewrite(this.target, { width });
+        // Refused when the document was locked meanwhile.
+        if (!this._rewrite(this.target, { width })) show(style);
         this.update();
       },
       onCancel: revert,
