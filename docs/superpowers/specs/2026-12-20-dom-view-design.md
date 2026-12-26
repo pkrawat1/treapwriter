@@ -229,9 +229,12 @@ too many. Two people who merged the same cells get them apart with the first und
 In 150,000 random runs in which two people make up to three merges each and undo
 and redo them, every run ended on the page it started from and on the one it had.
 On the way there 1.8% of the pages have an empty line too many in a cell. With
-deletes among the merges 8 runs in 150,000 end with another letter than before.
-In 5 the redo takes away a letter that one had deleted and the merge of the other
-had brought back. In 3 the redo of a delete leaves letters that should go again.
+deletes among the merges 4 runs in 150,000 end with a letter too many. Both had
+deleted it, and between the undo of the one delete and its redo a peer's undo of a
+merge moved the letter to another cell. The redo no longer covers it there, and
+the other's own delete has nothing left to do, so no press takes it away. A
+letter deleted in a merged cell stays deleted when a peer merges that cell at the
+same time, wherever the letter ends up.
 When three people delete across lines while out of touch, about one run in 200 ends
 with a line break too many or too few, or with letters in another order. Every
 letter is there, and once.
@@ -288,6 +291,13 @@ The 10,500 keys now land in 0.03 seconds, and in one second when a peer has type
 A client that was away while others wrote gets all of it at once. `WsTransport`
 applies it for 10 ms at a time and then lets the page take keys and draw. What
 the server sends in between waits, and nothing is submitted before the end.
+The view draws once for each such turn, and once more after a batch that moves
+blocks, where the caret has to find its new place before the next one. The core
+still takes one batch at a time, as where a caret lands and what an undo covers
+depend on where a batch ends. A batch that touches nothing of what waits here goes
+past all of it in one pass. Someone who made 5,000 edits all over 2,000 paragraphs
+offline, while another typed 5,000 keys, has caught up in 3.4 seconds where it took
+14 to 15, and in half a second if they wrote in one place (Chrome, release build).
 
 ## Shortcuts, read-only and teardown
 

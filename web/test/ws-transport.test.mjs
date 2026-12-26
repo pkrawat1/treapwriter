@@ -245,6 +245,80 @@ test('a catch-up ends with its socket, and the next one goes on from there', asy
   t.close();
 });
 
+// As routeRemote in dom/collab.js makes it: draws once for all it is handed.
+function drawingEditor() {
+  const editor = slowEditor();
+  editor.drawn = [];
+  editor.collabReceiveAll = function (batches, positions) {
+    let out = positions;
+    let any = false;
+    try {
+      for (const b of batches) {
+        out = this.collabReceive(b, false, positions);
+        any = true;
+      }
+    } finally {
+      if (any) this.drawn.push(this.v);
+    }
+    return out;
+  };
+  return editor;
+}
+
+const told = (t) => {
+  const seen = [];
+  t.onEvent = (e) => ['rebase', 'confirm', 'gap', 'error'].includes(e.type) && seen.push([e.type, e.version ?? e.message]);
+  return seen;
+};
+
+test('a long catch-up is drawn once for each turn, and hosts still hear of every batch', async () => {
+  const editor = drawingEditor();
+  const heard = [];
+  const { t, ws } = await returned(editor, { onRemote: (mapped, own, b) => heard.push([Array.isArray(mapped), own, b.changes.length]) });
+  const seen = told(t);
+  editor.pending = [step];
+  t.peers.set('x', { client: 'x', author: 2, version: 0, anchor: 3, head: 3 });
+  // The tenth is ours: the server had it, and the socket went before we heard.
+  const batches = missed(60).map((b, i) => ({ ...b, own: i === 9 }));
+  ws.deliver({ ...back, batches });
+  await until(() => t.joined);
+  assert.deepEqual(editor.received.map((r) => r.own), batches.map((b) => b.own));
+  assert.deepEqual(seen, batches.map((b) => [b.own ? 'confirm' : 'rebase', b.version]));
+  assert.deepEqual(heard, batches.map((b) => [true, b.own, 1]));
+  assert.ok(editor.drawn.length > 2 && editor.drawn.length < 30, `drawn ${editor.drawn.length} times`);
+  assert.deepEqual(t.history.map((h) => h.version), batches.map((b) => b.version));
+  t.close();
+});
+
+test('batches in a catch-up that are there already are left out, and a gap in it is seen', async () => {
+  const editor = drawingEditor();
+  const { t, ws } = await returned(editor);
+  const seen = told(t);
+  ws.deliver({ type: 'welcome', epoch: 'e1', version: 9, batches: [batch(0, 2), batch(0, 1), batch(2, 1), batch(5, 1), batch(6, 1)], peers: [] });
+  await until(() => seen.some(([type]) => type === 'gap'));
+  assert.equal(editor.v, 3);
+  assert.deepEqual(seen, [['rebase', 2], ['rebase', 3], ['gap', 3]]);
+  t.close();
+});
+
+test('a batch that the core refuses halfway through a catch-up is the one that is told of', async () => {
+  const editor = drawingEditor();
+  const { t, ws } = await returned(editor);
+  const receive = editor.collabReceive;
+  editor.collabReceive = function (...args) {
+    if (this.v === 3) throw new Error('refused by the core');
+    return receive.apply(this, args);
+  };
+  const seen = told(t);
+  ws.deliver(back);
+  await until(() => seen.some(([type]) => type === 'error'));
+  assert.deepEqual(seen, [['rebase', 1], ['rebase', 2], ['rebase', 3], ['error', 'refused by the core']]);
+  assert.equal(editor.received.length, 3);
+  assert.equal(editor.drawn.at(-1), 3);
+  assert.equal(ws.readyState, 3);
+  t.close();
+});
+
 test('a message that a page cannot take does not keep back those after it', async () => {
   const editor = fakeEditor();
   const { t, ws } = await joined(editor, {

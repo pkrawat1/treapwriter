@@ -15,7 +15,9 @@
 // Whatever is still unconfirmed after the catch-up is resent.
 //
 // A long catch-up goes in over several tasks, so that the page can take keys
-// and draw in between. What the server sends meanwhile waits its turn.
+// and draw in between. What the server sends meanwhile waits its turn. An editor
+// with `collabReceiveAll` (see dom/collab.js) gets what fits in a task in one go
+// and draws it once.
 //
 // Reload. A server that refuses this client's steps, or no longer has the
 // history they build on (restarted without --data, or with a log that lost
@@ -227,6 +229,7 @@ export class WsTransport {
     this.inbox = []; // messages that wait for the one under way
     this.taking = null; // that one, as {msg, rest}
     this.later = null; // set while the page has a turn in between
+    this.until = 0; // when it is to have the next one
     // Goes on rising across page loads, for a host that keeps its clientId.
     this.commentCount = Date.now();
     this.ws = null;
@@ -519,9 +522,9 @@ export class WsTransport {
   }
 
   _work() {
-    const until = performance.now() + SLICE_MS;
+    this.until = performance.now() + SLICE_MS;
     while (this.taking || this.inbox.length) {
-      if (performance.now() > until) return this._goOn();
+      if (performance.now() > this.until) return this._goOn();
       const now = (this.taking ??= this._begin(this.inbox.shift()));
       let done;
       try {
@@ -568,10 +571,7 @@ export class WsTransport {
         return;
       case 'stale':
         this._emit('stale', { serverVersion: msg.version, clientVersion: this.editor.collabVersion() });
-        for (const b of msg.batches || []) {
-          this._applyBatch(b);
-          yield;
-        }
+        yield* this._applyAll(msg.batches || []);
         this.inFlight = false;
         if (msg.version < this.editor.collabVersion()) {
           // The server is behind this client: it lost history it already
@@ -631,12 +631,8 @@ export class WsTransport {
     // After a reload the view is rebuilt once from the caught-up editor
     // instead of replaying every catch-up batch into a view of another doc.
     const reloaded = this.kept !== null;
-    for (const b of msg.batches || []) {
-      this._applyBatch(b, reloaded);
-      if (this.ws !== ws) return; // it did not apply, and a new socket is on its way
-      // Until it is rebuilt, a key would go into the view of the other doc.
-      if (!reloaded) yield;
-    }
+    yield* this._applyAll(msg.batches || [], reloaded);
+    if (this.ws !== ws) return; // one did not apply, and a new socket is on its way
     this.joined = true;
     this.inFlight = false;
     this.backoff = this.minBackoffMs;
@@ -685,6 +681,46 @@ export class WsTransport {
     this._restart();
   }
 
+  // Yields after each task's worth of `batches`, but not when `quiet`: until the
+  // view is rebuilt, a key would go into that of the other document.
+  *_applyAll(batches, quiet = false) {
+    const { ws } = this;
+    for (let i = 0; i < batches.length && this.ws === ws; ) {
+      const together = quiet || !this.editor.collabReceiveAll ? 0 : this._applyRun(batches, i);
+      if (!together && this.ws === ws) this._applyBatch(batches[i], quiet);
+      i += together || 1;
+      if (!quiet) yield;
+    }
+  }
+
+  // Applies the batches from `first` on that come from peers, as many as there
+  // is time for. Returns how many: 0 if the first is for `_applyBatch`.
+  _applyRun(batches, first) {
+    const applied = [];
+    let given = batches[first];
+    const next = (function* () {
+      for (let i = first; i < batches.length; i++) {
+        const b = batches[i];
+        if (b.own || b.from !== this.editor.collabVersion()) return;
+        if (applied.length && performance.now() > this.until) return;
+        given = b;
+        yield b.batch;
+        applied.push(b);
+        this._follow(b);
+      }
+    }).call(this);
+    let mapped = this.getPositions();
+    let fault = null;
+    try {
+      mapped = this.editor.collabReceiveAll(next, mapped);
+    } catch (err) {
+      fault = { err };
+    }
+    for (const b of applied) this._tellOf(b, mapped);
+    if (fault) this._refuse(given, fault.err);
+    return applied.length;
+  }
+
   _applyBatch(b, quiet = false) {
     const cv = this.editor.collabVersion();
     if (b.version <= cv) return; // already applied via the broadcast stream
@@ -699,12 +735,23 @@ export class WsTransport {
       // reloaded does not.
       mapped = this.editor.collabReceive(b.batch, b.own && !quiet, quiet ? [] : this.getPositions());
     } catch (err) {
-      // The server took a batch this build refuses. Nothing after it can
-      // apply either, so what this editor has now is all it will have.
-      this._emit('error', { message: String(err?.message ?? err) });
-      this._hardReset(`cannot apply version ${b.version}`);
+      this._refuse(b, err);
       return;
     }
+    this._follow(b);
+    if (quiet) this._emit(b.own ? 'confirm' : 'rebase', { changes: b.batch.changes.length, version: b.version });
+    else this._tellOf(b, mapped);
+  }
+
+  // The server took a batch this build refuses. Nothing after it can apply
+  // either, so what this editor has now is all it will have.
+  _refuse(b, err) {
+    this._emit('error', { message: String(err?.message ?? err) });
+    this._hardReset(`cannot apply version ${b.version}`);
+  }
+
+  // Moves what is kept by position past `b`, which the editor has just got.
+  _follow(b) {
     // It stands for the version before this one. Should the socket go before
     // the message is through, a join with both would look like another history,
     // and the seed in answer would cost what was written offline.
@@ -719,8 +766,10 @@ export class WsTransport {
     }
     this.history.push({ from: b.from, version: b.version, steps, author: b.batch.author });
     if (this.history.length > HISTORY) this.history.shift();
-    this._emit(b.own ? 'confirm' : 'rebase', { changes: steps.length, version: b.version });
-    if (quiet) return;
+  }
+
+  _tellOf(b, mapped) {
+    this._emit(b.own ? 'confirm' : 'rebase', { changes: b.batch.changes.length, version: b.version });
     // wasm returns a Uint32Array; EditorView.applyRemote only takes arrays.
     this.onRemote?.(Array.from(mapped ?? []), b.own, b.batch);
     if (this.peers.size) this.onPresence?.();

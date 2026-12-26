@@ -7,10 +7,13 @@ import subprocess
 import time
 
 from harness import test, eq, run, BASE, MOD
+from test_scroll import load
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 SERVER = os.path.join(REPO, 'target', 'debug', 'wordgard-server')
+
+SEEDS = range(int(os.environ.get('WG_SEEDS', 6)))
 
 PARA2 = 'Each '
 PARA3 = 'Move the'
@@ -925,6 +928,139 @@ def a_peers_caret_shows_on_the_empty_line_it_is_on(ed):
       return (mark.top + mark.height / 2 - el.getBoundingClientRect().top) / line;
     }""")
     assert 1 < y < 2, f'on line {y:.2f}'
+
+
+@test(backends=['wasm'])
+def typing_goes_on_while_a_long_time_offline_is_caught_up_on(ed):
+    proc, host = start_server()
+    try:
+        doc = f'e2e-back-{int(time.time() * 1000)}'
+        pages = []
+        for i in range(2):
+            pg = ed.page if i == 0 else ed.page.context.new_page()
+            pg.on('pageerror', lambda e: ed.errors.append(str(e)))
+            pg.goto(f'http://{host}/dom-collab.html?clients=1&ws=ws://{host}/ws&doc={doc}&author={10 + i}')
+            pg.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+            pages.append(pg)
+        a, b = pages
+        b.wait_for_function('wgc.converged()', timeout=10000)
+        b.evaluate("wgc.setOffline('c0', true)")
+        # A key a batch from one, and edits all over from the other.
+        a.evaluate("""async () => {
+          const c = wgc.clients.get('c0'), e = c.editor;
+          for (let i = 0; i < 600; i++) {
+            const all = e.blocks(0, e.blockCount()), at = all[i % all.length].pos;
+            c.view.applyUntracked((core) => core.applyEdit(at, at, 'p', 10, i * 1000));
+            c.transport.submit();
+            if (i % 50 === 0) await new Promise((r) => setTimeout(r));
+          }
+        }""")
+        a.wait_for_function('wgc.converged()', timeout=30000)
+        b.evaluate("""() => {
+          const { view } = wgc.clients.get('c0');
+          view.focus();
+          for (let i = 0; i < 300; i++) {
+            view.setSelection(view.leaves[i % view.leaves.length].start + 1);
+            view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'o', bubbles: true, cancelable: true }));
+          }
+          const last = view.leaves[view.leaves.length - 1];
+          view.setSelection(last.start + last.len);
+        }""")
+        b.evaluate("""() => {
+          const c = wgc.clients.get('c0'), receive = c.view.applyRemote;
+          window.turns = 0;
+          c.view.applyRemote = function (...args) { window.turns++; return receive.apply(this, args); };
+        }""")
+        b.evaluate("wgc.setOffline('c0', false)")
+        word = 'written while the rest came in'
+        b.keyboard.type(word, delay=5)
+        for pg in pages:
+            pg.wait_for_function('wgc.converged()', timeout=30000)
+        eq(a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]'))
+        for pg in pages:
+            assert word in pg.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.el.textContent).join('|')")
+        assert 1 < b.evaluate('turns') < 500, f"drawn {b.evaluate('turns')} times"
+        # What was typed is undone in one piece, and nobody else's goes with it.
+        b.keyboard.press(f'{MOD}+z')
+        b.wait_for_function('(w) => !wgc.clients.get("c0").view.leaves.some((r) => r.text.includes(w))', arg=word[-6:], timeout=5000)
+        eq(b.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.text).join('').split('p').length") >= 600, True)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+CATCH_UP = """({ text, seed, together }) => {
+  const { view, editor } = wg;
+  const peer = new editor.constructor();
+  peer.load(text, 1);
+  let s = seed * 7919 + 1;
+  const rand = (n) => ((s = (s * 48271) % 0x7fffffff) % n);
+  const now = Date.now;
+  let clock = 1e6;
+  Date.now = () => clock;
+  try {
+    const type = (inputType, data = null) => view.root.dispatchEvent(new InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true }));
+    const place = (e) => e.pos + rand(e.text.length + 1);
+    const line = (e) => { const all = e.blocks(0, e.blockCount()).filter((b) => b.kind < 11); return all[rand(all.length)]; };
+    // The user's own, not sent yet.
+    for (let i = 0; i < 40; i++) {
+      clock += [90, 2000][rand(2)];
+      const what = rand(12);
+      if (what < 3) { const a = place(line(editor)); view.setSelection(a, rand(3) ? a : place(line(editor))); }
+      else if (what < 8) for (const ch of ['ab', 'word ', 'q'][rand(3)]) type('insertText', ch);
+      else if (what === 8) type('deleteContentBackward');
+      else if (what === 9) type('insertParagraph');
+      else if (what === 10) view.toggleMark(1);
+      else view.undo();
+    }
+    // A peer's, a batch each.
+    const batches = [];
+    for (let i = 0; i < 40; i++) {
+      const at = place(line(peer));
+      const what = rand(3) ? 9 + rand(3) : rand(14);
+      if (what < 9) peer.applyEdit(at, at, 'xyz'[rand(3)], 9, clock);
+      else if (what < 11) peer.applyEdit(at, Math.min(at + rand(6), peer.len() - 1), '', 9, clock);
+      else if (what === 11) peer.applyEdit(at, at, '\\n', 9, clock);
+      else if (what === 12) peer.setBlockKind(at, at, rand(4), 9, clock);
+      else peer.insertTable(at, 1, 2, 9, clock);
+      const sent = peer.collabSendable();
+      if (!sent) continue;
+      batches.push(sent.batch);
+      peer.collabReceive(sent.batch, true, new Uint32Array());
+    }
+    const extra = [2, 9, 30];
+    let mapped = extra;
+    if (together) mapped = view.applyRemote(batches, false, extra);
+    else for (const b of batches) mapped = view.applyRemote(b, false, mapped);
+    const state = () => [editor.docHash(), JSON.stringify(view.getSelection()), view.leaves.map((r) => r.el.textContent).join('|')];
+    const out = [batches.length, mapped, JSON.stringify(editor.collabPending()), state()];
+    for (const step of ['undo', 'redo']) {
+      for (let i = 0; i < 60; i++) {
+        view[step]();
+        out.push(state());
+      }
+    }
+    return out;
+  } finally {
+    Date.now = now;
+  }
+}"""
+
+
+@test(backends=['wasm'])
+def many_batches_taken_in_at_once_leave_what_one_at_a_time_does(ed):
+    img = '![a](data:image/gif;base64,R0lGODlhAQABAAAAACw=)'
+    text = '\n'.join(img if i % 3 == 1 else f'{i} words' for i in range(8))
+    for seed in SEEDS:
+        ends = []
+        for together in (False, True):
+            ed.open()
+            load(ed, text)
+            ends.append(ed.js(CATCH_UP, {'text': text, 'seed': seed, 'together': together}))
+        one, all_ = ends
+        assert one[0] > 20
+        for i, (x, y) in enumerate(zip(one, all_)):
+            eq(y, x, f'seed {seed}, step {i}')
 
 
 if __name__ == '__main__':

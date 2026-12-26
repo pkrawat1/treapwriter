@@ -8,6 +8,7 @@
 
 use crate::change::{AuthorId, ChangeSet, Section};
 use crate::names::{self, Named, Names};
+use crate::rebase::text_change;
 use crate::step::{map_over_list, Step};
 
 /// Behind the end of every document: where a step is that does nothing.
@@ -27,21 +28,26 @@ static NO_NAMES: Names = Names {
 pub(crate) struct Passing {
     /// As it was before the moves it has not been told of.
     step: Box<Step>,
+    place: Place,
+}
+
+/// Where a step is.
+#[derive(Clone, Copy, Debug)]
+struct Place {
     /// The text it touches, in the document before it.
     from: i64,
     to: i64,
     /// How much longer it makes the document.
     grown: i64,
-    /// How much the document has grown ahead of it, and behind it, since `step`.
+    /// How much the document has grown ahead of it, and behind it, since the step
+    /// was last told.
     ahead: i64,
     behind: i64,
     /// Whether it names no deleted text but what it deletes itself.
     bare: bool,
 }
 
-/// The text a step touches, how much longer it makes the document, and whether
-/// it is bare.
-fn place(step: &Step) -> (i64, i64, i64, bool) {
+fn place(step: &Step) -> Place {
     let (from, to, grown, bare) = match step {
         Step::Replace(cs) => {
             let (from, to) = extent(cs);
@@ -59,21 +65,13 @@ fn place(step: &Step) -> (i64, i64, i64, bool) {
     };
     // One of no length is for `map` to drop.
     let (from, to) = if from < to || grown != 0 || from >= NOWHERE { (from, to) } else { EVERYWHERE };
-    (from, to, grown, bare)
+    Place { from, to, grown, ahead: 0, behind: 0, bare }
 }
 
 impl From<Step> for Passing {
     fn from(step: Step) -> Self {
-        let (from, to, grown, bare) = place(&step);
-        Passing {
-            step: Box::new(step),
-            from,
-            to,
-            grown,
-            ahead: 0,
-            behind: 0,
-            bare,
-        }
+        let place = place(&step);
+        Passing { step: Box::new(step), place }
     }
 }
 
@@ -108,10 +106,9 @@ fn extent(cs: &ChangeSet) -> (i64, i64) {
     (from, to)
 }
 
-impl Passing {
-    /// Take each of two steps made to the same document past the other, if they
-    /// do not touch. Whether they did.
-    pub fn pass(&mut self, other: &mut Passing) -> bool {
+impl Place {
+    /// See [`Passing::pass`].
+    fn pass(&mut self, other: &mut Place) -> bool {
         let (first, second) = match () {
             _ if self.to < other.from => (self, other),
             _ if other.to < self.from => (other, self),
@@ -128,9 +125,17 @@ impl Passing {
     fn does_nothing(&self) -> bool {
         self.from > NOWHERE / 2
     }
+}
+
+impl Passing {
+    /// Take each of two steps made to the same document past the other, if they
+    /// do not touch. Whether they did.
+    pub fn pass(&mut self, other: &mut Passing) -> bool {
+        self.place.pass(&mut other.place)
+    }
 
     pub fn is_bare(&self) -> bool {
-        self.bare
+        self.place.bare
     }
 
     pub fn names(&self) -> &Names {
@@ -143,23 +148,24 @@ impl Passing {
     /// Take what `back` names, text put back, off what the step says its author
     /// deleted too.
     pub fn take_back_also(&mut self, back: &[Named]) {
-        if let (false, Step::Replace(cs)) = (self.bare, &mut *self.step) {
+        if let (false, Step::Replace(cs)) = (self.place.bare, &mut *self.step) {
             names::forget_also(&mut cs.names.also, back);
         }
     }
 
     /// Whether both put back some of the same text.
     pub fn puts_back_with(&self, other: &Passing) -> bool {
-        !self.bare && !other.bare && names::share(&self.names().back, &other.names().back)
+        !self.place.bare && !other.place.bare && names::share(&self.names().back, &other.names().back)
     }
 
     /// The change of a `Replace`, its places perhaps out of date.
     pub fn change(&self) -> Option<&ChangeSet> {
-        crate::rebase::text_change(&self.step)
+        text_change(&self.step)
     }
 
     pub fn step(&mut self) -> &Step {
-        let (ahead, behind) = (std::mem::take(&mut self.ahead), std::mem::take(&mut self.behind));
+        let Place { ahead, behind, .. } = &mut self.place;
+        let (ahead, behind) = (std::mem::take(ahead), std::mem::take(behind));
         shift(&mut self.step, ahead, behind);
         &self.step
     }
@@ -174,26 +180,27 @@ impl Passing {
 /// where it is, if it touches none of them. Otherwise nothing is changed. Every
 /// edit of a peer goes past the whole undo history, and hardly ever near it.
 pub(crate) fn glide(step: &mut Step, peers: &mut [Passing]) -> bool {
-    let (from, to, grown, bare) = place(step);
+    let Place { from, to, grown, bare, .. } = place(step);
     let Step::Replace(cs) = &*step else { return false };
     if from > NOWHERE / 2 {
         return false;
     }
-    let puts_back = |o: &Passing| !bare && !o.bare && names::share(&o.names().back, &cs.names.back);
+    let puts_back = |o: &Passing| !bare && !o.place.bare && names::share(&o.names().back, &cs.names.back);
     let (mut ahead, mut behind) = (0, 0);
     for o in peers.iter() {
+        let there = &o.place;
         if puts_back(o) {
             return false;
-        } else if o.to < from + ahead {
-            ahead += o.grown;
-        } else if to + ahead < o.from {
-            behind += o.grown;
+        } else if there.to < from + ahead {
+            ahead += there.grown;
+        } else if to + ahead < there.from {
+            behind += there.grown;
         } else {
             return false;
         }
     }
     let mut at = from;
-    for o in peers {
+    for Passing { place: o, .. } in peers {
         if o.to < at {
             at += o.grown;
             o.behind += grown;
@@ -205,6 +212,46 @@ pub(crate) fn glide(step: &mut Step, peers: &mut [Passing]) -> bool {
     }
     shift(step, ahead, behind);
     true
+}
+
+/// Take a peer's batch `b` past the steps `a` made to the same document, one
+/// after the other, if no two of them touch, nor know of the same deleted text.
+/// Then all that becomes of `a` is that it moves. Returns the batch after `a`.
+/// Otherwise nothing is changed.
+///
+/// A peer who types is a batch for every key, and whoever comes back from a long
+/// time offline has thousands of steps to take past each of them.
+pub(crate) fn pass_by(a: &mut [Step], b: &[Step]) -> Option<Vec<Step>> {
+    if b.iter().filter_map(text_change).any(|cs| !cs.names.back.is_empty()) {
+        return None;
+    }
+    let mut there: Vec<Place> = a.iter().map(place).collect();
+    let mut out = Vec::with_capacity(b.len());
+    for step in b {
+        let mut over = place(step);
+        let mut any_also = false;
+        for (l, at) in a.iter().zip(&mut there) {
+            if let (false, Some(cs)) = (at.bare, text_change(l)) {
+                let of = &cs.names;
+                let takes = |gone: &[Named]| names::share(&of.back, gone);
+                let known = text_change(step).is_some_and(|cs| takes(&cs.names.gone) || takes(&cs.names.also));
+                if known || any_also && !of.back.is_empty() {
+                    return None;
+                }
+                any_also |= !of.also.is_empty();
+            }
+            if !over.pass(at) {
+                return None;
+            }
+        }
+        let mut step = step.clone();
+        shift(&mut step, over.ahead, over.behind);
+        out.push(step);
+    }
+    for (step, at) in a.iter_mut().zip(there) {
+        shift(step, at.ahead, at.behind);
+    }
+    Some(out)
 }
 
 /// Tell `step` that the document has grown by so much before and after it.
@@ -352,6 +399,33 @@ mod tests {
             let told = |steps: (Vec<Step>, Vec<Step>)| format!("{steps:?}");
             prop_assert_eq!(told((ours, theirs)), told(rebase_lists(&a, &b, false)));
         }
+
+        /// A batch goes past steps in one go as it does one at a time, or it is
+        /// refused and has moved nothing.
+        #[test]
+        fn a_batch_passes_by_as_it_is_rebased(
+            a in prop::collection::vec((0u8..8, 0usize..200, 1usize..5), 0..6),
+            b in prop::collection::vec((0u8..8, 0usize..200, 1usize..5), 0..3),
+        ) {
+            let (a, b) = (steps(&a, 1), steps(&b, 2));
+            let mut ours = a.clone();
+            let told = |steps: (Vec<Step>, Vec<Step>)| format!("{steps:?}");
+            match pass_by(&mut ours, &b) {
+                Some(theirs) => prop_assert_eq!(told((ours, theirs)), told(rebase_lists(&a, &b, false))),
+                None => prop_assert_eq!(format!("{ours:?}"), format!("{a:?}")),
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_passes_by_steps_it_does_not_touch_and_no_others() {
+        let ours = || vec![change(30, 2, 0, "ab"), change(32, 20, 3, "")];
+        for (at, apart) in [(2, false), (10, true), (17, true), (18, false), (20, false), (21, false), (25, true)] {
+            assert_eq!(pass_by(&mut ours(), &[change(30, at, 0, "x")]).is_some(), apart, "at {at}");
+        }
+        let mut moved = ours();
+        assert_eq!(pass_by(&mut moved, &[change(30, 10, 0, "x")]), Some(vec![change(29, 12, 0, "x")]));
+        assert_eq!(moved, vec![change(31, 2, 0, "ab"), change(33, 21, 3, "")]);
     }
 
     fn change(doc: usize, at: usize, del: usize, ins: &str) -> Step {

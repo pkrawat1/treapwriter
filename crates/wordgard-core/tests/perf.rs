@@ -153,3 +153,45 @@ fn rejoining_after_long_offline_work() {
         "{EDITS} edits past {EDITS} took {elapsed:?}"
     );
 }
+
+/// Somebody who types is a batch for each key, and whoever comes back from
+/// working offline has to take in all of them. While each went past every step
+/// that waits by itself, 5,000 on 5,000 held a page up for 14 s. The page is
+/// short, as a debug build walks all of it after each batch to check it.
+#[test]
+fn rejoining_after_others_typed_key_by_key() {
+    const KEYS: usize = 4000;
+    let line = "The quick brown fox jumps over the lazy dog. ".repeat(5);
+    let (mut a, mut b) = (Editor::new(), Editor::new());
+    let mut server = CollabServer::new();
+    for e in [&mut a, &mut b] {
+        e.load(&vec![line.as_str(); 60].join("\n"), 0);
+    }
+    for i in 0..KEYS {
+        // Here and there, so that they are not joined to fewer steps.
+        let at = 300 + 2 * i;
+        b.apply_edit(at, at + 1, "", 2, 5000.0 * i as f64, None);
+        a.apply_edit(2 + i, 2 + i, "x", 1, 100.0 * i as f64, None);
+        let sent = a.collab_sendable().unwrap();
+        server.try_receive(sent.version, sent.batch.clone()).unwrap();
+        a.collab_receive(sent.batch, true, &[]);
+    }
+    assert_eq!(b.collab_pending_count(), KEYS);
+
+    let start = Instant::now();
+    for batch in server.changes_since(0) {
+        b.collab_receive(batch, false, &[]);
+    }
+    let elapsed = start.elapsed();
+
+    let sent = b.collab_sendable().unwrap();
+    server.try_receive(sent.version, sent.batch.clone()).unwrap();
+    b.collab_receive(sent.batch.clone(), true, &[]);
+    a.collab_receive(sent.batch, false, &[]);
+    assert_eq!(a.doc_hash(), b.doc_hash());
+    println!("caught up in {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "{KEYS} batches past {KEYS} steps took {elapsed:?}"
+    );
+}

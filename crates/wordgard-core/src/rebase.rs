@@ -78,6 +78,9 @@ pub struct Rebased {
     pub lost: Vec<Lost>,
     /// The new names, in turn, of text our steps deleted.
     pub renames: Vec<Rename>,
+    /// The two touched nowhere, so our steps are what they were, further on or
+    /// back in the document. `ours`, `origin` and `lost` are left empty then.
+    pub apart: bool,
 }
 
 /// Where a step comes from that a client has yet to send.
@@ -268,6 +271,12 @@ pub fn rebase_unconfirmed(
         // passes the list, so no inner ladder is needed.
         let mut over = vec![Passing::from(b_step.clone())];
         let mut ordinal = 0usize;
+        // What each `Replace` of ours puts back that was deleted.
+        let mut put_back: Vec<(usize, Named)> = Vec::new();
+        if text_change(b_step).is_some_and(|cs| !cs.names.back.is_empty()) {
+            let steps = a_cur.iter().filter(|(l, _)| l.change().is_some()).enumerate();
+            put_back.extend(steps.flat_map(|(n, (l, _))| l.names().back.iter().map(move |b| (n, *b))));
+        }
         // Whether a step in `a_next` says its author deleted some text too.
         let mut any_also = false;
         for (mut l, origin) in a_cur.drain(..) {
@@ -388,10 +397,20 @@ pub fn rebase_unconfirmed(
 
                     let (l_less, l_drop) = l_cs.without_inserted(&cut);
                     let text = o_cs.inserted_text();
-                    let again: Vec<_> = names::common(&o_cs.names.back, &l_cs.names.also)
-                        .into_iter()
-                        .filter(|&(at, _, len)| whole_chars(&text, at, at + len))
-                        .collect();
+                    let mut again = names::common(&o_cs.names.back, &l_cs.names.also);
+                    // Once a peer's move of text has met ours of it, one step
+                    // takes our copy away and puts theirs in. A delete of the
+                    // one is then for the other, but not the first half of
+                    // another move, or of an undo that puts the text back.
+                    if !o_cs.names.back.is_empty() && !also.is_empty() {
+                        let later: Vec<Named> = put_back.iter().filter(|b| b.0 >= n).map(|b| b.1).collect();
+                        let stays = |(own, theirs): &&(Named, Named)| names::common(&[*own, *theirs], &later).is_empty();
+                        let gone = also.iter().filter(stays).map(|(own, theirs)| Named { at: own.unit, ..*theirs });
+                        let copy = names::common(&o_cs.names.back, &gone.collect::<Vec<_>>());
+                        again.extend(copy.into_iter().flat_map(|c| letters_of(&text, c)));
+                        again.sort_unstable();
+                    }
+                    again.retain(|&(at, _, len)| whole_chars(&text, at, at + len));
                     let ranges: Ranges = again.iter().map(|&(at, _, len)| (at, at + len)).collect();
                     let ranges = glue(union(ranges, Ranges::new()), &text);
                     let (o_less, mut o_drop) = o_cs.without_inserted(&ranges);
@@ -428,6 +447,9 @@ pub fn rebase_unconfirmed(
                     } else if !l_cs.names.mute {
                         let also = also.into_iter().map(|(own, theirs)| Named { at: own.unit, ..theirs });
                         met.ours.names.also.extend(also);
+                        if !again.is_empty() {
+                            names::forget_also(&mut met.ours.names.also, &o_cs.names.back);
+                        }
                     }
                     if let Some(same) = met.same {
                         take_out(&mut moved[n], &same);
@@ -530,6 +552,7 @@ pub fn rebase_unconfirmed(
         origin_theirs,
         lost,
         renames,
+        apart: false,
     }
 }
 
@@ -543,6 +566,21 @@ fn put_back_in_vain(cs: &ChangeSet, dead: &[Named]) -> Ranges {
     let ranges = found.into_iter().map(|(at, _, len)| (at, at + len));
     let ranges = ranges.filter(|&(from, to)| whole_chars(&text, from, to)).collect();
     glue(union(ranges, Ranges::new()), &text)
+}
+
+/// What `(at, unit, len)`, a stretch of `text`, has between block tokens. Those
+/// come in pairs, and taking one of a pair out would undo the table around it.
+fn letters_of(text: &[u16], (at, unit, len): (usize, usize, usize)) -> Vec<(usize, usize, usize)> {
+    let is_token = |u: &u16| [SENTINEL_OPEN as u16, SENTINEL_CLOSE as u16].contains(u);
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    for run in text[at..at + len].split(is_token) {
+        if !run.is_empty() {
+            out.push((at + from, unit + from, run.len()));
+        }
+        from += run.len() + 1;
+    }
+    out
 }
 
 /// `ranges` of `text`, and what is between two of them in the source of an
