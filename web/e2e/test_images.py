@@ -1129,6 +1129,33 @@ def moving_by_word_stops_at_each_image_formula_and_empty_line(ed):
 
 
 @test
+def a_picture_and_a_formula_in_a_longer_selection_are_shaded_like_the_text(ed):
+    load(ed, 'one', image(), '$$x^2$$', 'two')
+    # The controls of a selected picture lie over it.
+    ed.js("document.head.appendChild(document.createElement('style')).textContent = '.wg-image-handle, .wg-image-tools { opacity: 0 }'")
+
+    def drawn(sel):
+        # Firefox paints a new selection a frame late.
+        ed.page.wait_for_timeout(100)
+        return ed.page.locator(f'#editor {sel}').screenshot(caret='hide')
+    ls = ed.js('wg.view.leaves.map((r) => [r.start, r.start + r.len])')
+    ed.select(ls[0][0], ls[0][0])
+    plain = [drawn('img'), drawn('.wg-math')]
+    for a, b in [(ls[0][0] + 1, ls[3][1]), (ls[3][0] + 1, ls[0][0] + 1)]:
+        ed.select(a, b)
+        assert drawn('img') != plain[0], 'the picture is shaded'
+        assert drawn('.wg-math') != plain[1], 'the formula is shaded'
+        eq(ed.js("document.querySelectorAll('.wg-atom-selected').length"), 0, 'no frame')
+    ed.press('Mod+a')
+    assert drawn('img') != plain[0] and drawn('.wg-math') != plain[1], 'select all'
+    ed.select(*ls[1])
+    eq(drawn('img') == plain[0], True, 'a picture alone has its frame and no shade')
+    ed.select(*ls[2])
+    eq(ed.js("document.querySelectorAll('.wg-math.wg-atom-selected').length"), 1)
+    eq(drawn('.wg-math') == plain[1], True, 'and so has a formula')
+
+
+@test
 def an_upload_whose_view_goes_leaves_no_image_with_the_peers(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     before = texts_of(p, 'bob')
