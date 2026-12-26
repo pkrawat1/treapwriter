@@ -837,6 +837,7 @@ impl Editor {
                     if *del_len_u16 > 0 || *ins_len_u16 > 0 {
                         let what = if has_sentinel(insert) { What::Blocks } else { What::Text };
                         self.keep_past(from, to, *ins_len_u16, what);
+                        self.past.puts(insert);
                     }
                     self.blocks.rebase_replace(from, *del_len_u16, *ins_len_u16);
                     let removed_text = self.doc.remove(from, to);
@@ -3059,6 +3060,15 @@ impl Editor {
     /// kept outside the core (suggestions) has to read the block again.
     pub(crate) fn put_block_attr(&mut self, open_pos: usize, key: &str, value: Option<String>) {
         self.keep_past(open_pos, open_pos + 1, 1, What::Look);
+        if self.blocks.attr_at(open_pos, key) == value.as_deref() {
+            self.past.says_again();
+        }
+        if matches!(key, attr::COLSPAN | attr::ROWSPAN) {
+            let span = |v: Option<&str>| v.and_then(|v| v.parse().ok()).unwrap_or(1);
+            if span(value.as_deref()) > span(self.blocks.attr_at(open_pos, key)) {
+                self.past.widens();
+            }
+        }
         if self.blocks.set_attr(open_pos, key, value.map(Arc::from)).is_some() {
             if key == attr::PAGE {
                 self.lost_page = None;
@@ -5305,6 +5315,7 @@ impl Editor {
         self.history.settle();
         applied.extend(self.put_right_unconfirmed());
         self.history.settle();
+        applied.extend(self.put_right_beside_ours(&roles, &mending));
         if had_unconfirmed {
             applied.extend(self.put_back_image_records(&batch.changes));
         }

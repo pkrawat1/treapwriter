@@ -183,10 +183,10 @@ fn deletes_that_touch_are_undone_after_a_megabyte_came_and_went() {
 fn an_edit_undone_before_thousands_of_others_is_redone() {
     type Act = fn(&mut Editor, usize);
     let acts: [(&str, Act); 5] = [
-        ("a merge of two cells", |e, table| drop(e.table_merge_cells(table, 0, 0, 0, 1, A, 1e5))),
-        ("a new line", |e, _| drop(e.apply_edit(2, 2, "\n", A, 1e5, None))),
-        ("two lines made one", |e, _| drop(e.apply_edit(4, 6, "", A, 1e5, None))),
-        ("bold", |e, _| drop(e.toggle_mark(1, 4, Marks::BOLD, true, A, 1e5))),
+        ("a merge of two cells", |e, table| _ = e.table_merge_cells(table, 0, 0, 0, 1, A, 1e5)),
+        ("a new line", |e, _| _ = e.apply_edit(2, 2, "\n", A, 1e5, None)),
+        ("two lines made one", |e, _| _ = e.apply_edit(4, 6, "", A, 1e5, None)),
+        ("bold", |e, _| _ = e.toggle_mark(1, 4, Marks::BOLD, true, A, 1e5)),
         ("a heading", |e, _| e.set_block_kind(1, 1, 1, A, 1e5)),
     ];
     for (what, act) in acts {

@@ -3,11 +3,12 @@
 //! edits left different from the last time the same edits stood.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::*;
 use crate::change::{first_change, is_image, SENTINELS};
-use crate::past::{in_order, is_in, is_token, Before, Content, Looked, Own, Role, What};
+use crate::past::{in_order, is_in, is_token, Before, Content, Looked, Own, Role, What, Whose};
 use crate::rebase::{text_change, Moved};
 use crate::validate::map_open;
 
@@ -40,6 +41,10 @@ impl Own for OwnSteps<'_> {
         let settled = self.settled.get_or_init(|| in_order(self.history.settled()));
         is_in(settled, id) && !self.but.iter().any(|r| (r.0..r.1).contains(&id))
     }
+
+    fn waits(&self, id: u64) -> Option<&[(u64, u64)]> {
+        self.history.waits(id).map(Vec::as_slice)
+    }
 }
 
 /// A character of a [`Content`], and all that has to be the same for it to stay.
@@ -67,7 +72,7 @@ const IMAGE_RECORDS: [&str; 2] = ["was-image", "was-kind"];
 impl Editor {
     /// The page is not in it: that stays when its block goes (see
     /// [`Editor::keep_page`]), whichever edits stand.
-    fn content(&self, from: usize, to: usize) -> Content {
+    pub(super) fn content(&self, from: usize, to: usize) -> Content {
         let mut blocks = Vec::new();
         self.blocks.each_in_range(from, to, &mut |pos, b| {
             let mut block = b.clone();
@@ -153,9 +158,11 @@ impl Editor {
             return Vec::new();
         };
         let on_top = self.history.top_edit(replayed) == Some(&of.ranges);
-        let mut steps = self.put_right_as(role, replayed, on_top, looked);
+        let mut steps = self.put_right_as(role, replayed, on_top, true, looked);
+        // The wide look at these as well takes a press a seventh longer and puts
+        // next to nothing right.
         for owed in self.past.owed().iter().rev().filter(|o| !Arc::ptr_eq(o, role)) {
-            steps.extend(self.put_right_as(owed, replayed, on_top, looked));
+            steps.extend(self.put_right_as(owed, replayed, on_top, false, looked));
         }
         if self.history.settle() {
             *looked = Looked::default();
@@ -178,6 +185,69 @@ impl Editor {
             all.extend(self.put_right_after(&role, &mut looked));
         }
         all
+    }
+
+    /// Where a peer undoes a merge, of those with `roles`, and a merge of ours that
+    /// shares cells with it stands, put the page to what it was with ours alone.
+    /// The undo knows only where its own merge took the text from, and that need
+    /// not be where ours has it. Nobody but us has seen that page, so we send it, as
+    /// a redo of ours: that is what tells the others which edits stand.
+    pub(super) fn put_right_beside_ours(&mut self, roles: &[(Arc<Role>, u64)], mending: &Arc<Role>) -> Vec<Step> {
+        let mut steps = Vec::new();
+        for (role, _) in roles.chunk_by(|a, b| Arc::ptr_eq(&a.0, &b.0)).map(|c| &c[0]) {
+            if !matches!(**role, Role::Undo(_)) {
+                continue;
+            }
+            let own = self.own_steps(&[]);
+            let before = self.past.same_edits_as(role, &own, Whose::Ours, &mut Looked::default());
+            let Some(before) = before else { continue };
+            let Some((now, then)) = self.differs(role, (&before, Whose::Ours), None) else { continue };
+            if !now.has_cell() && !then.has_cell() {
+                continue;
+            }
+            // The undo can have left nothing to undo of ours, and then nobody
+            // would count it as standing.
+            let emptied = before.ours.filter(|n| self.own_steps(&[]).settled(*n));
+            let again = emptied.and_then(|n| self.history.waits(n).cloned());
+            // What two people did alike comes undone with the first undo of either,
+            // as a text that both deleted comes back. Else the undo would seem to
+            // be taken back at once.
+            let count = |of: &[(u64, u64)]| of.iter().map(|r| r.1 - r.0).sum::<u64>();
+            let ours = before.ours.and_then(|n| self.history.edit_with(n));
+            let alike = ours.zip(role.of()).is_some_and(|(ours, of)| count(ours) == count(&of.ranges));
+            let alike = alike && role.of().is_some_and(|of| self.past.changed_nothing(of));
+            if alike && self.past.ahead_of(role, &before, &now) == then {
+                continue;
+            }
+            self.past.paid(role);
+            let is_next = again.as_ref().is_some_and(|of| self.history.is_next(of));
+            let again = again.map(|of| {
+                self.history.stands_again(&of);
+                self.role_for(&of, Replayed::Redo)
+            });
+            if let Some(role) = &again {
+                self.collab.note(mending);
+                self.past.enter(role.clone());
+            }
+            let grown = then.text.len() as isize - now.text.len() as isize;
+            let scope = self.repair_scope_around(before.from, before.to, grown);
+            let (made, entries) = self.restore(before.from, &now, &then, Replayed::Redo);
+            match is_next {
+                true => self.history.add_to_top(&made, entries, Replayed::Redo),
+                false => self.history.rebase_over(&made),
+            }
+            if let Some(role) = &again {
+                if !made.iter().any(|s| matches!(s, Step::Replace(_))) {
+                    self.push_empty_replace();
+                }
+                self.collab.note(role);
+                self.past.enter(mending.clone());
+            }
+            steps.extend(made);
+            steps.extend(self.repair_structure_but(scope, true));
+            self.history.settle();
+        }
+        steps
     }
 
     /// Put the record of what an image was (`was-image`) back on that image,
@@ -326,22 +396,24 @@ impl Editor {
     }
 
     /// `on_top` says that the last entry of the stack that `replayed` adds to
-    /// takes the undo or redo back, and is to take this back too.
+    /// takes the undo or redo back, and is to take this back too. For `wide` see
+    /// [`Editor::when_same_edits`].
     fn put_right_as(
         &mut self,
         role: &Arc<Role>,
         replayed: Replayed,
         on_top: bool,
+        wide: bool,
         looked: &mut Looked,
     ) -> Vec<Step> {
-        let Some(before) = self.past.same_edits(role, &self.own_steps(&[]), looked) else {
-            return Vec::new();
-        };
-        self.past.paid(role);
         // Not what an undo of a peer, still to be seen to, has brought back.
         let redo = replayed == Replayed::Redo && matches!(**role, Role::Redo(_));
         let redone = (on_top && redo).then_some(role);
-        let Some((now, then)) = self.differs(&before, redone) else {
+        let Some((before, whose)) = self.when_same_edits(role, &[], redone, wide, looked) else {
+            return Vec::new();
+        };
+        self.past.paid(role);
+        let Some((now, then)) = self.differs(role, (&before, whose), redone) else {
             return Vec::new();
         };
         *looked = Looked::default();
@@ -357,28 +429,73 @@ impl Editor {
         steps
     }
 
+    /// What was there when the same edits stood last. `but` is an edit of ours that
+    /// counts though nothing is left of its entry.
+    ///
+    /// Two merges that share cells take the same text, but only to put it into
+    /// another cell. So whose it is does not matter with those, and with `wide` a
+    /// time counts as well when only one of the two stood.
+    fn when_same_edits(
+        &self,
+        role: &Arc<Role>,
+        but: &[(u64, u64)],
+        redone: Option<&Arc<Role>>,
+        wide: bool,
+        looked: &mut Looked,
+    ) -> Option<(Before, Whose)> {
+        let own = self.own_steps(but);
+        if let Some(before) = self.past.same_edits(role, &own, looked) {
+            return Some((before, Whose::Clear));
+        }
+        if !wide {
+            return None;
+        }
+        let before = self.past.same_edits_as(role, &own, Whose::NoMatter, looked)?;
+        let (now, then) = self.differs(role, (&before, Whose::NoMatter), redone)?;
+        (now.has_cell() || then.has_cell()).then_some((before, Whose::NoMatter))
+    }
+
     /// The text of `before` as it is and as it was, if it is to be put right.
     /// `redone` has the role that is seen to, if a redo is on top or is to be.
-    fn differs(&self, before: &Before, redone: Option<&Arc<Role>>) -> Option<(Content, Content)> {
+    fn differs(
+        &self,
+        role: &Arc<Role>,
+        (before, whose): (&Before, Whose),
+        redone: Option<&Arc<Role>>,
+    ) -> Option<(Content, Content)> {
         if before.to > self.doc.len() || before.to - before.from > MAX_TEXT {
             return None;
         }
         let now = self.content(before.from, before.to);
-        let then = self.past.content(before, &now);
+        let mut then = self.past.content(before, &now);
         // Letters only change places. One that is missing has an entry of its own
-        // to come back with, and would be there twice then. One that an undo took
-        // away would come back with a redo only, and be gone with every edit
-        // undone. What a redo takes away, the entry on top gives back. But only
-        // what a redone edit had deleted may go. The time before can also be
-        // one before the letter was typed, if peers have left nothing to undo of
-        // the typing, and an undo of theirs may have brought it back since.
+        // to come back with, and would be there twice then, so the page is put
+        // right without it. One that an undo took away would come back with a redo
+        // only, and be gone with every edit undone. What a redo takes away, the
+        // entry on top gives back. But only what a redone edit had deleted may go.
+        // The time before can also be one before the letter was typed, if peers
+        // have left nothing to undo of the typing, and an undo of theirs may have
+        // brought it back since.
         let mut gone = missing(letters(&now.text), letters(&then.text));
         if let Some(role) = redone.filter(|_| !gone.is_empty()) {
             let taken = self.past.taken(role, &self.own_steps(&[]), (before.from, before.to));
             gone = missing(gone, letters(&taken));
         }
-        let allowed = gone.is_empty() && missing(letters(&then.text), letters(&now.text)).is_empty();
-        let differs = now != then && allowed && self.has_room_for(before.from, &now, &then);
+        if !gone.is_empty() {
+            return None;
+        }
+        let mut lost = missing(letters(&then.text), letters(&now.text));
+        if whose != Whose::Clear && !lost.is_empty() {
+            // One that was there up to the press was lost by its entry alone.
+            lost = missing(lost, letters(&self.past.ahead_of(role, before, &now).text));
+        }
+        if !lost.is_empty() {
+            leave_out(&mut then, &now, lost);
+        }
+        // A page between two batches that came at once had cells that only the
+        // second put right.
+        let sound = whose == Whose::Clear || self.keeps_grids(before.from, before.to, &then);
+        let differs = now != then && sound && self.has_room_for(before.from, &now, &then);
         differs.then_some((now, then))
     }
 
@@ -388,9 +505,9 @@ impl Editor {
     /// edits stood tells what it still has to do.
     pub(super) fn has_more(&self, of: &[(u64, u64)], replayed: Replayed) -> bool {
         let role = self.role_for(of, replayed);
-        let before = self.past.same_edits(&role, &self.own_steps(of), &mut Looked::default());
         let redone = (replayed == Replayed::Redo).then_some(&role);
-        before.is_some_and(|b| self.differs(&b, redone).is_some())
+        let before = self.when_same_edits(&role, of, redone, true, &mut Looked::default());
+        before.is_some_and(|(b, whose)| self.differs(&role, (&b, whose), redone).is_some())
     }
 
     pub(super) fn emptied_has_more(&self, replayed: Replayed) -> bool {
@@ -576,6 +693,29 @@ fn missing(letters: Vec<char>, there: Vec<char>) -> Vec<char> {
     letters.into_iter().filter(is_missing).collect()
 }
 
+/// Take the letters `lost` out of `then`, which has more of each than `now`. Of
+/// several that are the same it is one that is not in its place in `now`.
+fn leave_out(then: &mut Content, now: &Content, lost: Vec<char>) {
+    let mut left: HashMap<char, usize> = HashMap::new();
+    lost.into_iter().for_each(|c| *left.entry(c).or_default() += 1);
+    let (old, new) = (glyphs(now), glyphs(then));
+    let mut stays = kept(&old, &new).into_iter().map(|p| p.1).peekable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (j, (at, g)) in new.iter().enumerate() {
+        if stays.next_if_eq(&j).is_some() {
+            continue;
+        }
+        let Some(n) = left.get_mut(&g.c).filter(|n| **n > 0) else { continue };
+        *n -= 1;
+        let end = at + g.c.len_utf16();
+        match out.last_mut().filter(|o| o.1 == *at) {
+            Some(last) => last.1 = end,
+            None => out.push((*at, end)),
+        }
+    }
+    out.iter().rev().for_each(|&(from, to)| then.splice(from, to - from, &Content::default()));
+}
+
 /// Letters at `from` of one text and at `to` of another.
 struct Run {
     from: usize,
@@ -632,6 +772,20 @@ fn moved_runs(now: &Content, then: &Content) -> Option<Vec<Run>> {
         let last = &old[i + n - 1];
         runs.push(Run { from: old[i].0, to: new[j].0, len: last.0 + last.1.c.len_utf16() - old[i].0 });
         j += n;
+    }
+    // A paragraph that is somewhere else goes there with its tokens, or an entry
+    // of somebody who had moved it would put in new ones around nothing.
+    let around = |text: &[(usize, Glyph)], from: usize, len: usize| -> Option<(usize, usize)> {
+        let at = |place: usize| text.binary_search_by_key(&place, |g| g.0).ok();
+        let (open, close) = (at(from.checked_sub(1)?)?, at(from + len)?);
+        let whole = text[open].1.c == SENTINEL_OPEN && text[close].1.c == SENTINEL_CLOSE;
+        whole.then_some((open, close))
+    };
+    for r in &mut runs {
+        let (Some(a), Some(b)) = (around(&old, r.from, r.len), around(&new, r.to, r.len)) else { continue };
+        if old[a.0].1 == new[b.0].1 && old[a.1].1 == new[b.1].1 {
+            *r = Run { from: r.from - 1, to: r.to - 1, len: r.len + 2 };
+        }
     }
     runs.sort_by_key(|r| r.from);
     Some(runs)

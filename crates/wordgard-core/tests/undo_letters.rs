@@ -302,8 +302,13 @@ impl Room {
 
     /// Everybody hears of everything. What is not there then has to have a reason.
     fn settle(&mut self) {
-        for i in [0, 1, 2, 0, 1, 2] {
-            self.sync(i);
+        // Who hears of an undo may have to put a table right, which the others
+        // are to hear of then. That has to come to an end.
+        let mut rounds = 0;
+        while rounds < 2 || self.people.iter().any(|e| e.collab_version() < self.server.version()) {
+            (0..3).for_each(|i| self.sync(i));
+            rounds += 1;
+            assert!(rounds < 6, "there is no end to it");
         }
         let a = &self.people[0];
         for b in &self.people[1..] {

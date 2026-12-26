@@ -791,6 +791,28 @@ impl History {
         stack.iter().rev().take_while(|g| g.steps.is_empty()).map(|g| &g.of)
     }
 
+    /// The edit with step `n` if the next undos come to it.
+    pub fn edit_with(&self, n: u64) -> Option<&Edit> {
+        let mut edits = self.undo.iter().map(|g| &g.of);
+        edits.find(|of| of.iter().any(|r| (r.0..r.1).contains(&n)))
+    }
+
+    /// The edit with step `n` if it is on the undo stack with nothing left.
+    pub fn waits(&self, n: u64) -> Option<&Edit> {
+        let emptied = self.undo.iter().filter(|g| g.steps.is_empty());
+        emptied.map(|g| &g.of).find(|of| of.iter().any(|r| (r.0..r.1).contains(&n)))
+    }
+
+    /// Whether the next undo would take `of`.
+    pub fn is_next(&self, of: &Edit) -> bool {
+        self.undo.last().is_some_and(|g| g.of == *of)
+    }
+
+    /// The edit `of` is made again, and the page is not the same without it.
+    pub fn stands_again(&mut self, of: &Edit) {
+        self.settled.retain(|e| e != of);
+    }
+
     /// Forget the entries of which nothing is left.
     pub fn forget_emptied(&mut self) {
         self.undo.retain(|g| !g.steps.is_empty());
@@ -1640,8 +1662,13 @@ fn less_moved(moved: &mut Vec<Moved>, cs: &ChangeSet, other: &ChangeSet, gone: &
 /// it from a token of that block. What the group no longer does goes on top of
 /// `over`.
 fn even_out(entries: &mut Vec<Entry>, over: &mut Over, replay: Replay) {
-    let of_moves = odd_in_moves(entries);
-    if !of_moves.is_empty() {
+    // Leaving out one token can leave another without its partner, in the next
+    // move of the same text.
+    loop {
+        let of_moves = odd_in_moves(entries);
+        if of_moves.is_empty() {
+            break;
+        }
         leave_out(entries, of_moves, Vec::new(), over, replay);
     }
     let texts = entries.iter().filter_map(|e| text_change(&e.step));
@@ -1732,7 +1759,12 @@ fn leave_out(entries: &mut Vec<Entry>, cuts: Cuts, mut leaving: Vec<usize>, over
     // From what an entry used to leave to what it leaves now.
     let mut rest: Vec<Step> = Vec::new();
     let mut evened = Vec::with_capacity(entries.len());
-    for (mut entry, (not_inserted, mut not_deleted)) in std::mem::take(entries).into_iter().zip(cuts) {
+    // Of the text that the group moves, what is not there to be taken any more.
+    let mut gone = Units::new();
+    for (mut entry, (mut not_inserted, mut not_deleted)) in std::mem::take(entries).into_iter().zip(cuts) {
+        if text_change(&entry.step).is_some_and(inserts) {
+            not_inserted = union(not_inserted, places(&entry.moved, &gone));
+        }
         let mut own = None;
         match &entry.step {
             Step::Replace(cs) => {
@@ -1765,6 +1797,15 @@ fn leave_out(entries: &mut Vec<Entry>, cuts: Cuts, mut leaving: Vec<usize>, over
                 continue;
             }
             _ => {}
+        }
+        if !entry.moved.is_empty() {
+            let mut step = entry.step.clone();
+            for left in &rest {
+                if let (Step::Replace(cs), Step::Replace(left)) = (&step, left) {
+                    less_moved(&mut entry.moved, cs, left, &mut gone);
+                }
+                step = step.map(left, false).pop().unwrap_or(step);
+            }
         }
         let (below, steps) = rebase_list_over_single(&rest, &entry.step, true);
         rest = own.into_iter().chain(below).collect();

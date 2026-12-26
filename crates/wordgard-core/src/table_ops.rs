@@ -39,9 +39,10 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::block::attr;
 use crate::change::push_span;
+use crate::past::Content;
 
 /// One cell of a [`TableGrid`]. Positions are flat doc positions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TableCell {
     /// Grid row and column of the cell's top-left slot.
     pub row: usize,
@@ -464,6 +465,60 @@ impl Editor {
             at = end;
         }
         None
+    }
+
+    /// Whether every slot of every table around or in `[from, to)` would have a
+    /// cell, and just one, with `then` in its place.
+    pub(super) fn keeps_grids(&self, from: usize, to: usize, then: &Content) -> bool {
+        let start = self.tables_enclosing(from).last().copied().unwrap_or(from);
+        let mut end = to;
+        for open in self.tables_enclosing(to) {
+            end = end.max(self.close_of(open).map_or(end, |close| close + 1));
+        }
+        let parts = [&self.content(start, from), then, &self.content(to, end)];
+        // Of each block that is open its kind, and the rows and cells of a table.
+        let mut open: Vec<(BlockKind, Vec<TableRow>, Vec<TableCell>)> = Vec::new();
+        for part in parts {
+            let mut blocks = part.blocks.iter();
+            for unit in &part.text {
+                match char::from_u32(*unit as u32) {
+                    Some(SENTINEL_OPEN) => {
+                        let Some((_, block)) = blocks.next() else { return false };
+                        let span = |key: &str| {
+                            let span = block.attrs.get(key).and_then(|v| v.parse::<usize>().ok());
+                            span.unwrap_or(1).max(1)
+                        };
+                        let row = block.kind == ROW && open.last().is_some_and(|t| t.0 == TABLE);
+                        let cell = block.kind == CELL && open.len() > 1 && open[open.len() - 1].0 == ROW;
+                        if let Some((TABLE, rows, _)) = open.last_mut().filter(|_| row) {
+                            rows.push(TableRow { open: 0, close: 0, cells: Vec::new() });
+                        }
+                        let table = if cell { open.iter_mut().rev().nth(1) } else { None };
+                        if let Some((TABLE, rows, cells)) = table {
+                            let Some(row) = rows.last_mut() else { return false };
+                            row.cells.push(cells.len());
+                            cells.push(TableCell {
+                                declared: (span(attr::ROWSPAN), span(attr::COLSPAN)),
+                                ..TableCell::default()
+                            });
+                        }
+                        open.push((block.kind, Vec::new(), Vec::new()));
+                    }
+                    Some(SENTINEL_CLOSE) => {
+                        let Some((kind, rows, mut cells)) = open.pop() else { return false };
+                        if kind != TABLE {
+                            continue;
+                        }
+                        let holes = holes(&lay_out(&rows, &mut cells));
+                        if holes > 0 || cells.iter().any(|c| (c.rowspan, c.colspan) != c.declared) {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 
     /// Parse the table whose TABLE token opens at `open`.

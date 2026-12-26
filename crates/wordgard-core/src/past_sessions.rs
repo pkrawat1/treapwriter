@@ -186,6 +186,11 @@ impl Own for Told {
     fn settled(&self, id: u64) -> bool {
         self.settled.iter().any(|r| (r.0..r.1).contains(&id))
     }
+
+    fn waits(&self, id: u64) -> Option<&[(u64, u64)]> {
+        let of = self.settled.iter().find(|r| (r.0..r.1).contains(&id));
+        of.filter(|r| r.0 % 2 == 0).map(std::slice::from_ref)
+    }
 }
 
 /// One press or batch: whose, of this client with 0, what it takes back or makes
@@ -267,6 +272,12 @@ proptest! {
                     };
                     let old = Content { text: vec![u16::from(b'a') + n as u16; del], ..Content::default() };
                     past.record(own.numbers.len() as u64, at, old, new, what);
+                    match what {
+                        // What the change before took, as when cells are merged.
+                        What::Text if n > 0 => past.puts(&char::from(b'a' + n as u8 - 1).to_string().repeat(new)),
+                        What::Blocks => past.widens(),
+                        _ => {}
+                    }
                     len = len - del + new;
                 } else if m.by != 0 {
                     past.passed();
@@ -284,17 +295,23 @@ proptest! {
             }
             // They compare.
             let mut looked = Looked::default();
+            past.cells += 1;
             for role in roles.iter().rev().take(12) {
                 past.same_edits(role, &own, &mut looked);
+                past.same_edits_as(role, &own, Whose::NoMatter, &mut looked);
+                past.same_edits_as(role, &own, Whose::Ours, &mut Looked::default());
                 past.taken(role, &own, (len / 3, len / 2));
             }
             // One that is not made yet.
             if let Some(&last) = edits[0].last() {
                 for role in [Role::Undo, Role::Redo] {
                     let of = Steps { sent: false, ranges: vec![last], done: Vec::new() };
-                    past.same_edits(&Arc::new(role(of)), &own, &mut looked);
+                    let role = Arc::new(role(of));
+                    past.same_edits(&role, &own, &mut looked);
+                    past.same_edits_as(&role, &own, Whose::NoMatter, &mut looked);
                 }
             }
+            past.cells -= 1;
         }
         KEPT_HERE.with(|k| k.set(KEPT));
     }

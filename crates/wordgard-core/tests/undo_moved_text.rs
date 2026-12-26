@@ -426,8 +426,13 @@ fn looks_stay(acts: &[Act]) {
             Act::Sync(who) => sync(&mut people[*who], &mut server),
         }
     }
-    for i in [0, 1, 2, 0, 1, 2] {
-        sync(&mut people[i], &mut server);
+    // Who hears of an undo may have to put a table right, which the others are to
+    // hear of then. That has to come to an end.
+    let mut rounds = 0;
+    while rounds < 2 || people.iter().any(|e| e.collab_version() < server.version()) {
+        people.iter_mut().for_each(|e| sync(e, &mut server));
+        rounds += 1;
+        assert!(rounds < 6, "there is no end to it");
     }
     for e in &people {
         assert_eq!(page(e), page(&people[0]));
