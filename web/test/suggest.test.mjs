@@ -922,7 +922,7 @@ for (const { name, WgEditor } of backends) {
     const s = suggested();
     const zip = irToDocx(documentIR(s.index, { suggestions: 'keep' }), { authorName: (id) => `Person <${id}>` });
     const xml = new TextDecoder().decode(zip).match(/<w:body>.*<\/w:body>/s)[0];
-    const rev = 'w:id="\\d+" w:author="Person &lt;1&gt;" w:date="1970-01-01T00:00:01Z"';
+    const rev = 'w:id="\\d+" w:author="Person &lt;1&gt;" w:date="[^"]+" w16du:dateUtc="1970-01-01T00:00:01Z" wg:sug="t\\d+"';
     assert.match(xml, new RegExp(`<w:del ${rev}><w:r><w:delText xml:space="preserve">world</w:delText></w:r></w:del><w:ins ${rev}><w:r><w:t xml:space="preserve">you</w:t></w:r></w:ins>`));
     // The merge and the new paragraph are on the paragraph mark before them.
     assert.match(xml, new RegExp(`<w:p><w:pPr><w:rPr><w:del ${rev}/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">hello </w:t>`));

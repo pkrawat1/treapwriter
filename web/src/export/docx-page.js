@@ -433,6 +433,8 @@ export function pageWriter(value) {
   for (const full of [true, false]) {
     try {
       const page = JSON.parse(value);
+      // It can have the names of authors only (dom/file-authors.js).
+      if (!page.parts && page.names) return null;
       if (full && !page.full) continue;
       return checked(page, full ? page.full : null);
     } catch (err) {

@@ -24,10 +24,10 @@ export const COMMENT_PARTS = [
 
 const REFERENCE = '<w:rPr><w:rStyle w:val="CommentReference"/></w:rPr>';
 
-const utc = (time) => new Date(time).toISOString().replace(/\.\d+Z$/, 'Z');
+export const utc = (time) => new Date(time).toISOString().replace(/\.\d+Z$/, 'Z');
 
 // Word writes the time on the author's clock and still ends it in a Z.
-const onTheClock = (time) => utc(time - new Date(time).getTimezoneOffset() * 60000);
+export const onTheClock = (time) => utc(time - new Date(time).getTimezoneOffset() * 60000);
 
 const initials = (name) => name.split(/\s+/).map((word) => [...word][0] ?? '').join('').slice(0, 9).toUpperCase();
 

@@ -22,9 +22,9 @@ import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { directionOf } from '../text-direction.js';
 import { newSuggestionId } from '../dom/suggest.js';
 import { textFormat } from '../dom/format-changes.js';
-import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
+import { WAS_ON_TEXT, WAS_ON_BLOCK, blockAttrValid, markWas } from '../format-attrs.js';
 import { commentIds, MAX_IDS } from '../dom/comments-core.js';
-import { importedAuthor } from '../colors.js';
+import { importedAuthor, isImported } from '../colors.js';
 import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA, INLINE_CODE } from './docx.js';
 import { numberText, shownNumber, isPlainBullet } from '../list-numbering.js';
 import { readPage } from './docx-page.js';
@@ -408,7 +408,7 @@ function pairFields(node, out, open = []) {
 }
 
 class Importer {
-  constructor(doc, { styles, numbering, rels, notes, own, byMac, authorId, comments }) {
+  constructor(doc, { styles, numbering, rels, notes, own, byMac, onTheClock, authorId, comments }) {
     this.styles = styles;
     this.numbering = numbering;
     // Counts the lists as they were before the changes to them.
@@ -418,6 +418,8 @@ class Importer {
     // Written by our own exporter: what it put on a run, someone chose.
     this.own = own;
     this.byMac = byMac;
+    // Written by Word, whose times are those of its author's clock.
+    this.onTheClock = onTheClock;
     this.skipped = new Map();
     this.pictures = [];
     // The blocks made of an equation.
@@ -427,12 +429,17 @@ class Importer {
     this.textWidth = this._textWidth(doc);
     this.authorId = authorId;
     this.now = Date.now();
-    // The change just read, while nothing unchanged has followed it.
-    this.change = null;
+    // The names of the authors that are nobody here, by id.
+    this.names = {};
+    // The id of each change just read by who made it and when, while nothing
+    // unchanged has followed. Two people can take turns in one word.
+    this.change = new Map();
     // Whether the text just read was in capitals that are lost.
     this.capped = false;
+    // The ids for the suggestions the file names.
+    this.named = new Map();
     // The same for a change of format, of text and of paragraphs.
-    this.formatted = { text: null, block: null };
+    this.formatted = { text: new Map(), block: new Map() };
     // The move whose text is being read, and each move's id by its name.
     this.move = null;
     this.moves = new Map();
@@ -476,21 +483,34 @@ class Importer {
   // The author id for the name on a change.
   _author(name) {
     const numbered = this.own ? /^Author (\d{1,9})$/.exec(name) : null;
-    return numbered ? Number(numbered[1]) : this.authorId?.(name) ?? importedAuthor(name || 'Author');
+    const id = numbered ? Number(numbered[1]) : this.authorId?.(name) ?? importedAuthor(name || 'Author');
+    if (isImported(id)) this.names[id] = name || 'Author';
+    return id;
   }
 
   // Who made the tracked change `el` and when, as a suggestion ends.
   _by(el, author = this._author(el.attrs.author ?? '')) {
-    const when = Date.parse(el.attrs.date ?? '');
+    const { date, dateUtc } = el.attrs;
+    const when = Date.parse(dateUtc ?? (this.onTheClock ? date?.replace(/Z$/, '') : date) ?? '');
     return `${author}:${Math.max(0, Number.isNaN(when) ? this.now : when).toString(36)}`;
   }
 
+  // The id for the suggestion our export named on `el`, or undefined. It is a
+  // new one, as the file can go into a document that has that suggestion.
+  _named(el, by) {
+    if (!el.attrs.sug) return undefined;
+    const key = `${el.attrs.sug}:${by}`;
+    if (!this.named.has(key)) this.named.set(key, newSuggestionId());
+    return this.named.get(key);
+  }
+
   // The suggestion that a change of format `by` someone is, `of` being
-  // 'text' or 'block'. One command can change both.
-  _formatSuggestion(by, of) {
+  // 'text' or 'block'. One command can change both. `known` is its id where the
+  // file names it.
+  _formatSuggestion(by, of, known) {
     const { text, block } = this.formatted;
-    const id = [this.formatted[of], text, block].find((c) => c?.by === by)?.id ?? newSuggestionId();
-    this.formatted[of] = { by, id };
+    const id = known ?? text.get(by) ?? block.get(by) ?? newSuggestionId();
+    this.formatted[of].set(by, id);
     return `${id}:${by}`;
   }
 
@@ -501,14 +521,15 @@ class Importer {
   _suggestion(el) {
     const op = CHANGES[el.name];
     const author = this._author(el.attrs.author ?? '');
-    if (this.within[op]?.includes(author)) return null;
     const by = this._by(el, author);
-    let id = this.change?.by === by ? this.change.id : newSuggestionId();
+    const named = this._named(el, by);
+    if (this.within[op]?.some((x) => (named ? x.id === named : x.author === author))) return null;
+    let id = named ?? this.change.get(by) ?? newSuggestionId();
     if (this.move !== null && el.name.startsWith('move')) {
       id = this.moves.get(this.move) ?? id;
       this.moves.set(this.move, id);
     }
-    this.change = { by, id };
+    this.change.set(by, id);
     return `${id}:${by}`;
   }
 
@@ -614,8 +635,8 @@ class Importer {
       this.fields = [];
       this.paired = pairFields(el, new Set());
       this.typed = [];
-      this.change = null;
-      this.formatted = { text: null, block: null };
+      this.change.clear();
+      this.formatted = { text: new Map(), block: new Map() };
       // What the text left open does not go on in here.
       this.open.clear();
       this.waiting.clear();
@@ -654,7 +675,11 @@ class Importer {
 
   _put(block, flow) {
     if (flow.next && !block.table) block.sug = { ...flow.next, ...block.sug };
-    flow.next = null;
+    // What is suggested about the break above a table that comes in or would
+    // go is about the paragraph below it, which is where it would close up.
+    const { split, join } = (block.table && flow.next) || {};
+    const { ins, del } = block.table?.sug ?? {};
+    flow.next = (split && ins) || (join && del) ? { ...(split && ins && { split }), ...(join && del && { join }) } : null;
     if (flow.sectioned && this.section) {
       block.section = this.section;
       this.section = 0;
@@ -686,7 +711,7 @@ class Importer {
     }
     Object.assign(this, { fields, paired });
     this.typed = [];
-    this.change = null;
+    this.change.clear();
   }
 
   // A section ends with the paragraph that has its properties.
@@ -793,7 +818,7 @@ class Importer {
     const { styleId, isText } = look;
     const change = child(pPr, 'pPrChange');
     const was = this.wasNumbering && this._look(change ? child(change, 'pPr') : pPr, this.wasNumbering);
-    let value = change ? this._formatSuggestion(this._by(change), 'block') : null;
+    let value = change ? this._formatSuggestion(this._by(change), 'block', this._named(change, this._by(change))) : null;
     const at = {
       // The look of a heading is the editor's, but its capitals are missed.
       base: isText ? look.style.run : { caps: look.style.run.caps, smallCaps: look.style.run.smallCaps },
@@ -806,6 +831,7 @@ class Importer {
     };
     this.capped = false;
     this._inline(p, at);
+    at.parts = this._changedPictures(at.parts);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
     // A paragraph that is hidden with its mark takes no line in Word either.
     if (at.parts.length === 1 && !at.parts[0].inlines.length && this._runProps(child(pPr, 'rPr'), at.base).hidden) return;
@@ -816,17 +842,21 @@ class Importer {
     } else this.typed = [];
     const { kind, list, attrs } = this._shape(look);
 
+    for (const x of at.parts) if (x.inlines) x.inlines = foldLinks(x.inlines);
     if (at.parts.length > 1) for (const x of at.parts) if (x.inlines) trimBreaks(x.inlines);
     let parts = at.parts.filter((x, i) => !x.inlines || at.parts.length === 1 || hasText(x.inlines) || (i === 0 && list));
     let first = true;
     const made = [];
     // The box of an item that became a formula stands in front of it.
     const boxed = parts.length === 2 && parts[1].formula !== undefined && isBoxOnly(parts[0].inlines);
-    const boxes = boxed || parts.length === 1 ? this._changedBox(parts[0].inlines) : null;
+    // A line whose box stays is not one that came in, whatever its text is.
+    const [run] = parts[0]?.inlines ?? [];
+    const stays = this.own && /^[\u2610\u2611] /.test(run?.text ?? '') && !run.attrs?.ins;
+    const boxes = boxed || parts.length === 1 ? this._changedBox(parts[0].inlines, flow.next, child(pPr, 'rPr')) : null;
     if (boxed && boxes) parts = parts.slice(1);
     const alone = parts.length === 1 ? parts[0] : null;
-    value ??= boxes && this._formatSuggestion(boxes.by, 'block');
-    if (!value) this.formatted.block = null;
+    value ??= boxes && this._formatSuggestion(boxes.by, 'block', boxes.id);
+    if (!value) this.formatted.block.clear();
     else if (!alone) this.skip('changes');
     for (const part of parts) {
       if (!part.inlines) {
@@ -879,7 +909,7 @@ class Importer {
       this._put(block, flow);
       made.push(block);
     }
-    this._paragraphMark(child(pPr, 'rPr'), made, flow);
+    this._paragraphMark(child(pPr, 'rPr'), made, flow, stays);
     // An empty line that only a picture or an equation went into was there
     // before it. As when one is put in here, the line stays below, suggested
     // to go.
@@ -894,6 +924,23 @@ class Importer {
     if (!flow.next) this._textBoxes(flow);
   }
 
+  // `parts` with a picture that was struck for the same one with another size,
+  // text or link as one picture that someone suggested changing, which is how
+  // our export writes that.
+  _changedPictures(parts) {
+    const out = [];
+    for (const part of parts) {
+      const was = out.at(-1);
+      const value = part.picture?.part && part.sug?.ins;
+      if (value && !part.sug.del && was.picture?.part === part.picture.part && was.sug?.del === value && !was.sug.ins) {
+        part.picture.was = { picture: was.picture, value };
+        this.pictures.splice(this.pictures.indexOf(was.picture), 1);
+        out[out.length - 1] = { ...part, sug: undefined };
+      } else out.push(part);
+    }
+    return out;
+  }
+
   // What the block of a picture or a formula was, `shape` being that of its
   // paragraph then. A formula can have been other text, with a box in front.
   _formerAtom(shape, { picture }, aligned, boxes, change) {
@@ -906,17 +953,30 @@ class Importer {
 
   // Our export writes a box that a suggestion ticked, added or removed as
   // tracked text. Takes the one that goes out of `inlines` and returns
-  // { before, by }, the text before and whose suggestion it was.
-  _changedBox(inlines) {
+  // { before, by, id }, the text before and whose suggestion it was. One that came
+  // in or would go with its line says nothing of its own: `broke` is what is
+  // suggested about the break above, and `rPr` has what is about the one below.
+  _changedBox(inlines, broke, rPr) {
     if (!this.own || !inlines?.length) return null;
     const at = (run, op) => (run?.attrs?.[op] && /^[\u2610\u2611] /.test(run.text) ? run.attrs[op] : null);
     const gone = at(inlines[0], 'del');
     const box = gone && inlines.shift();
     const came = at(inlines[0], 'ins');
     if (!gone && !came) return null;
+    const by = (value) => value.split(':').slice(1).join(':');
+    const op = gone ? 'del' : 'ins';
+    const value = gone ?? came;
+    const mark = this._changeIn(rPr, op);
+    if (!(gone && came) && [broke?.[gone ? 'join' : 'split'], mark && `:${this._by(mark)}`].some((v) => v && by(v) === by(value))) {
+      const { [op]: _, ...attrs } = (box || inlines[0]).attrs;
+      const run = box || inlines.shift();
+      if (run.text.length > 2) inlines.unshift({ ...run, text: run.text.slice(2) });
+      inlines.unshift({ text: run.text.slice(0, 2), marks: 0 });
+      return null;
+    }
     if (gone && box.text.length > 2) inlines.unshift({ ...box, text: box.text.slice(2) });
     const before = [{ text: gone ? box.text.slice(0, 2) : '', marks: 0 }, ...(came ? [{ ...inlines[0], text: inlines[0].text.slice(2) }, ...inlines.slice(1)] : inlines)];
-    return { before, by: (gone ?? came).split(':').slice(1).join(':') };
+    return { before, by: by(value), id: value.split(':')[0] };
   }
 
   // Whether nothing but its block says what is suggested about `b`.
@@ -956,16 +1016,21 @@ class Importer {
   // the next block, except where the whole paragraph came in with it. A
   // block that came in brings one break, so where the break above it is new
   // as well, this one is the next block's after all.
-  _paragraphMark(rPr, made, flow) {
+  _paragraphMark(rPr, made, flow, stays) {
     const [ins, del] = ['ins', 'del'].map((op) => {
       const el = this._changeIn(rPr, op);
       return el ? this._suggestion(el) : null;
     });
-    if (!ins && !del) this.change = null;
+    if (!ins && !del) this.change.clear();
     flow.next = null;
-    const all = (op) => made.every((b) => (this._isAtom(b) ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
+    const all = (op) => !(stays && op === 'ins') && made.every((b) => (this._isAtom(b) ? b.sug?.[op] : b.inlines.every((r) => r.attrs?.[op])));
     if (ins) {
-      if (all('ins') && !made[0]?.sug?.split) for (const b of made) b.sug = { ins, ...b.sug };
+      // One that came in with the breaks on both sides of it has one of them
+      // as its own.
+      const [first] = made;
+      const below = first?.sug?.split;
+      if (this._isAtom(first) && first.sug?.ins && first.sug.split === first.sug.ins) delete first.sug.split;
+      if (all('ins') && !below) for (const b of made) b.sug = { ins, ...b.sug };
       else {
         flow.next = { split: ins };
         if (all('ins')) for (const b of made.slice(1)) b.sug = { split: ins, ...b.sug };
@@ -974,7 +1039,10 @@ class Importer {
     if (!del) return;
     const last = made.at(-1);
     if (this._isAtom(last)) {
-      if (ins) flow.next = { ...flow.next, join: del };
+      // As above, where the breaks on both sides of it would go.
+      const { join, ...rest } = last.sug ?? {};
+      if (join && join === rest.del) last.sug = rest;
+      if (join || !rest.del) flow.next = { ...flow.next, join: del };
       return;
     }
     if (last && all('del') && FORMULA.test(blockText(last))) last.sug = { ...last.sug, del };
@@ -1051,7 +1119,7 @@ class Importer {
     if (!rows.length) return;
     const fits = spanRoom();
     const outer = this.within;
-    const { sug, rowSug } = this._rowChanges(rows);
+    const { sug, rowSug } = this._rowChanges(rows, flow.next);
     this._inside(sug);
     const ofTable = this.within;
     const cellSug = this._columnChanges(rows);
@@ -1093,7 +1161,7 @@ class Importer {
     });
     for (const span of above) if (span) closeSpan(span);
     this.within = outer;
-    this.change = null;
+    this.change.clear();
 
     if (mostlyHoles(grid)) {
       this.skip('holedTables');
@@ -1114,7 +1182,7 @@ class Importer {
     const by = change ? this._by(change) : '';
     const ofOwn = sug?.ins?.split(':')[1] === by.split(':')[0];
     if (change && !ofOwn && had !== (table.headerrow === true)) {
-      const value = this._formatSuggestion(by, 'block');
+      const value = this._formatSuggestion(by, 'block', this._named(change, by));
       table.sug = { ...table.sug, 'was-headerrow': had ? `${value}:true` : value };
     }
     if (rowSug.some(Boolean)) table.rowSug = rowSug;
@@ -1124,19 +1192,19 @@ class Importer {
   // From here on in the document is inside what `sug` adds or removes.
   _inside(sug) {
     const within = { ...this.within };
-    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), Number(value.split(':')[1])];
+    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), { id: value.split(':')[0], author: Number(value.split(':')[1]) }];
     this.within = within;
   }
 
   // Word tracks a table row by row: { sug, rowSug }, the suggestions about
   // the table, which are those that one person made about every row, and those
-  // about each row.
-  _rowChanges(rows) {
+  // about each row. `broke` is what is suggested about the break above.
+  _rowChanges(rows, broke) {
     let sug = null;
     const rowSug = rows.map(() => null);
     for (const op of ['ins', 'del']) {
       const changed = rows.map((tr) => this._changeIn(child(tr, 'trPr'), op));
-      this.change = null;
+      if (!broke?.[op === 'ins' ? 'split' : 'join']) this.change.clear();
       if (changed.every(Boolean) && new Set(changed.map((el) => el.attrs.author)).size === 1) {
         const value = this._suggestion(changed[0]);
         if (value) sug = { ...sug, [op]: value };
@@ -1145,11 +1213,11 @@ class Importer {
       changed.forEach((el, r) => {
         const value = el ? this._suggestion(el) : null;
         // Rows apart from each other are suggestions apart.
-        if (!el) this.change = null;
+        if (!el) this.change.clear();
         if (value) rowSug[r] = { ...rowSug[r], [op]: value };
       });
     }
-    this.change = null;
+    this.change.clear();
     return { sug, rowSug };
   }
 
@@ -1178,12 +1246,12 @@ class Importer {
       const firsts = [];
       for (const x of marked) for (let k = 0; k < x.cs; k++) firsts[x.c + k] ??= x;
       const stays = new Set(cells.filter((x) => x.cs === 1 && !x[op] && !this._changeIn(child(x.tr, 'trPr'), 'ins')).map((x) => x.c));
-      this.change = null;
+      this.change.clear();
       for (let c = 0; c < firsts.length; c++) {
         const first = firsts[c];
         const value = first && !stays.has(c) ? this._suggestion({ name: op, attrs: first[op].attrs }) : null;
         if (value) whole.set(c, value);
-        else this.change = null;
+        else this.change.clear();
       }
       let left = 0;
       for (const x of marked) {
@@ -1193,7 +1261,7 @@ class Importer {
       }
       if (left) this.skip('changes', left);
     }
-    this.change = null;
+    this.change.clear();
     return out;
   }
 
@@ -1252,7 +1320,7 @@ class Importer {
   _run(r, at) {
     const rPr = child(r, 'rPr');
     const change = child(rPr, 'rPrChange');
-    const was = change && { by: this._by(change), props: this._runProps(child(change, 'rPr'), at.base), kept: false };
+    const was = change && { by: this._by(change), id: this._named(change, this._by(change)), props: this._runProps(child(change, 'rPr'), at.base), kept: false };
     this._runContent(r, { ...at, was }, this._runProps(rPr, at.base));
     if (was && !was.kept) this.skip('changes');
   }
@@ -1374,7 +1442,7 @@ class Importer {
     const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
     if (simplified) this.skip('equations');
     for (const formula of formulas) at.parts.push({ formula, align, sug });
-    if (!sug) this.change = null;
+    if (!sug) this.change.clear();
   }
 
   // Text as it was typed. In a symbol font that can be glyphs of its own.
@@ -1429,8 +1497,8 @@ class Importer {
     const { marks, attrs } = this._format(props, link);
     const records = at.was ? this._textFormats(marks, attrs, at, link) : null;
     const all = cleanInlineAttrs({ ...attrs, ...at.sug, ...records }, true);
-    if (!at.sug) this.change = null;
-    if (!records) this.formatted.text = null;
+    if (!at.sug) this.change.clear();
+    if (!records) this.formatted.text.clear();
     // Capitals that were typed are capitals here too.
     const capped = Boolean(props.caps || props.smallCaps) && text !== text.toUpperCase();
     if (capped && !this.capped) this.skip('caps');
@@ -1463,7 +1531,7 @@ class Importer {
     const changed = WAS_ON_TEXT.map((key) => [key, textFormat(key, former.marks, former.attrs), textFormat(key, marks, attrs)]).filter(([, a, b]) => a !== b);
     if (!changed.length) return null;
     was.kept = true;
-    const value = this._formatSuggestion(was.by, 'text');
+    const value = this._formatSuggestion(was.by, 'text', was.id);
     return Object.fromEntries(changed.map(([key, a]) => [`was-${key}`, a === null ? value : `${value}:${a}`]));
   }
 
@@ -1539,7 +1607,7 @@ class Importer {
       const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)), link };
       this.pictures.push(picture);
       at.parts.push({ picture, sug: at.sug });
-      if (!at.sug) this.change = null;
+      if (!at.sug) this.change.clear();
     }
   }
 }
@@ -1766,12 +1834,80 @@ async function loadPictures(zip, pictures, uploadImage) {
       failed++;
       continue;
     }
-    picture.image = { src, alt: picture.alt };
-    // A width only where the author resized the picture.
-    if (picture.width >= 1 && Math.abs(picture.width - got.info.w) > 1) picture.image.width = picture.width;
-    if (picture.link) picture.image.link = picture.link;
+    const imageOf = ({ alt, width, link }) => ({
+      src,
+      alt,
+      // A width only where the author resized the picture.
+      ...(width >= 1 && Math.abs(width - got.info.w) > 1 && { width }),
+      ...(link && { link }),
+    });
+    picture.image = imageOf(picture);
+    if (picture.was) picture.was.image = imageOf(picture.was.picture);
   }
   return failed;
+}
+
+// Says of the block `b` that the suggestion `value` changed its image, which
+// was `image`.
+function suggestImage(b, { image, value }) {
+  const was = `${value}:${image.width ?? ''}:${image.alt}`;
+  if ((image.width !== b.image.width || image.alt !== b.image.alt) && blockAttrValid('was-image', was)) b.sug = { ...b.sug, 'was-image': was };
+  if (image.link !== b.image.link) b.image.wasLink = image.link ? `${value}:${image.link}` : value;
+}
+
+// Whether two runs look the same but for their link. The new words say nothing
+// of another format the same person suggested for the old ones.
+const sameButLink = (a, b) => {
+  const rest = ({ marks, attrs: { link, ins, del, comment, ...attrs } }) => [marks, ...Object.entries(attrs).filter(([key]) => !markWas(key)).sort(([x], [y]) => (x < y ? -1 : 1)).flat()].join('\0');
+  return rest(a) === rest(b);
+};
+
+// `inlines` with words that were struck for the same ones with another link as
+// one suggestion about their link. Our export writes that as a word twice, for
+// Word tracks no address.
+function foldLinks(inlines) {
+  const only = (run, op) => (run?.attrs?.[op] && !run.attrs[op === 'ins' ? 'del' : 'ins'] ? run.attrs[op] : null);
+  const out = [];
+  for (let i = 0; i < inlines.length;) {
+    const value = only(inlines[i], 'del');
+    let mid = i;
+    while (value && only(inlines[mid], 'del') === value) mid++;
+    let end = mid;
+    while (value && only(inlines[end], 'ins') === value) end++;
+    const folded = end > mid ? relinked(inlines.slice(i, mid), inlines.slice(mid, end), value) : null;
+    if (folded) for (const run of folded) pushInline(out, run.text, run.marks, run.attrs);
+    else out.push(...inlines.slice(i, (end = Math.max(end, i + 1))));
+    i = end;
+  }
+  return out;
+}
+
+// The runs `added` with the links they had as `struck`, or null where more
+// than links is not the same.
+function relinked(struck, added, value) {
+  const textOf = (runs) => runs.map((r) => r.text).join('');
+  if (textOf(struck) !== textOf(added)) return null;
+  const out = [];
+  let [a, b] = [0, 0];
+  let [from, to] = [0, 0];
+  let changed = false;
+  while (a < struck.length) {
+    const [was, now] = [struck[a], added[b]];
+    if (!sameButLink(was, now)) return null;
+    const n = Math.min(was.text.length - from, now.text.length - to);
+    const { del, link: old, comment: _, ...attrs } = was.attrs;
+    for (const key of ['link', 'comment']) if (now.attrs[key]) attrs[key] = now.attrs[key];
+    if (old !== attrs.link) {
+      attrs['was-link'] = old ? `${value}:${old}` : value;
+      changed = true;
+    }
+    out.push({ text: now.text.slice(to, to + n), marks: now.marks, attrs });
+    from += n;
+    to += n;
+    if (from === was.text.length) [a, from] = [a + 1, 0];
+    if (to === now.text.length) [b, to] = [b + 1, 0];
+  }
+  return changed ? out : null;
 }
 
 // Puts the loaded pictures in place, or their alt text where there is none.
@@ -1781,7 +1917,10 @@ function placePictures(blocks) {
     const { picture } = b;
     if (!picture) continue;
     delete b.picture;
-    if (picture.image) b.image = picture.image;
+    if (picture.image) {
+      b.image = picture.image;
+      if (picture.was) suggestImage(b, picture.was);
+    }
     else if (picture.alt) b.inlines = [{ text: `[image: ${picture.alt}]`, marks: MARK_ITALIC }];
   }
 }
@@ -1825,11 +1964,11 @@ async function loadNotes(zip, rels) {
   return notes;
 }
 
-async function loadComments(zip, rels) {
+async function loadComments(zip, rels, onTheClock) {
   const parts = {};
   // Without the first there are none, and the others only add to it.
   for (const [name] of COMMENT_PARTS) parts[name] = await readPart(zip, targetOf(rels, name)).catch(() => null);
-  return readComments(parts, { onTheClock: /^Microsoft\b.*\bWord\b/.test(await writtenBy(zip)) });
+  return readComments(parts, { onTheClock });
 }
 
 async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
@@ -1850,9 +1989,10 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const meta = await readPart(zip, 'docProps/meta.xml').catch(() => null);
   const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');
 
-  const comments = wanted ? await loadComments(zip, rels) : null;
+  const onTheClock = /^Microsoft\b.*\bWord\b/.test(await writtenBy(zip));
+  const comments = wanted ? await loadComments(zip, rels, onTheClock) : null;
   const importer = new Importer(body, {
-    styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, authorId, comments: comments?.byId,
+    styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, onTheClock, authorId, comments: comments?.byId,
   });
   if (damaged.length) importer.skip('damaged', damaged.length);
   let blocks = importer.blocks(body, true);
@@ -1869,13 +2009,14 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
   // A letterhead has nothing but its header.
   if (page.kept && !blocks.length) blocks.push({ kind: PARAGRAPH, inlines: [] });
-  return { ir: isEmpty(blocks) && !page.kept ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept };
+  return { ir: isEmpty(blocks) && !page.kept ? [] : blocks, skipped: importer.skipped, comments: threads, page: page.value, kept: page.kept, names: importer.names };
 }
 
-// The bytes of a .docx to { ir, skipped, comments, page, kept }, `skipped` being
+// The bytes of a .docx to { ir, skipped, comments, page, kept, names }, `skipped` being
 // a Map from what was left out (a `docx.` phrase) to how often. `page` is what
 // to keep of the pages (docx-page.js), `kept` how many headers and footers
 // there are in it, and blocks that start a section have its number in it.
+// `names` are those of the authors made up here, by id.
 // `uploadImage(file)` returns a
 // promise of the address to show a picture from; without one, pictures go
 // into the document as data URLs. `authorId(name)` says whose id a tracked
