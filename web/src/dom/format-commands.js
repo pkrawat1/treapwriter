@@ -5,10 +5,10 @@
 // true when it changed the document; the view keeps the selection.
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, CODE, isListKind } from './model.js';
-import { insertText, selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
+import { insertText, onlyAtoms, selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
 import { formatting, setBlockFormat, setMark, setTextFormat } from './format-changes.js';
 import { MARK_CODE } from '../canvas/layout.js';
-import { TASK, indentOf, linkExtent, trailingUrl, uniformAttr } from './format.js';
+import { TASK, indentOf, linkExtent, trailingUrl, valueIn } from './format.js';
 import { directionOf, ownDirection } from '../text-direction.js';
 
 export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
@@ -127,7 +127,7 @@ export function clearInline(ctx, from, to) {
 
 export function setMarkAttrIn(ctx, from, to, key, value) {
   if (from > to) [from, to] = [to, from];
-  if (from === to) return false;
+  if (from === to || onlyAtoms(ctx.index, from, to)) return false;
   setTextFormat(ctx, from, to, key, value);
   return true;
 }
@@ -165,6 +165,10 @@ export function autolinkAt(ctx, pos) {
 
 // What the toolbar shows for a selection: the focus block's kind and block
 // attributes, and each valued mark's value when the whole selection has one.
+// `mixed` has the names of what differs within the selection, so that a control
+// shows no value rather than one that holds for a part, and `outdents` says
+// whether any selected block has an indent to lose. `text` is false when only
+// images and formulas are selected.
 // `ranges` are the view's selectionRanges(), by default the one of `sel`.
 export function formatState(index, editor, sel, stickyAttrs = null, ranges = null) {
   const from = Math.min(sel.anchor, sel.head);
@@ -174,28 +178,43 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
   // A focus that only touches its block is outside what block commands
   // change, so the block above speaks for the selection.
   if (leaf && !ranges[0].whole && sel.head === leaf.start && from < leaf.start) leaf = index.prevLeaf(leaf) ?? leaf;
+  const alignOf = (r) => r.attrs.align ?? (blockDirection(r, index) === 'rtl' ? 'right' : 'left');
   const state = {
     kind: leaf ? leaf.kind : PARAGRAPH,
-    align: leaf?.attrs.align ?? (leaf && blockDirection(leaf, index) === 'rtl' ? 'right' : 'left'),
+    align: leaf ? alignOf(leaf) : 'left',
     indent: leaf ? indentOf(leaf.attrs) : 0,
     checked: leaf?.attrs.checked === 'true',
     lang: leaf?.attrs.lang ?? null,
     link: null,
+    mixed: new Set(),
+    outdents: Boolean(leaf && indentOf(leaf.attrs)),
+    text: true,
   };
   // A select-all over a huge document is not worth a full scan per
   // selection change; the pickers then show no current value.
   const span = from === to ? 0 : index.editor.blockAt(to) - index.editor.blockAt(from);
   const pieces = [];
+  const blocks = [];
   if (from === to) {
     if (leaf) pieces.push([leaf, from - leaf.start, from - leaf.start]);
   } else if (span <= MAX_SCAN_BLOCKS) {
     for (const range of ranges) {
-      for (const r of index.leavesIn(range.from, range.to)) {
+      const leaves = index.leavesIn(range.from, range.to);
+      for (const r of leaves) {
         const a = Math.max(range.from, r.start) - r.start;
         const b = Math.min(range.to, r.start + r.len) - r.start;
         if (b > a && !r.atom) pieces.push([r, a, b]);
       }
+      blocks.push(...(range.whole ? leaves : index.blocksIn(range.from, range.to, leaves)));
     }
+    const differ = (of, all) => all.some((r) => of(r) !== of(all[0]));
+    if (differ((r) => r.kind, blocks.filter((r) => !r.atom))) state.mixed.add('kind');
+    if (differ(alignOf, blocks)) state.mixed.add('align');
+    state.outdents = blocks.some((r) => indentOf(r.attrs) > 0);
+    state.text = blocks.some((r) => !r.atom);
+  } else {
+    for (const what of ['kind', 'align', ...STYLE_KEYS]) state.mixed.add(what);
+    state.outdents = true;
   }
   for (const key of STYLE_KEYS) {
     if (from === to && stickyAttrs) {
@@ -204,9 +223,13 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
     }
     let value;
     for (const [r, a, b] of pieces) {
-      const v = uniformAttr(r.text, r.spans, a, b, key);
+      const v = valueIn(r.text, r.spans, a, b, key);
       if (value === undefined) value = v;
-      else if (value !== v) value = null;
+      if (v === undefined || value !== v) {
+        state.mixed.add(key);
+        value = null;
+        break;
+      }
     }
     state[key] = value ?? null;
   }

@@ -719,6 +719,11 @@ export function setKind(ctx, from, to, kind) {
   return { anchor: from, head: to };
 }
 
+// Whether [from, to) has no text but that of images and formulas, which shows
+// no format. A command that gave it one would leave an undo step in which
+// nothing is seen to change.
+export const onlyAtoms = (index, from, to) => Boolean(index.leafAt(from)?.atom) && index.leavesIn(from, to).every((r) => r.atom);
+
 // Images and formulas show no format of text, so they have no say here.
 export function marksAllOn(index, from, to, bit) {
   if (from >= to) return false;
@@ -768,7 +773,7 @@ export function marksInRanges(index, ranges) {
 
 export function toggleMarkRange(ctx, from, to, bit) {
   if (from > to) [from, to] = [to, from];
-  if (from === to) return null;
+  if (from === to || onlyAtoms(ctx.index, from, to)) return null;
   setMark(ctx, from, to, bit, !marksAllOn(ctx.index, from, to, bit));
   return { anchor: from, head: to };
 }
