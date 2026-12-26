@@ -363,6 +363,16 @@ impl WgEditor {
         self.inner.end_undo_group();
     }
 
+    /// Let typing go on from the text at [from, to), which the last undo
+    /// entry put in, so that what is typed at `to` within the time given to
+    /// `setUndoCoalesceMs` is undone with it. For a selection replaced in an
+    /// undo group of the caller's.
+    #[wasm_bindgen(js_name = startTypingRun)]
+    pub fn start_typing_run(&mut self, from: u32, to: u32, author: AuthorId, time_ms: f64) {
+        self.inner
+            .start_typing_run(from as usize, to as usize, author, time_ms);
+    }
+
     /// Merge consecutive adjacent typing (or deleting) by one author into
     /// one undo entry while each `applyEdit` follows the last within `ms`
     /// (by its `timeMs`). 0, the default, keeps one entry per call.

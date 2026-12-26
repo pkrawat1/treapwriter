@@ -89,3 +89,19 @@ test('a peer typing over the local typing run ends it', () => {
   a.undo();
   assert.equal(a.textContent(0, a.len()), 'helloaXc');
 });
+
+test('startTypingRun lets typing join the undo group before it', () => {
+  for (const told of [false, true]) {
+    const e = new WgEditor();
+    e.load('abc', 1);
+    e.setUndoCoalesceMs(500);
+    e.beginUndoGroup();
+    e.applyEdit(1, 4, '', 1, 0);
+    e.applyEdit(1, 1, 'x', 1, 0);
+    e.endUndoGroup();
+    if (told) e.startTypingRun(1, 2, 1, 0);
+    typeAt(e, 2, 'yz', 80, 80);
+    e.undo();
+    assert.equal(e.text(1, e.len() - 1), told ? 'abc' : 'x');
+  }
+});
