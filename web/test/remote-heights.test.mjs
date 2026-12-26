@@ -160,7 +160,8 @@ function splitByTable() {
 
 // The outermost block whose text holds `ch`: the parent in the core, and in
 // the mock the CELL it draws rather than its phantom paragraph.
-const owner = (e, ch) => e.blocks(0, e.blockCount()).findIndex((b) => b.text.includes(ch));
+// Tables and rows hold the text of their cells too.
+const owner = (e, ch) => e.blocks(0, e.blockCount()).findIndex((b) => b.kind !== 11 && b.kind !== 12 && b.text.includes(ch));
 
 test('a keystroke in text after a table relayouts the block holding it, remote or local', () => {
   const [local, peer] = splitByTable();

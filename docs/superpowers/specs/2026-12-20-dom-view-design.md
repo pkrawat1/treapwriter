@@ -127,6 +127,13 @@ same measured heights, each correction set off the other. That block also
 decides which blocks the window holds, since the heights above it are mostly
 estimates. It stays put when an edit takes the document past the limit in
 either direction, and when the editor is hidden and shown again.
+
+An edit scrolls to the caret at once, and what comes later can still push the
+caret out of sight: a picture or a font that loads, a bar of the page that
+grows, a smaller window, a peer's text, a smooth scroll the edit came into. The
+view keeps where the caret was (`_caretSeen`) and brings it back when it was in
+sight and something other than the reader's scrolling took it out
+(`_followCaret`). A caret still in sight moves nothing.
 A line with no letter of its own (a new line, a number, a dash) is drawn in
 the direction of the line before it in the same container, pictures passed
 over, where `dir="auto"` alone would start every new line of an Arabic or
@@ -297,6 +304,15 @@ Word has subscript on Ctrl+= and superscript on Ctrl+Shift+=. Those enlarge
 the page in every browser, which readers with weak eyes need, so the editor
 leaves them alone as Google Docs does and has Docs' Mod+, and Mod+. instead. A
 host that wants Word's can bind `Mod-=` and `Mod-Shift-+` in its `keymap`.
+
+Alt+F10 goes from the text to a toolbar, as in CKEditor 5. Google Docs has no
+bar over a table, and in Word F10 leads to the ribbon with the table's tabs
+among the rest, so neither has a key to copy for one. The first press goes to
+what is closest to the caret: the bar of a picture, then of a link, then of a
+table, and only where there is none to the toolbar above the document. Each
+further press goes on to the next. The arrow keys walk the buttons and Escape
+returns to the same caret or the same cells. A bar tells a screen reader its
+key through `aria-keyshortcuts`.
 
 A linked picture has its link as a mark on all of its text, as linked words do.
 Peers that do not draw such a link yet keep it.

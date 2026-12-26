@@ -7,6 +7,7 @@
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
 import { linkable, overRanges } from './commands.js';
+import { addBar, NEAR } from './bars.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { activeBy } from './tree.js';
@@ -61,6 +62,7 @@ export class LinkUi {
         this.view?.focus();
       }
     });
+    this.chip.addEventListener('keydown', (e) => this._onChipKey(e));
     // Clicking back into the document abandons the form, as in Docs. Going to
     // another window, to copy the address there, does not.
     this.form.addEventListener('focusout', (e) => {
@@ -87,7 +89,8 @@ export class LinkUi {
     view.root.addEventListener('focusout', ({ relatedTarget: to }) => {
       if (to && this.mode === 'chip' && !this.el.contains(to)) this.close();
     }, { signal });
-    this._remove = view.use({
+    const removeBar = addBar(view, this.chip, NEAR.link, () => this._focusChip());
+    const remove = view.use({
       name: 'link-ui',
       // Alt+Enter follows a link in Google Docs.
       keymap: { 'Mod-k': () => this.open(), 'Alt-Enter': () => this._follow(), Escape: () => this._hideChip() },
@@ -102,6 +105,10 @@ export class LinkUi {
         this.view = null;
       },
     });
+    this._remove = () => {
+      removeBar();
+      remove();
+    };
   }
 
   detach() {
@@ -218,6 +225,26 @@ export class LinkUi {
     const held = this.el.contains(activeBy(this.el));
     this.close();
     if (held) this.view.focus();
+  }
+
+  _chipControls() {
+    return [this.chipLink, ...this.editButtons].filter((c) => !c.hidden && (c !== this.chipLink || c.href));
+  }
+
+  _focusChip() {
+    const first = this.mode === 'chip' ? this._chipControls()[0] : null;
+    first?.focus({ preventScroll: true });
+    return Boolean(first);
+  }
+
+  _onChipKey(e) {
+    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (e.key === 'Escape') this.view?.focus();
+    else if (by) {
+      const list = this._chipControls();
+      list[(list.indexOf(e.target) + by + list.length) % list.length]?.focus();
+    } else return;
+    e.preventDefault();
   }
 
   _hideChip() {

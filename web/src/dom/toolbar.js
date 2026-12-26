@@ -10,6 +10,7 @@ import { formatState } from './format-commands.js';
 import {
   setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
 } from './formatting.js';
+import { addBar, NEAR } from './bars.js';
 import { isMac } from './keymap.js';
 import { keepPlaced, placeBy } from './place.js';
 import { TEXT_COLORS, HIGHLIGHT_COLORS, SIZES } from './palettes.js';
@@ -121,16 +122,19 @@ export class FormatToolbar {
   attach(view) {
     this.detach();
     this.view = view;
-    // Tab belongs to the document, so the toolbar is reached the way
-    // CKEditor 5 does it.
-    this._remove = view.use({
+    // Tab belongs to the document.
+    const removeBar = addBar(view, this.host, NEAR.toolbar, () => this.focus());
+    const remove = view.use({
       name: 'format-toolbar',
-      keymap: { 'Alt-F10': () => this.focus() },
       readOnlyChanged: () => this.update(),
       destroy: () => {
         this.view = null;
       },
     });
+    this._remove = () => {
+      removeBar();
+      remove();
+    };
     this.update();
   }
 
@@ -173,8 +177,9 @@ export class FormatToolbar {
   }
 
   focus() {
-    this._controls()[0]?.focus();
-    return true;
+    const first = this._controls()[0];
+    first?.focus();
+    return Boolean(first);
   }
 
   _controls() {

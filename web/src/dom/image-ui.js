@@ -14,6 +14,7 @@ import { safeAlt, safeImageUrl } from '../clipboard-ir.js';
 import { IMAGE_ACCEPT, imageAddress } from '../clipboard-transfer.js';
 import { normalizeUserUrl } from './format.js';
 import { setImageFormat } from './format-changes.js';
+import { addBar, NEAR } from './bars.js';
 import { addHook } from './view-hooks.js';
 import { keepPlaced, placeBy, putOver } from './place.js';
 import { Toast } from './toast.js';
@@ -85,9 +86,8 @@ class ImageUi {
     this._sizes = new ResizeObserver(() => this._place());
     this._sizes.observe(root);
 
-    const keys = view.use({ name: 'image-ui-keys', keymap: { 'Alt-F10': () => this._focusPopover() } }, { priority: 'high' });
     this._undo = [
-      keys,
+      addBar(view, this.pop, NEAR.image, () => this._focusPopover()),
       addHook(view, 'onSelectionChange', () => this.update()),
       addHook(view, 'onRender', () => this.update()),
       // A group of its own, last: in a narrow window it goes to the overflow
