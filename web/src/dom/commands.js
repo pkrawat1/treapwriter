@@ -724,6 +724,10 @@ export function setKind(ctx, from, to, kind) {
 // nothing is seen to change.
 export const onlyAtoms = (index, from, to) => Boolean(index.leafAt(from)?.atom) && index.leavesIn(from, to).every((r) => r.atom);
 
+// Whether [from, to) has something that shows a link: text or a picture.
+export const linkable = (index, from, to) => index.leavesIn(from, to).some(showsLink);
+export const showsLink = (row) => !row.atom || row.atom.type === 'image';
+
 // Images and formulas show no format of text, so they have no say here.
 export function marksAllOn(index, from, to, bit) {
   if (from >= to) return false;

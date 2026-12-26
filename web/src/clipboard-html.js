@@ -209,7 +209,9 @@ function imageHtml(image) {
   const upload = src ? null : uploadAddress(image.src);
   if (!src && !upload) return '';
   const w = typeof image.width === 'number' && image.width >= 1 ? ` width="${Math.round(image.width)}"` : '';
-  return `<img ${src ? 'src' : UPLOAD_ATTR}="${escapeAttr(src ?? upload)}" alt="${escapeAttr(safeAlt(image.alt))}"${w}>`;
+  const img = `<img ${src ? 'src' : UPLOAD_ATTR}="${escapeAttr(src ?? upload)}" alt="${escapeAttr(safeAlt(image.alt))}"${w}>`;
+  const href = safeLink(image.link, true);
+  return href ? `<a href="${escapeAttr(href)}">${img}</a>` : img;
 }
 
 function listTag(kind) {

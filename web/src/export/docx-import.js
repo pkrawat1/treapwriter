@@ -1538,6 +1538,8 @@ class Importer {
       return;
     }
     const doc = descendants(el, 'docPr')[0] ?? descendants(el, 'cNvPr')[0];
+    const click = descendants(el, 'hlinkClick').find((x) => !boxes.some((box) => descendants(box, 'hlinkClick').includes(x)));
+    const link = (click && this._linkOf(click)) ?? at.link;
     const shape = descendants(el, 'shape')[0];
     const alt = doc?.attrs.descr ?? shape?.attrs.alt ?? '';
     const extent = pics.length === 1 ? descendants(el, 'extent')[0] : null;
@@ -1548,7 +1550,7 @@ class Importer {
       const rel = this.rels.get(pic.attrs.embed ?? pic.attrs.id);
       const linked = !rel || rel.external;
       if (linked) this.skip('linked');
-      const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)) };
+      const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)), link };
       this.pictures.push(picture);
       at.parts.push({ picture, sug: at.sug });
       if (!at.sug) this.change = null;
@@ -1781,6 +1783,7 @@ async function loadPictures(zip, pictures, uploadImage) {
     picture.image = { src, alt: picture.alt };
     // A width only where the author resized the picture.
     if (picture.width >= 1 && Math.abs(picture.width - got.info.w) > 1) picture.image.width = picture.width;
+    if (picture.link) picture.image.link = picture.link;
   }
   return failed;
 }

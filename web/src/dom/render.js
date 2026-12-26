@@ -9,7 +9,7 @@ import { directionOf, ownDirection } from '../text-direction.js';
 import { ListNumbering } from '../list-numbering.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import {
-  MARK_STRIKE, MARK_SUB, MARK_SUP, safeHref, runStyles, indentOf, alignOf, safeLang,
+  MARK_STRIKE, MARK_SUB, MARK_SUP, safeHref, runStyles, indentOf, alignOf, safeLang, atomLink,
 } from './format.js';
 import { columnPercents, spanWidth } from './table-grid.js';
 import { commentIds } from './comments-core.js';
@@ -69,9 +69,22 @@ function wrapMarks(doc, node, marks, attrs, before, leaf) {
   return suggestedRun(doc, node, marks, attrs, before, leaf);
 }
 
+// A value that fails safeHref still renders as a link-styled element with no
+// href.
+function linkEl(doc, link) {
+  const a = doc.createElement('a');
+  const href = safeHref(link);
+  if (href) {
+    a.href = href;
+    a.rel = 'noopener noreferrer nofollow';
+  } else {
+    a.className = 'wg-link-inert';
+  }
+  return a;
+}
+
 // Consecutive runs with the same link share one <a>, so a link reads as
-// one element however many formats it crosses. A value that fails
-// safeHref still renders as a link-styled element with no href.
+// one element however many formats it crosses.
 function appendRuns(doc, host, runs, leaf) {
   let a = null;
   let aLink = null;
@@ -88,15 +101,8 @@ function appendRuns(doc, host, runs, leaf) {
       continue;
     }
     if (!a || aLink !== link) {
-      a = doc.createElement('a');
+      a = linkEl(doc, link);
       aLink = link;
-      const href = safeHref(link);
-      if (href) {
-        a.href = href;
-        a.rel = 'noopener noreferrer nofollow';
-      } else {
-        a.className = 'wg-link-inert';
-      }
       host.appendChild(a);
     }
     a.appendChild(node);
@@ -224,6 +230,8 @@ export function fillLeaf(el, row, view) {
     el.appendChild(host);
   }
   if (row.atom) {
+    const link = atomLink(row);
+    if (link) host = host.appendChild(linkEl(doc, link));
     host.appendChild(view.atoms.toDOM(row, view));
   } else {
     appendRuns(doc, host, runsFromSpans(row.text, row.spans), el);

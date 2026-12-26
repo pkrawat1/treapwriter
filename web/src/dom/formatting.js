@@ -227,8 +227,9 @@ export function linkClick(view, e) {
   const a = e.target?.closest?.('a[href]');
   if (!a || !view.root.contains(a)) return false;
   e.preventDefault();
-  // The click that ends a drag over the link's text selects it.
-  if (!mod && !selectionBy(view.root).isCollapsed) return true;
+  // The click that ends a drag over the link's text selects it. Any click on
+  // a picture does.
+  if (!mod && !selectionBy(view.root).isCollapsed && !a.querySelector('[data-wg-atom]')) return true;
   const href = safeHref(a.getAttribute('href'));
   if (href) view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
   return true;

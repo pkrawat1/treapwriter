@@ -450,7 +450,7 @@ class Walker {
     this.out.push(b);
   }
 
-  pushImage(src, alt, width, attrs, sug) {
+  pushImage(src, alt, width, link, attrs, sug) {
     if (this.cur && !this.cur.inlines.length) {
       if (this.cur.sug) sug = { ...this.cur.sug, ...sug };
       this.cur = null;
@@ -459,6 +459,7 @@ class Walker {
     this.flush();
     const image = { src, alt: safeAlt(alt) };
     if (width) image.width = width;
+    if (link) image.link = link;
     const block = { kind: PARAGRAPH, inlines: [], image };
     // A foreign page's indent is its layout, not the author's.
     if (this.foreign && attrs?.align === 'left') attrs = { ...attrs, align: undefined };
@@ -868,7 +869,7 @@ class Walker {
     }
     // Text after the image opens a new block of the paragraph's kind
     // through ctx, so the image always ends up a paragraph of its own.
-    this.pushImage(src, alt, w, ctx.blockAttrs, ctx.blockSug);
+    this.pushImage(src, alt, w, ctx.attrs?.link, ctx.blockAttrs, ctx.blockSug);
   }
 
   list(node, tag, ctx) {

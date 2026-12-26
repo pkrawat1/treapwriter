@@ -8,7 +8,7 @@
 //            which is how plain text pastes into a list or code block.
 //   Inline = { text, marks, attrs? }   attrs: link, color, highlight, font, size
 //            A host's own attributes (`x-...`) go in either `attrs` too.
-//   image  = { src, alt, width? }      an image paragraph, inlines empty
+//   image  = { src, alt, width?, link? }  an image paragraph, inlines empty
 //   table  = { rows: Cell[][], colwidths?, headerrow?, dir?, attrs? } on a
 //            kind TABLE block; headerrow is true or absent, dir 'rtl' where
 //            the first column is the rightmost, attrs the host's own

@@ -8,7 +8,7 @@ import sys
 import zlib
 
 from harness import test, eq, run, MOD
-from test_clipboard import PASTE, MAKE_FILE, PIXEL
+from test_clipboard import PASTE, COPY, MAKE_FILE, PIXEL
 from test_collab import open_collab, place, texts as texts_of, wait_converged
 from test_composition import cdp, comp, commit, composing
 
@@ -1153,6 +1153,69 @@ def a_picture_and_a_formula_in_a_longer_selection_are_shaded_like_the_text(ed):
     ed.select(*ls[2])
     eq(ed.js("document.querySelectorAll('.wg-math.wg-atom-selected').length"), 1)
     eq(drawn('.wg-math') == plain[1], True, 'and so has a formula')
+
+
+LINK = "document.querySelector('.wg-link-pop')"
+LINKED = "[...document.querySelectorAll('#editor a > img')].map((i) => i.parentNode.getAttribute('href'))"
+
+
+@test
+def a_selected_picture_takes_changes_follows_and_loses_a_link(ed):
+    load(ed, 'one', image(), 'two')
+    ed.js('window.opened = []; window.open = (...a) => { opened.push(a[0]); }; 0')
+    picked = {'anchor': ed.leaf('![pic]')['start'], 'head': ed.leaf('![pic]')['start'] + len(image())}
+    pick(ed)
+    eq(ed.js("wg.formatBar.buttons.link.disabled"), False)
+    ed.press('Mod+k')
+    ed.type('example.com/a')
+    ed.press('Enter')
+    eq(ed.js(LINKED), ['https://example.com/a'])
+    eq(ed.sel(), picked)
+    eq(ed.js("wg.formatBar.buttons.link.getAttribute('aria-pressed')"), 'true')
+    eq(ed.js(f"{LINK}.hidden || {LINK}.querySelector('.wg-link-open').textContent"), 'https://example.com/a', 'the chip shows it')
+    a, b = box(ed, '.wg-link-pop'), box(ed, '.wg-image-tools')
+    assert a[1] >= b[1] + b[3] or b[1] >= a[1] + a[3], f'the chip is beside the picture\'s controls: {a}, {b}'
+    ed.press('Alt+Enter')
+    ed.page.mouse.move(*middle(ed, '#editor img'))
+    ed.page.keyboard.down(MOD)
+    ed.page.mouse.click(*middle(ed, '#editor img'))
+    ed.page.keyboard.up(MOD)
+    eq(ed.js('opened'), ['https://example.com/a'] * 2)
+    ed.page.click('[data-cmd="link"]')
+    ed.press('Mod+a')
+    ed.type('example.com/b')
+    ed.press('Enter')
+    eq(ed.js(LINKED), ['https://example.com/b'])
+    ed.page.click('.wg-image-widths [data-width="25"]')
+    eq(ed.js(LINKED), ['https://example.com/b'], 'a new width keeps it')
+    ed.page.click('.wg-link-remove')
+    eq(ed.js(LINKED), [])
+    ed.press('Mod+z')
+    eq(ed.js(LINKED), ['https://example.com/b'], 'one undo')
+    ed.js('wg.view.setReadOnly(true); opened.length = 0')
+    ed.page.mouse.click(*middle(ed, '#editor img'))
+    eq(ed.js('opened'), ['https://example.com/b'], 'a reader follows it with a click')
+
+
+@test
+def a_linked_picture_is_copied_pasted_and_dragged_with_its_link(ed):
+    load(ed, 'one', image(), 'two')
+    pick(ed)
+    ed.press('Mod+k')
+    ed.type('https://example.com/a')
+    ed.press('Enter')
+    html = ed.js(COPY)['html']
+    assert '<a href="https://example.com/a"><img' in html, html[:300]
+    end = ed.leaf('two')['start'] + 3
+    ed.select(end, end)
+    ed.js(PASTE, {'html': html})
+    eq(ed.js(LINKED), ['https://example.com/a'] * 2)
+    ed.press('Mod+z')
+    drag(ed, middle(ed, '#editor img'), text_point(ed, 'one', 0))
+    eq([t[:5] for t in ed.texts()], ['![pic', 'one', 'two'])
+    eq(ed.js(LINKED), ['https://example.com/a'])
+    ed.js(PASTE, {'html': '<p>x <a href="https://site.test/"><img src="https://site.test/a.png" alt="far"></a> y</p>'})
+    assert 'https://site.test/' in ed.js(LINKED), 'from a page'
 
 
 @test

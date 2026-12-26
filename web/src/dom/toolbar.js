@@ -319,7 +319,7 @@ export class FormatToolbar {
       add(id, ['sub', 'sup', 'code'].includes(id) ? 'script' : 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
       this.buttons[id].dataset.bit = String(bit);
     }
-    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.text });
+    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.links });
     this._colorItem('color', 'toolbar.color', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
     this._colorItem('highlight', 'toolbar.highlight', ICONS.highlight, HIGHLIGHT_COLORS, 'toolbar.highlightNone');
     for (const [align, key, shortcut] of ALIGNS) {

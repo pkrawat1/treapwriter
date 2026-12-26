@@ -6,7 +6,7 @@ import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
 import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, activeMarksIn, setKind, overRanges, exitCode } from '../src/dom/commands.js';
 import {
-  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState,
+  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState, linkAt,
 } from '../src/dom/format-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
@@ -404,6 +404,25 @@ for (const { name, WgEditor } of backends) {
     setMarkAttrIn(s.sug(), s.at(0), s.end(3), 'color', null);
     over(0, 3, BOLD);
     assert.deepEqual(s.doc(), before, 'the second press takes it off');
+  });
+
+  test(`${name}: a link suggested on a picture can be taken and turned down`, () => {
+    const s = setup(WgEditor, 'one\n![cat](https://a.example/c.png)\ntwo');
+    const before = s.doc();
+    const link = (href) => setMarkAttrIn(s.sug(), s.at(1), s.end(1), 'link', href);
+    const shown = () => linkAt(s.index, s.at(1))?.href ?? null;
+    link('https://x.example/');
+    assert.deepEqual(say(s), ['Format: link to https://x.example/']);
+    assert.equal(shown(), 'https://x.example/');
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual(s.doc(), before);
+    link('https://x.example/');
+    assert.ok(acceptSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual([say(s), shown()], [[], 'https://x.example/']);
+    link(null);
+    assert.equal(shown(), null);
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual([say(s), shown()], [[], 'https://x.example/']);
   });
 
   // A document with a suggestion of each kind, some of them over the same text.
