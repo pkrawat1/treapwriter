@@ -130,5 +130,21 @@ def pasting_without_the_format_does_so_however_late_the_paste_comes(ed):
         eq(ed.js("document.querySelector('#editor ol strong')?.textContent"), 'bold')
 
 
+@test
+def what_is_typed_while_a_picture_is_read_goes_after_it(ed):
+    begin(ed)
+    ed.js(SLOW)
+    do(ed, "T.select('gamma', 5, 5)")
+    paste_file(ed)
+    ed.type('xy')
+    ed.js('T.read()')
+    ed.page.wait_for_function("document.querySelectorAll('#editor img').length === 2")
+    settle(ed)
+    ed.type('z')
+    texts = ed.texts()
+    at = next(i for i, t in enumerate(texts) if t.startswith('alpha'))
+    eq([t[:20] for t in (texts[at], texts[at + 1][:2], texts[at + 2])], ['alpha beta gamma', '![', 'xyz delta'])
+
+
 if __name__ == '__main__':
     run()

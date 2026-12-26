@@ -1124,9 +1124,10 @@ export class DomView {
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there. The
-  // edit is told whether they have. It goes in where it was asked for, after
-  // what was typed there since. Who has selected something else meanwhile, or
-  // put the caret elsewhere, keeps that: the next key is for there.
+  // edit is told whether they have. It goes in where it was asked for, before
+  // what was typed there since, as it would have without the wait. Who has
+  // selected something else meanwhile, or put the caret elsewhere, keeps that:
+  // the next key is for there.
   _forLater() {
     const was = activeBy(this.root);
     this.getSelection();
@@ -1135,7 +1136,7 @@ export class DomView {
     return (edit) => {
       this.getSelection();
       const { from, to } = this._range();
-      const at = this.editor.mapPositions([asked.from, asked.to], seq);
+      const at = this.editor.mapPositions([asked.from, asked.to], seq, -1);
       const moved = at && (at[0] !== from || at[1] !== to) ? { ...this.sel, cells: this.cells.active, seq: this.editor.changeSeq() } : null;
       const away = !this.hasFocus() && activeBy(this.root) !== was;
       this._leftAlone = away || Boolean(moved);
