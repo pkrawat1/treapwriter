@@ -5,11 +5,15 @@
 // resolved) lives in a CommentStore outside the document and syncs as its
 // own small op stream.
 import { fetchRows } from './model.js';
+import { t } from './phrases.js';
 import { withUndoGroup } from '../undo-group.js';
 import { markAttrValid } from '../format-attrs.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
 
 export const COMMENT_KEY = 'comment';
+// The core refuses a longer list, and so does every client that reads one: a
+// ninth id would hide the other eight from them. So this can only go up once
+// no older client is left.
 export const MAX_IDS = 8;
 export const TEXT_MAX = 4000;
 const NAME_MAX = 80;
@@ -26,12 +30,11 @@ export function commentIds(value) {
   return typeof value === 'string' && markAttrValid(COMMENT_KEY, value) ? value.split(' ') : [];
 }
 
+// `value` with `id` added, or as it is when it has no room.
 export function withId(value, id) {
   const ids = commentIds(value);
-  if (ids.includes(id)) return ids.join(' ');
-  // A run holds at most MAX_IDS threads; the oldest drops off the list
-  // rather than the new comment being refused.
-  return [...ids, id].slice(-MAX_IDS).join(' ');
+  if (ids.includes(id) || ids.length >= MAX_IDS) return value;
+  return [...ids, id].join(' ');
 }
 
 export function withoutId(value, id) {
@@ -310,19 +313,29 @@ function blockSpan(editor, from, to) {
   return [editor.blockAt(Math.min(from, len)), Math.min(end, count)];
 }
 
-// Leaf rows with text, for blocks [first, last), skipping containers and atoms.
+// Leaf rows with text, for blocks [first, last), skipping containers. A picture
+// or a formula is text too, to the document.
 function* leafRows(editor, first, last, chunk = 256) {
   const count = editor.blockCount();
   for (let i = Math.max(0, first); i < Math.min(last, count); i += chunk) {
     for (const row of fetchRows(editor, i, Math.min(i + chunk, last, count))) {
-      if (row.leaf && !row.atom && row.len > 0) yield row;
+      if (row.leaf && row.len > 0) yield row;
     }
   }
 }
 
+// What a card says an atom is, for its quote.
+const atomName = ({ type, alt, src }, text) => (type === 'image' ? alt || t('image.label') : type === 'math' ? src : text);
+
 // Each stretch of a leaf that carries one value of mark `key` (null for
-// none): its absolute range, its text and where that starts in the leaf.
+// none): its absolute range, its text and where that starts in the leaf. An
+// atom is one stretch, whatever a peer marked of its text.
 function* valueRuns(row, key) {
+  if (row.atom) {
+    const value = row.spans[0]?.[3]?.[key] ?? null;
+    yield { from: row.start, to: row.start + row.len, value, text: atomName(row.atom, row.text), off: 0 };
+    return;
+  }
   let pos = 0;
   let cur = null;
   for (const sp of row.spans) {
@@ -452,7 +465,7 @@ export class AnchorIndex {
           if (!row.leaf) continue;
           region[0] = Math.min(region[0], row.start);
           to = Math.max(to, row.start + row.len);
-          if (row.atom || !row.len) continue;
+          if (!row.len) continue;
           for (const run of valueRuns(row, this.key)) {
             if (run.value === null) continue;
             const len = Math.min(run.to - run.from, RUN_TEXT_MAX);
@@ -537,9 +550,10 @@ export function rewriteComments(ctx, from, to, fn) {
   let open = null;
   for (const row of leafRows(editor, ...blockSpan(editor, from, to))) {
     for (const run of valueRuns(row, COMMENT_KEY)) {
-      const a = Math.max(from, run.from);
-      const b = Math.min(to, run.to);
+      let a = Math.max(from, run.from);
+      let b = Math.min(to, run.to);
       if (b <= a) continue;
+      if (row.atom) [a, b] = [run.from, run.to];
       const next = fn(run.value);
       if (next === run.value) {
         open = null;
@@ -558,7 +572,19 @@ export function rewriteComments(ctx, from, to, fn) {
   return true;
 }
 
+// Puts comment `id` on what of [from, to) has room for one more. False when
+// nothing has.
 export const addAnchor = (ctx, from, to, id) => rewriteComments(ctx, from, to, (v) => withId(v, id));
+
+// Whether addAnchor would find a place in [from, to).
+export function roomFor(editor, from, to) {
+  for (const row of leafRows(editor, ...blockSpan(editor, from, to))) {
+    for (const run of valueRuns(row, COMMENT_KEY)) {
+      if (Math.min(to, run.to) > Math.max(from, run.from) && commentIds(run.value).length < MAX_IDS) return true;
+    }
+  }
+  return false;
+}
 
 // Drops `id` from every run that carries it, wherever the runs are. `anchor`
 // is where they are, when the caller has an index that knows.
@@ -579,7 +605,7 @@ function rangesNow(was, ours, map) {
 
 // Where a comment that is new since `was` took the place of one of `ours`.
 // That happens only when its author had not seen ours; who had would have
-// added to it.
+// added to it. `full` says that ours cannot go back there.
 export function takenOver(index, was, ours, map) {
   const fresh = index.runs.filter((run) => index.ids(run.value).some((id) => !was.has(id)));
   if (!fresh.length) return [];
@@ -587,12 +613,11 @@ export function takenOver(index, was, ours, map) {
   const ranges = rangesNow(was, ours, map);
   for (const run of fresh) {
     const ids = index.ids(run.value);
-    // A full run drops its oldest one, and would drop another for this.
-    if (ids.length >= MAX_IDS) continue;
+    const full = ids.length >= MAX_IDS;
     for (const { id, from, to } of ranges) {
       const a = Math.max(from, run.from);
       const b = Math.min(to, run.to);
-      if (a < b && !ids.includes(id)) out.push({ id, from: a, to: b });
+      if (a < b && !ids.includes(id)) out.push({ id, from: a, to: b, full });
     }
   }
   return out;

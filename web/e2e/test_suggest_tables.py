@@ -371,4 +371,79 @@ def two_people_suggest_and_answer_at_once(ed):
     assert ends[0] in (before, [marked[0], ['', ''], marked[2]]), ends[0]
 
 
+def collab(p):
+    p.goto(f'{BASE}/dom-collab.html?latency=50')
+    p.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    p.wait_for_function('wgc.converged()', timeout=10000)
+
+
+CARDS = """(who) => [...wgc.clients.get(who).suggestions.list()].map((s) => [s.ins, s.del, s.added, s.removed])"""
+
+
+@test(backends=['wasm'])
+def a_row_a_peer_wrote_in_outlives_the_table_as_suggested_text(ed):
+    p = ed.page
+    collab(p)
+    p.evaluate("""() => {
+      const c = wgc.clients.get('alice'), v = c.view;
+      v.focus();
+      v.setSelection(v.leaves[0].start + v.leaves[0].len);
+      v.insertTable(2, 2);
+      const { cells } = c.editor.tableAt(v.getSelection().head);
+      c.editor.applyEdit(cells[0].pos, cells[0].pos, 'corner', c.author, Date.now(), -1);
+      v.refresh();
+      c.onLocalChange();
+    }""")
+    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'corner')")
+    p.evaluate("""async () => {
+      const { tableActions } = await import('/src/dom/table-actions.js');
+      window.act = (who, id) => {
+        const v = wgc.clients.get(who).view;
+        v.setSelection(v.leaves.find((r) => r.text === 'corner').start);
+        tableActions(v).find((a) => a.id === id).run();
+      };
+      wgc.setOffline('bob', true);
+      const v = wgc.clients.get('bob').view;
+      v.setMode('suggest');
+      act('bob', 'row-below');
+      v.focus();
+    }""")
+    p.keyboard.type('mine')
+    eq(p.evaluate(CARDS, 'bob'), [['mine', '', ['row'], []]])
+    p.evaluate("act('alice', 'delete-table'); wgc.setOffline('bob', false)")
+    p.wait_for_function("wgc.converged() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'mine')")
+    for who in ('alice', 'bob'):
+        eq(p.evaluate(CARDS, who), [['mine', '', [], []]], who)
+
+
+@test(backends=['wasm'])
+def a_peer_sees_what_a_word_file_suggests_about_rows(ed):
+    p = ed.page
+    collab(p)
+    p.evaluate("""async () => {
+      const io = await import('/src/export/doc-io.js');
+      const { docxToIR } = await import('/src/export/docx-import.js');
+      const { zipStore } = await import('/src/export/zip.js');
+      const by = (tag, who) => `<w:${tag} w:id="1" w:author="${who}" w:date="2026-01-01T00:00:00Z"/>`;
+      const said = (tag, who, text) => by(tag, who).replace('/>', '>') + `<w:r><w:t>${text}</w:t></w:r></w:${tag}>`;
+      const line = (inner) => `<w:p>${inner}</w:p>`;
+      const tr = (inner, sug = '') => `<w:tr><w:trPr>${sug}</w:trPr><w:tc>${inner}</w:tc></w:tr>`;
+      const words = (text) => line(`<w:r><w:t>${text}</w:t></w:r>`);
+      const nested = `<w:tbl>${tr(words('kept'))}${tr(words('struck'), by('del', 'Bo'))}</w:tbl>${line('')}`;
+      const data = `<w:document xmlns:w="w"><w:body><w:tbl>${tr(nested)}${tr(line(said('ins', 'Ada', 'mine')), by('ins', 'Ada'))}</w:tbl>${words('end')}</w:body></w:document>`;
+      const { ir } = await docxToIR(zipStore([{ name: 'word/document.xml', data }]));
+      const c = wgc.clients.get('alice');
+      io.importIR(c.view, ir, { replace: true });
+      c.view.refresh();
+      c.onLocalChange();
+    }""")
+    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'mine')")
+    for who in ('alice', 'bob'):
+        eq(p.evaluate(CARDS, who), [['', 'struck', [], []], ['mine', '', ['row'], []]], who)
+    p.evaluate("wgc.clients.get('bob').suggestions.acceptAll()")
+    p.wait_for_function('wgc.converged()')
+    for who in ('alice', 'bob'):
+        eq(p.evaluate("(who) => wgc.clients.get(who).view.leaves.map((r) => r.text)", who), ['kept', 'mine', 'end'], who)
+
+
 run()

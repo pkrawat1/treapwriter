@@ -232,7 +232,12 @@ export function fillLeaf(el, row, view) {
   if (row.atom) {
     const link = atomLink(row);
     if (link) host = host.appendChild(linkEl(doc, link));
-    host.appendChild(view.atoms.toDOM(row, view));
+    const atom = host.appendChild(view.atoms.toDOM(row, view));
+    const ids = commentIds(row.spans[0]?.[3]?.comment);
+    if (ids.length) {
+      atom.classList.add('wg-comment');
+      atom.dataset.comment = ids.join(' ');
+    }
   } else {
     appendRuns(doc, host, runsFromSpans(row.text, row.spans), el);
     // An empty line, or one ending in a soft break, has no height of its

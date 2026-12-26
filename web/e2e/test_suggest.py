@@ -783,5 +783,28 @@ def text_another_author_suggested_is_mine_where_i_drag_it(ed):
     eq(runs(ed, 'hello'), before)
 
 
+@test
+def text_i_drag_while_suggesting_is_moved_in_a_word_file(ed):
+    word = """async () => {
+      const io = await import('/src/export/doc-io.js');
+      const { irToDocx } = await import('/src/export/docx.js');
+      const { docxToIR } = await import('/src/export/docx-import.js');
+      const ir = io.documentIR(wg.view.index, { suggestions: 'keep' });
+      const file = irToDocx(ir);
+      const back = await docxToIR(file);
+      const said = (blocks) => blocks.map((b) => [b.inlines.map((r) => [r.text, Object.keys(r.attrs ?? {})]), Object.keys(b.sug ?? {})]);
+      return { moved: new TextDecoder().decode(file).match(/<w:move(From|To)[ >]/g)?.length ?? 0, was: said(ir), is: said(back.ir) };
+    }"""
+    lines = ['one', 'two moves', 'three', 'four']
+    for source, target, n in ((('two', 4, 'two', 9), ('four', 2), 2), (('two', 0, 'three', 0), ('four', 0), 4), (('two', 4, 'three', 3), ('four', 2), 6)):
+        fresh(ed, *lines)
+        a, from_, b, to = source
+        ed.select(ed.leaf(a)['start'] + from_, ed.leaf(b)['start'] + to)
+        drag(ed, text_point(ed, a, from_ + 2), text_point(ed, *target))
+        got = ed.js(word)
+        eq(got['moved'], n, source)
+        eq(got['is'], got['was'], source)
+
+
 if __name__ == '__main__':
     run()

@@ -13,7 +13,7 @@
 import { addHook } from './view-hooks.js';
 import { t, pageLocale } from './phrases.js';
 import {
-  COMMENT_KEY, TEXT_MAX, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, takenOver, cutBack, newThreadId,
+  COMMENT_KEY, TEXT_MAX, MAX_IDS, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, roomFor, takenOver, cutBack, newThreadId,
 } from './comments-core.js';
 import { MarginCards, orderCards } from './margin-cards.js';
 import { scrollTableTo } from './wide-table.js';
@@ -45,7 +45,8 @@ function fmtTime(ms) {
 // Comment ids under leaf offset `off`: the character after it, or before it
 // at the end of a leaf, as typing there would see.
 function idsAtLeaf(leaf, off) {
-  if (!leaf || leaf.atom || !leaf.len) return [];
+  if (!leaf || !leaf.len) return [];
+  if (leaf.atom) return commentIds(leaf.spans[0]?.[3]?.comment);
   const at = off < leaf.len ? off : leaf.len - 1;
   let pos = 0;
   for (const sp of leaf.spans) {
@@ -67,6 +68,7 @@ export class Comments {
     this.cards = new Map();
     this.heights = new Map();
     this.drafts = new Map(); // thread id -> a reply that is not sent
+    this._homeless = []; // { text, from, to, seq } of own comments a peer left no room for
     this._removed = new Set(); // threads deleted here, which a redo deletes again
     this._unhooks = [];
     this._raf = 0;
@@ -227,15 +229,14 @@ export class Comments {
   _syncButton() {
     if (!this._button || !this.view) return;
     const { anchor, head } = this.view.sel;
-    this._button.disabled = this.view.readOnly || !(this.pending || this._hasText(Math.min(anchor, head), Math.max(anchor, head)));
+    this._button.disabled = this.view.readOnly || !(this.pending || this._hasContent(Math.min(anchor, head), Math.max(anchor, head)));
   }
 
-  // Only text carries a comment, not the image or the empty line that a
-  // selection may consist of.
-  _hasText(from, to) {
+  // An empty line, which a selection may consist of, carries no comment.
+  _hasContent(from, to) {
     const { index } = this.view;
     for (let leaf = from < to ? index.leafAt(from) : null; leaf && leaf.start < to; leaf = index.nextLeaf(leaf)) {
-      if (!leaf.atom && Math.min(to, leaf.start + leaf.len) > Math.max(from, leaf.start)) return true;
+      if (Math.min(to, leaf.start + leaf.len) > Math.max(from, leaf.start)) return true;
     }
     return false;
   }
@@ -248,9 +249,10 @@ export class Comments {
     const { anchor, head } = view.getSelection();
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
-    if (!this._hasText(from, to)) return false;
+    if (!this._hasContent(from, to)) return false;
     this.pending = { from, to, seq: view.editor.changeSeq() };
-    this._say('');
+    // Before anything is written, not after.
+    this._say(roomFor(view.editor, from, to) ? '' : t('comments.full', MAX_IDS));
     this.active = null;
     this._margin.pick();
     this._highlightPending();
@@ -294,7 +296,8 @@ export class Comments {
     // the document step, and a mark without a thread draws nothing.
     const done = view.command((ctx, f, t, sel) => (addAnchor(ctx, p.from, p.to, id) ? sel : null), 'comment');
     if (!done) {
-      this._say(t('comments.wordsGone'));
+      const full = p.to > p.from && !roomFor(view.editor, p.from, p.to);
+      this._say(full ? t('comments.full', MAX_IDS) : t('comments.wordsGone'));
       return null;
     }
     this.pending = null;
@@ -468,7 +471,13 @@ export class Comments {
       const map = (positions, assoc) => view.mapPositions(positions, was.seq, assoc);
       const lost = takenOver(index, was.anchors, own, map);
       if (stepped) lost.push(...cutBack(index, was.anchors, (id) => !own(id) && !this._removed.has(id), map));
-      const back = lost.filter(({ id }) => this.store.get(id)?.deleted === false);
+      const there = lost.filter(({ id }) => this.store.get(id)?.deleted === false);
+      const back = there.filter((r) => !r.full);
+      for (const { id, from, to, full } of there) {
+        if (!full || index.anchors.has(id) || back.some((r) => r.id === id) || this.store.get(id).deleted) continue;
+        this._homeless.push({ text: this.store.get(id).text, from, to, seq: view.editor.changeSeq() });
+        this.store.setDeleted(id, true);
+      }
       if (back.length) {
         view.applyUntracked((editor, ctx) => {
           for (const { id, from, to } of back) addAnchor(ctx, from, to, id);
@@ -477,6 +486,19 @@ export class Comments {
       }
     }
     this._was = { seq: view.editor.changeSeq(), anchors: index.anchors };
+  }
+
+  // Hands an own comment that a peer's left no room for back to its writer, in
+  // the field for a new one once that is free.
+  _handBack() {
+    if (!this._homeless.length || this.pending || this.view.readOnly || this.composerText.value.trim()) return;
+    const { text, from, to, seq } = this._homeless.shift();
+    // Null is another document, where the words have no place yet.
+    const start = this.view.mapPositions([from], seq)?.[0] ?? 0;
+    const end = Math.max(start, this.view.mapPositions([to], seq, -1)?.[0] ?? 0);
+    this.pending = { from: start, to: end, seq: this.view.editor.changeSeq() };
+    this.composerText.value = text;
+    this._say(t('comments.full', MAX_IDS));
   }
 
   // --- painting
@@ -540,6 +562,7 @@ export class Comments {
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
     }
     if (this.index.ready) this._keepAll();
+    this._handBack();
     this._paintSpans();
     this._syncButton();
     if (this.pending) this._highlightPending();

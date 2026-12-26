@@ -126,6 +126,21 @@ const CASES = {
     changeTable(s.sug(), 'insertRow', s.cell(0, 0), 1);
     insertText(s.sug(2), s.cell(1, 1), s.cell(1, 1), 'theirs');
   },
+  'a row and a column with words by who put them in': (s) => {
+    table(s);
+    changeTable(s.sug(), 'insertRow', s.cell(0, 0), 1);
+    insertText(s.sug(), s.cell(1, 1), s.cell(1, 1), 'mine');
+    changeTable(s.sug(2), 'insertCol', s.cell(0, 0), 2);
+    insertText(s.sug(2), s.cell(0, 2), s.cell(0, 2), 'theirs');
+  },
+  'a new table with words by who put it in': (s) => {
+    insertTableAt(s.sug(), s.end(1), 2, 2);
+    insertText(s.sug(), s.cell(0, 1), s.cell(0, 1), 'mine');
+  },
+  'a struck row of words': (s) => {
+    table(s);
+    changeTable(s.sug(), 'deleteRow', s.cell(0, 0), 0);
+  },
   'a new item in a checklist, and one that joins the one above': (s) => {
     for (const n of [0, 1, 2]) s.editor.setBlockKind(s.at(n), s.at(n), TASK, 1, 0);
     splitBlock(s.sug(), s.at(0, 3), s.at(0, 3));

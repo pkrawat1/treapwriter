@@ -18,6 +18,7 @@ import {
   parseImageText, blockText, indentOf,
 } from '../clipboard-ir.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from '../table-limits.js';
+import { suggestedBlocks } from '../table-lines.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { directionOf } from '../text-direction.js';
 import { newSuggestionId } from '../dom/suggest.js';
@@ -514,18 +515,22 @@ class Importer {
     return `${id}:${by}`;
   }
 
-  // The suggestion the tracked change `el` is, or null where it is part of a
-  // table, row or column its author added or removed. Word tracks each run on its own: what
-  // one person did at one time and place is one suggestion here, and so are
-  // the two ends of a move.
-  _suggestion(el) {
-    const op = CHANGES[el.name];
-    const author = this._author(el.attrs.author ?? '');
-    const by = this._by(el, author);
+  // The table, row or column that the tracked change `el` is part of because its
+  // author added or removed that, or undefined.
+  _whole(el, by = this._by(el)) {
     const named = this._named(el, by);
-    if (this.within[op]?.some((x) => (named ? x.id === named : x.author === author))) return null;
+    return this.within[CHANGES[el.name]]?.findLast((x) => (named ? x.id === named : x.author === Number(by.split(':')[0])));
+  }
+
+  // The suggestion the tracked change `el` is, or null where it is part of a
+  // table, row or column. Word tracks each run on its own: what one person did
+  // at one time and place is one suggestion here, and so are the two ends of a
+  // move.
+  _suggestion(el, by = this._by(el)) {
+    if (this._whole(el, by)) return null;
+    const named = this._named(el, by);
     let id = named ?? this.change.get(by) ?? newSuggestionId();
-    if (this.move !== null && el.name.startsWith('move')) {
+    if (!named && this.move !== null && el.name.startsWith('move')) {
       id = this.moves.get(this.move) ?? id;
       this.moves.set(this.move, id);
     }
@@ -551,9 +556,9 @@ class Importer {
 
   // --- comments
 
-  // The mark that follows a comment's range. A comment on a picture or at a
-  // caret has no text of its own: it goes on the word before, or else on the
-  // next one there is.
+  // The mark that follows a comment's range. A comment at a caret has nothing of
+  // its own: it goes on the word, picture or formula before, or else on the next
+  // one there is.
   _reference(id, at) {
     const thread = this.comments?.get(id);
     if (!thread) {
@@ -562,8 +567,13 @@ class Importer {
     }
     this.open.delete(id);
     if (this.placed.has(thread)) return;
-    const { inlines } = at.parts.at(-1);
-    const run = inlines?.at(-1);
+    const part = at.parts.at(-1);
+    const { inlines } = part;
+    if (!inlines) {
+      part.comment = this._commented({ comment: part.comment }, [thread]).comment;
+      return;
+    }
+    const run = inlines.at(-1);
     const word = /\S+\s*$/.exec(run?.text ?? '');
     if (!word) {
       this.waiting.add(thread);
@@ -575,6 +585,13 @@ class Importer {
     }
     const last = inlines.at(-1);
     last.attrs = this._commented(last.attrs, [thread]);
+  }
+
+  // The ids of the comments that a picture or a formula met now is on.
+  _commentsHere() {
+    const threads = [...this.open.values(), ...this.waiting];
+    this.waiting.clear();
+    return this._commented(undefined, threads)?.comment;
   }
 
   // `attrs` with the ids of `threads` added to its comments. A run has room
@@ -861,9 +878,10 @@ class Importer {
     for (const part of parts) {
       if (!part.inlines) {
         const block = { kind: PARAGRAPH, inlines: [] };
-        if (part.picture) block.picture = part.picture;
+        const { comment } = part;
+        if (part.picture) block.picture = Object.assign(part.picture, { comment });
         else {
-          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0 });
+          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0, ...(comment && { attrs: { comment } }) });
           this.formulas.add(block);
         }
         const aligned = part.align !== undefined && { align: part.align };
@@ -935,7 +953,7 @@ class Importer {
       if (value && !part.sug.del && was.picture?.part === part.picture.part && was.sug?.del === value && !was.sug.ins) {
         part.picture.was = { picture: was.picture, value };
         this.pictures.splice(this.pictures.indexOf(was.picture), 1);
-        out[out.length - 1] = { ...part, sug: undefined };
+        out[out.length - 1] = { ...part, comment: part.comment ?? was.comment, sug: undefined };
       } else out.push(part);
     }
     return out;
@@ -1165,7 +1183,14 @@ class Importer {
 
     if (mostlyHoles(grid)) {
       this.skip('holedTables');
-      grid.forEach((row) => row.forEach((cell) => cell.blocks.forEach((b) => this._put(b, flow))));
+      grid.forEach((row, r) => {
+        const ofRow = { ...sug, ...rowSug[r] };
+        row.forEach((cell) => suggestedBlocks(suggestedBlocks(cell.blocks, cell.sug), ofRow).forEach((b) => {
+          this._put(b, flow);
+          const del = ofRow.del ?? cell.sug?.del;
+          if (del && !b.image) flow.next = { ...flow.next, join: del };
+        }));
+      });
       return;
     }
     const table = { rows: squareRows(grid) };
@@ -1192,7 +1217,7 @@ class Importer {
   // From here on in the document is inside what `sug` adds or removes.
   _inside(sug) {
     const within = { ...this.within };
-    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), { id: value.split(':')[0], author: Number(value.split(':')[1]) }];
+    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), { value, id: value.split(':')[0], author: Number(value.split(':')[1]) }];
     this.within = within;
   }
 
@@ -1302,7 +1327,12 @@ class Importer {
       else if (el.name === 'oMath') this._equation(el, at);
       else if (el.name === 'oMathPara') this._equations(el, at);
       else if (CHANGES[el.name]) {
-        const value = this._suggestion(el);
+        // Typing in one's own new row makes the words part of its suggestion,
+        // which is how its card can name them. Those of a struck row are not
+        // marked, here or in the editor.
+        const by = this._by(el);
+        const whole = this._whole(el, by);
+        const value = whole ? CHANGES[el.name] === 'ins' && whole.value : this._suggestion(el, by);
         this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
       } else if (TRANSPARENT.has(el.name)) this._inline(el, at);
       else this._mark(el);
@@ -1441,7 +1471,7 @@ class Importer {
     if ((!whole && changes.some(Boolean)) || reformatted(oMath)) this.skip('changes');
     const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
     if (simplified) this.skip('equations');
-    for (const formula of formulas) at.parts.push({ formula, align, sug });
+    for (const formula of formulas) at.parts.push({ formula, align, sug, comment: this._commentsHere() });
     if (!sug) this.change.clear();
   }
 
@@ -1606,7 +1636,7 @@ class Importer {
       if (linked) this.skip('linked');
       const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)), link };
       this.pictures.push(picture);
-      at.parts.push({ picture, sug: at.sug });
+      at.parts.push({ picture, sug: at.sug, comment: this._commentsHere() });
       if (!at.sug) this.change.clear();
     }
   }
@@ -1918,10 +1948,11 @@ function placePictures(blocks) {
     if (!picture) continue;
     delete b.picture;
     if (picture.image) {
-      b.image = picture.image;
+      b.image = { ...picture.image, ...(picture.comment && { comment: picture.comment }) };
       if (picture.was) suggestImage(b, picture.was);
     }
-    else if (picture.alt) b.inlines = [{ text: `[image: ${picture.alt}]`, marks: MARK_ITALIC }];
+    // A comment needs something to be on, a picture without a text too.
+    else if (picture.alt || picture.comment) b.inlines = [{ text: picture.alt ? `[image: ${picture.alt}]` : '[image]', marks: MARK_ITALIC, ...(picture.comment && { attrs: { comment: picture.comment } }) }];
   }
 }
 
