@@ -265,14 +265,14 @@ export class Comments {
   // its words, unless those are gone.
   _followPending() {
     const { from, to, seq } = this.pending;
-    const start = this.composerText.value.trim() && this.view.mapPositions([from], seq);
+    // Who is still in the field did not make this edit: an upload ended, say.
+    const writing = this.composerText.matches(':focus');
+    const start = (writing || this.composerText.value.trim()) && this.view.mapPositions([from], seq);
     const end = start && this.view.mapPositions([to], seq, -1);
-    // A peer took the words away, not the writer: what was written waits for
+    // Where somebody else took the words away, what was written waits for
     // others.
-    const gone = from >= to;
-    if (!end || (!gone && end[0] <= start[0])) this.cancel();
-    else if (gone) this.pending = { from: start[0], to: start[0], seq: this.view.editor.changeSeq() };
-    else this.pending = { from: start[0], to: end[0], seq: this.view.editor.changeSeq() };
+    if (!end || (end[0] <= start[0] && from < to && !writing)) this.cancel();
+    else this.pending = { from: start[0], to: Math.max(start[0], end[0]), seq: this.view.editor.changeSeq() };
   }
 
   cancel() {
@@ -609,11 +609,17 @@ export class Comments {
       if (box) items.push({ id: t.id, ...box, at: anchor.from, thread: t });
     }
     if (this.pending) {
-      const [a, b] = [this.pending.from, this.pending.to].map((pos) => {
+      const { from, to } = this.pending;
+      const rectAt = (pos) => {
         const leaf = view._leafRowAt(pos);
-        return leaf && view._caretRect(leaf, pos);
-      });
-      if (a) items.push({ id: NEW_ID, y: a.top - pageTop, bottom: (b ?? a).bottom - pageTop, at: this.pending.from });
+        // A picture that is yet to load has no place but its line's.
+        return leaf && (view._caretRect(leaf, pos) ?? leaf.el.getBoundingClientRect());
+      };
+      const a = rectAt(from);
+      // To take the field out when its words are off the page would take the
+      // keyboard from who writes in it.
+      const box = a ? { y: a.top - pageTop, bottom: (rectAt(to) ?? a).bottom - pageTop } : boxOf(NEW_ID, { idx: view.editor.blockAt(from) });
+      if (box) items.push({ id: NEW_ID, ...box, at: from });
     }
     const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
     this._margin.setFloor(resolvedCount && !over ? this.toggle.offsetHeight + GAP : 0);

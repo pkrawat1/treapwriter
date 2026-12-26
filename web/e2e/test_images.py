@@ -546,6 +546,28 @@ def an_upload_finds_a_placeholder_that_was_dragged_away(ed):
 
 
 @test
+def a_comment_being_written_outlasts_an_upload(ed):
+    """Whether anything is written yet or not, and whether the picture lands or
+    is taken out."""
+    load(ed, 'one', 'two')
+    ed.js(UPLOADER)
+    for i, (typed, url) in enumerate((('', URL), ('too', URL), ('too', None))):
+        ed.caret('one', None)
+        paste_file(ed)
+        ed.page.wait_for_function('(n) => __up.length === n', arg=i + 1)
+        ed.js("(() => { const r = wg.view.leaves.find((l) => l.text.includes('wg-upload')); wg.view.focus(); wg.view.setSelection(r.start, r.start + r.len); })()")
+        ed.page.keyboard.press(f'{MOD}+Alt+KeyM')
+        ed.page.wait_for_function("document.activeElement?.closest('.wg-cc-new')")
+        ed.page.keyboard.type(typed)
+        settle(ed, url, i)
+        ed.page.keyboard.type(' dark')
+        eq(ed.js("[Boolean(document.activeElement?.closest('.wg-cc-new')), document.activeElement.value]"), [True, f'{typed} dark'], str((typed, url)))
+        ed.page.keyboard.press(f'{MOD}+Enter')
+        ed.page.wait_for_timeout(50)
+        eq(ed.js("[...wg.comments.store.threads.values()].filter((t) => t.text.endsWith('dark')).length"), i + 1 if url else i, str((typed, url)))
+
+
+@test
 def an_upload_ends_in_a_view_that_became_read_only(ed):
     load(ed, 'one')
     ed.js(UPLOADER)
