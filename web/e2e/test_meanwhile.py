@@ -202,6 +202,43 @@ def a_lock_that_turns_a_button_off_puts_the_keyboard_in_the_text(ed):
 # --- a peer answers, takes away or edits what is in use
 
 @test
+def a_reply_field_stays_when_a_peer_resolves_the_comment_before_the_first_word(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    ed.page.click('.wg-cc-reply-input')
+    do(ed, "T.thread({ op: 'resolve', value: true })")
+    ed.type('Because')
+    held(ed, 'wg-cc-reply-input', 'Because')
+
+
+@test
+def a_reply_is_kept_when_a_peer_deletes_the_commented_words(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    ed.page.click('.wg-cc-reply-input')
+    ed.type('Beca')
+    do(ed, "T.cut('gamma')")
+    ed.type('use')
+    held(ed, 'wg-cc-reply-input', 'Because')
+    assert 'gone' in ed.js(f"document.querySelector('{CARD} [role=alert]').textContent")
+    ed.press('Mod+Enter')
+    held(ed, 'wg-cc-reply-input', 'Because')
+    ed.press('Escape')
+    settle(ed)
+    eq([ed.js(f"T.shows('{CARD}')"), ed.js('T.focus()')], [False, 'text'])
+
+
+@test
+def the_button_of_a_card_keeps_the_keyboard_when_a_peer_replies(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    ed.page.focus('.wg-cc-resolve')
+    do(ed, "T.thread({ op: 'reply', reply: { id: 'r', author: { id: 'b', name: 'Bob' }, text: 'Hm', time: 5 } })")
+    ed.press('Enter')
+    eq(ed.js('[...wg.comments.store.threads.values()][0].resolved'), True)
+
+
+@test
 def a_key_for_a_card_that_has_just_gone_does_not_edit_the_text(ed):
     begin(ed)
     comment(ed, 'gamma', 'Why?')
