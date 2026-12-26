@@ -928,7 +928,8 @@ export class DomView {
     }, true);
     for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
       this.doc.addEventListener(type, (e) => {
-        this._scrollRuns = false;
+        // A busy page can hear of the wheel after the keys that followed it.
+        this._scrollRuns = e.timeStamp < this._typedAt;
         // A click may scroll too, by what the host does with it, and that is over
         // at once.
         if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
@@ -1369,7 +1370,7 @@ export class DomView {
   }
 
   _onKeyDown(e) {
-    this._keyAt = e.timeStamp;
+    this._keyAt = this._typedAt = e.timeStamp;
     // A key that is no part of the composition the view is tracking: the
     // browser dropped that composition without a compositionend (its text
     // node was replaced under it, say). Left alone, the view would ignore

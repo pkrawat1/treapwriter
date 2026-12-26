@@ -146,6 +146,22 @@ def what_is_typed_while_a_picture_is_read_goes_after_it(ed):
     eq([t[:20] for t in (texts[at], texts[at + 1][:2], texts[at + 2])], ['alpha beta gamma', '![', 'xyz delta'])
 
 
+@test
+def a_wheel_heard_of_after_the_keys_that_followed_it_does_not_hide_the_caret(ed):
+    for before, hidden in ((-300, False), (300, True)):
+        long_document(ed)
+        ed.js("addEventListener('keydown', (e) => { window.typed = e.timeStamp; }, true)")
+        ed.type('x')
+        ed.js("""(ms) => {
+          const wheel = new WheelEvent('wheel', { bubbles: true });
+          Object.defineProperty(wheel, 'timeStamp', { value: typed + ms });
+          wg.view.root.dispatchEvent(wheel);
+          wg.view.scroller.scrollTop += 700;
+        }""", before)
+        ed.page.wait_for_timeout(300)
+        eq(hidden_by(ed) > 1, hidden, 'only who scrolls after the last key goes away from the caret')
+
+
 FOUND = '(q) => wg.find.res?.query === q && !wg.find._run'
 
 
