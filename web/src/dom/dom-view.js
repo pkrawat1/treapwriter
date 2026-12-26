@@ -1543,24 +1543,29 @@ export class DomView {
     if (!this._canEdit()) return;
     this._syncSelFromDom();
     const { from, to } = this._range();
-    this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0), e);
+    this._insertDataTransfer(e.clipboardData, from, to, '', this._plainPaste, e);
+    this._plainPaste = false;
   }
 
   // Mod-Shift-V pastes plain text. The paste event cannot tell which keys
   // started it, so the keydown just before it arms the flag (ProseMirror
-  // does the same with its shift-key tracking).
+  // does the same with its shift-key tracking), until the next key or press.
   _onClipboardKey(e) {
     const plain = this._canEdit() && keyCombos(e).some((c) => PLAIN_PASTE.has(c));
-    this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
+    this._plainPaste = plain;
     if (!plain) return;
     this._pasteSeen = false;
     const later = this._forLater();
     // Chrome on macOS binds paste-and-match-style to Cmd-Opt-Shift-V only,
     // so Cmd-Shift-V (Google Docs' shortcut) fires no paste event. The
     // async clipboard API reads the text instead; the browser asks the
-    // user once.
-    setTimeout(() => {
+    // user once. On a page that was busy one timer could run ahead of the paste
+    // event, and the browser would ask for nothing; the second starts when the
+    // page goes on.
+    setTimeout(() => setTimeout(() => {
       if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+      // The browser's own menu can paste next, and no event tells of that.
+      this._plainPaste = false;
       navigator.clipboard.readText().then((text) => {
         const ir = this._transformPasted(plainTextToIR(text));
         if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
@@ -1569,7 +1574,7 @@ export class DomView {
           this._insertIR(ir, from, to, true);
         });
       }, () => {});
-    }, 100);
+    }, 50), 50);
   }
 
   // Asks the plugins in turn until one says it took this. One that throws is

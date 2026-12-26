@@ -95,5 +95,40 @@ def a_click_in_a_read_only_selection_ends_it_on_a_busy_page_too(ed):
     eq(ed.js(COPY), '')
 
 
+# The browser answers the key with a paste event a little after it.
+PLAIN = """(ms) => {
+  window.asked = 0;
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => ((asked += 1), new Promise(() => {})) } });
+  window.paste = (text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    data.setData('text/html', `<b>${text}</b>`);
+    wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyV') return;
+    e.preventDefault();
+    stall(ms);
+    setTimeout(() => paste('plain'), 10);
+  });
+}"""
+
+
+@test
+def pasting_without_the_format_does_so_however_late_the_paste_comes(ed):
+    for ms in (0, 300, 1200):
+        ed.open()
+        ed.caret('Numbered', 0)
+        ed.js(f'void ({STALL})')
+        ed.js(PLAIN, ms)
+        ed.press('Mod+Shift+KeyV')
+        ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('plainNumbered'))")
+        ed.page.wait_for_timeout(150)
+        eq(ed.js("[document.querySelectorAll('#editor ol strong').length, asked]"), [0, 0], f'{ms}: nor is the user asked about the clipboard')
+        # From the browser's menu, which has no key.
+        ed.js("paste('bold')")
+        eq(ed.js("document.querySelector('#editor ol strong')?.textContent"), 'bold')
+
+
 if __name__ == '__main__':
     run()
