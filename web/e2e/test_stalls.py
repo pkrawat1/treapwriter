@@ -146,6 +146,54 @@ def what_is_typed_while_a_picture_is_read_goes_after_it(ed):
     eq([t[:20] for t in (texts[at], texts[at + 1][:2], texts[at + 2])], ['alpha beta gamma', '![', 'xyz delta'])
 
 
+FOUND = '(q) => wg.find.res?.query === q && !wg.find._run'
+
+
+def find_qoph(ed, load):
+    load(ed)
+    ed.js("""() => {
+      const end = wg.editor.len();
+      wg.editor.applyEdit(end, end, ' zyzzyva qoph zyzzyva zyzzyva zyzzyvas', 1, 0, 0);
+      wg.view._sync();
+    }""")
+    open_find(ed)
+    ed.page.fill(INPUT, 'qoph')
+    ed.page.wait_for_function(FOUND, arg='qoph', timeout=30000)
+
+
+@test(backends=['wasm'])
+def enter_right_after_a_query_goes_on_from_what_it_finds(ed):
+    for load in (lambda ed: ed.open(), load_big):
+        find_qoph(ed, load)
+        ed.page.focus(INPUT)
+        ed.press('Mod+a')
+        ed.type('zyzzyva')
+        ed.press('Enter')
+        ed.page.wait_for_function(FOUND, arg='zyzzyva', timeout=30000)
+        eq(ed.page.inner_text('.wg-find-count'), '3 of 4', 'in a long document as in a short one')
+
+
+@test(backends=['wasm'])
+def replace_all_right_after_a_query_replaces_what_it_says(ed):
+    find_qoph(ed, load_big)
+    ed.js("""() => {
+      wg.find.replaceInput.value = 'aleph';
+      wg.find.setQuery('zyzzyva');
+      wg.find.replaceAllBtn.click();
+    }""")
+    text = ed.js('wg.editor.textContent(wg.editor.len() - 60, wg.editor.len())')
+    assert text.endswith(' aleph qoph aleph aleph alephs'), text
+
+
+@test(backends=['wasm'])
+def escape_right_after_a_query_selects_nothing_of_the_one_before(ed):
+    find_qoph(ed, load_big)
+    before = ed.sel()
+    ed.js("wg.find.setQuery('zyzzyva')")
+    ed.press('Escape')
+    eq([ed.sel(), ed.js('wg.view.hasFocus()')], [before, True])
+
+
 def long_document(ed):
     ed.open()
     ed.js("""() => {

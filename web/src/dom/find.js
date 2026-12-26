@@ -79,7 +79,7 @@ export class FindBar {
     this._docVersion = 0;
     this._snapVersion = -1;
     this._stale = false;
-    // Steps asked for while the results were stale.
+    // Steps asked for before the search was through.
     this._owed = 0;
     this._origin = 0;
     this._run = null;
@@ -300,7 +300,7 @@ export class FindBar {
     const view = this.view;
     const res = this.res;
     const i = this.index;
-    const usable = res && i >= 0 && !this._stale;
+    const usable = res && i >= 0 && !this._searching;
     const target = usable ? [res.starts[i], res.ends[i]] : null;
     this.isOpen = false;
     this.el.hidden = true;
@@ -400,14 +400,21 @@ export class FindBar {
 
   _cancel() {
     clearTimeout(this._timer);
+    this._timer = 0;
     this._run?.cancel();
     this._run = null;
+    this._owed = 0;
     this._dropReveal();
   }
 
   _dropReveal() {
     this._revealToken++;
     this._unrevealed = false;
+  }
+
+  // Whether the results are of another query or document than the current one.
+  get _searching() {
+    return Boolean(this._stale || this._timer || this._run);
   }
 
   // Typing in a 10 MB document waits for a pause before it searches again.
@@ -462,6 +469,7 @@ export class FindBar {
     if (!this.view) return;
     if (reveal) this._unrevealed = true;
     clearTimeout(this._timer);
+    this._timer = 0;
     this._run?.cancel();
     this._run = null;
     const compiled = compileQuery(this.input.value, this.options);
@@ -471,6 +479,7 @@ export class FindBar {
       this.res = null;
       this.index = -1;
       this._stale = false;
+      this._owed = 0;
       this._clearHighlights();
       this._updateLabel(compiled.error);
       return;
@@ -507,6 +516,7 @@ export class FindBar {
       this.res = null;
       this.index = -1;
       this._stale = false;
+      this._owed = 0;
       this._clearHighlights();
       this.input.classList.add('invalid');
       this._updateLabel(t('find.slowHint'), t('find.slow'));
@@ -548,13 +558,14 @@ export class FindBar {
   }
 
   step(dir) {
-    const n = this.res?.starts.length ?? 0;
-    if (!n) return;
-    // A peer's typing keeps a long document's results stale for a while.
-    if (this._stale) {
+    // A long document takes a while to search, longer than a fast Enter after
+    // the query, and a peer's typing has it searched again.
+    if (this._searching) {
       this._owed += dir;
       return;
     }
+    const n = this.res?.starts.length ?? 0;
+    if (!n) return;
     this.index = (((this.index + dir) % n) + n) % n;
     this._origin = this.res.starts[this.index];
     this._notice = '';
@@ -568,7 +579,7 @@ export class FindBar {
   replaceCurrent() {
     const view = this.view;
     const res = this.res;
-    if (!view || view.readOnly || !res || this.index < 0 || this._stale) return false;
+    if (!view || view.readOnly || !res || this.index < 0 || this._searching) return false;
     const s = res.starts[this.index];
     const e = res.ends[this.index];
     const snap = this._snap;
@@ -595,8 +606,8 @@ export class FindBar {
   replaceAll() {
     const view = this.view;
     if (view?.readOnly) return 0;
-    const compiled = this._compiled;
-    if (!view || !compiled?.re) return 0;
+    const compiled = compileQuery(this.input.value, this.options);
+    if (!view || !compiled.re) return 0;
     const template = this.replaceInput.value;
     const t0 = performance.now();
     const struck = this._suggested.update() ? this._suggested.entries : scanSuggestions(view.editor);
