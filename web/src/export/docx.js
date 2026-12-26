@@ -6,7 +6,7 @@
 // Word rejects a file whose children are out of sequence even when every
 // element is valid.
 import { blockAttrValid } from '../format-attrs.js';
-import { numberBlocks } from '../list-numbering.js';
+import { numberBlocks, LIST_FORMATS } from '../list-numbering.js';
 import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
@@ -480,8 +480,9 @@ function drawingXml(pkg, image, maxPx) {
   const cy = Math.max(1, Math.round(h)) * PX_TO_EMU;
   const id = ++pkg.drawingId;
   const alt = xmlEscape(safeAlt(image.alt));
+  const href = safeLink(image.link);
   return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>`
-    + `<wp:docPr id="${id}" name="Picture ${id}" descr="${alt}"/>`
+    + `<wp:docPr id="${id}" name="Picture ${id}" descr="${alt}">${href ? `<a:hlinkClick r:id="${pkg.link(href)}"/>` : ''}</wp:docPr>`
     + '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
     + '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
     + `<pic:nvPicPr><pic:cNvPr id="${id}" name="${xmlEscape(`image${id}`)}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr>`
@@ -701,9 +702,6 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
 }
 
 // --- parts
-
-// How the editor numbers a list, by level (dom.css), over and over.
-export const LIST_FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
 
 // The lists of the headers have the first numbers, which the text of those has.
 function numberingXml({ orderedStarts, lists, page }) {

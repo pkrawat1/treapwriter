@@ -67,15 +67,21 @@ export const otherFilesOf = (dt) => [...(dt?.files ?? [])]
 // HTML wins over files: Word and web pages put a picture of the selection
 // next to the real markup. HTML that says nothing does not: a picture copied
 // in Word is an address on its own disk, and the picture itself is the file. `plain` reads only text (Mod-Shift-V, code).
-// `lostPictures` is how many pictures of the HTML could not be had.
+// `lostPictures` is how many pictures of the HTML could not be had, and `lists`
+// how many items of its lists look different here, by what differs.
 export function irFromDataTransfer(dt, { plain = false, fallbackText = '' } = {}) {
   const html = plain ? '' : dt?.getData?.('text/html') ?? '';
   const text = dt?.getData?.('text/plain') || fallbackText || '';
   const files = plain ? [] : imageFilesOf(dt);
   let lostPictures = 0;
+  const lists = new Map();
   if (html) {
-    const ir = parseClipboardHtml(html, undefined, { lang: editorLanguage(dt), onLostPicture: () => lostPictures++ });
-    if (ir.some(hasContent) || (ir.length && !files.length)) return { ir, files: [], lostPictures };
+    const ir = parseClipboardHtml(html, undefined, {
+      lang: editorLanguage(dt),
+      onLostPicture: () => lostPictures++,
+      onListChange: (what) => lists.set(what, (lists.get(what) ?? 0) + 1),
+    });
+    if (ir.some(hasContent) || (ir.length && !files.length)) return { ir, files: [], lostPictures, lists };
   }
   if (files.length) return { ir: [], files, lostPictures: 0 };
   if (!text && plain && dt?.getData?.('text/html')) {

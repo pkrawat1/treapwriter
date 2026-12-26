@@ -110,6 +110,10 @@ export function safeLang(value) {
   return typeof value === 'string' && value.length <= 64 && /^[A-Za-z0-9+\-#._]+$/.test(value) ? value : null;
 }
 
+// Where the picture `row` links to, or null. Its text is one thing to the
+// user, so what a link on a part of it is about is up to where it starts.
+export const atomLink = (row) => (row.atom?.type === 'image' && row.spans[0]?.[3]?.link) || null;
+
 // The link touching leaf offset `off` (the character before it first, then
 // the one after), widened over neighbouring spans with the same href, as
 // leaf offsets {from, to, href}. Null when neither side is linked.

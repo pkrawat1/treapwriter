@@ -11,6 +11,7 @@ import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { tableParts } from './dom/suggest-tables.js';
 import { isEmptyPara } from './clipboard-parse.js';
 import { blockChanges, withoutStale } from './dom/format-changes.js';
+import { atomLink } from './dom/format.js';
 import { blockAttrValid, blockWas, markWas } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
@@ -70,7 +71,8 @@ function blockOf(row, attrs, a, b) {
   if (row.atom?.type === 'image' && a === 0 && b === row.len) {
     const img = parseImageText(row.text);
     const src = img && (safeImageUrl(img.src) ?? uploadAddress(img.src));
-    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src } }, attrs, ATOM_ATTRS);
+    const link = safeLink(atomLink(row), true);
+    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src, ...(link && { link }) } }, attrs, ATOM_ATTRS);
   }
   return withAttrs({ kind: row.kind, inlines: runsOf(row, a, b) }, attrs);
 }
@@ -565,7 +567,9 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
-    if (!isAtom(blocks[i], index)) applyRuns(ctx, starts[i], blocks[i].inlines);
+    const link = blocks[i].image?.link;
+    if (link) applyRuns(ctx, starts[i], [{ text: texts[i], attrs: { link } }]);
+    else if (!isAtom(blocks[i], index)) applyRuns(ctx, starts[i], blocks[i].inlines);
     end = starts[i] + texts[i].length;
   }
   return end;

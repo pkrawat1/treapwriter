@@ -113,6 +113,28 @@ def overflow_menu_works_and_keyboard(ed):
     assert ed.js('document.activeElement === document.getElementById("editor")')
 
 
+@test
+def arrow_keys_move_between_the_buttons_of_the_table_bar(ed):
+    ed.open()
+    cell = ed.js("(() => { const r = wg.view.leaves.find((r) => r.depth > 0); return [r.start, r.start + r.len]; })()")
+    ed.select(cell[1], cell[1])
+    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    shown = ed.js("""[...document.querySelectorAll('.wg-table-toolbar button')].filter((b) => !b.hidden && !b.disabled)
+      .map((b) => b.dataset.action)""")
+    at = "document.activeElement.dataset.action"
+    ed.page.focus(f'.wg-table-toolbar [data-action="{shown[0]}"]')
+    seen = []
+    for _ in shown:
+        ed.press('ArrowRight')
+        seen.append(ed.js(at))
+    eq(seen, shown[1:] + shown[:1], 'on through all of them and round')
+    ed.press('ArrowLeft')
+    eq(ed.js(at), shown[-1])
+    ed.press('Escape')
+    eq(ed.js("document.activeElement === wg.view.root"), True)
+    eq(ed.sel(), {'anchor': cell[1], 'head': cell[1]})
+
+
 @test(backends=['wasm'])
 def widening_restores_groups(ed):
     ed.page.set_viewport_size({'width': 768, 'height': 900})

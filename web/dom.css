@@ -517,7 +517,7 @@
   border-top: 1px solid currentColor;
 }
 
-.wg-dom [data-wg-atom]::selection {
+.wg-dom :is(.wg-atom-selected, .wg-atom-selected *)::selection {
   background: transparent;
 }
 

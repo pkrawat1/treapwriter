@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans, signatureOf } from '../src/dom/model.js';
-import { splitBlock, deleteBackward, activeMarksIn } from '../src/dom/commands.js';
+import { splitBlock, deleteBackward, activeMarksIn, insertText } from '../src/dom/commands.js';
+import { changeImage } from '../src/dom/image-ui.js';
 import {
   setBlockAttrIn, changeIndent, toggleList, toggleChecked, clearInline, setMarkAttrIn, linkAt, insertLinkedText,
   autolinkAt, formatState,
@@ -134,6 +135,29 @@ for (const { name, WgEditor } of backends) {
     const c = setup(WgEditor, 'www.a.com');
     c.editor.setBlockKind(c.at(0), c.at(0), 8, 0, 0);
     assert.equal(autolinkAt(c.ctx, c.at(0, 9)), false, 'not in a code block');
+  });
+
+  test(`${name}: a picture is linked whole, and keeps the link when it changes`, () => {
+    const { editor: ed, ctx: c, leaves, at } = setup(WgEditor, 'ab\n![pic](https://a.example/p.png)\n$$x$$');
+    const [from, to] = [at(1), at(1, 31)];
+    const leaf = () => c.index.leafAt(from);
+    assert.equal(leaf().len, 31);
+    assert.equal(formatState(c.index, ed, { anchor: from, head: to }).links, true);
+    assert.equal(setMarkAttrIn(c, from, to, 'color', '#ff0000'), false);
+    assert.equal(setMarkAttrIn(c, from, to, 'link', 'https://x.example/'), true);
+    for (const pos of [from, from + 9, to]) assert.deepEqual(linkAt(c.index, pos), { from, to, href: 'https://x.example/' });
+    changeImage(c, leaf(), { alt: 'another', width: 50 });
+    changeImage(c, leaf(), { alt: '' });
+    assert.equal(leaf().text, '![](https://a.example/p.png =50)');
+    assert.deepEqual(linkAt(c.index, from), { from, to: from + leaf().len, href: 'https://x.example/' });
+    // Typed beside it is a line of its own, and no link.
+    insertText(c, from + leaf().len, from + leaf().len, 'after');
+    insertText(c, from, from, 'before');
+    const linked = leaves().map((r) => [r.text.slice(0, 6), Boolean(r.spans[0]?.[3]?.link)]);
+    assert.deepEqual(linked, [['ab', false], ['before', false], ['![](ht', true], ['after', false], ['$$x$$', false]]);
+    const math = leaves()[4];
+    assert.equal(formatState(c.index, ed, { anchor: math.start, head: math.start + math.len }).links, false);
+    assert.equal(setMarkAttrIn(c, math.start, math.start + math.len, 'link', 'https://x.example/'), false);
   });
 
   test(`${name}: formatState reads the focus block and uniform valued marks`, () => {

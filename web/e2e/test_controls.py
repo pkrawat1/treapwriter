@@ -239,16 +239,18 @@ def option_types_its_letters_into_the_find_bar_on_a_mac(ed):
 
 @test
 def formatting_a_picture_or_a_formula_alone_changes_nothing(ed):
-    load(ed, 'one', image('pic'), 'two')
-    pick(ed)
+    load(ed, 'one', image('pic'), '$$x$$', 'two')
     before = ed.js('wg.editor.blocks(0, wg.editor.blockCount()).map((b) => JSON.stringify(b.spans ?? b.attrs))')
     out = []
+    formula = ed.leaf('$$x$$')['start']
+    ed.select(formula, formula + 5)
+    ed.press('Mod+k')
+    eq(ed.js(f'{POP}.hidden'), True, 'no link form for a formula')
+    eq(ed.js('wg.formatBar.buttons.link.disabled'), True)
+    pick(ed)
     for cmd in ['bold', 'clear']:
         ed.js('(c) => wg.formatBar.buttons[c].click()', cmd)
         out.append(ed.js('wg.view.canUndo()'))
-    ed.press('Mod+k')
-    eq(ed.js(f'{POP}.hidden'), True, 'no link form for a picture')
-    eq(ed.js('wg.formatBar.buttons.link.disabled'), True)
     ed.page.select_option(f'{TB} [data-cmd="size"]', '24pt')
     out.append(ed.js('wg.view.canUndo()'))
     eq(out, [False] * 3)

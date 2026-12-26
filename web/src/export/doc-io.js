@@ -42,8 +42,9 @@ export function documentIR(index, { suggestions = 'strip', comments = false } = 
     if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1) continue;
     const img = parseImageText(b.inlines[0].text);
     if (img) {
+      const link = b.inlines[0].attrs?.link;
       b.inlines = [];
-      b.image = img;
+      b.image = link ? { ...img, link } : img;
     }
   }
   return ir;

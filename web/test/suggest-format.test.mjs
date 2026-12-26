@@ -6,7 +6,7 @@ import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
 import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, activeMarksIn, setKind, overRanges, exitCode } from '../src/dom/commands.js';
 import {
-  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState,
+  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState, linkAt, stepSizeIn,
 } from '../src/dom/format-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
@@ -406,6 +406,40 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.doc(), before, 'the second press takes it off');
   });
 
+  test(`${name}: larger text of several sizes is one suggestion`, () => {
+    const s = setup(WgEditor, 'one two\n![cat](https://a.example/c.png)\nthree');
+    setMarkAttrIn(s.edit(), s.at(0), s.at(0, 3), 'size', '8pt');
+    const before = s.doc();
+    const larger = (size) => ({ '8pt': '9pt', '9pt': '10pt', '14pt': '18pt' })[size] ?? '14pt';
+    const step = () => overRanges(s.sug(), [{ from: s.at(0), to: s.end(2) }], (c, a, b) => stepSizeIn(c, a, b, larger));
+    step();
+    step();
+    assert.deepEqual(s.runs(s.leaves()[0]).map(([t, , a]) => [t, a.size]), [['one', '10pt'], [' two', '18pt']]);
+    assert.equal(s.leaves()[1].spans.some((x) => x[3]?.size), false, 'a picture has no size of text');
+    assert.equal(s.cards().length, 1);
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a link suggested on a picture can be taken and turned down`, () => {
+    const s = setup(WgEditor, 'one\n![cat](https://a.example/c.png)\ntwo');
+    const before = s.doc();
+    const link = (href) => setMarkAttrIn(s.sug(), s.at(1), s.end(1), 'link', href);
+    const shown = () => linkAt(s.index, s.at(1))?.href ?? null;
+    link('https://x.example/');
+    assert.deepEqual(say(s), ['Format: link to https://x.example/']);
+    assert.equal(shown(), 'https://x.example/');
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual(s.doc(), before);
+    link('https://x.example/');
+    assert.ok(acceptSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual([say(s), shown()], [[], 'https://x.example/']);
+    link(null);
+    assert.equal(shown(), null);
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual([say(s), shown()], [[], 'https://x.example/']);
+  });
+
   // A document with a suggestion of each kind, some of them over the same text.
   function reformatted() {
     const s = setup(WgEditor, 'title\none two three\nitem\n\nlast');
@@ -626,6 +660,36 @@ for (const { name, WgEditor } of backends) {
     assert.equal(say(s).length, 1);
     rejectAll(s.edit());
     assert.deepEqual(s.doc(), before);
+  });
+
+  test(`${name}: a code block left by Enter in suggest mode has no blank line at its end once that is accepted`, () => {
+    const enter = (s, who, times) => {
+      let pos = s.end(0);
+      for (let i = 0; i < times; i++) pos = splitBlock(s.sug(who), pos, pos).head;
+      return pos;
+    };
+    const left = (s) => s.leaves().map((r) => [r.kind, r.text]);
+    for (const after of [[], [[PARA, 'after']]]) {
+      const s = setup(WgEditor, ['code', ...after.map(([, text]) => text)].join('\n'));
+      s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
+      const before = s.doc();
+      const pos = enter(s, 1, 3);
+      insertText(s.sug(), pos, pos, 'x');
+      assert.equal(s.cards().length, 1);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before);
+      enter(s, 1, 3);
+      acceptAll(s.edit());
+      assert.deepEqual(left(s), [[CODE, 'code'], [PARA, ''], ...after]);
+    }
+    // A blank line somebody else suggested is theirs.
+    const s = setup(WgEditor, 'code');
+    s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
+    splitBlock(s.sug(2), s.end(0), s.end(0));
+    let pos = s.end(1);
+    for (let i = 0; i < 2; i++) pos = splitBlock(s.sug(1), pos, pos).head;
+    acceptAll(s.edit());
+    assert.deepEqual(left(s), [[CODE, 'code'], [CODE, ''], [PARA, '']]);
   });
 
   // Any mix of suggestions by one person, formats over text that comes and

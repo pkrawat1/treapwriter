@@ -17,7 +17,7 @@ the wrong blocks with the real core (which writes two sentinels per break).
 ## IR
 
 A block may carry `attrs` (indent, align, checked, lang), an `image`
-(`{src, alt, width}`) or a `table` (`{rows, colwidths, headerrow}`); a run may carry
+(`{src, alt, width, link}`) or a `table` (`{rows, colwidths, headerrow}`); a run may carry
 `attrs` (link, color, highlight, font, size). A block with `kind`
 undefined takes the kind of the block it lands in: that is how plain text
 pasted into a list stays a list and into code stays code.
@@ -88,7 +88,8 @@ where it is and would be there twice.
 ### Sources
 
 - Word: `mso-list` paragraphs become lists, level N is indent N-1, the
-  marker in `mso-list:Ignore` decides bullet or numbered and is dropped;
+  marker in `mso-list:Ignore` decides bullet or numbered and is dropped,
+  and a notice counts those that show as another number or sign here;
   `o:p`, conditional comments and `file:` images are dropped; `MsoTitle`,
   `MsoSubtitle` and `MsoQuote` map to H1, H2 and quote; cell widths become
   column widths. A numbered heading stays a heading with its number as text,

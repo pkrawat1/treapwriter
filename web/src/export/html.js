@@ -34,7 +34,8 @@ function withAltForUnsafeImages(blocks) {
     }
     if (!b.image || safeImageUrl(b.image.src)) return b;
     const alt = safeAlt(b.image.alt);
-    return { kind: 0, inlines: [{ text: alt ? `[image: ${alt}]` : '[image]', marks: 2 }] };
+    const { link } = b.image;
+    return { kind: 0, inlines: [{ text: alt ? `[image: ${alt}]` : '[image]', marks: 2, ...(link && { attrs: { link } }) }] };
   });
 }
 

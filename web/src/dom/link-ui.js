@@ -1,11 +1,12 @@
 // Link popover for the DOM view, after Google Docs: Mod-K (or the toolbar
 // button) opens a small form to add or edit the link on the selection, or
 // to insert linked text at a caret; with the caret in a link a chip shows
-// its address with Edit and Remove. The popover lives in the page beside
+// its address with Edit and Remove. A selected picture is linked and shows its
+// link the same way. The popover lives in the page beside
 // the editor, never inside the contentEditable root.
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
-import { onlyAtoms, overRanges } from './commands.js';
+import { linkable, overRanges } from './commands.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { activeBy } from './tree.js';
@@ -131,7 +132,7 @@ export class LinkUi {
     const { view } = this;
     if (!view || view.readOnly) return false;
     const at = this._target();
-    if (!at.insert && !view.cells.active && onlyAtoms(view.index, at.from, at.to)) return true;
+    if (!at.insert && !view.cells.active && !linkable(view.index, at.from, at.to)) return true;
     this.mode = 'form';
     this.inserts = at.insert;
     this.el.hidden = false;
@@ -184,6 +185,8 @@ export class LinkUi {
       this._setLink(at, href);
     }
     this.close();
+    // The address of a picture shows nowhere else.
+    if (view.index.leafAt(at.from)?.atom) this.update();
   }
 
   remove() {
@@ -224,9 +227,17 @@ export class LinkUi {
     return true;
   }
 
-  _follow() {
+  // The link the caret is in, or that of the picture that is selected.
+  _link() {
+    const { index } = this.view;
     const { anchor, head } = this.view.getSelection();
-    const link = anchor === head ? linkAt(this.view.index, head) : null;
+    const link = linkAt(index, head);
+    const whole = link && index.leafAt(head).atom && link.from === Math.min(anchor, head) && link.to === Math.max(anchor, head);
+    return anchor === head || whole ? link : null;
+  }
+
+  _follow() {
+    const link = this._link();
     const href = link && safeHref(link.href);
     if (href) this.view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
     return Boolean(link);
@@ -253,8 +264,7 @@ export class LinkUi {
       }
       return;
     }
-    const { anchor, head } = this.view.getSelection();
-    const link = anchor === head && !this._elsewhere() ? linkAt(this.view.index, head) : null;
+    const link = this._elsewhere() ? null : this._link();
     const href = link ? safeHref(link.href) : null;
     if (link?.href !== this.putAway) this.putAway = null;
     if (!link || this.putAway !== null) {
@@ -294,6 +304,11 @@ export class LinkUi {
     const rects = range.getClientRects();
     const box = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
     const first = rects.length ? rects[0] : box;
-    placeBy(this.el, { left: first.left, right: box.right, top: first.top, bottom: box.bottom }, { within: this.host });
+    let { top } = first;
+    let { bottom } = box;
+    // The controls of a selected picture are beside it already.
+    const tools = view.index.leafAt(from)?.atom && this.host.querySelector('.wg-image-tools:not([hidden])')?.getBoundingClientRect();
+    if (tools) [top, bottom] = [Math.min(top, tools.top), Math.max(bottom, tools.bottom)];
+    placeBy(this.el, { left: first.left, right: box.right, top, bottom }, { within: this.host });
   }
 }

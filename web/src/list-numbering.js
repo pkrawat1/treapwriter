@@ -68,3 +68,30 @@ export function numberBlocks(blocks) {
     return numbering.item(b.kind, level, b.number ?? b.attrs?.start);
   });
 }
+
+// How the editor numbers a list, by level (dom.css), over and over, in Word's
+// names.
+export const LIST_FORMATS = ['decimal', 'lowerLetter', 'lowerRoman'];
+
+const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+// The number `n` in a format of Word's (w:numFmt). Those with words or signs of
+// a language come out as figures, and so does what would be endless.
+export function numberText(n, format) {
+  if (format === 'none' || format === 'bullet') return '';
+  if (format === 'decimalZero') return String(n).padStart(2, '0');
+  const [, upper, kind] = /^(upper|lower)(Letter|Roman)$/.exec(format) ?? [];
+  if (!kind || !(n > 0) || n > (kind === 'Roman' ? 9999 : 780)) return String(n);
+  let out = '';
+  // After z comes aa, and then bb.
+  if (kind === 'Letter') out = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
+  else for (const [value, letters] of ROMAN) for (; n >= value; n -= value) out += letters;
+  return upper === 'upper' ? out.toUpperCase() : out;
+}
+
+// What an ordered item with the number `n` shows here.
+export const shownNumber = (n, level) => `${numberText(n, LIST_FORMATS[level % LIST_FORMATS.length])}.`;
+
+// Whether a bullet of Word's looks like one of ours: the dot, the circle and
+// the square, which Word has as letters of its fonts of symbols, too.
+export const isPlainBullet = (sign) => /^[\u00b7\u2022\u25cf\uf0b7o\u25cb\u25e6\u00a7\u25aa\u25a0\uf0a7]?$/.test(sign);

@@ -306,7 +306,9 @@ export const PHRASES = {
   'export.empty': 'The file has nothing to import.',
   'export.tooLongToPrint': 'This document has {0} blocks, too many to print in one go. Only the part on screen is printed; export to Word or HTML to print all of it.',
 
-  // What export.skipped lists, each with how many there were.
+  'paste.changed': 'Not everything that was pasted looks as it did: {0}.',
+
+  // What export.skipped and paste.changed list, each with how many there were.
   'docx.textBoxes': 'text boxes, now in the text ({0})',
   'docx.footnotes': 'footnotes and endnotes ({0})',
   'docx.notes': 'footnotes and endnotes, now at the end of the text ({0})',
@@ -324,6 +326,7 @@ export const PHRASES = {
   'docx.holedTables': 'tables with hardly anything in them, kept as text ({0})',
   'docx.headingNumbers': 'numbers of headings, now typed in their text ({0})',
   'docx.listNumbers': 'list numbers of another kind, such as (a) or 1.1 ({0})',
+  'docx.bullets': 'list bullets of another kind, such as dashes or arrows ({0})',
   'docx.caps': 'all caps and small caps, now as they were typed ({0})',
   'docx.damaged': 'damaged parts of the file, which can hold its styles, lists or links ({0})',
 

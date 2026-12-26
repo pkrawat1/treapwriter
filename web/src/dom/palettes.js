@@ -1,4 +1,6 @@
-// The colours the toolbar offers.
+// The font sizes and colours the toolbar offers.
+export const SIZES = ['8pt', '9pt', '10pt', '11pt', '12pt', '14pt', '18pt', '24pt', '30pt', '36pt'];
+
 // [value, phrase key]
 export const TEXT_COLORS = [
   ['#000000', 'color.black'], ['#434343', 'color.darkGrey'], ['#999999', 'color.grey'], ['#cc0000', 'color.red'],

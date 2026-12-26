@@ -921,6 +921,24 @@ for (const { name, WgEditor } of backends) {
       assert.ok(open(6000) < small * 12 + 300);
     });
 
+    test('a link on a picture goes out and comes back', async () => {
+      const link = 'https://example.com/a?b=1&c=2';
+      const doc = [{ kind: P, inlines: [], image: { src: PNG, alt: 'dot', link } }, { kind: P, inlines: [], image: { src: PNG, alt: 'dot', width: 40, link } }, blk(P, 'end')];
+      const ed = new WgEditor();
+      ed.load('', 0);
+      importIR(viewFor(ed), doc, { replace: true });
+      const ir = documentIR(new ModelIndex(ed));
+      assert.deepEqual(ir.map((b) => b.image), doc.map((b) => b.image));
+      const html = irToHtmlDocument(ir);
+      assert.match(html, /<a href="https:\/\/example\.com\/a\?b=1&amp;c=2"><img [^>]*><\/a>/);
+      const back = [
+        importTextToIR('a.html', html, parseHtml),
+        importTextToIR('a.md', irToMarkdown(ir), parseHtml),
+        (await docxToIR(irToDocx(ir))).ir,
+      ];
+      for (const blocks of back) assert.deepEqual(blocks.filter((b) => b.image).map((b) => b.image.link), [link, link]);
+    });
+
     test('whole-document IR carries kinds, marks and tables', () => {
       const ed = new WgEditor();
       ed.load('x', 0);

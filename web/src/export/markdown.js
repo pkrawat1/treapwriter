@@ -142,8 +142,9 @@ function imageMarkdown(image, mode) {
   const src = safeImageUrl(image.src);
   if (mode === 'alt' || !src) return alt ? `[image: ${escapeText(alt)}]` : '';
   const width = typeof image.width === 'number' && image.width >= 1 ? Math.round(image.width) : 0;
-  if (width) return `<img src="${src}" alt="${alt.replace(/"/g, '&quot;')}" width="${width}">`;
-  return `![${escapeText(alt)}](${linkTarget(src)})`;
+  const shown = width ? `<img src="${src}" alt="${alt.replace(/"/g, '&quot;')}" width="${width}">` : `![${escapeText(alt)}](${linkTarget(src)})`;
+  const href = safeLink(image.link);
+  return href ? `[${shown}](${linkTarget(href)})` : shown;
 }
 
 const indentOf = (b) => {

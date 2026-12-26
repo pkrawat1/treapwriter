@@ -5,10 +5,10 @@
 // true when it changed the document; the view keeps the selection.
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, CODE, isListKind } from './model.js';
-import { insertText, onlyAtoms, selectedBlocks, setLeafKind, shiftIndent } from './commands.js';
+import { insertText, linkable, onlyAtoms, selectedBlocks, showsLink, setLeafKind, shiftIndent } from './commands.js';
 import { formatting, setBlockFormat, setMark, setTextFormat } from './format-changes.js';
 import { MARK_CODE } from '../canvas/layout.js';
-import { TASK, indentOf, linkExtent, trailingUrl, valueIn } from './format.js';
+import { TASK, atomLink, indentOf, linkExtent, trailingUrl, valueIn } from './format.js';
 import { directionOf, ownDirection } from '../text-direction.js';
 
 export const STYLE_KEYS = ['color', 'highlight', 'font', 'size'];
@@ -125,17 +125,55 @@ export function clearInline(ctx, from, to) {
   return true;
 }
 
+const hasText = (index, from, to) => !onlyAtoms(index, from, to);
+
 export function setMarkAttrIn(ctx, from, to, key, value) {
   if (from > to) [from, to] = [to, from];
-  if (from === to || onlyAtoms(ctx.index, from, to)) return false;
+  if (from === to || !(key === 'link' ? linkable : hasText)(ctx.index, from, to)) return false;
   setTextFormat(ctx, from, to, key, value);
   return true;
 }
 
-// The link around `pos` as absolute {from, to, href}, or null.
+// Gives each stretch of text in the range the size `next(size, kind)` says,
+// where `size` is null for one that has the size of its kind of block. Null
+// leaves it as it is.
+export function stepSizeIn(ctx, from, to, next) {
+  // Stretches that get the same size are written as one, over the ends of
+  // blocks too, as each write is a step of its own.
+  const runs = [];
+  let open = null;
+  for (const r of leavesIn(ctx, from, to)) {
+    if (r.atom) {
+      open = null;
+      continue;
+    }
+    let off = r.start;
+    for (const [len, , , attrs] of r.spans) {
+      const a = Math.max(off, from);
+      const b = Math.min(off + len, to, r.start + r.len);
+      off += len;
+      if (b <= a) continue;
+      const size = next(attrs?.size ?? null, r.kind);
+      if (size === null) open = null;
+      else if (open?.size === size) open.to = b;
+      else runs.push(open = { from: a, to: b, size });
+    }
+  }
+  withUndoGroup(ctx.editor, () => {
+    for (const r of runs) setTextFormat(ctx, r.from, r.to, 'size', r.size);
+  });
+  return runs.length > 0;
+}
+
+// The link around `pos` as absolute {from, to, href}, or null. That of a
+// picture is around all of it.
 export function linkAt(index, pos) {
   const leaf = index.leafAt(pos);
-  if (!leaf || leaf.atom || pos < leaf.start || pos > leaf.start + leaf.len) return null;
+  if (!leaf || pos < leaf.start || pos > leaf.start + leaf.len) return null;
+  if (leaf.atom) {
+    const href = atomLink(leaf);
+    return href && { from: leaf.start, to: leaf.start + leaf.len, href };
+  }
   const ext = linkExtent(leaf.text, leaf.spans, pos - leaf.start);
   return ext ? { from: leaf.start + ext.from, to: leaf.start + ext.to, href: ext.href } : null;
 }
@@ -168,7 +206,7 @@ export function autolinkAt(ctx, pos) {
 // `mixed` has the names of what differs within the selection, so that a control
 // shows no value rather than one that holds for a part, and `outdents` says
 // whether any selected block has an indent to lose. `text` is false when only
-// images and formulas are selected.
+// images and formulas are selected, `links` when it is only formulas.
 // `ranges` are the view's selectionRanges(), by default the one of `sel`.
 export function formatState(index, editor, sel, stickyAttrs = null, ranges = null) {
   const from = Math.min(sel.anchor, sel.head);
@@ -189,6 +227,7 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
     mixed: new Set(),
     outdents: Boolean(leaf && indentOf(leaf.attrs)),
     text: true,
+    links: true,
   };
   // A select-all over a huge document is not worth a full scan per
   // selection change; the pickers then show no current value.
@@ -212,6 +251,7 @@ export function formatState(index, editor, sel, stickyAttrs = null, ranges = nul
     if (differ(alignOf, blocks)) state.mixed.add('align');
     state.outdents = blocks.some((r) => indentOf(r.attrs) > 0);
     state.text = blocks.some((r) => !r.atom);
+    state.links = blocks.some(showsLink);
   } else {
     for (const what of ['kind', 'align', ...STYLE_KEYS]) state.mixed.add(what);
     state.outdents = true;

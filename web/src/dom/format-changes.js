@@ -13,7 +13,7 @@ import {
   blockAttrAllowed, carriesOnSplit,
 } from '../format-attrs.js';
 import { parseImageText } from '../clipboard-ir.js';
-import { selectedBlocks } from './commands.js';
+import { selectedBlocks, showsLink } from './commands.js';
 import { TABLE } from './model.js';
 import { parseSuggestion, mint } from './suggest.js';
 
@@ -256,9 +256,10 @@ function trackText(ctx, from, to, key, value) {
   // unchanged one between two changed ones shows.
   let n = 0;
   for (const row of ctx.index.leavesIn(from, to)) {
-    // An image or a formula would look no different.
-    if (row.atom) n++;
-    for (const r of row.atom ? [] : textOf(row)) {
+    // An image or a formula would look no different, but for a link.
+    const plain = row.atom && !(key === 'link' && showsLink(row));
+    if (plain) n++;
+    for (const r of plain ? [] : textOf(row)) {
       const [a, b] = [Math.max(r.from, from), Math.min(r.to, to)];
       if (b <= a) continue;
       n++;

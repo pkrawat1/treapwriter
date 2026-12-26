@@ -12,7 +12,7 @@ import {
 } from './formatting.js';
 import { isMac } from './keymap.js';
 import { keepPlaced, placeBy } from './place.js';
-import { TEXT_COLORS, HIGHLIGHT_COLORS } from './palettes.js';
+import { TEXT_COLORS, HIGHLIGHT_COLORS, SIZES } from './palettes.js';
 import { t } from './phrases.js';
 import { activeBy, targetBy } from './tree.js';
 
@@ -60,9 +60,8 @@ const LABEL_ONLY_STYLES = [
   [BULLET, 'style.bullet'], [ORDERED, 'style.ordered'], [TASK, 'style.task'],
 ];
 
-export { TEXT_COLORS, HIGHLIGHT_COLORS };
+export { TEXT_COLORS, HIGHLIGHT_COLORS, SIZES };
 export const FONTS = ['Arial', 'Georgia', 'Times New Roman', 'Courier New', 'Verdana', 'Trebuchet MS'];
-export const SIZES = ['8pt', '9pt', '10pt', '11pt', '12pt', '14pt', '18pt', '24pt', '30pt', '36pt'];
 
 const ALIGNS = [
   ['left', 'toolbar.alignLeft', 'L'], ['center', 'toolbar.alignCenter', 'E'], ['right', 'toolbar.alignRight', 'R'], ['justify', 'toolbar.alignJustify', 'J'],
@@ -319,7 +318,7 @@ export class FormatToolbar {
       add(id, ['sub', 'sup', 'code'].includes(id) ? 'script' : 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
       this.buttons[id].dataset.bit = String(bit);
     }
-    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.text });
+    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.links });
     this._colorItem('color', 'toolbar.color', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
     this._colorItem('highlight', 'toolbar.highlight', ICONS.highlight, HIGHLIGHT_COLORS, 'toolbar.highlightNone');
     for (const [align, key, shortcut] of ALIGNS) {
