@@ -5,6 +5,7 @@
 // resolved) lives in a CommentStore outside the document and syncs as its
 // own small op stream.
 import { fetchRows } from './model.js';
+import { t } from './phrases.js';
 import { withUndoGroup } from '../undo-group.js';
 import { markAttrValid } from '../format-attrs.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
@@ -312,19 +313,29 @@ function blockSpan(editor, from, to) {
   return [editor.blockAt(Math.min(from, len)), Math.min(end, count)];
 }
 
-// Leaf rows with text, for blocks [first, last), skipping containers and atoms.
+// Leaf rows with text, for blocks [first, last), skipping containers. A picture
+// or a formula is text too, to the document.
 function* leafRows(editor, first, last, chunk = 256) {
   const count = editor.blockCount();
   for (let i = Math.max(0, first); i < Math.min(last, count); i += chunk) {
     for (const row of fetchRows(editor, i, Math.min(i + chunk, last, count))) {
-      if (row.leaf && !row.atom && row.len > 0) yield row;
+      if (row.leaf && row.len > 0) yield row;
     }
   }
 }
 
+// What a card says an atom is, for its quote.
+const atomName = ({ type, alt, src }, text) => (type === 'image' ? alt || t('image.label') : type === 'math' ? src : text);
+
 // Each stretch of a leaf that carries one value of mark `key` (null for
-// none): its absolute range, its text and where that starts in the leaf.
+// none): its absolute range, its text and where that starts in the leaf. An
+// atom is one stretch, whatever a peer marked of its text.
 function* valueRuns(row, key) {
+  if (row.atom) {
+    const value = row.spans[0]?.[3]?.[key] ?? null;
+    yield { from: row.start, to: row.start + row.len, value, text: atomName(row.atom, row.text), off: 0 };
+    return;
+  }
   let pos = 0;
   let cur = null;
   for (const sp of row.spans) {
@@ -454,7 +465,7 @@ export class AnchorIndex {
           if (!row.leaf) continue;
           region[0] = Math.min(region[0], row.start);
           to = Math.max(to, row.start + row.len);
-          if (row.atom || !row.len) continue;
+          if (!row.len) continue;
           for (const run of valueRuns(row, this.key)) {
             if (run.value === null) continue;
             const len = Math.min(run.to - run.from, RUN_TEXT_MAX);
@@ -539,9 +550,10 @@ export function rewriteComments(ctx, from, to, fn) {
   let open = null;
   for (const row of leafRows(editor, ...blockSpan(editor, from, to))) {
     for (const run of valueRuns(row, COMMENT_KEY)) {
-      const a = Math.max(from, run.from);
-      const b = Math.min(to, run.to);
+      let a = Math.max(from, run.from);
+      let b = Math.min(to, run.to);
       if (b <= a) continue;
+      if (row.atom) [a, b] = [run.from, run.to];
       const next = fn(run.value);
       if (next === run.value) {
         open = null;

@@ -9,11 +9,13 @@ const plain = (html) => html.replace(/\r/g, '');
 
 const hasComment = (blocks) => blocks.some((b) => (b.table
   ? b.table.rows.some((row) => row.some((cell) => hasComment(cell.blocks)))
-  : b.inlines?.some((run) => run.attrs?.[COMMENT_KEY])));
+  : b.image?.[COMMENT_KEY] || b.inlines?.some((run) => run.attrs?.[COMMENT_KEY])));
 
-const mapRuns = (blocks, fn) => blocks.map((b) => {
-  if (b.table) return { ...b, table: { ...b.table, rows: b.table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: mapRuns(cell.blocks, fn) }))) } };
-  return b.inlines ? { ...b, inlines: b.inlines.map(fn) } : b;
+// `blocks` with `fn` of what the runs and the pictures in them carry.
+const mapOwn = (blocks, fn) => blocks.map((b) => {
+  if (b.table) return { ...b, table: { ...b.table, rows: b.table.rows.map((row) => row.map((cell) => ({ ...cell, blocks: mapOwn(cell.blocks, fn) }))) } };
+  if (b.image) return { ...b, image: fn(b.image) };
+  return b.inlines ? { ...b, inlines: b.inlines.map((run) => (run.attrs ? { ...run, attrs: fn(run.attrs) } : run)) } : b;
 });
 
 export class CutComments {
@@ -40,12 +42,11 @@ export class CutComments {
     if (!this.last || !html || !plain(html).includes(this.last.html)) return null;
     const anchors = scanAnchors(editor);
     const placed = (id) => anchors.has(id) && !(from <= anchors.get(id).from && anchors.get(id).to <= to);
-    return mapRuns(this.last.ir, (run) => {
-      if (!run.attrs?.[COMMENT_KEY]) return run;
-      const { [COMMENT_KEY]: value, ...attrs } = run.attrs;
+    return mapOwn(this.last.ir, (own) => {
+      if (!own[COMMENT_KEY]) return own;
+      const { [COMMENT_KEY]: value, ...rest } = own;
       const ids = commentIds(value).filter((id) => !placed(id));
-      if (ids.length) attrs[COMMENT_KEY] = ids.join(' ');
-      return { ...run, attrs };
+      return ids.length ? { ...rest, [COMMENT_KEY]: ids.join(' ') } : rest;
     });
   }
 }

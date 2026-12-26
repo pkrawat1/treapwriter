@@ -45,7 +45,8 @@ function fmtTime(ms) {
 // Comment ids under leaf offset `off`: the character after it, or before it
 // at the end of a leaf, as typing there would see.
 function idsAtLeaf(leaf, off) {
-  if (!leaf || leaf.atom || !leaf.len) return [];
+  if (!leaf || !leaf.len) return [];
+  if (leaf.atom) return commentIds(leaf.spans[0]?.[3]?.comment);
   const at = off < leaf.len ? off : leaf.len - 1;
   let pos = 0;
   for (const sp of leaf.spans) {
@@ -228,15 +229,14 @@ export class Comments {
   _syncButton() {
     if (!this._button || !this.view) return;
     const { anchor, head } = this.view.sel;
-    this._button.disabled = this.view.readOnly || !(this.pending || this._hasText(Math.min(anchor, head), Math.max(anchor, head)));
+    this._button.disabled = this.view.readOnly || !(this.pending || this._hasContent(Math.min(anchor, head), Math.max(anchor, head)));
   }
 
-  // Only text carries a comment, not the image or the empty line that a
-  // selection may consist of.
-  _hasText(from, to) {
+  // An empty line, which a selection may consist of, carries no comment.
+  _hasContent(from, to) {
     const { index } = this.view;
     for (let leaf = from < to ? index.leafAt(from) : null; leaf && leaf.start < to; leaf = index.nextLeaf(leaf)) {
-      if (!leaf.atom && Math.min(to, leaf.start + leaf.len) > Math.max(from, leaf.start)) return true;
+      if (Math.min(to, leaf.start + leaf.len) > Math.max(from, leaf.start)) return true;
     }
     return false;
   }
@@ -249,7 +249,7 @@ export class Comments {
     const { anchor, head } = view.getSelection();
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
-    if (!this._hasText(from, to)) return false;
+    if (!this._hasContent(from, to)) return false;
     this.pending = { from, to, seq: view.editor.changeSeq() };
     // Before anything is written, not after.
     this._say(roomFor(view.editor, from, to) ? '' : t('comments.full', MAX_IDS));

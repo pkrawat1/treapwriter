@@ -9,7 +9,9 @@ import {
 import { MarginCards } from '../src/dom/margin-cards.js';
 import { restoreComments } from '../src/dom/ws-recovery.js';
 import { markAttrValid, markAttrInclusive } from '../src/format-attrs.js';
-import { rangeToClipIR } from '../src/clipboard-paste.js';
+import { rangeToClipIR, withComments, pasteIR } from '../src/clipboard-paste.js';
+import { CutComments } from '../src/dom/cut-comments.js';
+import { deleteRange } from '../src/dom/commands.js';
 import { irToClipboardHtml, irToText } from '../src/clipboard-html.js';
 import { cleanInlineAttrs } from '../src/clipboard-ir.js';
 import { createLeaf } from '../src/dom/render.js';
@@ -307,6 +309,46 @@ for (const { name, WgEditor } of backends) {
       const anchors = scanAnchors(e);
       assert.equal(anchors.size, 9);
       assert.deepEqual(anchors.get('c9').ranges, [{ from: at, to: at + 6 }, { from: at + 10, to: at + 16 }]);
+    });
+
+    test('a picture and a formula take a comment as a whole, and keep it when they change', () => {
+      const e = seeded(WgEditor, 'above\n![A dot](https://example.com/a.png =40)\n$$x^2$$\n![](https://example.com/b.png)\nbelow');
+      const ctx = ctxOf(e);
+      const [, dot, formula, bare] = leaves(e);
+      assert.ok(dot.atom && formula.atom && bare.atom);
+      assert.ok(roomFor(e, dot.start, dot.start + dot.len));
+      assert.ok(addAnchor(ctx, dot.start, dot.start + dot.len, 'c1'));
+      assert.ok(addAnchor(ctx, formula.start, formula.start + formula.len, 'c2'));
+      assert.ok(addAnchor(ctx, bare.start, bare.start + bare.len, 'c3'));
+      const anchors = scanAnchors(e);
+      assert.deepEqual([...anchors.values()].map((a) => [a.id, a.quote]), [['c1', 'A dot'], ['c2', 'x^2'], ['c3', 'Image']]);
+      assert.deepEqual(anchors.get('c1').ranges, [{ from: dot.start, to: dot.start + dot.len }]);
+      e.applyEdit(dot.start + 2, dot.start + 7, 'Another', 1, 1000, 0, {});
+      assert.equal(scanAnchors(e).get('c1').quote, 'Another');
+      assert.ok(removeAnchor(ctx, 'c2'));
+      assert.deepEqual([...scanAnchors(e).keys()], ['c1', 'c3']);
+      e.undo();
+      assert.equal(scanAnchors(e).get('c2').quote, 'x^2');
+    });
+
+    test('a comment on a picture or a formula goes with it when that is cut and pasted', () => {
+      const e = seeded(WgEditor, 'above\n![A dot](https://example.com/a.png)\n$$x^2$$\nbelow');
+      const ctx = ctxOf(e);
+      const [, dot, formula] = leaves(e);
+      addAnchor(ctx, dot.start, dot.start + dot.len, 'c1');
+      addAnchor(ctx, formula.start, formula.start + formula.len, 'c2');
+      const [from, to] = [dot.start, formula.start + formula.len];
+      const plain = rangeToClipIR(ctx.index, from, to);
+      const html = irToClipboardHtml(plain);
+      assert.ok(!JSON.stringify(plain).includes('c1') && !html.includes('c1'), 'the clipboard says nothing of it');
+      const cut = new CutComments();
+      cut.remember(withComments(() => rangeToClipIR(ctx.index, from, to)), html);
+      deleteRange(ctx, from, to);
+      assert.equal(scanAnchors(e).size, 0);
+      const last = leaves(e).at(-1);
+      pasteIR(ctx, last.start + last.len, last.start + last.len, cut.read(html, e, last.start, last.start));
+      assert.deepEqual([...scanAnchors(e).values()].map((a) => [a.id, a.quote]), [['c1', 'A dot'], ['c2', 'x^2']]);
+      assert.ok(!JSON.stringify(cut.read(html, e, 0, 0)).includes('"c'), 'they have a place now');
     });
 
     test('a comment inside one table cell is found', () => {

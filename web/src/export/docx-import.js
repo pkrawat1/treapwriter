@@ -551,9 +551,9 @@ class Importer {
 
   // --- comments
 
-  // The mark that follows a comment's range. A comment on a picture or at a
-  // caret has no text of its own: it goes on the word before, or else on the
-  // next one there is.
+  // The mark that follows a comment's range. A comment at a caret has nothing of
+  // its own: it goes on the word, picture or formula before, or else on the next
+  // one there is.
   _reference(id, at) {
     const thread = this.comments?.get(id);
     if (!thread) {
@@ -562,8 +562,13 @@ class Importer {
     }
     this.open.delete(id);
     if (this.placed.has(thread)) return;
-    const { inlines } = at.parts.at(-1);
-    const run = inlines?.at(-1);
+    const part = at.parts.at(-1);
+    const { inlines } = part;
+    if (!inlines) {
+      part.comment = this._commented({ comment: part.comment }, [thread]).comment;
+      return;
+    }
+    const run = inlines.at(-1);
     const word = /\S+\s*$/.exec(run?.text ?? '');
     if (!word) {
       this.waiting.add(thread);
@@ -575,6 +580,13 @@ class Importer {
     }
     const last = inlines.at(-1);
     last.attrs = this._commented(last.attrs, [thread]);
+  }
+
+  // The ids of the comments that a picture or a formula met now is on.
+  _commentsHere() {
+    const threads = [...this.open.values(), ...this.waiting];
+    this.waiting.clear();
+    return this._commented(undefined, threads)?.comment;
   }
 
   // `attrs` with the ids of `threads` added to its comments. A run has room
@@ -861,9 +873,10 @@ class Importer {
     for (const part of parts) {
       if (!part.inlines) {
         const block = { kind: PARAGRAPH, inlines: [] };
-        if (part.picture) block.picture = part.picture;
+        const { comment } = part;
+        if (part.picture) block.picture = Object.assign(part.picture, { comment });
         else {
-          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0 });
+          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0, ...(comment && { attrs: { comment } }) });
           this.formulas.add(block);
         }
         const aligned = part.align !== undefined && { align: part.align };
@@ -935,7 +948,7 @@ class Importer {
       if (value && !part.sug.del && was.picture?.part === part.picture.part && was.sug?.del === value && !was.sug.ins) {
         part.picture.was = { picture: was.picture, value };
         this.pictures.splice(this.pictures.indexOf(was.picture), 1);
-        out[out.length - 1] = { ...part, sug: undefined };
+        out[out.length - 1] = { ...part, comment: part.comment ?? was.comment, sug: undefined };
       } else out.push(part);
     }
     return out;
@@ -1441,7 +1454,7 @@ class Importer {
     if ((!whole && changes.some(Boolean)) || reformatted(oMath)) this.skip('changes');
     const { formulas, simplified } = ommlToLatex(oMath, { deleted: whole });
     if (simplified) this.skip('equations');
-    for (const formula of formulas) at.parts.push({ formula, align, sug });
+    for (const formula of formulas) at.parts.push({ formula, align, sug, comment: this._commentsHere() });
     if (!sug) this.change.clear();
   }
 
@@ -1606,7 +1619,7 @@ class Importer {
       if (linked) this.skip('linked');
       const picture = { part: linked ? null : rel.target, alt: safeAlt(alt), width: Math.min(4000, Math.round(width)), link };
       this.pictures.push(picture);
-      at.parts.push({ picture, sug: at.sug });
+      at.parts.push({ picture, sug: at.sug, comment: this._commentsHere() });
       if (!at.sug) this.change.clear();
     }
   }
@@ -1918,10 +1931,11 @@ function placePictures(blocks) {
     if (!picture) continue;
     delete b.picture;
     if (picture.image) {
-      b.image = picture.image;
+      b.image = { ...picture.image, ...(picture.comment && { comment: picture.comment }) };
       if (picture.was) suggestImage(b, picture.was);
     }
-    else if (picture.alt) b.inlines = [{ text: `[image: ${picture.alt}]`, marks: MARK_ITALIC }];
+    // A comment needs something to be on, a picture without a text too.
+    else if (picture.alt || picture.comment) b.inlines = [{ text: picture.alt ? `[image: ${picture.alt}]` : '[image]', marks: MARK_ITALIC, ...(picture.comment && { attrs: { comment: picture.comment } }) }];
   }
 }
 

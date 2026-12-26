@@ -627,6 +627,7 @@ describe('docx reader', () => {
     const walk = (blocks) => {
       for (const b of blocks) {
         for (const row of b.table?.rows ?? []) for (const c of row) walk(c.blocks);
+        for (const id of b.image?.comment?.split(' ') ?? []) on.set(id, `${on.get(id)}[image]`);
         for (const r of b.inlines) for (const id of r.attrs?.comment?.split(' ') ?? []) on.set(id, on.get(id) + r.text);
         for (const [id, s] of on) if (s) on.set(id, `${s}|`);
       }
@@ -640,8 +641,8 @@ describe('docx reader', () => {
     assert.equal(skipped.size, 0);
     assert.deepEqual(commented(ir, comments), {
       'Which fox?\nThere are two.': 'quick brown', Overlapping: 'brown fox', Settled: 'here|to here',
-      // A picture and a caret have no text, so the nearest word is commented on.
-      'On the picture': 'A', 'Nowhere in particular': 'caret',
+      // A caret has no text, so the nearest word is commented on.
+      'On the picture': '[image]', 'Nowhere in particular': 'caret',
     });
     assert.deepEqual(ir.map((b) => (b.image ? 'image' : words(b))), ['The quick brown fox jumps.', 'From here', 'to here and on.', 'image', 'A caption', 'At a caret']);
     assert.deepEqual(comments.map((c) => [c.author, c.resolved, c.replies.map((r) => [r.author, r.text])]), [
@@ -1213,7 +1214,8 @@ for (const { name, WgEditor } of backends) {
       const V = (n, author = 1) => `s${n}:${author}:${(T + n * 60000).toString(36)}`;
       const threads = ['c1', 'c2'].map((id) => ({ id, author: { id: 'u', name: 'Ada' }, text: id, time: T, resolved: false, replies: [] }));
       const on = (comment, attrs) => ({ comment, ...attrs });
-      const formula = (tex, more) => ({ ...blk(P, '$$' + tex + '$$'), ...more });
+      // Word has one range for c2, so the formulas in it have the comment too.
+      const formula = (tex, more, comment = 'c2') => ({ kind: P, inlines: [run(`$$${tex}$$`, 0, comment && on(comment))], ...more });
       const ed = new WgEditor();
       ed.load('x', 0);
       // A cell of the mock is one line, which a paste gives no format of its own.
@@ -1243,7 +1245,7 @@ for (const { name, WgEditor } of backends) {
           table: {
             rows: [[
               cell({ kind: P, inlines: [run('q', BOLD, on('c2', { 'was-bold': V(21) })), run('r', 0, { ins: V(22, 2) })], attrs: { align: 'right' }, sug: { 'was-align': V(23) } }),
-              cell(formula('y', { attrs: { align: 'right' }, sug: { 'was-align': V(24) } })),
+              cell(formula('y', { attrs: { align: 'right' }, sug: { 'was-align': V(24) } }, null)),
             ]],
           },
         },
@@ -1328,6 +1330,38 @@ for (const { name, WgEditor } of backends) {
       for (const other of [irToHtmlDocument(documentIR(new ModelIndex(ed))), irToMarkdown(documentIR(new ModelIndex(ed)))]) assert.doesNotMatch(other, /comment|unknown|two lines/);
       const none = unzipStore(irToDocx(ir));
       assert.ok(!none.has('word/comments.xml') && !/comment/i.test(text(none, 'word/document.xml')), 'an anchor alone is no comment');
+    });
+
+    test('comments on pictures and formulas come back from a Word file on them', async () => {
+      const threads = ['pic', 'sum', 'both', 'cell', 'resized'].map((id) => ({ id, author: { id: 'u', name: 'Ada' }, text: id, time: 0, resolved: false, replies: [] }));
+      const image = (comment, more) => ({ kind: P, inlines: [], image: { src: PNG, alt: 'A dot', ...(comment && { comment }) }, ...more });
+      const doc = [
+        blk(P, 'above'),
+        image('pic both'),
+        { kind: P, inlines: [run('$$x^2$$', 0, { comment: 'sum both' })] },
+        { kind: P, inlines: [run('words', 0, { comment: 'both' }), run(' after')] },
+        image(''),
+        image('resized', { sug: { 'was-image': 's1:1:rs:50:Old' } }),
+        { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [blk(P, 'a')] }, { blocks: [image('cell')] }]] } },
+        blk(P, 'end'),
+      ];
+      const spots = (ir, names = (id) => id) => {
+        const of = (value) => (value ?? '').split(' ').filter(Boolean).map(names).sort().join(' ');
+        return ir.flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]))
+          .map((b) => (b.image ? ['[image]', of(b.image.comment)] : b.inlines.map((r) => [r.text, of(r.attrs?.comment)])));
+      };
+      const ed = new WgEditor();
+      ed.load('x', 0);
+      importIR(viewFor(ed), doc, { replace: true });
+      const read = () => documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
+      assert.deepEqual(spots(read()), spots(doc));
+      const file = irToDocx(read(), { comments: (id) => threads.find((c) => c.id === id) ?? null });
+      const xml = text(unzipStore(file), 'word/document.xml');
+      assertWellFormed(xml, 'document.xml');
+      const back = await docxToIR(file, { comments: true });
+      assert.deepEqual([...back.skipped], []);
+      importIR(viewFor(ed), back.ir, { replace: true });
+      assert.deepEqual(spots(read(), (id) => back.comments.find((c) => c.id === id).text), spots(doc));
     });
 
     test('answering the changes in a Word file leaves what Word leaves', async () => {

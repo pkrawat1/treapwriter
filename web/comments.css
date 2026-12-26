@@ -9,6 +9,16 @@
     background: var(--wg-comment-active);
   }
 
+  /* A picture hides its own background, and a border would make it larger. */
+  .wg-comment.wg-image.wg-comment-on {
+    border-bottom: 0;
+    box-shadow: 0 0 0 4px var(--wg-comment-line);
+  }
+
+  .wg-comment.wg-image.wg-comment-active {
+    box-shadow: 0 0 0 4px var(--wg-comment-accent);
+  }
+
   /* The panel sits right of the page. A page with that much room beside it
      stays where it is, and one without moves left by what is missing. */
   @container wg-scroller (min-width: 900px) {

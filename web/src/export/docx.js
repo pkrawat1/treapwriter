@@ -775,7 +775,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
     const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
     const look = b.table ? null : paraLook(b, numId, pkg);
     if (b.image) {
-      out += paraXml(look, imageXml(b, pkg, Math.floor(availTwips / PX_TO_TWIPS)));
+      out += paraXml(look, pkg.comments.around(commentIds(b.image.comment), imageXml(b, pkg, Math.floor(availTwips / PX_TO_TWIPS))));
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length && b.table.rows[0].length) {
         out += tableXml(b.table, pkg, availTwips);

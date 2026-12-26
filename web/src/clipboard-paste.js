@@ -73,7 +73,8 @@ function blockOf(row, attrs, a, b) {
     const src = img && (safeImageUrl(img.src) ?? uploadAddress(img.src));
     const link = safeLink(atomLink(row), true);
     const change = suggestions && textChanges(0, row.spans[0]?.[3]).find((c) => c.key === 'link');
-    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src, ...(link && { link }), ...(change && { wasLink: change.value }) } }, attrs, ATOM_ATTRS);
+    const comment = comments && row.spans[0]?.[3]?.comment;
+    if (src) return withAttrs({ kind: PARAGRAPH, inlines: [], image: { ...img, src, ...(link && { link }), ...(change && { wasLink: change.value }), ...(comment && { comment }) } }, attrs, ATOM_ATTRS);
   }
   return withAttrs({ kind: row.kind, inlines: runsOf(row, a, b) }, attrs);
 }
@@ -357,7 +358,7 @@ export function readCopy(read) {
   return ir.some(holdsText) ? ir : read();
 }
 
-// What `read` returns with the anchors of comments on the runs.
+// What `read` returns with the anchors of comments on the runs and pictures.
 export function withComments(read) {
   comments = true;
   try {
@@ -568,9 +569,12 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
   }
   let end = pos;
   for (let i = 0; i < starts.length; i++) {
-    const { link, wasLink } = blocks[i].image ?? {};
-    if (link || wasLink) applyRuns(ctx, starts[i], [{ text: texts[i], attrs: { ...(link && { link }), ...(wasLink && { 'was-link': wasLink }) } }]);
-    else if (!isAtom(blocks[i], index)) applyRuns(ctx, starts[i], blocks[i].inlines);
+    const { image, inlines } = blocks[i];
+    if (image || isAtom(blocks[i], index)) {
+      const { link, wasLink, comment } = image ?? { comment: inlines[0]?.attrs?.comment };
+      const attrs = { ...(link && { link }), ...(wasLink && { 'was-link': wasLink }), ...(comment && { comment }) };
+      if (Object.keys(attrs).length) applyRuns(ctx, starts[i], [{ text: texts[i], attrs }]);
+    } else applyRuns(ctx, starts[i], inlines);
     end = starts[i] + texts[i].length;
   }
   return end;

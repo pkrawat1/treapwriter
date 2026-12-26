@@ -649,5 +649,87 @@ def a_comment_a_peer_left_no_room_for_goes_back_to_who_wrote_it(ed):
         assert got[0][1] not in threads, threads
 
 
+ATOMS = """() => {
+  const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  wg.editor.load(`Above the picture\\n![A red dot](${dot} =80)\\nBetween them\\n$$x^2 + 1$$\\nBelow`, 0);
+  wg.view.refresh();
+  wg.view.focus();
+}"""
+
+
+@test
+def a_selected_picture_and_a_formula_take_a_comment(ed):
+    ed.open()
+    ed.js(ATOMS)
+    settle(ed)
+    for kind, body, quote in (('image', 'too dark', 'A red dot'), ('math', 'why one?', 'x^2 + 1')):
+        atom = ed.page.locator(f'#editor [data-wg-atom="{kind}"]')
+        atom.click()
+        settle(ed)
+        assert ed.js('!document.getElementById("comment-btn").disabled'), kind
+        ed.kb.press(f'{MOD}+Alt+KeyM')
+        ed.page.wait_for_selector('.wg-cc-new', state='visible')
+        ed.page.keyboard.type(body)
+        ed.page.click('.wg-cc-submit')
+        settle(ed)
+        card = ed.page.locator(f'.wg-comment-card:has-text("{body}")')
+        eq(card.locator('.wg-cc-quote').text_content(), quote)
+        assert 'wg-comment-on' in atom.get_attribute('class'), kind
+        box, at = atom.bounding_box(), card.bounding_box()
+        assert abs(box['y'] - at['y']) <= 6, (kind, box, at)
+    # The highlight takes no room, or the picture would jump.
+    eq(ed.js("(() => { const i = document.querySelector('#editor .wg-image'); return [i.offsetWidth, i.offsetHeight]; })()"), [80, 80])
+    # A click on either finds the other.
+    ed.page.locator('#editor [data-wg-atom="image"]').click()
+    settle(ed)
+    eq([c['active'] for c in cards(ed) if 'too dark' in c['text']], [True])
+    ed.page.locator('.wg-comment-card:has-text("why one?") .wg-cc-body').click()
+    settle(ed)
+    eq(ed.js("document.querySelector('#editor .wg-atom-selected')?.dataset.wgAtom"), 'math')
+    # Cut and pasted elsewhere, it is still there; copied, it is not.
+    ed.press('Mod+x')
+    settle(ed)
+    eq(len(cards(ed)), 1)
+    ed.caret('Below', None)
+    ed.press('Mod+v')
+    settle(ed)
+    eq(sorted(c['text'].count('why one?') for c in cards(ed)), [0, 1])
+    eq(ed.js("wg.comments.anchors.size"), 2)
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    settle(ed)
+    eq(ed.js("[...wg.comments.anchors.values()].map((a) => a.quote)"), ['A red dot', 'x^2 + 1'])
+
+
+@test
+def two_people_comment_on_one_picture(ed):
+    page = ed.page
+    open_collab(page, ed.backend)
+    page.evaluate("""() => {
+      const { view } = wgc.clients.get('alice');
+      const last = view.leaves.at(-1);
+      view.setSelection(last.start + last.len);
+      const dt = new DataTransfer();
+      dt.setData('text/html', '<p>before</p><p><img src="https://example.com/none.png" alt="Both see it" width="90"></p><p>after</p>');
+      view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""")
+    wait_converged(page)
+    pic = "wgc.clients.get('{0}').view.leaves.find((r) => r.atom?.type === 'image')"
+    for away in ('alice', 'bob'):
+        page.evaluate(f"wgc.setOffline('{away}', true)")
+        for who in ('alice', 'bob'):
+            page.evaluate(f"(() => {{ const r = {pic.format(who)}; wgc.clients.get('{who}').comments.addComment('{who} without {away}', r.start, r.start + r.len); }})()")
+        page.evaluate(f"wgc.setOffline('{away}', false)")
+        wait_converged(page)
+    want = sorted([f'{who} without {away}', 'Both see it'] for who in ('alice', 'bob') for away in ('alice', 'bob'))
+    for who in ('alice', 'bob'):
+        try:
+            page.wait_for_function(f"({THREADS})('{who}').length === 4", timeout=4000)
+        except Exception:
+            pass
+        eq(page.evaluate(THREADS, who), want, who)
+        eq(page.evaluate(f"wgc.clients.get('{who}').view.root.querySelectorAll('.wg-image.wg-comment-on, .wg-image-missing.wg-comment-on').length"), 1)
+
+
 if __name__ == '__main__':
     run()
