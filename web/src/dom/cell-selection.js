@@ -502,7 +502,9 @@ export class CellSelection {
   // last line.
   _caretAtX(leaf, x, last) {
     const v = this.view;
-    const from = last ? Math.max(0, leaf.len - LINE_CHARS) : 0;
+    // An atom's text is its source, often a long one, and it has no caret
+    // spot but before and after it.
+    const from = last && !leaf.atom ? Math.max(0, leaf.len - LINE_CHARS) : 0;
     // Nothing to measure before the blocks around it are in the DOM.
     v.sel = { anchor: leaf.start, head: leaf.start };
     v._ensureRendered();
