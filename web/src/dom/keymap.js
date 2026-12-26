@@ -7,6 +7,8 @@ export function isMac() {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? navigator.userAgent ?? '');
 }
 
+// What these keys type on a US keyboard.
+const SIGNS = { Comma: ',', Period: '.', BracketLeft: '[', BracketRight: ']', Backslash: '\\' };
 const ORDER = ['Mod', 'Ctrl', 'Shift', 'Alt'];
 const MODIFIER = /^(Mod|Ctrl|Shift|Alt)-(?=.)/;
 
@@ -30,7 +32,10 @@ export function normalizeCombo(name, mac = isMac()) {
 // is printed on it on a US keyboard. The second finds Mod-Shift-x on a
 // Cyrillic layout and Mod-Alt-1 on a Mac, where Option changes the
 // character. It is left out where the layout types Latin letters of its own:
-// on Dvorak, Mod+C sits on the KeyI key and must not mean Mod+I.
+// on Dvorak, Mod+C sits on the KeyI key and must not mean Mod+I. The keys of
+// the brackets and the like type letters on Cyrillic and Hebrew layouts, and
+// have their second name there, but not on a German one, where they type
+// letters too and the brackets are elsewhere.
 export function keyCombos(e, mac = isMac()) {
   const mods = new Set();
   if (mac ? e.metaKey : e.ctrlKey) mods.add('Mod');
@@ -42,6 +47,8 @@ export function keyCombos(e, mac = isMac()) {
   // Macs have no AltGr, but Firefox calls Option that.
   if (!mac && e.getModifierState?.('AltGraph')) return [byKey];
   const [, letter, digit] = /^(?:Key([A-Z])|Digit(\d))$/.exec(e.code ?? '') ?? [];
+  const sign = /^\p{L}$/u.test(e.key) && !/\p{Script=Latin}/u.test(e.key) ? SIGNS[e.code] : undefined;
+  if (sign) return [byKey, comboName(mods, sign)];
   const latin = e.key !== 'Dead' && e.key <= '\x7f';
   if (!digit && (!letter || latin)) return [byKey];
   const byCode = comboName(mods, digit ?? letter);
