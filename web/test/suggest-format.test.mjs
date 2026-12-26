@@ -6,7 +6,7 @@ import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, runsFromSpans } from '../src/dom/model.js';
 import { insertText, deleteRange, deleteBackward, splitBlock, toggleMarkRange, activeMarksIn, setKind, overRanges, exitCode } from '../src/dom/commands.js';
 import {
-  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState, linkAt,
+  setMarkAttrIn, clearInline, setAlignIn, toggleList, toggleChecked, changeIndent, setBlockAttrIn, insertLinkedText, formatState, linkAt, stepSizeIn,
 } from '../src/dom/format-commands.js';
 import {
   acceptSuggestion, rejectSuggestion, acceptAll, rejectAll, scanSuggestions, summarize, SuggestionIndex, rejectedCopy,
@@ -404,6 +404,21 @@ for (const { name, WgEditor } of backends) {
     setMarkAttrIn(s.sug(), s.at(0), s.end(3), 'color', null);
     over(0, 3, BOLD);
     assert.deepEqual(s.doc(), before, 'the second press takes it off');
+  });
+
+  test(`${name}: larger text of several sizes is one suggestion`, () => {
+    const s = setup(WgEditor, 'one two\n![cat](https://a.example/c.png)\nthree');
+    setMarkAttrIn(s.edit(), s.at(0), s.at(0, 3), 'size', '8pt');
+    const before = s.doc();
+    const larger = (size) => ({ '8pt': '9pt', '9pt': '10pt', '14pt': '18pt' })[size] ?? '14pt';
+    const step = () => overRanges(s.sug(), [{ from: s.at(0), to: s.end(2) }], (c, a, b) => stepSizeIn(c, a, b, larger));
+    step();
+    step();
+    assert.deepEqual(s.runs(s.leaves()[0]).map(([t, , a]) => [t, a.size]), [['one', '10pt'], [' two', '18pt']]);
+    assert.equal(s.leaves()[1].spans.some((x) => x[3]?.size), false, 'a picture has no size of text');
+    assert.equal(s.cards().length, 1);
+    assert.ok(rejectSuggestion(s.edit(), s.cards()[0][0]));
+    assert.deepEqual(s.doc(), before);
   });
 
   test(`${name}: a link suggested on a picture can be taken and turned down`, () => {

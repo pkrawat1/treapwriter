@@ -428,6 +428,48 @@ def clear_formatting_keeps_links(ed):
 
 
 @test
+def the_zoom_keys_stay_the_browsers(ed):
+    """Word has sub- and superscript on Ctrl+= and Ctrl+Shift+=, with which a
+    reader enlarges the page. Docs' Mod+, and Mod+. do it here."""
+    fresh(ed, [[0, 'H2O']])
+    s = ed.leaf('H2O')['start']
+    ed.select(s + 1, s + 2)
+    taken = ed.js("""(mac) => [['=', 'Equal', false], ['+', 'Equal', true], ['-', 'Minus', false], ['0', 'Digit0', false]].map(([key, code, shiftKey]) => !document
+      .getElementById('editor').dispatchEvent(new KeyboardEvent('keydown', { key, code, shiftKey, ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true })))""", MOD == 'Meta')
+    eq(taken, [False] * 4)
+    eq(spans(ed, 0), [['H2O', 0, {}]])
+    ed.press('Mod+,')
+    eq(spans(ed, 0)[1][1], 32)
+
+
+@test
+def the_size_keys_step_each_run_through_the_list(ed):
+    fresh(ed, [[0, 'small plain large'], [1, 'Heading'], [0, 'tail']])
+    a = ed.leaf('small')['start']
+    set_mark_attr(ed, a, a + 5, 'size', '8pt')
+    set_mark_attr(ed, a + 12, a + 17, 'size', '20px')
+    before = [spans(ed, n) for n in range(3)]
+    base = ed.js("parseFloat(getComputedStyle(document.querySelector('#editor p')).fontSize) * 0.75")
+    sizes = [8, 9, 10, 11, 12, 14, 18, 24, 30, 36]
+    title = ed.js("parseFloat(getComputedStyle(document.querySelector('#editor h1')).fontSize) * 0.75")
+    up = lambda n: f'{next(s for s in sizes if s > n + 0.01)}pt'
+    ed.select(a, ed.leaf('Heading')['start'] + 7)
+    ed.press('Mod+Shift+>')
+    got = [[(t.strip(), s.get('size')) for t, _, s in spans(ed, n) if t.strip()] for n in range(3)]
+    eq(got, [[('small', '9pt'), ('plain', up(base)), ('large', '18pt')], [('Heading', up(title))], [('tail', None)]])
+    ed.press('Mod+z')
+    eq([spans(ed, n) for n in range(3)], before, 'one undo')
+    ed.press('Mod+Shift+<')
+    eq([s.get('size') for _, _, s in spans(ed, 0)][::2], ['8pt', '14pt'], 'the smallest stays')
+    tail = ed.leaf('tail')['start'] + 4
+    ed.select(tail, tail)
+    ed.press('Mod+Shift+>')
+    ed.press('Mod+Shift+>')
+    ed.type('!')
+    eq(spans(ed, 2)[1], ['!', 0, {'size': up(float(up(base)[:-2]))}], 'at the caret it waits for the next letter')
+
+
+@test
 def markdown_autoformat_on_typing(ed):
     cases = [
         ('* ', BULLET, None), ('- ', BULLET, None), ('1. ', ORDERED, None), ('[] ', TASK, None),

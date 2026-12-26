@@ -8,10 +8,12 @@ import { BULLET, ORDERED, CODE, isListKind } from './model.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import {
-  setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, autolinkAt,
+  setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, stepSizeIn, autolinkAt,
 } from './format-commands.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
+import { SIZES } from './palettes.js';
+import { createLeaf } from './render.js';
 import { selectionBy } from './tree.js';
 
 // Runs a ctx-level format command over the selection, cell by cell when
@@ -65,6 +67,45 @@ export function setStyle(view, key, value) {
   delete next[`was-${key}`];
   view.stickyAttrs = next;
   view.onSelectionChange(view.getSelection());
+  return true;
+}
+
+// How large text of a kind of block is where nobody gave it a size, in points.
+// The page's CSS says, and a block of that kind may be out of sight.
+function sizesOfKinds(view) {
+  const known = new Map();
+  return (kind) => {
+    if (!known.has(kind)) {
+      const box = view.root.cloneNode(false);
+      box.style.cssText += ';position:absolute;visibility:hidden';
+      const leaf = createLeaf(view.doc, { kind, text: '', len: 0, spans: [], attrs: {} }, view);
+      box.append(leaf);
+      view.root.after(box);
+      known.set(kind, parseFloat(view.doc.defaultView.getComputedStyle(leaf.querySelector('code') ?? leaf).fontSize) * 0.75);
+      box.remove();
+    }
+    return known.get(kind);
+  };
+}
+
+// Text gets the next larger (`by` 1) or smaller (-1) size of the toolbar's
+// list, each stretch from the size it has, as in Word and Docs.
+export function stepSize(view, by) {
+  if (view.readOnly) return false;
+  const sizeOf = sizesOfKinds(view);
+  const list = by > 0 ? SIZES : [...SIZES].reverse();
+  const next = (size, kind) => {
+    const now = size === null ? sizeOf(kind) : parseFloat(size) * (size.endsWith('px') ? 0.75 : 1);
+    return list.find((s) => (parseFloat(s) - now) * by > 0.01) ?? null;
+  };
+  const { anchor, head } = view.getSelection();
+  if (anchor !== head) {
+    runFormat(view, (ctx, from, to) => stepSizeIn(ctx, from, to, next));
+    return true;
+  }
+  const leaf = view.index.leafAt(head);
+  const size = leaf && next((view.stickyAttrs ?? view.editor.markAttrsAt(head)).size ?? null, leaf.kind);
+  if (size) setStyle(view, 'size', size);
   return true;
 }
 
@@ -136,6 +177,13 @@ for (const [digit, kind] of [[7, ORDERED], [8, BULLET], [9, TASK]]) {
 const styleKeys = {};
 for (const kind of [0, 1, 2, 3, 4, 5, 6]) styleKeys[`Mod-Alt-${kind}`] = (view) => setBlockStyle(view, kind);
 
+// Docs and Word: Mod-Shift-> and Mod-Shift-<, which are Mod-Shift-. and
+// Mod-Shift-, to a layout with other letters.
+const sizeKeys = {};
+for (const [keys, by] of [['>.', 1], ['<,', -1]]) {
+  for (const key of keys) sizeKeys[`Mod-Shift-${key}`] = (view) => stepSize(view, by);
+}
+
 export const formatKeymap = {
   name: 'format-keymap',
   keymap: {
@@ -145,6 +193,7 @@ export const formatKeymap = {
     'Mod-.': (view) => view.toggleMark(MARK_SUP),
     'Mod-,': (view) => view.toggleMark(MARK_SUB),
     'Mod-\\': (view) => clearFormatting(view),
+    ...sizeKeys,
     ...alignKeys,
     ...listKeys,
     ...styleKeys,

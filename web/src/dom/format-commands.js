@@ -134,6 +134,37 @@ export function setMarkAttrIn(ctx, from, to, key, value) {
   return true;
 }
 
+// Gives each stretch of text in the range the size `next(size, kind)` says,
+// where `size` is null for one that has the size of its kind of block. Null
+// leaves it as it is.
+export function stepSizeIn(ctx, from, to, next) {
+  // Stretches that get the same size are written as one, over the ends of
+  // blocks too, as each write is a step of its own.
+  const runs = [];
+  let open = null;
+  for (const r of leavesIn(ctx, from, to)) {
+    if (r.atom) {
+      open = null;
+      continue;
+    }
+    let off = r.start;
+    for (const [len, , , attrs] of r.spans) {
+      const a = Math.max(off, from);
+      const b = Math.min(off + len, to, r.start + r.len);
+      off += len;
+      if (b <= a) continue;
+      const size = next(attrs?.size ?? null, r.kind);
+      if (size === null) open = null;
+      else if (open?.size === size) open.to = b;
+      else runs.push(open = { from: a, to: b, size });
+    }
+  }
+  withUndoGroup(ctx.editor, () => {
+    for (const r of runs) setTextFormat(ctx, r.from, r.to, 'size', r.size);
+  });
+  return runs.length > 0;
+}
+
 // The link around `pos` as absolute {from, to, href}, or null. That of a
 // picture is around all of it.
 export function linkAt(index, pos) {
