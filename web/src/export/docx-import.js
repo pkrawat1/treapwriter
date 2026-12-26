@@ -515,16 +515,20 @@ class Importer {
     return `${id}:${by}`;
   }
 
-  // The suggestion the tracked change `el` is, or null where it is part of a
-  // table, row or column its author added or removed. Word tracks each run on its own: what
-  // one person did at one time and place is one suggestion here, and so are
-  // the two ends of a move.
-  _suggestion(el) {
-    const op = CHANGES[el.name];
-    const author = this._author(el.attrs.author ?? '');
-    const by = this._by(el, author);
+  // The table, row or column that the tracked change `el` is part of because its
+  // author added or removed that, or undefined.
+  _whole(el, by = this._by(el)) {
     const named = this._named(el, by);
-    if (this.within[op]?.some((x) => (named ? x.id === named : x.author === author))) return null;
+    return this.within[CHANGES[el.name]]?.findLast((x) => (named ? x.id === named : x.author === Number(by.split(':')[0])));
+  }
+
+  // The suggestion the tracked change `el` is, or null where it is part of a
+  // table, row or column. Word tracks each run on its own: what one person did
+  // at one time and place is one suggestion here, and so are the two ends of a
+  // move.
+  _suggestion(el, by = this._by(el)) {
+    if (this._whole(el, by)) return null;
+    const named = this._named(el, by);
     let id = named ?? this.change.get(by) ?? newSuggestionId();
     if (!named && this.move !== null && el.name.startsWith('move')) {
       id = this.moves.get(this.move) ?? id;
@@ -1213,7 +1217,7 @@ class Importer {
   // From here on in the document is inside what `sug` adds or removes.
   _inside(sug) {
     const within = { ...this.within };
-    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), { id: value.split(':')[0], author: Number(value.split(':')[1]) }];
+    for (const [op, value] of Object.entries(sug ?? {})) within[op] = [...(within[op] ?? []), { value, id: value.split(':')[0], author: Number(value.split(':')[1]) }];
     this.within = within;
   }
 
@@ -1323,7 +1327,12 @@ class Importer {
       else if (el.name === 'oMath') this._equation(el, at);
       else if (el.name === 'oMathPara') this._equations(el, at);
       else if (CHANGES[el.name]) {
-        const value = this._suggestion(el);
+        // Typing in one's own new row makes the words part of its suggestion,
+        // which is how its card can name them. Those of a struck row are not
+        // marked, here or in the editor.
+        const by = this._by(el);
+        const whole = this._whole(el, by);
+        const value = whole ? CHANGES[el.name] === 'ins' && whole.value : this._suggestion(el, by);
         this._inline(el, value ? { ...at, sug: { ...at.sug, [CHANGES[el.name]]: value } } : at);
       } else if (TRANSPARENT.has(el.name)) this._inline(el, at);
       else this._mark(el);
