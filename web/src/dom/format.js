@@ -137,7 +137,10 @@ export function linkExtent(text, spans, off) {
 // One valued mark's value over leaf offsets [from, to): the value when every
 // character carries the same one, else null. An empty range reads the
 // character before it, as typing would.
-export function uniformAttr(text, spans, from, to, key) {
+export const uniformAttr = (...range) => valueIn(...range) ?? null;
+
+// The same, undefined where the values differ.
+export function valueIn(text, spans, from, to, key) {
   if (from === to) {
     if (from === 0) return null;
     from -= 1;
@@ -149,7 +152,7 @@ export function uniformAttr(text, spans, from, to, key) {
     if (end > from && pos < to && end > pos) {
       const v = sp[3]?.[key] ?? null;
       if (value === undefined) value = v;
-      else if (value !== v) return null;
+      else if (value !== v) return undefined;
     }
     pos += sp[0];
     if (pos >= to) break;

@@ -131,15 +131,17 @@ for (const [digit, kind] of [[7, ORDERED], [8, BULLET], [9, TASK]]) {
   listKeys[`Mod-Shift-${digit}`] = (view) => toggleListKind(view, kind);
 }
 
-// Docs and Word: Mod-Alt-1 to 3 for headings, Mod-Alt-0 for normal text. The
-// digits are the block kinds.
+// Docs and Word: Mod-Alt-1 to 3 for headings, Mod-Alt-0 for normal text. Docs
+// goes on to 6. The digits are the block kinds.
 const styleKeys = {};
-for (const kind of [0, 1, 2, 3]) styleKeys[`Mod-Alt-${kind}`] = (view) => setBlockStyle(view, kind);
+for (const kind of [0, 1, 2, 3, 4, 5, 6]) styleKeys[`Mod-Alt-${kind}`] = (view) => setBlockStyle(view, kind);
 
 export const formatKeymap = {
   name: 'format-keymap',
   keymap: {
     'Mod-Shift-x': (view) => view.toggleMark(MARK_STRIKE),
+    // Docs' own on Windows. On a Mac the three keys type a letter.
+    'Alt-Shift-5': (view) => !isMac() && view.toggleMark(MARK_STRIKE),
     'Mod-.': (view) => view.toggleMark(MARK_SUP),
     'Mod-,': (view) => view.toggleMark(MARK_SUB),
     'Mod-\\': (view) => clearFormatting(view),

@@ -5,7 +5,7 @@
 // the editor, never inside the contentEditable root.
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
-import { overRanges } from './commands.js';
+import { onlyAtoms, overRanges } from './commands.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { activeBy } from './tree.js';
@@ -15,6 +15,8 @@ export class LinkUi {
     this.host = host;
     this.view = null;
     this.mode = null;
+    // The address whose chip Escape put away, while the caret stays in it.
+    this.putAway = null;
     const doc = host.ownerDocument;
     const el = (tag, cls, attrs = {}) => {
       const n = doc.createElement(tag);
@@ -58,9 +60,10 @@ export class LinkUi {
         this.view?.focus();
       }
     });
-    // Clicking back into the document abandons the form, as in Docs.
+    // Clicking back into the document abandons the form, as in Docs. Going to
+    // another window, to copy the address there, does not.
     this.form.addEventListener('focusout', (e) => {
-      if (this.mode === 'form' && !this.el.contains(e.relatedTarget)) this.close();
+      if (this.mode === 'form' && doc.hasFocus() && !this.el.contains(e.relatedTarget)) this.close();
     });
     this.urlInput.addEventListener('input', () => this.urlInput.removeAttribute('aria-invalid'));
     this._abort = new AbortController();
@@ -85,9 +88,10 @@ export class LinkUi {
     }, { signal });
     this._remove = view.use({
       name: 'link-ui',
-      keymap: { 'Mod-k': () => this.open() },
+      // Alt+Enter follows a link in Google Docs.
+      keymap: { 'Mod-k': () => this.open(), 'Alt-Enter': () => this._follow(), Escape: () => this._hideChip() },
       readOnlyChanged: () => {
-        if (this.mode === 'form') this.close();
+        if (this.mode === 'form') this._dismiss();
         this.update();
       },
       destroy: () => {
@@ -111,23 +115,25 @@ export class LinkUi {
     this.el.remove();
   }
 
-  // What the form edits: the link around a caret, the selected range, or a
-  // caret where new linked text goes.
+  // What the form edits: the link around a caret or a part of it that is
+  // selected, the selected range, or a caret where new linked text goes.
   _target() {
     const view = this.view;
     const { anchor, head } = view.getSelection();
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
     const link = linkAt(view.index, head);
-    if (from === to) return link ? { from: link.from, to: link.to, href: link.href, insert: false } : { from, to, href: '', insert: true };
-    const inside = link && link.from <= from && link.to >= to;
-    return { from, to, href: inside ? link.href : '', insert: false };
+    if (link && link.from <= from && link.to >= to) return { from: link.from, to: link.to, href: link.href, insert: false };
+    return { from, to, href: '', insert: from === to };
   }
 
   open() {
-    if (!this.view || this.view.readOnly) return false;
+    const { view } = this;
+    if (!view || view.readOnly) return false;
     const at = this._target();
+    if (!at.insert && !view.cells.active && onlyAtoms(view.index, at.from, at.to)) return true;
     this.mode = 'form';
+    this.inserts = at.insert;
     this.el.hidden = false;
     this.form.hidden = false;
     this.chip.hidden = true;
@@ -204,6 +210,28 @@ export class LinkUi {
     this.view?.highlights.delete('link-pending');
   }
 
+  // Closes the form under the user's hands, who goes on in the text.
+  _dismiss() {
+    const held = this.el.contains(activeBy(this.el));
+    this.close();
+    if (held) this.view.focus();
+  }
+
+  _hideChip() {
+    if (this.mode !== 'chip') return false;
+    this.putAway = linkAt(this.view.index, this.view.getSelection().head)?.href ?? null;
+    this.close();
+    return true;
+  }
+
+  _follow() {
+    const { anchor, head } = this.view.getSelection();
+    const link = anchor === head ? linkAt(this.view.index, head) : null;
+    const href = link && safeHref(link.href);
+    if (href) this.view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
+    return Boolean(link);
+  }
+
   // Whether something other than the text and the popover has the focus.
   _elsewhere() {
     const { doc, root } = this.view;
@@ -215,13 +243,21 @@ export class LinkUi {
   update() {
     if (!this.view) return;
     if (this.mode === 'form') {
-      this._paint(this._target());
+      const at = this._target();
+      // A peer took out what was to be linked. Its address would go into the
+      // text as new words.
+      if (at.insert && !this.inserts) this._dismiss();
+      else {
+        this._paint(at);
+        this._place(at.from, at.to);
+      }
       return;
     }
     const { anchor, head } = this.view.getSelection();
     const link = anchor === head && !this._elsewhere() ? linkAt(this.view.index, head) : null;
     const href = link ? safeHref(link.href) : null;
-    if (!link) {
+    if (link?.href !== this.putAway) this.putAway = null;
+    if (!link || this.putAway !== null) {
       this.close();
       return;
     }

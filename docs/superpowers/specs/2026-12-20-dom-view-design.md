@@ -289,6 +289,13 @@ then, for digits and for layouts that type no Latin letters, what the key is
 on a US keyboard, as Wordgard does. Wordgard takes that second name from
 `keyCode`; the DOM view takes it from `code` and skips it when the layout
 types a Latin letter, so Mod+C on Dvorak is never read as Mod+I.
+The keys of the brackets, the comma, the full stop and the backslash have a
+second name only where they type a letter of another script. A German types
+letters with some of them too, and has the brackets elsewhere.
+
+Escape in the text puts away the chip of the link at the caret, and Alt+Enter
+opens that link. The find bar has its Alt+C, Alt+W and Alt+R everywhere but on
+a Mac, where Option types letters that people search for.
 
 `view.use(plugin, { priority: 'high' })` puts a plugin before the built-in
 keys, which is what a popup needs to take Enter, Tab and the arrows while it is

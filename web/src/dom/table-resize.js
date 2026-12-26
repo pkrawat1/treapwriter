@@ -113,9 +113,16 @@ export class ColumnResizer {
     const move = (ev) => this._move(ev);
     const up = (ev) => this._end(ev);
     const where = follow(this.host.view.editor, [grid.open]);
-    this.drag = { table, i, where, cols, widths, x: e.clientX, next: widths, move, up };
+    const key = (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.cancel();
+    };
+    this.drag = { table, i, where, cols, widths, x: e.clientX, next: widths, move, up, key };
     this.doc.addEventListener('mousemove', move, true);
     this.doc.addEventListener('mouseup', up, true);
+    this.doc.addEventListener('keydown', key, true);
     this.handle.classList.add('wg-dragging');
   }
 
@@ -136,6 +143,7 @@ export class ColumnResizer {
     this.drag = null;
     this.doc.removeEventListener('mousemove', d.move, true);
     this.doc.removeEventListener('mouseup', d.up, true);
+    this.doc.removeEventListener('keydown', d.key, true);
     this.handle.classList.remove('wg-dragging');
     return d;
   }

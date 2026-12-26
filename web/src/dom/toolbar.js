@@ -319,20 +319,20 @@ export class FormatToolbar {
       add(id, ['sub', 'sup', 'code'].includes(id) ? 'script' : 'marks', key, face, shortcut, { run: (view) => view.toggleMark(bit), isActive: (view, st) => Boolean(st.marks & bit) });
       this.buttons[id].dataset.bit = String(bit);
     }
-    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link) });
+    add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.text });
     this._colorItem('color', 'toolbar.color', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
     this._colorItem('highlight', 'toolbar.highlight', ICONS.highlight, HIGHLIGHT_COLORS, 'toolbar.highlightNone');
     for (const [align, key, shortcut] of ALIGNS) {
       add(`align-${align}`, 'align', key, ICONS[align], `Shift+${shortcut}`, {
-        run: (view) => setAlign(view, align), isActive: (view, st) => st.align === align,
+        run: (view) => setAlign(view, align), isActive: (view, st) => st.align === align && !st.mixed.has('align'),
       });
     }
     for (const [name, kind, key, shortcut] of LISTS) {
       add(`list-${name}`, 'lists', key, ICONS[name], `Shift+${shortcut}`, {
-        run: (view) => toggleListKind(view, kind), isActive: (view, st) => st.kind === kind,
+        run: (view) => toggleListKind(view, kind), isActive: (view, st) => st.kind === kind && !st.mixed.has('kind'),
       });
     }
-    add('outdent', 'lists', 'toolbar.outdent', ICONS.outdent, '[', { run: (view) => indent(view, -1), isEnabled: (view, st) => st.indent > 0 });
+    add('outdent', 'lists', 'toolbar.outdent', ICONS.outdent, '[', { run: (view) => indent(view, -1), isEnabled: (view, st) => st.outdents });
     add('indent', 'lists', 'toolbar.indent', ICONS.indent, ']', { run: (view) => indent(view, 1) });
     add('clear', 'clear', 'toolbar.clear', ICONS.clear, '\\', { run: (view) => clearFormatting(view) });
 
@@ -431,7 +431,9 @@ export class FormatToolbar {
   }
 
   // Font and size: '' is the document default and removes the mark. A
-  // value the list lacks (from a paste or a peer) shows as its own entry.
+  // value the list lacks (from a paste or a peer) shows as its own entry. A
+  // selection with several shows none: a browser reports only a choice that
+  // changes what the list shows, so each has to be there to pick.
   _valueSelect(key, label, options, defaultLabel) {
     const doc = this.doc;
     const select = doc.createElement('select');
@@ -452,8 +454,12 @@ export class FormatToolbar {
     return select;
   }
 
-  _showValue(select, value) {
+  _showValue(select, value, mixed) {
     if (this._active() === select) return;
+    if (mixed) {
+      select.selectedIndex = -1;
+      return;
+    }
     const v = value ?? '';
     let extra = select.querySelector('option[data-extra]');
     const known = [...select.options].some((o) => o.value === v && !o.hasAttribute('data-extra'));
@@ -605,13 +611,14 @@ export class FormatToolbar {
     for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect, this.more.btn]) c.disabled = locked;
     if (this._active() !== this.styleSelect) {
       const v = String(st.kind);
-      this.styleSelect.value = [...this.styleSelect.options].some((o) => o.value === v) ? v : '0';
+      if (st.mixed.has('kind')) this.styleSelect.selectedIndex = -1;
+      else this.styleSelect.value = [...this.styleSelect.options].some((o) => o.value === v) ? v : '0';
     }
     const { undo, redo } = this.historyButtons;
     if (undo) undo.disabled = !view.canUndo();
     if (redo) redo.disabled = !view.canRedo();
-    this._showValue(this.fontSelect, st.font);
-    this._showValue(this.sizeSelect, st.size);
+    this._showValue(this.fontSelect, st.font, st.mixed.has('font'));
+    this._showValue(this.sizeSelect, st.size, st.mixed.has('size'));
     this._bar('color', safeColor(st.color) ?? '#000000');
     this._bar('highlight', safeColor(st.highlight) ?? 'transparent');
   }

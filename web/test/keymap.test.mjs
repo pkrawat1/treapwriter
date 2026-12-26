@@ -51,3 +51,18 @@ test('the shifted symbols are no aliases of their own', () => {
   for (const s of ['&', '*', '(']) assert.ok(!names.includes(`Mod-Shift-${s}`), s);
   for (const n of ['Mod-Alt-0', 'Mod-Alt-1', 'Mod-Alt-2', 'Mod-Alt-3', 'Mod-Shift-7', 'Mod-Shift-8', 'Mod-Shift-9']) assert.ok(names.includes(n), n);
 });
+
+test('the keys of the brackets, comma and full stop work where they type letters of another script', () => {
+  assert.deepEqual(win('\u044e', 'Period', 'c'), ['Mod-\u044e', 'Mod-.'], 'Russian');
+  assert.deepEqual(win('\u0431', 'Comma', 'c'), ['Mod-\u0431', 'Mod-,']);
+  assert.deepEqual(mac('\u0445', 'BracketLeft', 'm'), ['Mod-\u0445', 'Mod-[']);
+  assert.deepEqual(win('\u05ea', 'Comma', 'c'), ['Mod-\u05ea', 'Mod-,'], 'Hebrew');
+  assert.deepEqual(win('\u00fc', 'BracketLeft', 'c'), ['Mod-\u00fc'], 'a German has the bracket elsewhere');
+  assert.deepEqual(win('Dead', 'BracketLeft', 'c'), ['Mod-Dead']);
+});
+
+test('Docs shortcuts for strikethrough and the lower headings', () => {
+  const keys = Object.keys(formatKeymap.keymap).map((k) => normalizeCombo(k, false));
+  assert.ok(keys.includes(win('%', 'Digit5', 'as')[0]));
+  for (const n of [4, 5, 6]) assert.ok(keys.includes(win(String(n), `Digit${n}`, 'ca')[0]));
+});

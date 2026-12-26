@@ -15,7 +15,7 @@
 // selection is over.
 import { blockDirection } from './format-commands.js';
 import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent, cellContents } from './table-grid.js';
-import { insertText, marksAllOn, insertParagraphBeside, graphemeStops, overRanges } from './commands.js';
+import { insertText, marksAllOn, onlyAtoms, insertParagraphBeside, graphemeStops, overRanges } from './commands.js';
 import { setMark } from './format-changes.js';
 import { clearCells, cellAfter } from './table-commands.js';
 import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js';
@@ -581,7 +581,7 @@ export class CellSelection {
     const st = this.state();
     if (!st) return false;
     const v = this.view;
-    const ranges = cellContents(v.index, st.cells).filter((r) => r.to > r.from);
+    const ranges = cellContents(v.index, st.cells).filter((r) => r.to > r.from && !onlyAtoms(v.index, r.from, r.to));
     if (!ranges.length) return true;
     const on = !ranges.every((r) => marksAllOn(v.index, r.from, r.to, bit));
     const sel = { ...v.sel };

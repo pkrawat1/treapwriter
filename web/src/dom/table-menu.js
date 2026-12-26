@@ -85,7 +85,12 @@ export class TableMenu {
       e.stopPropagation();
       items[at].click();
       return;
-    } else return;
+    } else {
+      // Whoever types on in the text is done with a menu the mouse opened, and
+      // it would cover what they write.
+      if (at < 0 && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace')) this.close();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     to?.focus();
