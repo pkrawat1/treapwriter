@@ -1153,8 +1153,15 @@ impl Editor {
     /// either end: whatever a change over that range touched. A repair only
     /// moves what follows the table it fixes, and an enclosing table opens
     /// before what it holds. With `within`, only the tables in the block that
-    /// opens there.
-    fn repair_tables_over(&mut self, rec: &mut Rec, from: usize, to: usize, within: Option<usize>) {
+    /// opens there. With `but_tidy`, not those that have a cell for every slot.
+    fn repair_tables_over(
+        &mut self,
+        rec: &mut Rec,
+        from: usize,
+        to: usize,
+        within: Option<usize>,
+        but_tidy: bool,
+    ) {
         let mut opens: Vec<usize> = self
             .blocks
             .in_range(from, to + 1)
@@ -1168,7 +1175,10 @@ impl Editor {
         opens.sort_unstable();
         opens.dedup();
         for open in opens.into_iter().rev() {
-            self.repair_table(rec, open);
+            let tidy = || !self.in_text_block(open) && self.table_grid(open).is_some_and(|g| g.is_tidy());
+            if !(but_tidy && tidy()) {
+                self.repair_table(rec, open);
+            }
         }
     }
 
@@ -1210,7 +1220,7 @@ impl Editor {
                 && !self.has_bare_text(*window)
                 && !tables.into_iter().any(|open| self.in_text_block(open))
         });
-        self.repair_tables_over(&mut rec, from, to, cell.map(|(cell, _)| cell.pos));
+        self.repair_tables_over(&mut rec, from, to, cell.map(|(cell, _)| cell.pos), false);
         if self.collab.unconfirmed.len() > sent {
             // The edit itself may have changed nothing, and peers credit the
             // tokens the repair inserts to the batch's author.
@@ -1222,10 +1232,15 @@ impl Editor {
 
     /// [`Self::repair_tables_over`] over `window` (all of the doc for
     /// `None`) after a rebase, collecting the steps.
-    pub(super) fn repair_tables_in(&mut self, window: Option<(usize, usize)>, out: &mut Vec<Step>) {
+    pub(super) fn repair_tables_in(
+        &mut self,
+        window: Option<(usize, usize)>,
+        out: &mut Vec<Step>,
+        but_tidy: bool,
+    ) {
         let (from, to) = window.unwrap_or((0, self.doc.len()));
         let to = to.min(self.doc.len());
-        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to, None);
+        self.repair_tables_over(&mut Rec::Repair(out), from.min(to), to, None, but_tidy);
     }
 
     // -- ops ----------------------------------------------------------------

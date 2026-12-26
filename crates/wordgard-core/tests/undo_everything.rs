@@ -462,6 +462,32 @@ fn a_paragraph_a_peer_joined_to_its_neighbour_is_not_moved_by_half() {
     letters_there_and_back(&rounds, &[true, false, false, true, true], false).unwrap();
 }
 
+const ROWS: [Spot; 2] = [0, 32768];
+const COLUMNS: [Spot; 3] = [0, 21846, 43691];
+
+/// One merges a cell with the one next to it and the other with the one below.
+/// The row had got an empty cell that the merged one needs to span two columns.
+/// The page was put back as it was, and then the repair of its table took the
+/// empty cell out and the table had a column less.
+#[test]
+fn a_merged_cell_keeps_its_columns_once_all_is_redone() {
+    let (row, below) = (ROWS, [ROWS[1]; 2]);
+    let above = [ROWS[0]; 2];
+    let [a, b, c] = COLUMNS;
+    let merge = |rows, cols, sent| (Edit::Merge(rows, cols), sent);
+    let nothing = (Edit::Merge(above, [a, a]), false);
+    let first = [
+        [merge(above, [c, b], false), nothing.clone()],
+        [(Edit::Merge(below, [b, b]), true), merge(above, [b, a], true)],
+        [merge(above, [c, b], true), merge(row, [a, b], true)],
+    ];
+    let second = [[merge(below, [b, c], true), merge(below, [b, a], true)], [nothing.clone(), merge(above, [a, b], false)]];
+    let third = [[merge(below, [a, c], true), merge(below, [b, a], true)], [nothing, merge(above, [b, c], false)]];
+    there_and_back(true, &first, &[false, true], false).unwrap();
+    there_and_back(true, &second, &[true], false).unwrap();
+    there_and_back(true, &third, &[false, true, false, false, true, false, true, true], true).unwrap();
+}
+
 proptest! {
     #[test]
     fn deletes_across_lines(

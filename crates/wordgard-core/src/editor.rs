@@ -2073,10 +2073,17 @@ impl Editor {
     /// blocks they touched; `None` scans the whole doc. The retags of
     /// `kind_repair_in` follow the balancing change as `Block` steps.
     fn repair_structure(&mut self, scope: Option<RepairScope>) -> Vec<Step> {
+        self.repair_structure_but(scope, false)
+    }
+
+    /// [`Editor::repair_structure`], but with `but_tidy` not of tables that have a
+    /// cell for every slot. A repair also takes out cells that no slot needs any
+    /// more, and a table that is put back as it was is to keep those it had.
+    fn repair_structure_but(&mut self, scope: Option<RepairScope>, but_tidy: bool) -> Vec<Step> {
         let (window, mut steps) = self.balance_structure(scope);
         // Balanced tokens can still leave a ragged table: two peers' row and
         // column ops each kept their own table whole.
-        self.repair_tables_in(window, &mut steps);
+        self.repair_tables_in(window, &mut steps, but_tidy);
         #[cfg(test)]
         if window.is_some() {
             SCOPED_REPAIRS.with(|n| {
@@ -2161,7 +2168,7 @@ impl Editor {
         self.history.rebase_under(&steps, replayed);
         self.collab.unconfirmed.extend(steps.iter().cloned());
         let mut tables = Vec::new();
-        self.repair_tables_in(window, &mut tables);
+        self.repair_tables_in(window, &mut tables, false);
         self.collab.unconfirmed.extend(tables.iter().cloned());
         self.emptied_tables = EmptiedTables::None;
         let caret = steps

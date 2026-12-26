@@ -353,7 +353,7 @@ impl Editor {
             false => self.history.rebase_over(&steps),
         }
         // What stands around it need not be what stood there then.
-        steps.extend(self.repair_structure(scope));
+        steps.extend(self.repair_structure_but(scope, true));
         steps
     }
 
