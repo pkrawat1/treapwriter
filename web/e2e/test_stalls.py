@@ -65,6 +65,28 @@ def a_late_key_for_a_card_that_has_gone_does_not_edit_the_text(ed):
 
 
 @test
+def a_card_stays_under_the_finger_until_the_click_of_its_tap(ed):
+    begin(ed)
+    comment(ed, 'gamma', 'Why?')
+    do(ed, "T.select('second', 0, 0)")
+    where = "document.querySelector('.wg-cc-resolve').getBoundingClientRect().top"
+    at = ed.js(where)
+    ed.js("""() => {
+      const finger = (type) => document.querySelector('.wg-cc-resolve').dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerType: 'touch', button: 0 }));
+      finger('pointerdown');
+      wg.view.applyUntracked((core) => {
+        const at = wg.view.leaves.find((r) => r.text.startsWith('alpha')).start;
+        core.applyEdit(at, at, 'one\\u2028two\\u2028three\\u2028', 9, 1);
+      });
+      finger('pointerup');
+    }""")
+    ed.page.wait_for_timeout(100)
+    eq(ed.js(where), at, 'the click is still to come')
+    ed.page.wait_for_function(f'(at) => {where} > at + 20', arg=at)
+
+
+@test
 def a_click_into_the_text_from_a_field_puts_the_caret_where_it_was_made(ed):
     ed.open()
     ed.caret('Type anywhere', 0)
