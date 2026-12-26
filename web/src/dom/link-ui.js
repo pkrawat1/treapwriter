@@ -10,11 +10,15 @@ import { linkable, overRanges } from './commands.js';
 import { addBar, NEAR } from './bars.js';
 import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
+import { Toast } from './toast.js';
 import { activeBy } from './tree.js';
 
 export class LinkUi {
-  constructor(host) {
+  // `notify(message)`, when given, replaces the form's own toast.
+  constructor(host, { notify = null } = {}) {
     this.host = host;
+    if (!notify) this.toast = new Toast(host);
+    this.notify = notify ?? ((message) => this.toast.show(message));
     this.view = null;
     this.mode = null;
     // The address whose chip Escape put away, while the caret stays in it.
@@ -36,6 +40,7 @@ export class LinkUi {
     });
     const apply = el('button', 'wg-link-apply', { type: 'submit' });
     apply.textContent = t('link.apply');
+    this.applyButton = apply;
     this.form.append(this.textInput, this.urlInput, apply);
 
     this.chip = el('div', 'wg-link-chip');
@@ -94,8 +99,10 @@ export class LinkUi {
       name: 'link-ui',
       // Alt+Enter follows a link in Google Docs.
       keymap: { 'Mod-k': () => this.open(), 'Alt-Enter': () => this._follow(), Escape: () => this._hideChip() },
-      readOnlyChanged: () => {
-        if (this.mode === 'form') this._dismiss();
+      readOnlyChanged: (v, on) => {
+        // The address waits in the form until it can be applied. A submit
+        // button that is off keeps Enter from it too.
+        this.applyButton.disabled = on;
         this.update();
       },
       destroy: () => {
@@ -120,6 +127,7 @@ export class LinkUi {
   destroy() {
     this.detach();
     this._abort.abort();
+    this.toast?.destroy();
     this.el.remove();
   }
 
@@ -148,6 +156,7 @@ export class LinkUi {
     this.textInput.hidden = !at.insert;
     this.textInput.value = '';
     this.urlInput.value = at.href;
+    this.href = at.href;
     this.urlInput.removeAttribute('aria-invalid');
     this._place(at.from, at.to);
     this._paint(at);
@@ -220,13 +229,6 @@ export class LinkUi {
     this.view?.highlights.delete('link-pending');
   }
 
-  // Closes the form under the user's hands, who goes on in the text.
-  _dismiss() {
-    const held = this.el.contains(activeBy(this.el));
-    this.close();
-    if (held) this.view.focus();
-  }
-
   _chipControls() {
     return [this.chipLink, ...this.editButtons].filter((c) => !c.hidden && (c !== this.chipLink || c.href));
   }
@@ -279,13 +281,18 @@ export class LinkUi {
 
   // After every selection change: the chip follows a caret inside a link.
   update() {
-    if (!this.view) return;
+    this.view?.keepingFocus(() => this._update());
+  }
+
+  _update() {
     if (this.mode === 'form') {
       const at = this._target();
       // A peer took out what was to be linked. Its address would go into the
       // text as new words.
-      if (at.insert && !this.inserts) this._dismiss();
-      else {
+      if (at.insert && !this.inserts) {
+        if (this.urlInput.value !== this.href) this.notify(t('link.wordsGone'));
+        this.close();
+      } else {
         this._paint(at);
         this._place(at.from, at.to);
       }

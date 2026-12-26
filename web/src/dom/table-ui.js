@@ -50,8 +50,9 @@ export class TableToolbar {
         this.view.getSelection();
         const act = tableActions(this.view)?.find((x) => x.id === a.id);
         if (!act || act.disabled) return;
-        act.run();
+        // First, as the button can go with what it does.
         this.view.focus();
+        act.run();
         this.update();
       });
       this.buttons.set(a.id, b);
@@ -114,8 +115,9 @@ export class TableToolbar {
     const removeBar = addBar(view, this.el, NEAR.table, () => this.focus());
     const remove = view.use({
       name: 'table-toolbar',
-      readOnlyChanged: () => {
-        this._close();
+      readOnlyChanged: (v, on) => {
+        this.menu.lock(on);
+        this.resizer.cancel();
         this.update();
       },
       destroy: () => {
@@ -157,6 +159,11 @@ export class TableToolbar {
   }
 
   update() {
+    if (this.view) this.view.keepingFocus(() => this._update());
+    else this._update();
+  }
+
+  _update() {
     const at = this.live ? this.view.tableShape() : null;
     const actions = at?.el.isConnected ? tableActions(this.view, at) : null;
     if (!actions) {

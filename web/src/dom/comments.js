@@ -179,7 +179,7 @@ export class Comments {
       keymap: { 'Alt-F12': () => this.focusCard() },
       readOnlyChanged: (v, on) => {
         // The words wait in the field until a comment can be made again.
-        if (on && this.pending) this._close();
+        this.composerSend.disabled = on;
         this._schedule();
       },
       destroy: () => this._unbind(),
@@ -289,7 +289,7 @@ export class Comments {
   submit() {
     const text = this.composerText.value.trim();
     const p = this.pending;
-    if (!text || !p || !this.view) return null;
+    if (!text || !p || !this.view || this.view.readOnly) return null;
     const id = newThreadId();
     const view = this.view;
     // The mark first: a peer sees the thread arrive (or not) independently of
@@ -545,8 +545,11 @@ export class Comments {
   }
 
   refresh() {
-    const view = this.view;
-    if (!view || this._margin.pressed) return;
+    if (this.view && !this._margin.pressed) this.view.keepingFocus(() => this._refresh());
+  }
+
+  _refresh() {
+    const { view } = this;
     this._raf && this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     // With no threads there is nothing to place, and a document nobody
@@ -567,14 +570,17 @@ export class Comments {
     this._syncButton();
     if (this.pending) this._highlightPending();
 
+    // A reply in the making keeps its card when a peer resolves the thread, or
+    // takes it or its text away.
     const written = this._writtenIn();
     const shown = this.store.list({ resolved: true }).filter((t) => this.anchors.has(t.id) && (this.showResolved || !t.resolved || t.id === written));
     const resolvedCount = this.store.list({ resolved: true }).filter((t) => t.resolved && this.anchors.has(t.id)).length;
     this.toggle.hidden = resolvedCount === 0;
     this.toggle.textContent = this.showResolved ? t('comments.hideResolved') : t('comments.showResolved', resolvedCount);
-    this.panel.hidden = !shown.length && !this.pending && !resolvedCount;
+    const left = written && !shown.some((t) => t.id === written) ? this.cards.get(written).item : null;
+    this.panel.hidden = !shown.length && !left && !this.pending && !resolvedCount;
     this.scroller?.classList.toggle('wg-has-comments', !this.panel.hidden);
-    if (this.active && !shown.some((t) => t.id === this.active)) this.active = null;
+    if (this.active && this.active !== left?.id && !shown.some((t) => t.id === this.active)) this.active = null;
     if (this.panel.hidden) {
       for (const c of this.cards.values()) c.el.remove();
       this.cards.clear();
@@ -608,6 +614,7 @@ export class Comments {
       const box = boxOf(t.id, anchor);
       if (box) items.push({ id: t.id, ...box, at: anchor.from, thread: t });
     }
+    if (left) items.push(left);
     if (this.pending) {
       const { from, to } = this.pending;
       const rectAt = (pos) => {
@@ -648,6 +655,7 @@ export class Comments {
         if (!near(top, h) && !isActive) continue;
         keep.add(it.id);
         const card = it.id === NEW_ID ? { el: this.composer } : this._card(it.thread);
+        card.item = it;
         if (card.el.parentNode !== this.panel) this.panel.appendChild(card.el);
         if (card.grow) this._grow(card.reply);
         card.grow = false;
@@ -685,16 +693,16 @@ export class Comments {
     }
   }
 
-  // The thread somebody is writing a reply to, whose card stays under their
-  // hands when a peer resolves it.
+  // The thread whose reply field somebody is in, their first word written or
+  // not.
   _writtenIn() {
     const active = activeBy(this.panel);
-    for (const [id, card] of this.cards) if (card.reply === active && active.value.trim()) return id;
+    for (const [id, card] of this.cards) if (card.reply === active) return id;
     return null;
   }
 
   _card(thread) {
-    const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.get(thread.id)?.quote}|${this.view.readOnly}`;
+    const sig = `${thread.text}|${thread.resolved}|${thread.replies.map((r) => r.id).join(',')}|${this.anchors.has(thread.id)}|${this.anchors.get(thread.id)?.quote}|${this.view.readOnly}`;
     let card = this.cards.get(thread.id);
     if (!card) this.cards.set(thread.id, (card = this._newCard(thread.id)));
     if (card.sig === sig) return card;
@@ -708,7 +716,11 @@ export class Comments {
     card.form.before(...this._cardParts(thread));
     card.el.classList.toggle('wg-resolved', Boolean(thread.resolved));
     card.el.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
-    if (at >= 0 && activeBy(this.panel) !== active) card.reply.focus({ preventScroll: true });
+    if (at >= 0 && activeBy(this.panel) !== active) {
+      // The same button, unless it does something else now.
+      const now = card.el.querySelectorAll('button')[at];
+      (now?.className === active.className && now.textContent === active.textContent ? now : card.reply).focus({ preventScroll: true });
+    }
     return card;
   }
 
@@ -746,6 +758,11 @@ export class Comments {
       rep.append(rh, el(doc, 'div', 'wg-cc-body', r.text));
       parts.push(rep);
     }
+    if (!this.anchors.has(thread.id)) {
+      const gone = el(doc, 'div', 'wg-cc-note', t('comments.wordsGone'));
+      gone.setAttribute('role', 'alert');
+      parts.push(gone);
+    }
     return parts;
   }
 
@@ -764,7 +781,8 @@ export class Comments {
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (!this.reply(id, reply.value)) return;
+      // Nobody would see it. The card says why.
+      if (!this.anchors.has(id) || !this.reply(id, reply.value)) return;
       this._empty(reply);
       this.drafts.delete(id);
     });
@@ -849,6 +867,7 @@ export class Comments {
     const row = el(doc, 'div', 'wg-cc-row');
     const ok = el(doc, 'button', 'wg-cc-submit', t('comments.comment'));
     ok.type = 'submit';
+    this.composerSend = ok;
     const no = el(doc, 'button', 'wg-cc-cancel', t('comments.cancel'));
     no.type = 'button';
     row.append(ok, no);

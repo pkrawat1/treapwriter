@@ -53,6 +53,7 @@ const CARET_MARGIN_PX = 24;
 const PRESS_FOCUS_MS = 500;
 // Scroll events further apart than this are not of one movement.
 const SCROLL_GAP_MS = 100;
+const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
 const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap];
@@ -238,9 +239,11 @@ export class DomView {
     const lost = !on && this.hasFocus() && !selectionBy(this.root)?.rangeCount;
     this._applyReadOnly();
     if (lost) this._restoreSelection(true);
-    for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
-    for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
-    this.onSelectionChange(this.getSelection());
+    this.keepingFocus(() => {
+      for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
+      for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
+      this.onSelectionChange(this.getSelection());
+    });
   }
 
   // 'edit', 'suggest' or 'view'.
@@ -298,6 +301,41 @@ export class DomView {
     if (this._destroyed) return;
     this.root.focus({ preventScroll: true });
     this._restoreSelection(true);
+  }
+
+  // Runs `fn`, which redraws controls for something the user did not do. If the
+  // one with the focus goes or is turned off, the text gets it: from the page's
+  // body no key would reach the editor.
+  keepingFocus(fn) {
+    const { body } = this.doc;
+    const was = activeBy(this.root);
+    fn();
+    if (!was || was === body || this._destroyed || this.root.contains(was)) return;
+    const now = activeBy(this.root);
+    const lost = now === was ? was.disabled || !was.getClientRects().length : !now || now === body;
+    if (lost) this.takeFocus();
+  }
+
+  // Focuses the text in place of a control that has just gone. The keys still
+  // on their way to that, the rest of a word or an Enter, must not edit the
+  // text, so none does until the first pause.
+  takeFocus() {
+    this.focus();
+    this._stray?.abort();
+    const stray = new AbortController();
+    this._stray = stray;
+    const opts = { capture: true, signal: stray.signal };
+    let last = performance.now();
+    this.root.addEventListener('mousedown', () => stray.abort(), opts);
+    this.root.addEventListener('keydown', (e) => {
+      const now = performance.now();
+      if (now - last > STRAY_KEYS_MS) stray.abort();
+      else if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || /^(Enter|Backspace|Delete)$/.test(e.key))) {
+        last = now;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, opts);
   }
 
   hasFocus() {
@@ -1055,8 +1093,9 @@ export class DomView {
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there. The
-  // edit is told whether they have. It goes in where the caret is by then, but
-  // text selected only since the wait began is not what it was to replace.
+  // edit is told whether they have. It goes in where it was asked for, after
+  // what was typed there since. Who has selected something else meanwhile, or
+  // put the caret elsewhere, keeps that: the next key is for there.
   _forLater() {
     const was = activeBy(this.root);
     this.getSelection();
@@ -1065,17 +1104,30 @@ export class DomView {
     return (edit) => {
       this.getSelection();
       const { from, to } = this._range();
-      this._leftAlone = !this.hasFocus() && activeBy(this.root) !== was;
+      const at = this.editor.mapPositions([asked.from, asked.to], seq);
+      const moved = at && (at[0] !== from || at[1] !== to) ? { ...this.sel, cells: this.cells.active, seq: this.editor.changeSeq() } : null;
+      const away = !this.hasFocus() && activeBy(this.root) !== was;
+      this._leftAlone = away || Boolean(moved);
       try {
-        if (from < to) {
-          const at = this.editor.mapPositions([asked.from, asked.to], seq);
-          if (at?.[0] !== from || at[1] !== to) this._select(to, to);
-        }
-        edit(this._leftAlone);
+        if (moved) this._select(at[0], at[1]);
+        edit(away);
       } finally {
+        if (moved) this._selectAgain(moved);
         this._leftAlone = false;
       }
     };
+  }
+
+  _selectAgain({ anchor, head, cells, seq }) {
+    // What went in at either end is not part of it.
+    const [start, end] = [Math.min(anchor, head), Math.max(anchor, head)];
+    const from = this.editor.mapPositions([start], seq);
+    const to = this.editor.mapPositions([end], seq, start < end ? -1 : 1);
+    if (!from || !to) return;
+    if (anchor > head) this._select(to[0], from[0]);
+    else this._select(from[0], to[0]);
+    if (cells) this.cells.restore(this.sel);
+    this.onSelectionChange(this.getSelection());
   }
 
   // Draws, records and tells an edit that is in the core.
@@ -1595,8 +1647,8 @@ export class DomView {
     if (changed?.size) this.root.dispatchEvent(new CustomEvent('wg-paste-changed', { bubbles: true, detail: { changed } }));
   }
 
-  // Images are read asynchronously, so they go in at the selection as it
-  // is once they are ready; with an uploader a placeholder goes in at once.
+  // Images are read asynchronously and go in once they are ready (see
+  // _forLater); with an uploader a placeholder goes in at once.
   // Files that cannot go in are reported through a `wg-paste-rejected` event
   // for the host page to show. `alt` describes a single file, whose name does
   // so otherwise.

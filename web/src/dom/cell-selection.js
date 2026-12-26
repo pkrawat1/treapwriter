@@ -14,7 +14,7 @@
 // view.sel moves away from that mirror (a click, an edit, undo), the cell
 // selection is over.
 import { blockDirection } from './format-commands.js';
-import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent, cellContents } from './table-grid.js';
+import { cellHolding, cellAtSlot, cellRect, cellsInRect, stepCell, cellContent, cellContents, follow } from './table-grid.js';
 import { insertText, marksAllOn, onlyAtoms, insertParagraphBeside, graphemeStops, overRanges } from './commands.js';
 import { setMark } from './format-changes.js';
 import { clearCells, cellAfter } from './table-commands.js';
@@ -58,6 +58,7 @@ export class CellSelection {
     this.anchor = null;
     this.head = null;
     this._mirrored = null;
+    this._cells = null;
     this._painted = new Set();
     this._drag = null;
     // The x Up and Down aim for, which a run of presses keeps past short
@@ -80,6 +81,20 @@ export class CellSelection {
   remap(mapped) {
     if (!this.active || mapped.length !== 2) return;
     [this.anchor, this.head] = mapped;
+    const { where, a, h } = this._cells;
+    const opens = where();
+    if (opens[a] === null || opens[h] === null) {
+      // A peer took out a row or column at the edge. What is left stays
+      // selected and nothing else: both ends were moved to the cells after it.
+      const left = opens.filter((open) => open !== null);
+      if (!left.length) {
+        const { head } = this.view.sel;
+        this.view.sel = { anchor: head, head };
+        this._clear();
+        return;
+      }
+      [this.anchor, this.head] = [left[0] + 1, left[left.length - 1] + 1];
+    }
     this._remapped = true;
   }
 
@@ -182,6 +197,7 @@ export class CellSelection {
     v.sel = st.h.open >= st.a.open ? { anchor: a.from, head: h.to } : { anchor: a.to, head: h.from };
     v._restoreSelection(force);
     this._mirrored = { ...v.sel };
+    this._cells = { where: follow(v.editor, st.cells.map((c) => c.open)), a: st.cells.indexOf(st.a), h: st.cells.indexOf(st.h) };
     this._remapped = false;
   }
 
@@ -665,7 +681,8 @@ export class CellSelection {
     const doc = this.view.doc;
     const move = (e) => this._dragMove(e);
     const up = () => this._endDrag();
-    this._drag = { td, move, up };
+    const at = this._cellOfEl(td)?.cell;
+    this._drag = { td, move, up, where: at && follow(this.view.editor, [at.open]), pos: at && at.pos - at.open };
     doc.addEventListener('mousemove', move);
     doc.addEventListener('mouseup', up);
   }
@@ -687,7 +704,10 @@ export class CellSelection {
   // cell the drag can end in.
   _dragTo(td) {
     const d = this._drag;
-    if (!td || (td === d.td && !this.active)) return false;
+    // A peer's edit can have had the cell drawn anew.
+    const open = d.td.isConnected || !d.where ? null : d.where()[0];
+    if (open !== null) d.td = this._cellEl(this.view.posToDom(open + d.pos)?.node) ?? d.td;
+    if (!td || !d.td.isConnected || (td === d.td && !this.active)) return false;
     const start = this._cellOfEl(d.td);
     const cur = start && start.grid.cells.find((c) => c.index === td.wgRow.idx);
     if (!cur) return false;

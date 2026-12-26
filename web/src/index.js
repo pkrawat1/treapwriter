@@ -151,11 +151,11 @@ export async function createEditor({
     const typography = inputRules ? typographyRules() : null;
     if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules, typography]) view.use(rules);
     if (keymap !== false && !(Array.isArray(keymap) && keymap.includes(paragraphKeymap.name))) view.use(paragraphKeymap);
-    ui.linkUi = keep(new LinkUi(sheet));
-    ui.linkUi.attach(view);
     // One for all parts, so that no message covers another's.
     const toast = notify ? null : keep(new Toast(sheet));
     const say = notify ?? ((message) => toast.show(message));
+    ui.linkUi = keep(new LinkUi(sheet, { notify: say }));
+    ui.linkUi.attach(view);
     ui.table = keep(new TableToolbar(view, sheet, { notify: say }));
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));

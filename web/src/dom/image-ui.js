@@ -45,9 +45,8 @@ export function imageUi({ host, toolbar = null, notify = null }) {
     init(view) {
       ui = new ImageUi(view, host, toolbar, notify);
     },
-    readOnlyChanged() {
-      ui.closeForm();
-      ui.update();
+    readOnlyChanged(view, on) {
+      ui.lock(on);
     },
     destroy() {
       ui?.destroy();
@@ -113,6 +112,13 @@ class ImageUi {
     return n;
   }
 
+  // What is being typed in either field waits there until it can be used. A
+  // submit button that is off keeps Enter from it too.
+  lock(on) {
+    for (const button of [this.applyButton, this.chooseButton]) button.disabled = on;
+    this.update();
+  }
+
   // --- inserting
 
   _buildForm() {
@@ -126,7 +132,9 @@ class ImageUi {
       type: 'text', inputmode: 'url', placeholder: t('image.url'), 'aria-label': t('image.urlLabel'), spellcheck: 'false',
     });
     this.newAlt = this._el('input', 'wg-image-new-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
-    form.append(this.fileInput, choose, this.urlInput, this.newAlt, this._el('button', 'wg-image-apply', { type: 'submit' }, t('image.apply')));
+    this.applyButton = this._el('button', 'wg-image-apply', { type: 'submit' }, t('image.apply'));
+    this.chooseButton = choose;
+    form.append(this.fileInput, choose, this.urlInput, this.newAlt, this.applyButton);
     this.host.appendChild(form);
 
     choose.addEventListener('click', () => {
@@ -235,6 +243,7 @@ class ImageUi {
       if (e.key === 'Escape') this.altInput.value = this._image()?.alt ?? '';
       else if (e.key !== 'Enter' || e.target !== this.altInput) return;
       e.preventDefault();
+      if (this.view.readOnly && e.key === 'Enter') return;
       this._commitAlt();
       this.view.focus();
     });
@@ -277,20 +286,21 @@ class ImageUi {
     const { view } = this;
     if (this._abort.signal.aborted || this.drag.active) return;
     const { from, to } = view._range();
-    const row = from < to && !view.readOnly && this.form.hidden ? view._leafRowAt(from) : null;
+    const typing = activeBy(this.pop) === this.altInput;
+    const row = from < to && (typing || !view.readOnly) && this.form.hidden ? view._leafRowAt(from) : null;
     const on = row?.atom?.type === 'image' && row.start === from && row.start + row.len === to;
     if (!on) {
+      if (typing && this.altInput.value !== this.alt && !this._leaf()) this.notify(t('image.gone'));
       if (!this.pop.hidden && this.pop.contains(activeBy(this.pop))) this._backSoon();
       this.pop.hidden = true;
       this.handle.hidden = true;
       this.target = null;
       return;
     }
-    const typing = activeBy(this.pop) === this.altInput;
     this.target = { pos: from + 2, seq: view.editor.changeSeq() };
     this.pop.hidden = false;
     this.handle.hidden = false;
-    if (!typing) this.altInput.value = row.atom.alt;
+    if (!typing) this.altInput.value = this.alt = row.atom.alt;
     for (const { pct, b } of this.widthButtons) {
       const { width } = row.atom;
       const pressed = pct ? width !== undefined && Math.abs(width - this._percent(pct)) <= 1 : width === undefined;
@@ -299,14 +309,13 @@ class ImageUi {
     this._place();
   }
 
-  // A peer who deletes the image, or a host that locks the document, takes the
-  // popover from under the user's hands. The view may be rendering, so the
+  // A peer who deletes the image takes the popover from under the user's hands. The view may be rendering, so the
   // focus goes to the text a little later, unless it is somewhere else by then.
   _backSoon() {
     setTimeout(() => {
       if (this._abort.signal.aborted) return;
       const at = activeBy(this.pop);
-      if (!at || at === this.doc.body || this.pop.contains(at) || this.form.contains(at)) this.view.focus();
+      if (!at || at === this.doc.body || this.pop.contains(at) || this.form.contains(at)) this.view.takeFocus();
     });
   }
 

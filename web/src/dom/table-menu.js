@@ -41,8 +41,27 @@ export class TableMenu {
       this._show(at, box.left + 8, box.top + 8, true);
     }, { signal });
     onScroll(page, (e) => {
-      if (e.target !== this.el) this.close();
+      if (!this.el.hidden && e.target !== this.el && this._moved()) this.close(this.el.contains(activeBy(this.el)));
     }, signal);
+  }
+
+  // Whether the user scrolled what the menu was opened on away. The view scrolls
+  // too, to keep the text still when something above it grows, and a peer's text
+  // or a font can move it within the page. Neither may take the menu.
+  _moved() {
+    const now = this._place();
+    if (!now || !this.at) return true;
+    if (Math.abs(now.top - this.at.top) <= 2 && Math.abs(now.left - this.at.left) <= 2) return false;
+    if (Math.abs(now.within - this.at.within) <= 1) return true;
+    this.at = now;
+    return false;
+  }
+
+  _place() {
+    const { td, item } = this._selectionParts();
+    if (!td && !item) return null;
+    const { top, left } = (item ?? td).getBoundingClientRect();
+    return { top, left, within: top - this.host.page.getBoundingClientRect().top };
   }
 
   close(refocus = false) {
@@ -50,6 +69,13 @@ export class TableMenu {
     this.el.hidden = true;
     // Focus moved into the menu on open; hand it back to the cell.
     if (wasOpen && refocus) this.host.view.focus();
+  }
+
+  // Nothing in it can be used in a locked view. A number half typed waits.
+  lock(on) {
+    const ok = this.el.querySelector('[type=submit]');
+    if (ok) ok.disabled = on;
+    else this.close();
   }
 
   _items() {
@@ -178,6 +204,7 @@ export class TableMenu {
     // Not in the page, where the box that scrolls the text would clip it.
     putOver(this.el, this.host.page);
     this.el.hidden = false;
+    this.at = this._place();
     placeBy(this.el, { left: x0, right: x0, top: y0, bottom: y0 }, {
       gap: 0,
       end: x0 + this.el.offsetWidth > doc.documentElement.clientWidth,

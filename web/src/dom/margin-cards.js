@@ -2,7 +2,7 @@
 // panel each build their own cards; where a card goes depends on all of
 // them, so that both kinds stand beside their text in the order of the text.
 import { layoutCards, columnShift } from './comments-core.js';
-import { activeBy } from './tree.js';
+import { activeBy, onScroll } from './tree.js';
 
 const columns = new WeakMap();
 
@@ -42,6 +42,8 @@ export class MarginCards {
     this.dropped = dropped;
     this.released = null;
     this._watch = null;
+    this._panel = null;
+    this._heldAt = null;
     this.items = [];
     this.pinned = null;
     this.floating = null;
@@ -58,9 +60,19 @@ export class MarginCards {
     const { column } = this;
     const win = panel.ownerDocument.defaultView;
     this.released = released;
+    this._panel = panel;
     this._watch = new win.AbortController();
     const opts = { signal: this._watch.signal, capture: true };
-    panel.addEventListener('pointerdown', (e) => { column.pressed = e.button === 0; }, opts);
+    panel.addEventListener('pointerdown', (e) => {
+      column.pressed = e.button === 0;
+      this._heldAt = column.pressed ? panel.getBoundingClientRect().top : null;
+    }, opts);
+    // A peer's text above scrolls the page to keep the text still, and the
+    // pressed button would go from under the pointer with the page.
+    onScroll(panel, () => {
+      const by = this._heldAt === null ? 0 : this._heldAt - panel.getBoundingClientRect().top;
+      if (by) panel.style.top = `${(parseFloat(panel.style.top) || 0) + by}px`;
+    }, this._watch.signal);
     // Ahead of the button's own handler, which redraws the cards.
     win.addEventListener('click', () => this._release(), opts);
     // A press let go of elsewhere has no click on the card; one that has, has
@@ -81,6 +93,10 @@ export class MarginCards {
     const { column } = this;
     if (!column.pressed) return;
     column.pressed = false;
+    for (const part of column.parts) {
+      if (part._heldAt !== null) part._panel.style.top = '';
+      part._heldAt = null;
+    }
     for (const part of column.parts) part.released?.();
   }
 
