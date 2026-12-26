@@ -11,7 +11,10 @@
 use crate::change::{AuthorId, ChangeSet};
 use crate::dead::Dead;
 use crate::names::{self, Act, By, Named, Rename};
+use crate::passing::pass_by;
 use crate::past::{push_range, Role, Steps};
+#[cfg(debug_assertions)]
+use crate::rebase::Lost;
 use crate::rebase::{rebase_unconfirmed, text_change, Moved, Rebased};
 use crate::step::Step;
 use crate::typed::{self, Joined};
@@ -25,6 +28,11 @@ const KEPT_NUMBERS: usize = 8192;
 /// Steps that wait before it is worth looking which can be joined. People who
 /// type with a connection never have as many.
 const MANY: usize = 64;
+
+/// So many of them are compared with the full rebase after each batch that only
+/// moves them, in debug builds. More would take all the time that is to be saved.
+#[cfg(debug_assertions)]
+const COMPARED: usize = 256;
 
 /// Steps looked at for what one key made.
 const MOST_FORMATS: usize = 32;
@@ -523,6 +531,49 @@ impl CollabClient {
     /// Rebase the unconfirmed steps over a batch of `peer`, whose steps have their
     /// numbers. The result has everything but the unconfirmed steps.
     pub fn rebase(&mut self, batch: &[Step], peer: AuthorId, dead: &mut Dead) -> Rebased {
+        self.note_edits();
+        let whole = self.joined == self.unconfirmed.len();
+        #[cfg(debug_assertions)]
+        let before = (self.unconfirmed.len() <= COMPARED).then(|| self.clone());
+        if let Some(theirs) = pass_by(&mut self.unconfirmed, batch) {
+            #[cfg(debug_assertions)]
+            if let Some(before) = before {
+                before.compare_passed(&self.unconfirmed, &theirs, batch, peer, dead);
+            }
+            self.gone = self.next_step();
+            self.refused();
+            self.joined = if whole { self.unconfirmed.len() } else { 0 };
+            return Rebased {
+                ours: Vec::new(),
+                origin: Vec::new(),
+                origin_theirs: (0..theirs.len()).collect(),
+                theirs,
+                lost: Vec::new(),
+                renames: Vec::new(),
+                apart: true,
+            };
+        }
+        self.rebase_touching(batch, peer, dead, whole)
+    }
+
+    /// Whether going through every pair, as [`CollabClient::rebase`] does where
+    /// some of them touch, comes to the same `ours` and `theirs`.
+    #[cfg(debug_assertions)]
+    fn compare_passed(mut self, ours: &[Step], theirs: &[Step], batch: &[Step], peer: AuthorId, dead: &Dead) {
+        let count = self.roles.len();
+        let (inverses, mut moved) = (self.inverses.clone(), self.moved.clone());
+        // Nothing asks for the order of what different steps move.
+        moved.sort_by_key(|m| m.0);
+        let done = self.rebase_touching(batch, peer, &mut dead.clone(), true);
+        assert_eq!(self.unconfirmed, ours, "ours past {batch:?}");
+        assert_eq!(done.theirs, theirs, "{batch:?} past ours");
+        assert!(done.origin_theirs.into_iter().eq(0..theirs.len()) && done.renames.is_empty());
+        assert!(done.lost.iter().all(|l| *l == Lost::default()));
+        assert!(done.origin.iter().map(|o| o.step).eq(0..count));
+        assert_eq!((self.inverses, self.moved), (inverses, moved));
+    }
+
+    fn rebase_touching(&mut self, batch: &[Step], peer: AuthorId, dead: &mut Dead, whole: bool) -> Rebased {
         let first = self.replaces_gone;
         let place = |serial: u64| (serial - first) as usize;
         let inverses: Vec<_> = self
@@ -530,8 +581,6 @@ impl CollabClient {
             .iter()
             .map(|&(l, e)| (place(l), place(e)))
             .collect();
-        self.note_edits();
-        let whole = self.joined == self.unconfirmed.len();
         let count = replaces(&self.unconfirmed);
         let mut moved = vec![Vec::new(); count as usize];
         for (serial, m) in self.moved.drain(..) {

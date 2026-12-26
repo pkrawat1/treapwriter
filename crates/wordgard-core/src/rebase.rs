@@ -78,6 +78,9 @@ pub struct Rebased {
     pub lost: Vec<Lost>,
     /// The new names, in turn, of text our steps deleted.
     pub renames: Vec<Rename>,
+    /// The two touched nowhere, so our steps are what they were, further on or
+    /// back in the document. `ours`, `origin` and `lost` are left empty then.
+    pub apart: bool,
 }
 
 /// Where a step comes from that a client has yet to send.
@@ -530,6 +533,7 @@ pub fn rebase_unconfirmed(
         origin_theirs,
         lost,
         renames,
+        apart: false,
     }
 }
 

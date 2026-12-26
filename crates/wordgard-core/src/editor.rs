@@ -5238,12 +5238,13 @@ impl Editor {
             origin_theirs,
             lost,
             renames,
+            apart,
             ..
         } = self.collab.rebase(&batch.changes, batch.author, self.history.dead());
         self.renumbered();
         // A delete of ours that found the text gone takes it once a peer has
         // put it back.
-        may_unbalance |= self.collab.unconfirmed.iter().any(moves_sentinels);
+        may_unbalance = may_unbalance || !apart && self.collab.unconfirmed.iter().any(moves_sentinels);
         let scope = if had_unconfirmed {
             self.repair_scope(&r_applied)
         } else {
@@ -5325,8 +5326,10 @@ impl Editor {
         }
         self.history_rebased = true;
         // Of two merges of the same cells the later one may be down to a span.
-        let mut both = applied.iter().chain(&self.collab.unconfirmed);
-        may_unbalance |= both.any(|step| moves_sentinels(step) || is_span(step));
+        let ours_may = |step| !apart && moves_sentinels(step) || is_span(step);
+        may_unbalance = may_unbalance
+            || applied.iter().any(|step| moves_sentinels(step) || is_span(step))
+            || self.collab.unconfirmed.iter().any(ours_may);
         let from_peer = applied.len();
         let mending = Arc::new(Role::Repair);
         self.past.enter(mending.clone());
