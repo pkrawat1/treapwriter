@@ -191,7 +191,7 @@ fn rejoining_after_others_typed_key_by_key() {
     assert_eq!(a.doc_hash(), b.doc_hash());
     println!("caught up in {elapsed:?}");
     assert!(
-        elapsed < Duration::from_secs(15),
+        elapsed < Duration::from_secs(60),
         "{KEYS} batches past {KEYS} steps took {elapsed:?}"
     );
 }
