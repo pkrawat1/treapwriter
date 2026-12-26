@@ -897,8 +897,9 @@ export class DomView {
     on(this.root, 'dragstart', this._onDragStart);
     on(this.root, 'pointerdown', this._onPress);
     on(this.root, 'mousedown', this._onPress);
-    // Dragging text away cancels the pointer.
-    for (const type of ['pointerup', 'pointercancel']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
+    // Dragging text away cancels the pointer. After a tap the mouse's press comes
+    // when the finger is up again.
+    for (const type of ['pointerup', 'pointercancel', 'mouseup']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
       this._click = { x: e.clientX, y: e.clientY, at: performance.now() };
@@ -955,7 +956,9 @@ export class DomView {
 
   _onPress(e) {
     this._pressedAt = performance.now();
-    if (e.type === 'pointerdown') this._pressing = true;
+    this._pressing = true;
+    this._keyAt = null;
+    this._plainPaste = false;
     // The user may mean the very place the caret strayed to.
     this._strayDomSel = null;
   }
@@ -964,7 +967,7 @@ export class DomView {
     this.root.classList.add('wg-focused');
     // After this event the browser puts the caret at the document start,
     // unless a press chose where it goes.
-    if (performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
+    if (!this._pressing && performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
       this._caretLost = true;
       setTimeout(() => this._recoverCaret());
     }
