@@ -1347,7 +1347,7 @@ export class WgEditor {
     return null;
   }
 
-  // marksAt(pos) -> number — mirrors Editor::marks_at: the marks of the
+  // marksAt(pos) -> number, mirrors Editor::marks_at: the marks of the
   // character left of `pos`, at the start of a line those of the one right of
   // it. The newline is a block boundary, whose own marks are no text's.
   marksAt(pos) {

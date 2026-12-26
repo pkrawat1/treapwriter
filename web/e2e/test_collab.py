@@ -537,6 +537,8 @@ def undo_after_a_remote_edit_undoes_only_local_text(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
     original = leaf(p, 'alice', PARA2)['text']
     place(p, 'alice', PARA2, None)
+    # A slow machine would else spread the word over two undo steps.
+    p.evaluate("wgc.clients.get('alice').view.editor.setUndoCoalesceMs(60000)")
     p.keyboard.type(' Hello')
     b = leaf(p, 'bob', PARA2)['start']
     p.evaluate("(a) => wgc.edit('bob', a.at, a.at, '>> ')", {'at': b})
