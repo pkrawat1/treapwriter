@@ -48,15 +48,13 @@ const BLOCK_ENDS = /[\n\uFDD0\uFDD1]/;
 const ESTIMATED_BLOCK_PX = 30;
 const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
-// A focus this soon after a press on the text came from that press, and a
-// selection that goes this soon after a click went because of the click.
+// A focus this soon after a press on the text came from that press.
 const PRESS_FOCUS_MS = 500;
-// Scroll events further apart than this are not of one movement.
-const SCROLL_GAP_MS = 100;
-// But a busy page can hear nothing for this long of one that an edit came into.
-// `scrollend` would not tell: the view's own scrolling for the caret fires it
-// while the movement goes on.
-const SCROLL_STALL_MS = 1000;
+// A running scroll moves the page in every frame. Frames and not a time, since
+// a busy page draws none and hears nothing of the scroll either. `scrollend`
+// would not tell: the view's own scrolling for the caret fires it while the
+// movement goes on.
+const STILL_FRAMES = 6;
 const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -333,7 +331,8 @@ export class DomView {
     let last = performance.now();
     this.root.addEventListener('mousedown', () => stray.abort(), opts);
     this.root.addEventListener('keydown', (e) => {
-      const now = performance.now();
+      // When it was pressed: a busy page hears of it later.
+      const now = e.timeStamp;
       if (now - last > STRAY_KEYS_MS) stray.abort();
       else if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || /^(Enter|Backspace|Delete)$/.test(e.key))) {
         last = now;
@@ -886,6 +885,7 @@ export class DomView {
     };
     on(this.root, 'beforeinput', this._onBeforeInput);
     on(this.root, 'keydown', this._onKeyDown);
+    on(this.root, 'keyup', () => (this._keyAt = null));
     on(this.root, 'compositionstart', this._onCompositionStart);
     on(this.root, 'compositionend', this._onCompositionEnd);
     on(this.root, 'paste', this._onPaste);
@@ -897,11 +897,20 @@ export class DomView {
     on(this.root, 'dragstart', this._onDragStart);
     on(this.root, 'pointerdown', this._onPress);
     on(this.root, 'mousedown', this._onPress);
-    // Dragging text away cancels the pointer.
-    for (const type of ['pointerup', 'pointercancel']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
+    // Dragging text away cancels the pointer. After a tap the mouse's press comes
+    // when the finger is up again.
+    for (const type of ['pointerup', 'pointercancel', 'mouseup']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
-      this._click = { x: e.clientX, y: e.clientY, at: performance.now() };
+      if (this._readOnly) {
+        const click = (this._click = { x: e.clientX, y: e.clientY });
+        // The browser has done its part by then.
+        setTimeout(() => {
+          if (this._click !== click || this._destroyed) return;
+          this._onSelectionChange();
+          this._click = null;
+        });
+      }
       linkClick(this, e);
     });
     on(this.doc, 'selectionchange', this._onSelectionChange);
@@ -919,12 +928,15 @@ export class DomView {
     }, true);
     for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
       this.doc.addEventListener(type, (e) => {
-        this._scrollRuns = false;
+        // A busy page can hear of the wheel after the keys that followed it.
+        this._scrollRuns = e.timeStamp < this._typedAt;
         // A click may scroll too, by what the host does with it, and that is over
         // at once.
-        if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._scrolledAt = performance.now();
+        if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
+    this._still = STILL_FRAMES;
+    this._late = [];
     this._sizes = new ResizeObserver(() => {
       this._onResize();
       this._followCaret();
@@ -955,7 +967,9 @@ export class DomView {
 
   _onPress(e) {
     this._pressedAt = performance.now();
-    if (e.type === 'pointerdown') this._pressing = true;
+    this._pressing = true;
+    this._keyAt = null;
+    this._plainPaste = false;
     // The user may mean the very place the caret strayed to.
     this._strayDomSel = null;
   }
@@ -964,7 +978,7 @@ export class DomView {
     this.root.classList.add('wg-focused');
     // After this event the browser puts the caret at the document start,
     // unless a press chose where it goes.
-    if (performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
+    if (!this._pressing && performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
       this._caretLost = true;
       setTimeout(() => this._recoverCaret());
     }
@@ -974,6 +988,8 @@ export class DomView {
   _onBlur() {
     this.root.classList.remove('wg-focused');
     this._pressedAt = undefined;
+    this._pressing = false;
+    this._keyAt = null;
     this._caretLost = false;
     this.onBlur();
   }
@@ -1036,8 +1052,20 @@ export class DomView {
     return this._posFromDom(node, at ? at.offset : range.startOffset);
   }
 
+  // What typing is one undo step goes by the pauses of the hand. A busy page
+  // gets the keys late and all at once, so an edit has the time of its key.
+  _now() {
+    const now = Date.now();
+    if (!this._keyAt) return now;
+    // One and the same difference for every key, or two of them could come out
+    // in the wrong order. The clock can be set and the computer can sleep.
+    const apart = now - performance.now();
+    if (!(Math.abs(apart - this._clocksApart) < 50)) this._clocksApart = apart;
+    return Math.round(this._clocksApart + this._keyAt);
+  }
+
   _ctx() {
-    const time = Date.now();
+    const time = this._now();
     const author = this.authorId();
     const suggest = this._suggesting ? suggestContext(author, time) : null;
     const tell = (what) => this.root.dispatchEvent(new CustomEvent('wg-unmarked-change', { detail: { what } }));
@@ -1098,18 +1126,32 @@ export class DomView {
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there. The
-  // edit is told whether they have. It goes in where it was asked for, after
-  // what was typed there since. Who has selected something else meanwhile, or
-  // put the caret elsewhere, keeps that: the next key is for there.
+  // edit is told whether they have. It goes in where it was asked for, before
+  // what was typed there since, as it would have without the wait. Who has
+  // selected something else meanwhile, or put the caret elsewhere, keeps that:
+  // the next key is for there. Of two that wait for one place, the one asked for
+  // first stands first, whichever is ready first. Without an edit nothing goes
+  // in after all.
   _forLater() {
     const was = activeBy(this.root);
     this.getSelection();
     const asked = this._range();
-    const seq = this.editor.changeSeq();
+    const mine = { at: [asked.from, asked.to], seq: this.editor.changeSeq() };
+    const move = (one, assoc) => {
+      const at = this.editor.mapPositions(one.at, one.seq, assoc);
+      if (at) Object.assign(one, { at, seq: this.editor.changeSeq() });
+      return at;
+    };
+    this._late.push(mine);
     return (edit) => {
+      const i = this._late.indexOf(mine);
+      this._late.splice(i, 1);
+      if (!edit) return;
       this.getSelection();
       const { from, to } = this._range();
-      const at = this.editor.mapPositions([asked.from, asked.to], seq);
+      const at = move(mine, -1);
+      const after = this._late.slice(i);
+      for (const one of after) move(one, -1);
       const moved = at && (at[0] !== from || at[1] !== to) ? { ...this.sel, cells: this.cells.active, seq: this.editor.changeSeq() } : null;
       const away = !this.hasFocus() && activeBy(this.root) !== was;
       this._leftAlone = away || Boolean(moved);
@@ -1117,6 +1159,7 @@ export class DomView {
         if (moved) this._select(at[0], at[1]);
         edit(away);
       } finally {
+        for (const one of after) move(one, 1);
         if (moved) this._selectAgain(moved);
         this._leftAlone = false;
       }
@@ -1342,6 +1385,7 @@ export class DomView {
   }
 
   _onKeyDown(e) {
+    this._keyAt = this._typedAt = e.timeStamp;
     // A key that is no part of the composition the view is tracking: the
     // browser dropped that composition without a compositionend (its text
     // node was replaced under it, say). Left alone, the view would ignore
@@ -1516,33 +1560,41 @@ export class DomView {
     if (!this._canEdit()) return;
     this._syncSelFromDom();
     const { from, to } = this._range();
-    this._insertDataTransfer(e.clipboardData, from, to, '', Date.now() < (this._plainPasteUntil ?? 0), e);
+    this._insertDataTransfer(e.clipboardData, from, to, '', this._plainPaste, e);
+    this._plainPaste = false;
   }
 
   // Mod-Shift-V pastes plain text. The paste event cannot tell which keys
   // started it, so the keydown just before it arms the flag (ProseMirror
-  // does the same with its shift-key tracking).
+  // does the same with its shift-key tracking), until the next key or press.
   _onClipboardKey(e) {
     const plain = this._canEdit() && keyCombos(e).some((c) => PLAIN_PASTE.has(c));
-    this._plainPasteUntil = plain ? Date.now() + 1000 : 0;
+    this._plainPaste = plain;
     if (!plain) return;
     this._pasteSeen = false;
     const later = this._forLater();
     // Chrome on macOS binds paste-and-match-style to Cmd-Opt-Shift-V only,
     // so Cmd-Shift-V (Google Docs' shortcut) fires no paste event. The
     // async clipboard API reads the text instead; the browser asks the
-    // user once.
-    setTimeout(() => {
-      if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
+    // user once. On a page that was busy one timer could run ahead of the paste
+    // event, and the browser would ask for nothing; the second starts when the
+    // page goes on.
+    setTimeout(() => setTimeout(() => {
+      if (this._pasteSeen || !this._canEdit() || typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+        later();
+        return;
+      }
+      // The browser's own menu can paste next, and no event tells of that.
+      this._plainPaste = false;
       navigator.clipboard.readText().then((text) => {
         const ir = this._transformPasted(plainTextToIR(text));
-        if (this._pasteSeen || this._offer('handlePaste', e, ir)) return;
-        later(() => {
+        const taken = this._pasteSeen || this._offer('handlePaste', e, ir);
+        later(taken ? null : () => {
           const { from, to } = this._range();
           this._insertIR(ir, from, to, true);
         });
-      }, () => {});
-    }, 100);
+      }, () => later());
+    }, 50), 50);
   }
 
   // Asks the plugins in turn until one says it took this. One that throws is
@@ -1663,7 +1715,10 @@ export class DomView {
     const { ir, rejected } = uploads ?? await readImageFiles(files, { alt });
     if (this._destroyed) return;
     this._rejectFiles(rejected);
-    if (!ir.length || !this._canEdit()) return;
+    if (!ir.length || !this._canEdit()) {
+      later();
+      return;
+    }
     later(() => {
       const { from, to } = this._range();
       this._pasteBlocks(ir, from, to, uploads?.jobs ?? []);
@@ -2123,7 +2178,7 @@ export class DomView {
   _collapseToClick() {
     const click = this._click;
     this._click = null;
-    if (!this._readOnly || !click || performance.now() - click.at > PRESS_FOCUS_MS) return;
+    if (!this._readOnly || !click) return;
     const pos = this._posNear(click.x, click.y);
     const at = pos === null ? null : this.posToDom(pos);
     if (at) this.doc.getSelection().collapse(at.node, at.offset);
@@ -2183,8 +2238,18 @@ export class DomView {
     this._scrollRuns = this._scrollGoesOn();
   }
 
+  _noteScroll() {
+    const counting = this._scrollGoesOn();
+    this._still = 0;
+    const count = () => {
+      this._still++;
+      if (this._scrollGoesOn()) requestAnimationFrame(count);
+    };
+    if (!counting) requestAnimationFrame(count);
+  }
+
   _scrollGoesOn() {
-    return performance.now() - (this._scrolledAt ?? -Infinity) < (this._scrollRuns ? SCROLL_STALL_MS : SCROLL_GAP_MS);
+    return this._still < STILL_FRAMES;
   }
 
   // Where the caret is in the window, for _followCaret to tell later what
@@ -2922,7 +2987,7 @@ export class DomView {
     const box = e.target === this.doc ? this.doc.scrollingElement : e.target;
     const own = this._leftAt.get(box) === box?.scrollTop;
     this._followCaret();
-    if (!own) this._scrolledAt = performance.now();
+    if (!own) this._noteScroll();
   }
 
   _scheduleWindow() {
@@ -2931,6 +2996,8 @@ export class DomView {
     this._windowFrame = requestAnimationFrame(() => {
       this._windowQueued = false;
       if (!this._heights || this._hidden()) return;
+      // The browser tells of a click made while the text scrolls after this.
+      this.getSelection();
       const same = this.editor.changeSeq() === this._seenSeq;
       if (same) this._place = this._reading();
       if (same && this._windowCovered()) return;

@@ -5,6 +5,8 @@ import { layoutCards, columnShift } from './comments-core.js';
 import { activeBy, onScroll } from './tree.js';
 
 const columns = new WeakMap();
+// How long the click of a tap can take after the finger is up.
+const TAP_MS = 300;
 
 // Where cards that lie over the page go: below their text, or above it, or
 // at worst over it, but on screen while the text is.
@@ -64,6 +66,7 @@ export class MarginCards {
     this._watch = new win.AbortController();
     const opts = { signal: this._watch.signal, capture: true };
     panel.addEventListener('pointerdown', (e) => {
+      win.clearTimeout(column.letGo);
       column.pressed = e.button === 0;
       this._heldAt = column.pressed ? panel.getBoundingClientRect().top : null;
     }, opts);
@@ -76,8 +79,16 @@ export class MarginCards {
     // Ahead of the button's own handler, which redraws the cards.
     win.addEventListener('click', () => this._release(), opts);
     // A press let go of elsewhere has no click on the card; one that has, has
-    // it right after these.
-    const up = () => column.pressed && win.setTimeout(() => this._release());
+    // it right after these. That of a finger comes a while later, and nothing
+    // tells of one that will not come. The second timer starts when a busy page
+    // goes on, by when the click is there.
+    const up = (e) => {
+      if (!column.pressed) return;
+      win.clearTimeout(column.letGo);
+      const release = () => this._release();
+      const finger = e.type === 'pointerup' && e.pointerType !== 'mouse';
+      column.letGo = win.setTimeout(finger ? () => (column.letGo = win.setTimeout(release, 50)) : release, finger ? TAP_MS : 0);
+    };
     // A Mac says nothing of a release while the browser's own menu is open.
     for (const type of ['pointerup', 'pointercancel', 'contextmenu']) win.addEventListener(type, up, opts);
   }

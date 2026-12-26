@@ -169,8 +169,14 @@ def a_caret_the_browser_takes_out_of_the_document_comes_back(ed):
     click(ed, 'Type anywhere', 2)
     ed.press('ArrowDown')
     if FIREFOX:
+        # The words are counted a while after the page has opened. Without them
+        # the script would clear the selection, which Down never does.
+        ed.page.wait_for_function("document.getElementById('wordcount').firstChild")
         ed.js("document.getSelection().collapse(document.getElementById('wordcount').firstChild, 3)")
-    ed.page.wait_for_timeout(100)
+    ed.page.wait_for_function("""(end) => {
+      const s = document.getSelection();
+      return wg.view.getSelection().head === end && wg.view.domToPos(s.anchorNode, s.anchorOffset) === end;
+    }""", arg=end)
     eq(ed.sel(), {'anchor': end, 'head': end})
     eq(ed.dom_sel(), {'anchor': end, 'head': end})
     ed.press('ArrowRight')
