@@ -556,9 +556,13 @@ export function splitBlock(ctx, from, to) {
     if (alone && leaf.kind === CODE) {
       const spare = spareCodeLine(index, leaf);
       if (spare && ctx.tracked) {
-        // The blank lines above may be anybody's, and stay.
-        toParagraph(ctx.tracked, pos);
-        return { ...caretAt(pos), format };
+        // Blank lines above that were there before stay. What this suggestion
+        // itself added goes, or accepting it would leave them.
+        const own = ownBlankLines(ctx, spare, leaf);
+        if (own) applyEdits(ctx, [dropUpTo(index, own, leaf)]);
+        const at = own ? own.start : pos;
+        toParagraph(ctx.tracked, at);
+        return { ...caretAt(at), format };
       }
       if (spare) {
         applyEdits(ctx, [dropUpTo(index, spare, leaf)]);
@@ -587,6 +591,19 @@ function spareCodeLine(index, leaf) {
   if (inRun(index.nextLeaf(leaf))) return null;
   let top = null;
   for (let r = index.prevLeaf(leaf); inRun(r) && r.len === 0; r = index.prevLeaf(r)) top = r;
+  return top;
+}
+
+// The topmost of the blank lines from `spare` down to `leaf` that, with all
+// below it, are new lines this author suggested; null for none.
+function ownBlankLines({ index, tracked }, spare, leaf) {
+  const { author } = tracked.suggest;
+  let top = null;
+  for (let r = index.prevLeaf(leaf); r && r.start >= spare.start; r = index.prevLeaf(r)) {
+    const sugs = blockSuggestions(r.attrs);
+    if (!sugs.length || !sugs.every((s) => s.author === author && (s.op === 'split' || s.op === 'ins'))) break;
+    top = r;
+  }
   return top;
 }
 

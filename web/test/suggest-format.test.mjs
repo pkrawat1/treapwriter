@@ -662,6 +662,36 @@ for (const { name, WgEditor } of backends) {
     assert.deepEqual(s.doc(), before);
   });
 
+  test(`${name}: a code block left by Enter in suggest mode has no blank line at its end once that is accepted`, () => {
+    const enter = (s, who, times) => {
+      let pos = s.end(0);
+      for (let i = 0; i < times; i++) pos = splitBlock(s.sug(who), pos, pos).head;
+      return pos;
+    };
+    const left = (s) => s.leaves().map((r) => [r.kind, r.text]);
+    for (const after of [[], [[PARA, 'after']]]) {
+      const s = setup(WgEditor, ['code', ...after.map(([, text]) => text)].join('\n'));
+      s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
+      const before = s.doc();
+      const pos = enter(s, 1, 3);
+      insertText(s.sug(), pos, pos, 'x');
+      assert.equal(s.cards().length, 1);
+      rejectAll(s.edit());
+      assert.deepEqual(s.doc(), before);
+      enter(s, 1, 3);
+      acceptAll(s.edit());
+      assert.deepEqual(left(s), [[CODE, 'code'], [PARA, ''], ...after]);
+    }
+    // A blank line somebody else suggested is theirs.
+    const s = setup(WgEditor, 'code');
+    s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
+    splitBlock(s.sug(2), s.end(0), s.end(0));
+    let pos = s.end(1);
+    for (let i = 0; i < 2; i++) pos = splitBlock(s.sug(1), pos, pos).head;
+    acceptAll(s.edit());
+    assert.deepEqual(left(s), [[CODE, 'code'], [CODE, ''], [PARA, '']]);
+  });
+
   // Any mix of suggestions by one person, formats over text that comes and
   // goes: rejected, all of it is as if it had never been.
   test(`${name}: rejecting whatever was suggested gives the document from before, and accepting leaves no trace`, () => {
