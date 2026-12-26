@@ -51,8 +51,10 @@ const CARET_MARGIN_PX = 24;
 // A focus this soon after a press on the text came from that press, and a
 // selection that goes this soon after a click went because of the click.
 const PRESS_FOCUS_MS = 500;
-// Scroll events further apart than this are not of one movement.
-const SCROLL_GAP_MS = 100;
+// Scroll events further apart than this are not of one movement. A busy page can
+// hear nothing of a running one for a good while. `scrollend` would not tell: the
+// view's own scrolling for the caret fires it while the movement goes on.
+const SCROLL_GAP_MS = 1000;
 const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 

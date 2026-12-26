@@ -208,11 +208,27 @@ def a_document_that_comes_into_a_blank_page_is_read_from_its_top(ed):
 
 @test
 def typing_while_the_window_still_scrolls_ends_with_the_caret_in_sight(ed):
+    typing_into_a_scroll(ed)
+
+
+@test
+def and_so_it_does_on_a_busy_page(ed):
+    typing_into_a_scroll(ed, busy=True)
+
+
+def typing_into_a_scroll(ed, busy=False):
     out = {}
     for smooth in ('', '.wg-scroller{scroll-behavior:smooth}'):
         for windowed in (False, True):
             for name in ('PageDown', 'PageUp', 'wheel down', 'wheel up'):
                 start(ed, windowed, smooth)
+                if busy:
+                    # No scroll event comes for longer than one movement leaves
+                    # between two.
+                    ed.js("""void document.addEventListener('keydown', (e) => e.key === 'x' && setTimeout(() => {
+                      const t = performance.now();
+                      while (performance.now() - t < 130);
+                    }), true)""")
                 if name.startswith('wheel'):
                     box = ed.page.locator('#scroller').bounding_box()
                     ed.page.mouse.move(box['x'] + 300, box['y'] + 300)
