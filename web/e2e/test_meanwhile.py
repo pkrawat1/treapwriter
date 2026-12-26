@@ -334,5 +334,58 @@ def a_pressed_card_stays_under_the_pointer_when_a_peer_writes_above(ed):
     assert 'NEW' not in ed.js('T.text()')
 
 
+# --- tables
+
+@test(backends=['wasm'])
+def cells_beside_a_column_a_peer_deletes_are_not_selected(ed):
+    begin(ed)
+    do(ed, "T.select('c11', 1, 1)")
+    m = ed.page.mouse
+    m.move(*ed.js("T.cell('c11')"))
+    m.down()
+    m.move(*ed.js("T.cell('c22')"), steps=4)
+    m.up()
+    do(ed, "T.peer((e) => e.tableDeleteColumn(T.at('c22'), 1, 9, 0))")
+    ed.press('Backspace')
+    settle(ed)
+    eq(ed.js('T.cells()'), ['/c13', '/c23', 'c31/c33'])
+
+
+@test(backends=['wasm'])
+def a_drag_over_cells_goes_on_in_a_table_that_was_drawn_anew(ed):
+    begin(ed)
+    do(ed, "T.select('c11', 1, 1)")
+    m = ed.page.mouse
+    m.move(*ed.js("T.cell('c11')"))
+    m.down()
+    m.move(*ed.js("T.cell('c22')"), steps=4)
+    do(ed, REDRAW)
+    m.move(*ed.js("T.cell('c33')"), steps=4)
+    m.up()
+    ed.press('Backspace')
+    settle(ed)
+    eq(ed.js('T.cells()'), ['//', '//', '//'])
+
+
+@test(backends=['wasm'])
+def a_column_border_is_dragged_on_in_a_table_that_was_drawn_anew(ed):
+    begin(ed)
+    do(ed, "T.select('c11', 1, 1)")
+    before = widths(ed)
+    x, y = ed.js("(() => { const r = document.querySelector('#editor td').getBoundingClientRect(); return [r.right, r.top + r.height / 2]; })()")
+    m = ed.page.mouse
+    m.move(x - 1, y)
+    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    m.down()
+    m.move(x + 30, y, steps=3)
+    do(ed, REDRAW)
+    m.move(x + 60, y, steps=3)
+    shown = widths(ed)
+    assert shown[0] > before[0] + 50, 'the drag shows'
+    m.up()
+    settle(ed)
+    assert all(abs(a - b) <= 1 for a, b in zip(widths(ed), shown)), (widths(ed), shown)
+
+
 if __name__ == '__main__':
     run()

@@ -129,6 +129,7 @@ export class ColumnResizer {
   _move(e) {
     const d = this.drag;
     e.preventDefault();
+    if (!d.cols[0].isConnected) this._redrawn(d);
     d.next = resizeColumns(d.widths, d.i, d.table.dir === 'rtl' ? d.x - e.clientX : e.clientX - d.x);
     const pct = columnPercents(d.next.join(','), d.next.length);
     d.cols.forEach((c, k) => {
@@ -136,6 +137,15 @@ export class ColumnResizer {
       if (d.table.classList.contains('wg-table-wide')) c.style.setProperty('--wg-col', `${d.next[k]}px`);
     });
     this._place(d.table, this._borderX(d.table, d.i));
+  }
+
+  // Goes on in the element a peer's edit had the table drawn in anew.
+  _redrawn(d) {
+    const grid = this._dragged(d);
+    const table = grid && [...this.host.view.root.querySelectorAll('table')].find((el) => el.wgRow?.idx === grid.index);
+    if (!table) return;
+    d.table = table;
+    d.cols = [...table.wgColgroup.children];
   }
 
   _stopDrag() {
