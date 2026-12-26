@@ -75,6 +75,12 @@ function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
   return from + (ctx.editor.len() - before) + (to - from);
 }
 
+// The first letter typed over a selection may take an undo group. The letters
+// after it belong to the same undo step, or undo would leave the first one.
+function typingGoesOn(ctx, end, text) {
+  if (!text.includes('\n')) ctx.editor.startTypingRun?.(end - text.length, end, ctx.author, ctx.now());
+}
+
 // The valued marks for text that goes in at `pos` with a format of its own:
 // what a suggestion changed about the text around it is not about that.
 function settled(editor, pos, marks, attrs) {
@@ -365,11 +371,12 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
   const format = attrs?.link ? { marks: marks === -1 ? null : marks, attrs } : undefined;
   const plan = from < to ? planDelete(index, from, to, true) : null;
   if (plan) {
-    return withUndoGroup(ctx.editor, () => {
+    const typed = withUndoGroup(ctx.editor, () => {
       applyEdits(ctx, plan.edits);
-      const { head } = insertText(ctx, plan.caret, plan.caret, text, marks, attrs);
-      return { ...caretAt(head), format };
+      return insertText(ctx, plan.caret, plan.caret, text, marks, attrs);
     });
+    typingGoesOn(ctx, typed.head, text);
+    return { ...caretAt(typed.head), format };
   }
   return { ...caretAt(replace(ctx, from, to, text, marks, attrs)), format };
 }
@@ -957,6 +964,6 @@ export function rangeToIR(index, from, to) {
 }
 
 // What suggest.js builds the suggested forms of the commands above from.
-export const internals = { replace, keepsLower, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
+export const internals = { replace, typingGoesOn, keepsLower, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
 
 export { blockModelOf };

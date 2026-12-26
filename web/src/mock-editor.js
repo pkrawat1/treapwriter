@@ -685,15 +685,15 @@ export class WgEditor {
   }
 
   // The core's TypingRun rule, run after an ungrouped applyEdit has pushed
-  // its own entry: a newline on either side ends the run, a selection
+  // its own entry: a newline ends the run, a selection
   // replace may start one but never extends one, and a continuing edit must
   // sit at the run's edge. `group` pins the entry the run lives in, so
   // anything else that pushed or popped an entry since also ends the run.
   _coalesceTyping(from, to, text, deletedText, author, timeMs) {
     const run = this._typing;
     this._typing = null;
-    if (!(this._coalesceMs > 0) || text.includes('\n') || deletedText.includes('\n')) return;
-    const kind = text.length ? 'insert' : to > from ? 'delete' : null;
+    if (!(this._coalesceMs > 0) || text.includes('\n')) return;
+    const kind = text.length ? 'insert' : to > from && !deletedText.includes('\n') ? 'delete' : null;
     if (!kind) return;
     const stack = this.undoStack;
     const adjacent =
@@ -844,6 +844,13 @@ export class WgEditor {
       this._pendingGroup = null;
       if (open) this._feed.end();
     }
+  }
+
+  // Mirrors Editor::start_typing_run: typing goes on from the text at
+  // [from, to), which the last undo entry put in.
+  startTypingRun(from, to, author, timeMs) {
+    const group = this.undoStack[this.undoStack.length - 1];
+    this._typing = from < to && this._groupDepth === 0 ? { author, kind: 'insert', edge: to, start: from, timeMs, group } : null;
   }
 
   // Mirrors Editor::begin_untracked: until the matching endUntracked(),
