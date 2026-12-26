@@ -521,12 +521,16 @@ def a_comment_half_written_outlasts_a_lock(ed):
 
 
 @test
-def the_comment_button_is_off_where_there_is_no_text_to_comment_on(ed):
-    fresh(ed, 'Title', '![cat](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)', 'End', mode='edit')
+def the_comment_button_is_off_where_there_is_nothing_to_comment_on(ed):
+    fresh(ed, 'Title', '![cat](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)', '', '', 'End', mode='edit')
     pick(ed, 'End', 'End')
     eq(ed.js("document.querySelector('#comment-btn').disabled"), False)
     ed.js("(() => { const r = wg.view.leaves[1]; wg.view.setSelection(r.start, r.start + r.len); })()")
     settle(ed)
+    eq(ed.js("document.querySelector('#comment-btn').disabled"), False)
+    ed.js("wg.view.setSelection(wg.view.leaves[2].start, wg.view.leaves[3].start)")
+    settle(ed)
+    eq(ed.js("[wg.view.leaves[2].len, wg.view.leaves[3].len]"), [0, 0])
     eq(ed.js("[document.querySelector('#comment-btn').disabled, wg.comments.beginComment()]"), [True, False])
 
 
