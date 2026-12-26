@@ -52,7 +52,8 @@ describe('load / basic queries', () => {
     ed.load('hello world', 0);
     assert.equal(ed.text(0, 5), 'hello');
     assert.equal(ed.text(6, 999), 'world');
-    assert.equal(ed.text(-5, 3), 'hel');
+    // The wasm binding takes unsigned numbers, where -5 is past the end.
+    assert.equal(ed.text(-5, 3), '');
   });
 });
 
@@ -697,11 +698,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
     assert.equal(ed.blockKind(1), 0);
     const blocks = ed.blocks(0, ed.blockCount());
     assert.equal(blocks.length, 3);
-    // spans carries the line's own span shape unchanged (blocks() only adds
-    // `kind`) — the trailing '\n' is part of the single author-1 piece, so
-    // the span length (6) is 1 more than the newline-stripped text (5); this
-    // is lines()'s existing, pre-v0.2 behavior, not something blocks() alters.
-    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[6, 1, 0]], depth: 0, pos: 0, attrs: {} });
+    assert.deepEqual(blocks[0], { kind: 1, text: 'title', spans: [[5, 1, 0]], depth: 0, pos: 0, attrs: {} });
     assert.equal(blocks[1].kind, 0);
     assert.equal(blocks[1].text, 'body');
   });

@@ -116,6 +116,10 @@
 //   - `toJSON()`/`fromJSON()` use the core's snapshot format, but a document
 //     one line per block cannot hold (merged cells, several blocks in a
 //     cell, nesting outside a table) is refused, not flattened.
+//   - `insertTable` makes the line at `pos` the first cell, where the core
+//     puts the table between the text before `pos` and the text after it. The
+//     caret undo() returns for a table op is that of the table, not of the cell.
+//     backends-agree.test.mjs runs one script on both for what does agree.
 //   - Because of the synthesized TABLE/ROW/PARAGRAPH-duplicate entries,
 //     `blocks()`/`blockCount()`/`blockAt()` operate in the same *flat entry
 //     index* space as the real wasm build (see `_flatEntries`), which no
@@ -350,6 +354,16 @@ function attrsKey(attrs) {
 // keep their old shape.
 function piece(author, len, marks, attrs) {
   return attrs ? { author, len, marks, attrs } : { author, len, marks };
+}
+
+function joinSpans(all) {
+  const spans = [];
+  for (const [len, author, marks, attrs] of all) {
+    const last = spans[spans.length - 1];
+    if (last && last[1] === author && last[2] === marks && attrsEq(last[3], attrs)) last[0] += len;
+    else spans.push(attrs ? [len, author, marks, { ...attrs }] : [len, author, marks]);
+  }
+  return spans;
 }
 
 // --- authorship+marks piece list --------------------------------------------
@@ -1004,11 +1018,18 @@ export class WgEditor {
     }
   }
 
+  // As the wasm binding and Doc::snap take a position: a negative one wraps to
+  // the end of the document, and one inside a surrogate pair is before it.
+  _snap(pos) {
+    pos = Math.min(pos >>> 0, this.doc.length);
+    const inPair = /[\uD800-\uDBFF]/.test(this.doc[pos - 1] ?? '') && /[\uDC00-\uDFFF]/.test(this.doc[pos] ?? '');
+    return inPair ? pos - 1 : pos;
+  }
+
+  // The core does not turn a range given backwards round: it is empty.
   _clampRange(from, to) {
-    from = clamp(from | 0, 0, this.doc.length);
-    to = clamp(to | 0, 0, this.doc.length);
-    if (to < from) [from, to] = [to, from];
-    return [from, to];
+    from = this._snap(from);
+    return [from, Math.max(from, this._snap(to))];
   }
 
   // `undoesLift` puts back whole lines whose deletion moved a table up
@@ -1239,9 +1260,7 @@ export class WgEditor {
   // refuse.
   applyEdit(from, to, text, authorId, timeMs, marks, attrs) {
     [from, to] = this._clampRange(from, to);
-    // None/-1 inherits from the char left of the insertion point (pos 0: right) —
-    // spec §10.5. marksAt() already implements exactly that lookup.
-    const effMarks = marks === undefined || marks === -1 ? this.marksAt(from) : marks | 0;
+    const effMarks = marks === undefined || marks === -1 ? this._inheritMarks(from, to) : marks | 0;
     if (attrs !== undefined && attrs !== null && typeof attrs !== 'object') {
       throw new TypeError('applyEdit: attrs must be an object of strings');
     }
@@ -1249,6 +1268,7 @@ export class WgEditor {
       attrs === undefined || attrs === null
         ? this._inheritAttrs(from, to)
         : canonAttrs(Object.entries(attrs).filter(([k, v]) => typeof v === 'string' && markAttrAllowed(k, v)));
+    if (from === to && !text) return this.doc.length;
     const insertRuns = text.length ? [piece(authorId, text.length, effMarks, effAttrs)] : [];
     // Lines whose opening newline sits in [from, to): spliceKinds drops their
     // kinds, so undo needs them back (the core's deletion_restore_steps).
@@ -1327,13 +1347,18 @@ export class WgEditor {
     return null;
   }
 
-  // marksAt(pos) -> number — the "effective" marks bitmask at a position: the bit
-  // pattern of the character immediately to its left, or (at pos 0 / empty doc)
-  // the character to its right. Also what applyEdit's inherit-marks uses.
+  // marksAt(pos) -> number — mirrors Editor::marks_at: the marks of the
+  // character left of `pos`, at the start of a line those of the one right of
+  // it. The newline is a block boundary, whose own marks are no text's.
   marksAt(pos) {
-    pos = clamp(pos | 0, 0, this.doc.length);
-    if (this.doc.length === 0) return 0;
-    const probe = pos > 0 ? pos - 1 : 0;
+    pos = this._snap(pos);
+    return this._inheritMarks(pos, pos);
+  }
+
+  _inheritMarks(from, to) {
+    const isText = (unit) => unit >= 0 && unit < this.doc.length && this.doc.charCodeAt(unit) !== 10;
+    const probe = isText(from - 1) ? from - 1 : isText(to) ? to : -1;
+    if (probe < 0) return 0;
     let live = 0;
     for (const p of this.pieces) {
       if (p.dead) continue;
@@ -1366,7 +1391,7 @@ export class WgEditor {
   // markAttrsAt(pos) -> { key: value } — the valued marks text typed at
   // `pos` takes on; a link only strictly inside it.
   markAttrsAt(pos) {
-    pos = clamp(pos | 0, 0, this.doc.length);
+    pos = this._snap(pos);
     return { ...this._inheritAttrs(pos, pos) };
   }
 
@@ -1563,18 +1588,20 @@ export class WgEditor {
       if (table) {
         const n = table.rows * table.cols;
         const cellRows = rows.slice(l, l + n);
-        add(BLOCK_KINDS.TABLE, '', [], 0, this.lineStarts[l], { table, slot: 'table' });
+        // A container's text is all of the text in it, as in the core.
+        const inside = (from, to) => cellRows.slice(from, to).map((c) => c.text).join('');
+        add(BLOCK_KINDS.TABLE, inside(0, n), [], 0, this.lineStarts[l], { table, slot: 'table' });
         let ci = 0;
         for (let r = 0; r < table.rows; r++) {
           const rowLine = Math.min(l + r * table.cols, total - 1);
-          add(BLOCK_KINDS.ROW, '', [], 1, this.lineStarts[rowLine], { table, slot: 'row', idx: r });
+          add(BLOCK_KINDS.ROW, inside(r * table.cols, (r + 1) * table.cols), [], 1, this.lineStarts[rowLine], { table, slot: 'row', idx: r });
           for (let c = 0; c < table.cols; c++) {
             const line = Math.min(l + ci, total - 1);
             const cr = cellRows[ci];
             const text = cr ? cr.text : '';
             const spans = cr ? cr.spans : [];
             add(BLOCK_KINDS.CELL, text, spans, 2, this.lineStarts[line], { table, slot: 'cell', idx: ci });
-            add(BLOCK_KINDS.PARAGRAPH, text, spans, 3, this.lineStarts[line], { line });
+            add(this._kindIn(line), text, spans, 3, this.lineStarts[line], { line });
             ci++;
           }
         }
@@ -1711,13 +1738,7 @@ export class WgEditor {
       // real treap's `project()` contract ("coalesced same-author runs").
       // A span's fourth element, its valued marks, is only there when it has
       // any, as the wasm build reports them.
-      const spans = [];
-      for (const [len, author, marks, attrs] of line.spans) {
-        const last = spans[spans.length - 1];
-        if (last && last[1] === author && last[2] === marks && attrsEq(last[3], attrs)) last[0] += len;
-        else spans.push(attrs ? [len, author, marks, attrs] : [len, author, marks]);
-      }
-      return { text, spans: spans.map((sp) => (sp[3] ? [sp[0], sp[1], sp[2], { ...sp[3] }] : sp)) };
+      return { text, spans: joinSpans(line.spans) };
     });
   }
 
@@ -1737,6 +1758,8 @@ export class WgEditor {
   // blocks(fromIdx, toIdx) -> [{kind, text, spans, depth, pos, attrs}, ...] —
   // `pos` is where the block's text starts, `attrs` its block attributes, but
   // for the page (see page()). A
+  // line's spans run on over its newline, for toJSON(); the core has no such
+  // unit in a block, so they are told without it. A
   // viewport-scoped query (§5), end-exclusive, entry-indexed (see
   // `_flatEntries`/blockAt's doc comment for why this must NOT be line-indexed
   // once tables exist).
@@ -1746,7 +1769,11 @@ export class WgEditor {
     toIdx = Math.min(entries.length, toIdx | 0);
     fromIdx = Math.min(fromIdx, toIdx);
     const told = ({ page, ...attrs }) => attrs;
-    return entries.slice(fromIdx, toIdx).map((entry) => (entry.attrs.page ? { ...entry, attrs: told(entry.attrs) } : entry));
+    return entries.slice(fromIdx, toIdx).map((entry) => {
+      const over = entry.spans.reduce((sum, [len]) => sum + len, 0) - entry.text.length;
+      const spans = over > 0 ? entry.spans.map((sp, i, all) => (i === all.length - 1 ? [sp[0] - 1, ...sp.slice(1)] : sp)).filter(([len]) => len) : entry.spans;
+      return { ...entry, spans, attrs: told(entry.attrs) };
+    });
   }
 
   // page(), setPage(page|null, author, timeMs) and keepPage(author, timeMs)
@@ -1798,13 +1825,20 @@ export class WgEditor {
     const l1 = lineIndexOf(this.lineStarts, to);
     if (l1 > l0) this.beginUndoGroup();
     for (let l = l0; l <= l1; l++) {
-      if (this.kinds[l] === kind) continue;
       const pos = this.lineStarts[l];
-      this._pushUndo({ kind: 'blockKind', pos, value: kind, prev: this.kinds[l], author, timeMs });
+      const value = kind === BLOCK_KINDS.PARAGRAPH && this._tableAtPos(pos) ? BLOCK_KINDS.CELL : kind;
+      if (this.kinds[l] === value) continue;
+      this._pushUndo({ kind: 'blockKind', pos, value, prev: this.kinds[l], author, timeMs });
       this._clearRedo();
-      this._setKindRaw(pos, kind);
+      this._setKindRaw(pos, value);
     }
     if (l1 > l0) this.endUndoGroup();
+  }
+
+  // The kind of the text on line `l`: CELL stands for a plain paragraph in a
+  // cell, and a cell's heading or list item has its own.
+  _kindIn(l) {
+    return this.kinds[l] === BLOCK_KINDS.CELL ? BLOCK_KINDS.PARAGRAPH : this.kinds[l] ?? BLOCK_KINDS.PARAGRAPH;
   }
 
   // Returns where undo and redo put the caret.
@@ -2308,7 +2342,8 @@ export class WgEditor {
     });
   }
 
-  // The last row takes the table with it, as in the core.
+  // The last row takes the table with it, as in the core. The caret goes to
+  // the start of the cell it is now in, also where that cell was left alone.
   tableDeleteRow(pos, index, author, timeMs) {
     return this.tableDeleteRows(pos, index, index, author, timeMs);
   }
@@ -2327,7 +2362,7 @@ export class WgEditor {
       spliceSlots(t, 'cellAttrs', d * t.cols, n * t.cols, 0);
       t.rows -= n;
       if (at.r >= d && at.r <= end) return this._cellStart(t, Math.min(d, t.rows - 1), at.c);
-      return this._cellStart(t, at.r > end ? at.r - n : at.r, at.c) + at.off;
+      return this._cellStart(t, at.r > end ? at.r - n : at.r, at.c);
     });
   }
 
@@ -2372,7 +2407,7 @@ export class WgEditor {
         t.attrs = withAttr(t.attrs, 'colwidths', ws.join(','));
       }
       if (at.c === k) return this._cellStart(t, at.r, Math.min(k, t.cols - 1));
-      return this._cellStart(t, at.r, at.c > k ? at.c - 1 : at.c) + at.off;
+      return this._cellStart(t, at.r, at.c > k ? at.c - 1 : at.c);
     });
   }
 
@@ -2474,10 +2509,10 @@ export class WgEditor {
       const at = this._lineEnd(line - 1);
       this.applyEdit(at, at, text, author, timeMs, 0, {});
     } else {
-      const attrs = this.lineAttrs[line];
+      const [kind, attrs] = [this.kinds[line], this.lineAttrs[line]];
       this.applyEdit(this.lineStarts[line], this.lineStarts[line], text, author, timeMs, 0, {});
       this.lineAttrs[line + n] = attrs;
-      this.kinds[line + n] = BLOCK_KINDS.CELL;
+      this.kinds[line + n] = kind;
     }
     for (let l = line; l < line + n; l++) {
       this.kinds[l] = BLOCK_KINDS.CELL;
@@ -2501,9 +2536,9 @@ export class WgEditor {
         this.tables.push(t);
       }
     } else {
-      const attrs = this.lineAttrs[line + n];
+      const [kind, attrs] = [this.kinds[line + n], this.lineAttrs[line + n]];
       this.applyEdit(this.lineStarts[line], this.lineStarts[line + n], '', author, timeMs);
-      this.kinds[line] = BLOCK_KINDS.CELL;
+      this.kinds[line] = kind;
       this.lineAttrs[line] = attrs;
       if (!this.tables.includes(t)) this.tables.push(t);
     }

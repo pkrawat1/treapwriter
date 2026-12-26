@@ -178,9 +178,9 @@ export function fromSnapshot(json) {
       table.rowAttrs.push(b.attrs ?? {});
     } else if (b.kind === CELL && b.depth === 2) {
       table.cellAttrs.push(b.attrs ?? {});
-      if (!holds(0) || snap.blocks[i + 2]?.depth >= 3) fail(i, 'the mock holds one paragraph per cell');
+      if (next?.depth !== 3 || next.kind === TABLE || snap.blocks[i + 2]?.depth >= 3) fail(i, 'the mock holds one paragraph per cell');
     } else if (b.depth === 0 || (b.depth === 3 && snap.blocks[i - 1].kind === CELL)) {
-      line(b, b.depth ? CELL : b.kind);
+      line(b, b.depth && !b.kind ? CELL : b.kind);
       return;
     } else {
       fail(i, 'the mock has no nested blocks');
