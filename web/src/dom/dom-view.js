@@ -1093,8 +1093,9 @@ export class DomView {
   // For an edit that has to wait: a file to read, the browser's question about
   // the clipboard. Returns what runs it. The writer may have gone on to another
   // field by then, and the caret would take the keyboard away from there. The
-  // edit is told whether they have. It goes in where the caret is by then, but
-  // text selected only since the wait began is not what it was to replace.
+  // edit is told whether they have. It goes in where it was asked for, after
+  // what was typed there since. Who has selected something else meanwhile, or
+  // put the caret elsewhere, keeps that: the next key is for there.
   _forLater() {
     const was = activeBy(this.root);
     this.getSelection();
@@ -1103,17 +1104,30 @@ export class DomView {
     return (edit) => {
       this.getSelection();
       const { from, to } = this._range();
-      this._leftAlone = !this.hasFocus() && activeBy(this.root) !== was;
+      const at = this.editor.mapPositions([asked.from, asked.to], seq);
+      const moved = at && (at[0] !== from || at[1] !== to) ? { ...this.sel, cells: this.cells.active, seq: this.editor.changeSeq() } : null;
+      const away = !this.hasFocus() && activeBy(this.root) !== was;
+      this._leftAlone = away || Boolean(moved);
       try {
-        if (from < to) {
-          const at = this.editor.mapPositions([asked.from, asked.to], seq);
-          if (at?.[0] !== from || at[1] !== to) this._select(to, to);
-        }
-        edit(this._leftAlone);
+        if (moved) this._select(at[0], at[1]);
+        edit(away);
       } finally {
+        if (moved) this._selectAgain(moved);
         this._leftAlone = false;
       }
     };
+  }
+
+  _selectAgain({ anchor, head, cells, seq }) {
+    // What went in at either end is not part of it.
+    const [start, end] = [Math.min(anchor, head), Math.max(anchor, head)];
+    const from = this.editor.mapPositions([start], seq);
+    const to = this.editor.mapPositions([end], seq, start < end ? -1 : 1);
+    if (!from || !to) return;
+    if (anchor > head) this._select(to[0], from[0]);
+    else this._select(from[0], to[0]);
+    if (cells) this.cells.restore(this.sel);
+    this.onSelectionChange(this.getSelection());
   }
 
   // Draws, records and tells an edit that is in the core.
@@ -1633,8 +1647,8 @@ export class DomView {
     if (changed?.size) this.root.dispatchEvent(new CustomEvent('wg-paste-changed', { bubbles: true, detail: { changed } }));
   }
 
-  // Images are read asynchronously, so they go in at the selection as it
-  // is once they are ready; with an uploader a placeholder goes in at once.
+  // Images are read asynchronously and go in once they are ready (see
+  // _forLater); with an uploader a placeholder goes in at once.
   // Files that cannot go in are reported through a `wg-paste-rejected` event
   // for the host page to show. `alt` describes a single file, whose name does
   // so otherwise.

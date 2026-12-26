@@ -289,6 +289,50 @@ def the_current_match_stays_when_a_peer_deletes_text_above(ed):
     eq(ed.page.inner_text('.wg-find-count'), '2 of 2')
 
 
+# --- a pasted picture is still being read
+
+SLOW = """() => {
+  const wait = new Promise((ok) => { T.read = ok; });
+  for (const [on, name] of [[Blob.prototype, 'arrayBuffer'], [FileReader.prototype, 'readAsDataURL']]) {
+    const real = on[name];
+    on[name] = function (...a) { return wait.then(() => real.apply(this, a)); };
+  }
+}"""
+
+
+def lands_after(ed, js):
+    begin(ed)
+    ed.js(SLOW)
+    do(ed, "T.select('gamma', 5, 5)")
+    paste_file(ed)
+    do(ed, js)
+    ed.js('T.read()')
+    ed.page.wait_for_function("document.querySelectorAll('#editor img').length === 2")
+    settle(ed)
+
+
+@test
+def a_picture_that_lands_late_leaves_the_selection_for_a_comment(ed):
+    lands_after(ed, "T.select('beta', 4, 0)")
+    eq(ed.js('getSelection().toString()'), 'beta')
+    ed.press('Mod+Alt+KeyM')
+    ed.type('Why?')
+    ed.press('Mod+Enter')
+    eq(ed.js('[...wg.comments.store.threads.values()].map((t) => t.text)'), ['Why?'])
+    lands_after(ed, "T.select('gamma')")
+    ed.type('G')
+    eq(ed.js("document.querySelectorAll('#editor img').length"), 2, 'it is not part of what was selected')
+
+
+@test
+def a_picture_that_lands_late_leaves_the_caret_where_somebody_types_now(ed):
+    lands_after(ed, "T.select('second', 6, 6)")
+    ed.type('ly')
+    text = ed.js('T.text()')
+    assert 'secondly beta line' in text, text[-600:]
+    assert text.index('![') < text.index('secondly'), 'it is where it was pasted'
+
+
 # --- a peer writes above, and the view scrolls to keep the text still
 
 @test
