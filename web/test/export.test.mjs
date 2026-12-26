@@ -293,8 +293,8 @@ describe('docx writer', () => {
     assert.match(doc, /<w:pStyle w:val="Quote"\/>/);
     // Its language is js, which has a style based on Code.
     assert.match(doc, /<w:pStyle w:val="Code1"\/>/);
-    assert.match(doc, /<w:rPr><w:b\/><\/w:rPr><w:t xml:space="preserve">bold/);
-    assert.match(doc, /<w:i\/><\/w:rPr><w:t xml:space="preserve">it</);
+    assert.match(doc, /<w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t xml:space="preserve">bold/);
+    assert.match(doc, /<w:i\/><w:iCs\/><\/w:rPr><w:t xml:space="preserve">it</);
     assert.match(doc, /<w:strike\/>/);
     assert.match(doc, /<w:u w:val="single"\/>/);
     assert.match(doc, /<w:vertAlign w:val="subscript"\/>/);

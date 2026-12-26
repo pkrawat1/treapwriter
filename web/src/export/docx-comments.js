@@ -171,13 +171,18 @@ export function readComments({ comments, commentsExtended, commentsIds, comments
     };
   });
   const byPara = new Map(found.filter((c) => c.para).map((c) => [c.para, c]));
+  // What each answers, down to the first. Found once, as answers to answers can
+  // go on for as long as the file likes.
+  const roots = new Map();
   const rootOf = (c) => {
     const seen = new Set();
-    while (!seen.has(c)) {
+    while (!seen.has(c) && !roots.has(c)) {
       seen.add(c);
       c = byPara.get(extra.get(c.para)?.paraIdParent) ?? c;
     }
-    return c;
+    const root = roots.get(c) ?? c;
+    for (const x of seen) roots.set(x, root);
+    return root;
   };
   const threads = new Map();
   const byId = new Map();

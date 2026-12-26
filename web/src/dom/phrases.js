@@ -305,7 +305,7 @@ export const PHRASES = {
   'export.tooLongToPrint': 'This document has {0} blocks, too many to print in one go. Only the part on screen is printed; export to Word or HTML to print all of it.',
 
   // What export.skipped lists, each with how many there were.
-  'docx.textBoxes': 'text boxes ({0})',
+  'docx.textBoxes': 'text boxes, now in the text ({0})',
   'docx.footnotes': 'footnotes and endnotes ({0})',
   'docx.notes': 'footnotes and endnotes, now at the end of the text ({0})',
   'docx.margins': 'headers and footers ({0})',

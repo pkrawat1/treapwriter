@@ -470,7 +470,7 @@ for (const { name, WgEditor } of backends) {
     const s = reformatted();
     const { to, xml } = await throughWord(s);
     assert.match(xml, /<w:pPrChange [^>]*w:author="Author 1"[^>]*><w:pPr><\/w:pPr><\/w:pPrChange>/);
-    assert.match(xml, /<w:b\/><w:rPrChange [^>]*w:author="Author 1"[^>]*><w:rPr><\/w:rPr><\/w:rPrChange><\/w:rPr>/);
+    assert.match(xml, /<w:b\/><w:bCs\/><w:rPrChange [^>]*w:author="Author 1"[^>]*><w:rPr><\/w:rPr><\/w:rPrChange><\/w:rPr>/);
     assert.deepEqual(to.cards().map((c) => c[1]).slice(0, 1), s.cards().map((c) => c[1]).slice(0, 1));
     rejectAll(to.edit());
     assert.deepEqual(shown(to), s.before.map(([kind, , text, attrs, runs]) => [kind, text, attrs, runs]));

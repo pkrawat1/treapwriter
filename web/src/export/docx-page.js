@@ -103,14 +103,16 @@ class Styles {
 
   // What the style `id` is called in the new file, or null without one.
   take(id, type) {
-    if (type !== 'paragraph' && id === this.usual[type]) return { character: 'DefaultParagraphFont', table: 'TableNormal' }[type];
-    const style = this.byId.get(id);
-    if (!style || style.attrs.type !== type) return null;
-    if (!this.taken.has(id)) {
-      this.taken.set(id, this.isOwn(style) ? `Page${id}` : id);
-      this.take(valOf(style, 'basedOn'), type);
+    const usual = type === 'paragraph' ? null : this.usual[type];
+    if (usual && id === usual) return { character: 'DefaultParagraphFont', table: 'TableNormal' }[type];
+    // Those it is based on too, in a loop: a file can have any number of them.
+    for (let at = id; at !== usual && !this.taken.has(at);) {
+      const style = this.byId.get(at);
+      if (style?.attrs.type !== type) break;
+      this.taken.set(at, this.isOwn(style) ? `Page${at}` : at);
+      at = valOf(style, 'basedOn');
     }
-    return this.taken.get(id);
+    return this.byId.get(id)?.attrs.type === type ? this.taken.get(id) : null;
   }
 
   // The style of a paragraph that names none.
@@ -366,7 +368,12 @@ export async function readPage({ sections, rels, relsOf, text, bytes, styles: st
     out.push({ props: sectionProps(raw), refs });
   }
   const settings = await read('settings');
-  const evenAndOdd = settings && isOn(child(child(parseXml(settings), 'settings'), 'evenAndOddHeaders'));
+  let evenAndOdd = false;
+  try {
+    evenAndOdd = isOn(child(child(parseXml(settings), 'settings'), 'evenAndOddHeaders'));
+  } catch {
+    // The text does not need them.
+  }
   const theme = await read('theme');
 
   const pagesOnly = { v: 1, sections: out.map(({ props }) => ({ props, refs: [] })), parts: [], media: [], styles: '', defaults: '' };
@@ -408,7 +415,12 @@ export async function readPage({ sections, rels, relsOf, text, bytes, styles: st
 }
 
 function isTheme(src) {
-  const root = child(parseXml(src, true), 'theme');
+  let root;
+  try {
+    root = child(parseXml(src, true), 'theme');
+  } catch {
+    return false;
+  }
   return Boolean(root) && ![...elementsOf(root)].some((el) => relKeys(el).length);
 }
 

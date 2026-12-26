@@ -19,6 +19,7 @@ import {
 } from '../clipboard-ir.js';
 import { MAX_COLSPAN, spanRoom, squareRows } from '../table-limits.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
+import { directionOf } from '../text-direction.js';
 import { newSuggestionId } from '../dom/suggest.js';
 import { textFormat } from '../dom/format-changes.js';
 import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
@@ -54,11 +55,29 @@ const HIGHLIGHTS = {
 };
 
 // Symbol fonts keep their glyphs in the private use area, where another font
-// has nothing to show. These are the ones people type.
+// has nothing to show. That of Symbol is all Greek and mathematics, which a
+// text cannot do without, and starts at 20 and again at a0. Of the others these
+// are the ones people type.
+const GREEK = ' !\u2200#\u2203%&\u220b()\u2217+,\u2212./0123456789:;<=>?'
+  + '\u2245\u0391\u0392\u03a7\u0394\u0395\u03a6\u0393\u0397\u0399\u03d1\u039a\u039b\u039c\u039d\u039f\u03a0\u0398\u03a1\u03a3\u03a4\u03a5\u03c2\u03a9\u039e\u03a8\u0396[\u2234]\u22a5_'
+  + '\u203e\u03b1\u03b2\u03c7\u03b4\u03b5\u03c6\u03b3\u03b7\u03b9\u03d5\u03ba\u03bb\u03bc\u03bd\u03bf\u03c0\u03b8\u03c1\u03c3\u03c4\u03c5\u03d6\u03c9\u03be\u03c8\u03b6{|}\u223c';
+const MATHS = '\u20ac\u03d2\u2032\u2264\u2044\u221e\u0192\u2663\u2666\u2665\u2660\u2194\u2190\u2191\u2192\u2193'
+  + '\u00b0\u00b1\u2033\u2265\u00d7\u221d\u2202\u2022\u00f7\u2260\u2261\u2248\u2026\u23d0\u23af\u21b5'
+  + '\u2135\u2111\u211c\u2118\u2297\u2295\u2205\u2229\u222a\u2283\u2287\u2284\u2282\u2286\u2208\u2209'
+  + '\u2220\u2207\u00ae\u00a9\u2122\u220f\u221a\u22c5\u00ac\u2227\u2228\u21d4\u21d0\u21d1\u21d2\u21d3'
+  + '\u25ca\u27e8\u00ae\u00a9\u2122\u2211\u239b\u239c\u239d\u23a1\u23a2\u23a3\u23a7\u23a8\u23a9\u23aa'
+  + '?\u27e9\u222b\u2320\u23ae\u2321\u239e\u239f\u23a0\u23a4\u23a5\u23a6\u23ab\u23ac\u23ad';
+const glyphs = (first, chars) => [...chars].map((c, i) => [(first + i).toString(16), c]);
 const SYMBOLS = {
-  symbol: { b7: '\u2022', ae: '\u2192', ac: '\u2190', b0: '\u00b0', b1: '\u00b1', b4: '\u00d7', a3: '\u2264', b3: '\u2265', b9: '\u2260' },
-  wingdings: { fc: '\u2713', fb: '\u2717', fe: '\u2611', fd: '\u2612', a8: '\u2610', '6f': '\u2610', e0: '\u2192', df: '\u2190', a7: '\u25aa', '4a': '\u263a', '4c': '\u2639' },
+  symbol: Object.fromEntries([...glyphs(0x20, GREEK), ...glyphs(0xa0, MATHS)]),
+  wingdings: {
+    fc: '\u2713', fb: '\u2717', fe: '\u2611', fd: '\u2612', a8: '\u2610', '6f': '\u2610', e0: '\u2192', df: '\u2190', e1: '\u2191', e2: '\u2193',
+    a7: '\u25aa', '6c': '\u25cf', '6e': '\u25a0', '75': '\u25c6', '76': '\u2756', ab: '\u2605', d8: '\u27a2', f0: '\u21e8', '4a': '\u263a', '4c': '\u2639',
+    '28': '\u260e', '2a': '\u2709', '46': '\u261e', ...Object.fromEntries([...glyphs(0x81, '\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468\u2469'), ...glyphs(0x8c, '\u2776\u2777\u2778\u2779\u277a\u277b\u277c\u277d\u277e\u277f')]),
+  },
+  'wingdings 2': { '50': '\u2713', '4f': '\u2717', '52': '\u2611', '53': '\u2612', a3: '\u2610' },
 };
+const symbolOf = (font, code) => SYMBOLS[(font ?? '').toLowerCase()]?.[(code & 0xff).toString(16)];
 
 // The signs macOS offers for a list, and numbers of up to four digits,
 // repeated letters or Roman numerals, with what may close them.
@@ -85,6 +104,8 @@ const isOn = (node, name) => {
 };
 
 const twips = (v) => (/^-?\d+(\.\d+)?$/.test(v ?? '') ? Number(v) : null);
+// How many columns a cell takes or a row leaves out.
+const columns = (v) => Math.max(0, Math.min(MAX_COLSPAN, Math.trunc(twips(v) ?? 0)));
 const hexColor = (v) => (/^[0-9a-f]{6}$/i.test(v ?? '') ? `#${v.toLowerCase()}` : null);
 
 // The run properties an element sets, and only those. false turns off what a
@@ -110,7 +131,18 @@ function readRunProps(rPr) {
   if (shade) out.shade = hexColor(shade.attrs.fill);
   const hl = valOf(rPr, 'highlight');
   if (hl) out.highlight = HIGHLIGHTS[hl] ?? null;
+  // Text in a right-to-left script goes by properties of its own.
+  const rtl = isOn(rPr, 'rtl') ?? isOn(rPr, 'cs');
+  if (rtl !== null) out.rtl = rtl;
+  const boldCs = isOn(rPr, 'bCs');
+  if (boldCs !== null) out.boldCs = boldCs;
+  const italicCs = isOn(rPr, 'iCs');
+  if (italicCs !== null) out.italicCs = italicCs;
+  const sizeCs = twips(valOf(rPr, 'szCs'));
+  if (sizeCs > 0) out.sizeCs = `${sizeCs / 2}pt`;
   const fonts = child(rPr, 'rFonts');
+  if (fonts?.attrs.cstheme) out.fontCs = null;
+  else if (fonts?.attrs.cs) out.fontCs = fonts.attrs.cs;
   // A theme font is the document's own text or heading font.
   if (fonts?.attrs.asciiTheme) out.font = null;
   else if (fonts?.attrs.ascii ?? fonts?.attrs.hAnsi) out.font = fonts.attrs.ascii ?? fonts.attrs.hAnsi;
@@ -119,7 +151,7 @@ function readRunProps(rPr) {
   return out;
 }
 
-const TOGGLES = ['bold', 'italic', 'strike', 'hidden'];
+const TOGGLES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hidden'];
 
 // Between styles a toggle flips: a bold character style on a paragraph whose
 // style is bold gives plain text.
@@ -216,6 +248,9 @@ class Styles {
       const own = s.attrs.styleId;
       const name = valOf(s, 'name') ?? own;
       info.kind = kindOfStyle(name) ?? info.kind;
+      // Each level of these lists is a list of its own, at its first level.
+      const inner = /^list (?:bullet|number) ([2-5])$/i.exec(name);
+      if (inner) info.listLevel = Number(inner[1]) - 1;
       // As docx.js names the style of a block in a language.
       if (info.kind === CODE) info.lang = /^Code \((.+)\)$/.exec(name)?.[1] ?? info.lang;
       const props = readParaProps(child(s, 'pPr'));
@@ -268,7 +303,10 @@ class Numbering {
     const abs = this.abstracts.get(id);
     const link = hop && valOf(abs, 'numStyleLink');
     const linked = link ? this.styles.para(link).para.numId : undefined;
-    return linked !== undefined ? this.abstractOf(linked, false) : { num, id, abs };
+    if (linked === undefined) return { num, id, abs };
+    const found = this.abstractOf(linked, false);
+    // Where this list starts over is said on its own w:num.
+    return child(num, 'lvlOverride') ? { ...found, num } : found;
   }
 
   // The level a style numbers its paragraphs at, when it only names the list.
@@ -295,11 +333,14 @@ class Numbering {
     const key = `${numId}:${level}`;
     const restart = this.used.has(key) ? null : valOf(over, 'startOverride');
     this.used.add(key);
-    const start = Number(valOf(lvl, 'start') ?? 1);
+    // A list told where to start does so each time it starts over.
+    const start = Number(valOf(over, 'startOverride') ?? valOf(lvl, 'start') ?? 1);
     if (restart !== null) counts[level] = Number(restart);
     else counts[level] = counts[level] === undefined ? start : counts[level] + 1;
     for (let n = level + 1; n < counts.length; n++) {
-      if (valOf(levelEl(n).lvl, 'lvlRestart') !== '0') counts[n] = undefined;
+      // The highest level, counted from 1, that it starts over after.
+      const after = valOf(levelEl(n).lvl, 'lvlRestart');
+      if (after === null || level < Number(after)) counts[n] = undefined;
     }
     const format = valOf(lvl, 'numFmt') ?? 'decimal';
     if (format === 'none') return null;
@@ -339,15 +380,16 @@ const TRANSPARENT = new Set(['smartTag', 'customXml', 'dir', 'bdo']);
 // What a tracked change does to what it holds.
 const CHANGES = { ins: 'ins', moveTo: 'ins', del: 'del', moveFrom: 'del' };
 
-// Fields opened less fields closed in the text that is read. A field with
-// no end would swallow everything after it.
-function fieldBalance(node) {
-  let n = 0;
+// Adds the marks in `node` that start a field and have an end to `out`, with
+// those ends. A field without one would swallow everything after it.
+function pairFields(node, out, open = []) {
   for (const el of node.kids) {
-    if (el.name === 'fldChar') n += { begin: 1, end: -1 }[el.attrs.fldCharType] ?? 0;
-    else if (el.kids && !['Fallback', 'drawing', 'pict'].includes(el.name)) n += fieldBalance(el);
+    if (el.name === 'fldChar') {
+      if (el.attrs.fldCharType === 'begin') open.push(el);
+      else if (el.attrs.fldCharType === 'end' && open.length) out.add(open.pop()).add(el);
+    } else if (el.kids && !['Fallback', 'drawing', 'pict'].includes(el.name)) pairFields(el, out, open);
   }
-  return n;
+  return out;
 }
 
 class Importer {
@@ -366,7 +408,7 @@ class Importer {
     // The blocks made of an equation.
     this.formulas = new WeakSet();
     this.fields = [];
-    this.fieldsPaired = fieldBalance(doc) === 0;
+    this.paired = pairFields(doc, new Set());
     this.textWidth = this._textWidth(doc);
     this.authorId = authorId;
     this.now = Date.now();
@@ -511,8 +553,10 @@ class Importer {
   // The blocks of a body or a cell. Only the body itself is in sections.
   blocks(container, sectioned = false) {
     // `next` is what is suggested about the break before the next block.
-    const flow = { out: [], next: null, sectioned };
+    // `boxes` are the text boxes to go below it.
+    const flow = { out: [], next: null, sectioned, boxes: [] };
     this._flow(container, flow);
+    this._textBoxes(flow);
     const former = flow.out.some((b) => b.former) ? flow.out.map((b) => ({ ...b, ...b.former })) : null;
     this._numberLists(flow.out);
     if (former) this._blockFormats(flow.out, former);
@@ -551,14 +595,14 @@ class Importer {
       this.note = note;
       this.rels = note.rels;
       this.fields = [];
-      this.fieldsPaired = fieldBalance(el) === 0;
+      this.paired = pairFields(el, new Set());
       this.typed = [];
       this.change = null;
       this.formatted = { text: null, block: null };
       // What the text left open does not go on in here.
       this.open.clear();
       this.waiting.clear();
-      out.push(...this.blocks(el));
+      for (const block of this.blocks(el)) out.push(block);
     }
     this.note = null;
     this.rels = rels;
@@ -601,6 +645,33 @@ class Importer {
     flow.out.push(block);
   }
 
+  // The text of the boxes met so far. A box is beside or over the text in Word,
+  // tied to a paragraph, and here its paragraphs follow that one.
+  _textBoxes(flow) {
+    const { boxes, out } = flow;
+    if (!boxes.length) return;
+    flow.boxes = [];
+    const { fields, paired } = this;
+    for (const { box, sug } of boxes) {
+      this.fields = [];
+      this.paired = pairFields(box, new Set());
+      this.typed = [];
+      const from = out.length;
+      const own = { out, next: null, sectioned: false, boxes: [], sug };
+      this._flow(box, own);
+      this._textBoxes(own);
+      // A box that came in or would go does so with its paragraphs.
+      for (const b of sug ? out.slice(from) : []) {
+        const whole = { ...(sug.ins && { ins: sug.ins }), ...(sug.del && (b.table || this._isAtom(b) ? { del: sug.del } : { join: sug.del })) };
+        if (b.table) b.table.sug = { ...whole, ...b.table.sug };
+        else b.sug = { ...whole, ...b.sug };
+      }
+    }
+    Object.assign(this, { fields, paired });
+    this.typed = [];
+    this.change = null;
+  }
+
   // A section ends with the paragraph that has its properties.
   _endSection(pPr, flow) {
     const sect = flow.sectioned && child(pPr, 'sectPr');
@@ -608,9 +679,17 @@ class Importer {
   }
 
   _flow(container, flow) {
-    for (const el of container.kids) {
-      if (typeof el === 'string') continue;
-      if (el.name === 'p') {
+    let initial = null;
+    for (const node of container.kids) {
+      if (typeof node === 'string') continue;
+      let el = node;
+      if (initial && ['p', 'tbl', 'sdt'].includes(el.name)) {
+        if (el.name === 'p') el = withInitial(initial, el);
+        else this._paragraph(initial, flow);
+        initial = null;
+      }
+      if (el.name === 'p' && isInitial(el)) initial = el;
+      else if (el.name === 'p') {
         this._paragraph(el, flow);
         this._endSection(child(el, 'pPr'), flow);
       } else if (el.name === 'tbl') this._table(el, flow);
@@ -621,6 +700,7 @@ class Importer {
       else if (TRANSPARENT.has(el.name) || CHANGES[el.name]) this._flow(el, flow);
       else this._mark(el);
     }
+    if (initial) this._paragraph(initial, flow);
   }
 
   // What the properties `pPr` make of a paragraph, whose list counts in
@@ -634,6 +714,7 @@ class Importer {
     if (para.numId !== undefined && para.numId !== '0') {
       const level = para.level ?? (direct.numId !== undefined ? 0 : numbering.levelOfStyle(para.numId, para.numStyle));
       list = numbering.next(para.numId, level);
+      if (list?.level === 0 && direct.numId === undefined && style.listLevel) list.level = style.listLevel;
     }
     return { styleId, style, direct, para, list, isText: style.kind === null };
   }
@@ -663,6 +744,9 @@ class Importer {
     if (list && kind === ORDERED) block.number = list.number;
     if (list && kind === TASK && list.checked) own.checked = 'true';
     if (kind === BULLET || (kind === PARAGRAPH && !list)) takeCheckbox(block, own);
+    // The editor goes by the first letter, as macOS does, and Word by what the
+    // paragraph says.
+    if (kind !== CODE && !own.dir && !this.byMac && directionOf(null, blockText(block)) === 'rtl') own.dir = 'ltr';
     const clean = cleanBlockAttrs(own, PARA_ATTRS);
     if (clean) block.attrs = clean;
     return block;
@@ -678,12 +762,16 @@ class Importer {
     const at = {
       base: isText ? look.style.run : {},
       parts: [{ inlines: [] }],
+      boxes: flow.boxes,
+      sug: flow.sug,
       // An equation in a line of its own is a formula here, whatever Word says
       // of it, and one among words is text like them.
       display: isText && (look.para.numId ?? '0') === '0' && onlyEquations(p),
     };
     this._inline(p, at);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
+    // A paragraph that is hidden with its mark takes no line in Word either.
+    if (at.parts.length === 1 && !at.parts[0].inlines.length && this._runProps(child(pPr, 'rPr'), at.base).hidden) return;
 
     if (!look.list && isText) {
       look.list = this._typedList(look.para, at.parts[0].inlines);
@@ -755,6 +843,8 @@ class Importer {
       if (clean) block.attrs = clean;
       this._put(block, flow);
     }
+    // What is suggested about the next break is about that of this paragraph.
+    if (!flow.next) this._textBoxes(flow);
   }
 
   // What the block of a picture or a formula was, `shape` being that of its
@@ -924,7 +1014,7 @@ class Importer {
     let above = [];
     rows.forEach((tr, r) => {
       const now = [];
-      let c = Math.min(MAX_COLSPAN, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
+      let c = columns(valOf(child(tr, 'trPr'), 'gridBefore'));
       this.within = ofTable;
       this._inside(rowSug[r]);
       const ofRow = this.within;
@@ -932,7 +1022,7 @@ class Importer {
         this.within = ofRow;
         this._inside(cellSug.get(tc));
         const tcPr = child(tc, 'tcPr');
-        let cs = Math.max(1, Math.min(MAX_COLSPAN, twips(valOf(tcPr, 'gridSpan')) ?? 1));
+        let cs = Math.max(1, columns(valOf(tcPr, 'gridSpan')));
         if (cs > 1 && !fits(cs)) cs = 1;
         const merge = child(tcPr, 'vMerge');
         const over = merge && merge.attrs.val !== 'restart' ? above[c] : null;
@@ -1018,10 +1108,10 @@ class Importer {
   _columnChanges(rows) {
     const cells = [];
     for (const tr of rows) {
-      let c = Math.min(MAX_COLSPAN, twips(valOf(child(tr, 'trPr'), 'gridBefore')) ?? 0);
+      let c = columns(valOf(child(tr, 'trPr'), 'gridBefore'));
       for (const tc of cellsOf(tr)) {
         const tcPr = child(tc, 'tcPr');
-        const cs = Math.max(1, Math.min(MAX_COLSPAN, twips(valOf(tcPr, 'gridSpan')) ?? 1));
+        const cs = Math.max(1, columns(valOf(tcPr, 'gridSpan')));
         cells.push({ tc, tr, c, cs, ins: child(tcPr, 'cellIns'), del: child(tcPr, 'cellDel') });
         c += cs;
       }
@@ -1128,7 +1218,7 @@ class Importer {
         case 't':
         case 'delText': {
           const text = el.kids.filter((k) => typeof k === 'string').join('').replace(/[\r\n]+/g, ' ');
-          say(el.attrs.space === 'preserve' ? text : text.replace(/^[ \t]+|[ \t]+$/g, ''));
+          this._typed(el.attrs.space === 'preserve' ? text : text.replace(/^[ \t]+|[ \t]+$/g, ''), at, props);
           break;
         }
         case 'tab':
@@ -1136,8 +1226,10 @@ class Importer {
           say('\t');
           break;
         case 'br':
-          // A page or column break has no counterpart here.
           if (!el.attrs.type || el.attrs.type === 'textWrapping') say(SOFT_BREAK);
+          // A page or column break has no counterpart here, but the words on
+          // either side of it are not one.
+          else if (!props.hidden && !this._inFieldCode()) at.parts.at(-1).broken = true;
           break;
         case 'cr':
           say(SOFT_BREAK);
@@ -1158,7 +1250,7 @@ class Importer {
           break;
         }
         case 'fldChar':
-          this._field(el.attrs.fldCharType);
+          this._field(el, say);
           break;
         case 'footnoteReference':
         case 'endnoteReference':
@@ -1233,22 +1325,35 @@ class Importer {
     if (!sug) this.change = null;
   }
 
+  // Text as it was typed. In a symbol font that can be glyphs of its own.
+  _typed(text, at, props) {
+    if (!/[\uf020-\uf0ff]/.test(text)) {
+      this._text(text, at, props);
+      return;
+    }
+    for (const c of text) {
+      const known = c >= '\uf020' && c <= '\uf0ff' ? symbolOf(props.font, c.charCodeAt(0)) : null;
+      this._text(known ?? c, at, known ? { ...props, font: null } : props);
+    }
+  }
+
   _symbol(el, say) {
     const code = /^[0-9a-f]{1,4}$/i.test(el.attrs.char ?? '') ? parseInt(el.attrs.char, 16) : 0;
     if (code >= 0x20 && (code < 0xd800 || code > 0xf8ff)) {
       say(String.fromCharCode(code));
       return;
     }
-    const known = SYMBOLS[(el.attrs.font ?? '').toLowerCase()]?.[(code & 0xff).toString(16)];
+    const known = symbolOf(el.attrs.font, code);
     if (known) say(known);
     else this.skip('symbols');
   }
 
   // A complex field is a begin mark, its code, a separator, the text it last
   // showed and an end mark. The text stays, as it is what the reader saw.
-  _field(type) {
-    if (!this.fieldsPaired) return;
-    if (type === 'begin') this.fields.push({ code: '', shown: false, link: null });
+  _field(el, say) {
+    const type = el.attrs.fldCharType;
+    if (type !== 'separate' && !this.paired.has(el)) return;
+    if (type === 'begin') this.fields.push({ code: '', shown: false, link: null, answer: formAnswer(child(el, 'ffData')) });
     const field = this.fields.at(-1);
     if (!field) return;
     if (type === 'separate') {
@@ -1256,6 +1361,7 @@ class Importer {
       field.link = safeLink(fieldLink(field.code));
     } else if (type === 'end') {
       this.fields.pop();
+      if (field.answer) say(field.answer);
       // Index and contents entries are marks that show nothing.
       if (!fieldLink(field.code) && !/^\s*(XE|TC|TA|RD)\b/i.test(field.code)) this.skip('fields');
     }
@@ -1275,6 +1381,10 @@ class Importer {
     if (!records) this.formatted.text = null;
     let last = at.parts.at(-1);
     if (!last.inlines) at.parts.push((last = { inlines: [] }));
+    if (last.broken && /\S/.test(text)) {
+      last.broken = false;
+      if (last.inlines.length && !text.startsWith(SOFT_BREAK) && !last.inlines.at(-1).text.endsWith(SOFT_BREAK)) text = SOFT_BREAK + text;
+    }
     const push = (s, threads) => pushInline(last.inlines, s, marks, this._commented(all, threads));
     const open = [...this.open.values()];
     const word = this.waiting.size ? /^\s*\S+/.exec(text)?.[0].length ?? 0 : 0;
@@ -1304,7 +1414,11 @@ class Importer {
   // The marks and attributes that text with these run properties has here.
   _format(props, link) {
     const { plain } = this.styles;
-    let { font, color, underline } = props;
+    // Other programs than Word leave out those of a right-to-left script.
+    const of = (key) => (props.rtl ? props[`${key}Cs`] ?? props[key] : props[key]);
+    const usual = (key) => (props.rtl ? plain[`${key}Cs`] ?? plain[key] : plain[key]);
+    let { color, underline } = props;
+    let font = props.rtl && props.fontCs !== undefined ? props.fontCs : props.font;
     let highlight = props.highlight ?? props.shade;
     let code = props.code;
     if (this.own) {
@@ -1323,24 +1437,31 @@ class Importer {
       }
     }
     // Text that repeats the document's own font and size sets nothing apart.
-    const keep = (key, value) => (this.own || value !== plain[key] ? value : null);
+    const keep = (key, value) => (this.own || value !== usual(key) ? value : null);
     let marks = props.script ?? 0;
-    if (props.bold) marks |= MARK_BOLD;
-    if (props.italic) marks |= MARK_ITALIC;
+    if (of('bold')) marks |= MARK_BOLD;
+    if (of('italic')) marks |= MARK_ITALIC;
     if (props.strike) marks |= MARK_STRIKE;
     if (underline) marks |= MARK_UNDERLINE;
     if (code) marks |= MARK_CODE;
-    return { marks, attrs: cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', props.size) }) };
+    return { marks, attrs: cleanInlineAttrs({ link, color, highlight, font: keep('font', font), size: keep('size', of('size')) }) };
   }
 
   // --- pictures
 
   _drawing(el, at) {
-    if (descendants(el, 'txbxContent').length) {
-      this.skip('textBoxes');
-      return;
+    const inBoxes = new Set();
+    const boxes = descendants(el, 'txbxContent').filter((box) => !inBoxes.has(box));
+    for (const box of boxes) {
+      for (const name of ['txbxContent', 'blip', 'imagedata']) for (const x of descendants(box, name)) inBoxes.add(x);
     }
-    const pics = [...descendants(el, 'blip'), ...descendants(el, 'imagedata')];
+    for (const box of boxes) {
+      if (inBoxes.has(box)) continue;
+      this.skip('textBoxes');
+      at.boxes.push({ box, sug: at.sug });
+    }
+    const pics = [...descendants(el, 'blip'), ...descendants(el, 'imagedata')].filter((x) => !inBoxes.has(x));
+    if (boxes.length && !pics.length) return;
     if (!pics.length) {
       this.skip('drawings');
       return;
@@ -1364,6 +1485,22 @@ class Importer {
   }
 }
 
+// Whether the paragraph `p` is only the large first letter of the next one,
+// which Word keeps in a frame of its own.
+function isInitial(p) {
+  const pPr = child(p, 'pPr');
+  return ['drop', 'margin'].includes(child(pPr, 'framePr')?.attrs.dropCap) && !child(pPr, 'sectPr')
+    && !child(pPr, 'rPr')?.kids.some((el) => CHANGES[el.name]);
+}
+
+// `p` with the letter back at its start, as large as the rest.
+function withInitial(initial, p) {
+  const large = new Set(['sz', 'szCs', 'position', 'spacing']);
+  const small = (el) => (typeof el === 'string' ? el : { ...el, kids: el.kids.filter((k) => el.name !== 'rPr' || !large.has(k.name)).map(small) });
+  const isProps = (el) => el.name === 'pPr';
+  return { ...p, kids: [...p.kids.filter(isProps), ...initial.kids.filter((el) => !isProps(el)).map(small), ...p.kids.filter((el) => !isProps(el))] };
+}
+
 // What a list marker can count as, the likelier first.
 function readMarker(text) {
   if (/^\d/.test(text)) return [Number(text)];
@@ -1377,7 +1514,11 @@ function readMarker(text) {
 }
 
 function choiceOf(el) {
-  return child(el, 'Choice') ?? child(el, 'Fallback') ?? { kids: [] };
+  const [choice, fallback] = [child(el, 'Choice'), child(el, 'Fallback')];
+  // For handwriting and newer charts it is the other that has a picture.
+  const shows = (node) => ['t', 'blip', 'imagedata', 'txbxContent', 'oMath'].some((name) => descendants(node, name).length);
+  if (descendants(choice, 'drawing').length && fallback && !shows(choice) && shows(fallback)) return fallback;
+  return choice ?? fallback ?? { kids: [] };
 }
 
 function* cellsOf(node) {
@@ -1471,9 +1612,33 @@ function takeCheckbox(block, attrs) {
   if (m[1] !== '\u2610') attrs.checked = 'true';
 }
 
+// What the box or the list of an old form shows, which is in no text of it.
+function formAnswer(form) {
+  const box = child(form, 'checkBox');
+  if (box) return isOn(box, 'checked') ?? isOn(box, 'default') ? '\u2612' : '\u2610';
+  const list = child(form, 'ddList');
+  return children(list, 'listEntry')[Number(valOf(list, 'result') ?? valOf(list, 'default') ?? 0)]?.attrs.val ?? '';
+}
+
+// The address in the code of a link, '#' for a place in the document itself and
+// null for another field.
 function fieldLink(code) {
-  const m = /^\s*HYPERLINK\s+(?:"([^"]*)"|([^\s"\\]\S*))/i.exec(code);
-  return m ? m[1] ?? m[2] : /^\s*HYPERLINK\b/i.test(code) ? '#' : null;
+  const own = /^\s*HYPERLINK\b/i.exec(code);
+  if (!own) return null;
+  let address = '';
+  let place = '';
+  let flag = '';
+  for (const [, quoted, word] of code.slice(own[0].length).matchAll(/"([^"]*)"|([^\s"]+)/g)) {
+    const value = quoted ?? word;
+    if (quoted === undefined && value.startsWith('\\')) flag = value.toLowerCase();
+    else {
+      if (flag === '\\l') place ||= value;
+      // The words to show over it, and the window to open it in.
+      else if (flag !== '\\o' && flag !== '\\t') address ||= value;
+      flag = '';
+    }
+  }
+  return address ? address + (place && !address.includes('#') ? `#${place}` : '') : '#';
 }
 
 // --- the package
@@ -1618,7 +1783,7 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   let blocks = importer.blocks(body, true);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
-  blocks.push(...importer.noteBlocks());
+  blocks = blocks.concat(importer.noteBlocks());
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);
