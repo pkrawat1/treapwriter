@@ -49,6 +49,8 @@ const CARET_MARGIN_PX = 24;
 // A focus this soon after a press on the text came from that press, and a
 // selection that goes this soon after a click went because of the click.
 const PRESS_FOCUS_MS = 500;
+// Scroll events further apart than this are not of one movement.
+const SCROLL_GAP_MS = 100;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
 const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap];
@@ -488,13 +490,21 @@ export class DomView {
       c.base.carets = Array.from(this.editor.mapCarets(carets, seq, this.authorId()) ?? c.base.probes);
     }
     this.cells.remap(out.slice(i + probes.length));
+    this._drawOthers(head);
+    this._tell('remote', true);
+    this.onSelectionChange(this.getSelection());
+    return mapped;
+  }
+
+  // Draws a change that was not the user's, made while the caret was at `head`.
+  _drawOthers(head) {
+    const seen = this._caretSeen?.head === head;
     this._sync();
     this._ensureRendered();
     this.sel = this._normalizeSel(this.sel);
     this._restoreSelection(false);
-    this._tell('remote', true);
-    this.onSelectionChange(this.getSelection());
-    return mapped;
+    if (seen) this._caretSeen.head = this.sel.head;
+    this._followCaret();
   }
 
   // Where `ends`, the two ends of selections in turn, are after a peer's batch
@@ -530,6 +540,7 @@ export class DomView {
   }
 
   _followUntracked(seq, kind) {
+    const { head } = this.sel;
     const c = this.composing;
     const hist = this.history.positions();
     const probes = c?.base?.probes ?? [];
@@ -552,10 +563,7 @@ export class DomView {
       this.cutComments.forget();
       this.sel = { anchor: 0, head: 0 };
     }
-    this._sync();
-    this._ensureRendered();
-    this.sel = this._normalizeSel(this.sel);
-    this._restoreSelection(false);
+    this._drawOthers(head);
     this._tell(kind);
     this.onSelectionChange(this.getSelection());
   }
@@ -778,6 +786,7 @@ export class DomView {
 
   _bind() {
     this._listeners = [];
+    this._scrolls = new AbortController();
     const on = (target, type, fn, opts) => {
       const bound = (e) => {
         if (!inWidgetControl(e.target)) fn.call(this, e);
@@ -798,6 +807,8 @@ export class DomView {
     on(this.root, 'dragstart', this._onDragStart);
     on(this.root, 'pointerdown', this._onPress);
     on(this.root, 'mousedown', this._onPress);
+    // Dragging text away cancels the pointer.
+    for (const type of ['pointerup', 'pointercancel']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
       this._click = { x: e.clientX, y: e.clientY, at: performance.now() };
@@ -806,19 +817,32 @@ export class DomView {
     on(this.doc, 'selectionchange', this._onSelectionChange);
     on(this.root, 'focus', this._onFocus);
     // It does not bubble.
-    on(this.root, 'load', this._onImageLoad, true);
+    on(this.root, 'load', this._followCaret, true);
     on(this.root, 'blur', this._onBlur);
     for (const box of new Set([this.root.parentElement, this.scroller])) if (box) on(box, 'mousedown', this._onMarginDown);
     // Captured from the top, so whichever ancestor scrolls is heard.
-    this._scrolls = new AbortController();
     onScroll(this.root, (e) => {
       if (!inWidgetControl(e.target)) this._onScroll(e);
     }, this._scrolls.signal);
     on(this.doc, 'keydown', (e) => {
       if (e.key === 'Tab') keepFocusOff(this._tables());
     }, true);
-    this._sizes = new ResizeObserver(() => this._onResize());
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+      this.doc.addEventListener(type, (e) => {
+        this._scrollRuns = false;
+        if (type !== 'keydown' || e.key?.startsWith('Page')) this._scrolledAt = performance.now();
+      }, { capture: true, passive: true, signal: this._scrolls.signal });
+    }
+    this._sizes = new ResizeObserver(() => {
+      this._onResize();
+      this._followCaret();
+    });
     this._sizes.observe(this.root);
+    this._sized = new WeakSet();
+    this._leftAt = new WeakMap();
+    // The window has no size an observer could watch.
+    const win = this.doc.defaultView;
+    for (const w of [win, win.visualViewport]) w?.addEventListener('resize', () => this._followCaret(), { signal: this._scrolls.signal });
   }
 
   // The text got narrower, or an image above the window loaded. Frames run
@@ -837,8 +861,9 @@ export class DomView {
 
   // --- focus
 
-  _onPress() {
+  _onPress(e) {
     this._pressedAt = performance.now();
+    if (e.type === 'pointerdown') this._pressing = true;
     // The user may mean the very place the caret strayed to.
     this._strayDomSel = null;
   }
@@ -1937,6 +1962,7 @@ export class DomView {
     if (this._bringCaretHome() || this._syncSelFromDom() || this._movedEarly) {
       this._movedEarly = false;
       this.cells.selectionMoved();
+      this._watchCaret();
       this.onSelectionChange(this.getSelection());
       if (this._heights) this._scheduleWindow();
     }
@@ -2041,22 +2067,69 @@ export class DomView {
     this._caretLost = false;
   }
 
-  // An image has no height until it loads, and then it pushes the caret an
-  // edit left beside or below it out of the window. Somebody who has moved
-  // on since is left alone.
-  _onImageLoad(e) {
-    const at = this._caretShown;
-    if (e.target.nodeName !== 'IMG' || !at || !this.hasFocus() || at.head !== this.sel.head) return;
-    if (at.boxes.every(([box, top]) => Math.abs(box.scrollTop - top) < 1)) this._scrollSelectionIntoView();
-  }
-
   _scrollSelectionIntoView() {
     const leaf = this._leafRowAt(this.sel.head);
     if (!leaf?.el) return;
     const caret = () => this._caretRect(leaf, this.sel.head) ?? leaf.el.getBoundingClientRect();
     scrollTableTo(leaf.el, caret());
-    const boxes = this._scrollIntoView(caret());
-    this._caretShown = { head: this.sel.head, boxes: boxes.map((box) => [box, box.scrollTop]) };
+    this._scrollIntoView(caret());
+    this._watchCaret();
+    this._scrollRuns = this._scrollGoesOn();
+  }
+
+  _scrollGoesOn() {
+    return performance.now() - (this._scrolledAt ?? -Infinity) < SCROLL_GAP_MS;
+  }
+
+  // Where the caret is in the window, for _followCaret to tell later what
+  // moved it. Null where it has no place.
+  _lookAtCaret() {
+    const { head } = this.sel;
+    const leaf = this._leafRowAt(head);
+    if (!leaf?.el || this._hidden()) return null;
+    const { top, bottom } = this._caretRect(leaf, head) ?? leaf.el.getBoundingClientRect();
+    const boxes = this._scrollBoxes();
+    const shown = boxes.every((box) => {
+      const view = this._innerBox(box);
+      return top > view.top - 1 && bottom < view.bottom + 1;
+    });
+    return { head, top, shown, boxes: boxes.map((box) => [box, box.scrollTop]) };
+  }
+
+  _watchCaret() {
+    this._caretSeen = this._lookAtCaret();
+    for (const [box] of this._caretSeen?.boxes ?? []) {
+      // Each call to observe() reports the size once more.
+      if (!this._sized.has(box)) this._sizes.observe(box);
+      this._sized.add(box);
+    }
+  }
+
+  // An image or a font that loads, a bar of the page that gets taller or a
+  // smaller window pushes a caret out of sight that an edit had left in it.
+  // Somebody who scrolled away from the caret is left alone, and so is a page
+  // that still shows it. A smooth scroll that an edit came into does not count
+  // as theirs: browsers run it to its end whatever the view scrolls meanwhile.
+  _followCaret() {
+    const was = this._caretSeen;
+    if (!was || was.head !== this.sel.head || this.composing || this._destroyed) return;
+    const now = this._lookAtCaret();
+    if (!now) return;
+    // With the button down the text would run away under the mouse.
+    const theirs = this._scrolledBy(was, now) && !(this._scrollRuns && this._scrollGoesOn());
+    if (was.shown && !now.shown && !theirs && this.hasFocus() && !this._pressing) this._scrollSelectionIntoView();
+    else this._caretSeen = now;
+  }
+
+  // Whether the caret moved in the window by just what the boxes scrolled. The
+  // browser scrolls by itself too, to hold the text still under a change above
+  // it, and then the two differ.
+  _scrolledBy(was, now) {
+    const tops = new Map(was.boxes);
+    let by = 0;
+    for (const [box, top] of now.boxes) by += (top - (tops.get(box) ?? top)) * this._boxScale(box);
+    // The scale of a zoomed box is measured, so the error grows with the way.
+    return by !== 0 && Math.abs(was.top - by - now.top) < 1 + Math.abs(by) / 50;
   }
 
   // Returns the boxes it looked at.
@@ -2154,6 +2227,7 @@ export class DomView {
     // undoes one as well.
     const k = this._boxScale(box);
     box.scrollBy({ top: Math.round(before + dy / k) - before, behavior: 'instant' });
+    this._leftAt.set(box, box.scrollTop);
     return (box.scrollTop - before) * k;
   }
 
@@ -2735,6 +2809,11 @@ export class DomView {
     if (!holds(e.target, this.root)) return;
     if (this._heights) this._scheduleWindow();
     this.decorations.moved();
+    // The view's own scrolling for the caret is over at once.
+    const box = e.target === this.doc ? this.doc.scrollingElement : e.target;
+    const own = this._leftAt.get(box) === box?.scrollTop;
+    this._followCaret();
+    if (!own) this._scrolledAt = performance.now();
   }
 
   _scheduleWindow() {
@@ -2751,6 +2830,7 @@ export class DomView {
       if (same && JSON.stringify(this._virtualRanges(count, this._place)) === JSON.stringify(this._ranges)) return;
       this._sync();
       this._restoreSelection(false);
+      this._followCaret();
     });
   }
 
