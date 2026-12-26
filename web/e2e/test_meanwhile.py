@@ -278,5 +278,16 @@ def an_image_a_peer_deletes_while_it_is_described_says_so(ed):
     assert 'describing is gone' in ed.js("document.querySelector('.wg-toast').textContent")
 
 
+@test
+def the_current_match_stays_when_a_peer_deletes_text_above(ed):
+    begin(ed)
+    ed.press('Mod+f')
+    ed.type('beta')
+    ed.press('Enter')
+    eq(ed.page.inner_text('.wg-find-count'), '2 of 2')
+    do(ed, "T.peer((e) => { const p = T.at('some more'); e.applyEdit(p, p + 30, '', 9, 0, 0); })")
+    eq(ed.page.inner_text('.wg-find-count'), '2 of 2')
+
+
 if __name__ == '__main__':
     run()

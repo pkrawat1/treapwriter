@@ -206,7 +206,19 @@ export class FindBar {
     remove?.();
   }
 
-  // Searching goes on in a read-only view; replacing is put away.
+  // Where the search goes on from. It moves with the text around it, or an edit
+  // above would make another match the current one.
+  get _origin() {
+    const { pos, seq } = this._from;
+    return this.view?.mapPositions([pos], seq)?.[0] ?? pos;
+  }
+
+  set _origin(pos) {
+    this._from = { pos, seq: this.view?.editor.changeSeq() ?? 0 };
+  }
+
+  // Searching goes on in a read-only view; replacing is put away, but not from
+  // under the hands of who types there.
   _syncReadOnly() {
     const locked = this.view.readOnly;
     if (locked && !this.replaceRow.contains(activeBy(this.el))) this.setReplaceVisible(false);
@@ -473,7 +485,10 @@ export class FindBar {
       res.query = this.input.value;
       this.res = res;
       this._stale = false;
-      this.index = res.starts.length ? lowerBound(res.starts, this._origin) : -1;
+      // Set anew, as positions can be moved over so many changes only.
+      const from = this._origin;
+      this._origin = from;
+      this.index = res.starts.length ? lowerBound(res.starts, from) : -1;
       if (this.index < 0 && res.starts.length) this.index = 0;
       const owed = this._owed;
       this._owed = 0;
