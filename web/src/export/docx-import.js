@@ -17,7 +17,7 @@ import {
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
   parseImageText, blockText, indentOf,
 } from '../clipboard-ir.js';
-import { MAX_COLSPAN, spanRoom, squareRows } from '../table-limits.js';
+import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from '../table-limits.js';
 import { MAX_IMAGE_BYTES } from '../clipboard-transfer.js';
 import { directionOf } from '../text-direction.js';
 import { newSuggestionId } from '../dom/suggest.js';
@@ -25,7 +25,7 @@ import { textFormat } from '../dom/format-changes.js';
 import { WAS_ON_TEXT, WAS_ON_BLOCK } from '../format-attrs.js';
 import { commentIds, MAX_IDS } from '../dom/comments-core.js';
 import { importedAuthor } from '../colors.js';
-import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA } from './docx.js';
+import { imageInfo, ownStyleNames, AFTER_TABLE, FORMULA, INLINE_CODE, LIST_FORMATS } from './docx.js';
 import { readPage } from './docx-page.js';
 import { ZipReader, ZipError } from './unzip.js';
 import { parseXml, decodeXml, child, children, descendants, valOf, XmlError } from './docx-xml.js';
@@ -123,6 +123,10 @@ function readRunProps(rPr) {
   if (under !== null) out.underline = under;
   const hidden = isOn(rPr, 'vanish');
   if (hidden !== null) out.hidden = hidden;
+  const caps = isOn(rPr, 'caps');
+  if (caps !== null) out.caps = caps;
+  const smallCaps = isOn(rPr, 'smallCaps');
+  if (smallCaps !== null) out.smallCaps = smallCaps;
   const va = valOf(rPr, 'vertAlign');
   if (va) out.script = va === 'subscript' ? MARK_SUB : va === 'superscript' ? MARK_SUP : 0;
   const color = child(rPr, 'color');
@@ -151,7 +155,7 @@ function readRunProps(rPr) {
   return out;
 }
 
-const TOGGLES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hidden'];
+const TOGGLES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hidden', 'caps', 'smallCaps'];
 
 // Between styles a toggle flips: a bold character style on a paragraph whose
 // style is bold gives plain text.
@@ -274,11 +278,27 @@ class Styles {
       const name = (valOf(s, 'name') ?? '').toLowerCase();
       if (/^(followed)?hyperlink$/.test(name)) continue;
       Object.assign(props, readRunProps(child(s, 'rPr')));
-      if (/^(html code|verbatim char|inline code|code char)$/.test(name)) props.code = true;
+      if (/^(html code|verbatim char|inline code(?: link)?|code char)$/.test(name)) props.code = true;
     }
     this.cache.set(key, props);
     return props;
   }
+}
+
+const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+// The number `n` in a format of Word's (w:numFmt). Those with words or signs of
+// a language come out as figures, and so does what would be endless.
+function numberText(n, format) {
+  if (format === 'none' || format === 'bullet') return '';
+  if (format === 'decimalZero') return String(n).padStart(2, '0');
+  const [, upper, kind] = /^(upper|lower)(Letter|Roman)$/.exec(format) ?? [];
+  if (!kind || !(n > 0) || n > (kind === 'Roman' ? 9999 : 780)) return String(n);
+  let out = '';
+  // After z comes aa, and then bb.
+  if (kind === 'Letter') out = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
+  else for (const [value, letters] of ROMAN) for (; n >= value; n -= value) out += letters;
+  return upper === 'upper' ? out.toUpperCase() : out;
 }
 
 class Numbering {
@@ -316,8 +336,9 @@ class Numbering {
     return Number(lvl?.attrs.ilvl) || 0;
   }
 
-  // Counts one paragraph and returns { kind, level, number }, or null when
-  // the paragraph shows no marker.
+  // Counts one paragraph and returns { kind, level, number, label }, or null when
+  // the paragraph shows no marker. `label` is the marker as Word writes it, with
+  // the space after it, and `kind` null where it has neither number nor bullet.
   next(numId, level) {
     const { num, id, abs } = this.abstractOf(numId);
     if (!abs) return null;
@@ -343,10 +364,19 @@ class Numbering {
       if (after === null || level < Number(after)) counts[n] = undefined;
     }
     const format = valOf(lvl, 'numFmt') ?? 'decimal';
-    if (format === 'none') return null;
-    if (format !== 'bullet') return { kind: ORDERED, level, number: counts[level] };
+    const gap = valOf(lvl, 'suff') === 'nothing' ? '' : ' ';
     const glyph = valOf(lvl, 'lvlText') ?? '';
-    return { kind: /^[\u2610-\u2612]$/.test(glyph) ? TASK : BULLET, level, checked: /[\u2611\u2612]/.test(glyph) };
+    if (format === 'bullet') return { kind: /^[\u2610-\u2612]$/.test(glyph) ? TASK : BULLET, level, checked: /[\u2611\u2612]/.test(glyph), label: `\u2022${gap}` };
+    // A legal number has figures only, whatever its levels have on their own.
+    const legal = isOn(lvl, 'isLgl');
+    const label = (valOf(lvl, 'lvlText') ?? `%${level + 1}.`).replace(/%([1-9])/g, (_, digit) => {
+      const n = Number(digit) - 1;
+      const of = n === level ? lvl : levelEl(n).lvl;
+      const its = valOf(of, 'numFmt') ?? 'decimal';
+      return numberText(counts[n] ?? Number(valOf(of, 'start') ?? 1), legal && its !== 'none' ? 'decimal' : its);
+    });
+    if (!/\S/.test(label)) return null;
+    return { kind: format === 'none' ? null : ORDERED, level, number: counts[level], label: label.trim() + gap };
   }
 }
 
@@ -414,6 +444,8 @@ class Importer {
     this.now = Date.now();
     // The change just read, while nothing unchanged has followed it.
     this.change = null;
+    // Whether the text just read was in capitals that are lost.
+    this.capped = false;
     // The same for a change of format, of text and of paragraphs.
     this.formatted = { text: null, block: null };
     // The move whose text is being read, and each move's id by its name.
@@ -711,12 +743,15 @@ class Importer {
     const style = this.styles.para(styleId);
     const para = { ...style.para, ...direct };
     let list = null;
+    let label = null;
     if (para.numId !== undefined && para.numId !== '0') {
       const level = para.level ?? (direct.numId !== undefined ? 0 : numbering.levelOfStyle(para.numId, para.numStyle));
       list = numbering.next(para.numId, level);
       if (list?.level === 0 && direct.numId === undefined && style.listLevel) list.level = style.listLevel;
+      label = list?.label ?? null;
+      if (!list?.kind) list = null;
     }
-    return { styleId, style, direct, para, list, isText: style.kind === null };
+    return { styleId, style, direct, para, list, label, isText: style.kind === null };
   }
 
   // The kind and the attributes of the block for a paragraph with that look.
@@ -752,6 +787,20 @@ class Importer {
     return block;
   }
 
+  // What the number that Word shows in front of a paragraph leaves behind: the
+  // text to put there where the paragraph can have no number here, as a paste
+  // from Word does, for the text around it may well name it.
+  _typedLabel({ kind, list }, label) {
+    if (!label) return '';
+    if (isHeadingKind(kind)) this.skip('headingNumbers');
+    if (!list) return label;
+    if (kind !== ORDERED) return '';
+    const { number, level } = list;
+    const shown = number > 0 && number <= 99999 ? `${numberText(number, LIST_FORMATS[level % LIST_FORMATS.length])}.` : null;
+    if (label.trim() !== shown) this.skip('listNumbers');
+    return '';
+  }
+
   _paragraph(p, flow) {
     const pPr = child(p, 'pPr');
     const look = this._look(pPr, this.numbering);
@@ -760,7 +809,8 @@ class Importer {
     const was = this.wasNumbering && this._look(change ? child(change, 'pPr') : pPr, this.wasNumbering);
     let value = change ? this._formatSuggestion(this._by(change), 'block') : null;
     const at = {
-      base: isText ? look.style.run : {},
+      // The look of a heading is the editor's, but its capitals are missed.
+      base: isText ? look.style.run : { caps: look.style.run.caps, smallCaps: look.style.run.smallCaps },
       parts: [{ inlines: [] }],
       boxes: flow.boxes,
       sug: flow.sug,
@@ -768,6 +818,7 @@ class Importer {
       // of it, and one among words is text like them.
       display: isText && (look.para.numId ?? '0') === '0' && onlyEquations(p),
     };
+    this.capped = false;
     this._inline(p, at);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
     // A paragraph that is hidden with its mark takes no line in Word either.
@@ -827,6 +878,16 @@ class Importer {
         const { inlines, ...before } = this._firstBlock(this._shape(was ?? look), boxes?.before ?? alone.inlines);
         block.former = { value, tracked: Boolean(change), number: undefined, attrs: undefined, ...before };
       } else if (was?.list) block.former = { number: was.list.number };
+      if (first && block.inlines.length) {
+        const label = this._typedLabel({ kind, list }, look.label);
+        const { inlines } = block;
+        const { ins, del } = inlines[0].attrs ?? {};
+        if (label) {
+          block.inlines = [];
+          pushInline(block.inlines, label, 0, ins || del ? { ...(ins && { ins }), ...(del && { del }) } : null);
+          for (const run of inlines) pushInline(block.inlines, run.text, run.marks, run.attrs ?? null);
+        }
+      }
       first = false;
       this._keepAsText(block);
       this._put(block, flow);
@@ -1048,6 +1109,11 @@ class Importer {
     this.within = outer;
     this.change = null;
 
+    if (mostlyHoles(grid)) {
+      this.skip('holedTables');
+      grid.forEach((row) => row.forEach((cell) => cell.blocks.forEach((b) => this._put(b, flow))));
+      return;
+    }
     const table = { rows: squareRows(grid) };
     const cols = table.rows[0].length;
     if (!cols) return;
@@ -1379,6 +1445,10 @@ class Importer {
     const all = cleanInlineAttrs({ ...attrs, ...at.sug, ...records }, true);
     if (!at.sug) this.change = null;
     if (!records) this.formatted.text = null;
+    // Capitals that were typed are capitals here too.
+    const capped = Boolean(props.caps || props.smallCaps) && text !== text.toUpperCase();
+    if (capped && !this.capped) this.skip('caps');
+    this.capped = capped;
     let last = at.parts.at(-1);
     if (!last.inlines) at.parts.push((last = { inlines: [] }));
     if (last.broken && /\S/.test(text)) {
@@ -1422,10 +1492,11 @@ class Importer {
     let highlight = props.highlight ?? props.shade;
     let code = props.code;
     if (this.own) {
-      // The exporter's shape for inline code.
-      if (font === 'Courier New' && highlight) {
-        code = true;
-        font = null;
+      // In a file from before the exporter had a style for inline code, only
+      // the look says what is some.
+      if (!this.styles.byId.has(INLINE_CODE)) code = font === 'Courier New' && Boolean(highlight);
+      if (code) {
+        if (font === 'Courier New') font = null;
         if (highlight === '#f2f2f2') highlight = null;
       }
     } else {
@@ -1661,6 +1732,18 @@ const base64 = (bytes) => {
   return btoa(bin);
 };
 
+// Reads a part that the text can be opened without, and says in `damaged` when
+// it cannot be read.
+async function readSparePart(zip, name, damaged) {
+  try {
+    return await readPart(zip, name);
+  } catch (err) {
+    if (!(err instanceof ZipError || err instanceof XmlError || err instanceof DocxError)) throw err;
+    damaged.push(name);
+    return null;
+  }
+}
+
 // Reads the stored pictures and gives each block that shows one its address.
 // Returns how many could not be had. The parts are read one by one, so the
 // archive's limits hold; uploads run side by side.
@@ -1719,15 +1802,16 @@ const SECTIONS = new Set(['sectPr']);
 const relsPartOf = (part) => part.replace(/[^/]*$/, (name) => `_rels/${name}.rels`);
 
 // The pages with their headers and footers, as readPage gives them. `src` is
-// the document that `sections` are elements of.
-async function loadPage(zip, src, sections, rels) {
+// the document that `sections` are elements of, and `damaged` has the names of
+// the parts that cannot be read.
+async function loadPage(zip, src, sections, rels, damaged) {
   return readPage({
     sections: sections.map(({ at }) => src.slice(at[0], at[3])),
     rels,
     text: async (part) => await readText(zip, part) ?? '',
     bytes: (part, max) => zip.read(part, max),
     relsOf: async (part) => readRels(await readPart(zip, relsPartOf(part)).catch(() => null), part.slice(0, part.lastIndexOf('/') + 1)),
-    styles: await readText(zip, targetOf(rels, 'styles')).catch(() => null),
+    styles: damaged.includes(targetOf(rels, 'styles')) ? null : await readText(zip, targetOf(rels, 'styles')).catch(() => null),
     own: ownStyleNames(),
   });
 }
@@ -1761,15 +1845,16 @@ async function loadComments(zip, rels) {
 
 async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const zip = new ZipReader(bytes);
-  const packageRels = readRels(await readPart(zip, '_rels/.rels'), '');
+  const damaged = [];
+  const packageRels = readRels(await readSparePart(zip, '_rels/.rels', damaged), '');
   const main = targetOf(packageRels, 'officeDocument') ?? 'word/document.xml';
   const src = await readText(zip, main) ?? '';
   const body = child(child(parseXml(src, SECTIONS), 'document'), 'body');
   if (!body) throw new DocxError('no document in the file', { why: 'notWord' });
   const folder = main.slice(0, main.lastIndexOf('/') + 1);
-  const rels = readRels(await readPart(zip, `${folder}_rels/${main.slice(folder.length)}.rels`), folder);
-  const styles = new Styles(await readPart(zip, targetOf(rels, 'styles') ?? `${folder}styles.xml`));
-  const numbering = new Numbering(await readPart(zip, targetOf(rels, 'numbering') ?? `${folder}numbering.xml`), styles);
+  const rels = readRels(await readSparePart(zip, `${folder}_rels/${main.slice(folder.length)}.rels`, damaged), folder);
+  const styles = new Styles(await readSparePart(zip, targetOf(rels, 'styles') ?? `${folder}styles.xml`, damaged));
+  const numbering = new Numbering(await readSparePart(zip, targetOf(rels, 'numbering') ?? `${folder}numbering.xml`, damaged), styles);
   const core = await readPart(zip, targetOf(packageRels, 'core-properties') ?? 'docProps/core.xml').catch(() => null);
   const own = descendants(core, 'creator')[0]?.kids.join('') === 'Wordgard';
 
@@ -1780,6 +1865,7 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const importer = new Importer(body, {
     styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, authorId, comments: comments?.byId,
   });
+  if (damaged.length) importer.skip('damaged', damaged.length);
   let blocks = importer.blocks(body, true);
   // Our exporter once put a plain empty paragraph after every table.
   if (own && !styles.byId.has(AFTER_TABLE)) blocks = blocks.filter((b, i) => !(blocks[i - 1]?.table && isBlank(b)));
@@ -1788,7 +1874,7 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   if (failed) importer.skip('images', failed);
   placePictures(blocks);
   const last = child(body, 'sectPr');
-  const page = await loadPage(zip, src, last ? [...importer.sections, last] : importer.sections, rels);
+  const page = await loadPage(zip, src, last ? [...importer.sections, last] : importer.sections, rels, damaged);
   if (page.lost) importer.skip('margins', page.lost);
   const threads = comments?.threads.filter((c) => importer.placed.has(c.id)) ?? [];
   if (comments && threads.length < comments.threads.length) importer.skip('comments', comments.threads.length - threads.length);
