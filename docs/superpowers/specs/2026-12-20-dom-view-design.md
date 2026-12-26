@@ -293,6 +293,14 @@ The keys of the brackets, the comma, the full stop and the backslash have a
 second name only where they type a letter of another script. A German types
 letters with some of them too, and has the brackets elsewhere.
 
+Word has subscript on Ctrl+= and superscript on Ctrl+Shift+=. Those enlarge
+the page in every browser, which readers with weak eyes need, so the editor
+leaves them alone as Google Docs does and has Docs' Mod+, and Mod+. instead. A
+host that wants Word's can bind `Mod-=` and `Mod-Shift-+` in its `keymap`.
+
+A linked picture has its link as a mark on all of its text, as linked words do.
+Peers that do not draw such a link yet keep it.
+
 Escape in the text puts away the chip of the link at the caret, and Alt+Enter
 opens that link. The find bar has its Alt+C, Alt+W and Alt+R everywhere but on
 a Mac, where Option types letters that people search for.
@@ -362,7 +370,7 @@ A changed format is there at once, and `was-<format>` beside it records the sugg
 - List buttons, Tab, and Backspace or Enter that leave a list change formats like any other. Formatting in edit mode settles what was suggested about that format.
 - Rejecting puts the old format back right before it takes the record off, which is how the core tells a no from a yes when two people answer at once.
 - An answer gives way to a change of the same format that reached the server first, since whoever answered had not seen it. Where that change is a suggestion of its own, the view answers the rest of the old one again.
-- Images and formulas show no format of text, so they take none of its records and have no say in what the toolbar shows for a selection.
+- Images and formulas show no format of text but a picture's link, so they take none of its other records and have no say in what the toolbar shows for a selection.
 
 A host's `applyUntracked` edits, which are not the user's, and opening a file apply directly. Markdown shortcuts wait for edit mode, since they change the paragraph they are typed in. Quotes, dashes and the other typographic corrections go on, as in Word: a rule that says it `suggests` runs, and what it replaces is the author's own typing or is struck. A word being composed belongs to the mode it is committed in: one begun before suggest mode was turned on becomes a suggestion, and one begun in suggest mode is committed before the mode ends.
 
