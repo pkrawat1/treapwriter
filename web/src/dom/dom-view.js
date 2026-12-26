@@ -50,12 +50,11 @@ const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
 // A focus this soon after a press on the text came from that press.
 const PRESS_FOCUS_MS = 500;
-// Scroll events further apart than this are not of one movement.
-const SCROLL_GAP_MS = 100;
-// But a busy page can hear nothing for this long of one that an edit came into.
-// `scrollend` would not tell: the view's own scrolling for the caret fires it
-// while the movement goes on.
-const SCROLL_STALL_MS = 1000;
+// A running scroll moves the page in every frame. Frames and not a time, since
+// a busy page draws none and hears nothing of the scroll either. `scrollend`
+// would not tell: the view's own scrolling for the caret fires it while the
+// movement goes on.
+const STILL_FRAMES = 6;
 const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -932,9 +931,10 @@ export class DomView {
         this._scrollRuns = false;
         // A click may scroll too, by what the host does with it, and that is over
         // at once.
-        if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._scrolledAt = performance.now();
+        if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
+    this._still = STILL_FRAMES;
     this._sizes = new ResizeObserver(() => {
       this._onResize();
       this._followCaret();
@@ -2216,8 +2216,18 @@ export class DomView {
     this._scrollRuns = this._scrollGoesOn();
   }
 
+  _noteScroll() {
+    const counting = this._scrollGoesOn();
+    this._still = 0;
+    const count = () => {
+      this._still++;
+      if (this._scrollGoesOn()) requestAnimationFrame(count);
+    };
+    if (!counting) requestAnimationFrame(count);
+  }
+
   _scrollGoesOn() {
-    return performance.now() - (this._scrolledAt ?? -Infinity) < (this._scrollRuns ? SCROLL_STALL_MS : SCROLL_GAP_MS);
+    return this._still < STILL_FRAMES;
   }
 
   // Where the caret is in the window, for _followCaret to tell later what
@@ -2955,7 +2965,7 @@ export class DomView {
     const box = e.target === this.doc ? this.doc.scrollingElement : e.target;
     const own = this._leftAt.get(box) === box?.scrollTop;
     this._followCaret();
-    if (!own) this._scrolledAt = performance.now();
+    if (!own) this._noteScroll();
   }
 
   _scheduleWindow() {

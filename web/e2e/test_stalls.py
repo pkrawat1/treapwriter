@@ -177,5 +177,18 @@ def a_click_into_text_that_still_scrolls_puts_the_caret_there(ed):
     eq(ed.js("(at) => wg.view.textBlocks(at, at)[0].text.slice(0, 6)", ed.sel()['head']), line)
 
 
+@test
+def typing_into_a_scroll_ends_with_the_caret_in_sight_however_late_the_text_comes(ed):
+    for ms in (150, 700, 1500):
+        long_document(ed)
+        ed.js(f'void ({STALL})')
+        ed.js("(ms) => document.addEventListener('beforeinput', () => stall(ms), { once: true, capture: true })", ms)
+        ed.press('PageDown')
+        ed.page.wait_for_timeout(80)
+        ed.type('x')
+        ed.page.wait_for_timeout(900)
+        eq(round(hidden_by(ed)), 0, f'{ms} ms')
+
+
 if __name__ == '__main__':
     run()
