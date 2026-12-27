@@ -4,7 +4,7 @@
 // Highlights go through the CSS Custom Highlight API, or a layer of
 // rectangles beside the editor when it is missing: neither adds a node to
 // the editable DOM, which the view diffs against the model.
-import { isMac, keyCombos } from './keymap.js';
+import { imeKey, isMac, keyCombos } from './keymap.js';
 import { keepPlaced, shownBox } from './place.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
@@ -30,8 +30,8 @@ const STYLE = `
 .wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--wg-surface, #fff);border:1px solid var(--wg-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--wg-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text, #1f2328)}
 .wg-find[hidden]{display:none}
 .wg-find-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
-.wg-find-nav{display:flex;align-items:center;gap:4px;margin-left:auto}
-.wg-find-replace-row{padding-left:24px}
+.wg-find-nav{display:flex;align-items:center;gap:4px;margin-inline-start:auto}
+.wg-find-replace-row{padding-inline-start:24px}
 .wg-find-row[hidden]{display:none}
 .wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-field-border, #868e97);border-radius:4px}
 .wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
@@ -39,12 +39,12 @@ const STYLE = `
 .wg-find button:disabled{opacity:.45;cursor:default}
 .wg-find button[aria-pressed=true]{background:var(--wg-active-bg, #dbe9ff);border-color:var(--wg-active-border, #5b8def)}
 .wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
-.wg-find-count{min-width:70px;text-align:right;color:var(--wg-text-muted, #57606a);font-size:12px;white-space:nowrap}
+.wg-find-count{min-width:70px;text-align:end;unicode-bidi:plaintext;color:var(--wg-text-muted, #57606a);font-size:12px;white-space:nowrap}
 .wg-find-count.invalid{color:var(--wg-danger, #cf222e)}
 .wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
 .wg-find-rect{position:absolute;background:var(--wg-find-rect, rgba(255,200,0,.5));border-radius:2px;mix-blend-mode:var(--wg-find-blend, multiply)}
 .wg-find-rect.current{background:var(--wg-find-rect-current, rgba(255,130,0,.65))}
-@media (pointer:coarse){.wg-find :is(input,button){min-height:40px}.wg-find button:not(.wg-find-toggle){min-width:40px}.wg-find .wg-find-toggle{min-width:32px}.wg-find-replace-row{padding-left:0}}
+@media (pointer:coarse){.wg-find :is(input,button){min-height:40px}.wg-find button:not(.wg-find-toggle){min-width:40px}.wg-find .wg-find-toggle{min-width:32px}.wg-find-replace-row{padding-inline-start:0}}
 `;
 
 const HIGHLIGHTS = {
@@ -375,7 +375,7 @@ export class FindBar {
 
   _onKeyDown(e) {
     // Escape and Enter end a composition before they mean anything here.
-    if (!this.view || e.isComposing || !this._handles(e)) return;
+    if (!this.view || imeKey(e) || !this._handles(e)) return;
     const at = targetBy(e, this.el);
     const combos = keyCombos(e);
     const is = (name) => combos.includes(name);
@@ -404,7 +404,8 @@ export class FindBar {
     if (e.altKey && !e.metaKey && !e.ctrlKey) {
       // Option types letters on a Mac: a c with a cedilla, a c with an acute.
       if (isMac()) return;
-      const opt = { KeyC: 'matchCase', KeyW: 'wholeWord', KeyR: 'regex' }[e.code];
+      const names = { 'Alt-c': 'matchCase', 'Alt-w': 'wholeWord', 'Alt-r': 'regex' };
+      const opt = names[keyCombos(e).find((c) => names[c])];
       if (opt) {
         e.preventDefault();
         this.setOption(opt, !this.options[opt]);

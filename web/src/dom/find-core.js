@@ -88,9 +88,50 @@ export function escapeRegex(s) {
 }
 
 // The keyboard has the straight quotes only, and what was typed with them is
-// in the document as curly ones, so either finds both (Word, Docs).
-const QUOTES = [/['\u2018\u2019]/g, /["\u201c\u201d]/g];
-const anyQuote = (body) => QUOTES.reduce((s, re) => s.replace(re, re.source), body);
+// in the document as curly ones, so either finds both (Word, Docs). It has one
+// space too, and the document may hold the one a French colon follows or the
+// one a Japanese input method types.
+const ALIKE = [["'", '\u2018', '\u2019'], ['"', '\u201c', '\u201d'], [' ', '\u3000', '\u00a0', '\u202f']];
+const alike = new Map(ALIKE.flatMap((all) => all.filter((c) => c !== '\u00a0' && c !== '\u202f').map((c) => [c, `[${all.join('')}]`])));
+
+// Pairs of cases that the `i` flag does not know: the Turkish letters, and the
+// two capitals that a sharp s has. In small letters "ss" and "\u0131" are
+// other words than "\u00df" and "i", so those only stand for their capitals,
+// which takes a browser that can switch the flag off inside a pattern.
+const only = (capitals) => {
+  try {
+    return new RegExp(`(?-i:${capitals})`, 'iu') && `|(?-i:${capitals})`;
+  } catch {
+    return '';
+  }
+};
+const CASES = {
+  i: '[i\u0130]', I: '[I\u0131]', '\u0130': '[\u0130i]',
+  '\u0131': `(?:\u0131${only('I')})`, '\u00df': `(?:\u00df${only('SS')})`, '\u1e9e': `(?:\u00df${only('SS')})`,
+};
+
+// A letter with its marks, or a Hangul syllable in its parts.
+const LETTERS = /[\u1100-\u1112][\u1161-\u1175][\u11a8-\u11c2]?|\P{M}\p{M}*|\p{M}+/gsu;
+// Half a letter is no match: "cafe" is not in a "caf\u00e9" whose accent is a
+// character of its own, and replacing it would hand the accent to the next text.
+const NO_ACCENT = '(?![\\u0300-\\u036f])';
+
+// The pattern for text taken literally. An accented letter is one character or
+// two, as in the names macOS gives files, and looks the same.
+function literal(query, matchCase) {
+  const body = query.replace(LETTERS, (c) => {
+    const special = alike.get(c) ?? (matchCase ? undefined : CASES[c]);
+    if (special) return special;
+    const forms = [...new Set([c, c.normalize('NFC'), c.normalize('NFD')])].map(escapeRegex);
+    return forms.length > 1 ? `(?:${forms.join('|')})` : forms[0];
+  });
+  return body + NO_ACCENT;
+}
+
+// What goes on a word on either side of it. Scripts written without spaces
+// have no letter that does: nothing in them would ever be a whole word.
+const UNSPACED = ['Han', 'Hira', 'Kana', 'Thai', 'Laoo', 'Khmr', 'Mymr'].map((s) => `\\p{scx=${s}}`).join('');
+const WORD = `(?![${UNSPACED}])[\\p{L}\\p{M}\\p{N}_\\u200c\\u200d]`;
 
 // Builds the matcher. A bad pattern comes back as `error` so the bar can show
 // it instead of throwing. The `u` flag gives `\p{L}` for whole-word checks
@@ -99,11 +140,11 @@ const anyQuote = (body) => QUOTES.reduce((s, re) => s.replace(re, re.source), bo
 export function compileQuery(query, { matchCase = false, wholeWord = false, regex = false } = {}) {
   if (!query) return { re: null, error: null, regex };
   if (!regex && SEP_RE.test(query)) return { re: null, error: null, regex, never: true };
-  const body = regex ? query : anyQuote(escapeRegex(query));
+  const body = regex ? query : literal(query, matchCase);
   let error = null;
   for (const u of ['u', '']) {
     try {
-      const word = u ? '[\\p{L}\\p{N}_]' : '\\w';
+      const word = u ? WORD : '\\w';
       const src = wholeWord ? `(?<!${word})(?:${body})(?!${word})` : body;
       return { re: new RegExp(src, `g${matchCase ? '' : 'i'}s${u}`), error: null, regex };
     } catch (e) {
