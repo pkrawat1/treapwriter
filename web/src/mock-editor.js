@@ -860,6 +860,15 @@ export class WgEditor {
     }
   }
 
+  // Mirrors Editor::end_undo_group_joined: the group is part of the undo step
+  // before it.
+  endUndoGroupJoined() {
+    const made = this._groupDepth === 1 && this._pendingGroup?.length > 0;
+    this.endUndoGroup();
+    const stack = this.undoStack;
+    if (made && stack.length > 1) stack[stack.length - 2].push(...stack.pop());
+  }
+
   // Mirrors Editor::start_typing_run: typing goes on from the text at
   // [from, to), which the last undo entry put in or, when empty, made room for.
   startTypingRun(from, to, author, timeMs) {
@@ -1531,6 +1540,24 @@ export class WgEditor {
 
   len() {
     return this.doc.length;
+  }
+
+  // Mirrors Editor::insert_blocks: a paragraph for each line of `text`, behind
+  // the block at `pos` or the table that is in.
+  insertBlocks(pos, text, author, timeMs) {
+    let line = lineIndexOf(this.lineStarts, clamp(pos | 0, 0, this.doc.length));
+    const table = this.tables.find((t) => line >= t.startLine && line < t.startLine + t.rows * t.cols);
+    if (table) line = table.startLine + table.rows * table.cols - 1;
+    const at = line + 1 < this.lineStarts.length ? this.lineStarts[line + 1] - 1 : this.doc.length;
+    this.beginUndoGroup();
+    this.applyEdit(at, at, `\n${text}`, author, timeMs, 0, {});
+    const [from, to] = [at + 1, at + 1 + text.length];
+    this.setBlockKind(from, to, BLOCK_KINDS.PARAGRAPH, author, timeMs);
+    for (let l = line + 1; l <= line + text.split('\n').length; l++) {
+      for (const key of Object.keys(this.lineAttrs[l] ?? {})) this.setBlockAttr(this.lineStarts[l], this.lineStarts[l], key, null, author, timeMs);
+    }
+    this.endUndoGroup();
+    return from;
   }
 
   // insertTable(pos, rows, cols, author, timeMs) -> number — mirrors the wasm

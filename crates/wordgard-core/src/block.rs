@@ -213,15 +213,18 @@ pub mod attr {
         KEYS.contains(&key) || crate::marks::attr::is_open(key) || was(key).is_some()
     }
 
+    /// The footnote or endnote a block is of (see web/src/notes.js).
+    pub const NOTE: &str = "x-wg-note";
+
     /// Whether a block split by Enter or a multi-paragraph paste copies
     /// `key` to the new block. A paragraph's formatting and code language
     /// carry, as in Word and Google Docs; a new task item starts unchecked
     /// and a new ordered item counts on; table geometry belongs to the
-    /// container Enter never copies.
+    /// container Enter never copies. A note of several paragraphs is one note.
     pub fn carries_on_split(key: &str) -> bool {
         matches!(
             key,
-            INDENT | ALIGN | LANG | LINE_HEIGHT | SPACE_BEFORE | SPACE_AFTER | DIR
+            INDENT | ALIGN | LANG | LINE_HEIGHT | SPACE_BEFORE | SPACE_AFTER | DIR | NOTE
         )
     }
 

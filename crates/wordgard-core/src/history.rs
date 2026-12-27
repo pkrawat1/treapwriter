@@ -561,6 +561,11 @@ impl History {
         }
     }
 
+    /// Whether the group that is open has steps.
+    pub fn has_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|g| !g.is_empty())
+    }
+
     /// Push one forward-application step. While a group is open (between
     /// `begin_group`/`end_group`), buffers into it instead of pushing a new
     /// top-level entry. `next` is the number of the unconfirmed step it is the

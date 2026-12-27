@@ -363,6 +363,12 @@ impl WgEditor {
         self.inner.end_undo_group();
     }
 
+    /// Close the transaction as part of the undo step before it.
+    #[wasm_bindgen(js_name = endUndoGroupJoined)]
+    pub fn end_undo_group_joined(&mut self) {
+        self.inner.end_undo_group_joined();
+    }
+
     /// Let typing go on from the text at [from, to), which the last undo
     /// entry put in, so that what is typed at `to` within the time given to
     /// `setUndoCoalesceMs` is undone with it. For a selection replaced in an
@@ -471,6 +477,14 @@ impl WgEditor {
             .collect();
         self.inner
             .insert_table_spanned(pos as usize, rows as usize, cols as usize, &spans, author, time_ms) as u32
+    }
+
+    /// Insert a top-level paragraph for each line of `text` at the block
+    /// boundary at `pos`, without splitting the block before it. Returns where
+    /// the text of the first starts.
+    #[wasm_bindgen(js_name = insertBlocks)]
+    pub fn insert_blocks(&mut self, pos: u32, text: &str, author: AuthorId, time_ms: f64) -> u32 {
+        self.inner.insert_blocks(pos as usize, text, author, time_ms) as u32
     }
 
     /// Set the block kind for every block touched by content range `[from, to)`,
