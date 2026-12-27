@@ -491,6 +491,25 @@ fn an_untracked_delete_of_typed_text_takes_it_out_of_its_undo_entry() {
 }
 
 #[test]
+fn text_put_where_a_group_took_a_selection_away_joins_its_undo_entry() {
+    for (told, back) in [(true, "abc"), (false, "c")] {
+        let mut e = editor("abc");
+        e.set_undo_coalesce_ms(500.0);
+        e.begin_undo_group();
+        e.apply_edit(1, 3, "", 1, 0.0, None);
+        e.end_undo_group();
+        // An input method took its time over the text.
+        if told {
+            e.start_typing_run(1, 1, 1, 9000.0);
+        }
+        e.apply_edit(1, 1, "X", 1, 9000.0, None);
+        assert_eq!(paragraphs(&e), ["Xc"]);
+        e.undo();
+        assert_eq!(paragraphs(&e), [back]);
+    }
+}
+
+#[test]
 fn an_untracked_edit_elsewhere_does_not_split_the_users_typing_run() {
     let mut e = editor("abc\ndef");
     e.set_undo_coalesce_ms(1000.0);

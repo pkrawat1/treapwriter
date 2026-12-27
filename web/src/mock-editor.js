@@ -861,10 +861,10 @@ export class WgEditor {
   }
 
   // Mirrors Editor::start_typing_run: typing goes on from the text at
-  // [from, to), which the last undo entry put in.
+  // [from, to), which the last undo entry put in or, when empty, made room for.
   startTypingRun(from, to, author, timeMs) {
     const group = this.undoStack[this.undoStack.length - 1];
-    this._typing = from < to && this._groupDepth === 0 ? { author, kind: 'insert', edge: to, start: from, timeMs, group } : null;
+    this._typing = from <= to && this._groupDepth === 0 ? { author, kind: 'insert', edge: to, start: from, timeMs, group } : null;
   }
 
   // Mirrors Editor::begin_untracked: until the matching endUntracked(),
