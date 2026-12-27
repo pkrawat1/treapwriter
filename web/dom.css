@@ -1277,6 +1277,105 @@
   }
 }
 
+/* --- special characters --------------------------------------------------- */
+
+.wg-symbols {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(330px, 100% - 8px);
+  padding: 8px;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  color: var(--wg-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.wg-symbols[hidden],
+.wg-symbols [hidden] {
+  display: none;
+}
+
+.wg-symbols-search {
+  padding: 5px 7px;
+  border: 1px solid var(--wg-field-border);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.wg-symbols-grid {
+  position: relative;
+  max-height: 250px;
+  min-height: 0;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+.wg-symbols-head {
+  padding: 6px 2px 2px;
+  color: var(--wg-text-muted);
+  font-size: 12px;
+}
+
+.wg-symbols-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+}
+
+.wg-symbols-buttons button {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 17px/1 Georgia, 'Times New Roman', serif;
+  cursor: pointer;
+}
+
+.wg-symbols-buttons button:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-symbols-buttons button:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
+}
+
+.wg-symbols-none {
+  margin: 8px 2px;
+}
+
+.wg-symbols-name {
+  min-height: 1.4em;
+  padding: 6px 2px 0;
+  overflow: hidden;
+  color: var(--wg-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .wg-symbols-search,
+  .wg-symbols-buttons button {
+    min-height: 40px;
+  }
+
+  .wg-symbols-buttons {
+    grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  }
+}
+
+@media print {
+  .wg-symbols {
+    display: none;
+  }
+}
+
 /* --- outline -------------------------------------------------------------- */
 
 .wg-outline-dock {

@@ -9,7 +9,7 @@ import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
 import { linkable, overRanges } from './commands.js';
 import { addBar, NEAR } from './bars.js';
-import { keepPlaced, placeBy } from './place.js';
+import { boxOf, keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { Toast } from './toast.js';
 import { activeBy } from './tree.js';
@@ -421,24 +421,12 @@ export class LinkUi {
   // Under [from, to], or over it at the foot of the window.
   _place(from, to) {
     const view = this.view;
-    const a = view.posToDom(from);
-    const b = view.posToDom(to);
-    if (!a || !b) return;
-    const range = view.doc.createRange();
-    try {
-      range.setStart(a.node, a.offset);
-      range.setEnd(b.node, b.offset);
-    } catch {
-      return;
-    }
-    const rects = range.getClientRects();
-    const box = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
-    const first = rects.length ? rects[0] : box;
-    let { top } = first;
-    let { bottom } = box;
+    const box = boxOf(view, from, to);
+    if (!box) return;
+    let { top, bottom } = box;
     // The controls of a selected picture are beside it already.
     const tools = view.index.leafAt(from)?.atom && this.host.querySelector('.wg-image-tools:not([hidden])')?.getBoundingClientRect();
     if (tools) [top, bottom] = [Math.min(top, tools.top), Math.max(bottom, tools.bottom)];
-    placeBy(this.el, { left: first.left, right: box.right, top, bottom }, { within: this.host });
+    placeBy(this.el, { ...box, top, bottom }, { within: this.host });
   }
 }

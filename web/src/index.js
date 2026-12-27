@@ -17,6 +17,7 @@ import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
 import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
+import { SymbolPicker } from './dom/symbols.js';
 import { addBreakItems, breakRules } from './dom/breaks.js';
 import { addCaseItem } from './dom/change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
@@ -34,6 +35,7 @@ import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
 export { insertPageBreak, insertLine, insertContents } from './dom/breaks.js';
+export { typeText } from './dom/symbols.js';
 export { changeCase } from './dom/change-case.js';
 export { copyFormat, applyFormat } from './dom/copy-format.js';
 export { insertText } from './dom/commands.js';
@@ -163,6 +165,8 @@ export async function createEditor({
     const say = notify ?? ((message) => toast.show(message));
     ui.linkUi = keep(new LinkUi(sheet, { notify: say }));
     ui.linkUi.attach(view);
+    ui.symbols = keep(new SymbolPicker(sheet));
+    ui.symbols.attach(view);
     ui.table = keep(new TableToolbar(view, sheet, { notify: say }));
     if (outline) {
       ui.outline = keep(new OutlinePanel(scroller));
@@ -171,7 +175,7 @@ export async function createEditor({
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
       addParagraphItems(ui.toolbar, typography);
-      addBreakItems(ui.toolbar);
+      addBreakItems(ui.toolbar, ui);
       addCopyFormatItem(ui.toolbar);
       addCaseItem(ui.toolbar);
       if (outline) addOutlineItem(ui.toolbar, ui.outline);

@@ -42,6 +42,8 @@ export class OutlinePanel {
     this.closeBtn.setAttribute('aria-label', t('outline.close'));
     this.note = make('p', 'wg-outline-empty', this.el);
     this.tree = make('div', 'wg-outline-list', this.el);
+    // Firefox has Tab stop at what scrolls.
+    this.tree.tabIndex = -1;
     this.tree.setAttribute('role', 'tree');
     this.tree.setAttribute('aria-label', t('outline.label'));
 
@@ -125,7 +127,8 @@ export class OutlinePanel {
         const item = this.tree.ownerDocument.createElement('div');
         item.setAttribute('role', 'treeitem');
         item.tabIndex = -1;
-        item.dir = 'auto';
+        // Every heading starts on the same side, whichever way it reads.
+        item.append(this.tree.ownerDocument.createElement('bdi'));
         return this._say(item, h);
       },
     });
@@ -135,7 +138,7 @@ export class OutlinePanel {
   }
 
   _say(item, { text, level }) {
-    item.textContent = text;
+    item.firstChild.textContent = text;
     item.title = text;
     item.setAttribute('aria-level', String(level));
     item.style.setProperty('--wg-depth', String(level - 1));

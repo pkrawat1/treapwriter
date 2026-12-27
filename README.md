@@ -41,7 +41,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
 | `toolbar` | `true` by default. An element puts the row there, `{ host, undo, redo }` uses your own buttons, `false` leaves it out. |
-| `find`, `inputRules`, `print` | On by default. |
+| `find`, `inputRules`, `outline`, `print` | On by default. The outline lists the headings beside the page once its button or `ui.outline.open()` opens it. |
 | `comments`, `suggestions`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
 | `phrases` | UI strings by the keys in `src/dom/phrases.js`. They hold for the whole page. |
 | `onChange`, `onTransaction`, `onSelectionChange`, `onFocus`, `onBlur` | The events below. |
@@ -111,7 +111,7 @@ Pasted and dropped content has four hooks. `transformPasted(ir)` returns the con
 
 ### Atoms
 
-An atom is a paragraph drawn as one object. Its text is what is stored, so it copies, syncs and undoes like any paragraph. Images, formulas, page breaks and horizontal lines are atoms. `insertPageBreak(view)` and `insertLine(view)` put in the last two, for a page without the toolbar, as `copyFormat`, `applyFormat` and `changeCase` do what its other buttons do.
+An atom is a paragraph drawn as one object. Its text is what is stored, so it copies, syncs and undoes like any paragraph. Images, formulas, page breaks, horizontal lines and tables of contents are atoms. `insertPageBreak(view)`, `insertLine(view)` and `insertContents(view)` put in the last three, for a page without the toolbar, as `copyFormat`, `applyFormat` and `changeCase` do what its other buttons do.
 
 ```js
 atoms: {
@@ -124,7 +124,7 @@ atoms: {
 
 ### Your own attributes
 
-A mark or block attribute whose name starts with `x-` is yours: `x-`, then 1 to 32 lowercase letters, digits or hyphens, with a value of at most 256 bytes and no control characters. Set one inside `view.command` with `ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())`, or `setBlockAttr` for the blocks from `from` to `to`. It shows as `data-x-...` on the element of its run or block, syncs to peers, and goes through copy, paste and HTML both ways. HTML does not keep one set on a table row.
+A mark or block attribute whose name starts with `x-` is yours, except for `x-wg-`, where the editor keeps the names that links to headings use: `x-`, then 1 to 32 lowercase letters, digits or hyphens, with a value of at most 256 bytes and no control characters. Set one inside `view.command` with `ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())`, or `setBlockAttr` for the blocks from `from` to `to`. It shows as `data-x-...` on the element of its run or block, syncs to peers, and goes through copy, paste and HTML both ways. HTML does not keep one set on a table row.
 
 Do not trust the value. It can come from a peer or from any page the user copied from.
 

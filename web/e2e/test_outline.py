@@ -106,7 +106,7 @@ def in_a_narrow_window_it_lies_over_the_page(ed):
     ed.page.click('.wg-outline [role=treeitem] >> nth=1')
     eq(ed.page.locator('.wg-outline').is_visible(), False, 'out of the way')
     eq(chosen(ed), ['A part of it', 0, 0])
-    ed.js("document.documentElement.dir = 'rtl'; wg.ed.ui.outline.open()")
+    ed.js("document.documentElement.dir = 'rtl'; wg.ed.ui.outline.open({ focus: true })")
     eq(ed.js("Math.round(document.querySelector('.wg-outline').getBoundingClientRect().right) >= document.querySelector('.wg-scroller').clientWidth - 20"), True, 'on the right')
 
 
