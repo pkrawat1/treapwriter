@@ -3,6 +3,7 @@
 // CKEditor all read: headings, nested ul/ol, blockquote, pre>code, tables,
 // strong/em/u/s/sub/sup/code, a, and spans only for colour and fonts.
 import {
+  breakOf,
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
   NBSP_ATTR, safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
@@ -313,8 +314,10 @@ function quoteHtml(blocks, i) {
 
 // What is suggested about a row, or about a column on each of its cells, for
 // a re-import: HTML lets no <ins> or <del> around either.
-function lineMarks(sug) {
-  return ['ins', 'del'].map((op) => (suggestionValid(sug?.[op]) ? ` data-wg-${op}="${escapeAttr(sug[op])}"` : '')).join('');
+const lineMarks = (sug) => sugAttrs(sug, ['ins', 'del']);
+
+function sugAttrs(sug, ops) {
+  return ops.map((op) => (suggestionValid(sug?.[op]) ? ` data-wg-${op}="${escapeAttr(sug[op])}"` : '')).join('');
 }
 
 function tableHtml(table) {
@@ -351,6 +354,15 @@ function tableHtml(table) {
   return `${out}${thead && table.rows.length === 1 ? '' : '</tbody>'}</table>`;
 }
 
+// Browsers and LibreOffice go by the style, and Word by the <br>, which no
+// browser reads: on paper it would be a line of its own.
+const WORD_BREAK = '<!--[if gte mso 9]><br clear="all" style="mso-special-character:line-break;page-break-before:always"><![endif]-->';
+
+function breakHtml(b) {
+  const own = blockOpenHtml(b.attrs) + sugAttrs(b.sug, ['split', 'join']);
+  return blockWrap(b.sug, breakOf(b) === 'line' ? `<hr${own}>` : `<div style="break-after:page;page-break-after:always"${own}>${WORD_BREAK}</div>`);
+}
+
 function blocksHtml(blocks) {
   const parts = [];
   const numbers = numberBlocks(blocks);
@@ -360,6 +372,9 @@ function blocksHtml(blocks) {
     if (isLineEnd(b)) {
       // What Chrome and Safari write for it.
       parts.push('<br class="Apple-interchange-newline">');
+      i++;
+    } else if (breakOf(b)) {
+      parts.push(breakHtml(b));
       i++;
     } else if (b.image) {
       const img = imageHtml(b.image);
@@ -408,7 +423,7 @@ function inlineText(block) {
 // A cell on the one line it has in tab separated text, where a line break
 // or a tab of its own would start a new row or column.
 function cellText(cell) {
-  return cell.blocks.map((b) => (b.image ? safeAlt(b.image.alt) : inlineText(b))).join(' ').replace(/[\n\t]/g, ' ');
+  return cell.blocks.filter((b) => !breakOf(b)).map((b) => (b.image ? safeAlt(b.image.alt) : inlineText(b))).join(' ').replace(/[\n\t]/g, ' ');
 }
 
 // Lists read like Markdown, which is what a plain-text editor, an email or
@@ -420,6 +435,10 @@ export function irToText(blocks) {
     const block = blocks[i];
     if (block.image) {
       lines.push(block.image.alt ? safeAlt(block.image.alt) : '');
+      continue;
+    }
+    if (breakOf(block)) {
+      lines.push(breakOf(block) === 'line' ? '---' : '');
       continue;
     }
     if (block.kind === TABLE && block.table) {
