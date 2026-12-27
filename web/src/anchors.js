@@ -55,6 +55,9 @@ export function headingsIn(blocks) {
   return out;
 }
 
+// What somebody suggested changing a link from: the suggestion, and the link.
+const WAS = /^((?:[^:]*:){2}[^:]*:)(#\S+)$/;
+
 const linkRuns = (block) => (block.image ? [block.image] : (block.inlines ?? []).map((r) => r.attrs).filter(Boolean));
 
 // Every place that something in `blocks` links to.
@@ -62,8 +65,7 @@ export function linkedPlaces(blocks) {
   const out = new Set();
   for (const block of eachBlock(blocks)) {
     for (const holder of linkRuns(block)) {
-      const place = placeIn(holder.link);
-      if (place) out.add(place);
+      for (const link of [holder.link, WAS.exec(holder['was-link'])?.[2]]) if (placeIn(link)) out.add(placeIn(link));
     }
   }
   return out;
@@ -73,6 +75,11 @@ export function linkedPlaces(blocks) {
 // null for the words without a link.
 function relink(block, to) {
   const change = (holder) => {
+    const [, by, was] = WAS.exec(holder?.['was-link']) ?? [];
+    if (was) {
+      const name = to(placeIn(was));
+      holder = { ...holder, 'was-link': name ? `${by}#${name}` : by.slice(0, -1) };
+    }
     const place = placeIn(holder?.link);
     const name = place && to(place);
     if (!place || name === place) return holder;
@@ -80,7 +87,7 @@ function relink(block, to) {
     return name ? { ...rest, link: `#${name}` } : rest;
   };
   if (block.image) return { ...block, image: change(block.image) };
-  if (!block.inlines?.some((r) => placeIn(r.attrs?.link))) return block;
+  if (!block.inlines?.some((r) => placeIn(r.attrs?.link) || WAS.test(r.attrs?.['was-link']))) return block;
   const inlines = [];
   for (const r of block.inlines) {
     const attrs = change(r.attrs);

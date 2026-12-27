@@ -8,6 +8,10 @@ import { parseClipboardHtml } from '../src/clipboard-parse.js';
 import { irToClipboardHtml, irToHtml, irToText } from '../src/clipboard-html.js';
 import { irToMarkdown } from '../src/export/markdown.js';
 import { markdownToHtml } from '../src/export/md-import.js';
+import { irToDocx } from '../src/export/docx.js';
+import { docxToIR } from '../src/export/docx-import.js';
+import { unzipStore, zipStore } from '../src/export/zip.js';
+import { checkDocx } from './check-docx.mjs';
 import { parseHtml } from './html-parse.mjs';
 
 const read = (html) => parseClipboardHtml(html, parseHtml);
@@ -128,6 +132,94 @@ gone
     const again = readMd('[to](#über-code--more) [no](#nowhere)\n\nÜber `code` & more\n===\n\n> ## Über <b>');
     assert.equal(leadsTo(again, 'to'), 'Über code & more');
     assert.equal(again[0].inlines.length, 2);
+  });
+});
+
+describe('places in Word files', () => {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const docx = (body, styles = '') => zipStore([
+    { name: 'word/document.xml', data: `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>` },
+    { name: 'word/_rels/document.xml.rels', data: '<Relationships><Relationship Id="s" Type="x/styles" Target="styles.xml"/></Relationships>' },
+    { name: 'word/styles.xml', data: `<w:styles xmlns:w="${W}">${[1, 2].map((n) => `<w:style w:type="paragraph" w:styleId="H${n}"><w:name w:val="heading ${n}"/></w:style>`).join('')}${styles}</w:styles>` },
+  ]);
+  const readDocx = async (...args) => (await docxToIR(docx(...args))).ir;
+  const r = (text) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (content, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ''}${content}</w:p>`;
+  const mark = (name, id = 1) => `<w:bookmarkStart w:id="${id}" w:name="${name}"/><w:bookmarkEnd w:id="${id}"/>`;
+  const go = (name) => `<w:hyperlink w:anchor="${name}">${r('go')}</w:hyperlink>`;
+  const char = (type) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const code = (text) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+  const field = (text, shown) => char('begin') + code(text) + char('separate') + shown + char('end');
+  const xmlOf = (blocks, opts) => new TextDecoder().decode(unzipStore(irToDocx(blocks, opts)).get('word/document.xml'));
+
+  test('a file of ours says it as Word does and is read back as it was', async () => {
+    const bytes = irToDocx(STORY);
+    checkDocx(bytes);
+    const xml = xmlOf(STORY);
+    assert.match(xml, /<w:hyperlink w:anchor="_habc" w:history="1">/);
+    assert.match(xml, /<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"\/>/);
+    assert.match(xml, /<w:pStyle w:val="TOC1"\/>.*? TOC \\o "1-6" \\h \\z \\u .*?<w:hyperlink w:anchor="_Toc100000001" w:history="1">.*?One/);
+    assert.match(xml, /<w:pStyle w:val="Heading1"\/><\/w:pPr><w:bookmarkStart w:id="\d+" w:name="_habc"\/><w:bookmarkStart w:id="\d+" w:name="_Toc100000001"\/>/);
+    const { ir, skipped } = await docxToIR(bytes);
+    assert.deepEqual(ir.map((b) => [b.kind, textOf(b)]), STORY.map((b) => [b.kind, textOf(b)]));
+    assert.equal(leadsTo(ir, 'see'), 'One');
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(ir.map((b) => anchorsOf(b.attrs).length), [0, 0, 1, 0, 0, 0], 'the names for the list alone are gone');
+  });
+
+  test('one with nothing to list, one at the end, in a cell, with fewer levels and one suggested', async () => {
+    const toc3 = P(contentsText(3));
+    const table = { kind: 11, inlines: [], table: { rows: [[{ blocks: [TOC] }, { blocks: [P('b')] }]] } };
+    for (const blocks of [[TOC], [H(1, 'One'), H(4, 'Four'), toc3], [table, H(1, 'One')], [H(1, 'One'), { ...TOC, sug: { ins: 'abcdefgh:3:mc0000' } }, P('x')], [H(1, 'One'), { ...TOC, sug: { del: 'abcdefgh:3:mc0000' } }, P('x')]]) {
+      const bytes = irToDocx(blocks);
+      checkDocx(bytes);
+      const { ir } = await docxToIR(bytes);
+      const flat = (all) => [...eachBlock(all)].map((b) => [b.kind, textOf(b), Object.keys(b.sug ?? {}).join()]);
+      assert.deepEqual(flat(ir), flat(blocks), JSON.stringify(flat(blocks)));
+    }
+    assert.doesNotMatch(xmlOf([H(1, 'One'), H(4, 'Four'), toc3]), /TOC4|<w:sdt>/);
+  });
+
+  test('names that Word would not take, or that are there twice', () => {
+    const at = (name, was) => ({ ...P(name), attrs: { [anchorKey(name)]: was } });
+    const doc = [P('a', '#a'), P('b', '#b'), P('c', '#c-1'), P('d', '#gone'), at('a', 'My_Place'), at('b', 'my_place'), at('c-1', 'x"/><w:p>')];
+    const xml = xmlOf(doc);
+    checkDocx(irToDocx(doc));
+    assert.deepEqual([...xml.matchAll(/w:name="([^"]*)"/g)].map((m) => m[1]), ['My_Place', '_b', '_c_1']);
+    assert.equal([...xml.matchAll(/w:hyperlink /g)].length, 3, 'a link to nothing is only words');
+  });
+
+  test('the links of a Word file lead to their place', async () => {
+    for (const [name, body, to] of [
+      ['on the paragraph', p(mark('Here') + r('There')), 'There'],
+      ['between paragraphs', mark('Here') + p(r('There')), 'There'],
+      ['behind a page break', p(`<w:r><w:br w:type="page"/></w:r>${mark('Here')}${r('There')}`), 'There'],
+      ['in a cell', `<w:tbl><w:tr><w:tc>${p(r('a'))}</w:tc><w:tc>${p(mark('Here') + r('There'))}</w:tc></w:tr></w:tbl>`, 'There'],
+      ['behind the last paragraph', p(r('There')) + mark('Here'), 'There'],
+    ]) {
+      assert.equal(leadsTo(await readDocx(p(go('Here')) + body), 'go'), to, name);
+      assert.equal(leadsTo(await readDocx(p(field(' HYPERLINK \\l "Here" ', r('go'))) + body), 'go'), to, name);
+      assert.equal(leadsTo(await readDocx(p(field(' REF Here \\h ', r('go'))) + body), 'go'), to, name);
+    }
+    const ir = await readDocx(p(go('Nowhere')) + p(mark('_GoBack') + r('x')));
+    assert.equal(linkOf(ir[0]), null);
+    assert.deepEqual(ir[1], P('x'));
+  });
+
+  test('a table of contents of Word and of Google Docs', async () => {
+    const entry = (n, text, before = '', after = '') => p(`${before}<w:hyperlink w:anchor="_Toc${n}">${r(text)}<w:r><w:tab/></w:r>${field(` PAGEREF _Toc${n} \\h `, r('7'))}</w:hyperlink>${after}`);
+    const toc = (text) => entry(1, 'One', char('begin') + code(text) + char('separate')) + entry(2, 'Two') + p(char('end'));
+    const rest = p(mark('_Toc1') + r('One'), 'H1') + p(mark('_Toc2', 2) + r('Two'), 'H2');
+    const heading = '<w:style w:type="paragraph" w:styleId="TT"><w:name w:val="TOC Heading"/><w:basedOn w:val="H1"/></w:style>';
+    const word = `<w:sdt><w:sdtContent>${p(r('Contents'), 'TT')}${toc(' TOC \\o "1-3" \\h \\z \\u ')}</w:sdtContent></w:sdt>`;
+    const { ir, skipped } = await docxToIR(docx(word + rest, heading));
+    assert.deepEqual(ir, [P('Contents'), P(contentsText(3)), H(1, 'One'), H(2, 'Two')]);
+    assert.equal(skipped.size, 0);
+    assert.deepEqual(await readDocx(toc(' TOC \\h \\u \\z \\t "Heading 1,1,Heading 2,2,Heading 3,3"') + rest), [P(contentsText(3)), H(1, 'One'), H(2, 'Two')]);
+    // A list of tables is not one of headings.
+    const other = await readDocx(toc(' TOC \\h \\z \\c "Table" ') + rest);
+    assert.equal(leadsTo(other, 'One'), 'One');
+    assert.equal(breakOf(other[0]), null);
   });
 });
 
