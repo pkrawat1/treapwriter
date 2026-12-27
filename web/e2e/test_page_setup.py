@@ -202,6 +202,9 @@ def the_first_page_can_be_another_and_have_any_number(ed):
     eq(['Right' in p for p in pages], [False] + [True] * (len(pages) - 1))
     assert 'Cover' in pages[0] and 'Cover' not in pages[1]
     assert f'Page 8 of {len(pages)}' in pages[1], pages[1]
+    # The browser puts none of its own lines beside ours.
+    both = page_texts(ed.page.pdf(prefer_css_page_size=True, display_header_footer=True))
+    assert not any('dom.html' in p or 'DOM view' in p for p in both), both[0]
     # An empty first page, from 0: the next one is 1.
     set_up(ed, {'firstFooter': {'left': ''}, 'firstNumber': 0})
     _, pages = printed(ed)

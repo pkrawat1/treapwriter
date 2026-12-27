@@ -243,6 +243,17 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(view.setup().header, { left: '', center: '', right: '' });
     });
 
+    test('a Word file that is opened over a document has its own pages', async () => {
+      const view = viewOf('One');
+      view.set({ paper: 'A5', header: { left: 'Mine' } });
+      const { ir, page } = await docxToIR(report());
+      assert.ok(importIR(view, ir, { replace: true, page }));
+      assert.deepEqual([view.editor.pageSetup(), view.setup().paper], [{}, 'Letter']);
+      assert.doesNotMatch(JSON.stringify(view.setup()), /Mine/);
+      view.editor.undo();
+      assert.deepEqual([view.setup().paper, view.setup().header.left], ['A5', 'Mine']);
+    });
+
     test('without one a Word file is what it was before there were any', () => {
       const view = viewOf('One');
       const at = { now: new Date(0) };
