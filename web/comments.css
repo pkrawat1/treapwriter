@@ -86,7 +86,7 @@
 }
 
 .wg-cc-actions {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: flex;
   gap: 4px;
 }
@@ -103,11 +103,18 @@
 
 .wg-cc-quote {
   margin: 6px 0 4px;
-  padding-left: 8px;
-  border-left: 3px solid var(--wg-comment-accent);
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--wg-comment-accent);
   color: var(--wg-text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+/* What people write reads the way its own letters do, whatever the page does. */
+.wg-cc-quote,
+.wg-cc-body,
+.wg-comments textarea {
+  unicode-bidi: plaintext;
 }
 
 .wg-cc-body {

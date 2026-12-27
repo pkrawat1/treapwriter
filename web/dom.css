@@ -918,14 +918,14 @@
 
 .wg-tb-group + .wg-tb-group,
 .wg-tb-more {
-  padding-left: 7px;
-  border-left: 1px solid var(--wg-border);
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--wg-border);
 }
 
 .wg-tb-more {
   position: relative;
   flex: none;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .wg-tb-more[hidden],
@@ -952,8 +952,8 @@
 }
 
 .wg-tb-more-menu .wg-tb-group + .wg-tb-group {
-  padding-left: 0;
-  border-left: 0;
+  padding-inline-start: 0;
+  border-inline-start: 0;
 }
 
 .wg-fmt-toolbar button {
