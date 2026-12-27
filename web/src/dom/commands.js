@@ -17,7 +17,7 @@ import {
 } from './suggest.js';
 import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
 import { markWas } from '../format-attrs.js';
-import { anchorKey, anchorsOf } from '../anchors.js';
+import { addAnchors, anchorKey, anchorsOf } from '../anchors.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -133,12 +133,6 @@ function applyEdits(ctx, edits) {
     if (left?.sugs) setBlockSugs(ctx, left.at, left.sugs);
     if (left?.names) addAnchors(ctx, left.at, left.names);
   }
-}
-
-// Links to a block lead to where its words are, so they take its names along.
-export function addAnchors({ editor, author, now }, pos, attrs) {
-  const [{ attrs: have }] = editor.blocks(editor.blockAt(pos), editor.blockAt(pos) + 1);
-  for (const key of anchorsOf(attrs).map(anchorKey)) if (have?.[key] == null) editor.setBlockAttr(pos, pos, key, attrs[key], author, now());
 }
 
 // `edit`, which deletes [from, to) between leaf `a` and leaf `b`, with what

@@ -421,3 +421,36 @@ fn a_block_or_a_run_does_not_take_attributes_without_end_from_a_peer() {
         e.try_collab_receive(Batch { author: 9, changes: old }, false, &[]).expect("a record of a log");
     }
 }
+
+/// The page gives each heading that a link leads to a key of its own, so
+/// pasting a long document sets hundreds of them in one batch, one on each
+/// block, between the edits that make those blocks.
+#[test]
+fn many_blocks_with_a_key_each_are_taken_at_once() {
+    let mut a = Editor::new();
+    a.load("first", 0);
+    let mut hub = Editor::new();
+    hub.load("first", 0);
+    for i in 0..300 {
+        let at = a.len() - 1;
+        a.apply_edit(at, at, "\nheading", 1, f64::from(i), None);
+        let open = a.blocks(a.block_count() - 1, a.block_count())[0].pos;
+        a.set_block_attr(open, open, &format!("x-wg-at-h{i}"), Some(""), 1, f64::from(i));
+    }
+    let mut batches = 0;
+    while let Some(sent) = a.collab_sendable() {
+        let changes = sent.batch.changes.clone();
+        hub.check_attr_counts(&changes).expect("one key on each block");
+        hub.try_collab_receive(sent.batch.clone(), false, &[]).expect("well formed");
+        a.collab_receive(sent.batch, true, &[]);
+        batches += 1;
+    }
+    assert!(batches > 0);
+    // On one block it is still too many, however the batch comes to them.
+    let open = hub.blocks(3, 4)[0].pos - 1;
+    let on_one = |open_pos: usize, i: usize| Step::BlockAttr { open_pos, key: format!("x-k{i}"), value: Some("v".into()), prev: None };
+    let mut changes: Vec<Step> = (0..40).map(|i| on_one(open, i)).collect();
+    assert!(hub.check_attr_counts(&changes).is_ok());
+    changes.extend((40..80).map(|i| on_one(open, i)));
+    assert!(hub.check_attr_counts(&changes).is_err());
+}

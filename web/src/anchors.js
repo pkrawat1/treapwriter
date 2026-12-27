@@ -12,6 +12,10 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,25}$/;
 // What an id or a bookmark on a block may be called here.
 const MAX_FILE_NAME = 200;
 
+// How many names a block gets. The server refuses a block with more than 64
+// attributes of this sort (validate.rs), and those of the host count as well.
+const MAX_NAMES = 16;
+
 export const anchorKey = (name) => KEY + name;
 
 const isAnchorKey = (key) => key.startsWith(KEY) && NAME.test(key.slice(KEY.length));
@@ -114,7 +118,8 @@ export function settlePlaces(blocks, { own = false } = {}) {
     any ||= Boolean(b.places);
     for (const place of b.places ?? []) {
       if (!wanted.has(place) || names.has(place)) continue;
-      const mine = anchorsOf(b.attrs).find((name) => place === htmlId(name) || place === name);
+      const has = anchorsOf(b.attrs);
+      const mine = has.find((name) => place === htmlId(name) || place === name) ?? (has.length < MAX_NAMES ? undefined : has[0]);
       names.set(place, mine ?? newAnchor());
       if (!mine) b.attrs = { ...b.attrs, [anchorKey(names.get(place))]: cleanPlace(place) };
     }
@@ -151,6 +156,16 @@ export function freshAnchors(blocks, taken) {
     }
     return relink(b, (place) => names.get(place) ?? place);
   });
+}
+
+// Gives the block at `pos` the names in `attrs` that it does not have. `have`
+// are its attributes, for who knows them.
+export function addAnchors({ editor, author, now }, pos, attrs, have = null) {
+  const names = anchorsOf(attrs);
+  if (!names.length) return;
+  have ??= editor.blocks(editor.blockAt(pos), editor.blockAt(pos) + 1)[0].attrs;
+  const fresh = names.map(anchorKey).filter((key) => have?.[key] == null);
+  for (const key of fresh.slice(0, Math.max(0, MAX_NAMES - anchorsOf(have).length))) editor.setBlockAttr(pos, pos, key, attrs[key], author, now());
 }
 
 export function hasAnchors(blocks) {

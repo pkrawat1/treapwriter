@@ -30,7 +30,7 @@
 import { withUndoGroup } from '../undo-group.js';
 import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
-import { withoutAnchors } from '../anchors.js';
+import { addAnchors, withoutAnchors } from '../anchors.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
@@ -251,7 +251,7 @@ function mergeUp(ctx, prev, row) {
   else replace(ctx, endOf(prev), row.start, '');
   if (row.len) {
     setBlockSugs(ctx, prev.start, joinedSugs(prev, row));
-    commands.addAnchors(ctx, prev.start, row.attrs);
+    addAnchors(ctx, prev.start, row.attrs);
   }
   return row.start - endOf(prev);
 }

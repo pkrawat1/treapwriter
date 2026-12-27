@@ -21,7 +21,7 @@ import {
 import { splitTable } from './table-limits.js';
 import { joinStruck, suggestedBlocks, suggestedRuns, tabBefore } from './table-lines.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
-import { anchorKey, anchorsInUse, anchorsOf, eachBlock, freshAnchors, hasAnchors, withoutAnchors } from './anchors.js';
+import { addAnchors, anchorKey, anchorsInUse, anchorsOf, eachBlock, freshAnchors, hasAnchors, withoutAnchors } from './anchors.js';
 
 const endOf = (row) => row.start + row.len;
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -460,14 +460,6 @@ export function setKindAndAttrs(ctx, pos, kind, attrs) {
     const want = attrs?.[key] ?? null;
     if ((have[key] ?? null) !== want) editor.setBlockAttr(pos, pos, key, want, ctx.author, ctx.now());
   }
-}
-
-// Gives the block at `pos` the names in `attrs` that `have`, its own, does not.
-function addAnchors({ editor, author, now }, pos, attrs, have) {
-  const names = anchorsOf(attrs);
-  if (!names.length) return;
-  have ??= editor.blocks(editor.blockAt(pos), editor.blockAt(pos) + 1)[0].attrs;
-  for (const key of names.map(anchorKey)) if (have?.[key] == null) editor.setBlockAttr(pos, pos, key, attrs[key], author, now());
 }
 
 function applyRuns(ctx, pos, inlines) {

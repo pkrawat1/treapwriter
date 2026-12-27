@@ -57,12 +57,16 @@ pub(crate) const MAX_FREE_ATTRS: usize = 64;
 /// Refuses a batch that could leave a block or a run of text with more than
 /// [`MAX_FREE_ATTRS`] attributes outside the editor's own (an `x-` key, or
 /// one this version does not know). The editor's own are few and not
-/// counted. `kinds` and `authors` are the document the batch was built for.
+/// counted. `doc`, `kinds` and `authors` are the document the batch was built
+/// for.
 ///
-/// It counts the most any block or run has now and adds every such key the
-/// batch sets, wherever it sets it, so it may refuse a batch that would have
-/// stayed under the limit. Only a document already near it is held to that.
+/// For a run it counts the most any has now and adds every such key the batch
+/// sets, wherever it sets it, so it may refuse a batch that would have stayed
+/// under the limit. For blocks that is only the first look: each heading that a
+/// link leads to has a key no other block has, and a pasted document sets
+/// hundreds at once.
 pub(crate) fn check_attr_counts(
+    doc: &Doc,
     kinds: &BlockTree,
     authors: &crate::authorship::AuthorTree,
     steps: &[Step],
@@ -101,14 +105,32 @@ pub(crate) fn check_attr_counts(
     };
     // Most batches set none, and only one that does pays for the count.
     if !on_blocks.is_empty() {
-        let mut most = 0;
-        kinds.each_in_range(0, usize::MAX, &mut |_, meta| {
-            if meta.attrs.len() > most {
-                most = most.max(meta.attrs.keys().filter(|k| free_block(k)).count());
+        let most_on = |kinds: &BlockTree| {
+            let mut most = 0;
+            kinds.each_in_range(0, usize::MAX, &mut |_, meta| {
+                if meta.attrs.len() > most {
+                    most = most.max(meta.attrs.keys().filter(|k| free_block(k)).count());
+                }
+            });
+            most
+        };
+        if most_on(kinds) + distinct(&mut on_blocks) > MAX_FREE_ATTRS {
+            // Nobody has checked these steps yet, and only sound ones can be
+            // replayed.
+            validate_batch_doc(doc, steps)?;
+            let mut after = kinds.clone();
+            for step in steps {
+                match step {
+                    Step::Replace(cs) => replay_opens(&mut after, cs),
+                    Step::BlockAttr { open_pos, key, value, .. } if free_block(key) => {
+                        after.set_attr(*open_pos, key, value.as_deref().map(Into::into));
+                    }
+                    _ => {}
+                }
             }
-        });
-        if most + distinct(&mut on_blocks) > MAX_FREE_ATTRS {
-            return Err(refuse(first_block, "block"));
+            if most_on(&after) > MAX_FREE_ATTRS {
+                return Err(refuse(first_block, "block"));
+            }
         }
     }
     if !on_runs.is_empty() && authors.most_attrs(free_mark) + distinct(&mut on_runs) > MAX_FREE_ATTRS {
@@ -376,6 +398,33 @@ pub(crate) fn map_open(pos: usize, cs: &ChangeSet) -> Option<usize> {
 /// [`check_attr`]), so it cannot meet a real one.
 const TAGGED: &str = "\0tagged";
 
+/// Keeps `kinds` through `cs` as `Editor::apply_change` does: a deleted open
+/// loses its entry and an inserted one starts as a paragraph.
+fn replay_opens(kinds: &mut BlockTree, cs: &ChangeSet) {
+    let mut at = 0usize;
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) => at += n,
+            Section::Replace {
+                insert,
+                ins_len_u16,
+                del_len_u16,
+                ..
+            } => {
+                kinds.rebase_replace(at, *del_len_u16, *ins_len_u16);
+                let mut unit = at;
+                for ch in insert.chars() {
+                    if ch == SENTINEL_OPEN {
+                        kinds.insert(unit, PARAGRAPH);
+                    }
+                    unit += ch.len_utf16();
+                }
+                at += ins_len_u16;
+            }
+        }
+    }
+}
+
 /// Every block `steps` tag ROW or CELL, and that is still one in `doc`,
 /// the text they leave, sits directly in a TABLE or ROW. `kinds` are the
 /// kinds of the doc the steps were built for.
@@ -384,38 +433,13 @@ fn check_parents(doc: &Doc, kinds: &BlockTree, steps: &[Step]) -> Result<(), Ste
     if !steps.iter().any(tags_container) {
         return Ok(());
     }
-    // Replay kinds as `Editor::apply_change` keeps them: a deleted open
-    // loses its entry and an inserted one starts as a paragraph. A tag
-    // rides its block's entry through the later steps, which moves it in
+    // A tag rides its block's entry through the later steps, which moves it in
     // O(log n) per step; a list of tagged positions mapped through every
     // later `Replace` made a batch that builds one big table quadratic.
     let mut kinds = kinds.clone();
     for (i, step) in steps.iter().enumerate() {
         match step {
-            Step::Replace(cs) => {
-                let mut at = 0usize;
-                for s in &cs.sections {
-                    match s {
-                        Section::Retain(n) => at += n,
-                        Section::Replace {
-                            insert,
-                            ins_len_u16,
-                            del_len_u16,
-                            ..
-                        } => {
-                            kinds.rebase_replace(at, *del_len_u16, *ins_len_u16);
-                            let mut unit = at;
-                            for ch in insert.chars() {
-                                if ch == SENTINEL_OPEN {
-                                    kinds.insert(unit, PARAGRAPH);
-                                }
-                                unit += ch.len_utf16();
-                            }
-                            at += ins_len_u16;
-                        }
-                    }
-                }
-            }
+            Step::Replace(cs) => replay_opens(&mut kinds, cs),
             Step::Block { open_pos, kind, .. } => {
                 kinds.set_kind(*open_pos, *kind);
                 let tagged = |a: &crate::block_tree::BlockAttrs| a.contains_key(TAGGED);

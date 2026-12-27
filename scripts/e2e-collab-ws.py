@@ -453,6 +453,42 @@ def a_page_that_closes_takes_its_upload_with_it(ctx, server, _shots):
     assert not bea.errors, bea.errors
 
 
+def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
+    """Each heading that is linked to has an attribute key of its own, and the
+    server limits how many of those one block may have."""
+    doc = f"places{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    n = 200
+    html = "".join(f'<p><a href="#s{i}">to {i}</a></p><h2 id="s{i}">Section {i}</h2><p>words</p>' for i in range(n))
+    ann.page.evaluate("""() => {
+      window.refused = [];
+      const { transport } = wgc.clients.get('c0');
+      const tell = transport.onEvent;
+      transport.onEvent = (e) => {
+        if (e.type === 'rejected') window.refused.push(e.message);
+        tell(e);
+      };
+    }""")
+    ann.js("(c.view.focus(), c.view.setCaret(1))")
+    ann.page.evaluate("""(html) => {
+      const dt = new DataTransfer();
+      dt.setData('text/html', html);
+      wgc.clients.get('c0').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }""", html)
+    named = """(() => {
+      const all = c.editor.blocks(0, c.editor.blockCount());
+      const keys = all.filter((b) => b.kind === 2).flatMap((b) => Object.keys(b.attrs ?? {}).filter((k) => k.startsWith('x-wg-at-')));
+      const links = all.flatMap((b) => b.spans.map((s) => s[3]?.link).filter(Boolean));
+      return links.filter((l) => keys.includes('x-wg-at-' + l.slice(1))).length;
+    })()"""
+    assert ann.js(named) == n, ann.js(named)
+    wait_until(lambda: ben.js(named) == n, "the links and headings at Ben")
+    wait_until(same(server, doc, ann, ben), "both pages in step")
+    assert ann.page.evaluate("window.refused") == []
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
@@ -464,6 +500,7 @@ def main():
     scenarios = [
         (typing_and_reconnects, data),
         (comments_are_shared_and_kept, data),
+        (a_long_pasted_document_keeps_its_links, data),
         (closing_with_unsent_work_asks_first, data),
         (a_page_that_closes_takes_its_upload_with_it, data),
         (an_emptied_server_offers_the_copies, None),

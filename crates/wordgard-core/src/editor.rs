@@ -5015,7 +5015,7 @@ impl Editor {
     /// [`Editor::try_collab_receive`]: a batch already in a log has to apply
     /// again wherever that log is read, whatever the limit is by then.
     pub fn check_attr_counts(&self, steps: &[Step]) -> Result<(), crate::validate::StepError> {
-        crate::validate::check_attr_counts(&self.blocks, &self.authors, steps)
+        crate::validate::check_attr_counts(&self.doc, &self.blocks, &self.authors, steps)
     }
 
     /// [`Editor::collab_receive`] that refuses a malformed remote batch with

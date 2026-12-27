@@ -232,6 +232,13 @@ test('names of blocks that are there already are made new, or dropped', () => {
   assert.notEqual(linkOf(both[0]), '#habc');
 });
 
+test('one heading that a page links to by a hundred ids gets a few names', () => {
+  const ids = Array.from({ length: 100 }, (_, i) => `to-${i}`);
+  const blocks = read(`${ids.map((id) => `<p>see ${id} <a href="#${id}">here</a></p>`).join('')}<h1>${ids.map((id) => `<a id="${id}"></a>`).join('')}Title</h1>`);
+  assert.ok(anchorsOf(blocks.at(-1).attrs).length <= 16);
+  for (const id of ids) assert.equal(leadsTo(blocks, `see ${id} `), 'Title');
+});
+
 test('addresses of headings on GitHub', () => {
   const seen = new Map();
   const slug = (text) => githubSlug(text, seen);
