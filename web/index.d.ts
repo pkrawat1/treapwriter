@@ -494,6 +494,18 @@ export interface VersionHistory {
   save(name?: string): Promise<string | number>;
   /** Shows an earlier version, read-only, in the place of the text. Resolves to whether it could. */
   show(id: string | number): Promise<boolean>;
+  /**
+   * Marks in the version that is shown what changed since the version before it ('before'), or from it to the document
+   * as it is at this moment ('now'). The versions shown after it are compared like that too, until 'none'.
+   */
+  compare(how: 'none' | 'before' | 'now'): Promise<void>;
+  /** To the next change that is marked, or the previous one with -1. */
+  step(by?: 1 | -1): void;
+  /**
+   * Makes the document what the shown version is, as one step to undo, and keeps what it was as a version. Resolves to
+   * whether it did: not in a read-only document, nor in one where edits are suggestions.
+   */
+  restore(): Promise<boolean>;
   /** Back to the document. */
   leave(): void;
   /** The view of the version that is shown. */

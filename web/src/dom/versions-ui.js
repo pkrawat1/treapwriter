@@ -16,11 +16,12 @@ import { fileAuthorName } from './file-authors.js';
 import { describeFormats } from './format-words.js';
 import { atomOf } from './model.js';
 import { pageLocale, t } from './phrases.js';
-import { Pacer, runSliced } from './sliced.js';
+import { Pacer, drain, runSliced } from './sliced.js';
 import { activeBy } from './tree.js';
 import { authorColor } from '../colors.js';
 import { DIFF_KEY } from '../format-attrs.js';
 import { compareDocs } from '../version-diff.js';
+import { applyRestore, planRestore } from '../version-restore.js';
 import { MemoryVersions, VersionError, VersionKeeper, isBlank, openVersion, readVersion, writeVersion } from '../versions.js';
 
 // How often an open panel asks what the others have saved.
@@ -29,6 +30,8 @@ const AGAIN_MS = 30000;
 const ROWS = 200;
 const NOW = 'now';
 const MARKED = `[data-${DIFF_KEY}]`;
+// So often a plan to go back is made again because somebody wrote meanwhile.
+const TRIES = 4;
 const WITH = { none: 'versions.withNone', before: 'versions.withBefore', now: 'versions.withNow' };
 
 const commentsOf = (view) => view._plugins.find((p) => p.comments)?.comments ?? null;
@@ -67,6 +70,23 @@ function listText(names) {
   }
 }
 
+const toText = (json) => (typeof json === 'string' ? json : JSON.stringify(json));
+
+// What `steps` returns, run in slices. `started` gets the handle to cancel it,
+// after which this never settles.
+function sliced(steps, pacer, started = () => {}) {
+  return new Promise((done, fail) => {
+    const caught = (function* () {
+      try {
+        done(yield* steps);
+      } catch (err) {
+        fail(err);
+      }
+    })();
+    started(runSliced(caught, pacer, () => {}));
+  });
+}
+
 export class Versions {
   // `stage` is the element that holds the scroller of the view, and nothing
   // else. `parts(view)` has what is there once for the page, such as the find
@@ -84,6 +104,7 @@ export class Versions {
     this.changes = null; // what is different, while that is marked
     this._asked = 0;
     this._compared = 0;
+    this._edits = 0; // counts the changes of the document, whoever makes them
     this._rows = ROWS;
     this._hooks = [];
     this._times = times;
@@ -110,9 +131,11 @@ export class Versions {
     this.view = view;
     this._hooks = [
       addHook(view, 'onChange', (ev) => {
+        this._edits++;
         if (!ev?.remote) this.keeper.changed(view.authorId(), true);
       }),
       addHook(view, 'applyRemote', (batch, own) => {
+        this._edits++;
         if (own) return;
         for (const b of Symbol.iterator in batch ? batch : [batch]) this.keeper.changed(b.author, false);
       }),
@@ -222,6 +245,7 @@ export class Versions {
     this.title = this._make('div', 'wg-version-title', this.bar);
     this.titleMain = this._make('strong', '', this.title);
     this.titleMore = this._make('span', '', this.title);
+    this.restoreBtn = this._button('wg-version-restore', this.bar, t('versions.restore'), () => this.restore());
     this.nameBtn = this._button('wg-version-name', this.bar, t('versions.name'), () => this._askName(this.version));
     this.listBtn = this._button('wg-version-list', this.bar, t('versions.all'), () => this.open({ focus: true }));
     // It is there from the start, as a region that comes with its first message
@@ -327,6 +351,7 @@ export class Versions {
     if (!may && this.form.isConnected) this._closeForm(false);
     this.saveBtn.hidden = !may || this.form.parentNode === this.el;
     this.nameBtn.hidden = !may || this.form.parentNode === this.bar;
+    this.restoreBtn.hidden = !may;
     this.listBtn.hidden = this.isOpen;
     this.withSelect.value = this.comparing;
     this.steps.hidden = !this.changes?.length;
@@ -681,19 +706,9 @@ export class Versions {
         was = readVersion(content).doc;
         if (version.people.length === 1) goneBy = version.people[0].id;
       }
-      const isAtom = (block) => Boolean(atomOf({ ...block, text: (block.runs ?? []).map((r) => r.text).join('') }, this.shown.atoms));
       const pacer = new Pacer();
-      const { doc, changes, page } = await new Promise((done, fail) => {
-        const steps = compareDocs(was, now, { goneBy, isAtom, pacer });
-        const caught = (function* () {
-          try {
-            return yield* steps;
-          } catch (err) {
-            fail(err);
-            return null;
-          }
-        })();
-        this._comparison = runSliced(caught, pacer, (found) => found && done(found));
+      const { doc, changes, page } = await sliced(compareDocs(was, now, { goneBy, isAtom: this._isAtom(), pacer }), pacer, (run) => {
+        this._comparison = run;
       });
       if (stale()) return;
       if (!changes.length) {
@@ -716,6 +731,69 @@ export class Versions {
   whole() {
     if (this.changes) this.compare('none');
     return this.shown;
+  }
+
+  // --- going back to one
+
+  // Makes the document what the version that shows is, as one step to undo, and
+  // returns whether it did. What is there now is kept as a version. Going back
+  // is no suggestion, so someone who suggests changes is told to edit instead.
+  async restore() {
+    const { view, version, data } = this;
+    if (!this.shown || !this._mayEdit || this._restoring) return false;
+    const cannot = (phrase) => {
+      this.change.textContent = t(phrase);
+      this.say(t(phrase));
+      return false;
+    };
+    if (view.suggesting) return cannot('versions.noSuggestion');
+    const step = view.editor.undoStep();
+    this._restoring = true;
+    this.restoreBtn.disabled = true;
+    try {
+      const store = commentsOf(view)?.store;
+      const opts = { isAtom: this._isAtom(), keeps: (id) => !store || Boolean(store.get(id)) };
+      let plan;
+      let edits;
+      for (let n = 1; edits !== this._edits; n++) {
+        edits = this._edits;
+        // The last time in one go, as nobody can write during that.
+        const pacer = n < TRIES ? new Pacer() : null;
+        const parts = pacer ? (await writeVersion(view.editor.copyOut(), [])).content : `{"v":1,"doc":${toText(view.editor.toJSON())}}`;
+        const steps = planRestore(readVersion(parts).doc.blocks, data.doc.blocks, { ...opts, ...(pacer && { pacer }) });
+        plan = pacer ? await sliced(steps, pacer) : drain(steps);
+        if (view !== this.view || view._destroyed || version.id !== this.version?.id || !this._mayEdit) return false;
+      }
+      if (view.suggesting) return cannot('versions.noSuggestion');
+      if (!plan) return cannot('versions.already');
+      // Of this very moment, so that nothing a peer wrote is left out of it.
+      if (!isBlank(view.editor)) {
+        this.keeper.keep({ kind: 'restore' }).catch(() => {
+          if (view === this.view) this.say(t('versions.noSaveBefore'));
+        });
+      }
+      this.leave();
+      view.command((ctx) => {
+        applyRestore(ctx.editor, plan, ctx.author, ctx.now());
+      }, 'restore');
+      this.say(t('versions.restored'));
+      return true;
+    } catch (err) {
+      console.warn('wordgard: versions:', err);
+      // Half of one version and half of another is worse than either.
+      if (!this.shown && view.editor.undoStep() !== step) view.undo();
+      if (view === this.view) cannot('versions.noRestore');
+      return false;
+    } finally {
+      this._restoring = false;
+      this.restoreBtn.disabled = false;
+    }
+  }
+
+  // Whether a block of a snapshot is drawn as one thing.
+  _isAtom() {
+    const { atoms } = this.shown;
+    return (block) => Boolean(atomOf({ ...block, text: (block.runs ?? []).map((r) => r.text).join('') }, atoms));
   }
 
   // To the next change, or back with -1. From the last one it goes on at the

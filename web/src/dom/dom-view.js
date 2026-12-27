@@ -293,6 +293,11 @@ export class DomView {
     return this._readOnly ? 'view' : this._suggesting ? 'suggest' : 'edit';
   }
 
+  // Whether edits are suggestions, or will be once it is no longer read-only.
+  get suggesting() {
+    return this._suggesting;
+  }
+
   // In 'suggest' mode typing, deleting, Enter, paste and formatting do not
   // change the text for good: they leave suggestions for someone to accept or
   // reject (see suggest.js), and so do table rows, columns and header rows.

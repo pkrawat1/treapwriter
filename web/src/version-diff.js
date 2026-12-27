@@ -764,9 +764,14 @@ export function* compareDocs(was, now, { goneBy = 0, isAtom = () => false, pacer
   };
 }
 
-// For whoever goes through two documents block by block (dom/version-restore.js).
+// The steps of matchNodes for the blocks of two documents.
 export function* matchDocs(was, now, { isAtom = () => false, pacer = NEVER } = {}) {
   const names = new Names(isAtom);
-  const steps = yield* matchNodes(treeOf(was), treeOf(now), names, pacer);
-  return { steps, names };
+  const [a, b] = [treeOf(was), treeOf(now)];
+  // Named in slices here, since nothing below stops while it names.
+  for (const node of [...a, ...b]) {
+    names.key(node);
+    if (pacer.due()) yield;
+  }
+  return { steps: yield* matchNodes(a, b, names, pacer), names };
 }

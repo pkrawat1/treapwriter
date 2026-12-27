@@ -273,6 +273,73 @@ def a_comparison_that_cannot_be_made_is_told_of(ed):
 
 
 @test
+def going_back(ed):
+    written(ed, 'First', 'Second')
+    r = ed.leaf('This page')
+    ed.select(r['start'], r['start'] + 4)
+    ed.press('Mod+b')
+    now = ed.texts()
+    ed.press('Mod+Shift+Alt+h')
+    choose(ed, 'First')
+    ed.page.click('.wg-version-restore')
+    ed.page.wait_for_function("wg.view.leaves[0].text === 'First'")
+    eq([ed.js(SHOWN), ed.js('document.activeElement === wg.view.root')], [None, True])
+    eq(ed.js("document.querySelector('.wg-versions-status').textContent"), 'The document is this version again. Undo takes that back.')
+    ed.page.wait_for_function("wg.ed.ui.versions.keeper.list[0].kind === 'restore'")
+    eq(ed.js("document.querySelectorAll('.wg-dom p strong').length"), 1, 'the format went as well')
+    ed.press('Mod+z')
+    eq(ed.texts(), now)
+    # What it was is there to be looked at, and it is the document again.
+    ed.page.locator('.wg-versions-item', has_text='before going back').click()
+    ed.page.wait_for_function("wg.ed.ui.versions.shown?.leaves[0].text === 'Second now'")
+    ed.page.click('.wg-version-restore')
+    ed.page.wait_for_function("document.querySelector('.wg-version-change').textContent === 'The document is the same as this version'")
+
+
+@test
+def no_going_back_while_suggesting(ed):
+    written(ed, 'First', 'Second')
+    ed.js("wg.view.setMode('suggest'); wg.ed.ui.versions.open()")
+    choose(ed, 'First')
+    ed.page.click('.wg-version-restore')
+    ed.page.wait_for_function("document.querySelector('.wg-version-change').textContent.includes('cannot be suggested')")
+    ed.page.click('.wg-version-back')
+    eq([ed.js('wg.view.mode'), ed.texts()[0]], ['suggest', 'Second now'])
+
+
+@test
+def going_back_while_a_peer_types(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0&versionPause=600000')
+    ui = "wgc.clients.get('alice').versions"
+    p.evaluate(f"{ui}.save('Start')")
+    start = texts(p, 'alice')
+    place(p, 'alice', 'Each ', 4)
+    p.keyboard.type(' and every')
+    place(p, 'bob', 'Move the', 0)
+    p.keyboard.type('Bob: ')
+    wait_converged(p)
+    p.evaluate(f"{ui}.open()")
+    p.locator('[data-client=alice] .wg-versions-item', has_text='Start').click()
+    p.wait_for_function(f'{ui}.shown')
+    # Bob is in the middle of a line that goes back to what it was, and in the
+    # version that is kept there is all he had written by then.
+    place(p, 'bob', 'Bob: ', 5)
+    p.evaluate(f"window.back = {ui}.restore()")
+    p.keyboard.type('typed on')
+    p.evaluate('back')
+    wait_converged(p)
+    after = texts(p, 'alice')
+    eq(after, texts(p, 'bob'))
+    assert any('Move the' in line for line in after) and not any('and every' in line for line in after), after
+    kept = p.evaluate(f"{ui}.keeper.store._all.find((v) => v.kind === 'restore').content")
+    written = ''.join(after) + kept
+    assert 'Bob: ' in kept and all(part in written for part in ('typed', 'on')), written
+    p.keyboard.type('!')
+    wait_converged(p)
+    assert start != texts(p, 'bob')
+
+
+@test
 def a_file_keeps_what_it_replaces(ed):
     ed.open('versionPause=600000')
     wait_versions(ed, 1)

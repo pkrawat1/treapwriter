@@ -854,30 +854,30 @@ export class WgEditor {
       if (atEnd) a = Math.max(0, a - 1);
     } else if (!atEnd) runs.push(line);
     else if (from === total) runs.unshift(line);
-    const state = () => ({ kinds: this.kinds.slice(), lineAttrs: this.lineAttrs.slice(), tables: this.tables.map((t) => [t, { ...t }]) });
-    this.beginUndoGroup();
-    this._pushUndo({ kind: 'table', on: 'undo', state: state() });
-    if (b > a) this.applyEdit(a, b, '', author, timeMs, 0, {});
-    this._putRuns(a, runs, timeMs);
-    this._putState({ kinds, lineAttrs, tables });
-    this._pushUndo({ kind: 'table', on: 'redo', state: state() });
-    this.endUndoGroup();
-    this._clearRedo();
+    this._replaceRuns(a, b, runs, author, timeMs, { kinds, lineAttrs, tables });
   }
 
   putRuns(block, from, to, runs, author, timeMs) {
     const { pos } = this._flatEntries()[block];
-    this.beginUndoGroup();
-    if (to > from) this.applyEdit(pos + from, pos + to, '', author, timeMs, 0, {});
-    this._putRuns(pos + from, runs, timeMs);
-    this.endUndoGroup();
+    this._replaceRuns(pos + from, pos + to, runs, author, timeMs);
   }
 
-  _putRuns(at, runs, timeMs) {
+  // `state` is what the lines are afterwards, by default what they were: an
+  // edit that empties a table for a moment would take it away.
+  _replaceRuns(a, b, runs, author, timeMs, state = null) {
+    const now = () => ({ kinds: this.kinds.slice(), lineAttrs: this.lineAttrs.slice(), tables: this.tables.map((t) => [t, { ...t }]) });
+    const was = now();
+    this.beginUndoGroup();
+    this._pushUndo({ kind: 'table', on: 'undo', state: was });
+    if (b > a) this.applyEdit(a, b, '', author, timeMs, 0, {});
     for (const r of runs) {
-      this.applyEdit(at, at, r.text, r.author, timeMs, r.marks ?? 0, r.attrs ?? {});
-      at += r.text.length;
+      this.applyEdit(a, a, r.text, r.author, timeMs, r.marks ?? 0, r.attrs ?? {});
+      a += r.text.length;
     }
+    this._putState(state ?? was);
+    this._pushUndo({ kind: 'table', on: 'redo', state: now() });
+    this.endUndoGroup();
+    this._clearRedo();
   }
 
   // The kinds, attributes and tables of all lines. A peer's edit since then can
