@@ -454,3 +454,19 @@ fn many_blocks_with_a_key_each_are_taken_at_once() {
     changes.extend((40..80).map(|i| on_one(open, i)));
     assert!(hub.check_attr_counts(&changes).is_err());
 }
+
+/// The page setup is on the first block, whatever that has already, and a
+/// writer whose batch is refused loses what is in it.
+#[test]
+fn a_block_full_of_a_hosts_attributes_still_takes_the_page_setup() {
+    let mut e = Editor::new();
+    e.load("text", 0);
+    let set = |key: String| Step::BlockAttr { open_pos: 0, key, value: Some("v".into()), prev: None };
+    let changes = (0..64).map(|i| set(format!("x-k{i}"))).collect();
+    e.try_collab_receive(Batch { author: 9, changes }, false, &[]).expect("well formed");
+    let keys = wordgard_core::block::attr::OF_DOCUMENT.iter().skip(1);
+    let setup: Vec<Step> = keys.map(|key| set((*key).into())).collect();
+    assert!(e.check_attr_counts(&setup).is_ok());
+    e.try_collab_receive(Batch { author: 9, changes: setup }, false, &[]).expect("well formed");
+    assert!(e.check_attr_counts(&[set("x-one-more".into())]).is_err());
+}
