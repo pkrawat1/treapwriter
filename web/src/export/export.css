@@ -98,8 +98,17 @@
   }
 
   .wg-dom table.wg-table td.wg-cell-selected {
-    background: transparent !important;
-    outline: none !important;
+    box-shadow: none;
+  }
+
+  .wg-dom[aria-readonly='true']:focus-visible,
+  .wg-dom .wg-atom-selected {
+    outline: none;
+  }
+
+  /* The room above a table is for its toolbar. */
+  .wg-dom table.wg-table:not(:first-child) {
+    margin-top: 12px;
   }
 
   .wg-dom h1,
@@ -133,11 +142,44 @@
     object-fit: contain;
   }
 
+  /* A formula cannot be scrolled to its end here. It goes on in a next line
+     instead, though not inside a fraction or a root. */
+  .wg-dom .wg-math {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .wg-dom .wg-math :is(.wg-math-frac, .wg-math-sqrt) {
+    white-space: nowrap;
+  }
+
+  /* All columns share the width of the paper. From so many on, a cell's
+     padding would leave its text no room and push the last ones off it. */
+  .wg-dom table.wg-table:has(> colgroup > col:nth-child(16)) td {
+    padding-inline: 2px;
+  }
+
+  .wg-dom table.wg-table:has(> colgroup > col:nth-child(32)) td {
+    padding-inline: 1px;
+    font-size: 6pt;
+  }
+
   /* A table taller than a page still has to split, so only its rows are
      protected and a repeated header keeps long tables readable. */
   .wg-dom table {
     break-inside: auto;
     page-break-inside: auto;
+  }
+
+  /* A merged cell counts as part of its first row, which would keep all the
+     rows it reaches into on one page. */
+  .wg-dom tr:has(> [rowspan]) {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  .wg-dom tr:has(> [rowspan]) > td:not([rowspan]) {
+    break-inside: avoid;
   }
 
   /* The editor has no thead, whose place a header row takes here, so that it
