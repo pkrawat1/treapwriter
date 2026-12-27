@@ -11,6 +11,7 @@ import { irToDocx } from '../src/export/docx.js';
 import { docxToIR } from '../src/export/docx-import.js';
 import { zipStore, unzipStore } from '../src/export/zip.js';
 import { AtomRegistry } from '../src/dom/atoms.js';
+import { isAtomText } from '../src/dom/find-core.js';
 import { parseImageText, safeImageUrl } from '../src/clipboard-ir.js';
 import { parseHtml } from './html-parse.mjs';
 
@@ -45,6 +46,10 @@ describe('how a break is kept', () => {
     const atoms = new AtomRegistry();
     assert.deepEqual([PAGE_BREAK, RULE, '![a](https://a.example/b.png)'].map((text) => atoms.match({ kind: 0, text, attrs: {}, spans: [] }).type), ['page-break', 'line', 'image']);
   });
+});
+
+test('find and the word count pass over it', () => {
+  assert.deepEqual([PAGE_BREAK, RULE].map(isAtomText), [true, true]);
 });
 
 describe('HTML', () => {

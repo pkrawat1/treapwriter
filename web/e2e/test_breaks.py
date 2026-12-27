@@ -4,6 +4,7 @@ import sys
 
 from harness import test, eq, run, MOD, FIREFOX
 from pdf import page_texts
+from test_collab import open_collab, place, texts as texts_of, wait_converged
 from test_images import drag, middle, text_point
 
 PB = '![Page break](wg:page-break)'
@@ -307,6 +308,46 @@ def on_paper_it_is_a_new_page_and_nothing_else(ed):
     eq(any('Page break' in p for p in pages), False)
     ed.page.emulate_media(media='print')
     eq(ed.js("""[...document.querySelectorAll('.wg-atom-block')].map((p) => Math.round(p.getBoundingClientRect().height) === 0)"""), [True, False, True])
+
+
+@test
+def two_writers_at_the_same_place(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=400')
+    place(p, 'alice', 'Each ', 11)
+    p.keyboard.press(f'{MOD}+Enter')
+    p.keyboard.type('Alice ')
+    place(p, 'bob', 'Each ', 11)
+    p.keyboard.press(f'{MOD}+Enter')
+    place(p, 'bob', 'Each ', 4)
+    p.keyboard.type('Bob')
+    eq(PB in texts_of(p, 'alice') and PB in texts_of(p, 'bob'), True)
+    wait_converged(p)
+    after = texts_of(p, 'alice')
+    eq(after, texts_of(p, 'bob'))
+    eq(after.count(PB), 2)
+    eq([t for t in after if 'wg:' in t and t != PB], [], 'no text ran into one')
+    assert any('EachBob' in t for t in after) and any('Alice ' in t for t in after), after
+    # One strikes it out while the other types behind it.
+    p.evaluate("(src) => { const v = wgc.clients.get('alice').view; const r = v.leaves.find((r) => r.text === src); v.focus(); v.setSelection(r.start, r.start + r.len); }", PB)
+    p.keyboard.press('Delete')
+    p.evaluate("(src) => { const v = wgc.clients.get('bob').view; const r = v.leaves.find((r) => r.text === src); v.focus(); v.setCaret(r.start + r.len); }", PB)
+    p.keyboard.type('behind')
+    wait_converged(p)
+    after = texts_of(p, 'alice')
+    eq(after.count(PB), 1)
+    eq('behind' in after, True, after)
+
+
+@test
+def a_comment_on_one_names_it(ed):
+    doc(ed, ['one', PB, 'two'])
+    ed.page.click('.wg-page-break')
+    ed.js('wg.comments.beginComment()')
+    ed.type('Why here?')
+    ed.press('Mod+Enter')
+    ed.page.wait_for_function("/Why here/.test(document.querySelector('.wg-comments')?.innerText ?? '')")
+    text = ed.js("document.querySelector('.wg-comments').innerText")
+    assert 'Page break' in text and 'wg:' not in text, text
 
 
 if __name__ == '__main__':
