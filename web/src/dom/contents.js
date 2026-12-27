@@ -76,7 +76,9 @@ export class ContentsBlocks {
       el.replaceChildren(note);
       return;
     }
-    el.dir = directionOf(null, list[0].text);
+    // Setting it again has the browser lay out every line again.
+    const dir = directionOf(null, list[0].text);
+    if (el.dir !== dir) el.dir = dir;
     if (!block.list?.length) el.replaceChildren();
     const old = block.list ?? [];
     const top = Math.min(...list.map((h) => h.level));
@@ -86,8 +88,12 @@ export class ContentsBlocks {
     let z = 0;
     while (z < old.length - a && z < list.length - a && same(old[old.length - 1 - z], list[list.length - 1 - z])) z++;
     const lines = [...el.children];
-    for (const line of lines.slice(a, lines.length - z)) line.remove();
-    const fresh = list.slice(a, list.length - z).map((h) => this._line(h, h.level - top));
+    // A line that stays an element saves the browser laying out the others.
+    const changed = lines.slice(a, lines.length - z);
+    const now = list.slice(a, list.length - z);
+    now.slice(0, changed.length).forEach((h, k) => this._say(changed[k], h, h.level - top));
+    for (const line of changed.slice(now.length)) line.remove();
+    const fresh = now.slice(changed.length).map((h) => this._line(h, h.level - top));
     if (fresh.length) {
       const before = lines[lines.length - z] ?? null;
       const some = doc.createDocumentFragment();
@@ -96,25 +102,30 @@ export class ContentsBlocks {
     }
     block.list = list;
     block.top = top;
-    this._tabStop(this.linksIn(el));
+    this._tabStop(el);
   }
 
-  _line({ text }, depth) {
+  _line(h, depth) {
     const { doc } = this.view;
     const line = doc.createElement('span');
     line.className = 'wg-toc-line';
     line.setAttribute('role', 'listitem');
-    line.setAttribute('aria-level', String(depth + 1));
-    line.style.setProperty('--wg-depth', String(depth));
     // Firefox gives no <a> in text that can be edited the focus, and dragging one
     // would take its address where here the block goes.
     const link = doc.createElement('span');
     link.className = 'wg-toc-link';
     link.setAttribute('role', 'link');
+    link.tabIndex = -1;
     link.dir = 'auto';
-    link.textContent = text;
     line.append(link);
+    this._say(line, h, depth);
     return line;
+  }
+
+  _say(line, { text }, depth) {
+    line.setAttribute('aria-level', String(depth + 1));
+    line.style.setProperty('--wg-depth', String(depth));
+    if (line.firstChild.textContent !== text) line.firstChild.textContent = text;
   }
 
   linksIn(el) {
@@ -123,12 +134,15 @@ export class ContentsBlocks {
 
   // With the text locked, Tab gets to the links. In text that can be edited it
   // would stop there each time it comes back to the text.
-  _tabStop(links) {
-    links.forEach((link, k) => (link.tabIndex = k === 0 && this.view.readOnly ? 0 : -1));
+  _tabStop(el) {
+    const first = el.querySelector('.wg-toc-link');
+    const stop = el.querySelector('[tabindex="0"]');
+    if (stop && stop !== first) stop.tabIndex = -1;
+    if (first) first.tabIndex = this.view.readOnly ? 0 : -1;
   }
 
   readOnlyChanged() {
-    for (const el of this.blocks.keys()) this._tabStop(this.linksIn(el));
+    for (const el of this.blocks.keys()) this._tabStop(el);
   }
 
   // Goes to the heading of an entry's link. The document may have changed since
