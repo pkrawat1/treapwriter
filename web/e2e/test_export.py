@@ -314,14 +314,17 @@ def insert_word_file_goes_in_at_the_caret(ed):
 
 
 @test
-def the_footnotes_of_a_word_file_are_at_the_end_of_its_text(ed):
+def the_notes_of_a_word_file_stay_notes_and_go_back_into_one(ed):
     ed.open()
     pick_file(ed, 'Open file', 'notes.docx', fixture('word-footnotes.docx'), DOCX)
-    ed.page.wait_for_function("wg.view.leaves.at(-1).text === '3 Some species.'")
-    texts = ed.texts()
-    eq([texts[0], texts[-6:]], ['Bees dance1 to talk2.', ['The end', '1 See Frisch.', 'Chapter two.', '2 At the back.', '* Mostly.', '3 Some species.']])
-    eq(ed.js("[...document.querySelectorAll('#editor sup')].map((e) => e.textContent).join(' ')"), '1 2 * 3 1 2 * 3')
-    assert 'footnotes and endnotes, now at the end of the text (4)' in ed.page.inner_text('.wg-toast')
+    ed.page.wait_for_function("wg.view.leaves.at(-1).text === 'At the back.'")
+    eq(ed.js("wg.view.leaves.map((r) => [r.el.dataset.noteNumber ?? '', r.el.innerText.replaceAll('\\n', '')].join(' ').trim())"),
+       ['Bees dance1 to talki.', 'Wasps do not*.', 'Ants2', 'The end', '1 See Frisch.', 'Chapter two.', '* Mostly.', '2 Some species.', 'i At the back.'])
+    _, data = download(ed, 'Export as Word')
+    data = zipfile.ZipFile(io.BytesIO(data))
+    parts = {n: data.read(f'word/{n}.xml').decode() for n in ('document', 'footnotes', 'endnotes')}
+    eq([parts['document'].count(f'<w:{k}Reference ') for k in ('footnote', 'endnote')], [3, 1])
+    eq(['Some species.' in parts['footnotes'], 'At the back.' in parts['endnotes'], 'Mostly' in parts['document']], [True, True, False])
 
 
 CARDS = """[...document.querySelectorAll('.wg-comment-card[data-thread]')].map((c) => [

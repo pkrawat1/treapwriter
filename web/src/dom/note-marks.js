@@ -5,6 +5,8 @@ import { insertNote, noteIndexFor } from './note-index.js';
 import { noteOf } from './model.js';
 import { t } from './phrases.js';
 
+let made = 0;
+
 const nameOf = (id, label) => t(isEndnote(id) ? 'note.endnote' : 'note.footnote', label);
 
 // Draws the numbers. They belong to no block's text, so when one changes no
@@ -16,6 +18,7 @@ export class NoteMarks {
     this._drawn = null;
     this._seq = -1;
     this._any = false;
+    this.id = `wg-notes-${++made}`;
     this._unlisten = this.index.listen(() => this.drew());
   }
 
@@ -88,6 +91,55 @@ export class NoteMarks {
       el.removeAttribute('role');
       el.removeAttribute('aria-label');
     }
+  }
+
+  // For paper: each reference is a link to its note, and a note ends in one to
+  // the first place that refers to it. Returns a function that undoes it.
+  mark() {
+    const { view } = this;
+    const refs = [...view.root.getElementsByClassName('wg-noteref')];
+    if (!refs.length) return () => {};
+    const undo = [];
+    // What the links in the text lead to has an id already.
+    const idOf = (el, id) => {
+      if (!el.id) {
+        el.id = `${this.id}-${id}`;
+        undo.push(() => el.removeAttribute('id'));
+      }
+      return el.id;
+    };
+    const link = (to, text) => {
+      const a = view.doc.createElement('a');
+      a.className = 'wg-note-link';
+      a.href = `#${to}`;
+      a.textContent = text;
+      return a;
+    };
+    const notes = new Map();
+    for (const row of view.leaves) {
+      const id = row.el && noteOf(row);
+      if (id) notes.set(id, [...(notes.get(id) ?? []), row]);
+    }
+    const seen = new Set();
+    view.redrawing(() => {
+      for (const el of refs) {
+        const { note } = el.dataset;
+        const rows = notes.get(note);
+        if (!rows) continue;
+        el.replaceChildren(link(idOf(rows[0].el, note), el.textContent));
+        const end = seen.has(note) ? null : rows.findLast((r) => !r.atom)?.el;
+        seen.add(note);
+        if (!end) continue;
+        const back = link(idOf(el, `ref-${note}`), '\u00a0\u21a9\ufe0e');
+        if (end.lastChild?.nodeName === 'BR') end.lastChild.before(back);
+        else end.append(back);
+        undo.push(() => back.remove());
+      }
+    });
+    return () => view.redrawing(() => {
+      for (const el of refs) el.replaceChildren(el.textContent);
+      for (const fn of undo) fn();
+    });
   }
 
   // The rows of note `id`, for something that shows it elsewhere.
