@@ -90,6 +90,25 @@ export function placeBy(el, anchor, { gap = 6, end = false, within = null } = {}
   style.top = `${Math.round(parseFloat(style.top) + top - now.top)}px`;
 }
 
+// What the text from `from` to `to` takes up in the window: from its first line
+// to its last. Null when it is not drawn.
+export function boxOf(view, from, to) {
+  const a = view.posToDom(from);
+  const b = view.posToDom(to);
+  if (!a || !b) return null;
+  const range = view.doc.createRange();
+  try {
+    range.setStart(a.node, a.offset);
+    range.setEnd(b.node, b.offset);
+  } catch {
+    return null;
+  }
+  const rects = range.getClientRects();
+  const last = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+  const first = rects.length ? rects[0] : last;
+  return { left: first.left, right: last.right, top: first.top, bottom: last.bottom };
+}
+
 // Calls `place` whenever something around `el` scrolls or the window changes
 // size, while `el` shows.
 export function keepPlaced(el, place, signal) {

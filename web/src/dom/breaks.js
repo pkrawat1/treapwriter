@@ -1,7 +1,7 @@
-// Page breaks and horizontal lines: the commands, the toolbar menu and the
+// Page breaks, horizontal lines and tables of contents: the commands, the toolbar menu and the
 // line that three hyphens make. How the document keeps them is in
 // clipboard-ir.js.
-import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE } from '../clipboard-ir.js';
+import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE, contentsText } from '../clipboard-ir.js';
 import { pasteIR } from '../clipboard-paste.js';
 import { PARAGRAPH } from './model.js';
 import { t } from './phrases.js';
@@ -13,7 +13,7 @@ const asBlock = (text) => ({ kind: PARAGRAPH, inlines: [{ text, marks: 0 }] });
 const fits = (index, leaf, text) => leaf && (index.cellOf(leaf) === -1 || (text !== PAGE_BREAK && index.model !== 'newline'));
 
 // Whether the block `b` of a copy may go into the block `leaf`.
-export const breakFits = (index, leaf, b) => !breakOf(b) || fits(index, leaf, breakOf(b) === 'line' ? RULE : PAGE_BREAK);
+export const breakFits = (index, leaf, b) => !breakOf(b) || fits(index, leaf, breakOf(b) === 'page-break' ? PAGE_BREAK : RULE);
 
 const canInsert = (view, text) => !view.cells.active && fits(view.index, view.index.leafAt(view.sel.head), text);
 
@@ -51,6 +51,7 @@ function insertBreak(view, text, said) {
 
 export const insertPageBreak = (view) => insertBreak(view, PAGE_BREAK, 'break.pageAdded');
 export const insertLine = (view) => insertBreak(view, RULE, 'break.lineAdded');
+export const insertContents = (view) => insertBreak(view, contentsText(), 'toc.added');
 
 export const breakRules = {
   name: 'break-rules',
@@ -68,15 +69,23 @@ export const breakRules = {
 
 const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5V2h9v3M3.5 11v3h9v-3M1.5 8h2M6.8 8h2.4M12.5 8h2"/></svg>';
 
-export function addBreakItems(toolbar) {
+// `symbols` is the picker of special characters and `outline` the panel, for a
+// page that has them. The outline has no button of its own, since the row is
+// full, and it opens in a locked text too.
+export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) {
+  const puts = (id, label, run, text) => ({ id, label, run, isEnabled: (view) => !view.readOnly && canInsert(view, text) });
   toolbar.addItem({
     id: 'break',
     group: 'break',
-    label: t('break.menu'),
+    label: t(outline ? 'break.menuOutline' : 'break.menu'),
     icon: ICON,
+    whenLocked: Boolean(outline),
     menu: () => [
-      { id: 'page-break', label: t('break.page'), run: insertPageBreak, isEnabled: (view) => canInsert(view, PAGE_BREAK) },
-      { id: 'line', label: t('break.line'), run: insertLine, isEnabled: (view) => canInsert(view, RULE) },
+      puts('page-break', t('break.page'), insertPageBreak, PAGE_BREAK),
+      puts('line', t('break.line'), insertLine, RULE),
+      puts('contents', t('toc.label'), insertContents, contentsText()),
+      ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open(), isEnabled: (view) => !view.readOnly }] : []),
+      ...(outline ? [{ id: 'outline', label: t('outline.label'), run: () => outline.toggle({ focus: true }), isActive: () => outline.isOpen }] : []),
     ],
   });
 }

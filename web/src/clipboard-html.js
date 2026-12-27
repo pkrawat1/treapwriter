@@ -3,12 +3,14 @@
 // CKEditor all read: headings, nested ul/ol, blockquote, pre>code, tables,
 // strong/em/u/s/sub/sup/code, a, and spans only for colour and fonts.
 import {
-  breakOf,
+  blockText, breakOf, contentsLevels,
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, isListKind, isHeadingKind,
   NBSP_ATTR, safeLink, safeImageUrl, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, indentOf, isLineEnd,
 } from './clipboard-ir.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
+import { contentsOf, headingsIn, nested, withIds } from './anchors.js';
+import { t } from './dom/phrases.js';
 import { numberBlocks } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
 
@@ -85,6 +87,9 @@ function openHtml(clean) {
 }
 
 const blockOpenHtml = (attrs) => openHtml(cleanBlockAttrs(attrs, []));
+
+// See withIds in anchors.js.
+const idHtml = ({ id }) => (id ? ` id="${escapeAttr(id)}"` : '');
 
 function runHtml(run, pre, shown) {
   let html = pre ? escapeHtml(run.text).replace(SOFT_BREAK_RE, '\n') : spacedHtml(run.text, shown);
@@ -239,6 +244,7 @@ function itemOpen(block, inRtl) {
   if (inRtl && !/ dir="/.test(style)) style += ' dir="auto"';
   const start = block.attrs?.start;
   if (block.kind === ORDERED && start && blockAttrValid('start', start)) style += ` data-wg-start="${start}"`;
+  style = idHtml(block) + style;
   if (block.kind !== TASK) return `<li${style}>`;
   // An item nobody has ticked has no `checked`, and one unticked again has
   // it false. The paste keeps the two apart.
@@ -291,7 +297,7 @@ function listHtml(blocks, i, numbers) {
 
 function codeHtml(blocks, i) {
   const lang = blocks[i].attrs?.lang;
-  const ownOf = ({ attrs }) => (/^(ltr|rtl)$/.test(attrs?.dir) ? ` dir="${attrs.dir}"` : '') + blockOpenHtml(attrs);
+  const ownOf = ({ id, attrs }) => idHtml({ id }) + (/^(ltr|rtl)$/.test(attrs?.dir) ? ` dir="${attrs.dir}"` : '') + blockOpenHtml(attrs);
   const own = ownOf(blocks[i]);
   const lines = [];
   for (; i < blocks.length && blocks[i].kind === CODE && blocks[i].attrs?.lang === lang && !blocks[i].image && ownOf(blocks[i]) === own; i++) {
@@ -307,7 +313,7 @@ function codeHtml(blocks, i) {
 function quoteHtml(blocks, i) {
   let inner = '';
   for (; i < blocks.length && blocks[i].kind === QUOTE && !blocks[i].image; i++) {
-    inner += `<p${blockStyle(blocks[i].attrs, true, inlineText(blocks[i]))}>${bodyHtml(blocks[i])}</p>`;
+    inner += `<p${idHtml(blocks[i])}${blockStyle(blocks[i].attrs, true, inlineText(blocks[i]))}>${bodyHtml(blocks[i])}</p>`;
   }
   return { html: `<blockquote>${inner}</blockquote>`, next: i };
 }
@@ -359,8 +365,22 @@ function tableHtml(table) {
 const WORD_BREAK = '<!--[if gte mso 9]><br clear="all" style="mso-special-character:line-break;page-break-before:always"><![endif]-->';
 
 function breakHtml(b) {
-  const own = blockOpenHtml(b.attrs) + sugAttrs(b.sug, ['split', 'join']);
+  const own = idHtml(b) + blockOpenHtml(b.attrs) + sugAttrs(b.sug, ['split', 'join']);
+  if (breakOf(b) === 'toc') return blockWrap(b.sug, contentsHtml(b, own));
   return blockWrap(b.sug, breakOf(b) === 'line' ? `<hr${own}>` : `<div style="break-after:page;page-break-after:always"${own}>${WORD_BREAK}</div>`);
+}
+
+// Nested lists of links. The attribute has it read back as what it is.
+function contentsHtml(b, own) {
+  let list = '';
+  let open = 0;
+  for (const { text, id, depth } of nested(b.entries ?? [])) {
+    if (depth >= open) list += '<ul>';
+    else list += '</li></ul>'.repeat(open - depth - 1) + '</li>';
+    open = depth + 1;
+    list += `<li>${id ? `<a href="#${escapeAttr(id)}">${escapeHtml(text)}</a>` : escapeHtml(text)}`;
+  }
+  return `<nav data-wg-toc="${contentsLevels(blockText(b))}" aria-label="${escapeAttr(t('toc.label'))}"${own}>${list}${'</li></ul>'.repeat(open)}</nav>`;
 }
 
 function blocksHtml(blocks) {
@@ -378,7 +398,7 @@ function blocksHtml(blocks) {
       i++;
     } else if (b.image) {
       const img = imageHtml(b.image);
-      if (img) parts.push(`<p${blockStyle(b.attrs, true)}>${blockMark(b)}${blockWrap(b.sug, img)}</p>`);
+      if (img) parts.push(`<p${idHtml(b)}${blockStyle(b.attrs, true)}>${blockMark(b)}${blockWrap(b.sug, img)}</p>`);
       i++;
     } else if (b.kind === TABLE && b.table) {
       parts.push(blockWrap(b.table.sug, tableHtml(b.table)));
@@ -397,7 +417,7 @@ function blocksHtml(blocks) {
       i = r.next;
     } else {
       const tag = isHeadingKind(b.kind) ? `h${b.kind}` : 'p';
-      parts.push(`<${tag}${blockStyle(b.attrs, true, inlineText(b))}>${bodyHtml(b)}</${tag}>`);
+      parts.push(`<${tag}${idHtml(b)}${blockStyle(b.attrs, true, inlineText(b))}>${bodyHtml(b)}</${tag}>`);
       i++;
     }
   }
@@ -405,13 +425,13 @@ function blocksHtml(blocks) {
 }
 
 export function irToHtml(blocks) {
-  return blocksHtml(blocks);
+  return blocksHtml(withIds(blocks));
 }
 
 // What copy puts on the clipboard: the HTML plus the marker that says it
 // came from this editor.
 export function irToClipboardHtml(blocks) {
-  return WG_MARKER + blocksHtml(blocks);
+  return WG_MARKER + blocksHtml(withIds(blocks));
 }
 
 // --- plain text
@@ -435,6 +455,10 @@ export function irToText(blocks) {
     const block = blocks[i];
     if (block.image) {
       lines.push(block.image.alt ? safeAlt(block.image.alt) : '');
+      continue;
+    }
+    if (breakOf(block) === 'toc') {
+      for (const { text, depth } of nested(contentsOf(block, headingsIn(blocks)))) lines.push(`${'  '.repeat(depth)}- ${text}`);
       continue;
     }
     if (breakOf(block)) {

@@ -167,7 +167,8 @@ export class FormatToolbar {
   //   pressedTwice   a second press soon after means something, so the More
   //              menu stays open for it
   //   isActive(view, state)   makes the button a toggle (aria-pressed)
-  //   isEnabled(view, state)  a read-only view disables the button anyway
+  //   isEnabled(view, state)  a read-only view disables the button anyway,
+  //              unless the item has `whenLocked`
   //   menu       instead of run: the choices the button opens, as an array
   //              of { id, label, icon, run, isActive, isEnabled } or a
   //              function (view) => array, called each time it opens
@@ -214,7 +215,7 @@ export class FormatToolbar {
 
   // `fill(el)` draws what the button opens, for a button that opens
   // something.
-  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled, pressedTwice }, fill) {
+  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled, pressedTwice, whenLocked = false }, fill) {
     if (this.buttons[id]) throw new Error(`The toolbar already has an item "${id}"`);
     const btn = this.doc.createElement('button');
     btn.type = 'button';
@@ -224,7 +225,7 @@ export class FormatToolbar {
     btn.setAttribute('aria-label', label);
     btn.title = title;
     if (isActive) btn.setAttribute('aria-pressed', 'false');
-    const item = { id, btn, el: btn, isActive, isEnabled };
+    const item = { id, btn, el: btn, isActive, isEnabled, whenLocked };
     const popup = fill ? this._popup(item, label, fill) : null;
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', (e) => {
@@ -630,17 +631,19 @@ export class FormatToolbar {
     if (!view) return;
     const st = this._state();
     const locked = view.readOnly;
-    if (locked && !this.more.menu.hidden) this._toggleMore(false);
-    else if (locked) this._closePalette();
-    for (const { btn, isActive, isEnabled } of this.items) {
+    const some = this.items.some((item) => item.whenLocked);
+    if (locked && !some && !this.more.menu.hidden) this._toggleMore(false);
+    else if (locked && !this.items.some((item) => item.whenLocked && item.btn === this.openPalette?.btn)) this._closePalette();
+    for (const { btn, isActive, isEnabled, whenLocked } of this.items) {
       if (isActive) {
         const on = Boolean(isActive(view, st));
         btn.setAttribute('aria-pressed', String(on));
         btn.classList.toggle('active', on);
       }
-      btn.disabled = locked || (isEnabled ? !isEnabled(view, st) : false);
+      btn.disabled = (locked && !whenLocked) || (isEnabled ? !isEnabled(view, st) : false);
     }
-    for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect, this.more.btn]) c.disabled = locked;
+    for (const c of [this.styleSelect, this.fontSelect, this.sizeSelect]) c.disabled = locked;
+    this.more.btn.disabled = locked && !some;
     if (this._active() !== this.styleSelect) {
       const v = String(st.kind);
       if (st.mixed.has('kind')) this.styleSelect.selectedIndex = -1;

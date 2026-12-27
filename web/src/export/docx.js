@@ -11,8 +11,10 @@ import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
-  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText, breakIn, breakOf,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText, breakIn, breakOf, contentsLevels,
 } from '../clipboard-ir.js';
+import { placeIn } from '../anchors.js';
+import { t } from '../dom/phrases.js';
 import { zipStore } from './zip.js';
 import { latexToOmml } from './docx-math.js';
 import { blockChanges, formerBlock, formerText, textChanges } from '../dom/format-changes.js';
@@ -20,6 +22,7 @@ import { commentIds } from '../dom/comments-core.js';
 import { findMoves } from './docx-moves.js';
 import { CommentWriter, COMMENT_PARTS, COMMENT_STYLES, onTheClock, utc } from './docx-comments.js';
 import { directedRuns } from './docx-rtl.js';
+import { Places, tocControl } from './docx-places.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
 import { CARRIED, PACKAGES } from './docx-carry.js';
 import { documentTitle } from './html.js';
@@ -159,6 +162,7 @@ class Package {
     this.page = pageWriter(opts.page);
     this.lists = this.page?.lists?.count ?? 0;
     this.moves = new Map();
+    this.places = null;
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
@@ -176,8 +180,16 @@ class Package {
     return `Code${this.codeLangs.indexOf(lang) + 1}`;
   }
 
+  // Where a link in the text goes, `#<bookmark>` for a place in this file, or
+  // null for none.
+  hrefOf(link) {
+    const place = placeIn(link);
+    const bookmark = place && this.places.bookmark(place);
+    return place ? bookmark && `#${bookmark}` : safeLink(link);
+  }
+
   link(href) {
-    return this.rel('hyperlink', href, true);
+    return this.rel('hyperlink', href, !href.startsWith('#'));
   }
 
   image(src) {
@@ -409,6 +421,31 @@ function breakXml({ inlines, sug }, pkg) {
   return marked === '<w:r/>' ? '' : marked;
 }
 
+// A table of contents as the field that Word updates it by, with what it lists
+// now: an array of paragraphs. The page numbers come when Word updates it,
+// since nothing here knows them. \u takes in paragraphs that have a level
+// without being headings.
+function contentsXml(b, pkg) {
+  pkg.usesContents = true;
+  const { ins, del } = b.sug ?? {};
+  const own = { ...(ins && { ins }), ...(del && { del }) };
+  const tracked = (xml) => wholeXml([{ attrs: own }], xml, pkg);
+  const field = (type) => tracked(`<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`);
+  const instr = del ? 'w:delInstrText' : 'w:instrText';
+  const code = ` TOC \\o "1-${contentsLevels(blockText(b))}" \\h \\z \\u `;
+  const words = (text, link) => directedRuns([{ text, marks: 0, attrs: own }], directionOf(null, text) === 'rtl')
+    .map((run) => runsXml(run, runProps(run, link), pkg)).join('');
+  const entries = pkg.places.entries(b);
+  const lines = entries.length
+    ? entries.map(({ level, text, id }) => [level, text, `<w:hyperlink w:anchor="${id}" w:history="1">${words(text, true)}</w:hyperlink>`])
+    : [[1, '', words(t('toc.empty'), false)]];
+  return lines.map(([level, text, xml], i) => paraXml({ style: `TOC${level}`, attrs: null, text }, [
+    i === 0 ? `${field('begin')}${tracked(`<w:r><${instr} xml:space="preserve">${code}</${instr}></w:r>`)}${field('separate')}` : '',
+    xml,
+    i === lines.length - 1 ? field('end') : '',
+  ].join('')));
+}
+
 // The tracked change `tag` for the suggestion `value`, or ''.
 function change(pkg, tag, value) {
   const rev = value ? revision(pkg, value) : null;
@@ -453,18 +490,19 @@ function inlinesXml(blockInlines, rtl, pkg) {
   let out = '';
   let i = 0;
   while (i < inlines.length) {
-    const href = safeLink(inlines[i].attrs?.link);
+    const href = pkg.hrefOf(inlines[i].attrs?.link);
     if (!href) {
       out += runsXml(inlines[i], trackedProps(inlines[i], false, pkg), pkg);
       i++;
       continue;
     }
     let inner = '';
-    while (i < inlines.length && safeLink(inlines[i].attrs?.link) === href) {
+    while (i < inlines.length && pkg.hrefOf(inlines[i].attrs?.link) === href) {
       const run = inlines[i++];
       inner += runsXml(run, trackedProps(run, true, pkg), pkg);
     }
-    out += `<w:hyperlink r:id="${pkg.link(href)}" w:history="1">${inner}</w:hyperlink>`;
+    const to = href.startsWith('#') ? `w:anchor="${href.slice(1)}"` : `r:id="${pkg.link(href)}"`;
+    out += `<w:hyperlink ${to} w:history="1">${inner}</w:hyperlink>`;
   }
   return out;
 }
@@ -570,7 +608,7 @@ function drawingXml(pkg, image, maxPx) {
   const cy = Math.max(1, Math.round(h)) * PX_TO_EMU;
   const id = ++pkg.drawingId;
   const alt = xmlEscape(safeAlt(image.alt));
-  const href = safeLink(image.link);
+  const href = pkg.hrefOf(image.link);
   return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>`
     + `<wp:docPr id="${id}" name="Picture ${id}" descr="${alt}">${href ? `<a:hlinkClick r:id="${pkg.link(href)}"/>` : ''}</wp:docPr>`
     + '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>'
@@ -823,6 +861,20 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
     }
     let out = '';
     const text = b.inlines?.map((r) => r.text).join('') ?? '';
+    if (!b.table && breakOf(b) === 'toc') {
+      border = 0;
+      ordered.end();
+      wasOrdered.end();
+      const mark = ['ins', 'del'].map((op) => change(pkg, op, marks[i][op])).join('');
+      const paras = contentsXml(b, pkg);
+      paras[0] = pkg.places.mark(b, paras[0], () => pkg.revisions++);
+      const xml = paras.map((p) => (mark ? withParaMark(p, mark) : p));
+      xml.push(ended(i, xml.pop()));
+      // Word wants a paragraph behind it.
+      const next = blocks[i + 1];
+      done.push(next && !next.table && !starts.has(i + 1) ? tocControl(xml.join('')) : xml.join(''));
+      continue;
+    }
     const changes = changesOf[i];
     const ofList = isListKind(b.kind) && !b.image;
     const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
@@ -860,7 +912,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       continue;
     }
     const { ins, del } = b.sug ?? {};
-    let para = out;
+    let para = pkg.places.mark(b, out, () => pkg.revisions++);
     if (b.image) {
       for (const [op, value] of [['del', del], ['ins', ins]]) {
         const rev = value ? revision(pkg, value) : null;
@@ -915,7 +967,7 @@ function numberingXml({ orderedStarts, lists, page }) {
 
 // With a `page`, the document's defaults are those its headers and footers were
 // written for, and Normal has ours, so the text looks the same.
-function stylesXml(codeLangs, page = null) {
+function stylesXml(codeLangs, page = null, contents = false) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
@@ -936,6 +988,7 @@ function stylesXml(codeLangs, page = null) {
     x += `<w:style w:type="paragraph" w:customStyle="1" w:styleId="Code${i + 1}"><w:name w:val="Code (${xmlEscape(lang)})"/><w:basedOn w:val="Code"/><w:qFormat/></w:style>`;
   });
   x += para(AFTER_TABLE, 'After Table', '', '');
+  for (let n = 1; contents && n <= 6; n++) x += para(`TOC${n}`, `toc ${n}`, `<w:spacing w:after="60"/>${n > 1 ? `<w:ind w:left="${(n - 1) * 220}"/>` : ''}`, '', '<w:uiPriority w:val="39"/>');
   x += para('ListParagraph', 'List Paragraph', '<w:spacing w:after="40"/><w:ind w:left="720"/>', '');
   x += '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>';
   x += `<w:style w:type="character" w:customStyle="1" w:styleId="${INLINE_CODE}"><w:name w:val="Inline Code"/><w:basedOn w:val="DefaultParagraphFont"/><w:qFormat/></w:style>`;
@@ -1049,6 +1102,7 @@ export function irToDocx(blocks, opts = {}) {
   const title = opts.title ?? documentTitle(blocks);
   const sections = sectionStarts(blocks, pkg.page);
   pkg.moves = findMoves(blocks);
+  pkg.places = new Places(blocks);
   const body = closeMoves(pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS, sections) || '<w:p/>'), pkg);
   const section = pkg.page?.xml(sections.at(-1)[1], pageRel(pkg));
   if (pkg.page?.theme) pkg.rel('theme', 'theme/theme1.xml');
@@ -1062,7 +1116,7 @@ export function irToDocx(blocks, opts = {}) {
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
     { name: 'word/document.xml', data: documentXml(body, section) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
-    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page) },
+    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page, pkg.usesContents) },
     { name: 'word/numbering.xml', data: numberingXml(pkg) },
     // Without the mode of Word 2013 and later, Word opens the file in one that
     // is for older versions, where a comment cannot be resolved.

@@ -169,7 +169,7 @@ def read_only_disables_the_toolbar(ed):
     ed.caret('Name', 1)
     ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
     ed.js('wg.view.setReadOnly(true)')
-    eq(ed.js("[...document.querySelectorAll('#format-toolbar .wg-tb-group button, #format-toolbar select')].filter((b) => !b.disabled && !b.closest('.wg-tb-palette')).length"), 0)
+    eq(ed.js("[...document.querySelectorAll('#format-toolbar .wg-tb-group button, #format-toolbar select')].filter((b) => !b.disabled && !b.closest('.wg-tb-palette')).map((b) => b.dataset.cmd)"), ['break'], 'the way to the outline')
     eq(ed.js("['undo-btn', 'redo-btn', 'table-btn', 'comment-btn'].map((id) => document.getElementById(id).disabled)"), [True] * 4)
     assert ed.page.is_hidden('.wg-table-toolbar')
     ed.js('wg.view.setReadOnly(false)')

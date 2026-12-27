@@ -107,12 +107,19 @@ export const PHRASES = {
   'link.label': 'Link',
   'link.text': 'Text',
   'link.textLabel': 'Text to display',
-  'link.url': 'Paste or type a link',
-  'link.urlLabel': 'Link address',
+  'link.url': 'Paste a link or find a heading',
+  'link.urlLabel': 'Link address or heading',
   'link.apply': 'Apply',
   'link.edit': 'Edit',
   'link.remove': 'Remove',
   'link.wordsGone': 'The text you were linking is gone.',
+  'link.headings': 'Headings',
+  'link.heading': '{0}, level {1}',
+  'link.foundOne': '1 heading',
+  'link.found': '{0} headings',
+  'place.at': 'Went to \u201c{0}\u201d',
+  'place.there': 'Went to the place of the link',
+  'place.gone': 'The heading this link leads to is gone.',
 
   'image.insert': 'Insert image',
   'image.label': 'Image',
@@ -149,11 +156,331 @@ export const PHRASES = {
   'case.lower': 'lowercase',
   'case.upper': 'UPPERCASE',
   'case.title': 'Capitalise Each Word',
-  'break.menu': 'Insert break or line',
+  'break.menu': 'Insert',
+  'break.menuOutline': 'Insert and outline',
   'break.page': 'Page break',
   'break.line': 'Horizontal line',
   'break.pageAdded': 'Page break added',
   'break.lineAdded': 'Horizontal line added',
+  'toc.label': 'Table of contents',
+  'toc.added': 'Table of contents added',
+  'toc.empty': 'The headings of the document will be listed here.',
+  'symbols.label': 'Special characters',
+  'symbols.menu': 'Special character\u2026',
+  'symbols.search': 'Search by name',
+  'symbols.recent': 'Used lately',
+  'symbols.none': 'No character has that name.',
+  'symbols.found': '{0} characters',
+  'symbols.foundOne': '1 character',
+  'symbols.punctuation': 'Punctuation',
+  'symbols.currency': 'Currency',
+  'symbols.maths': 'Mathematics',
+  'symbols.arrows': 'Arrows',
+  'symbols.greek': 'Greek',
+  'symbols.latin': 'Accented Latin letters',
+  // What each group offers: the code of a character and its names.
+  'symbols.punctuationNames': `
+    2013 en dash
+    2014 em dash
+    2026 ellipsis
+    201C left double quotation mark
+    201D right double quotation mark
+    201E low double quotation mark
+    2018 left single quotation mark
+    2019 right single quotation mark, apostrophe
+    201A low single quotation mark
+    AB left angle quotation mark, guillemet
+    BB right angle quotation mark, guillemet
+    2039 left single angle quotation mark
+    203A right single angle quotation mark
+    BF inverted question mark
+    A1 inverted exclamation mark
+    2022 bullet
+    B7 middle dot
+    A7 section sign
+    B6 paragraph sign, pilcrow
+    2020 dagger
+    2021 double dagger
+    2032 prime, minutes, feet
+    2033 double prime, seconds, inches
+    A9 copyright sign
+    AE registered sign
+    2122 trade mark sign
+    2116 numero sign
+    AA feminine ordinal
+    BA masculine ordinal
+    2713 check mark
+    2717 cross mark
+    2605 star
+    2011 non-breaking hyphen
+    A0 non-breaking space`,
+  'symbols.currencyNames': `
+    20AC euro sign
+    A3 pound sign
+    A5 yen sign, yuan sign
+    24 dollar sign
+    A2 cent sign
+    20B9 Indian rupee sign
+    20A9 won sign
+    20BD rouble sign
+    20BA Turkish lira sign
+    20AA new shekel sign
+    20AB dong sign
+    20A6 naira sign
+    20B1 peso sign
+    20B4 hryvnia sign
+    20BF bitcoin sign
+    192 florin sign, guilder
+    A4 currency sign`,
+  'symbols.mathsNames': `
+    B1 plus or minus sign
+    D7 multiplication sign, times
+    F7 division sign
+    2212 minus sign
+    B0 degree sign
+    2260 not equal to
+    2248 almost equal to, approximately
+    2261 identical to
+    2264 less than or equal to
+    2265 greater than or equal to
+    221E infinity
+    221A square root
+    2211 sum
+    220F product
+    222B integral
+    2202 partial differential
+    2206 increment, delta
+    2207 nabla
+    BC one quarter, fraction
+    BD one half, fraction
+    BE three quarters, fraction
+    2153 one third, fraction
+    2154 two thirds, fraction
+    B9 superscript one
+    B2 superscript two, squared
+    B3 superscript three, cubed
+    2030 per mille sign
+    2208 element of
+    2209 not an element of
+    2282 subset of
+    2286 subset of or equal to
+    222A union
+    2229 intersection
+    2205 empty set
+    2200 for all
+    2203 there exists
+    AC not sign
+    2227 logical and
+    2228 logical or
+    2234 therefore
+    2220 angle
+    22A5 perpendicular
+    221D proportional to
+    B5 micro sign`,
+  'symbols.arrowsNames': `
+    2190 left arrow
+    2192 right arrow
+    2191 up arrow
+    2193 down arrow
+    2194 left right arrow
+    2195 up down arrow
+    2196 up left arrow
+    2197 up right arrow
+    2198 down right arrow
+    2199 down left arrow
+    21D0 left double arrow
+    21D2 right double arrow, implies
+    21D4 left right double arrow, if and only if
+    21A9 left arrow with hook, return
+    21AA right arrow with hook
+    21B5 down arrow with corner, enter
+    25B2 up triangle
+    25BC down triangle
+    25C0 left triangle
+    25B6 right triangle`,
+  'symbols.greekNames': `
+    3B1 alpha
+    3B2 beta
+    3B3 gamma
+    3B4 delta
+    3B5 epsilon
+    3B6 zeta
+    3B7 eta
+    3B8 theta
+    3B9 iota
+    3BA kappa
+    3BB lambda
+    3BC mu
+    3BD nu
+    3BE xi
+    3BF omicron
+    3C0 pi
+    3C1 rho
+    3C3 sigma
+    3C2 final sigma
+    3C4 tau
+    3C5 upsilon
+    3C6 phi
+    3C7 chi
+    3C8 psi
+    3C9 omega
+    391 capital alpha
+    392 capital beta
+    393 capital gamma
+    394 capital delta
+    395 capital epsilon
+    396 capital zeta
+    397 capital eta
+    398 capital theta
+    399 capital iota
+    39A capital kappa
+    39B capital lambda
+    39C capital mu
+    39D capital nu
+    39E capital xi
+    39F capital omicron
+    3A0 capital pi
+    3A1 capital rho
+    3A3 capital sigma
+    3A4 capital tau
+    3A5 capital upsilon
+    3A6 capital phi
+    3A7 capital chi
+    3A8 capital psi
+    3A9 capital omega`,
+  'symbols.latinNames': `
+    E1 a with acute
+    C1 capital A with acute
+    E0 a with grave
+    C0 capital A with grave
+    E2 a with circumflex
+    C2 capital A with circumflex
+    E4 a with diaeresis
+    C4 capital A with diaeresis
+    E3 a with tilde
+    C3 capital A with tilde
+    E5 a with ring above
+    C5 capital A with ring above
+    101 a with macron
+    100 capital A with macron
+    105 a with ogonek
+    104 capital A with ogonek
+    103 a with breve
+    102 capital A with breve
+    E6 ae ligature
+    C6 capital ae ligature
+    E7 c with cedilla
+    C7 capital C with cedilla
+    107 c with acute
+    106 capital C with acute
+    10D c with caron
+    10C capital C with caron
+    10F d with caron
+    10E capital D with caron
+    111 d with stroke
+    110 capital D with stroke
+    F0 eth
+    D0 capital eth
+    E9 e with acute
+    C9 capital E with acute
+    E8 e with grave
+    C8 capital E with grave
+    EA e with circumflex
+    CA capital E with circumflex
+    EB e with diaeresis
+    CB capital E with diaeresis
+    113 e with macron
+    112 capital E with macron
+    119 e with ogonek
+    118 capital E with ogonek
+    11B e with caron
+    11A capital E with caron
+    11F g with breve
+    11E capital G with breve
+    ED i with acute
+    CD capital I with acute
+    EC i with grave
+    CC capital I with grave
+    EE i with circumflex
+    CE capital I with circumflex
+    EF i with diaeresis
+    CF capital I with diaeresis
+    12B i with macron
+    12A capital I with macron
+    131 dotless i
+    142 l with stroke
+    141 capital L with stroke
+    144 n with acute
+    143 capital N with acute
+    F1 n with tilde
+    D1 capital N with tilde
+    148 n with caron
+    147 capital N with caron
+    F3 o with acute
+    D3 capital O with acute
+    F2 o with grave
+    D2 capital O with grave
+    F4 o with circumflex
+    D4 capital O with circumflex
+    F6 o with diaeresis
+    D6 capital O with diaeresis
+    F5 o with tilde
+    D5 capital O with tilde
+    F8 o with stroke
+    D8 capital O with stroke
+    151 o with double acute
+    150 capital O with double acute
+    14D o with macron
+    14C capital O with macron
+    153 oe ligature
+    152 capital oe ligature
+    159 r with caron
+    158 capital R with caron
+    15B s with acute
+    15A capital S with acute
+    161 s with caron
+    160 capital S with caron
+    15F s with cedilla
+    15E capital S with cedilla
+    219 s with comma below
+    218 capital S with comma below
+    DF sharp s, eszett
+    165 t with caron
+    164 capital T with caron
+    21B t with comma below
+    21A capital T with comma below
+    FE thorn
+    DE capital thorn
+    FA u with acute
+    DA capital U with acute
+    F9 u with grave
+    D9 capital U with grave
+    FB u with circumflex
+    DB capital U with circumflex
+    FC u with diaeresis
+    DC capital U with diaeresis
+    16F u with ring above
+    16E capital U with ring above
+    171 u with double acute
+    170 capital U with double acute
+    16B u with macron
+    16A capital U with macron
+    FD y with acute
+    DD capital Y with acute
+    FF y with diaeresis
+    178 capital Y with diaeresis
+    17A z with acute
+    179 capital Z with acute
+    17E z with caron
+    17D capital Z with caron
+    17C z with dot above
+    17B capital Z with dot above
+    130 capital I with dot above`,
+
+  'outline.label': 'Outline',
+  'outline.close': 'Close outline',
+  'outline.empty': 'The document has no headings yet.',
+  'toc.reading': 'Looking for headings\u2026',
 
   'table.label': 'Table',
   'table.rowAbove': 'Insert row above',
@@ -259,11 +586,13 @@ export const PHRASES = {
   'suggest.addFormula': 'Add formula',
   'suggest.addPageBreak': 'Add page break',
   'suggest.addLine': 'Add horizontal line',
+  'suggest.addContents': 'Add table of contents',
   'suggest.removeTable': 'Remove table',
   'suggest.removeImage': 'Remove image',
   'suggest.removeFormula': 'Remove formula',
   'suggest.removePageBreak': 'Remove page break',
   'suggest.removeLine': 'Remove horizontal line',
+  'suggest.removeContents': 'Remove table of contents',
   'suggest.addRow': 'Add row',
   'suggest.addRows': 'Add {0} rows',
   'suggest.removeRow': 'Remove row',

@@ -11,10 +11,11 @@
 // Tracked changes come in as suggestions (dom/suggest.js). Those to some rows
 // of a table, or to a format that is left behind, have no counterpart: they
 // are accepted and counted.
+import { eachBlock, settlePlaces } from '../anchors.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
-  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline, contentsText,
   parseImageText, blockText, indentOf, breakOf, PAGE_BREAK, RULE,
 } from '../clipboard-ir.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from '../table-limits.js';
@@ -264,7 +265,8 @@ class Styles {
     for (const s of chain) {
       const own = s.attrs.styleId;
       const name = valOf(s, 'name') ?? own;
-      info.kind = kindOfStyle(name) ?? info.kind;
+      // Based on a heading, and not one of the text.
+      info.kind = /^toc heading$/i.test(name) ? null : kindOfStyle(name) ?? info.kind;
       // Each level of these lists is a list of its own, at its first level.
       const inner = /^list (?:bullet|number) ([2-5])$/i.exec(name);
       if (inner) info.listLevel = Number(inner[1]) - 1;
@@ -438,6 +440,8 @@ class Importer {
     this.formulas = new WeakSet();
     this.fields = [];
     this.paired = pairFields(doc, new Set());
+    // The bookmarks since the last block, which are at the next one.
+    this.places = [];
     this.textWidth = this._textWidth(doc);
     this.authorId = authorId;
     this.now = Date.now();
@@ -557,6 +561,7 @@ class Importer {
   // A mark between other content: where a move or the range of a comment
   // starts or ends.
   _mark(el) {
+    if (el.name === 'bookmarkStart' && el.attrs.name) this.places.push(el.attrs.name);
     const m = /^(comment|move(?:From|To))Range(Start|End)$/.exec(el.name);
     if (!m) return;
     const starts = m[2] === 'Start';
@@ -872,7 +877,10 @@ class Importer {
       display: isText && (look.para.numId ?? '0') === '0' && onlyEquations(p),
     };
     this.capped = false;
+    const listed = this._inContents();
     this._inline(p, at);
+    // An entry of a table of contents, which lists the headings by itself.
+    if (listed && at.parts.length === 1 && !hasText(at.parts[0].inlines ?? [])) return;
     at.parts = this._changedPictures(at.parts);
     if (this.own && styleId === AFTER_TABLE && at.parts.length === 1 && !at.parts[0].inlines.length) return;
     // A paragraph that is hidden with its mark takes no line in Word either.
@@ -961,6 +969,7 @@ class Importer {
       this._put(block, flow);
       made.push(block);
     }
+    this._atPlaces(made);
     this._paragraphMark(child(pPr, 'rPr'), made, flow, stays);
     // An empty line that only a picture or an equation went into was there
     // before it. As when one is put in here, the line stays below, suggested
@@ -974,6 +983,15 @@ class Importer {
     }
     // What is suggested about the next break is about that of this paragraph.
     if (!flow.next) this._textBoxes(flow);
+  }
+
+  // The bookmarks that were just read are at the first of `blocks`, but for a page
+  // break: what comes behind it is where Word goes.
+  _atPlaces(blocks) {
+    const block = blocks.find((b) => breakOf(b) !== 'page-break') ?? blocks[0];
+    if (!block || !this.places.length) return;
+    block.places = [...(block.places ?? []), ...this.places];
+    this.places = [];
   }
 
   // `parts` with a picture that was struck for the same one with another size,
@@ -1365,9 +1383,14 @@ class Importer {
       if (el.name === 'r') this._run(el, at);
       else if (el.name === 'hyperlink') this._inline(el, { ...at, link: this._linkOf(el) ?? at.link });
       else if (el.name === 'fldSimple') {
+        const levels = contentsField(el.attrs.instr ?? '');
+        if (levels) {
+          this._contents(levels, at);
+          continue;
+        }
         const link = fieldLink(el.attrs.instr ?? '');
         if (!link) this.skip('fields');
-        this._inline(el, { ...at, link: safeLink(link) ?? at.link });
+        this._inline(el, { ...at, link: safeLink(link, true) ?? at.link });
       } else if (el.name === 'sdt') this._inline(child(el, 'sdtContent') ?? { kids: [] }, at);
       else if (el.name === 'AlternateContent') this._inline(choiceOf(el), at);
       else if (el.name === 'oMath') this._equation(el, at);
@@ -1387,7 +1410,8 @@ class Importer {
 
   _linkOf(el) {
     const rel = this.rels.get(el.attrs.id);
-    if (!rel?.external) return null;
+    if (!rel) return el.attrs.anchor ? safeLink(`#${el.attrs.anchor}`, true) : null;
+    if (!rel.external) return rel.type === 'hyperlink' ? safeLink(/#.*$/.exec(rel.target)?.[0], true) : null;
     // A fragment beside a relationship is the place on that page.
     const anchor = el.attrs.anchor && !rel.target.includes('#') ? `#${el.attrs.anchor}` : '';
     return safeLink(rel.target + anchor);
@@ -1450,7 +1474,7 @@ class Importer {
           break;
         }
         case 'fldChar':
-          this._field(el, say);
+          this._field(el, say, at);
           break;
         case 'footnoteReference':
         case 'endnoteReference':
@@ -1550,7 +1574,7 @@ class Importer {
 
   // A complex field is a begin mark, its code, a separator, the text it last
   // showed and an end mark. The text stays, as it is what the reader saw.
-  _field(el, say) {
+  _field(el, say, at) {
     const type = el.attrs.fldCharType;
     if (type !== 'separate' && !this.paired.has(el)) return;
     if (type === 'begin') this.fields.push({ code: '', shown: false, link: null, answer: formAnswer(child(el, 'ffData')) });
@@ -1558,17 +1582,29 @@ class Importer {
     if (!field) return;
     if (type === 'separate') {
       field.shown = true;
-      field.link = safeLink(fieldLink(field.code));
+      field.contents = contentsField(field.code);
+      if (field.contents) this._contents(field.contents, at);
+      else field.link = safeLink(fieldLink(field.code) ?? crossReference(field.code), true);
     } else if (type === 'end') {
       this.fields.pop();
       if (field.answer) say(field.answer);
       // Index and contents entries are marks that show nothing.
-      if (!fieldLink(field.code) && !/^\s*(XE|TC|TA|RD)\b/i.test(field.code)) this.skip('fields');
+      if (!field.contents && !this._inContents() && !fieldLink(field.code) && !/^\s*(XE|TC|TA|RD)\b/i.test(field.code)) this.skip('fields');
     }
   }
 
   _inFieldCode() {
-    return this.fields.some((f) => !f.shown);
+    return this.fields.some((f) => !f.shown || f.contents);
+  }
+
+  _inContents() {
+    return this.fields.some((f) => f.contents);
+  }
+
+  _contents(levels, at) {
+    if (this._inFieldCode() && !this.fields.at(-1).contents) return;
+    at.parts.push({ source: contentsText(levels), sug: at.sug, comment: this._commentsHere() });
+    if (!at.sug) this.change.clear();
   }
 
   _text(text, at, props) {
@@ -1834,8 +1870,27 @@ function formAnswer(form) {
   return children(list, 'listEntry')[Number(valOf(list, 'result') ?? valOf(list, 'default') ?? 0)]?.attrs.val ?? '';
 }
 
-// The address in the code of a link, '#' for a place in the document itself and
-// null for another field.
+// How many levels the table of contents with this code lists, or 0 for another
+// field and for one that lists something else than the headings of the whole
+// document, whose entries stay as text.
+function contentsField(code) {
+  if (!/^\s*TOC\b/i.test(code) || /\\[abcfl](?![a-z])/i.test(code)) return 0;
+  const levels = /\\o\s*(?:"\s*(\d)\s*-\s*(\d)\s*")?/i.exec(code);
+  if (levels) return !levels[2] ? 6 : levels[1] === '1' ? Math.min(H6, Number(levels[2])) : 0;
+  // What Google Docs writes: the styles by name.
+  const named = [...code.matchAll(/heading (\d)[,;](\d)/gi)].map((m) => Number(m[2]));
+  if (named.length) return Math.min(H6, Math.max(...named));
+  return /\\u(?![a-z])/i.test(code) && !/\\t(?![a-z])/i.test(code) ? 6 : 0;
+}
+
+// The place that a cross-reference leads to on a click, or null.
+function crossReference(code) {
+  const ref = /^\s*(?:PAGE|NOTE)?REF\s+"?([^\s"\\]+)/i.exec(code);
+  return ref && /\\h(?![a-z])/i.test(code) ? `#${ref[1]}` : null;
+}
+
+// The address in the code of a link, '#' and its name for a place in the
+// document itself and null for another field.
 function fieldLink(code) {
   const own = /^\s*HYPERLINK\b/i.exec(code);
   if (!own) return null;
@@ -1852,7 +1907,7 @@ function fieldLink(code) {
       flag = '';
     }
   }
-  return address ? address + (place && !address.includes('#') ? `#${place}` : '') : '#';
+  return address ? address + (place && !address.includes('#') ? `#${place}` : '') : `#${place}`;
 }
 
 // --- the package
@@ -2090,6 +2145,8 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const failed = await loadPictures(zip, importer.pictures, uploadImage);
   if (failed) importer.skip('images', failed);
   placePictures(blocks);
+  if (importer.places.length) importer._atPlaces([[...eachBlock(blocks)].at(-1)]);
+  blocks = settlePlaces(blocks);
   const last = child(body, 'sectPr');
   const page = await loadPage(zip, src, last ? [...importer.sections, last] : importer.sections, rels, damaged);
   if (page.lost) importer.skip('margins', page.lost);

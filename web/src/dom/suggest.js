@@ -30,6 +30,7 @@
 import { withUndoGroup } from '../undo-group.js';
 import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
+import { withoutAnchors } from '../anchors.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { Pacer, NEVER, runSliced, drain } from './sliced.js';
@@ -248,7 +249,10 @@ function mergeUp(ctx, prev, row) {
   const { replace, applyEdits, dropUpTo } = commands.internals;
   if (row.atom && !prev.len) applyEdits(ctx, [dropUpTo(ctx.index, prev, row)]);
   else replace(ctx, endOf(prev), row.start, '');
-  if (row.len) setBlockSugs(ctx, prev.start, joinedSugs(prev, row));
+  if (row.len) {
+    setBlockSugs(ctx, prev.start, joinedSugs(prev, row));
+    commands.addAnchors(ctx, prev.start, row.attrs);
+  }
   return row.start - endOf(prev);
 }
 
@@ -701,7 +705,7 @@ export function suggestSplitBlock(ctx, from, to) {
     if (editor.blockCount() > count) {
       const made = index.leafAt(res.head);
       if (made && !made.loose && res.head === made.start) {
-        if (over) setKindAndAttrs(ctx, made.start, atEnd && isHeading(like.kind) ? PARAGRAPH : like.kind, like.attrs);
+        if (over) setKindAndAttrs(ctx, made.start, atEnd && isHeading(like.kind) ? PARAGRAPH : like.kind, withoutAnchors(like.attrs));
         if (leaf.len && pos <= leaf.start && made.idx === leaf.idx + 1) brokeBefore(ctx, leaf, made.start, V);
         else setBlockSug(ctx, made.start, 'split', V);
       }
@@ -1154,7 +1158,7 @@ const SCAN_BLOCKS = 256;
 // suggested text as { from, to, ins, del, text }, `formats` the changes of
 // format as { from, to, block, key, was, now, id, ... } (see textChanges),
 // with `block` true for one of the block itself.
-function entryOf(row) {
+export function entryOf(row) {
   const type = row.leaf ? row.atom?.type ?? 'text' : CONTAINERS[row.kind];
   if (row.loose || !type) return null;
   const sugs = blockSuggestions(row.attrs);
@@ -1271,7 +1275,7 @@ export class SuggestionIndex {
     const kept = [];
     for (const e of this.entries) {
       if (e.end < from) kept.push(e);
-      else if (e.start > end) kept.push(d ? shifted(e, d) : e);
+      else if (e.start > end) kept.push(d ? this._shifted(e, d) : e);
       else {
         lo = Math.min(lo, e.start);
         hi = Math.max(hi, e.end > end ? e.end + d : hi);
@@ -1307,7 +1311,7 @@ export class SuggestionIndex {
       if (read.length) {
         const from = first === 0 ? 0 : read[0].start;
         const to = first + cut >= count ? Infinity : rows[cut]?.start ?? fetchRows(editor, first + cut, first + cut + 1)[0]?.start ?? Infinity;
-        this._replace(from, to, read.map(entryOf).filter(Boolean));
+        this._replace(from, to, read.map((row) => this._entry(row)).filter(Boolean));
       }
       if (!read.length || first + cut >= end) this._pending.shift();
       else region[0] = read[cut - 1].start;
@@ -1325,6 +1329,16 @@ export class SuggestionIndex {
     if (lo === hi && !fresh.length) return;
     this.entries = [...entries.slice(0, lo), ...fresh, ...entries.slice(hi)];
     this._summary = null;
+  }
+
+  // What is kept of a block, or null, and that again when it moved by `d`: for
+  // an index of something else (outline-index.js).
+  _entry(row) {
+    return entryOf(row);
+  }
+
+  _shifted(e, d) {
+    return shifted(e, d);
   }
 
   get suggestions() {

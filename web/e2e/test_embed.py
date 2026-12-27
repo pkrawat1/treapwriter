@@ -129,6 +129,28 @@ def a_snapshot_opens_takes_typing_and_leaves_no_trace(ed):
 
 
 @test
+def the_outline_and_the_characters_work_without_a_toolbar(ed):
+    open_page(ed)
+    mount(ed, "doc: '<h1>One</h1><p>a</p><h2>Two</h2>', toolbar: false, readOnly: true")
+    ed.js("wg.ui.outline.open({ focus: true })")
+    eq(ed.js("[...document.querySelectorAll('.wg-outline [role=treeitem]')].map((e) => e.textContent)"), ['One', 'Two'])
+    ed.press('End')
+    ed.press('Enter')
+    eq(ed.js("wg.view.index.leafAt(wg.view.getSelection().head).text"), 'Two')
+    ed.js("wg.setHTML('<h1>Other</h1>')")
+    ed.page.wait_for_function("document.querySelector('.wg-outline').textContent.includes('Other')")
+    ed.js("(wg.setReadOnly(false), wg.focus(), wg.ui.symbols.open())")
+    ed.type('euro')
+    ed.press('Enter')
+    assert '\u20ac' in text(ed), text(ed)
+    ed.js("(wg.ui.symbols.open(), wg.destroy())")
+    eq(ed.js("document.querySelectorAll('.wg-outline, .wg-symbols').length"), 0)
+    mount(ed, 'outline: false')
+    eq(ed.js("[wg.ui.outline, wg.ui.toolbar.buttons.break.title]"), [None, 'Insert'])
+    ed.js('wg.destroy()')
+
+
+@test
 def doc_is_a_snapshot_html_or_plain_text(ed):
     open_page(ed)
     for doc, want in [

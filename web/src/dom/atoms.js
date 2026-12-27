@@ -1,8 +1,9 @@
 // Atoms: paragraphs the view draws as one object instead of as text. Their
 // text stays the only thing stored, so an atom copies, syncs and undoes like
 // any paragraph; what this file adds is which paragraphs are atoms and how
-// each looks. Images, formulas, page breaks and horizontal lines are built in,
-// and a host adds its own the same way through the view's `atoms` option.
+// each looks. Images, formulas, page breaks, horizontal lines and
+// tables of contents are built in, and a host adds its own the same way through
+// the view's `atoms` option.
 //
 // A type is { match(entry), toDOM(atom, view) }. `match` gets a block entry
 // ({ kind, text, attrs }) and returns the data the drawing needs, or
@@ -14,7 +15,7 @@ import { MATH_RE } from '../plugins/math-widget.js';
 import { parseMath } from '../plugins/math-render.js';
 import { t } from './phrases.js';
 import { parseImagePattern, safeImageSrc } from '../plugins/image-widget.js';
-import { breakIn } from '../clipboard-ir.js';
+import { breakIn, contentsLevels } from '../clipboard-ir.js';
 
 // Makes `el` one thing with a name, and returns the place for what it shows.
 // That is hidden, since Chrome also reads the text inside an img role.
@@ -111,10 +112,17 @@ const separator = (kind, className, phrase, named) => ({
   },
 });
 
-// The first two are written as images, so they are asked before those.
+// What it lists is the view's to know (contents.js).
+const toc = {
+  match: ({ text }) => (breakIn(text) === 'toc' ? { levels: contentsLevels(text) } : null),
+  toDOM: ({ levels }, view) => view.contents.draw(levels),
+};
+
+// The first three are written as images, so they are asked before those.
 const builtIn = {
   'page-break': separator('page-break', 'wg-page-break', 'break.page', true),
   line: separator('line', 'wg-rule', 'break.line', false),
+  toc,
   image,
   math,
 };

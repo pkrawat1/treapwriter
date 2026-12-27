@@ -24,6 +24,7 @@ import { changeTable } from './table-commands.js';
 import { CellSelection } from './cell-selection.js';
 import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
+import { ContentsBlocks, withContents } from './contents.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, withComments, readCopy, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
@@ -134,6 +135,7 @@ export class DomView {
     // What is being dragged out of this view, set by drag-move.js: {ir, ...}.
     this.dragging = null;
     this.cutComments = new CutComments();
+    this.contents = new ContentsBlocks(this);
     this._lastDomSel = null;
     this._heights = null;
     // How far each table is scrolled sideways, by block index, for one that
@@ -300,6 +302,7 @@ export class DomView {
     if (on) root.setAttribute('aria-readonly', 'true');
     else root.removeAttribute('aria-readonly');
     if (!on && hostTabindex === null) root.removeAttribute('tabindex');
+    this.contents.readOnlyChanged();
   }
 
   // Every path that changes the document asks this first.
@@ -688,6 +691,7 @@ export class DomView {
     this._sizes.disconnect();
     this._scrolls.abort();
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
+    this.contents.destroy();
     this.cells.drop();
     this.cells._endDrag();
     this.decorations.destroy();
@@ -1834,7 +1838,7 @@ export class DomView {
 
   // Writes [from, to) as HTML and plain text, and returns its IR.
   _fillTransfer(dt, from, to, opts = {}) {
-    const ir = readCopy(() => rangeToClipIR(this.index, from, to, opts));
+    const ir = withContents(this, readCopy(() => rangeToClipIR(this.index, from, to, opts)));
     dt.setData('text/html', irToClipboardHtml(ir));
     dt.setData('text/plain', irToText(ir).replace(SOFT_BREAK_RE, '\n'));
     return ir;
@@ -2296,6 +2300,38 @@ export class DomView {
     this._scrollIntoView(caret());
     this._watchCaret();
     this._scrollRuns = this._scrollGoesOn();
+  }
+
+  // Brings the block at `pos`, which is drawn, to the top of what shows of the
+  // text, as far as that can scroll.
+  scrollToTop(pos) {
+    const leaf = this._leafRowAt(pos);
+    if (!leaf?.el || this._hidden()) return;
+    const box = this._scrollBoxes().find((b) => b.scrollHeight > b.clientHeight + 1);
+    if (box) {
+      this._scrollBox(box, leaf.el.getBoundingClientRect().top - this._innerBox(box).top - CARET_MARGIN_PX);
+      this._place = null;
+    }
+    this._scrollIntoView(leaf.el.getBoundingClientRect());
+    this._watchCaret();
+  }
+
+  // Runs `fn`, which changes how something drawn looks and not the document,
+  // and keeps what the reader sees where it is.
+  redrawing(fn) {
+    const place = this._heights && !this._hidden() ? this._reading() : null;
+    this._rendering = true;
+    try {
+      fn();
+    } finally {
+      this._observer.takeRecords();
+      this._rendering = false;
+    }
+    if (!this._heights) return;
+    this._measure();
+    if (place) this._keepInView(place);
+    this._place = this._topOfView();
+    this._scheduleWindow();
   }
 
   _noteScroll() {

@@ -5,7 +5,7 @@
 // (command, toggleMark, getSelection, stickyMarks/stickyAttrs).
 import { withUndoGroup } from '../undo-group.js';
 import { BULLET, ORDERED, CODE, isListKind } from './model.js';
-import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl, URL_STARTS } from './format.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, trailingUrl, URL_STARTS } from './format.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import {
   setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, stepSizeIn, autolinkAt,
@@ -16,6 +16,7 @@ import { applyFormat, copyFormat } from './copy-format.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
 import { t } from './phrases.js';
+import { followLink } from './places.js';
 import { SIZES } from './palettes.js';
 import { createLeaf } from './render.js';
 import { selectionBy } from './tree.js';
@@ -202,6 +203,8 @@ export const formatKeymap = {
     'Mod-Alt-c': (view) => copyFormat(view),
     'Mod-Alt-v': (view) => applyFormat(view),
     'Shift-F3': (view) => cycleCase(view),
+    // Into the links of the table of contents that is selected.
+    'Alt-Enter': (view) => view.contents.enter(),
     ...sizeKeys,
     ...alignKeys,
     ...listKeys,
@@ -281,6 +284,14 @@ export function taskMouseDown(view, e) {
 // click would replace the page with the link's.
 export function linkClick(view, e) {
   const mod = isMac() ? e.metaKey : e.ctrlKey;
+  // The words of a table of contents cannot be edited, so any click is for the
+  // link. The press selected the block, for a drag.
+  const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('.wg-toc-link');
+  if (entry) {
+    e.preventDefault();
+    view.contents.follow(entry);
+    return true;
+  }
   if (e.button !== 0 || !(mod || view.readOnly)) return false;
   const a = e.target?.closest?.('a[href]');
   if (!a || !view.root.contains(a)) return false;
@@ -288,8 +299,7 @@ export function linkClick(view, e) {
   // The click that ends a drag over the link's text selects it. Any click on
   // a picture does.
   if (!mod && !selectionBy(view.root).isCollapsed && !a.querySelector('[data-wg-atom]')) return true;
-  const href = safeHref(a.getAttribute('href'));
-  if (href) view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
+  followLink(view, a.getAttribute('href'));
   return true;
 }
 

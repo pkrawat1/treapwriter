@@ -531,6 +531,60 @@
   border-top-style: solid;
 }
 
+/* Inline for the caret beside it, as those above. */
+.wg-dom .wg-toc {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--wg-border);
+  border-radius: 4px;
+  vertical-align: bottom;
+  cursor: default;
+}
+
+.wg-dom .wg-toc-line {
+  display: block;
+  padding-inline-start: calc(18px * var(--wg-depth, 0));
+  line-height: 1.6;
+}
+
+.wg-dom .wg-toc-empty {
+  color: var(--wg-text-muted);
+}
+
+.wg-dom .wg-toc-link {
+  color: var(--wg-link);
+  cursor: pointer;
+}
+
+.wg-dom .wg-toc-link:hover {
+  text-decoration: underline;
+}
+
+.wg-dom .wg-toc-link:focus-visible {
+  outline: 2px solid var(--wg-accent);
+  outline-offset: 1px;
+}
+
+@media print {
+  /* A box in a line would not go on over the next page. */
+  .wg-dom .wg-toc {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .wg-dom .wg-toc-line {
+    break-inside: avoid;
+  }
+
+  .wg-dom .wg-toc-link a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
 /* The next page starts where this one ends, with nothing in between. */
 @media print {
   .wg-dom .wg-atom-block:has(> .wg-page-break) {
@@ -1178,6 +1232,276 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--wg-link);
+}
+
+.wg-link-open.wg-link-gone {
+  max-width: 300px;
+  color: inherit;
+}
+
+.wg-link-form:has(.wg-link-list:not([hidden])) {
+  flex-wrap: wrap;
+}
+
+.wg-link-list {
+  flex: 0 0 100%;
+  /* So that long headings do not make the box wider than its fields. */
+  width: 0;
+  min-width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.wg-link-list [role='option'] {
+  padding: 4px 6px;
+  padding-inline-start: calc(6px + 12px * var(--wg-depth, 0));
+  overflow: hidden;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wg-link-list [role='option']:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-link-list [role='option'][aria-selected='true'] {
+  background: var(--wg-active-bg);
+}
+
+@media (forced-colors: active) {
+  .wg-link-list [role='option'][aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* --- special characters --------------------------------------------------- */
+
+.wg-symbols {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(330px, 100% - 8px);
+  padding: 8px;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  color: var(--wg-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.wg-symbols[hidden],
+.wg-symbols [hidden] {
+  display: none;
+}
+
+.wg-symbols-search {
+  padding: 5px 7px;
+  border: 1px solid var(--wg-field-border);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.wg-symbols-grid {
+  position: relative;
+  max-height: 250px;
+  min-height: 0;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+.wg-symbols-head {
+  padding: 6px 2px 2px;
+  color: var(--wg-text-muted);
+  font-size: 12px;
+}
+
+.wg-symbols-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+}
+
+.wg-symbols-buttons button {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 17px/1 Georgia, 'Times New Roman', serif;
+  cursor: pointer;
+}
+
+.wg-symbols-buttons button:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-symbols-buttons button:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
+}
+
+.wg-symbols-none {
+  margin: 8px 2px;
+}
+
+.wg-symbols-name {
+  min-height: 1.4em;
+  padding: 6px 2px 0;
+  overflow: hidden;
+  color: var(--wg-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .wg-symbols-search,
+  .wg-symbols-buttons button {
+    min-height: 40px;
+  }
+
+  .wg-symbols-buttons {
+    grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  }
+}
+
+@media print {
+  .wg-symbols {
+    display: none;
+  }
+}
+
+/* --- outline -------------------------------------------------------------- */
+
+.wg-outline-dock {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  height: 0;
+}
+
+.wg-outline-dock[hidden],
+.wg-outline [hidden] {
+  display: none;
+}
+
+.wg-outline {
+  /* Read by outline.js: whether it lies over the page. */
+  --wg-outline-over: 1;
+  position: absolute;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, 85%);
+  padding: 12px 8px;
+  background: var(--wg-surface);
+  border-inline-end: 1px solid var(--wg-border);
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  color: var(--wg-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Beside the page, which keeps to the middle as long as there is room. */
+@container wg-scroller (min-width: 1000px) {
+  .wg-outline {
+    --wg-outline-over: 0;
+    width: 240px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .wg-scroller.wg-has-outline > .wg-page {
+    margin-inline-start: max(256px, (100cqw - 816px) / 2);
+  }
+}
+
+.wg-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 8px 0;
+  font-weight: 600;
+}
+
+.wg-outline-close {
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.wg-outline-close:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-outline-empty {
+  margin: 4px 8px;
+  color: var(--wg-text-muted);
+}
+
+.wg-outline-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.wg-outline-list [role='treeitem'] {
+  padding: 5px 8px;
+  padding-inline-start: calc(8px + 12px * var(--wg-depth, 0));
+  overflow: hidden;
+  border-inline-start: 3px solid transparent;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wg-outline-list [role='treeitem']:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-outline-list [role='treeitem'][aria-current] {
+  background: var(--wg-active-bg);
+  border-inline-start-color: var(--wg-accent);
+  font-weight: 600;
+}
+
+.wg-outline :is(button, [role='treeitem']):focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .wg-outline-list [role='treeitem'] {
+    border-inline-start-color: Canvas;
+  }
+
+  .wg-outline-list [role='treeitem'][aria-current] {
+    border-inline-start-color: Highlight;
+  }
+}
+
+@media print {
+  .wg-outline-dock {
+    display: none;
+  }
+
+  .wg-scroller.wg-has-outline > .wg-page {
+    margin-inline-start: 0;
+  }
 }
 
 /* --- images and dragging -------------------------------------------------- */

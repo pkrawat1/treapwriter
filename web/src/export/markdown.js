@@ -1,6 +1,7 @@
 // IR to GitHub-flavoured Markdown. Marks Markdown has no syntax for
 // (underline, sub, super) go out as the inline HTML GFM renders; colours,
 // fonts and sizes are dropped, because no Markdown reader keeps them.
+import { githubSlug, headingText, nested, withIds } from '../anchors.js';
 import { numberBlocks } from '../list-numbering.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
@@ -99,7 +100,8 @@ function plainRuns(inlines) {
   const out = [];
   for (const run of inlines) {
     if (!run.text) continue;
-    const link = safeLink(run.attrs?.link);
+    // One to a place leads to an address of this file by now.
+    const link = safeLink(run.attrs?.link, true);
     const last = out[out.length - 1];
     if (last && last.marks === (run.marks | 0) && last.link === link) last.text += run.text;
     else out.push({ text: run.text, marks: run.marks | 0, link });
@@ -143,7 +145,7 @@ function imageMarkdown(image, mode) {
   if (mode === 'alt' || !src) return alt ? `[image: ${escapeText(alt)}]` : '';
   const width = typeof image.width === 'number' && image.width >= 1 ? Math.round(image.width) : 0;
   const shown = width ? `<img src="${src}" alt="${alt.replace(/"/g, '&quot;')}" width="${width}">` : `![${escapeText(alt)}](${linkTarget(src)})`;
-  const href = safeLink(image.link);
+  const href = safeLink(image.link, true);
   return href ? `[${shown}](${linkTarget(href)})` : shown;
 }
 
@@ -152,24 +154,34 @@ const indentOf = (b) => {
   return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_INDENT) : 0;
 };
 
+// GitHub gives an address to headings alone.
+const idTag = ({ id }) => (id ? `<a id="${id}"></a>` : '');
+
 function inlineLine(block, opts) {
   if (block.image) return imageMarkdown(block.image, opts.images);
-  return inlinesToMarkdown(block.inlines);
+  return idTag(block) + inlinesToMarkdown(block.inlines);
+}
+
+function contentsMarkdown({ entries }) {
+  return nested(entries).map(({ text, id, depth }) => (
+    `${'  '.repeat(depth)}- ${inlinesToMarkdown([{ text, marks: 0, ...(id ? { attrs: { link: `#${id}` } } : null) }])}`
+  ));
 }
 
 function cellMarkdown(cell, opts) {
   const parts = [];
   const numbers = numberBlocks(cell.blocks);
   for (const [i, b] of cell.blocks.entries()) {
-    if (b.image) parts.push(imageMarkdown(b.image, opts.images));
+    if (b.image) parts.push(idTag(b) + imageMarkdown(b.image, opts.images));
     else if (breakOf(b)) {
       if (breakOf(b) === 'line') parts.push('<hr>');
+      if (breakOf(b) === 'toc') parts.push(...contentsMarkdown(b).map((line) => line.trim()));
     } else if (b.table) {
       for (const r of b.table.rows) parts.push(r.filter((c) => !c.covered).map((c) => cellMarkdown(c, opts)).join(' '));
     } else {
       const t = inlinesToMarkdown(b.inlines, true).replace(/ {2}\n/g, '<br>').replace(/\n/g, '<br>');
       // A table cell holds no list, so the markers are written out.
-      if (t.trim()) parts.push(`${isListKind(b.kind) ? listMarker(b, numbers[i]) : ''}${t.trim()}`);
+      if (t.trim()) parts.push(`${isListKind(b.kind) ? listMarker(b, numbers[i]) : ''}${idTag(b)}${t.trim()}`);
     }
   }
   return parts.join('<br>').replace(/\|/g, (m, off, s) => (s[off - 1] === '\\' ? m : '\\|'));
@@ -225,7 +237,7 @@ function listMarkdown(blocks, start, numbers) {
     widths[level] = b.kind === TASK ? 2 : marker.length;
     let pad = '';
     for (let l = 0; l < level; l++) pad += ' '.repeat(widths[l] ?? 2);
-    const text = nextLines(inlinesToMarkdown(b.inlines).trimEnd()).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
+    const text = nextLines((idTag(b) + inlinesToMarkdown(b.inlines)).trimEnd()).replace(/\n/g, `\n${pad}${' '.repeat(widths[level])}`);
     if (restarts) lines.push(`${pad}<!-- -->`);
     lines.push(`${pad}${marker}${text}`);
   }
@@ -261,6 +273,13 @@ const PAGE_BREAK_HTML = '<div style="page-break-after: always;"></div>';
 // opts.images: 'embed' (default) writes the image as a link to its data URL
 // or address; 'alt' writes only its alt text.
 export function irToMarkdown(blocks, opts = {}) {
+  const seen = new Map();
+  const slugs = new Map();
+  for (const b of blocks) {
+    const text = !b.image && isHeadingKind(b.kind) && headingText(b);
+    if (text) slugs.set(b, githubSlug(text, seen));
+  }
+  blocks = withIds(blocks, slugs);
   const o = { images: opts.images ?? 'embed' };
   const parts = [];
   const numbers = numberBlocks(blocks);
@@ -270,7 +289,10 @@ export function irToMarkdown(blocks, opts = {}) {
     let r = null;
     if (b.image) {
       const s = imageMarkdown(b.image, o.images);
-      if (s) parts.push(s);
+      if (s) parts.push(idTag(b) + s);
+      i++;
+    } else if (breakOf(b) === 'toc') {
+      if (b.entries.length) parts.push(contentsMarkdown(b).join('\n'));
       i++;
     } else if (breakOf(b)) {
       parts.push(breakOf(b) === 'line' ? '---' : PAGE_BREAK_HTML);
@@ -287,7 +309,7 @@ export function irToMarkdown(blocks, opts = {}) {
     } else {
       const text = inlinesToMarkdown(b.inlines).trim();
       if (isHeadingKind(b.kind)) parts.push(`${'#'.repeat(b.kind)} ${text.replace(/\s*\n/g, ' ')}`.trimEnd());
-      else if (text) parts.push(escapeLineStart(nextLines(text)));
+      else if (text || b.id) parts.push(b.id ? idTag(b) + nextLines(text) : escapeLineStart(nextLines(text)));
       i++;
     }
     if (r) {

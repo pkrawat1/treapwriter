@@ -1,18 +1,24 @@
 // Link popover for the DOM view, after Google Docs: Mod-K (or the toolbar
 // button) opens a small form to add or edit the link on the selection, or
 // to insert linked text at a caret; with the caret in a link a chip shows
-// its address with Edit and Remove. A selected picture is linked and shows its
+// its address with Edit and Remove. The form also offers the headings of the
+// document, those with the words typed so far. A selected picture is linked and shows its
 // link the same way. The popover lives in the page beside
 // the editor, never inside the contentEditable root.
 import { normalizeUserUrl, safeHref } from './format.js';
 import { linkAt, insertLinkedText, setMarkAttrIn } from './format-commands.js';
 import { linkable, overRanges } from './commands.js';
 import { addBar, NEAR } from './bars.js';
-import { keepPlaced, placeBy } from './place.js';
+import { boxOf, keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { Toast } from './toast.js';
 import { activeBy } from './tree.js';
 import { imeKey, sideStep } from './keymap.js';
+import { followLink, headingsOf, linkTo, placeOf } from './places.js';
+
+// More than anyone reads through; typing finds the others.
+const MAX_LISTED = 100;
+let made = 0;
 
 export class LinkUi {
   // `notify(message)`, when given, replaces the form's own toast.
@@ -38,11 +44,18 @@ export class LinkUi {
     this.textInput = el('input', 'wg-link-text', { type: 'text', placeholder: t('link.text'), 'aria-label': t('link.textLabel') });
     this.urlInput = el('input', 'wg-link-url', {
       type: 'text', inputmode: 'url', placeholder: t('link.url'), 'aria-label': t('link.urlLabel'), spellcheck: 'false',
+      autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false',
     });
     const apply = el('button', 'wg-link-apply', { type: 'submit' });
     apply.textContent = t('link.apply');
     this.applyButton = apply;
-    this.form.append(this.textInput, this.urlInput, apply);
+    this.list = el('div', 'wg-link-list', { role: 'listbox', id: `wg-link-list-${++made}`, 'aria-label': t('link.headings') });
+    this.list.hidden = true;
+    this.urlInput.setAttribute('aria-controls', this.list.id);
+    this.form.append(this.textInput, this.urlInput, apply, this.list);
+    // The headings in the list and the one that Enter takes.
+    this.found = [];
+    this.active = -1;
 
     this.chip = el('div', 'wg-link-chip');
     this.chipLink = el('a', 'wg-link-open', { target: '_blank', rel: 'noopener noreferrer' });
@@ -62,7 +75,12 @@ export class LinkUi {
       this.apply();
     });
     this.form.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !imeKey(e)) {
+      if (imeKey(e)) return;
+      if (e.target === this.urlInput && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && this.found.length) {
+        e.preventDefault();
+        const n = this.found.length;
+        this._activate(e.key === 'ArrowDown' ? (this.active + 1) % n : this.active < 1 ? n - 1 : this.active - 1);
+      } else if (e.key === 'Escape') {
         e.preventDefault();
         this.close();
         this.view?.focus();
@@ -74,7 +92,24 @@ export class LinkUi {
     this.form.addEventListener('focusout', (e) => {
       if (this.mode === 'form' && doc.hasFocus() && !this.el.contains(e.relatedTarget)) this.close();
     });
-    this.urlInput.addEventListener('input', () => this.urlInput.removeAttribute('aria-invalid'));
+    this.urlInput.addEventListener('input', () => {
+      this.urlInput.removeAttribute('aria-invalid');
+      this._find();
+    });
+    // The focus stays in the field.
+    this.list.addEventListener('mousedown', (e) => e.preventDefault());
+    this.list.addEventListener('click', (e) => {
+      const k = [...this.list.children].indexOf(e.target.closest('[role=option]'));
+      if (k < 0) return;
+      this._activate(k);
+      this.apply();
+    });
+    this.chipLink.addEventListener('click', (e) => {
+      const href = this.chipLink.getAttribute('href');
+      if (!href?.startsWith('#')) return;
+      e.preventDefault();
+      followLink(this.view, href);
+    });
     this._abort = new AbortController();
     keepPlaced(this.el, () => this._replace(), this._abort.signal);
     for (const b of [edit, remove]) b.addEventListener('mousedown', (e) => e.preventDefault());
@@ -100,6 +135,10 @@ export class LinkUi {
       name: 'link-ui',
       // Alt+Enter follows a link in Google Docs.
       keymap: { 'Mod-k': () => this.open(), 'Alt-Enter': () => this._follow(), Escape: () => this._hideChip() },
+      placeGone: () => {
+        this.notify(t('place.gone'));
+        return true;
+      },
       readOnlyChanged: (v, on) => {
         // The address waits in the form until it can be applied. A submit
         // button that is off keeps Enter from it too.
@@ -156,14 +195,68 @@ export class LinkUi {
     this.chip.hidden = true;
     this.textInput.hidden = !at.insert;
     this.textInput.value = '';
-    this.urlInput.value = at.href;
+    // A link to a heading shows as the heading's words, which it keeps unless
+    // somebody writes something else.
+    this.shown = placeOf(view, at.href)?.text || at.href;
+    this.urlInput.value = this.shown;
     this.href = at.href;
+    this._find();
     this.urlInput.removeAttribute('aria-invalid');
     this._place(at.from, at.to);
     this._paint(at);
     this.urlInput.focus();
     this.urlInput.select();
     return true;
+  }
+
+  // Lists the headings with the words in the field, or all of them before
+  // anything was typed. The first is what Enter takes, unless what was typed is
+  // an address.
+  _find() {
+    const { view } = this;
+    const typed = this.urlInput.value.trim();
+    const words = typed === this.shown ? [] : typed.replace(/^#/, '').toLowerCase().split(/\s+/).filter(Boolean);
+    this.seq = view.editor.changeSeq();
+    const has = ({ text }) => {
+      const low = text.toLowerCase();
+      return words.every((w) => low.includes(w));
+    };
+    const all = headingsOf(view).filter(has);
+    this.found = all.slice(0, MAX_LISTED);
+    const top = Math.min(...this.found.map((h) => h.level));
+    this.list.replaceChildren(...this.found.map((h, k) => {
+      const option = view.doc.createElement('div');
+      option.id = `${this.list.id}-${k}`;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-label', t('link.heading', h.text, h.level));
+      option.style.setProperty('--wg-depth', String(h.level - top));
+      option.dir = 'auto';
+      option.textContent = h.text;
+      return option;
+    }));
+    this.list.hidden = !this.found.length;
+    this.urlInput.setAttribute('aria-expanded', String(!this.list.hidden));
+    this._activate(words.length && !normalizeUserUrl(typed) ? 0 : -1);
+    if (words.length) view.announce(all.length === 1 ? t('link.foundOne') : t('link.found', all.length), { key: 'link' });
+    this._replace();
+  }
+
+  _activate(k) {
+    this.active = k < this.found.length ? k : -1;
+    [...this.list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === this.active)));
+    const option = this.list.children[this.active];
+    if (option) this.urlInput.setAttribute('aria-activedescendant', option.id);
+    else this.urlInput.removeAttribute('aria-activedescendant');
+    option?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The heading that was chosen in the list, where it is by now, or null.
+  _chosen() {
+    const { view } = this;
+    const h = this.found[this.active];
+    if (!h) return null;
+    const [start] = view.mapPositions([h.start], this.seq) ?? [];
+    return headingsOf(view).find((now) => now.start === start) ?? null;
   }
 
   // The browser stops showing the selection once the form has the focus.
@@ -181,7 +274,8 @@ export class LinkUi {
       this.remove();
       return;
     }
-    const href = normalizeUserUrl(raw);
+    const heading = this._chosen();
+    const href = heading ? linkTo(view, heading) : raw === this.shown && this.href ? this.href : normalizeUserUrl(raw);
     if (!href) {
       this.urlInput.setAttribute('aria-invalid', 'true');
       this.urlInput.focus();
@@ -190,7 +284,7 @@ export class LinkUi {
     // Recomputed now rather than when the form opened, so an edit that
     // arrived from a peer meanwhile has already moved the positions.
     const at = this._target();
-    const text = this.textInput.value || raw;
+    const text = this.textInput.value || heading?.text || raw;
     this.mode = null;
     view.focus();
     if (at.insert) {
@@ -268,8 +362,7 @@ export class LinkUi {
 
   _follow() {
     const link = this._link();
-    const href = link && safeHref(link.href);
-    if (href) this.view.doc.defaultView.open(href, '_blank', 'noopener,noreferrer');
+    if (link) followLink(this.view, link.href);
     return Boolean(link);
   }
 
@@ -311,8 +404,10 @@ export class LinkUi {
     this.form.hidden = true;
     this.chip.hidden = false;
     for (const b of this.editButtons) b.hidden = this.view.readOnly;
-    this.chipLink.textContent = link.href;
-    if (href) this.chipLink.href = href;
+    const place = placeOf(this.view, link.href);
+    this.chipLink.textContent = place === null ? t('place.gone') : place?.text || link.href;
+    this.chipLink.classList.toggle('wg-link-gone', place === null);
+    if (href && place !== null) this.chipLink.href = href;
     else this.chipLink.removeAttribute('href');
     this._place(link.from, link.to);
   }
@@ -326,24 +421,12 @@ export class LinkUi {
   // Under [from, to], or over it at the foot of the window.
   _place(from, to) {
     const view = this.view;
-    const a = view.posToDom(from);
-    const b = view.posToDom(to);
-    if (!a || !b) return;
-    const range = view.doc.createRange();
-    try {
-      range.setStart(a.node, a.offset);
-      range.setEnd(b.node, b.offset);
-    } catch {
-      return;
-    }
-    const rects = range.getClientRects();
-    const box = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
-    const first = rects.length ? rects[0] : box;
-    let { top } = first;
-    let { bottom } = box;
+    const box = boxOf(view, from, to);
+    if (!box) return;
+    let { top, bottom } = box;
     // The controls of a selected picture are beside it already.
     const tools = view.index.leafAt(from)?.atom && this.host.querySelector('.wg-image-tools:not([hidden])')?.getBoundingClientRect();
     if (tools) [top, bottom] = [Math.min(top, tools.top), Math.max(bottom, tools.bottom)];
-    placeBy(this.el, { left: first.left, right: box.right, top, bottom }, { within: this.host });
+    placeBy(this.el, { ...box, top, bottom }, { within: this.host });
   }
 }

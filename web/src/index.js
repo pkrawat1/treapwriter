@@ -17,9 +17,11 @@ import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
 import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
+import { SymbolPicker } from './dom/symbols.js';
 import { addBreakItems, breakRules } from './dom/breaks.js';
 import { addCaseItem } from './dom/change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
+import { OutlinePanel } from './dom/outline.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
@@ -32,7 +34,8 @@ import { pasteIR, rangeToClipIR } from './clipboard-paste.js';
 import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
-export { insertPageBreak, insertLine } from './dom/breaks.js';
+export { insertPageBreak, insertLine, insertContents } from './dom/breaks.js';
+export { typeText } from './dom/symbols.js';
 export { changeCase } from './dom/change-case.js';
 export { copyFormat, applyFormat } from './dom/copy-format.js';
 export { insertText } from './dom/commands.js';
@@ -96,7 +99,7 @@ function toSnapshot(WgEditor, doc, { atoms, author }) {
 
 export async function createEditor({
   parent, doc, editor, backend, author = 1, readOnly = false, mode, label, plugins = [], atoms, phrases, keymap,
-  toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, inputRules = true, print = true, notify = null,
+  toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, outline = true, inputRules = true, print = true, notify = null,
   onChange, onTransaction, onSelectionChange, onFocus, onBlur,
 } = {}) {
   if (!parent?.ownerDocument) throw new TypeError('wordgard: createEditor needs a `parent` element');
@@ -148,7 +151,7 @@ export async function createEditor({
   root.style.whiteSpace = 'pre-wrap';
   parent.append(box);
 
-  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null };
+  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null, outline: null };
   try {
     const view = new DomView(root, editor, {
       authorId, readOnly, mode, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
@@ -162,11 +165,17 @@ export async function createEditor({
     const say = notify ?? ((message) => toast.show(message));
     ui.linkUi = keep(new LinkUi(sheet, { notify: say }));
     ui.linkUi.attach(view);
+    ui.symbols = keep(new SymbolPicker(sheet));
+    ui.symbols.attach(view);
     ui.table = keep(new TableToolbar(view, sheet, { notify: say }));
+    if (outline) {
+      ui.outline = keep(new OutlinePanel(scroller));
+      ui.outline.attach(view);
+    }
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
       addParagraphItems(ui.toolbar, typography);
-      addBreakItems(ui.toolbar);
+      addBreakItems(ui.toolbar, ui);
       addCopyFormatItem(ui.toolbar);
       addCaseItem(ui.toolbar);
       view.use(copyFormatButton);

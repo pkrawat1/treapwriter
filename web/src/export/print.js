@@ -94,6 +94,7 @@ export class PrintPrep {
     }
     view.virtualizeAbove = Infinity;
     if (view._heights) view._sync();
+    this.saved.unmark = view.contents?.mark();
   }
 
   restore() {
@@ -102,6 +103,7 @@ export class PrintPrep {
     if (!s) return;
     this.saved = null;
     busy.delete(s.view);
+    s.unmark?.();
     s.undo();
     s.notice?.remove();
     s.view.virtualizeAbove = s.virtualizeAbove;

@@ -263,6 +263,8 @@ export interface EditorOptions {
   suggestions?: boolean | { modeHost?: HTMLElement; authors?: { name(id: number): string; color(id: number): string } };
   /** True adds a line below the text, an element gets the count. */
   wordCount?: boolean | HTMLElement;
+  /** The list of headings beside the page, which the toolbar's insert menu opens too. On by default, and closed until `ui.outline.open()`. */
+  outline?: boolean;
   /** Markdown shortcuts and typographic replacements while typing. */
   inputRules?: boolean;
   /** Shows a message to the user, such as an image that is too big. Without it the editor shows its own. */
@@ -302,6 +304,10 @@ export interface EditorUi {
   root: HTMLElement;
   toolbar: FormatToolbar | null;
   linkUi: { open(): void };
+  /** The dialog of special characters. `recent` has those used lately, the last one first, for a host that keeps them. */
+  symbols: { recent: string[]; readonly isOpen: boolean; open(): boolean; close(): void };
+  /** The list of headings. With `focus`, opening it moves the keyboard there. */
+  outline: { readonly isOpen: boolean; open(options?: { focus?: boolean }): void; close(): void; toggle(options?: { focus?: boolean }): void } | null;
   table: object;
   find: { open(options?: { replace?: boolean }): void; close(): void; readonly isOpen: boolean } | null;
   comments: { store: CommentStore; beginComment(): boolean; bindButton(button: HTMLButtonElement): HTMLButtonElement } | null;
@@ -321,6 +327,8 @@ export interface ToolbarItem {
   isEnabled?(view: DomView, state: any): boolean;
   /** A second press soon after means something, so the More menu stays open for it. */
   pressedTwice?: boolean;
+  /** Leaves the button on in a read-only document, for one that changes nothing. */
+  whenLocked?: boolean;
   menu?: ToolbarChoice[] | ((view: DomView) => ToolbarChoice[]);
 }
 export type ToolbarChoice = Pick<ToolbarItem, 'id' | 'label' | 'icon' | 'run' | 'isActive' | 'isEnabled'>;
@@ -347,6 +355,10 @@ export function codeHighlight(): Plugin;
 /** Put a page break or a horizontal line at the caret as one undo step. False where it cannot go, such as a page break in a table. */
 export function insertPageBreak(view: DomView): boolean;
 export function insertLine(view: DomView): boolean;
+/** Puts in a list of the document's headings with links to them, which follows the headings by itself. */
+export function insertContents(view: DomView): boolean;
+/** Types `text` as the keyboard does: in the format at the caret, over the selection, and as a suggestion while suggesting. */
+export function typeText(view: DomView, text: string): boolean;
 
 /** Takes the format at the caret or selection, with that of the paragraph when all of it is selected. False where there is none. */
 export function copyFormat(view: DomView): boolean;
