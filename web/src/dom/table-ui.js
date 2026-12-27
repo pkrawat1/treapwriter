@@ -201,7 +201,10 @@ export class TableToolbar {
     // Sticking needs a box of ours that scrolls. In an editor that grows with
     // its text the host's page scrolls.
     const { scroller } = this.view;
-    const sticks = at === stuck && scroller?.contains(this.page) && scroller.scrollHeight > scroller.clientHeight + 1;
+    // It sticks to the top of the box, which can be above what shows of the
+    // window beside an on-screen keyboard.
+    const sticks = at === stuck && scroller?.contains(this.page) && scroller.scrollHeight > scroller.clientHeight + 1
+      && seen.top <= scroller.getBoundingClientRect().top + scroller.clientTop + 1;
     this.el.style.position = at === top || sticks ? '' : 'absolute';
     this.el.style.top = this.el.style.position ? `${Math.round(at - top)}px` : '';
   }

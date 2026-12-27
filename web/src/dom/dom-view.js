@@ -32,6 +32,7 @@ import { ImageUploads } from './image-upload.js';
 import { WholeAtoms } from './whole-atoms.js';
 import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
+import { shownOfWindow } from './place.js';
 import { t } from './phrases.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
@@ -2336,7 +2337,25 @@ export class DomView {
       top -= moved;
       bottom -= moved;
     }
+    this._panTo(top, bottom);
     return boxes;
+  }
+
+  // At the end of a document no box scrolls the caret out from behind an
+  // on-screen keyboard. The browser can still move what the window shows of the
+  // page, and does so only to bring an element into view.
+  _panTo(top, bottom) {
+    const win = this.doc.defaultView;
+    const seen = shownOfWindow(win);
+    if (seen.bottom - seen.top > this.doc.documentElement.clientHeight - 1 || (top >= seen.top && bottom <= seen.bottom)) return;
+    const probe = this.doc.createElement('div');
+    Object.assign(probe.style, {
+      position: 'fixed', left: `${win.visualViewport.offsetLeft}px`, width: '1px', visibility: 'hidden',
+      top: `${Math.floor(top)}px`, height: `${Math.ceil(bottom) - Math.floor(top) + 1}px`,
+    });
+    this.doc.body.append(probe);
+    probe.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    probe.remove();
   }
 
   // Where a caret at `pos` draws. A collapsed range has no box on an empty
@@ -2381,17 +2400,13 @@ export class DomView {
     return box === (this.doc.scrollingElement ?? this.doc.documentElement);
   }
 
-  // What a scroll box shows, in window coordinates. For the page that is
-  // the part an on-screen keyboard leaves.
+  // What a scroll box shows, in window coordinates.
   _innerBox(box) {
-    if (this._isPage(box)) {
-      const win = this.doc.defaultView;
-      const vv = win.visualViewport;
-      return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
-    }
+    const seen = shownOfWindow(this.doc.defaultView);
+    if (this._isPage(box)) return seen;
     const k = this._boxScale(box);
     const top = box.getBoundingClientRect().top + box.clientTop * k;
-    return { top, bottom: top + box.clientHeight * k };
+    return { top: Math.max(top, seen.top), bottom: Math.min(top + box.clientHeight * k, seen.bottom) };
   }
 
   // How many pixels of the window one pixel of the box's own takes. A host

@@ -1,5 +1,5 @@
 // A message to the user that goes away by itself.
-import { putOver } from './place.js';
+import { liftOverKeyboard, putOver } from './place.js';
 
 const SHOWN_MS = 5000;
 
@@ -18,6 +18,7 @@ export class Toast {
 
   show(message) {
     putOver(this.el, this.near);
+    liftOverKeyboard(this.el);
     this.el.textContent = message;
     this.el.hidden = false;
     clearTimeout(this._timer);
