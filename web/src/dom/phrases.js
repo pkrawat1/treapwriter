@@ -162,6 +162,7 @@ export const PHRASES = {
   'note.missing': 'Note {0}, whose text is gone',
   'note.orphan': 'Note without a reference',
   'note.added': 'Footnote {0} added',
+  'note.toReference': 'Back to reference {0}',
   'note.back': 'Back at the reference',
   'note.empty': 'This note is empty.',
   'note.gone': 'The note went with its reference. Undo brings it back.',

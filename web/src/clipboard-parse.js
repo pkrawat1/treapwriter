@@ -11,6 +11,8 @@ import {
   safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, breakOf, contentsText, PAGE_BREAK, RULE, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { placeIn, settlePlaces } from './anchors.js';
+import { notesInHtml } from './clipboard-notes.js';
+import { REF, joinNotes, refRun } from './notes.js';
 import { ListNumbering, isPlainBullet, shownNumber } from './list-numbering.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
@@ -82,13 +84,13 @@ export function tagOf(node) {
   return typeof name === 'string' ? name.toLowerCase() : '';
 }
 
-function attr(node, name) {
+export function attr(node, name) {
   return typeof node.getAttribute === 'function' ? node.getAttribute(name) : null;
 }
 
 // An array, because the browser's childNodes is a NodeList without find,
 // filter or map.
-function childrenOf(node) {
+export function childrenOf(node) {
   return Array.from(node.childNodes ?? []);
 }
 
@@ -310,7 +312,7 @@ function msoMarker(node) {
   return null;
 }
 
-function textOf(node) {
+export function textOf(node) {
   if (node.nodeType === TEXT_NODE) return node.textContent ?? node.nodeValue ?? '';
   let s = '';
   for (const c of childrenOf(node)) s += textOf(c);
@@ -370,8 +372,10 @@ const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{RI}\u20e3])[\p{Extended_Pictog
 class Walker {
   // `linked` are the ids that a link in the page leads to, and `places` those
   // seen that wait for the block they are at.
-  constructor(source, lang = null, onLostPicture = null, onListChange = null, linked = new Set(), places = []) {
+  // `found` are the notes in the page (see notesInHtml).
+  constructor(source, lang = null, onLostPicture = null, onListChange = null, linked = new Set(), places = [], found = null) {
     this.source = source;
+    this.found = found;
     this.linked = linked;
     this.places = places;
     this.onLostPicture = onLostPicture;
@@ -578,6 +582,11 @@ class Walker {
     pushInline(this.ensure(ctx).inlines, text, ctx.marks, ctx.attrs);
   }
 
+  reference(id, ctx) {
+    const { link, ...attrs } = ctx.attrs ?? {};
+    this.text(REF, { ...ctx, marks: ctx.marks & ~MARK_SUP, attrs: refRun(id, attrs).attrs });
+  }
+
   // Starts the next part of a list item, if one has ended: a line of the item,
   // or behind its end a paragraph.
   nextPart(ctx) {
@@ -740,6 +749,8 @@ class Walker {
     }
     if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
     const tag = tagOf(node);
+    if (this.found?.skip.has(node)) return;
+    if (this.found?.refs.has(node) && !ctx.code) return this.reference(this.found.refs.get(node), ctx);
     // Google Docs hides the <hr> it writes for a page break.
     if ((tag === 'hr' || tag === 'br') && (breaksPage(node, 'before') || breaksPage(node, 'after'))) {
       if (ctx.inCell || ctx.code) return this.flush();
@@ -1298,11 +1309,37 @@ function linkedIds(root) {
   return new Set([...hrefs].map((href) => placeOfHref(href, ids)).filter(Boolean));
 }
 
+// What stood beside the number and the link back.
+function trimNote(blocks) {
+  const [first] = blocks;
+  const last = blocks[blocks.length - 1];
+  const trim = (block, i, edge) => {
+    const run = block?.inlines?.at(i);
+    if (!run) return;
+    run.text = run.text.replace(edge, '');
+    if (!run.text) block.inlines.splice(i, 1);
+  };
+  trim(first, 0, /^[\s\u00a0]+/);
+  trim(last, -1, /[\s\u00a0]+$/);
+}
+
+// The size that a page sets its notes in is how they look there, and here they
+// have a look of their own.
+function dropNoteSize(notes) {
+  const runs = notes.flatMap((n) => n.blocks.flatMap((b) => b.inlines ?? []));
+  if (new Set(runs.map((run) => run.attrs?.size)).size > 1) return;
+  for (const run of runs) if (run.attrs) delete run.attrs.size;
+}
+
 // rootNode: a parsed body (or any node). opts.source: what detectSource
 // returned for the raw string; defaults to a generic web page.
 export function htmlToIR(rootNode, opts = {}) {
-  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture, opts.onListChange, linkedIds(rootNode));
-  w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
+  const linked = linkedIds(rootNode);
+  const found = linked.size ? notesInHtml(rootNode) : null;
+  const walker = () => new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture, opts.onListChange, linked, [], found);
+  const start = { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null };
+  const w = walker();
+  w.walk(rootNode, start);
   w.flush();
   w.mark(w.out.findLast((b) => !b.table));
   // Google Docs ends a copied table with two line breaks no one typed.
@@ -1311,7 +1348,17 @@ export function htmlToIR(rootNode, opts = {}) {
     while (n && isEmptyPara(w.out[n - 1])) n--;
     if (w.out[n - 1]?.table) w.out.length = n;
   }
-  return settlePlaces(w.out, { own: !w.foreign });
+  const notes = (found?.notes ?? []).map(({ id, node }) => {
+    const n = walker();
+    // The element itself is skipped as part of the text.
+    if (tagOf(node) === 'p') n.block(node, 'p', start);
+    else for (const c of childrenOf(node)) n.walk(c, start);
+    n.flush();
+    return { id, blocks: n.out };
+  });
+  if (w.foreign) for (const n of notes) trimNote(n.blocks);
+  if (w.foreign) dropNoteSize(notes);
+  return settlePlaces(joinNotes(w.out, notes), { own: !w.foreign });
 }
 
 // Browser entry: raw clipboard HTML to IR with the native parser. `parse`
