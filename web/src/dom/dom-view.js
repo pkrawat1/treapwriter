@@ -50,11 +50,15 @@ const OVERSCAN_PX = 900;
 const CARET_MARGIN_PX = 24;
 // A focus this soon after a press on the text came from that press.
 const PRESS_FOCUS_MS = 500;
-// A running scroll moves the page in every frame. Frames and not a time, since
-// a busy page draws none and hears nothing of the scroll either. `scrollend`
-// would not tell: the view's own scrolling for the caret fires it while the
-// movement goes on.
+// A running scroll moves the page in every frame. It is over when the page has
+// stood still for some frames, since a busy page draws none and hears nothing of
+// the scroll either, and for some time, since a fast screen draws them sooner
+// than Firefox tells of the movement. That takes longest right after the view
+// scrolled for the caret in the middle of it. `scrollend` would not tell: that
+// scrolling fires it while the movement goes on.
 const STILL_FRAMES = 6;
+const STILL_MS = 100;
+const STILL_AFTER_EDIT_MS = 1000;
 const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -2239,17 +2243,19 @@ export class DomView {
   }
 
   _noteScroll() {
-    const counting = this._scrollGoesOn();
+    const counting = this._still < STILL_FRAMES;
     this._still = 0;
+    this._scrolledAt = performance.now();
     const count = () => {
       this._still++;
-      if (this._scrollGoesOn()) requestAnimationFrame(count);
+      if (this._still < STILL_FRAMES) requestAnimationFrame(count);
     };
     if (!counting) requestAnimationFrame(count);
   }
 
   _scrollGoesOn() {
-    return this._still < STILL_FRAMES;
+    const wait = this._scrollRuns ? STILL_AFTER_EDIT_MS : STILL_MS;
+    return this._still < STILL_FRAMES || performance.now() - (this._scrolledAt ?? -Infinity) < wait;
   }
 
   // Where the caret is in the window, for _followCaret to tell later what
