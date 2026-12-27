@@ -21,6 +21,7 @@ import {
 import { splitTable } from './table-limits.js';
 import { joinStruck, suggestedBlocks, suggestedRuns, tabBefore } from './table-lines.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
+import { anchorKey, anchorsInUse, anchorsOf, eachBlock, freshAnchors, hasAnchors, withoutAnchors } from './anchors.js';
 
 const endOf = (row) => row.start + row.len;
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -461,6 +462,14 @@ export function setKindAndAttrs(ctx, pos, kind, attrs) {
   }
 }
 
+// Gives the block at `pos` the names in `attrs` that `have`, its own, does not.
+function addAnchors({ editor, author, now }, pos, attrs, have) {
+  const names = anchorsOf(attrs);
+  if (!names.length) return;
+  have ??= editor.blocks(editor.blockAt(pos), editor.blockAt(pos) + 1)[0].attrs;
+  for (const key of names.map(anchorKey)) if (have?.[key] == null) editor.setBlockAttr(pos, pos, key, attrs[key], author, now());
+}
+
 function applyRuns(ctx, pos, inlines) {
   const { editor } = ctx;
   const canAttr = typeof editor.setMarkAttr === 'function';
@@ -554,6 +563,15 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
     } else wants.push(null);
   }
   applyBlockShapes(ctx, rows, starts, texts, wants);
+  // A place that a link leads to is where the words are that it had: the host's
+  // at the end of what went in front of them, and those of a first block that
+  // merged into the host in the host.
+  const words = pos === host.start && !hostEmpty ? starts.length - 1 : 0;
+  if (words && !wants[0]) {
+    for (const name of anchorsOf(hostEntry.attrs)) editor.setBlockAttr(starts[0], starts[0], anchorKey(name), null, ctx.author, ctx.now());
+  }
+  if (words || wants[0]) addAnchors(ctx, starts[words], hostEntry.attrs);
+  addAnchors(ctx, starts[0], blocks[0].attrs);
   // The break in front of the host is in front of the new lines now, and the
   // rest of what is suggested about it is its own.
   for (const op of ahead ? ['ins', 'del'] : []) {
@@ -608,7 +626,8 @@ function applyBlockShapes(ctx, rows, starts, texts, wants) {
     (a, b, kind) => editor.setBlockKind(a, b, kind, ctx.author, ctx.now()),
   );
   if (!canAttr) return;
-  const ownKeys = (attrs) => [...openKeys(attrs), ...Object.keys(attrs ?? {}).filter(blockWas)];
+  const isName = (key) => anchorsOf({ [key]: '' }).length > 0;
+  const ownKeys = (attrs) => [...openKeys(attrs).filter((key) => !isName(key)), ...Object.keys(attrs ?? {}).filter(blockWas)];
   const own = wants.flatMap((w, i) => (w ? [...ownKeys(w.attrs), ...ownKeys(rows[i].attrs)] : []));
   for (const key of new Set([...FLOW_BLOCK_ATTRS, ...own])) {
     const want = (i) => wants[i].attrs?.[key] ?? null;
@@ -618,6 +637,14 @@ function applyBlockShapes(ctx, rows, starts, texts, wants) {
       (a, b, v) => editor.setBlockAttr(a, b, key, v, ctx.author, ctx.now()),
     );
   }
+  // Each block has names of its own, so there is no range to set one on.
+  wants.forEach((want, i) => {
+    if (!want || isContainer(rows[i].kind)) return;
+    for (const name of anchorsOf(rows[i].attrs)) {
+      if (want.attrs?.[anchorKey(name)] == null) editor.setBlockAttr(starts[i], starts[i], anchorKey(name), null, ctx.author, ctx.now());
+    }
+    addAnchors(ctx, starts[i], want.attrs, rows[i].attrs ?? {});
+  });
 }
 
 // Puts what is suggested about the rows and columns of `table` on the one at
@@ -742,7 +769,7 @@ function pasteTable(ctx, pos, table) {
     editor.applyEdit(at, at, '\n', ctx.author, ctx.now(), 0);
     const next = at + (editor.len() - len);
     if (atEnd) setKindAndAttrs(ctx, next, PARAGRAPH, null);
-    else setKindAndAttrs(ctx, next, entry.kind, entry.attrs);
+    else setKindAndAttrs(ctx, next, entry.kind, withoutAnchors(entry.attrs));
     before = index.leafAt(next);
   }
   return insertTableBefore(ctx, before, table);
@@ -887,6 +914,16 @@ export function pasteIR(ctx, from, to, ir) {
     if (!host) return null;
     // Text put between two blocks' sentinels would be in no block.
     pos = Math.max(host.start, Math.min(pos, endOf(host)));
+    if (hasAnchors(ir)) {
+      const { live, empty } = anchorsInUse(editor);
+      ir = freshAnchors(ir, live);
+      // What was cut from a line and is put in elsewhere takes its name along.
+      for (const b of eachBlock(ir)) {
+        for (const name of anchorsOf(b.attrs)) {
+          for (const at of empty.get(name) ?? []) editor.setBlockAttr(at, at, anchorKey(name), null, ctx.author, ctx.now());
+        }
+      }
+    }
     ir = inPlace(ir, formatAt(ctx, host, pos, replaced));
     if (host.depth > 0 && index.cellOf(host) !== -1) {
       const blocks = blocksForCell(index, ir, host.len === 0);

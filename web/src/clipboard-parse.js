@@ -8,8 +8,9 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, breakOf, PAGE_BREAK, RULE, isListKind, indentOf, blockText, lineEnd,
+  safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, breakOf, contentsText, PAGE_BREAK, RULE, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
+import { placeIn, settlePlaces } from './anchors.js';
 import { ListNumbering, isPlainBullet, shownNumber } from './list-numbering.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
@@ -50,6 +51,8 @@ const breaksPage = (node, side) => ['break', 'page-break'].some((name) => NEW_PA
 
 // Elements whose data-x- attributes are their block's, not their text's.
 const NOT_INLINE = new Set([...BLOCK_TAGS, ...Object.keys(HEADING_TAGS), 'li', 'pre', 'blockquote', 'td', 'th', 'caption']);
+// What has blocks of its own in it or is one.
+const OWN_BLOCK = new Set(['ul', 'ol', 'table', 'hr', 'img']);
 
 const TAG_MARKS = {
   strong: MARK_BOLD, b: MARK_BOLD,
@@ -365,8 +368,12 @@ function sideOf(node, side) {
 const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{RI}\u20e3])[\p{Extended_Pictographic}\p{RI}\p{Emoji_Modifier}\u200d\ufe0f\u20e3\u{e0020}-\u{e007f}0-9#*]+$/u;
 
 class Walker {
-  constructor(source, lang = null, onLostPicture = null, onListChange = null) {
+  // `linked` are the ids that a link in the page leads to, and `places` those
+  // seen that wait for the block they are at.
+  constructor(source, lang = null, onLostPicture = null, onListChange = null, linked = new Set(), places = []) {
     this.source = source;
+    this.linked = linked;
+    this.places = places;
     this.onLostPicture = onLostPicture;
     this.onListChange = onListChange;
     // The language of code whose HTML does not name it.
@@ -399,11 +406,28 @@ class Walker {
     this.cur = { kind, inlines: [] };
     const clean = cleanBlockAttrs(attrs);
     if (clean) this.cur.attrs = clean;
+    this.mark(this.cur);
     return this.cur;
+  }
+
+  // What waits for a block is at `b`.
+  mark(b) {
+    if (!b || !this.places.length) return;
+    b.places = [...(b.places ?? []), ...this.places];
+    this.places = [];
+  }
+
+  // The id of an element is the place of the block that its text is in.
+  note(node, tag) {
+    for (const id of [attr(node, 'id'), tag === 'a' ? attr(node, 'name') : null]) {
+      if (id && this.linked.has(id)) this.places.push(id);
+    }
+    if (!NOT_INLINE.has(tag) && !OWN_BLOCK.has(tag)) this.mark(this.cur);
   }
 
   ensure(ctx) {
     if (!this.cur) this.begin(ctx);
+    this.mark(this.cur);
     return this.cur;
   }
 
@@ -465,6 +489,7 @@ class Walker {
   makeRoom(sug) {
     if (this.cur && !this.cur.inlines.length) {
       if (this.cur.sug) sug = { ...this.cur.sug, ...sug };
+      if (this.cur.places) this.places = [...this.cur.places, ...this.places];
       this.cur = null;
       this.item = null;
     }
@@ -481,6 +506,7 @@ class Walker {
     const own = node ? openAttrsOf(node) : {};
     if (Object.keys(own).length) block.attrs = own;
     if (Object.keys(sug).length) block.sug = sug;
+    this.mark(block);
     this.add(block);
   }
 
@@ -495,6 +521,7 @@ class Walker {
     const clean = cleanBlockAttrs(attrs, this.foreign ? ['align'] : ['align', 'indent', 'spacebefore', 'spaceafter', 'lineheight']);
     if (clean) block.attrs = clean;
     if (sug) block.sug = sug;
+    this.mark(block);
     this.add(block);
   }
 
@@ -597,7 +624,9 @@ class Walker {
       attrs = { ...(attrs ?? {}), [key]: value };
     };
     if (tag === 'a') {
-      const href = safeLink(attr(node, 'href'), !this.foreign);
+      const raw = attr(node, 'href');
+      const place = placeOfHref(raw, this.linked);
+      const href = safeLink(place ? `#${place}` : raw, !this.foreign || Boolean(place));
       if (href) {
         set('link', href);
         link = true;
@@ -717,6 +746,8 @@ class Walker {
       return this.pushBreak(PAGE_BREAK, node, ctx.blockSug);
     }
     if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
+    if (this.linked.size) this.note(node, tag);
+    if (attr(node, 'data-wg-toc') != null && !ctx.code) return this.pushBreak(contentsText(intAttr(attr(node, 'data-wg-toc'), 1, 6) ?? 6), node, ctx.blockSug);
     if (!ctx.item && !ctx.inCell && !ctx.code && !ctx.paged && PAGED_TAGS.has(tag)) {
       const [before, after] = [breaksPage(node, 'before'), breaksPage(node, 'after')];
       if ((before || after) && tag === 'div' && !textOf(node).trim() && !findTag(node, 'img') && !findTag(node, 'table')) {
@@ -1081,7 +1112,7 @@ class Walker {
         let cs = intAttr(attr(td, 'colspan'), 1, MAX_COLSPAN) ?? 1;
         let rs = intAttr(attr(td, 'rowspan'), 1, rowCount - r) ?? 1;
         if (cs * rs > 1 && !fits(cs * rs)) cs = rs = 1;
-        const cell = { blocks: cellBlocks(td, this.source, ctx.dir) };
+        const cell = { blocks: cellBlocks(td, this, ctx.dir) };
         const attrs = {};
         if (cs > 1) attrs.colspan = String(cs);
         if (rs > 1) attrs.rowspan = String(rs);
@@ -1187,15 +1218,18 @@ function isHeaderRow(tr) {
   return cells.length > 0 && cells.every((t) => t === 'th');
 }
 
-function cellBlocks(td, source, dir) {
-  const w = new Walker(source);
+function cellBlocks(td, { source, linked, places }, dir) {
+  // An id on the table is the place of its first cell.
+  const w = new Walker(source, null, null, null, linked, places.splice(0));
+  w.note(td, 'td');
   const ctx = w.cellCtx(td, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true, dir });
   for (const c of childrenOf(td)) w.walk(c, ctx);
   w.flush();
   const out = w.out.filter((b) => b.kind !== TABLE);
   // A lone empty paragraph is how an empty cell is written. Alignment only
   // counts on one of our own; elsewhere it came from the cell.
-  const bare = out.length === 1 && (isEmptyPara(out[0]) || (w.foreign && isEmptyPara({ ...out[0], attrs: undefined })));
+  if (out.length) w.mark(out[out.length - 1]);
+  const bare = out.length === 1 && !out[0].places && (isEmptyPara(out[0]) || (w.foreign && isEmptyPara({ ...out[0], attrs: undefined })));
   return bare ? [] : out;
 }
 
@@ -1236,19 +1270,48 @@ function firstRowWidths(tds, cols) {
   return widths.length === cols ? widths.join(',') : null;
 }
 
+// The place in this page that `href` leads to, given those there are.
+function placeOfHref(href, ids) {
+  const place = placeIn(href?.trim());
+  if (!place) return null;
+  if (ids.has(place)) return place;
+  try {
+    return ids.has(decodeURIComponent(place)) ? decodeURIComponent(place) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The ids in the page that a link in it leads to.
+function linkedIds(root) {
+  const hrefs = new Set();
+  const ids = new Set();
+  const todo = [root];
+  while (todo.length) {
+    const node = todo.pop();
+    if (node.nodeType === TEXT_NODE) continue;
+    const link = tagOf(node) === 'a';
+    if (link && placeIn(attr(node, 'href')?.trim())) hrefs.add(attr(node, 'href').trim());
+    for (const id of [attr(node, 'id'), link ? attr(node, 'name') : null]) if (id && !/\s/.test(id)) ids.add(id);
+    for (const c of childrenOf(node)) todo.push(c);
+  }
+  return new Set([...hrefs].map((href) => placeOfHref(href, ids)).filter(Boolean));
+}
+
 // rootNode: a parsed body (or any node). opts.source: what detectSource
 // returned for the raw string; defaults to a generic web page.
 export function htmlToIR(rootNode, opts = {}) {
-  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture, opts.onListChange);
+  const w = new Walker(opts.source ?? 'web', opts.lang, opts.onLostPicture, opts.onListChange, linkedIds(rootNode));
   w.walk(rootNode, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null });
   w.flush();
+  w.mark(w.out.findLast((b) => !b.table));
   // Google Docs ends a copied table with two line breaks no one typed.
   if (w.source === 'gdocs') {
     let n = w.out.length;
     while (n && isEmptyPara(w.out[n - 1])) n--;
     if (w.out[n - 1]?.table) w.out.length = n;
   }
-  return w.out;
+  return settlePlaces(w.out, { own: !w.foreign });
 }
 
 // Browser entry: raw clipboard HTML to IR with the native parser. `parse`

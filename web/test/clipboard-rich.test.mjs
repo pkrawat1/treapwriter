@@ -92,8 +92,9 @@ describe('code from a web page', () => {
 describe('Microsoft Word clipboard HTML', () => {
   const ir = parse(fixture('word-mixed.html'));
   const s = shape(ir);
+  const place = s[9][2].at(-2)[2].link.slice(1);
   test('heading, marks, colour and highlight; default black dropped', () => {
-    assert.deepEqual(s[0], [H1, null, [['Quarterly report', 0, null]]]);
+    assert.deepEqual(s[0], [H1, { [`x-wg-at-${place}`]: '_Toc1' }, [['Quarterly report', 0, null]]]);
     assert.deepEqual(s[1][2], [
       ['Sales were ', 0, null], ['up', BOLD, null], [' and costs were ', 0, null], ['down', ITALIC, null],
       [', ', 0, null], ['mostly', UNDERLINE, null], [' thanks to ', 0, null], ['the new', 0, { color: '#c00000' }],
@@ -114,9 +115,9 @@ describe('Microsoft Word clipboard HTML', () => {
     ]);
     assert.deepEqual(s[8][2].filter((r) => r[1]).map((r) => [r[0], r[1]]), [['two', STRIKE], ['2', SUB], ['2', SUP]]);
   });
-  test('alignment, http links kept, Word bookmarks dropped, margin indent', () => {
+  test('alignment, links kept, those to a bookmark too, margin indent', () => {
     assert.deepEqual(s[9], [P, { align: 'center' }, [
-      ['Centred line with a ', 0, null], ['link', 0, { link: 'https://example.com/report' }], [' and an internal one.', 0, null],
+      ['Centred line with a ', 0, null], ['link', 0, { link: 'https://example.com/report' }], [' and an ', 0, null], ['internal one', 0, { link: `#${place}` }], ['.', 0, null],
     ]]);
     assert.deepEqual(s[10], [P, { indent: '1' }, [['Indented once.', 0, null]]]);
   });

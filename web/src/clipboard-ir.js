@@ -218,18 +218,24 @@ export function parseImageText(text) {
   return out;
 }
 
-// A page break and a horizontal line are kept as images whose address says
-// what they are. An editor from before them shows such a paragraph as a box
-// with that name, which it moves, copies and deletes whole, so a peer or a
-// saved document that meets one loses nothing. In the IR it is a paragraph
-// with that text.
+// A page break, a horizontal line and a table of contents are kept as images
+// whose address says what they are. An editor from before them shows such a
+// paragraph as a box with that name, which it moves, copies and deletes whole,
+// so a peer or a saved document that meets one loses nothing. In the IR it is a
+// paragraph with that text. The contents themselves are not kept anywhere: who
+// shows them reads them off the headings. `wg:toc-3` is of the first three
+// levels, as a Word file can ask for.
 export const PAGE_BREAK = '![Page break](wg:page-break)';
 export const RULE = '![Horizontal line](wg:line)';
-const BREAK_RE = /^!\[[^\]]*\]\(wg:(page-break|line)(?:\s+=\d+)*\)$/;
+export const contentsText = (levels = 6) => `![Table of contents](wg:toc${levels < 6 ? `-${levels}` : ''})`;
+const BREAK_RE = /^!\[[^\]]*\]\(wg:(page-break|line|toc(?:-([1-5]))?)(?:\s+=\d+)*\)$/;
 
-// 'page-break', 'line' or null.
-export const breakIn = (text) => (text.startsWith('![') && BREAK_RE.exec(text)?.[1]) || null;
+// 'page-break', 'line', 'toc' or null.
+export const breakIn = (text) => (text.startsWith('![') && BREAK_RE.exec(text)?.[1].replace(/-\d$/, '')) || null;
 export const breakOf = (block) => (block.kind === PARAGRAPH && !block.image && !block.table && block.inlines[0]?.text.startsWith('!') ? breakIn(blockText(block)) : null);
+
+// How many levels of headings the table of contents `text` lists.
+export const contentsLevels = (text) => Number(BREAK_RE.exec(text)?.[2] ?? 6);
 
 // Appends a run, merging it into the previous one when marks and attrs agree.
 export function pushInline(inlines, text, marks, attrs) {

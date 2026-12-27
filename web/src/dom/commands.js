@@ -17,6 +17,7 @@ import {
 } from './suggest.js';
 import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
 import { markWas } from '../format-attrs.js';
+import { anchorKey, anchorsOf } from '../anchors.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -129,19 +130,28 @@ function applyEdits(ctx, edits) {
         editor.setBlockAttr(from, from, key, as.attrs[key] ?? null, author, ctx.now());
       }
     }
-    if (left) setBlockSugs(ctx, left.at, left.sugs);
+    if (left?.sugs) setBlockSugs(ctx, left.at, left.sugs);
+    if (left?.names) addAnchors(ctx, left.at, left.names);
   }
+}
+
+// Links to a block lead to where its words are, so they take its names along.
+export function addAnchors({ editor, author, now }, pos, attrs) {
+  const [{ attrs: have }] = editor.blocks(editor.blockAt(pos), editor.blockAt(pos) + 1);
+  for (const key of anchorsOf(attrs).map(anchorKey)) if (have?.[key] == null) editor.setBlockAttr(pos, pos, key, attrs[key], author, now());
 }
 
 // `edit`, which deletes [from, to) between leaf `a` and leaf `b`, with what
 // is still suggested about the block that is left: a suggestion about a
-// break or an image that goes must not end up on another.
+// break or an image that goes must not end up on another. What is left of `b`
+// keeps the names that links know it by.
 function settling(edit, a, b, from = edit.from, to = edit.to) {
-  if (!blockSuggestions(a.attrs).length && !blockSuggestions(b.attrs).length) return edit;
+  const names = a.idx !== b.idx && to < endOf(b) && anchorsOf(b.attrs).length ? b.attrs : null;
+  if (!blockSuggestions(a.attrs).length && !blockSuggestions(b.attrs).length) return names ? { ...edit, left: { at: a.start, names } } : edit;
   const rest = (row, len) => ({ len, attrs: row.atom && !len ? { ...row.attrs, ins: null, del: null } : row.attrs });
   const upper = rest(a, from - a.start);
   const sugs = a.idx === b.idx ? upper.attrs : joinedSugs(upper, rest(b, endOf(b) - to));
-  return { ...edit, left: { at: a.start, sugs } };
+  return { ...edit, left: { at: a.start, sugs, names } };
 }
 
 // Deletes the break between two leaves.
@@ -602,10 +612,18 @@ export function splitBlock(ctx, from, to) {
       editor.setBlockKind(newStart, newStart, desired, ctx.author, ctx.now());
     }
     carryRecords(ctx, leaf, index.leafAt(newStart));
+    // All the words went down.
+    if (pos === leaf.start && leaf.len) moveAnchors(ctx, leaf, newStart);
     // A heading's own formatting is not the body text's, as in Docs.
     if (demote) format = nextFormat(ctx, { marks: 0, attrs: {} });
     return { ...caretAt(newStart), format };
   });
+}
+
+// Gives the names of `leaf`, a line that is empty now, to the block at `pos`.
+function moveAnchors(ctx, { start, attrs }, pos) {
+  addAnchors(ctx, pos, attrs);
+  for (const name of anchorsOf(attrs)) ctx.editor.setBlockAttr(start, start, anchorKey(name), null, ctx.author, ctx.now());
 }
 
 // The topmost of the blank code lines right above the empty code line
