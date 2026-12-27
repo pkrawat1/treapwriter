@@ -1486,6 +1486,8 @@
     --wg-find-text: MarkText;
     --wg-find-current: Highlight;
     --wg-find-current-text: HighlightText;
+    /* Some systems have one colour for both. */
+    --wg-find-current-line: underline 2px;
   }
 
   :is(.wg-toolbar, .wg-fmt-toolbar, .wg-table-toolbar, .wg-image-pop, .wg-find) button:is(.active, [aria-pressed='true']),
@@ -1504,6 +1506,10 @@
 
   .wg-fmt-toolbar .wg-tb-palette .wg-swatch[aria-checked='true'] {
     outline: 3px solid Highlight;
+  }
+
+  .wg-fmt-toolbar .wg-tb-palette .wg-swatch:focus-visible {
+    outline: 3px solid CanvasText;
   }
 
   .wg-dom table.wg-table td.wg-cell-selected {

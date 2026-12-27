@@ -788,7 +788,7 @@ export class DomView {
     const pos = this.editor.undo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.before : { anchor: pos, head: pos }, 'undo');
-    this._sayHistory('editor.undone', from);
+    this._sayHistory('editor.undone', 'editor.undoneAt', from);
     this._whole.settle();
     return true;
   }
@@ -802,16 +802,16 @@ export class DomView {
     const pos = this.editor.redo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.after : { anchor: pos, head: pos }, 'redo');
-    this._sayHistory('editor.redone', from);
+    this._sayHistory('editor.redone', 'editor.redoneAt', from);
     this._whole.settle();
     return true;
   }
 
-  // With the line it was in, if that is not where the caret was.
-  _sayHistory(what, from) {
+  // `whatAt` takes the line it was in, if that is not where the caret was.
+  _sayHistory(what, whatAt, from) {
     const leaf = this.index.leafAt(this.sel.head);
     const line = leaf && leaf.idx !== from ? leaf.text.trim().slice(0, 80) : '';
-    this.announce(line ? t(`${what}At`, line) : t(what), { key: 'history' });
+    this.announce(line ? t(whatAt, line) : t(what), { key: 'history' });
   }
 
   // For a host's undo and redo buttons; onChange reports every edit that

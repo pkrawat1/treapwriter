@@ -459,7 +459,7 @@ def pictures_that_word_left_on_its_own_disk_are_reported(ed):
     }""")
     assert any('Beside' in t for t in ed.texts())
     eq(ed.js('window.__rejected'), [[{'name': 'Images in the pasted text (2)', 'reason': 'read'}]])
-    assert ed.js("[...document.querySelectorAll('[role=status]')].some((e) => !e.hidden && e.textContent === 'Images in the pasted text (2) could not be read.')")
+    assert ed.js("[...document.querySelectorAll('.wg-toast')].some((e) => !e.hidden && e.textContent === 'Images in the pasted text (2) could not be read.')")
 
 
 @test

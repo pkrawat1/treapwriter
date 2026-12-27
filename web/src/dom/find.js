@@ -49,7 +49,7 @@ const STYLE = `
 
 const HIGHLIGHTS = {
   find: 'background:var(--wg-find-bg,#ffe58a);color:var(--wg-find-text,inherit)',
-  'find-current': 'background:var(--wg-find-current,#ff9632);color:var(--wg-find-current-text,#000)',
+  'find-current': 'background:var(--wg-find-current,#ff9632);color:var(--wg-find-current-text,#000);text-decoration:var(--wg-find-current-line,none)',
 };
 
 function button(doc, cls, text, title) {
