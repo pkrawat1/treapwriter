@@ -25,9 +25,10 @@ FIREFOX = os.environ.get('WG_BROWSER') == 'firefox'
 _tests = []
 
 
-def test(fn=None, *, backends=None):
+def test(fn=None, *, backends=None, touch=None):
+    """`touch` is the size of a touch screen to run on, as (width, height)."""
     def register(f):
-        _tests.append((f, backends))
+        _tests.append((f, backends, touch))
         return f
     return register(fn) if fn else register
 
@@ -137,14 +138,16 @@ def run():
     results = []
     skipped = 0
     with launch() as browser:
-        for fn, only in _tests:
+        for fn, only, touch in _tests:
             # A file may import helpers from another test file, not its tests.
             if fn.__module__ != '__main__':
                 continue
             for backend in (only or BACKENDS):
                 if backend not in BACKENDS:
                     continue
-                ctx = browser.new_context(viewport={'width': 1200, 'height': 900})
+                width, height = touch or (1200, 900)
+                how = {'has_touch': True, 'is_mobile': True} if touch and not FIREFOX else {}
+                ctx = browser.new_context(viewport={'width': width, 'height': height}, **how)
                 page = ctx.new_page()
                 ed = Ed(page, backend)
                 name = f'{fn.__module__}.{fn.__name__}[{backend}]'
