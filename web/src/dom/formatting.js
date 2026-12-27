@@ -5,7 +5,7 @@
 // (command, toggleMark, getSelection, stickyMarks/stickyAttrs).
 import { withUndoGroup } from '../undo-group.js';
 import { BULLET, ORDERED, CODE, isListKind } from './model.js';
-import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl } from './format.js';
+import { MARK_STRIKE, MARK_SUB, MARK_SUP, TASK, safeHref, trailingUrl, URL_STARTS } from './format.js';
 import { MARK_CODE } from '../canvas/layout.js';
 import {
   setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, stepSizeIn, autolinkAt,
@@ -245,7 +245,7 @@ export const autoformatRules = {
     { regex: /^\* $/, apply: (view, m, from, to) => convertLine(view, from, to, BULLET) },
     { regex: /^\[ ?\] $/, apply: (view, m, from, to) => convertLine(view, from, to, TASK) },
     { regex: /^\[[xX]\] $/, apply: (view, m, from, to) => convertLine(view, from, to, TASK, { checked: 'true' }) },
-    { regex: /(?:^|[\s(<["'])(?:https?:\/\/|www\.|mailto:)[^\s<>"]+ $/i, apply: autolinkRule },
+    { regex: new RegExp(`${URL_STARTS}[^\\s<>"]+ $`, 'iu'), apply: autolinkRule },
   ],
 };
 
