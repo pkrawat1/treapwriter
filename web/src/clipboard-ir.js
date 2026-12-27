@@ -218,6 +218,19 @@ export function parseImageText(text) {
   return out;
 }
 
+// A page break and a horizontal line are kept as images whose address says
+// what they are. An editor from before them shows such a paragraph as a box
+// with that name, which it moves, copies and deletes whole, so a peer or a
+// saved document that meets one loses nothing. In the IR it is a paragraph
+// with that text.
+export const PAGE_BREAK = '![Page break](wg:page-break)';
+export const RULE = '![Horizontal line](wg:line)';
+const BREAK_RE = /^!\[[^\]]*\]\(wg:(page-break|line)(?:\s+=\d+)*\)$/;
+
+// 'page-break', 'line' or null.
+export const breakIn = (text) => (text.startsWith('![') && BREAK_RE.exec(text)?.[1]) || null;
+export const breakOf = (block) => (block.kind === PARAGRAPH && !block.image && !block.table && block.inlines[0]?.text.startsWith('!') ? breakIn(blockText(block)) : null);
+
 // Appends a run, merging it into the previous one when marks and attrs agree.
 export function pushInline(inlines, text, marks, attrs) {
   if (!text) return;

@@ -138,6 +138,12 @@ export const PHRASES = {
 
   'math.label': 'Formula: {0}',
 
+  'break.menu': 'Insert break or line',
+  'break.page': 'Page break',
+  'break.line': 'Horizontal line',
+  'break.pageAdded': 'Page break added',
+  'break.lineAdded': 'Horizontal line added',
+
   'table.label': 'Table',
   'table.rowAbove': 'Insert row above',
   'table.rowAboveShort': 'Row above',
@@ -240,9 +246,13 @@ export const PHRASES = {
   'suggest.addTable': 'Add table',
   'suggest.addImage': 'Add image',
   'suggest.addFormula': 'Add formula',
+  'suggest.addPageBreak': 'Add page break',
+  'suggest.addLine': 'Add horizontal line',
   'suggest.removeTable': 'Remove table',
   'suggest.removeImage': 'Remove image',
   'suggest.removeFormula': 'Remove formula',
+  'suggest.removePageBreak': 'Remove page break',
+  'suggest.removeLine': 'Remove horizontal line',
   'suggest.addRow': 'Add row',
   'suggest.addRows': 'Add {0} rows',
   'suggest.removeRow': 'Remove row',

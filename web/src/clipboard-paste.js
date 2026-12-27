@@ -16,7 +16,7 @@ import { blockAttrValid, blockWas, markWas } from './format-attrs.js';
 import {
   ALL_MARK_BITS, PARAGRAPH, CODE, TABLE, ROW, CELL, TASK, SOFT_BREAK, FLOW_BLOCK_ATTRS, INLINE_ATTRS,
   cleanBlockAttrs, cleanInlineAttrs, openKeys, blockText, parseImageText, pushInline, safeImageUrl, uploadAddress, safeLink, safeAlt,
-  isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd,
+  isListKind, indentOf, shiftIndent, ORDERED, lineEnd, isLineEnd, breakOf,
 } from './clipboard-ir.js';
 import { splitTable } from './table-limits.js';
 import { joinStruck, suggestedBlocks, suggestedRuns, tabBefore } from './table-lines.js';
@@ -757,6 +757,7 @@ export function flattenToBlock(ir) {
     if (inlines.length) pushInline(inlines, SOFT_BREAK, 0, null);
   };
   for (const b of ir) {
+    if (breakOf(b)) continue;
     if (b.image) {
       const link = safeLink(b.image.src);
       const name = safeAlt(b.image.alt);
@@ -791,6 +792,8 @@ export function flattenToBlock(ir) {
 // where that line can be an image.
 function blocksForCell(index, ir, whole) {
   if (index.model === 'newline') return whole && ir.length === 1 && ir[0].image ? ir : [flattenToBlock(ir)];
+  // Nor is there a new page inside a table.
+  ir = ir.filter((b) => breakOf(b) !== 'page-break');
   const out = [];
   const struck = [];
   for (const b of ir) {

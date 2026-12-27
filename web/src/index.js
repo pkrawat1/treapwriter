@@ -17,6 +17,7 @@ import { WordCount } from './dom/wordcount.js';
 import { Comments } from './dom/comments.js';
 import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
+import { addBreakItems, breakRules } from './dom/breaks.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
@@ -29,6 +30,7 @@ import { pasteIR, rangeToClipIR } from './clipboard-paste.js';
 import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
+export { insertPageBreak, insertLine } from './dom/breaks.js';
 export { insertText } from './dom/commands.js';
 export { codeHighlight } from './dom/code-highlight.js';
 export { CommentStore } from './dom/comments-core.js';
@@ -149,7 +151,7 @@ export async function createEditor({
     });
     cleanups.push(() => view.destroy());
     const typography = inputRules ? typographyRules() : null;
-    if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules, typography]) view.use(rules);
+    if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules, breakRules, typography]) view.use(rules);
     if (keymap !== false && !(Array.isArray(keymap) && keymap.includes(paragraphKeymap.name))) view.use(paragraphKeymap);
     // One for all parts, so that no message covers another's.
     const toast = notify ? null : keep(new Toast(sheet, (message) => view.announce(message)));
@@ -160,6 +162,7 @@ export async function createEditor({
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
       addParagraphItems(ui.toolbar, typography);
+      addBreakItems(ui.toolbar);
       ui.toolbar.attach(view);
     }
     view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify: say }));

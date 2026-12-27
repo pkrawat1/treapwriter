@@ -29,6 +29,7 @@ import { KeptCopies, guardUnload, restoreComments } from './ws-recovery.js';
 import { getAuthor, setAuthorName, authorColor } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
+import { addBreakItems, breakRules } from './breaks.js';
 import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
 import { typographyRules } from '../plugins/typography-rules.js';
 import { MARK_BOLD } from '../canvas/layout.js';
@@ -158,6 +159,7 @@ function mountView(client, extra = {}) {
   });
   view.use(markdownInputRules);
   view.use(blockInputRules);
+  view.use(breakRules);
   view.use(paragraphKeymap);
   client.typography ??= typographyRules();
   view.use(client.typography);
@@ -168,6 +170,7 @@ function mountView(client, extra = {}) {
     client.linkUi = new LinkUi(client.ui.page);
     client.fmt = new FormatToolbar(client.ui.fmtHost, { linkUi: client.linkUi });
     addParagraphItems(client.fmt, client.typography);
+    addBreakItems(client.fmt);
   }
   client.linkUi.attach(view);
   client.fmt.attach(view);

@@ -31,14 +31,15 @@ function liveText(leaf, off) {
 // that rulesAllowed refuses is passed over, so a shorter match of a later
 // rule can still win. In suggest mode only a rule that says it `suggests`
 // what it changes runs. Such a rule reads the line without what is struck in
-// it: a quote typed over a word opens as it would with the word gone.
-export function findInputRule(plugins, leaf, off, suggesting = false) {
+// it: a quote typed over a word opens as it would with the word gone. A rule
+// with `enter` waits for that key.
+export function findInputRule(plugins, leaf, off, suggesting = false, enter = false) {
   if (!rulesAllowed(leaf)) return null;
   const all = leaf.text.slice(0, off);
   const live = liveText(leaf, off);
   for (const plugin of plugins) {
     for (const rule of plugin.inputRules ?? []) {
-      if (suggesting && !rule.suggests) continue;
+      if (Boolean(rule.enter) !== enter || (suggesting && !rule.suggests)) continue;
       const text = rule.suggests ? live : all;
       const match = rule.regex.exec(text);
       if (!match || match.index + match[0].length !== text.length) continue;

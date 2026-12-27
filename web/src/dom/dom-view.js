@@ -1333,7 +1333,7 @@ export class DomView {
         return res && { ...res, format: undefined };
       });
     } else if (type === 'insertParagraph') {
-      this._run((ctx) => splitBlock(ctx, from, to), 'block');
+      if (!this._runInputRules(true)) this._run((ctx) => splitBlock(ctx, from, to), 'block');
     } else if (type === 'insertLineBreak') {
       this._run((ctx) => softBreak(ctx, from, to));
     } else if (BACKWARD_DELETES.has(type) || FORWARD_DELETES.has(type) || RANGE_DELETES.has(type)) {
@@ -1858,13 +1858,14 @@ export class DomView {
 
   // --- input rules (markdown shortcuts from the plugin layer)
 
-  _runInputRules() {
+  // True when one changed something.
+  _runInputRules(enter = false) {
     // The host's onChange for the typed text may have locked the view.
-    if (!this._canEdit() || this.sel.anchor !== this.sel.head) return;
+    if (!this._canEdit() || this.sel.anchor !== this.sel.head) return false;
     const leaf = this._leafRowAt(this.sel.head);
-    if (!leaf) return;
-    const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start, this._suggesting);
-    if (!hit) return;
+    if (!leaf) return false;
+    const hit = findInputRule(this._plugins, leaf, this.sel.head - leaf.start, this._suggesting, enter);
+    if (!hit) return false;
     // Text typed after a converted **bold** run is plain again, as in
     // ProseMirror's and CKEditor's autoformat.
     const carry = this.editor.marksAt(hit.from);
@@ -1873,14 +1874,15 @@ export class DomView {
     hit.rule.apply(this, hit.match, hit.from, hit.to);
     // A rule that went through command() has its record already.
     this._ruleBefore = null;
-    if (this._canEdit() && this.sel.anchor === this.sel.head) {
+    const step = this.editor.undoStep();
+    if (this._canEdit() && this.sel.anchor === this.sel.head && !(enter && step === typed)) {
       this.stickyMarks = carry;
       // Not the user's pick: a delete back into the run types in it.
       this._handedOn = { marks: carry, attrs: null };
-      const step = this.editor.undoStep();
       if (step !== typed) this._ruleUndo = { step, sel: this.sel, armed: this._handedOn };
       this.onSelectionChange(this.getSelection());
     }
+    return step !== typed;
   }
 
   // Backspace right after an autoformat brings back what was typed, like

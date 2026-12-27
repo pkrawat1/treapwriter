@@ -12,7 +12,8 @@ import { markWas } from '../format-attrs.js';
 import { rangeToClipIR, pasteIR, pastesAsPlain, withoutStruck, setKindAndAttrs } from '../clipboard-paste.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { irToText } from '../clipboard-html.js';
-import { INLINE_ATTRS, blockText } from '../clipboard-ir.js';
+import { breakFits } from './breaks.js';
+import { INLINE_ATTRS, blockText, breakOf } from '../clipboard-ir.js';
 
 const TAKEN = ['text/plain', 'text/html', 'Files'];
 const endOf = (row) => row.start + row.len;
@@ -195,7 +196,7 @@ class DragMove {
     }
     // An image has a paragraph to itself, so it goes between two blocks and
     // splits none (ProseMirror's dropPoint).
-    if (leaf.start === src.from) return null;
+    if (leaf.start === src.from || !breakFits(view.index, leaf, own.ir[0])) return null;
     const r = leaf.el.getBoundingClientRect();
     const edge = e.clientY < (r.top + r.bottom) / 2 ? 'top' : 'bottom';
     if (!copies(e) && this._besideSource(src, leaf, edge)) return null;
@@ -296,6 +297,6 @@ function startOf(index, ir, pos, end) {
     if (index.leafAt(end)?.start <= start) return start;
   }
   const leaf = index.leafAt(pos);
-  const next = leaf && leaf.len && pos >= endOf(leaf) && (first.table || first.image) ? index.nextLeaf(leaf) : null;
+  const next = leaf && leaf.len && pos >= endOf(leaf) && (first.table || first.image || breakOf(first)) ? index.nextLeaf(leaf) : null;
   return next ? next.start : Math.min(pos, end);
 }

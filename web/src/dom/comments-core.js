@@ -325,7 +325,12 @@ function* leafRows(editor, first, last, chunk = 256) {
 }
 
 // What a card says an atom is, for its quote.
-const atomName = ({ type, alt, src }, text) => (type === 'image' ? alt || t('image.label') : type === 'math' ? src : text);
+function atomName({ type, alt, src }, text) {
+  if (type === 'image') return alt || t('image.label');
+  if (type === 'page-break') return t('break.page');
+  if (type === 'line') return t('break.line');
+  return type === 'math' ? src : text;
+}
 
 // Each stretch of a leaf that carries one value of mark `key` (null for
 // none): its absolute range, its text and where that starts in the leaf. An

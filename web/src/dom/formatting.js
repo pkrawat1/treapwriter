@@ -10,6 +10,7 @@ import { MARK_CODE } from '../canvas/layout.js';
 import {
   setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, stepSizeIn, autolinkAt,
 } from './format-commands.js';
+import { insertPageBreak } from './breaks.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
 import { t } from './phrases.js';
@@ -203,7 +204,7 @@ export const formatKeymap = {
     'Mod-[': (view) => indent(view, -1),
     Tab: (view) => listTab(view, 1),
     'Shift-Tab': (view) => listTab(view, -1),
-    'Mod-Enter': (view) => toggleTaskAtCaret(view) || leaveCode(view),
+    'Mod-Enter': (view) => toggleTaskAtCaret(view) || leaveCode(view) || insertPageBreak(view),
     Enter: (view) => autolinkOnBreak(view),
     'Shift-Enter': (view) => autolinkOnBreak(view),
   },

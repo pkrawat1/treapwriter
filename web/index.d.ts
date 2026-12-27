@@ -69,6 +69,8 @@ export interface InputRule {
    * a command. Without it the rule waits for edit mode.
    */
   suggests?: boolean;
+  /** The rule waits for Enter, which starts no new block when the rule changed something. */
+  enter?: boolean;
   /** `from` to `to` is the matched text. */
   apply(view: DomView, match: RegExpExecArray, from: number, to: number): void;
 }
@@ -339,6 +341,10 @@ export function setPhrases(phrases: Record<string, string | ((...args: any[]) =>
 
 /** Syntax colours for code blocks in JavaScript and languages like it. */
 export function codeHighlight(): Plugin;
+
+/** Put a page break or a horizontal line at the caret as one undo step. False where it cannot go, such as a page break in a table. */
+export function insertPageBreak(view: DomView): boolean;
+export function insertLine(view: DomView): boolean;
 
 /** Replaces [from, to] with `text`, for use inside `view.command`. */
 export function insertText(ctx: CommandContext, from: number, to: number, text: string, marks?: number, attrs?: Attrs): Selection | null;
