@@ -16,6 +16,7 @@ import { PrintPrep } from './print.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { Toast } from '../dom/toast.js';
 import { t } from '../dom/phrases.js';
+import { parentOf } from '../dom/tree.js';
 
 const MIME = {
   md: 'text/markdown;charset=utf-8',

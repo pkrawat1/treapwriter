@@ -282,6 +282,20 @@ def files_say_the_direction_of_lines_that_have_no_letter(ed):
 
 
 @test
+def a_saved_page_is_in_the_language_of_the_editor(ed):
+    ed.open()
+    lang = lambda: ed.js("new DOMParser().parseFromString(wgExport.toHtml(), 'text/html').documentElement.getAttribute('lang')")
+    eq(lang(), 'en', 'what the page says')
+    ed.js("wg.view.root.parentNode.lang = 'ja'")
+    eq(lang(), 'ja', 'what is said nearer to the text')
+    ed.js("""() => {
+      wg.view.root.parentNode.removeAttribute('lang');
+      document.documentElement.removeAttribute('lang');
+    }""")
+    eq(lang(), None, 'nothing is known')
+
+
+@test
 def the_arrow_keys_follow_the_buttons_of_a_right_to_left_page(ed):
     ed.open()
     ed.js("document.documentElement.dir = 'rtl'")
