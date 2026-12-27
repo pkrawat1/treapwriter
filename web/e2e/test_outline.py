@@ -49,8 +49,11 @@ def it_lists_the_headings_and_goes_to_them(ed):
     wait_current(ed, 'Second chapter')
     eq(ed.js("document.activeElement === wg.view.root"), True)
     eq(ed.js("(() => { const a = document.querySelector('.wg-outline').getBoundingClientRect(), b = document.querySelector('.wg-page').getBoundingClientRect(); return a.right <= b.left; })()"), True, 'beside the page')
-    ed.js("wg.ed.ui.outline.close()")
+    pressed = "document.querySelector('[data-cmd=outline]').getAttribute('aria-pressed')"
+    eq(ed.js(pressed), 'true')
+    ed.page.click('.wg-outline-close')
     eq(ed.page.locator('.wg-outline').is_visible(), False)
+    eq(ed.js(pressed), 'false')
 
 
 @test

@@ -16,6 +16,7 @@ export class OutlinePanel {
     this.scroller = scroller;
     this.view = null;
     this.isOpen = false;
+    this.onToggle = null;
     this.list = [];
     this.current = null;
     this._undo = [];
@@ -55,7 +56,10 @@ export class OutlinePanel {
   }
 
   attach(view) {
+    const open = this.isOpen;
+    this.close();
     this.view = view;
+    if (open) this.open();
   }
 
   // Opens the panel. With `focus`, the keyboard goes to the heading that the
@@ -82,6 +86,7 @@ export class OutlinePanel {
         addHook(view, 'onRender', soon),
       ];
       this._fill();
+      this.onToggle?.();
     }
     if (focus) (this.tree.querySelector('[tabindex="0"]') ?? this.closeBtn).focus({ preventScroll: true });
   }
@@ -95,7 +100,9 @@ export class OutlinePanel {
     this.view.doc.defaultView.cancelAnimationFrame(this._frame);
     this._frame = 0;
     for (const undo of this._undo.splice(0)) undo();
+    if (this.view._destroyed) return;
     if (inside) this.view.focus();
+    this.onToggle?.();
   }
 
   toggle(opts) {
@@ -104,8 +111,7 @@ export class OutlinePanel {
   }
 
   destroy() {
-    if (this.view && !this.view._destroyed) this.close();
-    else for (const undo of this._undo.splice(0)) undo();
+    this.close();
     this.dock.remove();
     this.view = null;
   }
@@ -243,6 +249,7 @@ export class OutlinePanel {
 
 // A button that opens the outline, in text that is locked too.
 export function addOutlineItem(toolbar, outline) {
+  outline.onToggle = () => toolbar.update();
   return toolbar.addItem({
     id: 'outline',
     group: 'outline',
@@ -250,9 +257,6 @@ export function addOutlineItem(toolbar, outline) {
     icon: ICON,
     whenLocked: true,
     isActive: () => outline.isOpen,
-    run: () => {
-      outline.toggle({ focus: true });
-      toolbar.update();
-    },
+    run: () => outline.toggle({ focus: true }),
   });
 }
