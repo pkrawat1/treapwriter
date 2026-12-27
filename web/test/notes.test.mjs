@@ -8,6 +8,9 @@ import {
 import { acceptAll, rejectAll, rejectedCopy, resolveSuggestions, suggestContext } from '../src/dom/suggest.js';
 import { insertNote, keepingNotes, noteIndexFor } from '../src/dom/note-index.js';
 import { pasteIR, rangeToClipIR, readCopy } from '../src/clipboard-paste.js';
+import { headingsIn } from '../src/anchors.js';
+import { addAnchor, scanAnchors } from '../src/dom/comments-core.js';
+import { documentTitle } from '../src/export/html.js';
 import { NOTE_KEY, REF, noteId, noteLabels, refsIn, splitNotes } from '../src/notes.js';
 
 // A document and what a view does with it. `show` has a reference as [1], or
@@ -383,4 +386,19 @@ test('taken apart for a file', () => {
   assert.deepEqual(notes.map((n) => [n.id, n.label, n.blocks.length]), [['f2', '1', 1], ['f3', '2', 0], ['e1', 'i', 1]]);
   assert.deepEqual(notes[0].blocks[0].attrs, { align: 'center' });
   assert.equal(notes[0].blocks[0].inlines[1].attrs, undefined);
+});
+
+test('a heading, a title and a comment have the words and not the number', () => {
+  const heading = (...runs) => ({ kind: 1, inlines: [...runs.map((text) => ({ text, marks: 0 })), { text: REF, marks: 0, attrs: { [NOTE_KEY]: 'f1' } }] });
+  assert.deepEqual(headingsIn([heading('On bees')]).map((h) => h.text), ['On bees']);
+  assert.equal(documentTitle([heading('On bees')]), 'On bees');
+  const mine = heading('a real \u2020 dagger');
+  assert.equal(documentTitle([mine]), 'a real \u2020 dagger');
+  for (const { WgEditor } of backends) {
+    const w = world(WgEditor);
+    w.do(insertNote, 4, 4);
+    const [row] = w.rows();
+    addAnchor(w.ctx(), row.start, row.start + 8, 't1');
+    assert.equal(scanAnchors(w.editor).get('t1').quote, 'One two');
+  }
 });

@@ -360,5 +360,12 @@ def without_a_toolbar(ed):
     eq(shown(ed), ['Hello1 world', '1> said'])
 
 
+@test
+def words_are_counted_with_those_of_the_notes(ed):
+    doc(ed, ['one two', 'three'])
+    add(ed, 'one', 3, 'four five')
+    ed.page.wait_for_function("document.querySelector('.wg-statusbar').textContent.includes('5 words')")
+
+
 if __name__ == '__main__':
     run()
