@@ -21,7 +21,7 @@ export function escapeHtml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function escapeAttr(text) {
+export function escapeAttr(text) {
   return escapeHtml(text).replace(/"/g, '&quot;');
 }
 

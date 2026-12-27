@@ -1582,3 +1582,12 @@ for (const { name, WgEditor } of backends) {
     });
   });
 }
+
+test('a file names the language of the page or none, and never English for all', () => {
+  const page = (opts) => irToHtmlDocument([{ kind: 0, inlines: [{ text: 'a', marks: 0 }] }], opts);
+  assert.match(page(), /<html><head>/);
+  assert.match(page({ lang: 'ja' }), /<html lang="ja">/);
+  assert.match(page({ lang: '"><script>' }), /<html lang="&quot;&gt;&lt;script&gt;">/);
+  const styles = new TextDecoder().decode(unzipStore(irToDocx([{ kind: 0, inlines: [{ text: 'a', marks: 0 }] }])).get('word/styles.xml'));
+  assert.doesNotMatch(styles, /w:lang/);
+});

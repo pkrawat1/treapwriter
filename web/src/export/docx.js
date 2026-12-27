@@ -895,7 +895,7 @@ function stylesXml(codeLangs, page = null) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
-  const ourRun = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr>';
+  const ourRun = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>';
   const ourPara = (before) => `<w:pPr><w:spacing ${before}w:after="120" w:line="276" w:lineRule="auto"/></w:pPr>`;
   x += page?.defaults || `<w:docDefaults><w:rPrDefault>${ourRun}</w:rPrDefault><w:pPrDefault>${ourPara('')}</w:pPrDefault></w:docDefaults>`;
   x += `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${page?.defaults ? ourPara('w:before="0" ') + ourRun : ''}</w:style>`;

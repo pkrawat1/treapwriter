@@ -70,6 +70,13 @@ const WHY = {
   encoding: 'export.encoding', empty: 'export.empty',
 };
 
+// What the page says the text of the editor is written in, which is also what
+// the browser checks its spelling by.
+function languageAt(el) {
+  while (el && !el.lang) el = parentOf(el);
+  return el?.lang;
+}
+
 export function attachExport(getView, button, fileInput, { authors = null } = {}) {
   const view = () => getView();
   const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : fileAuthorName(view().editor, id));
@@ -101,7 +108,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     // the others would have to put them in the text.
     ir: (opts) => documentIR(view().index, opts),
     toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
-    toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' })),
+    toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' }), { lang: languageAt(view().root) }),
     async toDocx({ onLost } = {}) {
       const ir = api.ir({ suggestions: 'keep', comments: true });
       const page = documentPage(view().index, ir);
