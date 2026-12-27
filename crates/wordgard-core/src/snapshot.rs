@@ -18,9 +18,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::{Editor, MAX_DEPTH, TREE_SEED};
-use crate::authorship::AuthorTree;
+use crate::authorship::{AuthorTree, StyledRun};
 use crate::block::{BlockKind, MAX_KIND, PARAGRAPH, ROW, TABLE};
-use crate::block_tree::BlockTree;
+use crate::block_tree::{BlockMeta, BlockTree};
 use crate::change::AuthorId;
 use crate::marks::Marks;
 use crate::schema;
@@ -316,6 +316,79 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// The document as it was when [`Editor::copy_out`] made this, written out a
+/// part at a time. The copy alone takes a fraction of what the writing does, so
+/// a long document can be saved between two keys.
+pub struct DocCopy {
+    text: String,
+    runs: Vec<StyledRun>,
+    blocks: Vec<(usize, BlockMeta)>,
+    /// The run and the block that come next, how many blocks are written, and
+    /// where that is in the text, in bytes and in units.
+    run: usize,
+    block: usize,
+    written: usize,
+    byte: usize,
+    unit: usize,
+    /// Where the run ends.
+    run_end: usize,
+}
+
+impl DocCopy {
+    /// Blocks from where the last call ended, in the order of
+    /// [`Snapshot::blocks`]: whole ones of the top level until they have
+    /// `units` of text or more. Empty once all are out.
+    pub fn next(&mut self, units: usize) -> Result<Vec<SnapshotBlock>, SnapshotError> {
+        let mut reader = Reader::default();
+        let until = self.unit.saturating_add(units);
+        'out: while let Some(run) = self.runs.get(self.run) {
+            if self.unit >= self.run_end {
+                self.run_end = self.unit + run.len;
+            }
+            let style = TokenStyle {
+                marks: run.marks,
+                attrs: run.attrs.as_deref().cloned().unwrap_or_default(),
+                author: run.author,
+            };
+            // Bytes of `rest` read so far, and where its unsaved text starts.
+            let rest = &self.text[self.byte..];
+            let (mut end, mut from) = (0, 0);
+            for (byte, ch) in rest.char_indices() {
+                if self.unit >= self.run_end {
+                    break;
+                }
+                end = byte + ch.len_utf8();
+                if ch == SENTINEL_OPEN || ch == SENTINEL_CLOSE {
+                    reader.text(&rest[from..byte], &style)?;
+                    from = end;
+                }
+                if ch == SENTINEL_OPEN {
+                    let next = self.blocks.get(self.block).filter(|b| b.0 == self.unit);
+                    let (kind, attrs) = next.map_or((PARAGRAPH, None), |b| (b.1.kind, Some(&b.1.attrs)));
+                    self.block += usize::from(next.is_some());
+                    let attrs = attrs.into_iter().flatten().map(|(k, v)| (k.clone(), v.to_string()));
+                    reader.open(kind, attrs.collect(), &style);
+                } else if ch == SENTINEL_CLOSE {
+                    reader.close(&style)?;
+                }
+                self.unit += ch.len_utf16();
+                if ch == SENTINEL_CLOSE && self.unit >= until && reader.open.is_empty() {
+                    self.byte += end;
+                    self.run += usize::from(self.unit >= self.run_end);
+                    break 'out;
+                }
+            }
+            reader.text(&rest[from..end], &style)?;
+            self.byte += end;
+            self.run += 1;
+        }
+        let snap = Snapshot { v: VERSION, blocks: reader.finish()? };
+        check(&snap).map_err(|e| SnapshotError { block: e.block.map(|i| i + self.written), ..e })?;
+        self.written += snap.blocks.len();
+        Ok(snap.blocks)
+    }
+}
+
 impl Editor {
     /// The document as data that [`Editor::load_snapshot`] restores exactly:
     /// text, block kinds, nesting and attributes, marks, valued marks and
@@ -326,46 +399,33 @@ impl Editor {
     /// peer's batch can leave it so until that peer's own repair arrives, so
     /// a caller that keeps snapshots skips this one and takes the next.
     pub fn snapshot(&self) -> Result<Snapshot, SnapshotError> {
-        let text = self.doc.to_string();
-        let mut rest = text.as_str();
-        let mut unit = 0;
-        let mut reader = Reader::default();
-        for run in self.authors.project_styled(0, self.doc.len()) {
-            let style = TokenStyle {
-                marks: run.marks,
-                attrs: run.attrs.as_deref().cloned().unwrap_or_default(),
-                author: run.author,
-            };
-            let run_end = unit + run.len;
-            // Bytes of `rest` read so far, and where its unsaved text starts.
-            let (mut end, mut from) = (0, 0);
-            for (byte, ch) in rest.char_indices() {
-                if unit >= run_end {
-                    break;
-                }
-                end = byte + ch.len_utf8();
-                if ch == SENTINEL_OPEN || ch == SENTINEL_CLOSE {
-                    reader.text(&rest[from..byte], &style)?;
-                    from = end;
-                }
-                if ch == SENTINEL_OPEN {
-                    let kind = self.blocks.kind_at(unit).unwrap_or(PARAGRAPH);
-                    let attrs = self.blocks.attrs_at(unit).into_iter().flatten();
-                    let attrs = attrs.map(|(k, v)| (k.clone(), v.to_string())).collect();
-                    reader.open(kind, attrs, &style);
-                } else if ch == SENTINEL_CLOSE {
-                    reader.close(&style)?;
-                }
-                unit += ch.len_utf16();
-            }
-            reader.text(&rest[from..end], &style)?;
-            rest = &rest[end..];
-        }
-        let blocks = reader.finish()?;
-        let snap = Snapshot { v: VERSION, blocks };
-        check(&snap)?;
+        let blocks = self.copy().next(usize::MAX)?;
         self.check_tables()?;
-        Ok(snap)
+        Ok(Snapshot { v: VERSION, blocks })
+    }
+
+    /// A copy of the document that [`DocCopy::next`] writes out as
+    /// [`Editor::snapshot`] would now, whatever happens to the document
+    /// meanwhile.
+    pub fn copy_out(&self) -> Result<DocCopy, SnapshotError> {
+        self.check_tables()?;
+        Ok(self.copy())
+    }
+
+    fn copy(&self) -> DocCopy {
+        let mut blocks = Vec::with_capacity(self.blocks.len());
+        self.blocks.each_in_range(0, self.doc.len(), &mut |pos, b| blocks.push((pos, b.clone())));
+        DocCopy {
+            text: self.doc.to_string(),
+            runs: self.authors.project_styled(0, self.doc.len()),
+            blocks,
+            run: 0,
+            block: 0,
+            written: 0,
+            byte: 0,
+            unit: 0,
+            run_end: 0,
+        }
     }
 
     /// Replace the document with `snap`'s, as [`Editor::load`] replaces it
@@ -429,6 +489,54 @@ impl Editor {
         self.last_time = time_ms;
         self.begin_undo_group();
         self.put_fragment_over(0, self.doc.len(), &content, author, time_ms);
+        self.end_undo_group();
+        Ok(())
+    }
+
+    /// Put `snap`'s document in the place of `[from, to)`, as an edit by
+    /// `author` whose text keeps the authors it has in the snapshot. The range
+    /// is a number of blocks of the top level. With `part`, only that stretch
+    /// of the snapshot's document goes in, and like the range it is text that
+    /// is inside one block.
+    ///
+    /// For going back to an earlier version in what differs from it: what is
+    /// left alone keeps its carets, its comments and everybody's edits under
+    /// way. A caller with several of them groups them for undo.
+    pub fn put_snapshot(
+        &mut self,
+        (from, to): (usize, usize),
+        snap: &Snapshot,
+        part: Option<(usize, usize)>,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Result<(), SnapshotError> {
+        let mut copy = Editor::new();
+        // An empty snapshot loads as a paragraph.
+        if !snap.blocks.is_empty() {
+            copy.load_snapshot(snap)?;
+        }
+        let (a, b) = part.unwrap_or((0, copy.len()));
+        let whole = part.is_none();
+        for (doc, a, b) in [(&*self, from, to), (&copy, a, b)] {
+            if a > b || b > doc.len() || doc.doc.snap(a) != a || doc.doc.snap(b) != b {
+                return fail(None, format!("{a}..{b} is no range of the document"));
+            }
+            let fits = if whole {
+                doc.depth_at(a) == 0 && doc.depth_at(b) == 0
+            } else {
+                doc.depth_at(a) > 0 && !doc.doc.raw(a, b).contains([SENTINEL_OPEN, SENTINEL_CLOSE])
+            };
+            if !fits {
+                return fail(None, format!("{a}..{b} cuts a block in two"));
+            }
+        }
+        let content = copy.capture(a, b);
+        self.typing = None;
+        self.collab.author = author;
+        self.local_author = author;
+        self.last_time = time_ms;
+        self.begin_undo_group();
+        self.put_fragment_over(from, to, &content, author, time_ms);
         self.end_undo_group();
         Ok(())
     }

@@ -1127,6 +1127,22 @@ fn mapped(
 }
 
 /// A snapshot given as the object or as its JSON text.
+/// What `copyOut` returns.
+#[wasm_bindgen]
+pub struct DocCopy {
+    inner: wordgard_core::DocCopy,
+}
+
+#[wasm_bindgen]
+impl DocCopy {
+    /// The next blocks of `toJSON`, about `units` of text, as JSON with commas
+    /// between them. Empty once all are out.
+    pub fn next(&mut self, units: u32) -> Result<String, JsError> {
+        let json = serde_json::to_string(&self.inner.next(units as usize)?)?;
+        Ok(json[1..json.len() - 1].to_string())
+    }
+}
+
 fn read_snapshot(json: JsValue) -> Result<wordgard_core::Snapshot, JsError> {
     let text = json
         .as_string()
@@ -1177,6 +1193,34 @@ impl WgEditor {
         time_ms: f64,
     ) -> Result<(), JsError> {
         Ok(self.inner.restore_snapshot(&read_snapshot(json)?, author, time_ms)?)
+    }
+
+    /// The document as it is now, to be written out a part at a time while it
+    /// goes on changing. Throws like `toJSON`.
+    #[wasm_bindgen(js_name = copyOut)]
+    pub fn copy_out(&self) -> Result<DocCopy, JsError> {
+        Ok(DocCopy { inner: self.inner.copy_out()? })
+    }
+
+    /// Put a document `toJSON` wrote in the place of the blocks of the top
+    /// level in `[from, to)`, as an edit by `author`. Its text keeps its
+    /// authors. With `partFrom` and `partTo`, both ranges are text inside one
+    /// block. Throws like `fromJSON`.
+    #[wasm_bindgen(js_name = putJSON)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_json(
+        &mut self,
+        from: u32,
+        to: u32,
+        #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
+        author: AuthorId,
+        time_ms: f64,
+        #[wasm_bindgen(js_name = partFrom)] part_from: Option<u32>,
+        #[wasm_bindgen(js_name = partTo)] part_to: Option<u32>,
+    ) -> Result<(), JsError> {
+        let part = part_from.zip(part_to).map(|(a, b)| (a as usize, b as usize));
+        let at = (from as usize, to as usize);
+        Ok(self.inner.put_snapshot(at, &read_snapshot(json)?, part, author, time_ms)?)
     }
 
     /// Whether `undo()` has anything to undo.
