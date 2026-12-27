@@ -453,15 +453,9 @@ def a_page_that_closes_takes_its_upload_with_it(ctx, server, _shots):
     assert not bea.errors, bea.errors
 
 
-def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
-    """Each heading that is linked to has an attribute key of its own, and the
-    server limits how many of those one block may have."""
-    doc = f"places{int(time.time())}"
-    ann = DomPage(ctx, server, doc, "Ann", 11)
-    ben = DomPage(ctx, server, doc, "Ben", 12)
-    n = 200
-    html = "".join(f'<p><a href="#s{i}">to {i}</a></p><h2 id="s{i}">Section {i}</h2><p>words</p>' for i in range(n))
-    ann.page.evaluate("""() => {
+def refusals(at):
+    """Has the page keep what the server refuses in window.refused."""
+    at.page.evaluate("""() => {
       window.refused = [];
       const { transport } = wgc.clients.get('c0');
       const tell = transport.onEvent;
@@ -470,12 +464,70 @@ def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
         tell(e);
       };
     }""")
-    ann.js("(c.view.focus(), c.view.setCaret(1))")
-    ann.page.evaluate("""(html) => {
+
+
+def paste(at, html):
+    at.page.evaluate("""(html) => {
       const dt = new DataTransfer();
       dt.setData('text/html', html);
       wgc.clients.get('c0').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }""", html)
+
+
+def hundreds_of_pasted_footnotes_reach_everyone(ctx, server, _shots):
+    """In one paragraph too, as the server limits what one block may have, then
+    all deleted, brought back and suggested to go while a peer writes in one."""
+    doc = f"notes{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    n = 600
+    ref = lambda i: f'word{i}<sup><a href="#n{i}" id="r{i}" role="doc-noteref">{i}</a></sup> '
+    one = "".join(ref(i) for i in range(n // 2))
+    each = "".join(f"<p>{ref(i)}</p>" for i in range(n // 2, n))
+    notes = "".join(f'<li id="n{i}"><p>says <b>{i}</b></p><p>more</p></li>' for i in range(n))
+    html = f'<p>{one}</p>{each}<section role="doc-endnotes"><ol>{notes}</ol></section>'
+    for at in (ann, ben):
+        refusals(at)
+    ann.js("(c.view.focus(), c.view.setCaret(1))")
+    paste(ann, html)
+    # [references, notes that one leads to, blocks of notes, references struck]
+    count = """(() => {
+      const { entries, shape } = c.view.notes.index.readNow();
+      return [shape.refs.size, [...shape.refs.keys()].filter((id) => shape.notes.has(id)).length, entries.filter((e) => e.note).length, shape.struck.size];
+    })()"""
+
+    def everywhere(want, what):
+        for at, name in ((ann, "Ann"), (ben, "Ben")):
+            wait_until(lambda: at.js(count) == want, f"{what} at {name}", 60)
+        wait_until(same(server, doc, ann, ben), f"both pages in step, {what}", 60)
+        assert ann.page.evaluate("window.refused") == [] and ben.page.evaluate("window.refused") == [], what
+
+    everywhere([n, n, 2 * n, 0], "the notes")
+    ann.page.keyboard.press("ControlOrMeta+z")
+    everywhere([0, 0, 0, 0], "undone")
+    ann.page.keyboard.press("ControlOrMeta+Shift+z")
+    everywhere([n, n, 2 * n, 0], "redone")
+    ann.page.evaluate("wgc.clients.get('c0').view.setMode('suggest')")
+    ann.page.keyboard.press("ControlOrMeta+a")
+    ann.page.keyboard.press("Delete")
+    ben.js("(c.view.focus(), c.view.setCaret(c.view.notes.index.readNow().entries.findLast((e) => e.note).end))")
+    ben.page.keyboard.type(" and Ben")
+    everywhere([n, n, 2 * n, n], "suggested to go")
+    assert ann.js("c.editor.textContent(0, c.editor.len()).includes('more and Ben')")
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+
+
+def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
+    """Each heading that is linked to has an attribute key of its own, and the
+    server limits how many of those one block may have."""
+    doc = f"places{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    n = 200
+    html = "".join(f'<p><a href="#s{i}">to {i}</a></p><h2 id="s{i}">Section {i}</h2><p>words</p>' for i in range(n))
+    refusals(ann)
+    ann.js("(c.view.focus(), c.view.setCaret(1))")
+    paste(ann, html)
     named = """(() => {
       const all = c.editor.blocks(0, c.editor.blockCount());
       const keys = all.filter((b) => b.kind === 2).flatMap((b) => Object.keys(b.attrs ?? {}).filter((k) => k.startsWith('x-wg-at-')));
@@ -501,6 +553,7 @@ def main():
         (typing_and_reconnects, data),
         (comments_are_shared_and_kept, data),
         (a_long_pasted_document_keeps_its_links, data),
+        (hundreds_of_pasted_footnotes_reach_everyone, data),
         (closing_with_unsent_work_asks_first, data),
         (a_page_that_closes_takes_its_upload_with_it, data),
         (an_emptied_server_offers_the_copies, None),
