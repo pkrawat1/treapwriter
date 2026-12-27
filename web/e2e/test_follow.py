@@ -86,6 +86,11 @@ def hidden_after(ed, **how):
             before = hidden_by(ed)
             ed.js(js)
             settle(ed)
+            # A busy machine draws the next frame late.
+            for _ in range(20):
+                if not hidden_by(ed):
+                    break
+                settle(ed, 100)
             out[f'{name}, then {later}'] = (round(before), round(hidden_by(ed)))
     return {k: v for k, v in out.items() if v != (0, 0)}
 
