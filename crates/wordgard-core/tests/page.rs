@@ -60,6 +60,17 @@ impl Room {
         assert!(hashes.windows(2).all(|w| w[0] == w[1]), "{:?}", self.texts());
     }
 
+    /// Everybody is up to date and has edited since. When three delete the
+    /// first blocks at once, what is the document's can be off the document
+    /// until somebody who has it in mind does.
+    fn settle_and_edit(&mut self) {
+        self.settle();
+        for who in 0..self.people.len() {
+            self.edit(who, |_, _, _| {});
+            self.settle();
+        }
+    }
+
     fn texts(&self) -> Vec<Vec<String>> {
         self.people.iter().map(lines).collect()
     }
@@ -366,6 +377,19 @@ fn do_act(room: &mut Room, who: usize, act: &Act) {
     }
 }
 
+/// The undo brings the first block back with what is the document's, and only
+/// then takes that off the block it was moved to.
+#[test]
+fn an_undo_sent_with_its_edits_does_not_read_as_taking_it_off() {
+    let mut room = Room::new(3, "one\ntwo\nthree\nfour\nfive");
+    let acts = [Act::Cut(0), Act::Enter(3), Act::Clear, Act::Type(0), Act::Undo, Act::Undo, Act::Undo, Act::Redo];
+    acts.iter().for_each(|act| do_act(&mut room, 1, act));
+    do_act(&mut room, 2, &Act::Clear);
+    do_act(&mut room, 1, &Act::Undo);
+    room.settle();
+    room.assert_page(Some(PAGE));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 
@@ -377,7 +401,7 @@ proptest! {
             prop_assert_eq!(room.people[who].page(), Some(PAGE));
             prop_assert_eq!(room.people[who].page_setup(), [(SIZE, "A5")]);
         }
-        room.settle();
+        room.settle_and_edit();
         room.assert_page(Some(PAGE));
     }
 
@@ -395,7 +419,7 @@ proptest! {
             // No one takes the paper off.
             prop_assert!(room.people[who].page_setup().iter().any(|s| s.0 == SIZE));
         }
-        room.settle();
+        room.settle_and_edit();
         let setups = room.setups();
         prop_assert!(setups.windows(2).all(|w| w[0] == w[1]), "{:?}", setups);
         let mut copy = Editor::new();

@@ -54,17 +54,48 @@ pub(super) struct PageEdit {
     now: Option<Arc<str>>,
 }
 
-/// What the steps among `steps` say last of each, if they do.
+/// What the steps among `steps` say last of each, if they do. One that takes it
+/// off a block says nothing of the document while they leave it on another: an
+/// undo brings back the first block with it, and then clears the one it was
+/// moved to.
 fn said(steps: &[Step]) -> [Option<Option<&str>>; COUNT] {
     let mut said = [None; COUNT];
+    // Which of them, on what block, and the value.
+    let mut on: Vec<(usize, usize, &str)> = Vec::new();
     for step in steps {
-        if let Step::BlockAttr { key, value, .. } = step {
-            if let Some(which) = attr::of_document(key) {
-                said[which] = Some(value.as_deref());
+        match step {
+            Step::Replace(cs) => on.retain_mut(|(_, open, _)| match place_after(cs, *open) {
+                Some(at) => {
+                    *open = at;
+                    true
+                }
+                None => false,
+            }),
+            Step::BlockAttr { open_pos, key, value, .. } => {
+                let Some(which) = attr::of_document(key) else { continue };
+                on.retain(|o| (o.0, o.1) != (which, *open_pos));
+                on.extend(value.as_deref().map(|value| (which, *open_pos, value)));
+                let left = on.iter().filter(|o| o.0 == which).min_by_key(|o| o.1);
+                said[which] = Some(value.as_deref().or(left.map(|o| o.2)));
             }
+            _ => {}
         }
     }
     said
+}
+
+/// Where the unit at `pos` is after `cs`, or `None` if that deletes it.
+fn place_after(cs: &ChangeSet, pos: usize) -> Option<usize> {
+    let (mut old, mut new) = (0usize, 0usize);
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) if pos < old + n => break,
+            Section::Retain(n) => (old, new) = (old + n, new + n),
+            Section::Replace { del_len_u16, .. } if pos < old + del_len_u16 => return None,
+            Section::Replace { ins_len_u16, del_len_u16, .. } => (old, new) = (old + del_len_u16, new + ins_len_u16),
+        }
+    }
+    Some(new + pos - old)
 }
 
 /// Whether `doc`, which `steps` apply to, has text, and they take out all of it.
