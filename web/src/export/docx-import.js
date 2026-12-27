@@ -12,6 +12,7 @@
 // of a table, or to a format that is left behind, have no counterpart: they
 // are accepted and counted.
 import { eachBlock, settlePlaces } from '../anchors.js';
+import { MARK_KEY, NOTE_KEY, REF, joinNotes, markOf, newNoteId } from '../notes.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
@@ -474,7 +475,6 @@ class Importer {
     // one being read.
     this.notes = notes;
     this.noted = new Map();
-    this.noteNumber = 0;
     this.note = null;
     // The w:sectPr of each section but the last, and the one that starts at
     // the next block of the text.
@@ -657,53 +657,57 @@ class Importer {
     });
   }
 
-  // Every note that was referred to, as blocks to go after the text. There is
-  // no foot of a page here to have them at.
+  // Every note that was referred to, as notes.js has them.
   noteBlocks() {
-    const out = [];
+    const notes = [];
     const { rels } = this;
-    // A note can refer to another, which then comes after those before it.
     for (const [el, note] of this.noted) {
       this.note = note;
       this.rels = note.rels;
       this.fields = [];
       this.paired = pairFields(el, new Set());
       this.typed = [];
-      this.change.clear();
+      // Whoever added a note wrote it too, and that is one suggestion.
+      this.change = new Map(note.change);
       this.formatted = { text: new Map(), block: new Map() };
       // What the text left open does not go on in here.
       this.open.clear();
       this.waiting.clear();
-      for (const block of this.blocks(el)) out.push(block);
+      const blocks = this.blocks(el);
+      startNote(blocks[0], note.mark);
+      const runs = [...eachBlock(blocks)].flatMap((b) => b.inlines ?? []);
+      if (note.ins && runs.every((r) => r.attrs?.ins === note.ins)) for (const b of blocks) if (!b.table) b.sug = { ...b.sug, ins: note.ins };
+      notes.push({ id: note.id, blocks, runs });
     }
     this.note = null;
     this.rels = rels;
-    return out;
+    dropNoteSize(notes.flatMap((n) => n.runs));
+    return joinNotes([], notes);
   }
 
-  // Footnotes and endnotes share their numbers, as they end up in one place.
-  _noteReference(el, at, props) {
+  // `mark` is what the author wrote in place of the number.
+  _noteReference(el, at, props, mark) {
     if (props.hidden || this._inFieldCode()) return;
     const found = this.notes?.get(`${el.name.replace('Reference', '')} ${el.attrs.id}`);
     if (!found) {
       this.skip('footnotes');
       return;
     }
-    // A mark of the author's own is text beside the reference and in the note.
-    const custom = ['1', 'true', 'on'].includes(el.attrs.customMarkFollows);
+    // Notes have none of their own here, so what this one says stands there.
+    if (this.note) {
+      const said = descendants(found.el, 't').map((t) => t.kids.join('')).join('').trim();
+      if (said) this._text(`[${said}]`, at, { ...props, script: 0 });
+      return;
+    }
     let note = this.noted.get(found.el);
     if (!note) {
-      this.skip('notes');
-      const number = custom ? 0 : ++this.noteNumber;
-      this.noted.set(found.el, (note = { number, rels: found.rels }));
+      const endnote = el.name.startsWith('end');
+      if (found.restyled && !mark) this.skip('noteNumbers');
+      this.noted.set(found.el, (note = { id: newNoteId(endnote), rels: found.rels, mark, ins: at.sug?.ins, change: new Map(this.change) }));
     }
-    if (!custom && note.number) this._raised(note.number, at, props);
-  }
-
-  // The number of a note, which was as high up before a change of its format.
-  _raised(number, at, props) {
-    const was = at.was && { ...at.was, props: { ...at.was.props, script: MARK_SUP } };
-    this._text(String(number), { ...at, was }, { ...props, script: MARK_SUP });
+    // How high up it stands is not of its format here.
+    const was = at.was && { ...at.was, props: { ...at.was.props, script: 0 } };
+    this._text(REF, { ...at, was, link: null, note: { [NOTE_KEY]: note.id, ...(mark && { [MARK_KEY]: mark }) } }, { ...props, script: 0 });
     if (was?.kept) at.was.kept = true;
   }
 
@@ -1137,7 +1141,8 @@ class Importer {
   // here. A whole document set further apart than Word's own is a choice too.
   _spacing(para, direct, style, isText) {
     const usual = { before: 0, after: 0, line: 1 };
-    const base = isText ? this.styles.para().para : style.para;
+    // The style of notes is how they look there, and here they have a look.
+    const base = isText && !this.note ? this.styles.para().para : style.para;
     const out = {};
     for (const [key, name, max] of [['before', 'spacebefore', 96], ['after', 'spaceafter', 96], ['line', 'lineheight', 3]]) {
       const value = this.own ? direct[key] : para[key];
@@ -1431,6 +1436,18 @@ class Importer {
     return { ...styled, ...readRunProps(rPr) };
   }
 
+  // The text that `kids`, the rest of a run, is, where it can stand for the
+  // number of a note.
+  _ownMark(kids) {
+    let text = '';
+    for (const el of kids) {
+      if (el.name === 't') text += el.kids.join('');
+      else if (el.name === 'sym') this._symbol(el, (s) => (text += s));
+      else return null;
+    }
+    return markOf({ [MARK_KEY]: text.trim() });
+  }
+
   _runContent(r, at, props) {
     const say = (text) => this._text(text, at, props);
     for (const el of r.kids) {
@@ -1478,11 +1495,11 @@ class Importer {
           break;
         case 'footnoteReference':
         case 'endnoteReference':
-          this._noteReference(el, at, props);
-          break;
-        case 'footnoteRef':
-        case 'endnoteRef':
-          if (this.note?.number) this._raised(this.note.number, at, props);
+          if (['1', 'true', 'on'].includes(el.attrs.customMarkFollows)) {
+            const mark = this._ownMark(r.kids.slice(r.kids.indexOf(el) + 1));
+            this._noteReference(el, at, props, mark);
+            if (mark) return;
+          } else this._noteReference(el, at, props, null);
           break;
         case 'commentReference':
           this._reference(el.attrs.id, at);
@@ -1609,10 +1626,10 @@ class Importer {
 
   _text(text, at, props) {
     if (!text || props.hidden || this._inFieldCode()) return;
-    const link = at.link ?? this.fields.findLast((f) => f.link)?.link ?? null;
+    const link = at.note ? null : at.link ?? this.fields.findLast((f) => f.link)?.link ?? null;
     const { marks, attrs } = this._format(props, link);
     const records = at.was ? this._textFormats(marks, attrs, at, link) : null;
-    const all = cleanInlineAttrs({ ...attrs, ...at.sug, ...records }, true);
+    const all = cleanInlineAttrs({ ...attrs, ...at.sug, ...records, ...at.note }, true);
     if (!at.sug) this.change.clear();
     if (!records) this.formatted.text.clear();
     // Capitals that were typed are capitals here too.
@@ -2087,22 +2104,56 @@ async function loadPage(zip, src, sections, rels, damaged) {
   });
 }
 
+// Takes what a note starts with off its first block: the mark that is on its
+// reference too, and the space behind that or the number.
+function startNote(block, mark) {
+  const [first] = block?.inlines ?? [];
+  if (!first) return;
+  if (mark && first.text.startsWith(mark)) first.text = first.text.slice(mark.length);
+  if (!first.text) block.inlines.shift();
+  const [next] = block.inlines;
+  if (!next) return;
+  next.text = next.text.replace(/^[ \t\u00a0]+/, '');
+  if (!next.text) block.inlines.shift();
+}
+
+// The size that most of the text of the notes is in is that of notes.
+function dropNoteSize(runs) {
+  const count = new Map();
+  for (const { text, attrs } of runs) count.set(attrs?.size, (count.get(attrs?.size) ?? 0) + text.length);
+  const [usual] = [...count].reduce((a, b) => (b[1] > a[1] ? b : a), [undefined, 0]);
+  for (const run of runs) {
+    if (!usual || run.attrs?.size !== usual) continue;
+    delete run.attrs.size;
+    if (!Object.keys(run.attrs).length) delete run.attrs;
+  }
+}
+
+// Whether a file numbers its notes of `kind` in another way than the editor
+// does. `props` are the w:footnotePr or w:endnotePr of its sections and settings.
+function numbersOwnWay(kind, props) {
+  const usual = { numFmt: kind === 'footnote' ? 'decimal' : 'lowerRoman', numStart: '1', numRestart: 'continuous' };
+  return props.some((pr) => Object.entries(usual).some(([name, value]) => (valOf(pr, name) ?? value) !== value));
+}
+
 const isEmpty = (blocks) => blocks.every((b) => !b.table && !b.image && !b.inlines.length);
 
 // The program that wrote the file, as it names itself.
 const writtenBy = async (zip) => descendants(await readPart(zip, 'docProps/app.xml').catch(() => null), 'Application')[0]?.kids.join('') ?? '';
 
 // The footnotes and endnotes of the file under "footnote 2", each with the
-// relationships of the part it is in.
-async function loadNotes(zip, rels) {
+// relationships of the part it is in and whether its numbers are lost.
+async function loadNotes(zip, rels, body) {
   const notes = new Map();
+  const settings = await readPart(zip, targetOf(rels, 'settings')).catch(() => null);
   for (const kind of ['footnote', 'endnote']) {
     const part = targetOf(rels, `${kind}s`);
     const root = await readPart(zip, part).catch(() => null);
     if (!root) continue;
     const folder = part.slice(0, part.lastIndexOf('/') + 1);
     const own = readRels(await readPart(zip, `${folder}_rels/${part.slice(folder.length)}.rels`).catch(() => null), folder);
-    for (const el of children(child(root, `${kind}s`), kind)) notes.set(`${kind} ${el.attrs.id}`, { el, rels: own });
+    const restyled = numbersOwnWay(kind, [body, settings].flatMap((part) => (part ? descendants(part, `${kind}Pr`) : [])));
+    for (const el of children(child(root, `${kind}s`), kind)) notes.set(`${kind} ${el.attrs.id}`, { el, rels: own, restyled });
   }
   return notes;
 }
@@ -2135,7 +2186,7 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const onTheClock = /^Microsoft\b.*\bWord\b/.test(await writtenBy(zip));
   const comments = wanted ? await loadComments(zip, rels, onTheClock) : null;
   const importer = new Importer(body, {
-    styles, numbering, rels, notes: await loadNotes(zip, rels), own, byMac, onTheClock, authorId, comments: comments?.byId,
+    styles, numbering, rels, notes: await loadNotes(zip, rels, body), own, byMac, onTheClock, authorId, comments: comments?.byId,
   });
   if (damaged.length) importer.skip('damaged', damaged.length);
   let blocks = importer.blocks(body, true);

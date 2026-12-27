@@ -10,8 +10,8 @@ import {
 } from './clipboard-ir.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 import { contentsOf, headingsIn, nested, withIds } from './anchors.js';
-import { NOTE_ATTR } from './clipboard-notes.js';
-import { mapRefs, splitNotes, withoutNote } from './notes.js';
+import { NOTE_ATTR, NOTE_MARK_ATTR } from './clipboard-notes.js';
+import { mapRefs, markOf, splitNotes, withoutNote } from './notes.js';
 import { t } from './dom/phrases.js';
 import { numberBlocks } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
@@ -94,8 +94,8 @@ const blockOpenHtml = (attrs) => openHtml(cleanBlockAttrs(attrs, []));
 const idHtml = ({ id }) => (id ? ` id="${escapeAttr(id)}"` : '');
 
 // The id says at a paste which note it was, for text that is cut and moves.
-const referenceHtml = ({ id, name, label, first }) => (
-  `<sup><a${first ? ` id="ref-${name}"` : ''} href="#${name}" role="doc-noteref" ${NOTE_ATTR}="${id}">${label}</a></sup>`
+const referenceHtml = ({ id, name, label, first, mark }) => (
+  `<sup><a${first ? ` id="ref-${name}"` : ''} href="#${name}" role="doc-noteref" ${NOTE_ATTR}="${id}"${mark ? ` ${NOTE_MARK_ATTR}="${escapeAttr(mark)}"` : ''}>${escapeHtml(label)}</a></sup>`
 );
 
 function runHtml(run, pre, shown) {
@@ -443,7 +443,7 @@ function withNotesHtml(blocks, back) {
   const seen = new Set();
   const text = blocksHtml(mapRefs(body, (run, id) => {
     const { link, ...attrs } = withoutNote(run).attrs ?? {};
-    const note = { id, name: names.get(id), label: labels.get(id), first: !seen.has(id) };
+    const note = { id, name: names.get(id), label: labels.get(id), first: !seen.has(id), mark: markOf(run.attrs) };
     seen.add(id);
     return [{ ...run, marks: run.marks & ~MARK_SUP, attrs, note }];
   }));

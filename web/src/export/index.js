@@ -36,7 +36,7 @@ const LEFT_OUT = [
   ['images', 'docx.images'],
   ['linked', 'docx.linked'],
   ['footnotes', 'docx.footnotes'],
-  ['notes', 'docx.notes'],
+  ['noteNumbers', 'docx.noteNumbers'],
   ['margins', 'docx.margins'],
   ['comments', 'docx.comments'],
   ['equations', 'docx.equations'],

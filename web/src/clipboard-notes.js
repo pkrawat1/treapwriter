@@ -3,13 +3,14 @@
 // the reference to an element that holds the note. A link whose note is not in
 // the page, as in a copy of one paragraph, stays the number that it shows.
 import { attr, childrenOf, tagOf, textOf } from './clipboard-parse.js';
-import { NOTE_KEY, newNoteId, noteId } from './notes.js';
+import { MARK_KEY, NOTE_KEY, markOf, newNoteId, noteId } from './notes.js';
 import { placeIn } from './anchors.js';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 
 export const NOTE_ATTR = 'data-wg-note';
+export const NOTE_MARK_ATTR = 'data-wg-note-mark';
 
 const TO_NOTE = /^(?:_(?:ftn|edn)\d+|ftnt\d+|sd(?:foot|end)note\d+sym|(?:user-content-)?(?:fn|en)(?:[-:]\S+|\d+))$/i;
 const TO_REFERENCE = /^(?:_(?:ftn|edn)ref\d+|ftnt_ref\d+|sd(?:foot|end)note\d+anc|(?:user-content-)?(?:fn|en)ref\S+)$/i;
@@ -25,8 +26,8 @@ const isReference = (node, place) => (
 
 const isElement = (node) => node.nodeType === undefined || node.nodeType === ELEMENT_NODE;
 
-// { refs, skip, notes }, or null when there are none. `refs` has the id for the
-// link that each reference is, `skip` what is not text of the document: the
+// { refs, skip, notes }, or null when there are none. `refs` has { id, mark }
+// for the link that each reference is, `skip` what is not text of the document: the
 // notes, the links back, and the line and heading above the notes. A note is
 // { id, node }.
 export function notesInHtml(root) {
@@ -86,7 +87,7 @@ export function notesInHtml(root) {
       notes.set(target, { id, node: holder });
       if (target !== holder && tagOf(target) === 'a') skip.add(target);
     }
-    refs.set(node, notes.get(target).id);
+    refs.set(node, { id: notes.get(target).id, mark: markOf({ [MARK_KEY]: attr(node, NOTE_MARK_ATTR) }) });
   }
   if (!refs.size) return null;
   for (const { node, place } of links) if (!refs.has(node) && (has(node, 'role', 'doc-backlink') || TO_REFERENCE.test(place))) skip.add(node);

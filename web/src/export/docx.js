@@ -1,6 +1,6 @@
 // IR to a .docx, written as a minimal OOXML package with no library. Only
 // the parts Word needs to open the file and show structure are emitted:
-// document, styles, numbering, settings, comments, relationships and media,
+// document, styles, numbering, settings, comments, notes, relationships and media,
 // and the headers and footers of the file the document came from. Element
 // order inside w:pPr, w:rPr, w:tblPr and w:tcPr follows the schema, because
 // Word rejects a file whose children are out of sequence even when every
@@ -26,6 +26,7 @@ import { Places, tocControl } from './docx-places.js';
 import { PAGE_RELS, pageWriter } from './docx-page.js';
 import { CARRIED, PACKAGES } from './docx-carry.js';
 import { documentTitle } from './html.js';
+import { NOTE_RELS, NOTE_STYLES, noteParts, noteSettings, noteStyle, numberNotes, referenceXml } from './docx-notes.js';
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
   + 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -163,6 +164,8 @@ class Package {
     this.lists = this.page?.lists?.count ?? 0;
     this.moves = new Map();
     this.places = null;
+    // The style of a plain paragraph, which has none in the text itself.
+    this.textStyle = null;
     this.comments = new CommentWriter(opts.comments ?? (() => null), { escape: xmlEscape, decl: XML_DECL });
   }
 
@@ -170,6 +173,20 @@ class Package {
     const id = `rId${this.rels.length + 10}`;
     this.rels.push({ id, type, target, external });
     return id;
+  }
+
+  // What `fn` returns, and the relationships it made: those of a part of its
+  // own, which has to name the pictures in it again.
+  part(fn) {
+    const { rels, mediaBySrc, moves } = this;
+    this.rels = [];
+    // What moved has both its places in one part, or it is taken out and added.
+    this.moves = new Map();
+    this.mediaBySrc = new Map();
+    this.comments.nextPart();
+    const out = [fn(), this.rels];
+    Object.assign(this, { rels, mediaBySrc, moves });
+    return out;
   }
 
   // The style of a code block. One named for its language is the only place
@@ -217,7 +234,7 @@ export const INLINE_CODE = 'InlineCode';
 function runProps(run, link) {
   const m = run.marks | 0;
   const a = run.attrs ?? {};
-  const style = (m & MARK_CODE) ? `${INLINE_CODE}${link ? 'Link' : ''}` : link ? 'Hyperlink' : null;
+  const style = run.note ? noteStyle(run.note) : (m & MARK_CODE) ? `${INLINE_CODE}${link ? 'Link' : ''}` : link ? 'Hyperlink' : null;
   let x = style ? `<w:rStyle w:val="${style}"/>` : '';
   // Word takes the whole of a CSS list for the name of one font.
   const font = (m & MARK_CODE) ? 'Courier New' : a.font?.split(',')[0].replace(/["']/g, '').trim();
@@ -375,7 +392,7 @@ function runsXml(run, rPr, pkg) {
   const [from, to] = [pkg.moves.get(`del ${struck}`), pkg.moves.get(`ins ${added}`)];
   const del = struck && !from ? revision(pkg, struck) : null;
   const ins = added && !to ? revision(pkg, added) : null;
-  let xml = textRuns(run.text, rPr, Boolean(del));
+  let xml = run.note ? referenceXml(run.note, rPr, xmlEscape) : textRuns(run.text, rPr, Boolean(del));
   if (del) xml = `<w:del ${del}>${xml}</w:del>`;
   if (ins) xml = `<w:ins ${ins}>${xml}</w:ins>`;
   if (from) xml = movedXml(xml, 'del', struck, from, pkg);
@@ -559,7 +576,7 @@ function paraLook(b, numId, pkg) {
   const text = blockText(b);
   if (isListKind(b.kind)) return { style: 'ListParagraph', num: { id: b.kind === ORDERED ? numId : pkg.lists + 1, level }, attrs: b.attrs, text };
   if (b.kind === CODE) return { style: pkg.codeStyle(b.attrs?.lang), indent: 0, attrs: { dir: 'ltr', ...b.attrs }, text };
-  const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : null;
+  const style = isHeadingKind(b.kind) ? `Heading${b.kind}` : b.kind === QUOTE ? 'Quote' : pkg.textStyle;
   return { style, indent: level, attrs: b.attrs, text };
 }
 
@@ -967,7 +984,7 @@ function numberingXml({ orderedStarts, lists, page }) {
 
 // With a `page`, the document's defaults are those its headers and footers were
 // written for, and Normal has ours, so the text looks the same.
-function stylesXml(codeLangs, page = null, contents = false) {
+function stylesXml(codeLangs, page = null, contents = false, notes = false) {
   const para = (id, name, ppr, rpr, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'}${extra}<w:qFormat/>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}</w:style>`;
   const SIZES = [40, 32, 28, 24, 22, 22];
   let x = `${XML_DECL}<w:styles ${NS}>`;
@@ -994,6 +1011,7 @@ function stylesXml(codeLangs, page = null, contents = false) {
   x += `<w:style w:type="character" w:customStyle="1" w:styleId="${INLINE_CODE}"><w:name w:val="Inline Code"/><w:basedOn w:val="DefaultParagraphFont"/><w:qFormat/></w:style>`;
   x += `<w:style w:type="character" w:customStyle="1" w:styleId="${INLINE_CODE}Link"><w:name w:val="Inline Code Link"/><w:basedOn w:val="Hyperlink"/></w:style>`;
   x += COMMENT_STYLES;
+  if (notes) x += NOTE_STYLES;
   const border = (side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`;
   x += `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:tblPr><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders></w:tblPr></w:style>`;
   // The bold and the shade of a header row are its look, so they are in a style
@@ -1004,7 +1022,7 @@ function stylesXml(codeLangs, page = null, contents = false) {
 
 // The ids and names of the styles above in lower case, for the import to keep
 // those of a header apart from them.
-export const ownStyleNames = () => new Set([...stylesXml([]).matchAll(/(?:w:styleId|<w:name w:val)="([^"]*)"/g)].map((m) => m[1].toLowerCase()));
+export const ownStyleNames = () => new Set([...stylesXml([], null, false, true).matchAll(/(?:w:styleId|<w:name w:val)="([^"]*)"/g)].map((m) => m[1].toLowerCase()));
 
 function documentXml(body, section) {
   const sect = section ?? '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
@@ -1018,6 +1036,7 @@ const REL_TYPES = {
   numbering: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering',
   settings: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
   ...PAGE_RELS,
+  ...NOTE_RELS,
   ...Object.fromEntries(COMMENT_PARTS),
 };
 
@@ -1097,33 +1116,46 @@ function contentTypes(pkg, commentParts, pageParts) {
 // comments(id) => the thread of that id (dom/comments-core.js), or null, for
 // runs that have a `comment`; now: Date for the core properties, so tests get
 // stable bytes.
-export function irToDocx(blocks, opts = {}) {
+export function irToDocx(ir, opts = {}) {
   const pkg = new Package(opts);
-  const title = opts.title ?? documentTitle(blocks);
+  const title = opts.title ?? documentTitle(ir);
+  const { text: blocks, notes } = numberNotes(ir);
   const sections = sectionStarts(blocks, pkg.page);
   pkg.moves = findMoves(blocks);
-  pkg.places = new Places(blocks);
+  pkg.places = new Places([...blocks, ...notes.flatMap((n) => n.blocks)]);
   const body = closeMoves(pkg.comments.close(blocksXml(blocks, pkg, TEXT_TWIPS, sections) || '<w:p/>'), pkg);
   const section = pkg.page?.xml(sections.at(-1)[1], pageRel(pkg));
   if (pkg.page?.theme) pkg.rel('theme', 'theme/theme1.xml');
   const pageParts = pageEntries(pkg);
+  const write = (own, style) => {
+    pkg.textStyle = style;
+    return blocksXml(own, pkg, TEXT_TWIPS) || paraXml({ style }, '');
+  };
+  const noted = noteParts(notes, {
+    write, part: (fn) => pkg.part(() => closeMoves(pkg.comments.close(fn()), pkg)), escape: xmlEscape, open: (name) => `${XML_DECL}<w:${name} ${NS} ${CHANGE_NS}>`,
+  });
+  for (const [name] of noted) pkg.rel(name, `${name}.xml`);
   const commentParts = pkg.comments.parts(NS);
   for (const [name] of commentParts) pkg.rel(name, `${name}.xml`);
   const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
   const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
   const entries = [
-    { name: '[Content_Types].xml', data: contentTypes(pkg, commentParts, pageParts) },
+    { name: '[Content_Types].xml', data: contentTypes(pkg, [...commentParts, ...noted], pageParts) },
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },
     { name: 'word/document.xml', data: documentXml(body, section) },
     { name: 'word/_rels/document.xml.rels', data: documentRels(pkg) },
-    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page, pkg.usesContents) },
+    { name: 'word/styles.xml', data: stylesXml(pkg.codeLangs, pkg.page, pkg.usesContents, noted.length > 0) },
     { name: 'word/numbering.xml', data: numberingXml(pkg) },
     // Without the mode of Word 2013 and later, Word opens the file in one that
     // is for older versions, where a comment cannot be resolved.
-    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>` },
+    { name: 'word/settings.xml', data: `${XML_DECL}<w:settings ${NS}><w:defaultTabStop w:val="720"/>${pkg.page?.evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}${noteSettings(noted)}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>` },
     { name: 'docProps/core.xml', data: core },
   ];
   for (const [name, data] of commentParts) entries.push({ name: `word/${name}.xml`, data });
+  for (const [name, data, rels] of noted) {
+    entries.push({ name: `word/${name}.xml`, data });
+    if (rels.length) entries.push({ name: `word/_rels/${name}.xml.rels`, data: `${XML_DECL}${RELATIONSHIPS}${rels.map(relXml).join('')}</Relationships>` });
+  }
   entries.push(...pageParts);
   for (const m of pkg.media) entries.push({ name: `word/media/${m.name}`, data: m.bytes });
   return zipStore(entries);

@@ -714,7 +714,7 @@ export const PHRASES = {
   // What export.skipped and paste.changed list, each with how many there were.
   'docx.textBoxes': 'text boxes, now in the text ({0})',
   'docx.footnotes': 'footnotes and endnotes ({0})',
-  'docx.notes': 'footnotes and endnotes, now at the end of the text ({0})',
+  'docx.noteNumbers': 'the numbering style of notes, now 1, 2, 3 for footnotes and i, ii, iii for endnotes ({0})',
   'docx.margins': 'headers and footers ({0})',
   'docx.fields': 'fields, kept as plain text ({0})',
   'docx.comments': 'comments ({0})',

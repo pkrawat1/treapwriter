@@ -25,7 +25,7 @@ class NoteIndex extends BlockIndex {
     const note = noteOf(row);
     const refs = note || row.atom ? [] : refsIn(row.text, row.spans);
     if (!note && !refs.length) return null;
-    const sig = `${note ?? ''}|${refs.map((r) => r.id + (r.struck ? '-' : '')).join()}`;
+    const sig = `${note ?? ''}|${refs.map((r) => r.id + (r.struck ? '-' : '') + (r.mark ?? '')).join()}`;
     return { start: row.start, end: endOf(row), note, refs, sig };
   }
 
@@ -76,7 +76,7 @@ class NoteIndex extends BlockIndex {
       if (!r.struck) live.add(r.id);
     }
     this._shape = {
-      refs, notes: new Set(entries.map((e) => e.note).filter(Boolean)), labels: noteLabels(refs.keys()),
+      refs, notes: new Set(entries.map((e) => e.note).filter(Boolean)), labels: noteLabels(entries.flatMap((e) => e.refs)),
       struck: new Set([...refs.keys()].filter((id) => !live.has(id))),
     };
     return this._shape;

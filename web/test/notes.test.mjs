@@ -68,9 +68,10 @@ const each = (name, fn) => {
 };
 
 test('the numbers of notes', () => {
-  assert.deepEqual([...noteLabels(['fa', 'eb', 'fc', 'fa', 'ed']).values()], ['1', 'i', '2', 'ii']);
-  const many = [...noteLabels(Array.from({ length: 49 }, (_, i) => `e${i}`)).values()];
+  assert.deepEqual([...noteLabels(['fa', 'eb', 'fc', 'fa', 'ed'].map((id) => ({ id }))).values()], ['1', 'i', '2', 'ii']);
+  const many = [...noteLabels(Array.from({ length: 49 }, (_, i) => ({ id: `e${i}` }))).values()];
   assert.deepEqual([many[3], many[8], many[39], many[48]], ['iv', 'ix', 'xl', 'xlix']);
+  assert.deepEqual([...noteLabels([{ id: 'fa' }, { id: 'fb', mark: '*' }, { id: 'fc' }]).values()], ['1', '*', '2']);
   for (const bad of [undefined, '', 'f', 'x123', 'f<b>', 'F1', `f${'1'.repeat(60)}`, 7]) assert.equal(noteId({ [NOTE_KEY]: bad }), null);
   assert.deepEqual(refsIn(`a${REF}b`, [[1, 0, 0, null], [1, 0, 0, { [NOTE_KEY]: 'nope' }], [1, 0, 0, null]]), []);
 });

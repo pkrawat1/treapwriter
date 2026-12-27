@@ -294,7 +294,8 @@ export function irToMarkdown(blocks, opts = {}) {
   const { body, notes } = splitNotes(withIds(blocks, slugs));
   const o = { images: opts.images ?? 'embed' };
   let ends = 0;
-  const labels = new Map(notes.map((n) => [n.id, n.endnote ? `end-${++ends}` : n.label]));
+  let feet = 0;
+  const labels = new Map(notes.map((n) => [n.id, n.endnote ? `end-${++ends}` : `${++feet}`]));
   const text = blocksMarkdown(mapRefs(body, (run, id) => [{ ...run, note: `[^${labels.get(id)}]` }]), o);
   // What belongs to a note is set in by four spaces.
   const said = notes.map((n) => `[^${labels.get(n.id)}]: ${blocksMarkdown(n.blocks, o).trim().replace(/\n(?=[^\n])/g, '\n    ')}`.trimEnd());

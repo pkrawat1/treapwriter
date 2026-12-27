@@ -41,13 +41,20 @@ export class CommentWriter {
     this.decl = decl;
     this.threads = new Map(); // id -> { thread, first, count }, null for none
     this.count = 0;
+    this.partNumber = 0;
+  }
+
+  // A range cannot go from the text on into a note, so a comment stays in the
+  // part it starts in.
+  nextPart() {
+    this.partNumber++;
   }
 
   _thread(id) {
     if (!this.threads.has(id)) {
       const thread = this.threadOf(id);
       const count = thread ? 1 + thread.replies.length : 0;
-      this.threads.set(id, thread ? { thread, first: this.count, count, n: this.threads.size } : null);
+      this.threads.set(id, thread ? { thread, first: this.count, count, part: this.partNumber } : null);
       this.count += count;
       return [this.threads.get(id), true];
     }
@@ -62,7 +69,7 @@ export class CommentWriter {
     let end = '';
     for (const id of ids) {
       const [entry, isNew] = this._thread(id);
-      if (!entry) continue;
+      if (!entry || entry.part !== this.partNumber) continue;
       if (isNew) for (let k = 0; k < entry.count; k++) start += `<w:commentRangeStart w:id="${entry.first + k}"/>`;
       end += `\0${id}\0`;
     }

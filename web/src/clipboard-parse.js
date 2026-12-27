@@ -12,7 +12,7 @@ import {
 } from './clipboard-ir.js';
 import { placeIn, settlePlaces } from './anchors.js';
 import { notesInHtml } from './clipboard-notes.js';
-import { REF, joinNotes, refRun } from './notes.js';
+import { MARK_KEY, REF, joinNotes, refRun } from './notes.js';
 import { ListNumbering, isPlainBullet, shownNumber } from './list-numbering.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
 import { directionOf } from './text-direction.js';
@@ -582,8 +582,9 @@ class Walker {
     pushInline(this.ensure(ctx).inlines, text, ctx.marks, ctx.attrs);
   }
 
-  reference(id, ctx) {
+  reference({ id, mark }, ctx) {
     const { link, ...attrs } = ctx.attrs ?? {};
+    if (mark) attrs[MARK_KEY] = mark;
     this.text(REF, { ...ctx, marks: ctx.marks & ~MARK_SUP, attrs: refRun(id, attrs).attrs });
   }
 
@@ -1328,7 +1329,11 @@ function trimNote(blocks) {
 function dropNoteSize(notes) {
   const runs = notes.flatMap((n) => n.blocks.flatMap((b) => b.inlines ?? []));
   if (new Set(runs.map((run) => run.attrs?.size)).size > 1) return;
-  for (const run of runs) if (run.attrs) delete run.attrs.size;
+  for (const run of runs) {
+    if (!run.attrs) continue;
+    delete run.attrs.size;
+    if (!Object.keys(run.attrs).length) delete run.attrs;
+  }
 }
 
 // rootNode: a parsed body (or any node). opts.source: what detectSource

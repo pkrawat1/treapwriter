@@ -14,6 +14,7 @@
 // text like any other.
 
 export const NOTE_KEY = 'x-wg-note';
+export const MARK_KEY = 'x-wg-mark';
 export const REF = '\u2020';
 const ID = /^[fe][a-z0-9]{1,40}$/;
 
@@ -31,15 +32,19 @@ export function newNoteId(endnote = false) {
   return id;
 }
 
-// The references in the text of a block: { at, id, ins, struck }, `at` from
-// its start and `ins` the suggestion it came with.
+// What a Word file had its author write in place of the number, such as an
+// asterisk, or null.
+export const markOf = (attrs) => (/^[^\s\p{C}]{1,10}$/u.test(attrs?.[MARK_KEY] ?? '') ? attrs[MARK_KEY] : null);
+
+// The references in the text of a block: { at, id, mark, ins, struck }, `at`
+// from its start and `ins` the suggestion it came with.
 export function refsIn(text, spans) {
   const refs = [];
   if (!text.includes(REF)) return refs;
   let off = 0;
   for (const [len, , , attrs] of spans) {
     const id = noteId(attrs);
-    for (let i = off; id && i < Math.min(off + len, text.length); i++) if (text[i] === REF) refs.push({ at: i, id, ins: attrs.ins ?? null, struck: Boolean(attrs.del) });
+    for (let i = off; id && i < Math.min(off + len, text.length); i++) if (text[i] === REF) refs.push({ at: i, id, mark: markOf(attrs), ins: attrs.ins ?? null, struck: Boolean(attrs.del) });
     off += len;
   }
   return refs;
@@ -57,11 +62,12 @@ function roman(n) {
 }
 
 // id -> what is shown for it: 1, 2, 3 for footnotes and i, ii, iii for endnotes,
-// as in Word. `ids` are those of the references in order.
-export function noteLabels(ids) {
+// as in Word, where one with a mark of its own does not count. `refs` are the
+// references in order, as { id, mark }.
+export function noteLabels(refs) {
   const labels = new Map();
   let [feet, ends] = [0, 0];
-  for (const id of ids) if (!labels.has(id)) labels.set(id, isEndnote(id) ? roman(++ends) : String(++feet));
+  for (const { id, mark } of refs) if (!labels.has(id)) labels.set(id, mark ?? (isEndnote(id) ? roman(++ends) : String(++feet)));
   return labels;
 }
 
@@ -76,18 +82,20 @@ function* allRuns(blocks) {
 
 // The ids of the references in `ir`, in order, each once. Those in a note do not
 // count.
-export function refIds(ir) {
-  const ids = new Set();
+export const refIds = (ir) => [...firstRefs(ir).keys()];
+
+function firstRefs(ir) {
+  const refs = new Map();
   for (const run of allRuns(ir.filter((b) => !noteId(b.attrs)))) {
     const id = noteId(run.attrs);
-    if (id && run.text.includes(REF)) ids.add(id);
+    if (id && run.text.includes(REF) && !refs.has(id)) refs.set(id, { id, mark: markOf(run.attrs) });
   }
-  return [...ids];
+  return refs;
 }
 
 export const hasNotes = (ir) => ir.some((b) => noteId(b.attrs)) || refIds(ir).length > 0;
 
-const without = ({ [NOTE_KEY]: id, ...attrs }) => (Object.keys(attrs).length ? attrs : undefined);
+const without = ({ [NOTE_KEY]: id, [MARK_KEY]: mark, ...attrs }) => (Object.keys(attrs).length ? attrs : undefined);
 
 // A block or a run without the key.
 export function withoutNote(of) {
@@ -117,7 +125,7 @@ export function mapRefs(blocks, fn) {
 // the footnotes first. A reference whose note is gone has an empty one. A note
 // without a reference is part of the body, so that nobody's text is lost.
 export function splitNotes(ir) {
-  const labels = noteLabels(refIds(ir));
+  const labels = noteLabels(firstRefs(ir).values());
   const blocks = new Map([...labels.keys()].map((id) => [id, []]));
   const body = [];
   for (const b of ir) {
