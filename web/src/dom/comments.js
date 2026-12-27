@@ -16,6 +16,7 @@ import {
   COMMENT_KEY, TEXT_MAX, MAX_IDS, CommentStore, AnchorIndex, commentIds, addAnchor, removeAnchor, roomFor, takenOver, cutBack, newThreadId,
 } from './comments-core.js';
 import { MarginCards, orderCards } from './margin-cards.js';
+import { shownOfWindow } from './place.js';
 import { scrollTableTo } from './wide-table.js';
 import { activeBy } from './tree.js';
 
@@ -841,7 +842,8 @@ export class Comments {
   _grow(field) {
     field.style.height = '';
     const border = field.offsetHeight - field.clientHeight;
-    const most = this.doc.defaultView.innerHeight / 3;
+    const { top, bottom } = shownOfWindow(this.doc.defaultView);
+    const most = (bottom - top) / 3;
     if (field.scrollHeight > field.clientHeight) field.style.height = `${Math.min(field.scrollHeight + border, most)}px`;
   }
 

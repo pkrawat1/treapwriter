@@ -4,9 +4,14 @@
 // colwidths attribute: one core call, so one undo step, and a block
 // attribute, so it reaches peers like any other edit. The outer borders do
 // not drag: the table always fills the text column.
+//
+// A finger has no hovering to find a border with, so it gets a grip at the foot
+// of the table for the border beside the cell the caret is in.
 import { resizeColumns, columnPercents, follow } from './table-grid.js';
 import { setColumnWidths, runTableEdit } from './table-commands.js';
+import { shownBox } from './place.js';
 import { treeOf } from './tree.js';
+import { createPointerDrag } from '../plugins/pointer-drag.js';
 
 const EDGE_PX = 5;
 
@@ -28,12 +33,62 @@ export class ColumnResizer {
     // A table that scrolls sideways takes its borders from under the handle.
     page.addEventListener('scroll', () => {
       if (this.drag) this._place(this.drag.table, this._borderX(this.drag.table, this.drag.i));
+      else if (this.grip) this.follow();
       else this._hide();
     }, { signal, capture: true, passive: true });
     page.addEventListener('mouseleave', () => {
       if (!this.drag) this._hide();
     }, { signal });
     this.handle.addEventListener('mousedown', (e) => this._start(e));
+    this.finger = createPointerDrag({
+      onMove: (dx, e) => this._move(e),
+      onEnd: (e) => this._endGrip(e),
+      onCancel: () => this.cancel(),
+    });
+    this.handle.addEventListener('pointerdown', (e) => {
+      if (this.grip && !this.drag && this._start(e, true)) this.finger.start(e, this.handle);
+    });
+  }
+
+  get grip() {
+    return this.handle.classList.contains('wg-col-grip');
+  }
+
+  // Shows the grip for the caret's cell in `at`, the view's tableShape().
+  offer(at) {
+    if (this.drag) return;
+    if (!at || !this.host.view.finger) {
+      if (this.grip) this._hide();
+      return;
+    }
+    const { col, colspan } = at.cell;
+    const right = col + colspan - 1;
+    const i = right + 1 < at.el.wgColgroup.children.length ? right : col - 1;
+    this._hide();
+    if (i < 0) return;
+    this.hit = { table: at.el, i };
+    this.handle.classList.add('wg-col-grip');
+    this.follow();
+  }
+
+  // Keeps the grip on its border, or at the foot of what shows of the table.
+  follow() {
+    if (!this.grip || this.drag) return;
+    const { table, i } = this.hit;
+    if (table.isConnected) this._place(table, this._borderX(table, i));
+  }
+
+  // A tap was meant for the text under the grip.
+  _endGrip(e) {
+    const { view } = this.host;
+    const moved = this.drag.next !== this.drag.widths;
+    if (moved) {
+      this._end(e);
+      return;
+    }
+    this.cancel();
+    const pos = view._posNear(e.clientX, e.clientY);
+    if (pos !== null) view.setSelection(pos);
   }
 
   // The border under the pointer: { table, i } for the border between
@@ -62,7 +117,8 @@ export class ColumnResizer {
   }
 
   _hover(e) {
-    if (this.drag || !this.host.live) return;
+    if (this.drag || !this.host.live || this.host.view.finger) return;
+    this.handle.classList.remove('wg-col-grip');
     if (e.buttons) {
       this._hide();
       return;
@@ -82,6 +138,14 @@ export class ColumnResizer {
     const box = table.getBoundingClientRect();
     this.handle.hidden = x < box.left - EDGE_PX || x > box.right + EDGE_PX;
     this.handle.style.left = `${Math.round(x - pageBox.left - this.handle.offsetWidth / 2)}px`;
+    if (this.grip) {
+      const seen = shownBox(this.host.page);
+      const height = this.handle.offsetHeight;
+      this.handle.hidden ||= box.top > seen.bottom || box.bottom < seen.top;
+      this.handle.style.top = `${Math.round(Math.min(box.bottom, seen.bottom - height) - pageBox.top)}px`;
+      this.handle.style.height = '';
+      return;
+    }
     this.handle.style.top = `${Math.round(box.top - pageBox.top)}px`;
     this.handle.style.height = `${Math.round(box.height)}px`;
   }
@@ -89,6 +153,7 @@ export class ColumnResizer {
   _hide() {
     this.hit = null;
     this.handle.hidden = true;
+    this.handle.classList.remove('wg-col-grip');
   }
 
   // The editor's grid for a rendered table: the innermost table at its
@@ -101,13 +166,14 @@ export class ColumnResizer {
     return grid && grid.index === table.wgRow.idx ? grid : null;
   }
 
-  _start(e) {
-    if (e.button !== 0 || !this.hit) return;
+  // With `finger` the caller hears of the moves. True when a drag began.
+  _start(e, finger = false) {
+    if (e.button !== 0 || !this.hit || (this.grip && !finger)) return false;
     e.preventDefault();
     e.stopPropagation();
     const { table, i } = this.hit;
     const grid = this._gridOf(table);
-    if (!grid) return;
+    if (!grid) return false;
     const cols = [...table.wgColgroup.children];
     const widths = cols.map((c) => c.getBoundingClientRect().width);
     const move = (ev) => this._move(ev);
@@ -120,10 +186,13 @@ export class ColumnResizer {
       this.cancel();
     };
     this.drag = { table, i, where, cols, widths, x: e.clientX, next: widths, move, up, key };
-    this.doc.addEventListener('mousemove', move, true);
-    this.doc.addEventListener('mouseup', up, true);
+    if (!finger) {
+      this.doc.addEventListener('mousemove', move, true);
+      this.doc.addEventListener('mouseup', up, true);
+    }
     this.doc.addEventListener('keydown', key, true);
     this.handle.classList.add('wg-dragging');
+    return true;
   }
 
   _move(e) {
@@ -151,6 +220,7 @@ export class ColumnResizer {
   _stopDrag() {
     const d = this.drag;
     this.drag = null;
+    this.finger.abort();
     this.doc.removeEventListener('mousemove', d.move, true);
     this.doc.removeEventListener('mouseup', d.up, true);
     this.doc.removeEventListener('keydown', d.key, true);

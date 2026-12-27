@@ -286,6 +286,20 @@ def the_find_bar_is_at_the_text_of_the_editor_that_opened_it(ed):
 
 
 @test
+def the_room_for_the_find_bar_stays_the_same_as_the_page_scrolls(ed):
+    open_page(ed)
+    ed.page.add_style_tag(content='#host { width: 300px; height: auto; }')
+    mount(ed, f"doc: {{ html: {DOC!r} }}")
+    ed.js('wg.ui.find.open()')
+    height = '() => document.documentElement.scrollHeight'
+    was = ed.js(height)
+    for _ in range(3):
+        ed.js('scrollBy(0, 200)')
+        ed.js('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
+    eq(ed.js(height), was)
+
+
+@test
 def a_narrow_toolbar_keeps_its_buttons_apart(ed):
     open_page(ed)
     for width in (240, 300, 390, 600):

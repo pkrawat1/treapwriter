@@ -4,12 +4,27 @@ import { onScroll, parentOf, treeOf } from './tree.js';
 
 const EDGE = 4;
 
+// The rows of the window the user sees: an on-screen keyboard covers some, and
+// a pinch shows fewer.
+export function shownOfWindow(win) {
+  const vv = win.visualViewport;
+  return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
+}
+
+// Keeps `el`, which its stylesheet has fixed near the foot of the window, out from
+// behind an on-screen keyboard.
+export function liftOverKeyboard(el) {
+  const win = el.ownerDocument.defaultView;
+  const covered = Math.round(win.innerHeight - shownOfWindow(win).bottom);
+  el.style.marginBottom = covered > 0 ? `${covered}px` : '';
+}
+
 // The part of the window in which something in `el`'s place can be seen:
 // what every scrolling or clipping box around it leaves.
 export function shownBox(el) {
   const doc = el.ownerDocument;
   const win = doc.defaultView;
-  const box = { left: 0, top: 0, right: doc.documentElement.clientWidth, bottom: win.innerHeight };
+  const box = { left: 0, right: doc.documentElement.clientWidth, ...shownOfWindow(win) };
   for (let at = el; at && at !== doc.body && at !== doc.documentElement; at = parentOf(at)) {
     const style = win.getComputedStyle(at);
     if (at !== el && (style.overflowX !== 'visible' || style.overflowY !== 'visible')) {
@@ -84,4 +99,5 @@ export function keepPlaced(el, place, signal) {
   };
   onScroll(el, again, signal);
   win.addEventListener('resize', again, { signal });
+  for (const type of ['resize', 'scroll']) win.visualViewport?.addEventListener(type, again, { signal });
 }

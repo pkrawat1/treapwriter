@@ -13,7 +13,7 @@ import { FileError } from './docx-import.js';
 import { isImported } from '../colors.js';
 import { fileAuthorName } from '../dom/file-authors.js';
 import { PrintPrep } from './print.js';
-import { putOver } from '../dom/place.js';
+import { liftOverKeyboard, putOver } from '../dom/place.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { t } from '../dom/phrases.js';
 
@@ -183,6 +183,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
   let toastTimer = 0;
   function notify(message, ms = 5000) {
     putOver(toast, button);
+    liftOverKeyboard(toast);
     toast.textContent = message;
     toast.hidden = false;
     clearTimeout(toastTimer);

@@ -32,6 +32,7 @@ import { ImageUploads } from './image-upload.js';
 import { WholeAtoms } from './whole-atoms.js';
 import { computeIslandCharRange } from '../view.js';
 import { withUndoGroup } from '../undo-group.js';
+import { shownOfWindow } from './place.js';
 import { t } from './phrases.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
@@ -904,6 +905,12 @@ export class DomView {
     // Dragging text away cancels the pointer. After a tap the mouse's press comes
     // when the finger is up again.
     for (const type of ['pointerup', 'pointercancel', 'mouseup']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
+    // An on-screen keyboard has the word before the caret in a composition until
+    // the next one, so a press on a button or a picture comes in the middle of
+    // it, and what it does would go by text that the model does not have yet.
+    this.doc.addEventListener('mousedown', (e) => {
+      if (this.composing && !this.composing.el?.contains(e.composedPath()[0])) this._flushComposition();
+    }, { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
       if (this._readOnly) {
@@ -937,6 +944,17 @@ export class DomView {
         // A click may scroll too, by what the host does with it, and that is over
         // at once.
         if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
+      }, { capture: true, passive: true, signal: this._scrolls.signal });
+    }
+    // Whether the user is working with a finger, which cannot hover, drag over
+    // cells or press a second button. The mouse events a browser makes after a
+    // tap have no pointer event of their own, so only a real mouse ends this, or
+    // the keys that move the caret, which select in their own way.
+    this.finger = false;
+    for (const type of ['pointerdown', 'pointermove', 'keydown']) {
+      this.doc.addEventListener(type, (e) => {
+        if (type !== 'keydown') this.finger = e.pointerType === 'touch';
+        else if (/^(Arrow|Page|Home$|End$)/.test(e.key)) this.finger = false;
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
     this._still = STILL_FRAMES;
@@ -2330,7 +2348,25 @@ export class DomView {
       top -= moved;
       bottom -= moved;
     }
+    this._panTo(top, bottom);
     return boxes;
+  }
+
+  // At the end of a document no box scrolls the caret out from behind an
+  // on-screen keyboard. The browser can still move what the window shows of the
+  // page, and does so only to bring an element into view.
+  _panTo(top, bottom) {
+    const win = this.doc.defaultView;
+    const seen = this._leftOfWindow();
+    if (!seen || (top >= seen.top && bottom <= seen.bottom)) return;
+    const probe = this.doc.createElement('div');
+    Object.assign(probe.style, {
+      position: 'fixed', left: `${win.visualViewport.offsetLeft}px`, width: '1px', visibility: 'hidden',
+      top: `${Math.floor(top)}px`, height: `${Math.ceil(bottom) - Math.floor(top) + 1}px`,
+    });
+    this.doc.body.append(probe);
+    probe.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    probe.remove();
   }
 
   // Where a caret at `pos` draws. A collapsed range has no box on an empty
@@ -2375,17 +2411,23 @@ export class DomView {
     return box === (this.doc.scrollingElement ?? this.doc.documentElement);
   }
 
-  // What a scroll box shows, in window coordinates. For the page that is
-  // the part an on-screen keyboard leaves.
+  // The rows of the window that an on-screen keyboard or a pinch leaves, or null
+  // when all of them show.
+  _leftOfWindow() {
+    const seen = shownOfWindow(this.doc.defaultView);
+    return seen.bottom - seen.top > this.doc.documentElement.clientHeight - 1 ? null : seen;
+  }
+
+  // What a scroll box shows, in window coordinates. One that is partly out of
+  // the window counts whole, as the page around it scrolls to the rest. Behind a
+  // keyboard the page may have nowhere left to scroll.
   _innerBox(box) {
-    if (this._isPage(box)) {
-      const win = this.doc.defaultView;
-      const vv = win.visualViewport;
-      return vv ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
-    }
+    if (this._isPage(box)) return shownOfWindow(this.doc.defaultView);
     const k = this._boxScale(box);
     const top = box.getBoundingClientRect().top + box.clientTop * k;
-    return { top, bottom: top + box.clientHeight * k };
+    const bottom = top + box.clientHeight * k;
+    const seen = this._leftOfWindow();
+    return seen ? { top: Math.max(top, seen.top), bottom: Math.min(bottom, seen.bottom) } : { top, bottom };
   }
 
   // How many pixels of the window one pixel of the box's own takes. A host

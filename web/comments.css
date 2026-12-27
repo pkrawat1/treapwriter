@@ -178,3 +178,14 @@
     right: 0;
   }
 }
+
+@media (pointer: coarse) {
+  .wg-comments button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .wg-comments textarea {
+    min-height: 40px;
+  }
+}

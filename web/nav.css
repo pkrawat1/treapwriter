@@ -22,3 +22,10 @@
   background: var(--wg-text, #1f2328);
   color: var(--wg-surface, #fff);
 }
+
+@media (pointer: coarse) {
+  .wg-nav a {
+    min-height: 40px;
+    align-content: center;
+  }
+}
