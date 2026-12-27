@@ -449,7 +449,7 @@ function withNotesHtml(blocks, back) {
   }));
   const item = (n) => {
     const html = blocksHtml(n.blocks) || '<p><br></p>';
-    const link = back ? ` <a href="#ref-${names.get(n.id)}" role="doc-backlink" aria-label="${escapeAttr(t('note.toReference', n.label))}">\u21a9\ufe0e</a>` : '';
+    const link = back ? `<a href="#ref-${names.get(n.id)}" role="doc-backlink" aria-label="${escapeAttr(t('note.toReference', n.label))}">\u00a0\u21a9\ufe0e</a>` : '';
     return `<li id="${names.get(n.id)}">${html.endsWith('</p>') ? `${html.slice(0, -4)}${link}</p>` : html + link}</li>`;
   };
   const list = (some, open) => (some.length ? `${open}${some.map(item).join('')}</ol>` : '');

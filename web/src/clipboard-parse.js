@@ -749,7 +749,7 @@ class Walker {
     }
     if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
     const tag = tagOf(node);
-    if (this.found?.skip.has(node)) return;
+    if (this.found?.skip.has(node)) return tag === 'a' ? undefined : this.flush();
     if (this.found?.refs.has(node) && !ctx.code) return this.reference(this.found.refs.get(node), ctx);
     // Google Docs hides the <hr> it writes for a page break.
     if ((tag === 'hr' || tag === 'br') && (breaksPage(node, 'before') || breaksPage(node, 'after'))) {
@@ -1229,9 +1229,9 @@ function isHeaderRow(tr) {
   return cells.length > 0 && cells.every((t) => t === 'th');
 }
 
-function cellBlocks(td, { source, linked, places }, dir) {
+function cellBlocks(td, { source, linked, places, found }, dir) {
   // An id on the table is the place of its first cell.
-  const w = new Walker(source, null, null, null, linked, places.splice(0));
+  const w = new Walker(source, null, null, null, linked, places.splice(0), found);
   w.note(td, 'td');
   const ctx = w.cellCtx(td, { marks: 0, attrs: null, kind: PARAGRAPH, blockAttrs: null, inCell: true, dir });
   for (const c of childrenOf(td)) w.walk(c, ctx);

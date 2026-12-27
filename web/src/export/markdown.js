@@ -3,6 +3,7 @@
 // fonts and sizes are dropped, because no Markdown reader keeps them.
 import { githubSlug, headingText, nested, withIds } from '../anchors.js';
 import { numberBlocks } from '../list-numbering.js';
+import { mapRefs, splitNotes } from '../notes.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
@@ -100,10 +101,14 @@ function plainRuns(inlines) {
   const out = [];
   for (const run of inlines) {
     if (!run.text) continue;
+    if (run.note) {
+      out.push({ text: run.note, marks: 0, link: null, note: true });
+      continue;
+    }
     // One to a place leads to an address of this file by now.
     const link = safeLink(run.attrs?.link, true);
     const last = out[out.length - 1];
-    if (last && last.marks === (run.marks | 0) && last.link === link) last.text += run.text;
+    if (last && !last.note && last.marks === (run.marks | 0) && last.link === link) last.text += run.text;
     else out.push({ text: run.text, marks: run.marks | 0, link });
   }
   return out;
@@ -128,6 +133,13 @@ export function inlinesToMarkdown(rawInlines, inTable = false) {
   let i = 0;
   while (i < inlines.length) {
     const href = inlines[i].link;
+    if (inlines[i].note) {
+      out += inlines[i++].text;
+      starred = false;
+      // At the start of a line it would be the note itself.
+      if (inlines[i]?.text[0] === ':') inlines[i].text = inlines[i].text.slice(1), out += '\\:';
+      continue;
+    }
     if (!href) {
       out += wrap(i++);
       continue;
@@ -279,8 +291,18 @@ export function irToMarkdown(blocks, opts = {}) {
     const text = !b.image && isHeadingKind(b.kind) && headingText(b);
     if (text) slugs.set(b, githubSlug(text, seen));
   }
-  blocks = withIds(blocks, slugs);
+  const { body, notes } = splitNotes(withIds(blocks, slugs));
   const o = { images: opts.images ?? 'embed' };
+  let ends = 0;
+  const labels = new Map(notes.map((n) => [n.id, n.endnote ? `end-${++ends}` : n.label]));
+  const text = blocksMarkdown(mapRefs(body, (run, id) => [{ ...run, note: `[^${labels.get(id)}]` }]), o);
+  // What belongs to a note is set in by four spaces.
+  const said = notes.map((n) => `[^${labels.get(n.id)}]: ${blocksMarkdown(n.blocks, o).trim().replace(/\n(?=[^\n])/g, '\n    ')}`.trimEnd());
+  const all = [text, ...said].filter(Boolean).join('\n\n');
+  return all ? `${all}\n` : '';
+}
+
+function blocksMarkdown(blocks, o) {
   const parts = [];
   const numbers = numberBlocks(blocks);
   let i = 0;
@@ -317,5 +339,5 @@ export function irToMarkdown(blocks, opts = {}) {
       i = r.next;
     }
   }
-  return parts.length ? `${parts.join('\n\n')}\n` : '';
+  return parts.join('\n\n');
 }
