@@ -2357,8 +2357,8 @@ export class DomView {
   // page, and does so only to bring an element into view.
   _panTo(top, bottom) {
     const win = this.doc.defaultView;
-    const seen = shownOfWindow(win);
-    if (seen.bottom - seen.top > this.doc.documentElement.clientHeight - 1 || (top >= seen.top && bottom <= seen.bottom)) return;
+    const seen = this._leftOfWindow();
+    if (!seen || (top >= seen.top && bottom <= seen.bottom)) return;
     const probe = this.doc.createElement('div');
     Object.assign(probe.style, {
       position: 'fixed', left: `${win.visualViewport.offsetLeft}px`, width: '1px', visibility: 'hidden',
@@ -2411,13 +2411,23 @@ export class DomView {
     return box === (this.doc.scrollingElement ?? this.doc.documentElement);
   }
 
-  // What a scroll box shows, in window coordinates.
-  _innerBox(box) {
+  // The rows of the window that an on-screen keyboard or a pinch leaves, or null
+  // when all of them show.
+  _leftOfWindow() {
     const seen = shownOfWindow(this.doc.defaultView);
-    if (this._isPage(box)) return seen;
+    return seen.bottom - seen.top > this.doc.documentElement.clientHeight - 1 ? null : seen;
+  }
+
+  // What a scroll box shows, in window coordinates. One that is partly out of
+  // the window counts whole, as the page around it scrolls to the rest. Behind a
+  // keyboard the page may have nowhere left to scroll.
+  _innerBox(box) {
+    if (this._isPage(box)) return shownOfWindow(this.doc.defaultView);
     const k = this._boxScale(box);
     const top = box.getBoundingClientRect().top + box.clientTop * k;
-    return { top: Math.max(top, seen.top), bottom: Math.min(top + box.clientHeight * k, seen.bottom) };
+    const bottom = top + box.clientHeight * k;
+    const seen = this._leftOfWindow();
+    return seen ? { top: Math.max(top, seen.top), bottom: Math.min(bottom, seen.bottom) } : { top, bottom };
   }
 
   // How many pixels of the window one pixel of the box's own takes. A host

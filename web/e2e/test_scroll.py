@@ -99,6 +99,30 @@ def every_box_around_the_text_scrolls_for_the_caret(ed):
 
 
 @test
+def the_page_alone_scrolls_to_a_caret_that_its_box_shows(ed):
+    """The box is below the window, or half of it is."""
+    ed.open()
+    ed.page.add_style_tag(content='body{height:auto;display:block} .wg-editor{display:block} .wg-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
+    load(ed, '\n'.join(f'paragraph {i}' for i in range(60)))
+    ed.caret('paragraph 30', None)
+    settle(ed)
+    ed.js("""(() => {
+      const s = document.getElementById('scroller');
+      const at = wg.view.leaves.find((l) => l.el.textContent === 'paragraph 30').el.getBoundingClientRect().top;
+      s.scrollTop += at - s.getBoundingClientRect().top - 350;
+    })()""")
+    settle(ed, 300)
+    was = scroll_top(ed)
+    for y in (0, 200):
+        ed.js(f'scrollTo(0, {y})')
+        settle(ed, 300)
+        ed.type('x')
+        settle(ed)
+        in_view(ed)
+        eq(scroll_top(ed), was)
+
+
+@test
 def the_caret_stays_in_view_when_the_host_zooms_or_scales_the_box_that_scrolls(ed):
     """A zoom control on the whole editor, or on the page it is in, makes the
     box that scrolls count in other pixels than the window does."""
