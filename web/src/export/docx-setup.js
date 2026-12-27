@@ -18,15 +18,22 @@ const fieldIn = (code) => {
 // The text of a paragraph, tabs in it, and whether it has a picture. What
 // Word worked out for a field that is not one of ours is its text.
 function textOf(p, more) {
-  let out = '';
+  const out = [];
+  let text = ''; // since the last field: Word cuts a word up as it likes
   const open = []; // the fields that are not at their end: { code, field, shown }
+  const shows = () => open.every((f) => f.shown && !f.field);
   const put = (s) => {
-    if (open.every((f) => f.shown && !f.field)) out += s;
+    if (shows()) text += s;
+  };
+  const putField = (field) => {
+    if (!shows()) return;
+    out.push(literal(text), field);
+    text = '';
   };
   const walk = (el) => {
     for (const k of el.kids) {
       if (typeof k === 'string') continue;
-      if (k.name === 't') put(literal(k.kids.join('')));
+      if (k.name === 't') put(k.kids.join(''));
       else if (k.name === 'tab' || k.name === 'ptab') put('\t');
       else if (k.name === 'br' || k.name === 'cr') put(' ');
       else if (k.name === 'noBreakHyphen') put('-');
@@ -39,11 +46,11 @@ function textOf(p, more) {
         else if (k.attrs.fldCharType === 'end' && top) {
           open.pop();
           const field = top.shown ? top.field : fieldIn(top.code);
-          if (field) put(field);
+          if (field) putField(field);
         }
       } else if (k.name === 'fldSimple') {
         const field = fieldIn(k.attrs.instr ?? '');
-        if (field) put(field);
+        if (field) putField(field);
         else walk(k);
       } else if (['drawing', 'pict', 'object', 'AlternateContent'].includes(k.name)) {
         const boxes = descendants(k.name === 'AlternateContent' ? child(k, 'Choice') ?? k : k, 'txbxContent');
@@ -53,7 +60,7 @@ function textOf(p, more) {
     }
   };
   walk(p);
-  return out;
+  return out.join('') + literal(text);
 }
 
 // Where in a line the text behind each tab is. The styles of Word's own

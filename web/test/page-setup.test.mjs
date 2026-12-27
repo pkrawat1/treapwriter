@@ -288,6 +288,8 @@ describe('the headers of Word files', () => {
 
   test('a field that is not ours is what Word last made of it, and no text is a field', () => {
     assert.deepEqual(header(p(f(' FILENAME ', 'a.docx') + t(' {page} ') + `<w:del>${t('gone')}</w:del>` + f(' DATE \\@ "d" ', '1')))[0][0], 'a.docx {{page}} {date}');
+    // Word cuts text into runs wherever it likes.
+    assert.deepEqual(header(p(t('{pa') + t('ge') + t('} of {') + t('pages}')))[0][0], '{{page}} of {{pages}}');
   });
 
   test('what is no header is none, and nothing throws', () => {
