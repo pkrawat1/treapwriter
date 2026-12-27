@@ -18,6 +18,8 @@ import { Comments } from './dom/comments.js';
 import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
 import { addBreakItems, breakRules } from './dom/breaks.js';
+import { addCaseItem } from './dom/change-case.js';
+import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
@@ -31,6 +33,8 @@ import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
 export { insertPageBreak, insertLine } from './dom/breaks.js';
+export { changeCase } from './dom/change-case.js';
+export { copyFormat, applyFormat } from './dom/copy-format.js';
 export { insertText } from './dom/commands.js';
 export { codeHighlight } from './dom/code-highlight.js';
 export { CommentStore } from './dom/comments-core.js';
@@ -163,6 +167,9 @@ export async function createEditor({
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
       addParagraphItems(ui.toolbar, typography);
       addBreakItems(ui.toolbar);
+      addCopyFormatItem(ui.toolbar);
+      addCaseItem(ui.toolbar);
+      view.use(copyFormatButton);
       ui.toolbar.attach(view);
     }
     view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify: say }));

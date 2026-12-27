@@ -30,6 +30,8 @@ import { getAuthor, setAuthorName, authorColor } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { addBreakItems, breakRules } from './breaks.js';
+import { addCaseItem } from './change-case.js';
+import { addCopyFormatItem, copyFormatButton } from './copy-format.js';
 import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
 import { typographyRules } from '../plugins/typography-rules.js';
 import { MARK_BOLD } from '../canvas/layout.js';
@@ -171,11 +173,14 @@ function mountView(client, extra = {}) {
     client.fmt = new FormatToolbar(client.ui.fmtHost, { linkUi: client.linkUi });
     addParagraphItems(client.fmt, client.typography);
     addBreakItems(client.fmt);
+    addCopyFormatItem(client.fmt);
+    addCaseItem(client.fmt);
   }
   client.linkUi.attach(view);
   client.fmt.attach(view);
   view.use(imageUi({ host: client.ui.page, toolbar: client.fmt }));
   view.use(dragMove());
+  view.use(copyFormatButton);
   if (!client.comments) {
     client.comments = new Comments({ user: { id: client.userId ?? client.id, name: client.name } });
     const btn = document.createElement('button');

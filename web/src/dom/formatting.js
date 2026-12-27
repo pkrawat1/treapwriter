@@ -11,6 +11,8 @@ import {
   setAlignIn, changeIndent, toggleList, allOfKind, toggleChecked, clearInline, setMarkAttrIn, stepSizeIn, autolinkAt,
 } from './format-commands.js';
 import { insertPageBreak } from './breaks.js';
+import { cycleCase } from './change-case.js';
+import { applyFormat, copyFormat } from './copy-format.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
 import { t } from './phrases.js';
@@ -196,6 +198,10 @@ export const formatKeymap = {
     'Mod-.': (view) => view.toggleMark(MARK_SUP),
     'Mod-,': (view) => view.toggleMark(MARK_SUB),
     'Mod-\\': (view) => clearFormatting(view),
+    // Docs' own.
+    'Mod-Alt-c': (view) => copyFormat(view),
+    'Mod-Alt-v': (view) => applyFormat(view),
+    'Shift-F3': (view) => cycleCase(view),
     ...sizeKeys,
     ...alignKeys,
     ...listKeys,

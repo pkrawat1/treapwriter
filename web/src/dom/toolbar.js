@@ -164,6 +164,8 @@ export class FormatToolbar {
   //   icon       trusted HTML for the button's face; the label by default
   //   run(view)  the click. Focus goes back to the text afterwards, unless
   //              run moved it somewhere else, such as into a dialog.
+  //   pressedTwice   a second press soon after means something, so the More
+  //              menu stays open for it
   //   isActive(view, state)   makes the button a toggle (aria-pressed)
   //   isEnabled(view, state)  a read-only view disables the button anyway
   //   menu       instead of run: the choices the button opens, as an array
@@ -212,7 +214,7 @@ export class FormatToolbar {
 
   // `fill(el)` draws what the button opens, for a button that opens
   // something.
-  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled }, fill) {
+  _addItem({ id, group, label, title = label, icon: face, run, isActive, isEnabled, pressedTwice }, fill) {
     if (this.buttons[id]) throw new Error(`The toolbar already has an item "${id}"`);
     const btn = this.doc.createElement('button');
     btn.type = 'button';
@@ -231,7 +233,7 @@ export class FormatToolbar {
       // A click without a pointer came from the keyboard.
       if (popup) this._togglePalette(popup, e.detail === 0);
       else run(this.view);
-      this._after(focused);
+      this._after(focused, pressedTwice);
     });
     this.buttons[id] = btn;
     this.items.push(item);
@@ -282,10 +284,10 @@ export class FormatToolbar {
   }
 
   // `focused` is what had focus before the command ran.
-  _after(focused = null) {
+  _after(focused = null, stays = false) {
     // What is open in the menu lives in it, so keep both.
     if (this.openPalette) return;
-    this._toggleMore(false);
+    if (!stays) this._toggleMore(false);
     const at = this._active();
     const moved = at !== focused && at !== this.doc.body && !this.host.contains(at) && !this.view?.root.contains(at);
     if (at && focused && moved) return;

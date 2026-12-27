@@ -138,6 +138,17 @@ export const PHRASES = {
 
   'math.label': 'Formula: {0}',
 
+  'format.copy': 'Copy formatting',
+  'format.copyTitle': 'Copy formatting (double-click to use it more than once)',
+  'format.copied': 'Formatting copied',
+  'format.applied': 'Formatting applied',
+  'format.armed': 'Formatting copied. Select the text to put it on.',
+  'format.armedOn': 'Formatting copied. Select each text to put it on, and press Escape to stop.',
+  'format.stopped': 'Stopped copying formatting',
+  'case.menu': 'Change case',
+  'case.lower': 'lowercase',
+  'case.upper': 'UPPERCASE',
+  'case.title': 'Capitalise Each Word',
   'break.menu': 'Insert break or line',
   'break.page': 'Page break',
   'break.line': 'Horizontal line',

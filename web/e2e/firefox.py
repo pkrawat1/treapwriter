@@ -33,7 +33,7 @@ KEYS = {
     'Backspace': '\ue003', 'Tab': '\ue004', 'Enter': '\ue006', 'Shift': '\ue008', 'Control': '\ue009', 'Alt': '\ue00a',
     'Escape': '\ue00c', 'Space': ' ', 'PageUp': '\ue00e', 'PageDown': '\ue00f', 'End': '\ue010', 'Home': '\ue011',
     'ArrowLeft': '\ue012', 'ArrowUp': '\ue013', 'ArrowRight': '\ue014', 'ArrowDown': '\ue015', 'Insert': '\ue016',
-    'Delete': '\ue017', 'Meta': '\ue03d', 'F10': '\ue03a', 'F12': '\ue03c', 'Backslash': '\\', 'BracketLeft': '[', 'BracketRight': ']',
+    'Delete': '\ue017', 'Meta': '\ue03d', 'F3': '\ue033', 'F10': '\ue03a', 'F12': '\ue03c', 'Backslash': '\\', 'BracketLeft': '[', 'BracketRight': ']',
     'Comma': ',', 'Period': '.', 'Slash': '/', 'Minus': '-', 'Equal': '=', '\n': '\ue006', '\r': '\ue006', '\t': '\ue004',
 }
 SHIFTED = dict(zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~'))

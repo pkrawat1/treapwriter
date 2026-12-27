@@ -547,6 +547,11 @@
   }
 }
 
+/* The next selection gets the format the toolbar button took. */
+.wg-dom.wg-copying-format {
+  cursor: copy;
+}
+
 .wg-math-seq {
   display: inline-flex;
   align-items: baseline;
