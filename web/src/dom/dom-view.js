@@ -904,6 +904,12 @@ export class DomView {
     // Dragging text away cancels the pointer. After a tap the mouse's press comes
     // when the finger is up again.
     for (const type of ['pointerup', 'pointercancel', 'mouseup']) this.doc.addEventListener(type, () => (this._pressing = false), { capture: true, signal: this._scrolls.signal });
+    // An on-screen keyboard has the word before the caret in a composition until
+    // the next one, so a press on a button or a picture comes in the middle of
+    // it, and what it does would go by text that the model does not have yet.
+    this.doc.addEventListener('mousedown', (e) => {
+      if (this.composing && !this.composing.el?.contains(e.composedPath()[0])) this._flushComposition();
+    }, { capture: true, signal: this._scrolls.signal });
     on(this.root, 'mousedown', this._onMouseDown);
     on(this.root, 'click', (e) => {
       if (this._readOnly) {
