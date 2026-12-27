@@ -1,59 +1,105 @@
 // Printing a virtualized document. The browser prints the DOM it has, which
 // for a long document is only the blocks near the viewport, so the whole
 // document is rendered for the duration of the print and the window comes
-// back afterwards. Past `maxBlocks` that render would stall the tab for
-// seconds, so a notice prints instead of a silently truncated document.
+// back afterwards. Past `maxBlocks` the browser would lay out pages for
+// minutes, so a notice prints instead of a silently truncated document.
 
 import { t } from '../dom/phrases.js';
+import { Style } from '../dom/style.js';
 
-export const PRINT_MAX_BLOCKS = 5000;
+// Above the longest table that comes in as one (table-limits.js).
+export const PRINT_MAX_BLOCKS = 50_000;
+
+// What the editor is in often has the height of the screen and hides or
+// scrolls the rest, and paper has neither. A box that is fixed would also be
+// on every page, one that sits in a line is cut through between two pages, and
+// one moved or scaled runs off the sheet.
+const AROUND = 'data-wg-print';
+const AROUND_CSS = `@media print {
+  [${AROUND}] {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    contain: none !important;
+    content-visibility: visible !important;
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+    rotate: none !important;
+    zoom: 1 !important;
+    filter: none !important;
+  }
+  [${AROUND}~='fixed'] {
+    position: static !important;
+  }
+  [${AROUND}~='inline'] {
+    display: block !important;
+  }
+}`;
+
+// Views that a PrintPrep has in hand. The File menu and createEditor each
+// make one, and a page may have both for the same view.
+const busy = new WeakSet();
 
 export class PrintPrep {
   constructor(getView, { maxBlocks = PRINT_MAX_BLOCKS } = {}) {
     this.getView = getView;
     this.maxBlocks = maxBlocks;
     this.saved = null;
-    this.notice = null;
     this.onBefore = () => this.prepare();
-    this.onAfter = () => this.restore();
+    // Firefox says afterprint with the page still laid out as on paper, where
+    // what the reader was looking at cannot be found.
+    this.onAfter = () => {
+      if (this.mql?.matches) this.leaving = true;
+      else this.restore();
+    };
     window.addEventListener('beforeprint', this.onBefore);
     window.addEventListener('afterprint', this.onAfter);
-    // Some browsers print a preview without firing beforeprint first.
+    // A browser that has those events must not be heard here before the end:
+    // between beforeprint and laying out the pages Chrome says that the medium
+    // is the screen, which would undo what was prepared.
+    const told = 'onbeforeprint' in window;
+    this.leaving = false;
     this.mql = window.matchMedia?.('print');
-    this.onMedia = (e) => (e.matches ? this.prepare() : this.restore());
+    this.onMedia = (e) => {
+      if (!e.matches && (this.leaving || !told)) this.restore();
+      else if (e.matches && !told) this.prepare();
+    };
     this.mql?.addEventListener?.('change', this.onMedia);
   }
 
-  // Idempotent: beforeprint and the media query can both fire.
+  // Idempotent, should a browser say twice that it prints.
   prepare() {
-    if (this.saved || this.notice) return;
+    this.leaving = false;
+    if (this.saved) return;
     const view = this.getView();
-    if (!view?._heights) return;
+    if (!view || view._destroyed || busy.has(view)) return;
+    busy.add(view);
+    this.saved = { view, virtualizeAbove: view.virtualizeAbove, notice: null, undo: freeFromBoxes(view.root) };
     const count = view.editor.blockCount();
-    if (count > this.maxBlocks) {
+    if (view._heights && count > this.maxBlocks) {
       const el = document.createElement('div');
       el.className = 'wg-print-notice';
       el.setAttribute('data-active', '');
       el.textContent = t('export.tooLongToPrint', count);
       view.root.parentNode.insertBefore(el, view.root);
-      this.notice = el;
+      this.saved.notice = el;
       return;
     }
-    this.saved = { view, virtualizeAbove: view.virtualizeAbove };
     view.virtualizeAbove = Infinity;
-    view._sync();
+    if (view._heights) view._sync();
   }
 
   restore() {
-    if (this.notice) {
-      this.notice.remove();
-      this.notice = null;
-    }
+    this.leaving = false;
     const s = this.saved;
     if (!s) return;
     this.saved = null;
+    busy.delete(s.view);
+    s.undo();
+    s.notice?.remove();
     s.view.virtualizeAbove = s.virtualizeAbove;
-    s.view._sync();
+    if (!s.view._destroyed && s.view.editor.blockCount() > s.virtualizeAbove) s.view._sync();
   }
 
   destroy() {
@@ -62,4 +108,25 @@ export class PrintPrep {
     this.mql?.removeEventListener?.('change', this.onMedia);
     this.restore();
   }
+}
+
+// Marks what `root` is in, out of shadow trees and through slots, and brings
+// the rules for it along: a sheet does not reach from one tree into another.
+// Returns a function that undoes it.
+function freeFromBoxes(root) {
+  const marked = [];
+  const up = (el) => el.assignedSlot ?? el.parentElement ?? el.getRootNode().host;
+  for (let el = up(root); el; el = up(el)) {
+    // Another editor on the page may have marked it.
+    if (el.hasAttribute(AROUND)) continue;
+    const { position, display } = getComputedStyle(el);
+    marked.push([el, `${position === 'fixed' ? 'fixed' : ''} ${display.startsWith('inline-') ? 'inline' : ''}`.trim()]);
+  }
+  for (const [el, how] of marked) el.setAttribute(AROUND, how);
+  const styles = [...new Set(marked.map(([el]) => el.getRootNode()))].map((home) => new Style(home));
+  for (const style of styles) style.set(AROUND_CSS);
+  return () => {
+    for (const [el] of marked) el.removeAttribute(AROUND);
+    for (const style of styles) style.remove();
+  };
 }
