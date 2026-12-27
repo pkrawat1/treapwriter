@@ -52,6 +52,8 @@ The colours follow the `color-scheme` of the page around the editor. `data-theme
 
 In a shadow root the page's styles do not reach the editor, so link `wordgard.css` in there. Set colours of your own on the element that holds the root: the sheet sets them anew for what is inside, over what the page around it gives.
 
+With `print` on, the whole document is on paper and not only the part in the window. For as long as that takes, the elements around the editor lose their height, clipping, transforms and fixed position in print, and nothing else of the page changes. The paper size and margins are the page's own. Above 50,000 blocks a notice says that only the part on screen is printed.
+
 `web/index.d.ts` has the types of all of this.
 
 ### Screen readers
