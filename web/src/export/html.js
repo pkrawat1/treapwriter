@@ -1,7 +1,8 @@
 // IR to a standalone HTML document. The body is the clipboard serializer's
 // markup, so a file opened in a browser and a paste into Word or Docs read
 // the same structure; the head adds the page chrome and our generator marker,
-// which makes a re-import keep fonts and sizes.
+// which makes a re-import keep fonts and sizes. It prints by the rules that
+// export.css has for the editor, so a change there belongs here too.
 import { irToHtml, escapeHtml, WG_MARKER } from '../clipboard-html.js';
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
 
@@ -13,7 +14,12 @@ table{border-collapse:collapse;margin:1em 0}td p,th p,td ul,td ol{margin:0}th{ba
 ul[data-type=taskList]{list-style:none;padding-inline-start:1.5em}
 li[data-type=taskItem]::before{content:'\\2610';display:inline-block;width:1.4em;margin-inline-start:-1.4em}
 li[data-checked=true]::before{content:'\\2611'}
-@media print{h1,h2,h3,h4,h5,h6{break-after:avoid}img,tr{break-inside:avoid}}`;
+@page{margin:20mm 18mm}
+@media print{body{max-width:none;margin:0;padding:0;font-size:11pt;color:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{orphans:2;widows:2}img,tr,blockquote{break-inside:avoid}
+img{max-height:96vh;object-fit:contain}pre{white-space:pre-wrap;overflow:visible;overflow-wrap:anywhere}td,th{overflow-wrap:anywhere}
+tr:has(>[rowspan]){break-inside:auto}tr:has(>[rowspan])>:not([rowspan]){break-inside:avoid}
+table:has(tr>:nth-child(16)) :is(td,th){padding-inline:2px!important}table:has(tr>:nth-child(32)) :is(td,th){padding-inline:1px!important;font-size:6pt}}`;
 
 export function documentTitle(blocks) {
   for (const b of blocks) {
