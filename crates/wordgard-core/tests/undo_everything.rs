@@ -131,8 +131,17 @@ impl Room {
     }
 
     fn settle(&mut self) {
-        for i in (0..self.people.len()).cycle().take(2 * self.people.len()) {
-            self.send(i);
+        // What somebody hears can make them send something more, a cell to fill
+        // up a row, but not without end.
+        let heard = |room: &Room| room.people.iter().map(Editor::collab_version).collect::<Vec<_>>();
+        let mut rounds = 0;
+        while {
+            let before = heard(self);
+            (0..self.people.len()).for_each(|i| self.send(i));
+            heard(self) != before
+        } {
+            rounds += 1;
+            assert!(rounds < 6, "no end to what they send");
         }
         let a = &self.people[0];
         for b in &self.people[1..] {
