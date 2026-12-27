@@ -705,7 +705,7 @@ impl ChangeSet {
     /// The parts of `over`'s inserted text that land strictly inside the
     /// source of an image, `![alt](address)` as a whole block, which this
     /// change deletes whole. Ranges as for [`ChangeSet::without_inserted`].
-    fn inserts_in_deleted_images(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
+    pub(crate) fn inserts_in_deleted_images(&self, over: &ChangeSet) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let (mut at, mut off) = (0usize, 0usize);
         for s in &over.sections {

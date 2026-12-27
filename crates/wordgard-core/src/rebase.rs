@@ -411,6 +411,13 @@ pub fn rebase_unconfirmed(
                         again.sort_unstable();
                     }
                     again.retain(|&(at, _, len)| whole_chars(&text, at, at + len));
+                    // Their copy of an image takes the place of ours, and with ours
+                    // goes what this step wrote into it. What it wrote over stays
+                    // in theirs, or that would have a hole.
+                    if !again.is_empty() && !o_cs.inserts_in_deleted_images(l_cs).is_empty() {
+                        let theirs = String::from_utf16_lossy(&text);
+                        again.retain(|&(at, _, len)| !inside_image(&theirs, at, at + len));
+                    }
                     let ranges: Ranges = again.iter().map(|&(at, _, len)| (at, at + len)).collect();
                     let ranges = glue(union(ranges, Ranges::new()), &text);
                     let (o_less, mut o_drop) = o_cs.without_inserted(&ranges);

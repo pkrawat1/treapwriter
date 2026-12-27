@@ -113,6 +113,26 @@ fn an_image_deleted_and_brought_back_beside_an_edit_of_it_is_whole() {
     }
 }
 
+/// Both bring the image back, and one goes on editing the copy that gives way.
+#[test]
+fn an_image_both_brought_back_has_no_hole_where_one_edited_it() {
+    let edits = [("wg-upload:1abc", "https://x.y/a.png"), ("shot", "My cat"), ("=10x20", "=5x10")];
+    for (first, last) in edits.iter().flat_map(|f| edits.iter().map(move |l| (f, l))).filter(|(f, l)| f != l) {
+        let what = format!("{:?}, then {:?}", first.1, last.1);
+        let mut n = Pair::new();
+        swap(&mut n.b, first.0, first.1, B);
+        for (e, author) in [(&mut n.a, A), (&mut n.b, B)] {
+            let source = image(e).unwrap().1;
+            swap(e, &source, "", author);
+        }
+        n.settle(false);
+        n.a.undo();
+        n.b.undo();
+        swap(&mut n.b, last.0, last.1, B);
+        assert_eq!(n.settle(true), DOC.replace('\n', "|"), "{what}");
+    }
+}
+
 /// Text typed inside a sentence somebody deletes is still kept.
 #[test]
 fn text_that_only_looks_like_part_of_an_image_is_kept() {

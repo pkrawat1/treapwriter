@@ -9,3 +9,4 @@ cc 396b76b2fdbb5ccd3f9acfd982687dddd5e092a4fc2594825b00a3ff0cead667 # shrinks to
 cc dc5daa59c301868f688f2bf5e75dcbd6704ae283985682cb0e0e295f7d688e22 # shrinks to ops = [(true, Delete(0)), (true, Send), (false, Address), (true, Undo), (false, Delete(0)), (false, Address)]
 cc c15e305c57ac513031201273d53998ca67079a91fe87f415ad1021fbf2fa1b3b # shrinks to ops = [(true, Address), (false, Delete(1)), (true, Delete(41)), (true, Send), (true, Undo)]
 cc 306f2cd7ecad9e021ad61b1b3e7e5f93a1a99053eba3df7ce5cb2edf2ba0ea24 # shrinks to ops = [(true, Alt(0)), (false, Alt(0)), (false, Delete(0)), (false, Send), (false, Undo), (false, Undo)]
+cc 72996f49ca37e986067a1b3de0a15b1a11ede797256d36f7487cdf4544790501 # shrinks to ops = [(false, Address), (true, Delete(0)), (false, Delete(0)), (false, Sync), (true, Undo), (false, Address), (false, Undo), (false, Alt(0))]
