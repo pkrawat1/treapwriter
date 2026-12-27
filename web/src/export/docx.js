@@ -11,7 +11,7 @@ import { directionOf } from '../text-direction.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
-  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, blockText, breakIn, breakOf,
 } from '../clipboard-ir.js';
 import { zipStore } from './zip.js';
 import { latexToOmml } from './docx-math.js';
@@ -385,12 +385,28 @@ function formulaXml({ inlines, attrs, sug }, text, pkg) {
   // Someone is still at work on a formula that is suggested in parts.
   if (!math || all.some((r) => r.attrs.ins !== first.attrs.ins || r.attrs.del !== first.attrs.del)) return inlinesXml(all, directionOf(attrs, text) === 'rtl', pkg);
   const jc = ['center', 'right'].includes(attrs?.align) ? attrs.align : 'left';
-  let xml = `<m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>${math}</m:oMathPara>`;
+  return wholeXml(all, `<m:oMathPara><m:oMathParaPr><m:jc m:val="${jc}"/></m:oMathParaPr>${math}</m:oMathPara>`, pkg);
+}
+
+// `xml`, which stands for all of `runs`, with the change and the comments that
+// they are part of.
+function wholeXml(runs, xml, pkg) {
   for (const op of ['del', 'ins']) {
-    const rev = first.attrs[op] ? revision(pkg, first.attrs[op]) : null;
+    const value = runs[0].attrs?.[op];
+    const rev = value ? revision(pkg, value) : null;
     if (rev) xml = `<w:${op} ${rev}>${xml}</w:${op}>`;
   }
-  return pkg.comments.around(all.flatMap((r) => commentIds(r.attrs.comment)), xml);
+  return pkg.comments.around(runs.flatMap((r) => commentIds(r.attrs?.comment)), xml);
+}
+
+// A page break is a run of Word's, and a horizontal line the border of an empty
+// paragraph (see `border` in paraProps), whose empty run says what is suggested.
+function breakXml({ inlines, sug }, pkg) {
+  const own = { ...(sug?.ins && { ins: sug.ins }), ...(sug?.del && { del: sug.del }) };
+  const runs = inlines.map((r) => ({ ...r, attrs: { ...r.attrs, ...own } }));
+  if (breakIn(inlines.map((r) => r.text).join('')) === 'page-break') return wholeXml(runs, '<w:r><w:br w:type="page"/></w:r>', pkg);
+  const marked = wholeXml(runs, '<w:r/>', pkg);
+  return marked === '<w:r/>' ? '' : marked;
 }
 
 // The tracked change `tag` for the suggestion `value`, or ''.
@@ -476,7 +492,7 @@ function spacingXml(attrs) {
 }
 
 // `text` decides the direction of a block that names none.
-function paraProps({ style, num, indent, attrs, text }) {
+function paraProps({ style, num, indent, attrs, text, border }) {
   const rtl = directionOf(attrs, text) === 'rtl';
   let align = attrs?.align;
   // In a right-to-left paragraph Word reads left as the start of the line.
@@ -484,6 +500,7 @@ function paraProps({ style, num, indent, attrs, text }) {
   let ppr = '';
   if (style) ppr += `<w:pStyle w:val="${style}"/>`;
   if (num) ppr += `<w:numPr><w:ilvl w:val="${num.level}"/><w:numId w:val="${num.id}"/></w:numPr>`;
+  if (border) ppr += `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="${border}" w:color="auto"/></w:pBdr>`;
   if (rtl) ppr += '<w:bidi/>';
   ppr += spacingXml(attrs);
   if (indent) ppr += `<w:ind w:left="${indent * INDENT_TWIPS}"/>`;
@@ -787,6 +804,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
   const done = [];
   const starts = new Map(sections);
   let section = 0;
+  let border = 0;
   const ordered = orderedNumbering(pkg);
   const numbers = numberBlocks(blocks);
   const marks = breakMarks(blocks);
@@ -809,6 +827,10 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
     const ofList = isListKind(b.kind) && !b.image;
     const numId = ofList && b.kind === ORDERED ? ordered.idFor(indentOf(b), numbers[i]) : null;
     const look = b.table ? null : paraLook(b, numId, pkg);
+    const isBreak = !b.table && breakOf(b);
+    // Word draws one line for paragraphs in a row with the same border.
+    border = isBreak === 'line' ? (border === 1 ? 2 : 1) : 0;
+    if (border) look.border = border;
     if (b.image) {
       out += paraXml(look, pkg.comments.around(commentIds(b.image.comment), imageXml(b, pkg, Math.floor(availTwips / PX_TO_TWIPS))));
     } else if (b.kind === TABLE && b.table) {
@@ -820,6 +842,8 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
         // A section ends in a paragraph as well.
         if (i === blocks.length - 1 || blocks[i + 1].table || starts.has(i + 1)) out += ended(i, paraXml({ style: AFTER_TABLE }, ''));
       }
+    } else if (isBreak) {
+      out += paraXml(look, breakXml(b, pkg));
     } else {
       out += paraXml(look, boxXml(b, former[i], changes, pkg) + (b.kind === PARAGRAPH && FORMULA.test(text) ? formulaXml(b, text, pkg) : inlinesXml(b.inlines, directionOf(look.attrs, text) === 'rtl', pkg)));
     }
@@ -850,7 +874,7 @@ function blocksXml(blocks, pkg, availTwips, sections = []) {
       + moved.map((op) => change(pkg, MOVE_TAGS[op].slice(2), marks[i][op])).join('');
     if (mark) para = withParaMark(para, mark);
     if (changes.length) {
-      const was = paraProps(paraLook(former[i], wasId, pkg));
+      const was = paraProps({ ...paraLook(former[i], wasId, pkg), border });
       const boxed = boxOf(b) !== boxOf(former[i]);
       if (boxed || was !== paraProps(look)) mergedFormats(pkg, changes);
       if (was !== paraProps(look)) para = withParaChange(para, was, lastRevision(pkg, changes));

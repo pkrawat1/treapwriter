@@ -10,6 +10,7 @@ import { parseXml } from '../src/export/docx-xml.js';
 import { importFileToIR } from '../src/export/doc-io.js';
 import { parseHtml } from './html-parse.mjs';
 import { suggestionValid } from '../src/format-attrs.js';
+import { PAGE_BREAK } from '../src/clipboard-ir.js';
 
 const P = 0, BULLET = 9, ORDERED = 10, TASK = 14;
 const BOLD = 1, ITALIC = 2;
@@ -93,11 +94,11 @@ describe('what an ordinary Word file has', () => {
     assert.equal(skipped.size, 0);
   });
 
-  test('a page or column break inside a paragraph keeps the words apart', async () => {
+  test('a page break is one, and a column break keeps the words apart', async () => {
     const br = (type) => `<w:r><w:br w:type="${type}"/></w:r>`;
     assert.deepEqual((await read(
       p(r('one') + br('page') + r('two')) + p(r('one') + br('column') + r(' ') + r('two')) + p(br('page') + r('first')) + p(r('last') + br('page')) + p(r('a') + '<w:r><w:br/></w:r>' + br('page') + r('b')),
-    )).map(words), ['one\u2028two', 'one \u2028two', 'first', 'last', 'a\u2028b']);
+    )).map(words), ['one', PAGE_BREAK, 'two', 'one \u2028two', PAGE_BREAK, 'first', 'last', PAGE_BREAK, 'a', PAGE_BREAK, 'b']);
   });
 
   test('a large first letter is in its word again', async () => {
