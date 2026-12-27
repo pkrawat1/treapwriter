@@ -36,6 +36,7 @@ import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
 export { insertPageBreak, insertLine, insertContents } from './dom/breaks.js';
+export { getPageSetup, setPageSetup, openPageSetup } from './dom/page-setup-ui.js';
 export { insertFootnote, followNote } from './dom/note-marks.js';
 export { typeText } from './dom/symbols.js';
 export { changeCase } from './dom/change-case.js';
@@ -202,7 +203,7 @@ export async function createEditor({
       ui.wordCount.attach(view);
     }
     if (bar?.wire) bar.wire(view, ui);
-    if (print) keep(new PrintPrep(() => view));
+    if (print) keep(new PrintPrep(() => view, { notify: notify ?? ((message) => toast.show(message, 20000)) }));
 
     const refresh = () => {
       ui.toolbar?.update();

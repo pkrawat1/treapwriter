@@ -5,6 +5,7 @@ import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE, contentsText } from '../cli
 import { pasteIR } from '../clipboard-paste.js';
 import { PARAGRAPH, noteOf } from './model.js';
 import { canInsertFootnote, insertFootnote } from './note-marks.js';
+import { openPageSetup } from './page-setup-ui.js';
 import { t } from './phrases.js';
 
 const asBlock = (text) => ({ kind: PARAGRAPH, inlines: [{ text, marks: 0 }] });
@@ -86,6 +87,7 @@ export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) 
       puts('line', t('break.line'), insertLine, RULE),
       puts('contents', t('toc.label'), insertContents, contentsText()),
       { id: 'footnote', label: t('note.insert'), run: insertFootnote, isEnabled: canInsertFootnote },
+      { id: 'page-setup', label: t('page.menu'), run: openPageSetup, isEnabled: (view) => !view.readOnly },
       ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open(), isEnabled: (view) => !view.readOnly }] : []),
       ...(outline ? [{ id: 'outline', label: t('outline.label'), run: () => outline.toggle({ focus: true }), isActive: () => outline.isOpen }] : []),
     ],

@@ -149,12 +149,14 @@
 //     position models, not something this mock papers over.
 
 import { ListNumbering } from './list-numbering.js';
-import { markAttrAllowed, markAttrInclusive, markAttrInherited, blockAttrAllowed, carriesOnSplit } from './format-attrs.js';
+import { markAttrAllowed, markAttrInclusive, markAttrInherited, blockAttrAllowed, carriesOnSplit, isOfDocument, OF_DOCUMENT, PAGE_SETUP_KEYS } from './format-attrs.js';
 import { toSnapshot, fromSnapshot } from './mock-snapshot.js';
 import { composeSplice, TouchLog } from './touch-log.js';
 
-// The page of a document that had one before another took its place.
-const NO_PAGE = '{}';
+const told = (attrs) => Object.fromEntries(Object.entries(attrs).filter(([key]) => !isOfDocument(key)));
+
+// What says that a document which had the attribute `key` has it no more.
+const noneOf = (key) => (key === 'page' ? '{}' : '');
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.
 export const MARKS = { BOLD: 1, ITALIC: 2, UNDERLINE: 4, CODE: 8, STRIKE: 16, SUB: 32, SUPERSCRIPT: 64 };
@@ -776,8 +778,8 @@ export class WgEditor {
     // Counts the changes undo skips: a peer's, and untracked ones.
     this._others = 0;
     this.tables = []; // [{ startLine, rows, cols }, ...] — see file header.
-    // The page of the document (see page()) as it was said last.
-    this._lastPage = null;
+    // Each of OF_DOCUMENT (see page()) as it was said last.
+    this._held = {};
     this._feed.reset();
   }
 
@@ -803,7 +805,8 @@ export class WgEditor {
     this.tables = s.tables.map((t) => ({
       ...t, attrs: canon(t.attrs), rowAttrs: t.rowAttrs.map(canon), cellAttrs: t.cellAttrs.map(canon),
     }));
-    this._lastPage = this._pageThere();
+    const all = this._walkEntries();
+    for (const key of OF_DOCUMENT) this._held[key] = all.find(({ entry }) => entry.attrs[key] !== undefined)?.entry.attrs[key] ?? null;
   }
 
   // Mirrors Editor::clear_history: undo and redo go, unconfirmed steps stay.
@@ -1511,7 +1514,7 @@ export class WgEditor {
     this._replay(group, () => {
       for (let i = group.length - 1; i >= 0; i--) caret = this._applyUndoEntry(group[i]);
     });
-    this._putPageBack();
+    this._putHeldBack();
     this._feed.end();
     this.redoStack.push(group);
     return caret;
@@ -1531,7 +1534,7 @@ export class WgEditor {
     this._replay(group, () => {
       for (const entry of group) caret = this._applyRedoEntry(entry);
     });
-    this._putPageBack();
+    this._putHeldBack();
     this._feed.end();
     this.undoStack.push(group);
     this._trimUndo();
@@ -1795,7 +1798,6 @@ export class WgEditor {
     fromIdx = Math.max(0, fromIdx | 0);
     toIdx = Math.min(entries.length, toIdx | 0);
     fromIdx = Math.min(fromIdx, toIdx);
-    const told = ({ page, ...attrs }) => attrs;
     return entries.slice(fromIdx, toIdx).map((entry) => {
       const over = entry.spans.reduce((sum, [len]) => sum + len, 0) - entry.text.length;
       const spans = over > 0 ? entry.spans.map((sp, i, all) => (i === all.length - 1 ? [sp[0] - 1, ...sp.slice(1)] : sp)).filter(([len]) => len) : entry.spans;
@@ -1803,38 +1805,54 @@ export class WgEditor {
     });
   }
 
-  // page(), setPage(page|null, author, timeMs) and keepPage(author, timeMs)
-  // mirror those of the core: what a Word file has around its text is on a
-  // block, and on another one when that goes. Two people who delete the blocks
-  // it is on at once are left to the core.
+  // page(), pageSetup(), setPage(page|null, author, timeMs) and
+  // keepPage(author, timeMs) mirror those of the core: what is the document's
+  // is on a block, and on another one when that goes. Two people who delete the
+  // blocks it is on at once are left to the core.
   page() {
-    const page = this._pageThere() ?? this._lastPage;
-    return page === NO_PAGE ? undefined : page ?? undefined;
+    return this._heldNow('page');
   }
 
-  _pageThere() {
-    return this._walkEntries().find(({ entry }) => entry.attrs.page)?.entry.attrs.page ?? null;
+  pageSetup() {
+    const all = PAGE_SETUP_KEYS.map((key) => [key, this._heldNow(key)]);
+    return Object.fromEntries(all.filter(([, value]) => value !== undefined));
+  }
+
+  _heldNow(key) {
+    const value = this._heldThere(key) ?? this._held[key];
+    return value === noneOf(key) ? undefined : value ?? undefined;
+  }
+
+  _heldThere(key) {
+    return this._walkEntries().find(({ entry }) => entry.attrs[key] !== undefined)?.entry.attrs[key] ?? null;
   }
 
   setPage(page, author, timeMs) {
-    page ??= null;
-    if (!blockAttrAllowed('page', page) || (!page && !(this._pageThere() ?? this._lastPage))) return;
+    if (page != null) return this._setHeld('page', page, author, timeMs);
     this.beginUndoGroup();
-    this._walkEntries().forEach(({ entry, target }, i) => i && entry.attrs.page && this._setBlockAttr(target, 'page', null, author, timeMs));
-    this._setBlockAttr(this._walkEntries()[0].target, 'page', page ?? NO_PAGE, author, timeMs);
+    for (const key of OF_DOCUMENT) this._setHeld(key, null, author, timeMs);
+    this.endUndoGroup();
+  }
+
+  _setHeld(key, value, author, timeMs) {
+    const had = this._heldThere(key) ?? this._held[key];
+    if (!blockAttrAllowed(key, value) || (value === null && had == null)) return;
+    this.beginUndoGroup();
+    this._walkEntries().forEach(({ entry, target }, i) => i && entry.attrs[key] !== undefined && this._setBlockAttr(target, key, null, author, timeMs));
+    this._setBlockAttr(this._walkEntries()[0].target, key, value ?? noneOf(key), author, timeMs);
     this.endUndoGroup();
   }
 
   keepPage(author, timeMs) {
-    const page = this._lastPage;
-    if (!page || this._pageThere()) return;
+    const gone = Object.entries(this._held).filter(([key, value]) => value != null && this._heldThere(key) === null);
+    if (!gone.length) return;
     this.beginUntracked();
-    this._setBlockAttr(this._walkEntries()[0].target, 'page', page, author, timeMs);
+    for (const [key, value] of gone) this._setBlockAttr(this._walkEntries()[0].target, key, value, author, timeMs);
     this.endUntracked();
   }
 
-  _putPageBack() {
-    if (this._lastPage && !this._pageThere()) this.keepPage(this.logEntries.at(-1)?.author ?? 0, Date.now());
+  _putHeldBack() {
+    this.keepPage(this.logEntries.at(-1)?.author ?? 0, Date.now());
   }
 
   // setBlockKind(from, to, kind, author, timeMs) — v0.2 blocks: sets every
@@ -1884,7 +1902,7 @@ export class WgEditor {
     [from, to] = this._clampRange(from, to);
     value = value ?? null;
     if (!blockAttrAllowed(key, value)) return;
-    if (key === 'page') return void this.setPage(value, author, timeMs);
+    if (isOfDocument(key)) return void this._setHeld(key, value, author, timeMs);
     const l0 = lineIndexOf(this.lineStarts, from);
     const l1 = lineIndexOf(this.lineStarts, to);
     this.beginUndoGroup();
@@ -1899,7 +1917,7 @@ export class WgEditor {
     value = value ?? null;
     const found = this._walkEntries()[index | 0];
     if (!found || !blockAttrAllowed(key, value)) return false;
-    if (key === 'page') return this.setPage(value, author, timeMs), true;
+    if (isOfDocument(key)) return this._setHeld(key, value, author, timeMs), true;
     this.beginUndoGroup();
     this._setBlockAttr(found.target, key, value, author, timeMs);
     this.endUndoGroup();
@@ -1909,8 +1927,7 @@ export class WgEditor {
   // blockAttrs(index) -> { key: value } for the block at flat `index`.
   blockAttrs(index) {
     const found = this._walkEntries()[index | 0];
-    const { page, ...attrs } = found ? this._targetAttrs(found.target) ?? {} : {};
-    return attrs;
+    return told((found && this._targetAttrs(found.target)) ?? {});
   }
 
   // Mirrors Editor::lists_before, counting from the start of the document.
@@ -1952,7 +1969,7 @@ export class WgEditor {
   _setBlockAttrRaw(entry, value) {
     const target = entry.pos !== undefined ? { line: lineIndexOf(this.lineStarts, entry.pos) } : entry;
     this._setTargetAttrs(target, withAttr(this._targetAttrs(target), entry.key, value));
-    if (entry.key === 'page') this._lastPage = value;
+    if (isOfDocument(entry.key)) this._held[entry.key] = value;
     this._blockSplice = null;
     this._touchLine(this._blockAttrCaret(entry));
     const timeMs = Date.now();
@@ -2106,7 +2123,7 @@ export class WgEditor {
             lineIndexOf(this.lineStarts, this._foldThroughUnconfirmed(u.pos, i + 1, 'left')) === line,
         );
         if (!shadowed) this.lineAttrs[line] = withAttr(this.lineAttrs[line], change.key, change.value);
-        if (change.key === 'page') this._lastPage = change.value ?? null;
+        if (isOfDocument(change.key)) this._held[change.key] = change.value ?? null;
         const idx = this._entryIndexOfLine(line);
         splice = composeSplice(splice, [idx, 1, 1]);
         const preview = attrPreview(change.key, change.value, '');
@@ -2214,7 +2231,7 @@ export class WgEditor {
         mapped = mapped.map(remap);
       }
     }
-    if (this._unconfirmed.length) this._putPageBack();
+    if (this._unconfirmed.length) this._putHeldBack();
     this._feed.endRemote();
     this._collabVersion += batch.changes.length;
     this._blockSplice = splice || [0, 0, 0];

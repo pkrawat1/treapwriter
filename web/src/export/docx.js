@@ -160,7 +160,7 @@ class Package {
     this.drawingId = 0;
     // What the file cannot say of the suggestions, by its `docx.` phrase.
     this.skip = opts.onLost ?? (() => {});
-    this.page = pageWriter(opts.page);
+    this.page = pageWriter(opts.page, opts.setup);
     this.lists = this.page?.lists?.count ?? 0;
     this.moves = new Map();
     this.places = null;
@@ -1111,7 +1111,9 @@ function contentTypes(pkg, commentParts, pageParts) {
 }
 
 // opts: title; page, the `page` attribute of the document (docx-page.js), whose
-// sections start at the blocks that have a `section`; resolveImage(src) => Uint8Array | null (data URLs by default);
+// sections start at the blocks that have a `section`; setup, what `withSetup`
+// (docx-setup.js) puts over that;
+// resolveImage(src) => Uint8Array | null (data URLs by default);
 // onLost(what), told of each suggestion the file cannot say in full, by its `docx.` phrase;
 // comments(id) => the thread of that id (dom/comments-core.js), or null, for
 // runs that have a `comment`; now: Date for the core properties, so tests get

@@ -361,6 +361,37 @@ export function insertContents(view: DomView): boolean;
 export function insertFootnote(view: DomView): boolean;
 /** Goes from the reference beside the caret to its note, or from a note to its reference. False when the caret is at neither. */
 export function followNote(view: DomView): boolean;
+/** The parts of a header or footer. `{page}`, `{pages}`, `{title}` and `{date}` in them are filled in on paper, and `{{page}}` is the word in braces. */
+export interface PageLine {
+  left: string;
+  center: string;
+  right: string;
+}
+/** Paper, margins, header and footer of a document. Lengths are in millimetres. */
+export interface PageSetup {
+  /** A size of another name is given upright, whatever `landscape` says. */
+  paper: 'A4' | 'Letter' | 'Legal' | 'A3' | 'A5' | { width: number; height: number };
+  landscape: boolean;
+  margins: { top: number; right: number; bottom: number; left: number };
+  header: PageLine;
+  footer: PageLine;
+  /** The first page has `firstHeader` and `firstFooter`, which can be empty, in the place of the others. */
+  differentFirst: boolean;
+  firstHeader: PageLine;
+  firstFooter: PageLine;
+  firstNumber: number;
+}
+export function getPageSetup(view: DomView): PageSetup;
+/** Changes what `changes` names and leaves the rest, as one undo step. False in a read-only view and where nothing changes. Throws a RangeError for a size, margin or number that no page has. */
+export function setPageSetup(view: DomView, changes: Partial<Omit<PageSetup, 'margins' | 'header' | 'footer' | 'firstHeader' | 'firstFooter'>> & {
+  margins?: Partial<PageSetup['margins']>;
+  header?: Partial<PageLine>;
+  footer?: Partial<PageLine>;
+  firstHeader?: Partial<PageLine>;
+  firstFooter?: Partial<PageLine>;
+}): boolean;
+/** Opens the dialog for it, which the insert and File menus open too. False in a read-only view. */
+export function openPageSetup(view: DomView): boolean;
 /** Types `text` as the keyboard does: in the format at the caret, over the selection, and as a suggestion while suggesting. */
 export function typeText(view: DomView, text: string): boolean;
 

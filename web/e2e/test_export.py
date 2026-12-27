@@ -442,7 +442,9 @@ def the_headers_and_footers_of_a_word_file_are_in_the_one_saved(ed):
     pick_file(ed, 'Open file (replace', 'report.docx', data, DOCX)
     ed.page.wait_for_selector('.wg-toast:not([hidden])')
     eq(ed.js("document.querySelector('.wg-toast').textContent"),
-       'Headers and footers (5) are not shown here, but stay in the document and in the Word files saved from it.')
+       'Headers and footers (5) are not shown here, but stay in the document, in its page setup and in the Word files saved from it. '
+       'One or more of them has more than text, such as a picture or a table. The page setup and what you print have the text only. '
+       'The page setup and what you print go by the first of the 3 sections of the file. The others are only kept for Word files.')
     assert 'Annual report' not in ed.html()
     eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
     # All the text goes, and the pages stay as they do in Word.

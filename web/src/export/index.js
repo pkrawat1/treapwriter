@@ -5,14 +5,17 @@
 // for the cards (dom/suggest-ui.js).
 // The returned api's destroy() takes the menu and its listeners off the page.
 import { irToMarkdown } from './markdown.js';
-import { irToHtmlDocument, documentTitle } from './html.js';
+import { irToHtmlDocument, documentTitle, titleOf } from './html.js';
 import { irToDocx, dataUrlImage } from './docx.js';
 import { fetchImages } from './fetch-images.js';
 import { documentIR, documentPage, importFileToIR, importIR, IMPORT_EXTENSIONS, extensionOf } from './doc-io.js';
 import { FileError } from './docx-import.js';
 import { isImported } from '../colors.js';
 import { fileAuthorName } from '../dom/file-authors.js';
-import { PrintPrep } from './print.js';
+import { wordPages } from './docx-setup.js';
+import { dateNow, PrintPrep, rulesFor } from './print.js';
+import { setupOf } from '../page-setup.js';
+import { openPageSetup } from '../dom/page-setup-ui.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { Toast } from '../dom/toast.js';
 import { t } from '../dom/phrases.js';
@@ -109,12 +112,18 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     // the others would have to put them in the text.
     ir: (opts) => documentIR(view().index, opts),
     toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
-    toHtml: () => irToHtmlDocument(api.ir({ suggestions: 'keep' }), { lang: languageAt(view().root) }),
+    toHtml() {
+      const ir = api.ir({ suggestions: 'keep' });
+      const setup = setupOf(view().editor);
+      return irToHtmlDocument(ir, { lang: languageAt(view().root), ...(setup && { paper: rulesFor(setup, () => ir) }) });
+    },
     async toDocx({ onLost } = {}) {
       const ir = api.ir({ suggestions: 'keep', comments: true });
       const page = documentPage(view().index, ir);
       const fetched = await fetchImages(ir);
-      return irToDocx(ir, { page, resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf, onLost });
+      const { editor } = view();
+      const setup = { keys: editor.pageSetup?.() ?? {}, setup: setupOf(editor), title: titleOf(ir), date: dateNow() };
+      return irToDocx(ir, { page, setup, resolveImage: (src) => fetched.get(src) ?? dataUrlImage(src), authorName, comments: threadOf, onLost });
     },
     download(name, data, type) {
       const url = URL.createObjectURL(new Blob([data], { type }));
@@ -174,6 +183,9 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       const said = [];
       if (left.length) said.push(t('export.skipped', left.join(', ')));
       if (read.kept && replace) said.push(t('export.kept', read.kept));
+      const pages = replace && wordPages(read.page);
+      if (pages?.rich.length) said.push(t('export.richHeader'));
+      if (pages?.sections > 1) said.push(t('export.sections', pages.sections));
       if (said.length) notify(said.join(' '), 12000);
       return true;
     },
@@ -201,6 +213,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     item('export.open', () => pick(true), editable),
     item('export.insert', () => pick(false), editable),
     null,
+    { ...item('page.menu', () => {}, editable), run: () => openPageSetup(view()) },
     item('export.print', () => api.print()),
   ], { label: t('export.label'), className: 'wg-file-menu', done: () => view().focus() });
   let replaceNext = true;
@@ -215,7 +228,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     if (file) api.importFile(file, { replace: replaceNext }).catch(failed);
   }, { signal });
 
-  const printPrep = new PrintPrep(getView);
+  const printPrep = new PrintPrep(getView, { notify: (message) => notify(message, 20000) });
   api.printPrep = printPrep;
   api.destroy = () => {
     abort.abort();
