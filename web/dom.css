@@ -152,7 +152,7 @@
   cursor: pointer;
 }
 
-.wg-toolbar select {
+.wg-toolbar :is(select, .wg-sug-menu-btn) {
   border-color: var(--wg-field-border);
 }
 

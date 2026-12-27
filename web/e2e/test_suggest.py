@@ -201,7 +201,7 @@ def accept_all_reject_all_and_next_are_in_a_menu_beside_the_mode(ed):
     eq(ed.js(BLOCKS), [[0, 0, '', 'one!'], [0, 0, '', 'two'], [0, 0, 'join', 'three']])
     eq(cards(ed), [['Alice', 'Add \u201c!\u201d'], ['Alice', 'Merge paragraphs']])
     # The struck paragraph mark is drawn at the start of the block that would merge.
-    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-join'), '::before').content"), '"\u00b6"')
+    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-join'), '::before').content"), '"\u00b6" / ""')
     ed.caret('one', 0)
     pick_action(ed, 'next')
     eq(ed.js('wg.suggestions.active !== null && wg.suggestions.suggestions.get(wg.suggestions.active).ins'), '!')
@@ -294,7 +294,7 @@ def enter_and_backspace_at_a_block_start(ed):
     ed.caret('hello', 5)
     ed.press('Enter')
     eq(ed.js(BLOCKS), [[0, 0, '', 'hello'], [0, 0, 'split', ' world'], [0, 0, '', 'next']])
-    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-split'), '::before').content"), '"\u00b6"')
+    eq(ed.js("getComputedStyle(document.querySelector('#editor .wg-sug-split'), '::before').content"), '"\u00b6" / ""')
     eq(cards(ed), [['Alice', 'New paragraph']])
     # The same author's Backspace takes the Enter back, leaving nothing to resolve.
     ed.press('Backspace')

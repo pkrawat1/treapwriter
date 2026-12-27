@@ -361,7 +361,7 @@ def context_menu_offers_the_table_ops(ed):
             'Insert paragraph above', 'Insert paragraph below', 'Delete row', 'Delete column', 'Delete table']
     if ed.backend == 'wasm':
         want += ['Merge cells', 'Split cell']
-    eq(labels, want + ['Header row'])
+    eq(labels, want + ['Header row', 'Make column wider', 'Make column narrower'])
     menu = ed.js("document.querySelector('.wg-table-menu').getBoundingClientRect().toJSON()")
     top = y if y + menu['height'] <= 900 else y - menu['height']
     assert abs(menu['left'] - x) < 2 and abs(menu['top'] - top) < 2, (menu, x, y)
