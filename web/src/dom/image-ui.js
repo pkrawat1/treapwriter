@@ -67,7 +67,7 @@ class ImageUi {
     this._buildForm();
     this._buildPopover();
     this._buildHandle();
-    if (!notify) this.toast = new Toast(host);
+    if (!notify) this.toast = new Toast(host, (message) => view.announce(message));
     this.notify = notify ?? ((message) => this.toast.show(message));
 
     const { signal } = this._abort;

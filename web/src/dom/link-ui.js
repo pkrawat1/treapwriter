@@ -17,7 +17,7 @@ export class LinkUi {
   // `notify(message)`, when given, replaces the form's own toast.
   constructor(host, { notify = null } = {}) {
     this.host = host;
-    if (!notify) this.toast = new Toast(host);
+    if (!notify) this.toast = new Toast(host, (message) => this.view?.announce(message));
     this.notify = notify ?? ((message) => this.toast.show(message));
     this.view = null;
     this.mode = null;

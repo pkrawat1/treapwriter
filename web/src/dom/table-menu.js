@@ -95,8 +95,16 @@ export class TableMenu {
       this.close(true);
       return;
     }
-    // A number being typed keeps the arrows, Enter and Space to itself.
-    if (targetBy(e, this.el).nodeName === 'INPUT') return;
+    // A number being typed keeps the arrows, Enter and Space to itself, and so
+    // does the button after it. Tab goes between the two.
+    const form = this.el.querySelector('form');
+    if (form?.contains(targetBy(e, this.el))) {
+      if (e.key !== 'Tab') return;
+      e.preventDefault();
+      const [input, ok] = form.elements;
+      (activeBy(this.el) === input && !ok.disabled ? ok : input).focus();
+      return;
+    }
     const items = this._items();
     const at = items.indexOf(activeBy(this.el));
     let to = null;
@@ -192,12 +200,13 @@ export class TableMenu {
       this.close();
       view.getSelection();
       const now = where().includes(null) ? null : actionsNow().find((x) => x.id === id);
-      if (now && !now.disabled) now.run(value);
+      if (now && !now.disabled) this.host.perform(now, value);
       view.focus();
       this.host.update();
     };
     const doc = this.el.ownerDocument;
     this.el.textContent = '';
+    this.el.setAttribute('role', 'menu');
     this.el.setAttribute('aria-label', t(td ? 'table.label' : 'list.menu'));
     for (const a of actions) {
       if (a.hidden) continue;
@@ -253,6 +262,8 @@ export class TableMenu {
       done(Number(input.value));
     });
     this.el.textContent = '';
+    this.el.setAttribute('role', 'dialog');
+    this.el.setAttribute('aria-label', label);
     this.el.appendChild(form);
     input.focus({ preventScroll: true });
     input.select();

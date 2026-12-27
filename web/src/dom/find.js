@@ -33,7 +33,7 @@ const STYLE = `
 .wg-find-nav{display:flex;align-items:center;gap:4px;margin-left:auto}
 .wg-find-replace-row{padding-left:24px}
 .wg-find-row[hidden]{display:none}
-.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px}
+.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-field-border, #868e97);border-radius:4px}
 .wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
 .wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px;background:var(--wg-control-bg, #f6f8fa);color:inherit;cursor:pointer}
 .wg-find button:disabled{opacity:.45;cursor:default}
@@ -49,7 +49,7 @@ const STYLE = `
 
 const HIGHLIGHTS = {
   find: 'background:var(--wg-find-bg,#ffe58a);color:var(--wg-find-text,inherit)',
-  'find-current': 'background:var(--wg-find-current,#ff9632);color:#000',
+  'find-current': 'background:var(--wg-find-current,#ff9632);color:var(--wg-find-current-text,#000);text-decoration:var(--wg-find-current-line,none)',
 };
 
 function button(doc, cls, text, title) {
@@ -93,6 +93,8 @@ export class FindBar {
     // is in view. A search that only follows a change to the document takes
     // the place of the one before it, and has to show the match for it.
     this._unrevealed = false;
+    // The same for telling a screen reader how many there are.
+    this._asked = false;
     this._hooks = [];
     this._layer = null;
     this._build(container);
@@ -131,7 +133,6 @@ export class FindBar {
     for (const b of [this.caseBtn, this.wordBtn, this.regexBtn]) b.setAttribute('aria-pressed', 'false');
     this.countEl = d.createElement('span');
     this.countEl.className = 'wg-find-count';
-    this.countEl.setAttribute('role', 'status');
     this.prevBtn = button(d, 'wg-find-prev', '\u25b2', t('find.previous'));
     this.nextBtn = button(d, 'wg-find-next', '\u25bc', t('find.next'));
     this.closeBtn = button(d, 'wg-find-close', '\u00d7', t('find.close'));
@@ -456,7 +457,7 @@ export class FindBar {
     if (opts.reveal) {
       this._owed = 0;
       this._revealToken++;
-      this._unrevealed = true;
+      this._unrevealed = this._asked = true;
     }
     const big = (this.view?.editor.len() ?? 0) > BIG_DOC_LEN;
     if (!big) {
@@ -498,14 +499,14 @@ export class FindBar {
 
   _runSearch({ reveal = false } = {}) {
     if (!this.view) return;
-    if (reveal) this._unrevealed = true;
+    if (reveal) this._unrevealed = this._asked = true;
     clearTimeout(this._timer);
     this._timer = 0;
     this._run?.cancel();
     this._run = null;
     const compiled = compileQuery(this.input.value, this.options);
     this._compiled = compiled;
-    this.input.classList.toggle('invalid', Boolean(compiled.error));
+    this._markInvalid(Boolean(compiled.error));
     if (!compiled.re) {
       this.res = null;
       this.index = -1;
@@ -549,7 +550,7 @@ export class FindBar {
       this._stale = false;
       this._owed = 0;
       this._clearHighlights();
-      this.input.classList.add('invalid');
+      this._markInvalid(true);
       this._updateLabel(t('find.slowHint'), t('find.slow'));
     };
     const tried = compiled.regex && needsTrial(compiled.re.source, snap.raw);
@@ -558,6 +559,12 @@ export class FindBar {
       this._run = run;
       this.countEl.textContent = t('find.searching');
     }
+  }
+
+  _markInvalid(on) {
+    this.input.classList.toggle('invalid', on);
+    if (on) this.input.setAttribute('aria-invalid', 'true');
+    else this.input.removeAttribute('aria-invalid');
   }
 
   // `error` is what a pattern cannot be read for, or with `label` what else
@@ -574,6 +581,10 @@ export class FindBar {
     else if (!n) text = t('find.none');
     else text = t(this.res.truncated ? 'find.countMore' : 'find.count', this.index + 1, n);
     c.textContent = text;
+    // Told of a search, a step and a replacement the user asked for, not each
+    // time the text changes. A query being typed has a moment to go on.
+    if (this._asked) this.view.announce(text, { key: 'find', wait: 400 });
+    this._asked = false;
     c.dataset.count = String(n);
     c.dataset.index = String(this.index);
     const has = n > 0;
@@ -600,6 +611,7 @@ export class FindBar {
     this.index = (((this.index + dir) % n) + n) % n;
     this._origin = this.res.starts[this.index];
     this._notice = '';
+    this._asked = true;
     this._updateLabel();
     this._paint();
     this._reveal(this.index);
@@ -652,6 +664,7 @@ export class FindBar {
     this._docVersion++;
     this._origin = 0;
     this._notice = t('find.replaced', n);
+    this._asked = true;
     this._runSearch({ reveal: false });
     this._focusBack(focused);
     return n;

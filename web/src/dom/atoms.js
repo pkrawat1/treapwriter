@@ -12,7 +12,19 @@
 import { PARAGRAPH } from '../canvas/layout.js';
 import { MATH_RE } from '../plugins/math-widget.js';
 import { parseMath } from '../plugins/math-render.js';
+import { t } from './phrases.js';
 import { parseImagePattern, safeImageSrc } from '../plugins/image-widget.js';
+
+// Makes `el` one thing with a name, and returns the place for what it shows.
+// That is hidden, since Chrome also reads the text inside an img role.
+function asPicture(el, name) {
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', name);
+  const inner = el.ownerDocument.createElement('span');
+  inner.setAttribute('aria-hidden', 'true');
+  el.append(inner);
+  return inner;
+}
 
 const image = {
   match: ({ text }) => (text.startsWith('![') ? parseImagePattern(text) : null),
@@ -23,11 +35,14 @@ const image = {
       el = doc.createElement('img');
       el.src = src;
       el.alt = atom.alt;
+      // Without this the picture is passed over in silence, and with it the
+      // line the caret is on.
+      if (!atom.alt) el.setAttribute('aria-label', t('image.noAlt'));
       if (atom.width) el.style.width = `${atom.width}px`;
     } else {
       el = doc.createElement('span');
       el.className = 'wg-image-missing';
-      el.textContent = atom.alt || 'image';
+      asPicture(el, atom.alt || t('image.noAlt')).textContent = atom.alt || t('image.label');
     }
     el.classList.add('wg-image');
     return el;
@@ -43,9 +58,9 @@ const math = {
     const el = doc.createElement('span');
     el.className = 'wg-math';
     const parsed = parseMath(atom.src);
-    if (parsed.ok) for (const n of parsed.nodes) el.appendChild(mathNode(doc, n));
-    else el.textContent = atom.src;
-    el.setAttribute('aria-label', atom.src);
+    const drawn = asPicture(el, t('math.label', atom.src));
+    if (parsed.ok) for (const n of parsed.nodes) drawn.appendChild(mathNode(doc, n));
+    else drawn.textContent = atom.src;
     return el;
   },
 };

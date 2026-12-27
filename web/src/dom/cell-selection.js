@@ -22,6 +22,7 @@ import { tableRectToClipIR, withComments, readCopy } from '../clipboard-paste.js
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
+import { t } from './phrases.js';
 import { targetBy, treeOf } from './tree.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
@@ -300,8 +301,13 @@ export class CellSelection {
 
   // The keyboard's select: the cell it reached may be out of sight.
   _selectAndShow(anchor, head) {
-    this.select(anchor, head);
+    const st = this.select(anchor, head);
     this.view._scrollSelectionIntoView();
+    if (!st) return;
+    // The browser's own selection is not of these cells.
+    const { from, to } = cellContent(this.view.index, st.h);
+    const text = this.view.editor.textContent(from, Math.min(to, from + 80)).trim();
+    this.view.announce([text, t('table.cells', st.cells.length)].filter(Boolean).join('. '), { key: 'cells' });
   }
 
   // Whether `pos` sits on the first (or last) visual line of its cell, so

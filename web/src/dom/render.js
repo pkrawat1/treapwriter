@@ -376,6 +376,9 @@ function placeTable(rows, i, opts, usedLists) {
       if (td.el.rowSpan !== rs) td.el.rowSpan = rs;
       if (rtl) td.el.dir = 'ltr';
       else if (td.el.dir) td.el.removeAttribute('dir');
+      const header = tr === trs[0] && attrs.headerrow === 'true';
+      if (header) td.el.setAttribute('role', 'columnheader');
+      else if (td.el.hasAttribute('role')) td.el.removeAttribute('role');
       syncChildren(td.el, td.blocks, opts.pin);
     }
   }
@@ -464,6 +467,8 @@ function placeListRun(doc, items, used, pin, numbering) {
       const wrap = reuse(nested, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
         const li = doc.createElement('li');
         li.className = 'wg-nest';
+        // Or it would count as one more item.
+        li.setAttribute('role', 'none');
         return li;
       });
       syncChildren(wrap, nested, pin);
@@ -558,6 +563,30 @@ export function placeRows(root, rows, opts = {}) {
     }
   }
   syncChildren(root, top, opts.pin);
+  markCutLists(root, top);
+}
+
+// A browser counts the items it is given, and a list that goes on behind a
+// spacer has more. -1 says that nobody knows how many.
+function markCutLists(root, top) {
+  const cut = new Set();
+  // `side` is the end of the list that is at the spacer. Lists nested there
+  // are cut too.
+  const add = (list, side) => {
+    while (list && /^[OU]L$/.test(list.nodeName)) {
+      for (const li of list.children) if (!li.hasAttribute('role')) cut.add(li);
+      const last = list[side];
+      list = last?.classList.contains('wg-nest') ? last[side] : null;
+    }
+  };
+  top.forEach((el, i) => {
+    if (!el.classList.contains('wg-spacer')) return;
+    add(top[i - 1], 'lastElementChild');
+    add(top[i + 1], 'firstElementChild');
+  });
+  for (const li of root.wgCutItems ?? []) if (!cut.has(li)) li.removeAttribute('aria-setsize');
+  for (const li of cut) li.setAttribute('aria-setsize', '-1');
+  root.wgCutItems = cut;
 }
 
 export { BULLET, ORDERED };

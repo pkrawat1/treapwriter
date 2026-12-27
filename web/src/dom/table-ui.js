@@ -4,7 +4,7 @@
 // of the table, or just under the row being edited when that row is there.
 // The same actions fill the right-click menu (table-menu.js); the bar also
 // owns column resizing (table-resize.js).
-import { tableActions } from './table-actions.js';
+import { saidOf, tableActions } from './table-actions.js';
 import { TableMenu } from './table-menu.js';
 import { ColumnResizer } from './table-resize.js';
 import { addBar, NEAR } from './bars.js';
@@ -24,7 +24,7 @@ export class TableToolbar {
   // `notify(message)`, when given, replaces the bar's own toast.
   constructor(view, page, { notify = null } = {}) {
     this.page = page;
-    if (!notify) this.toast = new Toast(page);
+    if (!notify) this.toast = new Toast(page, (message) => this.view?.announce(message));
     this.notify = notify ?? ((message) => this.toast.show(message));
     // Aborting it takes off the bar's, the menu's and the resizer's listeners.
     this._abort = new AbortController();
@@ -52,7 +52,7 @@ export class TableToolbar {
         if (!act || act.disabled) return;
         // First, as the button can go with what it does.
         this.view.focus();
-        act.run();
+        this.perform(act);
         this.update();
       });
       this.buttons.set(a.id, b);
@@ -87,6 +87,12 @@ export class TableToolbar {
     this.menu = new TableMenu(this);
     this.resizer = new ColumnResizer(this);
     this.attach(view);
+  }
+
+  // Runs one of tableActions and says what it did, as its button may be gone
+  // and the cells it changed are not where the caret is.
+  perform(action, value) {
+    if (action.run(value)) this.view.announce(saidOf(this.view, action));
   }
 
   // As in the toolbar: the arrow keys move between the buttons, and Escape

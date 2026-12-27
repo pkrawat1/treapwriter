@@ -54,6 +54,12 @@ In a shadow root the page's styles do not reach the editor, so link `wordgard.cs
 
 `web/index.d.ts` has the types of all of this.
 
+### Screen readers
+
+Each editor has one polite live region beside its text. It tells of what the user did and could not hear of otherwise, such as an undo in another paragraph or an accepted suggestion, and of a lost connection or a lock. It says nothing of typing or of peers' edits. `ed.view.announce('Saved')` puts a message of yours there. A `notify` of your own takes the place of the editor's notices, so it has to announce them too.
+
+Alt+F10 goes to the toolbars and popovers, Alt+F12 to the comment or suggestion at the caret, Shift+F10 opens the menu of a table or a numbered item, and Escape goes back. The text of a document longer than 2000 blocks is only in the page around what shows, so a screen reader's own list of headings holds no others.
+
 ### Changes
 
 `transaction` fires once for each local edit and once for each batch from peers. `change` is the same event under its older name.

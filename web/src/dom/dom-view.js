@@ -39,6 +39,7 @@ import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
 import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
 import { suggestContext } from './suggest.js';
 import { keepingPage } from './page-attr.js';
+import { Announcer } from './announce.js';
 import { activeBy, holds, onScroll, parentOf, selectionBy } from './tree.js';
 
 export { isMac };
@@ -159,6 +160,7 @@ export class DomView {
     root.dir = 'ltr';
     root.classList.add('wg-dom');
     this._applyReadOnly();
+    this._announcer = new Announcer(root);
 
     this.cells = new CellSelection(this);
     this._observer = new MutationObserver((records) => this._onMutations(records));
@@ -240,6 +242,7 @@ export class DomView {
     this._syncSelFromDom();
     this._readOnly = on;
     this.stickyMarks = null;
+    this.announce(t(on ? 'editor.locked' : 'editor.unlocked'), { key: 'mode' });
     // The page can have lost its selection while no caret was needed. Asked
     // before the text is editable again, since Firefox then puts a caret of
     // its own at the start.
@@ -680,6 +683,7 @@ export class DomView {
     }
     for (const entry of [...this._entries].reverse()) this._removePlugin(entry);
     this._destroyed = true;
+    this._announcer.destroy();
     this._observer.disconnect();
     this._sizes.disconnect();
     this._scrolls.abort();
@@ -719,7 +723,19 @@ export class DomView {
   // while they do not: what peers have said nothing about for a while, such
   // as an upload of theirs, is given up as lost.
   setConnected(on) {
-    this.uploads.connected = Boolean(on);
+    on = Boolean(on);
+    // Not of the first connection, which nobody waits for word of.
+    if (this._online !== undefined && this._online !== on) this.announce(t(on ? 'editor.online' : 'editor.offline'), { key: 'connection' });
+    if (on || this._online !== undefined) this._online = on;
+    this.uploads.connected = on;
+  }
+
+  // Tells `message` to a screen reader, once it is through with what it is
+  // reading. For what the user did or has to know and could not hear of
+  // otherwise, not for each edit of theirs or of a peer's. One with the same
+  // `key` as a message still waiting takes its place, after `wait` ms.
+  announce(message, opts) {
+    if (!this._destroyed) this._announcer.say(message, opts);
   }
 
   // The ranges a formatting command covers: one per selected cell, since the
@@ -768,9 +784,11 @@ export class DomView {
     this._flushComposition();
     const r = this.history.undo();
     this._whole.note();
+    const from = this.index.leafAt(this.sel.head)?.idx;
     const pos = this.editor.undo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.before : { anchor: pos, head: pos }, 'undo');
+    this._sayHistory('editor.undone', 'editor.undoneAt', from);
     this._whole.settle();
     return true;
   }
@@ -780,11 +798,20 @@ export class DomView {
     this._flushComposition();
     const r = this.history.redo();
     this._whole.note();
+    const from = this.index.leafAt(this.sel.head)?.idx;
     const pos = this.editor.redo();
     if (pos === -1) return false;
     this._afterHistory(r ? r.after : { anchor: pos, head: pos }, 'redo');
+    this._sayHistory('editor.redone', 'editor.redoneAt', from);
     this._whole.settle();
     return true;
+  }
+
+  // `whatAt` takes the line it was in, if that is not where the caret was.
+  _sayHistory(what, whatAt, from) {
+    const leaf = this.index.leafAt(this.sel.head);
+    const line = leaf && leaf.idx !== from ? leaf.text.trim().slice(0, 80) : '';
+    this.announce(line ? t(whatAt, line) : t(what), { key: 'history' });
   }
 
   // For a host's undo and redo buttons; onChange reports every edit that

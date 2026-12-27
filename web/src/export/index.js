@@ -13,8 +13,8 @@ import { FileError } from './docx-import.js';
 import { isImported } from '../colors.js';
 import { fileAuthorName } from '../dom/file-authors.js';
 import { PrintPrep } from './print.js';
-import { liftOverKeyboard, putOver } from '../dom/place.js';
 import { popupMenu } from '../dom/popup-menu.js';
+import { Toast } from '../dom/toast.js';
 import { t } from '../dom/phrases.js';
 
 const MIME = {
@@ -175,20 +175,8 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
   const abort = new AbortController();
   const { signal } = abort;
 
-  const toast = document.createElement('div');
-  toast.className = 'wg-toast';
-  toast.setAttribute('role', 'status');
-  toast.hidden = true;
-  putOver(toast, button);
-  let toastTimer = 0;
-  function notify(message, ms = 5000) {
-    putOver(toast, button);
-    liftOverKeyboard(toast);
-    toast.textContent = message;
-    toast.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast.hidden = true), ms);
-  }
+  const toast = new Toast(button, (message) => view()?.announce(message));
+  const notify = (message, ms) => toast.show(message, ms);
   api.notify = notify;
 
   // --- menu
@@ -223,9 +211,8 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
   api.printPrep = printPrep;
   api.destroy = () => {
     abort.abort();
-    clearTimeout(toastTimer);
     printPrep.destroy();
-    toast.remove();
+    toast.destroy();
     menu.destroy();
   };
   window.wgExport = api;

@@ -67,6 +67,8 @@
 .wg-dom .wg-sug-split:not([data-kind='14'])::before,
 .wg-dom .wg-sug-join:not([data-kind='14'])::before {
   content: '\00b6';
+  /* It is not in the text, so it is not read as if it were. */
+  content: '\00b6' / '';
   margin-inline-end: 2px;
   font-weight: 400;
   color: light-dark(color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #fff));
@@ -151,7 +153,7 @@
   box-sizing: border-box;
   height: 28px;
   padding: 3px 8px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--wg-field-border);
   border-radius: 4px;
   background: var(--wg-control-bg);
   color: var(--wg-text);
@@ -325,5 +327,12 @@
 
   .wg-sug-actions button {
     min-height: 40px;
+  }
+}
+
+/* The bar beside a suggested block is all background. */
+@media (forced-colors: active) {
+  .wg-dom .wg-sug-block:not(table, tr, td)::after {
+    background: CanvasText;
   }
 }

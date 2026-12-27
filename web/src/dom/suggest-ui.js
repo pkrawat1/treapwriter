@@ -175,6 +175,7 @@ export class Suggestions {
       modeChanged: () => {
         this._syncMode();
         this._schedule();
+        if (view.mode !== 'view') view.announce(t(view.mode === 'suggest' ? 'suggest.modeSuggest' : 'suggest.modeEdit'), { key: 'mode' });
       },
       destroy: () => this._unbind(),
     });
@@ -295,19 +296,25 @@ export class Suggestions {
   }
 
   accept(id) {
-    return this._resolve([id], true);
+    return this._answer([id], true, 'suggest.accepted');
   }
 
   reject(id) {
-    return this._resolve([id], false);
+    return this._answer([id], false, 'suggest.rejected');
   }
 
   acceptAll() {
-    return this._resolve(null, true);
+    return this._answer(null, true, 'suggest.allAccepted');
   }
 
   rejectAll() {
-    return this._resolve(null, false);
+    return this._answer(null, false, 'suggest.allRejected');
+  }
+
+  _answer(ids, accept, said) {
+    const done = this._resolve(ids, accept);
+    if (done) this.view.announce(t(said));
+    return done;
   }
 
   // One undo step, in any mode but a read-only one. The selection stays
@@ -366,6 +373,7 @@ export class Suggestions {
       while (k > 0 && list[k].from >= head) k--;
     }
     this.select(list[k].id);
+    this._sayActive();
     return true;
   }
 
@@ -491,8 +499,17 @@ export class Suggestions {
     const { anchor, head } = this.view.sel;
     const id = this._at(Math.min(anchor, head), Math.max(anchor, head));
     // A card that lies over the page would come up over what is being typed.
-    if (typed && id !== this.active && this._over()) this.setActive(null);
+    const was = this.active;
+    if (typed && id !== was && this._over()) this.setActive(null);
     else this.setActive(id);
+    if (!typed && this.active !== was) this._sayActive();
+  }
+
+  // Whose the active suggestion is and what it does: of that the text only has
+  // the looks.
+  _sayActive() {
+    const s = this.active && this.suggestions.get(this.active);
+    this.view.announce(s ? t('suggest.at', this.authorName(s.author), describeSuggestion(s)) : '', { key: 'suggestion' });
   }
 
   _over() {
