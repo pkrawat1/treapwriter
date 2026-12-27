@@ -6,6 +6,8 @@ import { anchorKey, anchorsOf, eachBlock, freshAnchors, githubSlug, placeIn } fr
 import { breakOf, contentsText } from '../src/clipboard-ir.js';
 import { parseClipboardHtml } from '../src/clipboard-parse.js';
 import { irToClipboardHtml, irToHtml, irToText } from '../src/clipboard-html.js';
+import { irToMarkdown } from '../src/export/markdown.js';
+import { markdownToHtml } from '../src/export/md-import.js';
 import { parseHtml } from './html-parse.mjs';
 
 const read = (html) => parseClipboardHtml(html, parseHtml);
@@ -82,6 +84,50 @@ describe('places in HTML', () => {
     const [link, there] = read('<p><a href="#&quot;onload=1">go</a></p><h1 id="&quot;onload=1">There</h1>');
     assert.match(linkOf(link), /^#h[a-z0-9]{12}$/);
     assert.equal(Object.values(there.attrs)[0], '');
+  });
+});
+
+describe('places in Markdown', () => {
+  const readMd = (md) => read(markdownToHtml(md));
+
+  test('headings have the address GitHub gives them', () => {
+    const doc = [
+      P('see', '#h2'), P('gone', '#hx'), P('row', '#p1'), TOC, H(1, 'A & [b]!', 'h1'), H(2, 'Two *times*'), H(2, 'Two *times*', 'h2'),
+      { ...P('words'), attrs: { [anchorKey('p1')]: '' } },
+      { ...P('item'), kind: 9, attrs: { [anchorKey('nolink')]: '' } },
+    ];
+    const md = irToMarkdown(doc);
+    assert.equal(md, `[see](#two-times-1)
+
+gone
+
+[row](#wg-p1)
+
+- [A & \\[b\\]!](#a--b)
+  - [Two \\*times\\*](#two-times)
+  - [Two \\*times\\*](#two-times-1)
+
+# A & \\[b\\]!
+
+## Two \\*times\\*
+
+## Two \\*times\\*
+
+<a id="wg-p1"></a>words
+
+- item
+`);
+    const again = readMd(md);
+    assert.equal(leadsTo(again, 'row'), 'words');
+    const to = placeIn(linkOf(again[0]));
+    assert.equal(again.filter((b) => b.kind === 2).findIndex((b) => anchorsOf(b.attrs).includes(to)), 1, 'the second of two alike');
+    assert.equal(leadsTo(again, 'A &'), 'A & [b]!');
+  });
+
+  test('a file from GitHub', () => {
+    const again = readMd('[to](#über-code--more) [no](#nowhere)\n\nÜber `code` & more\n===\n\n> ## Über <b>');
+    assert.equal(leadsTo(again, 'to'), 'Über code & more');
+    assert.equal(again[0].inlines.length, 2);
   });
 });
 

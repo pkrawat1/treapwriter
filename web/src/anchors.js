@@ -185,17 +185,20 @@ const ID = 'wg-';
 export const htmlId = (name) => ID + name;
 const nameOfId = (id) => (id.startsWith(ID) && NAME.test(id.slice(ID.length)) ? id.slice(ID.length) : null);
 
-// `blocks` for the HTML writer: an `id` on each block that something can lead
-// to, links that go to those, and `entries` on a table of contents.
-export function withIds(blocks) {
+// `blocks` for the writers of HTML and Markdown: an `id` on each block that
+// something can lead to, links that go to those, and `entries` on a table of
+// contents. In a document where headings have addresses by themselves, `slugs`
+// has those by block, and a link to what is gone is only words.
+export function withIds(blocks, slugs = null) {
   const all = [...eachBlock(blocks)];
+  const wanted = linkedPlaces(all);
   const ids = new Map();
-  const idOf = new Map();
+  const idOf = new Map(slugs);
   for (const b of all) {
-    const fresh = anchorsOf(b.attrs).filter((name) => !ids.has(name));
+    const fresh = anchorsOf(b.attrs).filter((name) => !ids.has(name) && (!slugs || wanted.has(name)));
     if (!fresh.length) continue;
-    idOf.set(b, htmlId(fresh[0]));
-    for (const name of fresh) ids.set(name, htmlId(fresh[0]));
+    if (!idOf.has(b)) idOf.set(b, htmlId(fresh[0]));
+    for (const name of fresh) ids.set(name, idOf.get(b));
   }
   let entries = null;
   if (all.some((b) => breakOf(b) === 'toc')) {
@@ -206,10 +209,11 @@ export function withIds(blocks) {
       return { level, text, id: idOf.get(block) };
     });
   }
-  if (!entries && !idOf.size && !linkedPlaces(all).size) return blocks;
+  if (!entries && !idOf.size && !wanted.size) return blocks;
+  const lost = (place) => (slugs ? null : NAME.test(place) ? htmlId(place) : place);
   return mapBlocks(blocks, (b) => {
-    const out = { ...relink(b, (place) => ids.get(place) ?? (NAME.test(place) ? htmlId(place) : place)) };
-    if (idOf.has(b)) out.id = idOf.get(b);
+    const out = { ...relink(b, (place) => ids.get(place) ?? lost(place)) };
+    if (idOf.has(b) && !slugs?.has(b)) out.id = idOf.get(b);
     if (breakOf(b) === 'toc') out.entries = contentsOf(b, entries);
     return out;
   });

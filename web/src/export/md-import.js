@@ -6,11 +6,14 @@
 //
 // Out of scope: reference-style links, nested blocks inside list items
 // (their lines read as part of the item's text), HTML blocks.
+import { githubSlug } from '../anchors.js';
 
 const esc = (s) => s.replace(/&(?!#?\w+;)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 // Code shows an entity as it is written.
 const escCode = (s) => esc(s.replace(/&/g, '&amp;'));
 const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
+// Those that esc() makes. Any other is punctuation, which no address has.
+const unescape = (s) => s.replace(/&(?:#?\w+);/g, (m) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' })[m] ?? '');
 
 // The patterns here read files from anywhere, so none of them may try a
 // long run of one character from each of its places in turn: a megabyte of
@@ -208,6 +211,7 @@ export function inlineToHtml(src) {
   const tags = s.lastIndexOf('>') + 1;
   s = s.slice(0, tags).replace(/<img\b[^>]*>/gi, (m) => hold(m)) + s.slice(tags);
   s = s.replace(ALLOWED_TAGS, (m) => hold(m.toLowerCase()));
+  s = s.replace(/<a (?:id|name)="[^"<>]*"><\/a>/g, (m) => hold(m));
   s = s.replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi, (m, url) => hold(`<a href="${escAttr(url)}">${esc(url)}</a>`));
   s = esc(s);
   s = s.replace(/(?<! ) {2,}\n|\\\n/g, () => hold('<br>'));
@@ -356,7 +360,14 @@ function startsBlock(line) {
 
 export function markdownToHtml(md) {
   const lines = String(md).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
-  return blockHtml(lines);
+  const html = blockHtml(lines);
+  // A heading's address is its words, for the links that lead to it.
+  if (!html.includes('href="#')) return html;
+  const seen = new Map();
+  return html.replace(/<h([1-6])>([^]*?)<\/h\1>/g, (m, level, inner) => {
+    const text = unescape(inner.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+    return text ? `<h${level} id="${escAttr(githubSlug(text, seen))}">${inner}</h${level}>` : m;
+  });
 }
 
 // Quotes inside quotes that are still read as quotes. A line of a hundred
