@@ -6,6 +6,7 @@ import { watchHeadings, outlineIndexFor } from './outline-index.js';
 import { goTo } from './places.js';
 import { eachBlock } from '../anchors.js';
 import { breakOf } from '../clipboard-ir.js';
+import { directionOf } from '../text-direction.js';
 import { t } from './phrases.js';
 
 let views = 0;
@@ -75,6 +76,7 @@ export class ContentsBlocks {
       el.replaceChildren(note);
       return;
     }
+    el.dir = directionOf(null, list[0].text);
     if (!block.list?.length) el.replaceChildren();
     const old = block.list ?? [];
     const top = Math.min(...list.map((h) => h.level));
@@ -94,9 +96,7 @@ export class ContentsBlocks {
     }
     block.list = list;
     block.top = top;
-    const links = this.linksIn(el);
-    links.forEach((link, k) => link.setAttribute('href', `#${this.id}-${list[k].i}`));
-    this._tabStop(links);
+    this._tabStop(this.linksIn(el));
   }
 
   _line({ text }, depth) {
@@ -106,11 +106,11 @@ export class ContentsBlocks {
     line.setAttribute('role', 'listitem');
     line.setAttribute('aria-level', String(depth + 1));
     line.style.setProperty('--wg-depth', String(depth));
-    const link = doc.createElement('a');
-    link.setAttribute('data-wg-entry', '');
-    // Dragging a link takes its address, and here the block goes.
-    link.draggable = false;
-    link.tabIndex = -1;
+    // Firefox gives no <a> in text that can be edited the focus, and dragging one
+    // would take its address where here the block goes.
+    const link = doc.createElement('span');
+    link.className = 'wg-toc-link';
+    link.setAttribute('role', 'link');
     link.dir = 'auto';
     link.textContent = text;
     line.append(link);
@@ -118,7 +118,7 @@ export class ContentsBlocks {
   }
 
   linksIn(el) {
-    return [...el.getElementsByTagName('a')];
+    return [...el.getElementsByClassName('wg-toc-link')];
   }
 
   // With the text locked, Tab gets to the links. In text that can be edited it
@@ -157,7 +157,7 @@ export class ContentsBlocks {
   }
 
   _onKeyDown(e) {
-    const link = e.target.closest('a');
+    const link = e.target.closest('.wg-toc-link');
     if (!link || e.ctrlKey || e.metaKey || e.altKey) return;
     // What the text does with a key is about the selection.
     e.stopPropagation();
@@ -171,11 +171,11 @@ export class ContentsBlocks {
     e.preventDefault();
   }
 
-  // For paper: gives each heading that is drawn an id, for the entries and the
-  // links in the text to lead to. Returns a function that undoes it.
+  // For paper: gives each heading that is drawn an id, and has the entries and
+  // the links in the text lead there. Returns a function that undoes it.
   mark() {
     const { view } = this;
-    const links = [...view.root.querySelectorAll('a[href^="#"]:not([data-wg-entry])')];
+    const links = [...view.root.querySelectorAll('a[href^="#"]')];
     if (!this.blocks.size && !links.length) return () => {};
     const index = outlineIndexFor(view.editor).readNow();
     this.refresh();
@@ -192,7 +192,20 @@ export class ContentsBlocks {
       if (el && !ids.has(place)) set(el, 'id', id);
       ids.set(place, ids.get(place) ?? id);
     };
-    index.headings.forEach((h, i) => mark(h, `${this.id}-${i}`));
+    if (this.blocks.size) index.headings.forEach((h, i) => mark(h, `${this.id}-${i}`));
+    view.redrawing(() => {
+      for (const [el, { list }] of this.blocks) {
+        this.linksIn(el).forEach((entry, k) => {
+          const a = view.doc.createElement('a');
+          a.href = `#${this.id}-${list[k].i}`;
+          a.append(...entry.childNodes);
+          entry.append(a);
+        });
+      }
+    });
+    undo.push(() => view.redrawing(() => {
+      for (const el of this.blocks.keys()) for (const entry of this.linksIn(el)) entry.textContent = entry.textContent;
+    }));
     links.forEach((link, k) => {
       const place = index.place(link.getAttribute('href').slice(1));
       if (!place) return;

@@ -53,11 +53,11 @@ def follow(ed, text):
 
 
 def entries(ed):
-    return ed.js("[...document.querySelectorAll('.wg-toc a')].map((a) => a.textContent)")
+    return ed.js("[...document.querySelectorAll('.wg-toc-link')].map((a) => a.textContent)")
 
 
 def wait_entries(ed, want):
-    ed.page.wait_for_function("(want) => JSON.stringify([...document.querySelectorAll('.wg-toc a')].map((a) => a.textContent)) === JSON.stringify(want)", arg=want)
+    ed.page.wait_for_function("(want) => JSON.stringify([...document.querySelectorAll('.wg-toc-link')].map((a) => a.textContent)) === JSON.stringify(want)", arg=want)
 
 
 @test
@@ -215,7 +215,7 @@ def the_contents_follow_the_headings(ed):
     eq(TOC in ed.texts(), False, 'nothing else in the history')
     ed.press('Mod+Shift+z')
     wait_entries(ed, ['First chapter', 'A part of it', 'Second chapter'])
-    ed.page.click('.wg-toc a >> nth=1')
+    ed.page.click('.wg-toc-link >> nth=1')
     eq(chosen(ed), ['A part of it', 0, 0])
     ed.press('Mod+Alt+0')
     wait_entries(ed, ['First chapter', 'Second chapter'])
@@ -258,7 +258,7 @@ def the_contents_can_be_dragged(ed):
     doc(ed, STORY)
     ed.caret('intro', None)
     choose(ed, 'contents')
-    a = ed.js("(() => { const r = document.querySelector('.wg-toc a').getBoundingClientRect(); return [r.left + 10, r.top + r.height / 2]; })()")
+    a = ed.js("(() => { const r = document.querySelector('.wg-toc-link').getBoundingClientRect(); return [r.left + 10, r.top + r.height / 2]; })()")
     b = ed.js("(() => { const r = wg.view.leaves.find((l) => l.text === 'three').el.getBoundingClientRect(); return [r.left + 40, r.bottom - 1]; })()")
     drag(ed, a, b)
     eq(ed.texts().count(TOC), 1)
@@ -301,8 +301,6 @@ def on_paper_it_is_whole_and_leads_to_the_pages(ed):
     link(ed, 'see it', 'Heading 2300')
     wait_entries(ed, [f'Heading {i}' for i in range(0, 2400, 100)])
     before = ed.html()
-    if FIREFOX:
-        return
     data = ed.page.pdf(format='A4')
     pages = page_texts(data)
     eq([f'Heading {i}' in pages[0] for i in (0, 1200, 2300)], [True] * 3)
@@ -356,7 +354,7 @@ def peers_link_one_heading_at_once(ed):
       insertContents(view);
     }""")
     wait_converged(page)
-    page.wait_for_function("window.pair.every((c) => c.view.root.querySelector('.wg-toc a'))")
+    page.wait_for_function("window.pair.every((c) => c.view.root.querySelector('.wg-toc-link'))")
     before = page.evaluate("window.pair.map((c) => c.editor.changeSeq())")
     page.wait_for_timeout(500)
     eq(page.evaluate("window.pair.map((c) => c.editor.changeSeq())"), before, 'and nobody sends anything')

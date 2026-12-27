@@ -286,7 +286,7 @@ export function linkClick(view, e) {
   const mod = isMac() ? e.metaKey : e.ctrlKey;
   // The words of a table of contents cannot be edited, so any click is for the
   // link. The press selected the block, for a drag.
-  const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('a[data-wg-entry]');
+  const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('.wg-toc-link');
   if (entry) {
     e.preventDefault();
     view.contents.follow(entry);
