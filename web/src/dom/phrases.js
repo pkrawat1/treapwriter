@@ -164,6 +164,9 @@ export const PHRASES = {
   'toc.label': 'Table of contents',
   'toc.added': 'Table of contents added',
   'toc.empty': 'The headings of the document will be listed here.',
+  'outline.label': 'Outline',
+  'outline.close': 'Close outline',
+  'outline.empty': 'The document has no headings yet.',
   'toc.reading': 'Looking for headings\u2026',
 
   'table.label': 'Table',

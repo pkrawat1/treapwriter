@@ -118,6 +118,7 @@ class Watch {
     this.fns = new Set();
     this.list = [];
     this.timer = 0;
+    this.waited = false;
     const look = () => this._soon();
     this._undo = [addHook(view, 'onChange', look), addHook(view, 'onRender', look), this.index.listen(() => this._tell())];
     this._look();
@@ -134,6 +135,8 @@ class Watch {
 
   _look() {
     if (this.index.update()) this._tell();
+    // Those drawn meanwhile say that they are waiting.
+    else this.waited = true;
   }
 
   _tell() {
@@ -141,7 +144,9 @@ class Watch {
     const now = this.index.headings;
     const same = now.length === this.list.length && now.every((h, i) => h.level === this.list[i].level && h.text === this.list[i].text);
     this.list = now;
-    if (!same) for (const fn of [...this.fns]) fn(now);
+    if (same && !this.waited) return;
+    this.waited = false;
+    for (const fn of [...this.fns]) fn(now);
   }
 
   stop() {

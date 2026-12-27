@@ -1277,6 +1277,134 @@
   }
 }
 
+/* --- outline -------------------------------------------------------------- */
+
+.wg-outline-dock {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  height: 0;
+}
+
+.wg-outline-dock[hidden],
+.wg-outline [hidden] {
+  display: none;
+}
+
+.wg-outline {
+  /* Read by outline.js: whether it lies over the page. */
+  --wg-outline-over: 1;
+  position: absolute;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, 85%);
+  padding: 12px 8px;
+  background: var(--wg-surface);
+  border-inline-end: 1px solid var(--wg-border);
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  color: var(--wg-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Beside the page, which keeps to the middle as long as there is room. */
+@container wg-scroller (min-width: 1000px) {
+  .wg-outline {
+    --wg-outline-over: 0;
+    width: 240px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .wg-scroller.wg-has-outline > .wg-page {
+    margin-inline-start: max(256px, (100cqw - 816px) / 2);
+  }
+}
+
+.wg-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 8px 0;
+  font-weight: 600;
+}
+
+.wg-outline-close {
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.wg-outline-close:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-outline-empty {
+  margin: 4px 8px;
+  color: var(--wg-text-muted);
+}
+
+.wg-outline-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.wg-outline-list [role='treeitem'] {
+  padding: 5px 8px;
+  padding-inline-start: calc(8px + 12px * var(--wg-depth, 0));
+  overflow: hidden;
+  border-inline-start: 3px solid transparent;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wg-outline-list [role='treeitem']:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-outline-list [role='treeitem'][aria-current] {
+  background: var(--wg-active-bg);
+  border-inline-start-color: var(--wg-accent);
+  font-weight: 600;
+}
+
+.wg-outline :is(button, [role='treeitem']):focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .wg-outline-list [role='treeitem'] {
+    border-inline-start-color: Canvas;
+  }
+
+  .wg-outline-list [role='treeitem'][aria-current] {
+    border-inline-start-color: Highlight;
+  }
+}
+
+@media print {
+  .wg-outline-dock {
+    display: none;
+  }
+
+  .wg-scroller.wg-has-outline > .wg-page {
+    margin-inline-start: 0;
+  }
+}
+
 /* --- images and dragging -------------------------------------------------- */
 
 .wg-image-pop {

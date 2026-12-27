@@ -2,6 +2,7 @@
 // read off the document again whenever those change. The document only says that
 // there is one (contentsText in clipboard-ir.js), so following the headings is
 // no edit: nothing to undo and nothing for peers.
+import { updateLines } from './lines.js';
 import { watchHeadings, outlineIndexFor } from './outline-index.js';
 import { goTo } from './places.js';
 import { eachBlock } from '../anchors.js';
@@ -82,24 +83,11 @@ export class ContentsBlocks {
     if (!block.list?.length) el.replaceChildren();
     const old = block.list ?? [];
     const top = Math.min(...list.map((h) => h.level));
-    const same = (a, b) => a.text === b.text && a.level - block.top === b.level - top;
-    let a = 0;
-    while (a < old.length && a < list.length && same(old[a], list[a])) a++;
-    let z = 0;
-    while (z < old.length - a && z < list.length - a && same(old[old.length - 1 - z], list[list.length - 1 - z])) z++;
-    const lines = [...el.children];
-    // A line that stays an element saves the browser laying out the others.
-    const changed = lines.slice(a, lines.length - z);
-    const now = list.slice(a, list.length - z);
-    now.slice(0, changed.length).forEach((h, k) => this._say(changed[k], h, h.level - top));
-    for (const line of changed.slice(now.length)) line.remove();
-    const fresh = now.slice(changed.length).map((h) => this._line(h, h.level - top));
-    if (fresh.length) {
-      const before = lines[lines.length - z] ?? null;
-      const some = doc.createDocumentFragment();
-      some.append(...fresh);
-      el.insertBefore(some, before);
-    }
+    updateLines(el, old, list, {
+      same: (a, b) => a.text === b.text && a.level - block.top === b.level - top,
+      say: (line, h) => this._say(line, h, h.level - top),
+      make: (h) => this._line(h, h.level - top),
+    });
     block.list = list;
     block.top = top;
     this._tabStop(el);
