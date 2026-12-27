@@ -29,9 +29,9 @@ pub struct BlockMeta {
 }
 
 /// `attrs` as hosts get them, who ask for a block again with each key typed in
-/// it: without [`attr::PAGE`], which has [`BlockTree::page`].
+/// it: without those of the document, which have [`BlockTree::of_document`].
 pub fn told(attrs: Option<&BlockAttrs>) -> BTreeMap<String, String> {
-    let told = attrs.into_iter().flatten().filter(|(k, _)| *k != attr::PAGE);
+    let told = attrs.into_iter().flatten().filter(|(k, _)| attr::of_document(k).is_none());
     told.map(|(k, v)| (k.clone(), v.to_string())).collect()
 }
 
@@ -59,8 +59,8 @@ struct Node {
     /// relative to whatever precedes the subtree.
     sum: usize,
     size: u32,
-    /// Whether a block of the subtree has an [`attr::PAGE`].
-    paged: bool,
+    /// Which of [`attr::OF_DOCUMENT`] the blocks of the subtree have, a bit each.
+    held: u32,
     meta: BlockMeta,
 }
 
@@ -216,28 +216,50 @@ impl BlockTree {
             Some(v) => attrs.insert(key.to_string(), v),
             None => attrs.remove(key),
         };
-        if key == attr::PAGE {
+        if attr::of_document(key).is_some() {
             self.update_path(pos);
         }
         Some(old)
     }
 
-    /// The first block with an [`attr::PAGE`], and that.
-    pub fn page(&self) -> Option<(usize, &Arc<str>)> {
+    /// The first block with number `which` of [`attr::OF_DOCUMENT`], and that.
+    pub fn of_document(&self, which: usize) -> Option<(usize, &Arc<str>)> {
         let (mut t, mut base) = (self.root, 0);
-        while t != NIL && self.nodes[t as usize].paged {
+        let bit = 1 << which;
+        while self.held(t) & bit != 0 {
             let n = &self.nodes[t as usize];
-            if self.paged(n.left) {
+            if self.held(n.left) & bit != 0 {
                 t = n.left;
                 continue;
             }
             base += self.sum(n.left) + n.gap;
-            if let Some(page) = n.meta.attrs.get(attr::PAGE) {
-                return Some((base, page));
+            if let Some(value) = n.meta.attrs.get(attr::OF_DOCUMENT[which]) {
+                return Some((base, value));
             }
             t = n.right;
         }
         None
+    }
+
+    pub fn has_of_document(&self, which: usize) -> bool {
+        self.held(self.root) & 1 << which != 0
+    }
+
+    /// Every block with number `which` of [`attr::OF_DOCUMENT`].
+    pub fn all_of_document(&self, which: usize) -> Vec<usize> {
+        let (mut out, mut todo) = (Vec::new(), vec![(self.root, 0)]);
+        while let Some((t, base)) = todo.pop() {
+            if self.held(t) & 1 << which == 0 {
+                continue;
+            }
+            let n = &self.nodes[t as usize];
+            let pos = base + self.sum(n.left) + n.gap;
+            if n.meta.attrs.contains_key(attr::OF_DOCUMENT[which]) {
+                out.push(pos);
+            }
+            todo.extend([(n.left, base), (n.right, pos)]);
+        }
+        out
     }
 
     /// `(pos, attrs)` of every block opening within `[from, to)` that has
@@ -393,8 +415,12 @@ impl BlockTree {
         }
     }
 
-    fn paged(&self, t: u32) -> bool {
-        t != NIL && self.nodes[t as usize].paged
+    fn held(&self, t: u32) -> u32 {
+        if t == NIL {
+            0
+        } else {
+            self.nodes[t as usize].held
+        }
     }
 
     /// Does `update` for the block at `pos` and all above it.
@@ -423,11 +449,11 @@ impl BlockTree {
         };
         let sum = self.sum(l) + self.sum(r);
         let size = self.size(l) + self.size(r) + 1;
-        let below = self.paged(l) || self.paged(r);
+        let below = self.held(l) | self.held(r);
         let n = &mut self.nodes[t as usize];
         n.sum = n.gap + sum;
         n.size = size as u32;
-        n.paged = below || n.meta.attrs.contains_key(attr::PAGE);
+        n.held = n.meta.attrs.keys().filter_map(|k| attr::of_document(k)).fold(below, |held, which| held | 1 << which);
     }
 
     /// Recomputes `sum`/`size` bottom-up over a whole subtree.
@@ -458,7 +484,7 @@ impl BlockTree {
             gap,
             sum: gap,
             size: 1,
-            paged: false,
+            held: 0,
             meta,
         };
         match self.free.pop() {
@@ -701,17 +727,18 @@ mod tests {
     }
 
     #[test]
-    fn page_is_the_first_one_after_any_changes() {
+    fn what_is_the_documents_is_on_the_first_one_after_any_changes() {
         let mut t = BlockTree::from_sorted((0..200).map(|i| (i * 10, 0)));
-        let page = |i: usize| -> Option<Arc<str>> { Some(i.to_string().into()) };
+        let value = |i: usize| -> Option<Arc<str>> { Some(i.to_string().into()) };
         let mut n = 7usize;
         for i in 0..3000 {
             n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345) % (1 << 31);
             let all = t.positions();
             let at = all[n / 8 % all.len()];
+            let key = attr::OF_DOCUMENT[[0, 1, 17][i % 3]];
             match n % 8 {
-                0 | 1 => drop(t.set_attr(at, attr::PAGE, page(i))),
-                2 => drop(t.set_attr(at, attr::PAGE, None)),
+                0 | 1 => drop(t.set_attr(at, key, value(i))),
+                2 => drop(t.set_attr(at, key, None)),
                 3 => drop(t.remove(at)),
                 4 => t.insert(at + 1, 0),
                 5 => t.insert(at, 0),
@@ -721,8 +748,10 @@ mod tests {
             if t.is_empty() {
                 t.insert(0, 0);
             }
-            let first = t.positions().into_iter().find_map(|p| Some((p, t.attr_at(p, attr::PAGE)?)));
-            assert_eq!(t.page().map(|(p, page)| (p, &**page)), first);
+            for (which, key) in attr::OF_DOCUMENT.iter().enumerate() {
+                let first = t.positions().into_iter().find_map(|p| Some((p, t.attr_at(p, key)?)));
+                assert_eq!(t.of_document(which).map(|(p, v)| (p, &**v)), first);
+            }
         }
     }
 

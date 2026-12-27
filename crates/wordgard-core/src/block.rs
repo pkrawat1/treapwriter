@@ -131,6 +131,41 @@ pub mod attr {
     pub const SECTION: &str = "section";
     /// Longest [`PAGE`] value in bytes. It holds the pictures of the headers.
     pub const MAX_PAGE: usize = 4 << 20;
+    /// What starts the keys of the page setup (web/src/page-setup.js).
+    const SETUP: &str = "x-wg-page-";
+    /// The attributes that are the document's own, on whichever block is first,
+    /// and that stay when it goes (see `Editor::page`): [`PAGE`] and the page
+    /// setup. Each has a key of its own, so that a change of the margins and one
+    /// of the paper, made at once, both stand.
+    pub const OF_DOCUMENT: [&str; 18] = [
+        PAGE,
+        "x-wg-page-size",
+        "x-wg-page-turn",
+        "x-wg-page-margins",
+        "x-wg-page-first",
+        "x-wg-page-start",
+        "x-wg-page-hl",
+        "x-wg-page-hm",
+        "x-wg-page-hr",
+        "x-wg-page-fl",
+        "x-wg-page-fm",
+        "x-wg-page-fr",
+        "x-wg-page-hl1",
+        "x-wg-page-hm1",
+        "x-wg-page-hr1",
+        "x-wg-page-fl1",
+        "x-wg-page-fm1",
+        "x-wg-page-fr1",
+    ];
+
+    /// Which of [`OF_DOCUMENT`] `key` is.
+    pub fn of_document(key: &str) -> Option<usize> {
+        // Asked for every attribute of every block that is touched.
+        if key != PAGE && !key.starts_with(SETUP) {
+            return None;
+        }
+        OF_DOCUMENT.iter().position(|k| *k == key)
+    }
 
     /// The block's kind, and an image's width and alternative text, as
     /// [`was`] names them.

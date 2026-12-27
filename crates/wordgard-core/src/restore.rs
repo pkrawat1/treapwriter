@@ -70,13 +70,13 @@ pub(super) struct JoinedImage {
 const IMAGE_RECORDS: [&str; 2] = ["was-image", "was-kind"];
 
 impl Editor {
-    /// The page is not in it: that stays when its block goes (see
+    /// What is the document's is not in it: that stays when its block goes (see
     /// [`Editor::keep_page`]), whichever edits stand.
     pub(super) fn content(&self, from: usize, to: usize) -> Content {
         let mut blocks = Vec::new();
         self.blocks.each_in_range(from, to, &mut |pos, b| {
             let mut block = b.clone();
-            block.attrs.remove(attr::PAGE);
+            block.attrs.retain(|k, _| attr::of_document(k).is_none());
             blocks.push((pos - from, block));
         });
         Content {
@@ -511,7 +511,7 @@ impl Editor {
     }
 
     pub(super) fn emptied_has_more(&self, replayed: Replayed) -> bool {
-        self.history.emptied(replayed).any(|of| self.has_more(of, replayed))
+        self.history.emptied(replayed).any(|(id, of)| self.page_has_more(id, replayed) || self.has_more(of, replayed))
     }
 
     /// Whether the document stays balanced with `then` in place of `now`, which
@@ -629,7 +629,7 @@ impl Editor {
         let empty = BlockAttrs::new();
         let there = self.blocks.attrs_at(open).unwrap_or(&empty);
         let keys: std::collections::BTreeSet<&String> = there.keys().chain(block.attrs.keys()).collect();
-        for key in keys.into_iter().filter(|k| *k != attr::PAGE) {
+        for key in keys.into_iter().filter(|k| attr::of_document(k).is_none()) {
             let (value, prev) = (block.attrs.get(key), there.get(key));
             if value != prev {
                 let [value, prev] = [value, prev].map(|v| v.map(|v| v.to_string()));
