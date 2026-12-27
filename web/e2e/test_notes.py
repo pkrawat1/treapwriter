@@ -158,6 +158,31 @@ def cut_and_paste(ed):
 
 
 @test
+def dragged_to_another_place(ed):
+    doc(ed, ['one two', 'three'])
+    add(ed, 'one', 3, 'said')
+    start = ed.leaf('one')['start']
+    ed.select(start, start + 4)
+    ed.js("""() => {
+      const root = document.getElementById('editor');
+      const [from, to] = [wg.view.leaves[0].el, wg.view.leaves[1].el].map((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect();
+      });
+      const dt = new DataTransfer();
+      const send = (type, x, r) => root.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: x, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }));
+      send('dragstart', from.left + 3, from);
+      send('dragover', to.right - 1, to);
+      send('drop', to.right - 1, to);
+      send('dragend', to.right - 1, to);
+    }""")
+    eq(shown(ed), [' two', 'threeone1', '1> said'])
+    ed.press('Mod+z')
+    eq(shown(ed), ['one1 two', 'three', '1> said'])
+
+
+@test
 def in_a_locked_text(ed):
     doc(ed, ['one two', 'three'])
     add(ed, 'one', 3, 'said')
