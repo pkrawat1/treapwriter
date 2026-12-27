@@ -165,22 +165,28 @@ const rowDirection = (r) => r.attrs.dir ?? (r.kind === CODE ? 'ltr' : ownDirecti
 // in Word and Docs. Left to dir="auto", every new line of an Arabic or Hebrew
 // text would begin at the left, caret and bullet, until its first letter came.
 // Such rows get `dirAs` and a signature that says so. Only lines of one
-// container follow each other, and a picture between two is passed over.
+// container follow each other, and a picture between two is passed over. With
+// none before it in its cell a line reads as the columns run, or the numbers
+// in a Hebrew table would stand at the left and its words at the right.
 export function followDirections(rows) {
   const last = [];
+  // Whether the columns run from the right, for each container still open.
+  const mirrored = [];
   for (const r of rows) {
     if (r.spacer) {
       last.length = 0;
       continue;
     }
     last.length = Math.min(last.length, r.depth + 1);
+    mirrored.length = Math.min(mirrored.length, r.depth);
     if (!r.leaf) {
       last[r.depth] = null;
+      mirrored[r.depth] = r.kind === TABLE ? r.attrs.dir === 'rtl' : mirrored[r.depth - 1];
       continue;
     }
     if (r.atom) continue;
     const own = rowDirection(r);
-    const dir = own ?? last[r.depth] ?? null;
+    const dir = own ?? last[r.depth] ?? (mirrored[r.depth - 1] ? 'rtl' : null);
     if (!own && dir === 'rtl') {
       r.dirAs = dir;
       r.sig += '|rtl';
@@ -194,11 +200,17 @@ export function followDirections(rows) {
 export function followDirection(rows, k, row) {
   const own = rowDirection(row);
   let dir = own;
-  for (let i = k - 1; !dir && i >= 0 && rows[i].depth >= row.depth; i--) {
+  let i = k - 1;
+  for (; !dir && i >= 0 && rows[i].depth >= row.depth; i--) {
     const r = rows[i];
     if (r.depth > row.depth || r.atom) continue;
     if (!r.leaf) break;
     dir = r.dirAs ?? rowDirection(r);
+  }
+  for (; !dir && row.depth > 0 && i >= 0; i--) {
+    const r = rows[i];
+    if (r.kind !== TABLE || r.leaf || r.depth >= row.depth) continue;
+    dir = r.attrs.dir ?? 'ltr';
   }
   if (!own && dir === 'rtl') {
     row.dirAs = dir;
