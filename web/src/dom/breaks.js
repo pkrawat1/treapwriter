@@ -3,14 +3,15 @@
 // clipboard-ir.js.
 import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE, contentsText } from '../clipboard-ir.js';
 import { pasteIR } from '../clipboard-paste.js';
-import { PARAGRAPH } from './model.js';
+import { PARAGRAPH, noteOf } from './model.js';
+import { canInsertFootnote, insertFootnote } from './note-marks.js';
 import { t } from './phrases.js';
 
 const asBlock = (text) => ({ kind: PARAGRAPH, inlines: [{ text, marks: 0 }] });
 
-// A page does not end inside a table, as in Word, and a cell of the mock core
+// A page does not end inside a table or a note, as in Word, and a cell of the mock core
 // has room for one line of text and nothing else.
-const fits = (index, leaf, text) => leaf && (index.cellOf(leaf) === -1 || (text !== PAGE_BREAK && index.model !== 'newline'));
+const fits = (index, leaf, text) => leaf && !noteOf(leaf) && (index.cellOf(leaf) === -1 || (text !== PAGE_BREAK && index.model !== 'newline'));
 
 // Whether the block `b` of a copy may go into the block `leaf`.
 export const breakFits = (index, leaf, b) => !breakOf(b) || fits(index, leaf, breakOf(b) === 'page-break' ? PAGE_BREAK : RULE);
@@ -27,7 +28,7 @@ function insertAt(ctx, from, to, text, fresh = false) {
   leaf = index.leafAt(to);
   if (!leaf) return null;
   const next = index.nextLeaf(leaf);
-  const open = next && !next.atom && index.cellOf(next) === index.cellOf(leaf);
+  const open = next && !next.atom && index.together(next, leaf);
   const ends = to >= leaf.start + leaf.len;
   const ir = [asBlock(text)];
   if (ends && (fresh || !open)) {
@@ -84,6 +85,7 @@ export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) 
       puts('page-break', t('break.page'), insertPageBreak, PAGE_BREAK),
       puts('line', t('break.line'), insertLine, RULE),
       puts('contents', t('toc.label'), insertContents, contentsText()),
+      { id: 'footnote', label: t('note.insert'), run: insertFootnote, isEnabled: canInsertFootnote },
       ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open(), isEnabled: (view) => !view.readOnly }] : []),
       ...(outline ? [{ id: 'outline', label: t('outline.label'), run: () => outline.toggle({ focus: true }), isActive: () => outline.isOpen }] : []),
     ],

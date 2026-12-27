@@ -169,7 +169,8 @@ export function valueIn(text, spans, from, to, key) {
 // their first sign.
 export const URL_STARTS = String.raw`(?:^|[\s(<["'\p{scx=Hani}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\uff01-\uff0f\uff1a-\uff20])(?=https?:\/\/|www\.|mailto:)`;
 const TYPED_URL = new RegExp(`${URL_STARTS}([^\\s<>"]+)$`, 'iu');
-const WIDE_SIGN = /[\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]/;
+// The dagger is a reference to a note (see notes.js), which is none of the URL.
+const WIDE_SIGN = /[\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\u2020]/;
 
 // Autolink: the URL that ends `text` (after trailing punctuation is peeled
 // off), as {start, end, href} offsets into `text`, or null. Recognises

@@ -19,6 +19,7 @@ import { attachSuggestions } from './dom/suggest-ui.js';
 import { autoformatRules } from './dom/formatting.js';
 import { SymbolPicker } from './dom/symbols.js';
 import { addBreakItems, breakRules } from './dom/breaks.js';
+import { noteUi } from './dom/note-ui.js';
 import { addCaseItem } from './dom/change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
 import { OutlinePanel } from './dom/outline.js';
@@ -35,6 +36,7 @@ import { PrintPrep } from './export/print.js';
 
 export { DomView, setPhrases };
 export { insertPageBreak, insertLine, insertContents } from './dom/breaks.js';
+export { insertFootnote, followNote } from './dom/note-marks.js';
 export { typeText } from './dom/symbols.js';
 export { changeCase } from './dom/change-case.js';
 export { copyFormat, applyFormat } from './dom/copy-format.js';
@@ -183,6 +185,7 @@ export async function createEditor({
     }
     view.use(imageUi({ host: sheet, toolbar: ui.toolbar, notify: say }));
     view.use(dragMove());
+    view.use(noteUi({ host: sheet, notify: say }));
     if (find) {
       ui.find = keep(new FindBar({ container: box, scope: box, ...(find === true ? {} : find) }));
       ui.find.attach(view);

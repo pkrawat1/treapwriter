@@ -5,6 +5,7 @@
 import { NEVER, Pacer, runSliced, drain } from './sliced.js';
 import { suggestionIndexFor, struckRanges } from './suggest.js';
 import { isAtomText } from './find-core.js';
+import { noteIndexFor } from './note-index.js';
 import { addHook } from './view-hooks.js';
 import { t, formatNumber } from './phrases.js';
 import { ensureStyle } from './style.js';
@@ -173,7 +174,8 @@ export class WordCount {
   }
 
   // The text of [from, to) without what is suggested for deletion, which is
-  // not part of the document until someone rejects the suggestion. While a
+  // not part of the document until someone rejects the suggestion, and without
+  // the references to notes, whose own words count as Word counts them. While a
   // long document is still being read for suggestions everything counts, and
   // the count is taken again when the reading is done.
   _text(from, to) {
@@ -187,11 +189,14 @@ export class WordCount {
       });
     }
     const struck = struckRanges(this.view.editor, index.entries, from, to);
-    if (!struck.length) return raw;
+    const refs = noteIndexFor(this.view.editor).readNow().refs();
+    const skip = [...struck, ...refs.map(({ pos }) => [pos, pos + 1])].filter(([a, b]) => b > from && a < to).sort((x, y) => x[0] - y[0]);
+    if (!skip.length) return raw;
     let out = '';
     let at = from;
-    for (const [a, b] of struck) {
-      out += raw.slice(at - from, a - from);
+    for (const [a, b] of skip) {
+      if (b <= at) continue;
+      out += raw.slice(at - from, Math.max(at, a) - from);
       at = b;
     }
     return out + raw.slice(at - from);

@@ -195,6 +195,55 @@ function emphasisToHtml(s, isSpace) {
   return parts.join('');
 }
 
+// The notes of the file that is read, by their labels, while its text is.
+let notes = null;
+
+const NOTE = /^ {0,3}\[\^([^\]\s]{1,200})\]:(.*)$/;
+// How the exporter tells an endnote.
+const ENDNOTE = /^end-\d+$/;
+
+function referenceTo(note) {
+  note.used = true;
+  return `<sup><a role="doc-noteref" href="#${note.name}">1</a></sup>`;
+}
+
+// Takes the notes out of `lines`: { text, found }, each note with its lines.
+// What is set in below a note belongs to it.
+function takeNotes(lines) {
+  const text = [];
+  const found = new Map();
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fence) {
+      if (line.trim().startsWith(fence) && /^(`+|~+)$/.test(line.trim())) fence = null;
+    } else fence = fenceOf(line)?.[0] ?? null;
+    const m = !fence && NOTE.exec(line);
+    if (!m || found.has(m[1])) {
+      text.push(line);
+      continue;
+    }
+    const own = [m[2].trimStart()];
+    for (let k = i + 1; k < lines.length; k++) {
+      const next = lines[k];
+      if (next.trim() === '') continue;
+      const inside = /^ {4}/.test(next);
+      if (!inside && (k > i + 1 || !own[0] || NOTE.test(next) || startsBlock(next))) break;
+      while (i + 1 < k) {
+        own.push('');
+        i++;
+      }
+      own.push(inside ? next.slice(4) : next);
+      i = k;
+    }
+    const kind = ENDNOTE.test(m[1]) ? 'en' : 'fn';
+    found.set(m[1], { label: m[1], name: `${kind}-md${found.size}`, lines: own, used: false });
+    // The paragraphs on both sides stay two.
+    text.push('');
+  }
+  return { text, found };
+}
+
 // Inline markup. Code spans, escapes, links and raw tags are lifted out into
 // placeholders first so the emphasis rules cannot reach into them.
 export function inlineToHtml(src) {
@@ -204,9 +253,10 @@ export function inlineToHtml(src) {
   let s = src.replace(/\u0000/g, '\ufffd');
   // In one pass, since an escaped backtick opens no code span and a backslash
   // inside one is itself.
-  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&])|(?<!(?<!\\)`)(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g, (m, c, _t, code) => (
+  s = s.replace(/\\([\\`*_{}[\]()#+\-.!|<>~&:])|(?<!(?<!\\)`)(`+)(?!`)([\s\S]*?[^`])\2(?!`)/g, (m, c, _t, code) => (
     hold(c ? esc(c) : `<code>${escCode(code.replace(/^ (.*) $/s, '$1'))}</code>`)
   ));
+  if (notes) s = s.replace(/\[\^([^\]\s]{1,200})\]/g, (m, label) => (notes.has(label) ? hold(referenceTo(notes.get(label))) : m));
   // Up to the last ">", after which no tag can end.
   const tags = s.lastIndexOf('>') + 1;
   s = s.slice(0, tags).replace(/<img\b[^>]*>/gi, (m) => hold(m)) + s.slice(tags);
@@ -360,12 +410,23 @@ function startsBlock(line) {
 
 export function markdownToHtml(md) {
   const lines = String(md).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
-  const html = blockHtml(lines);
+  const { text, found } = takeNotes(lines);
+  notes = found.size ? found : null;
+  let html;
+  try {
+    html = blockHtml(text);
+  } finally {
+    notes = null;
+  }
+  // One that nothing refers to is still text of the file.
+  for (const n of found.values()) if (!n.used) html += blockHtml([`[^${n.label}]: ${n.lines[0]}`, ...n.lines.slice(1)]);
+  const list = [...found.values()].filter((n) => n.used).map((n) => `<li id="${n.name}">${blockHtml(n.lines)}</li>`);
+  if (list.length) html += `<section role="doc-endnotes"><ol>${list.join('')}</ol></section>`;
   // A heading's address is its words, for the links that lead to it.
   if (!html.includes('href="#')) return html;
   const seen = new Map();
   return html.replace(/<h([1-6])>([^]*?)<\/h\1>/g, (m, level, inner) => {
-    const text = unescape(inner.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+    const text = unescape(inner.replace(/<sup><a role="doc-noteref"[^>]*>1<\/a><\/sup>|<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
     return text ? `<h${level} id="${escAttr(githubSlug(text, seen))}">${inner}</h${level}>` : m;
   });
 }

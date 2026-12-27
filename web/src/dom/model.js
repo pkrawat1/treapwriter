@@ -8,6 +8,7 @@ import {
 import { bisectBlockOpen } from '../block-pos.js';
 import { builtInAtoms } from './atoms.js';
 import { TASK, attrsKey } from './format.js';
+import { noteId } from '../notes.js';
 
 export { PARAGRAPH, H1, H6, QUOTE, CODE, BULLET, ORDERED, TABLE, ROW, CELL, TASK };
 
@@ -313,6 +314,9 @@ export function tableCells(rows, i) {
   return { trs, end };
 }
 
+// The id of the note that top-level leaf `row` is part of, or null.
+export const noteOf = (row) => (row.leaf && row.depth === 0 && !row.loose ? noteId(row.attrs) : null);
+
 // Index of the last leaf row whose start is <= pos (rows sorted by start),
 // or -1. Callers decide how to treat positions in the gaps between leaves.
 export function bisectLeaf(leaves, pos) {
@@ -425,6 +429,13 @@ export class ModelIndex {
       hi = lo;
     }
     return -1;
+  }
+
+  // Whether the break between two leaves may go: both are in the same cell, the
+  // same note or neither. A note that ran into the text above it, or into
+  // another one, would be lost to its reference.
+  together(a, b) {
+    return this.cellOf(a) === this.cellOf(b) && noteOf(a) === noteOf(b);
   }
 
   firstLeaf() {

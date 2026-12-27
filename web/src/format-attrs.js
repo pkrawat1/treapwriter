@@ -155,8 +155,9 @@ export function markAttrAllowed(key, value) {
 
 // A paragraph's formatting and code language carry to the block Enter splits
 // off; a new task item starts unchecked and a new ordered item counts on;
-// table geometry stays on its container.
-const CARRIED = ['indent', 'align', 'lang', 'lineheight', 'spacebefore', 'spaceafter', 'dir'];
+// table geometry stays on its container. A note of several paragraphs is one
+// note (see notes.js).
+const CARRIED = ['x-wg-note', 'indent', 'align', 'lang', 'lineheight', 'spacebefore', 'spaceafter', 'dir'];
 
 export function carriesOnSplit(key) {
   return CARRIED.includes(key);

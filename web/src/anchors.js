@@ -6,6 +6,7 @@
 // and files. The value is the name the block had in the file it came from, or
 // ''.
 import { blockText, breakOf, contentsLevels, isHeadingKind, pushInline } from './clipboard-ir.js';
+import { wordsOf } from './notes.js';
 
 const KEY = 'x-wg-at-';
 const NAME = /^[a-z0-9][a-z0-9-]{0,25}$/;
@@ -45,7 +46,7 @@ export function* eachBlock(blocks) {
 }
 
 // The words of a heading on one line, without what is suggested to go.
-export const headingText = (block) => block.inlines.filter((r) => !r.attrs?.del).map((r) => r.text).join('').replace(/\s+/g, ' ').trim();
+export const headingText = (block) => block.inlines.filter((r) => !r.attrs?.del).map((r) => wordsOf(r.text, r.attrs)).join('').replace(/\s+/g, ' ').trim();
 
 // The headings of a document as { block, level, text }. An empty one is a line
 // somebody left there.

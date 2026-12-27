@@ -3364,6 +3364,43 @@ impl Editor {
         self.doc.len()
     }
 
+    /// Insert a top-level paragraph for each line of `text` at the block
+    /// boundary at `pos`, or behind the block that `pos` is in. Returns the
+    /// position of the first one's text.
+    ///
+    /// A line break in [`Editor::apply_edit`] splits the block it goes into,
+    /// so what a peer puts at the end of that block at the same time ends up
+    /// behind the break, in the new block. Here the blocks around `pos` are
+    /// not touched, and an undo leaves what somebody else wrote in the new
+    /// ones in a block of its own.
+    pub fn insert_blocks(&mut self, pos: usize, text: &str, author: AuthorId, time_ms: f64) -> usize {
+        let mut pos = self.doc.snap(pos.min(self.doc.len()));
+        while let Some((_, close)) = self.block_holding(pos) {
+            pos = close + 1;
+        }
+        let mut built = String::new();
+        for line in text.split('\n') {
+            built.push(SENTINEL_OPEN);
+            built.extend(line.chars().filter(|c| *c != SENTINEL_OPEN && *c != SENTINEL_CLOSE));
+            built.push(SENTINEL_CLOSE);
+        }
+        self.begin_undo_group();
+        let cs = ChangeSet::replace(self.doc.len(), pos, pos, &built);
+        let applied = self.apply_change(&cs, author, true);
+        self.history.clear_redo();
+        let mut inv = applied.invert();
+        inv.fill_insert_author(author);
+        let link = self.collab.next_replace_serial();
+        self.history.push_undo_linked(Step::Replace(inv), self.collab.next_step(), link);
+        self.collab.author = author;
+        self.collab.unconfirmed.push(Step::Replace(applied.clone()));
+        self.local_author = author;
+        self.last_time = time_ms;
+        self.push_log_replace(&applied, author, time_ms);
+        self.end_undo_group();
+        pos + 1
+    }
+
     /// Start a transaction: `Step`s pushed to history (via `apply_edit`,
     /// `toggle_mark`, `set_block_kind`, `insert_table`, ...) until the
     /// matching `end_undo_group()` coalesce into a single undo/redo unit —
@@ -3383,6 +3420,16 @@ impl Editor {
         self.history.end_group();
         if open && !self.history.is_grouping() {
             self.feed.end();
+        }
+    }
+
+    /// [`Editor::end_undo_group`] for a group that is part of the undo step
+    /// before it: what follows from an edit, and is only known after it.
+    pub fn end_undo_group_joined(&mut self) {
+        let made = self.history.has_pending();
+        self.end_undo_group();
+        if made && !self.history.is_grouping() {
+            self.history.merge_top_two();
         }
     }
 

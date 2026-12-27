@@ -896,6 +896,98 @@
   line-height: 0;
 }
 
+/* --- notes ---------------------------------------------------------------- */
+
+/* A little room, so that two numbers side by side are not read as one. */
+.wg-dom .wg-noteref {
+  padding-inline: 1px;
+  color: var(--wg-link);
+  font-size: 0.72em;
+  font-style: normal;
+  font-weight: 400;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.wg-dom .wg-noteref:hover,
+.wg-dom .wg-noteref:focus-visible {
+  outline: 1px solid currentcolor;
+  border-radius: 2px;
+}
+
+.wg-dom .wg-noteref-bare {
+  color: var(--wg-danger, #b3261e);
+}
+
+.wg-dom .wg-note {
+  position: relative;
+  font-size: 0.86em;
+}
+
+.wg-dom .wg-note:not(li) {
+  padding-inline-start: 2.4em;
+}
+
+/* Kept apart from the text by a line, as on a printed page. */
+.wg-dom .wg-note-first {
+  margin-top: 2.2em;
+}
+
+.wg-dom .wg-note-first::after {
+  content: '';
+  position: absolute;
+  inset-block-start: -1em;
+  inset-inline-start: 0;
+  width: min(33%, 200px);
+  border-top: 1px solid var(--wg-border);
+}
+
+.wg-dom .wg-note[data-note-number]:not(li)::before {
+  content: attr(data-note-number) '.';
+  position: absolute;
+  inset-inline-start: 0;
+  width: 2em;
+  color: var(--wg-link);
+  text-align: end;
+  cursor: pointer;
+}
+
+.wg-dom .wg-note-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.wg-dom .wg-note-struck {
+  opacity: 0.6;
+}
+
+.wg-note-pop {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(360px, 100% - 8px);
+  max-height: 14em;
+  overflow: hidden auto;
+  padding: 6px 10px;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wg-note-pop[hidden] {
+  display: none;
+}
+
+.wg-note-pop > * {
+  margin: 0 0 4px;
+  font-size: inherit;
+}
+
 /* Paragraph indent; list items show their level by nesting instead. */
 .wg-dom :not(li)[data-indent='1'] { margin-inline-start: 2em; }
 .wg-dom :not(li)[data-indent='2'] { margin-inline-start: 4em; }

@@ -94,7 +94,8 @@ export class PrintPrep {
     }
     view.virtualizeAbove = Infinity;
     if (view._heights) view._sync();
-    this.saved.unmark = view.contents?.mark();
+    const marks = [view.contents?.mark(), view.notes?.mark()];
+    this.saved.unmark = () => marks.forEach((undo) => undo?.());
   }
 
   restore() {

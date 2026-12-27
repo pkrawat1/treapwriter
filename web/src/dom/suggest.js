@@ -28,12 +28,16 @@
 // edits (applyUntracked) change the document directly.
 // Accepting and rejecting are ordinary edits in one undo group.
 import { withUndoGroup } from '../undo-group.js';
-import { ModelIndex, blockModelOf, fetchRows, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading } from './model.js';
+import { ModelIndex, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading, noteOf } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { addAnchors, withoutAnchors } from '../anchors.js';
+import { REF, noteId } from '../notes.js';
+import { t } from './phrases.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
-import { Pacer, NEVER, runSliced, drain } from './sliced.js';
+import { NEVER, drain } from './sliced.js';
+import { BlockIndex } from './block-index.js';
+import { keepingNotes } from './note-index.js';
 import * as commands from './commands.js';
 import { blockChanges, carryRecords, resolveFormats, resolveImage, textChanges } from './format-changes.js';
 import { blockDirection } from './format-commands.js';
@@ -99,11 +103,22 @@ function attrsAtOff(leaf, off) {
 // The leaf right before or after `row` among its siblings, or null: a join
 // only ever happens between two of those.
 function siblingBefore(index, row) {
+  const r = blockBefore(index, row);
+  return r && noteOf(r) === noteOf(row) ? r : null;
+}
+
+function siblingAfter(index, row) {
+  const r = blockAfter(index, row);
+  return r && noteOf(r) === noteOf(row) ? r : null;
+}
+
+// The same with what is in another note.
+function blockBefore(index, row) {
   const r = row.idx > 0 ? index.rowAt(row.idx - 1) : null;
   return r && r.leaf && r.depth === row.depth ? r : null;
 }
 
-function siblingAfter(index, row) {
+function blockAfter(index, row) {
   const r = index.rowAt(row.idx + 1);
   return r && r.leaf && r.depth === row.depth ? r : null;
 }
@@ -195,8 +210,8 @@ function removeBlock(ctx, row) {
   const { editor, index } = ctx;
   const { replace, dropUpTo, applyEdits } = commands.internals;
   const before = editor.len();
-  const next = siblingAfter(index, row);
-  const prev = next ? null : siblingBefore(index, row);
+  const next = blockAfter(index, row);
+  const prev = next ? null : blockBefore(index, row);
   if (next) applyEdits(ctx, [dropUpTo(index, row, next)]);
   else if (prev) replace(ctx, endOf(prev), endOf(row), '');
   // Only tables beside it. A line of the mock's cannot go from there.
@@ -365,8 +380,13 @@ function coverage(index, from, to) {
   const rows = index.rowsBetween(a.idx, b.idx + 1).filter((r) => !r.loose);
   const groups = [];
   const open = new Map();
+  let note = null;
   rows.forEach((r, i) => {
     for (const d of [...open.keys()]) if (d > r.depth) open.delete(d);
+    if (r.depth === 0 && noteOf(r) !== note) {
+      note = noteOf(r);
+      open.delete(0);
+    }
     if (!r.leaf && r.kind !== TABLE) return;
     let g = open.get(r.depth);
     if (!g) {
@@ -511,19 +531,20 @@ export function suggestDeleteBackward(ctx, pos, hint = null) {
   if (leaf.loose) return null;
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
-  const sameContainer = prev && index.cellOf(prev) === cell;
+  const sameContainer = prev && index.together(prev, leaf);
   // Outdenting and lifting out of a list, quote or code are changes of
   // format.
   const joins = sameContainer && (prev.kind === leaf.kind || (leaf.kind === CODE && prev.len === 0));
   if (indentOf(leaf.attrs) || isListKind(leaf.kind) || ((leaf.kind === QUOTE || leaf.kind === CODE) && !joins)) {
     return commands.deleteBackward({ ...plainCtx(ctx), tracked: ctx }, pos, hint);
   }
+  if (noteOf(leaf) && !sameContainer) return commands.backOutOfNote(ctx, leaf);
   if (!prev) return null;
   if (!sameContainer) {
     // The empty paragraph after a table is suggested away, as edit mode
     // deletes it, when something follows that can take a caret.
     const next = cell === -1 && leaf.len === 0 ? index.nextLeaf(leaf) : null;
-    if (next && index.cellOf(next) === -1) return suggestJoin(ctx, leaf, endOf(prev));
+    if (noteOf(prev) ? leaf.len === 0 : next && index.cellOf(next) === -1) return suggestJoin(ctx, leaf, endOf(prev));
     return cell === -1 ? { ...caretAt(endOf(prev)), selectOnly: true } : null;
   }
   if (prev.atom && leaf.len > 0) return { anchor: endOf(prev), head: prev.start, selectOnly: true };
@@ -545,6 +566,7 @@ export function suggestDeleteForward(ctx, pos, hint = null) {
   if (leaf.loose) return null;
   const next = index.nextLeaf(leaf);
   if (!next) return null;
+  if (noteOf(leaf) !== noteOf(next)) return null;
   const cell = index.cellOf(leaf);
   if (index.cellOf(next) !== cell) {
     if (cell !== -1 || leaf.len > 0) return null;
@@ -602,10 +624,22 @@ function typedOverAt(index, from, to) {
   return r ? endOf(r) : to;
 }
 
+// Strikes what [from, to) has beyond the text or the note that it starts in,
+// for something that is to go in behind the rest. Returns where that ends.
+function strikeNotes(ctx, from, to, V) {
+  const { index } = ctx;
+  const [a, b] = [index.leafAt(from), index.leafAt(to)];
+  if (!a || !b || noteOf(a) === noteOf(b)) return to;
+  const [{ to: end }] = commands.partsByNote(index, a, b, from, to);
+  strike(ctx, end, to, V);
+  return end;
+}
+
 // Strikes [from, to) for text that is to replace it. Returns where that goes:
 // behind the struck text.
 function strikeForText(ctx, from, to, V) {
   const { index } = ctx;
+  to = strikeNotes(ctx, from, to, V);
   const picked = index.leafAt(from);
   if (picked?.atom && from === picked.start && to === endOf(picked) && !picked.attrs.del
     && parseSuggestion(picked.attrs.ins)?.author === ctx.suggest.author) {
@@ -654,7 +688,7 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
   if (typing) return run();
   const typed = withUndoGroup(editor, run);
   commands.internals.typingGoesOn(ctx, typed.head, text);
-  return typed;
+  return { ...typed, typed: commands.internals.typedAt(typed.head, text) };
 }
 
 export function suggestSoftBreak(ctx, from, to) {
@@ -680,12 +714,13 @@ export function suggestSplitBlock(ctx, from, to) {
     const V = valueNear(ctx, from, to, from < to ? ['del', 'ins'] : ['ins', 'del']);
     // Over several blocks the new one is what edit mode would split it off.
     const below = from < to ? index.leafAt(to) : null;
-    const over = picked && below && picked.idx !== below.idx && !picked.atom && !below.atom && index.cellOf(picked) === index.cellOf(below);
+    const over = picked && below && picked.idx !== below.idx && !picked.atom && !below.atom && index.together(picked, below);
     const like = over && (commands.internals.keepsLower(picked, below, from, to) ? below : picked);
     const atEnd = to === (below && endOf(below));
     let struck = false;
     if (from < to && picked?.atom && from === picked.start && to === endOf(picked)) pos = to;
     else if (from < to) {
+      to = strikeNotes(ctx, from, to, V);
       const res = strike(ctx, from, to, V);
       struck = res.changed;
       pos = to - res.removed;
@@ -800,6 +835,7 @@ export function suggestPaste(ctx, from, to, paste) {
     let at = from;
     let struck = false;
     if (from < to) {
+      to = strikeNotes(ctx, from, to, V);
       const res = strike(ctx, from, to, V);
       struck = res.changed;
       at = to - res.removed;
@@ -1150,7 +1186,6 @@ const TEXT_MAX = 80;
 const CONTAINERS = { [TABLE]: 'table', [ROW]: 'row', [CELL]: 'cell' };
 // One more than a summary shows, which says that there was more.
 const TEXT_READ = TEXT_MAX + 1;
-const SCAN_BLOCKS = 256;
 
 // What one block holds of suggestions, or null: { start, end, type, sugs,
 // runs, formats }. `type` is 'text', 'image', 'math', 'table', 'row' or 'cell'; `sugs` are
@@ -1188,7 +1223,8 @@ export function entryOf(row) {
       const del = parseSuggestion(sp[3]?.del);
       if (ins || del) {
         const last = runs[runs.length - 1];
-        const text = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
+        const read = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
+        const text = noteId(sp[3]) ? read.replaceAll(REF, `[${t('note.insert')}] `) : read;
         if (last && last.to === row.start + pos && last.ins?.value === ins?.value && last.del?.value === del?.value) {
           last.to = row.start + end;
           if (last.text.length < TEXT_READ) last.text += text;
@@ -1201,138 +1237,14 @@ export function entryOf(row) {
   return { start: row.start, end, type, sugs, runs, formats };
 }
 
-// The blocks that hold suggestions, kept up to date through every edit
-// without rereading the document, the way comments-core.js's AnchorIndex
-// follows comment anchors: `update()` asks the core what changed since the
-// last call (editor.touchedSince, which names text, valued marks and block
-// attributes), moves the entries outside it and reads only the blocks
-// inside it. The whole document is read once, after a load, in time slices.
+// The blocks that hold suggestions, the way comments-core.js's AnchorIndex
+// follows comment anchors.
 //
 //   const index = new SuggestionIndex(editor, { onReady });
 //   index.update();        // after any change; true when nothing is left to read
 //   index.entries;         // see entryOf, in document order
 //   index.suggestions;     // id -> summary, see summarize
-export class SuggestionIndex {
-  constructor(editor, { onReady = null, pacer = new Pacer(4) } = {}) {
-    this.editor = editor;
-    this._listeners = new Set(onReady ? [onReady] : []);
-    this.pacer = pacer;
-    this.entries = [];
-    this._pending = [];
-    this._seq = 0;
-    this._scan = null;
-    this._summary = null;
-  }
-
-  get ready() {
-    return this._pending.length === 0;
-  }
-
-  // `fn` runs when a scan that outlasted update() finishes. Returns a
-  // function that takes it off again.
-  listen(fn) {
-    this._listeners.add(fn);
-    return () => this._listeners.delete(fn);
-  }
-
-  track() {
-    const [seq, from, oldLen, newLen] = this.editor.touchedSince(this._seq);
-    this._seq = seq;
-    if (from === undefined) {
-      this.entries = [];
-      this._pending = [[0, this.editor.len()]];
-    } else if (oldLen || newLen) this._splice(from, oldLen, newLen);
-    else return;
-    this._summary = null;
-  }
-
-  // A scan under way goes on by itself and takes what was just edited
-  // first, so a keystroke never pays for a slice of a long scan.
-  update() {
-    this.track();
-    if (this.ready || this._scan) return this.ready;
-    const scan = runSliced(this._read(), this.pacer, () => {
-      const late = this._scan !== null;
-      this._scan = null;
-      if (late) for (const fn of [...this._listeners]) fn();
-    });
-    if (!scan.finished) this._scan = scan;
-    return this.ready;
-  }
-
-  dispose() {
-    this._scan?.cancel();
-    this._scan = null;
-  }
-
-  // Text [from, from + oldLen) became [from, from + newLen). A block the
-  // change touches, or ends at, is read again.
-  _splice(from, oldLen, newLen) {
-    const end = from + oldLen;
-    const d = newLen - oldLen;
-    let lo = from;
-    let hi = from + newLen;
-    const kept = [];
-    for (const e of this.entries) {
-      if (e.end < from) kept.push(e);
-      else if (e.start > end) kept.push(d ? this._shifted(e, d) : e);
-      else {
-        lo = Math.min(lo, e.start);
-        hi = Math.max(hi, e.end > end ? e.end + d : hi);
-      }
-    }
-    this.entries = kept;
-    for (const p of this._pending) {
-      if (p[0] > from) p[0] = p[0] >= end ? p[0] + d : from;
-      if (p[1] > from) p[1] = p[1] >= end ? p[1] + d : from + newLen;
-    }
-    this._pending.unshift([lo, hi]);
-  }
-
-  *_read() {
-    const { editor } = this;
-    while (this._pending.length) {
-      // The document may have changed since the last slice.
-      this.track();
-      const region = this._pending[0];
-      const count = editor.blockCount();
-      const len = editor.len();
-      // One block more on each side: a change at a block's edge can be
-      // named by either neighbour.
-      const first = withContainers(editor, Math.max(0, editor.blockAt(Math.max(0, Math.min(region[0], len) - 1)) - 1));
-      const end = Math.min(count, editor.blockAt(Math.min(region[1], len)) + 2);
-      const want = Math.min(SCAN_BLOCKS, Math.max(1, end - first));
-      const rows = fetchRows(editor, first, Math.min(count, first + want + 4)).filter((r) => !r.loose);
-      // Never between a table and its first cell, which the mock starts at
-      // the same position.
-      let cut = Math.min(want, rows.length);
-      while (cut > 0 && cut < rows.length && rows[cut].start === rows[cut - 1].start) cut++;
-      const read = rows.slice(0, cut);
-      if (read.length) {
-        const from = first === 0 ? 0 : read[0].start;
-        const to = first + cut >= count ? Infinity : rows[cut]?.start ?? fetchRows(editor, first + cut, first + cut + 1)[0]?.start ?? Infinity;
-        this._replace(from, to, read.map((row) => this._entry(row)).filter(Boolean));
-      }
-      if (!read.length || first + cut >= end) this._pending.shift();
-      else region[0] = read[cut - 1].start;
-      if (this._pending.length && this.pacer.due()) yield;
-    }
-  }
-
-  // The entries that start in [from, to) become `fresh`.
-  _replace(from, to, fresh) {
-    const { entries } = this;
-    let lo = 0;
-    while (lo < entries.length && entries[lo].start < from) lo++;
-    let hi = lo;
-    while (hi < entries.length && entries[hi].start < to) hi++;
-    if (lo === hi && !fresh.length) return;
-    this.entries = [...entries.slice(0, lo), ...fresh, ...entries.slice(hi)];
-    this._summary = null;
-  }
-
-  // What is kept of a block, or null, and that again when it moved by `d`: for
-  // an index of something else (outline-index.js).
+export class SuggestionIndex extends BlockIndex {
   _entry(row) {
     return entryOf(row);
   }
@@ -1345,16 +1257,6 @@ export class SuggestionIndex {
     this._summary ??= summarize(this.entries, this.editor);
     return this._summary;
   }
-}
-
-// `idx`, or the table, row or cell it is the first block of when they start
-// where it does, as in the mock: what starts at one place is read as one.
-function withContainers(editor, idx) {
-  if (blockModelOf(editor) !== 'newline') return idx;
-  const rows = fetchRows(editor, Math.max(0, idx - 3), idx + 1);
-  let k = rows.length - 1;
-  while (k > 0 && !rows[k - 1].leaf && rows[k - 1].start === rows[k].start) k--;
-  return rows[k]?.idx ?? idx;
 }
 
 const shared = new WeakMap();
@@ -1397,7 +1299,8 @@ export function rejectedCopy(editor, entries = scanSuggestions(editor)) {
   const copy = new editor.constructor();
   copy.fromJSON(editor.toJSON());
   const index = new ModelIndex(copy);
-  resolveSuggestions({ editor: copy, index, author: 0, now: () => 0 }, null, false, scanSuggestions(copy));
+  const ctx = { editor: copy, index, author: 0, now: () => 0 };
+  keepingNotes(ctx, () => resolveSuggestions(ctx, null, false, scanSuggestions(copy)));
   return copy;
 }
 

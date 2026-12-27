@@ -10,6 +10,8 @@ import {
 } from './clipboard-ir.js';
 import { blockAttrValid, blockWas, markAttrValid, markWas, suggestionValid } from './format-attrs.js';
 import { contentsOf, headingsIn, nested, withIds } from './anchors.js';
+import { NOTE_ATTR, NOTE_MARK_ATTR } from './clipboard-notes.js';
+import { mapRefs, markOf, splitNotes, withoutNote } from './notes.js';
 import { t } from './dom/phrases.js';
 import { numberBlocks } from './list-numbering.js';
 import { directionOf } from './text-direction.js';
@@ -91,8 +93,13 @@ const blockOpenHtml = (attrs) => openHtml(cleanBlockAttrs(attrs, []));
 // See withIds in anchors.js.
 const idHtml = ({ id }) => (id ? ` id="${escapeAttr(id)}"` : '');
 
+// The id says at a paste which note it was, for text that is cut and moves.
+const referenceHtml = ({ id, name, label, first, mark }) => (
+  `<sup><a${first ? ` id="ref-${name}"` : ''} href="#${name}" role="doc-noteref" ${NOTE_ATTR}="${id}"${mark ? ` ${NOTE_MARK_ATTR}="${escapeAttr(mark)}"` : ''}>${escapeHtml(label)}</a></sup>`
+);
+
 function runHtml(run, pre, shown) {
-  let html = pre ? escapeHtml(run.text).replace(SOFT_BREAK_RE, '\n') : spacedHtml(run.text, shown);
+  let html = run.note ? referenceHtml(run.note) : pre ? escapeHtml(run.text).replace(SOFT_BREAK_RE, '\n') : spacedHtml(run.text, shown);
   const m = run.marks | 0;
   for (let i = MARK_TAGS.length - 1; i >= 0; i--) {
     const [bit, tag] = MARK_TAGS[i];
@@ -424,14 +431,40 @@ function blocksHtml(blocks) {
   return parts.join('');
 }
 
+// The document with its notes after it. `back` has a link at the end of each
+// that leads back to the reference.
+function withNotesHtml(blocks, back) {
+  const { body, notes } = splitNotes(withIds(blocks));
+  if (!notes.length) return blocksHtml(body);
+  let ends = 0;
+  let feet = 0;
+  const names = new Map(notes.map((n) => [n.id, n.endnote ? `en${++ends}` : `fn${++feet}`]));
+  const labels = new Map(notes.map((n) => [n.id, n.label]));
+  const seen = new Set();
+  const text = blocksHtml(mapRefs(body, (run, id) => {
+    const { link, ...attrs } = withoutNote(run).attrs ?? {};
+    const note = { id, name: names.get(id), label: labels.get(id), first: !seen.has(id), mark: markOf(run.attrs) };
+    seen.add(id);
+    return [{ ...run, marks: run.marks & ~MARK_SUP, attrs, note }];
+  }));
+  const item = (n) => {
+    const html = blocksHtml(n.blocks) || '<p><br></p>';
+    const link = back ? `<a href="#ref-${names.get(n.id)}" role="doc-backlink" aria-label="${escapeAttr(t('note.toReference', n.label))}">\u00a0\u21a9\ufe0e</a>` : '';
+    return `<li id="${names.get(n.id)}">${html.endsWith('</p>') ? `${html.slice(0, -4)}${link}</p>` : html + link}</li>`;
+  };
+  const list = (some, open) => (some.length ? `${open}${some.map(item).join('')}</ol>` : '');
+  return `${text}<section role="doc-endnotes"><hr>${list(notes.filter((n) => !n.endnote), '<ol>')}${
+    list(notes.filter((n) => n.endnote), '<ol style="list-style-type:lower-roman">')}</section>`;
+}
+
 export function irToHtml(blocks) {
-  return blocksHtml(withIds(blocks));
+  return withNotesHtml(blocks, true);
 }
 
 // What copy puts on the clipboard: the HTML plus the marker that says it
 // came from this editor.
 export function irToClipboardHtml(blocks) {
-  return WG_MARKER + blocksHtml(withIds(blocks));
+  return WG_MARKER + withNotesHtml(blocks, false);
 }
 
 // --- plain text
@@ -448,7 +481,17 @@ function cellText(cell) {
 
 // Lists read like Markdown, which is what a plain-text editor, an email or
 // a chat box shows best: two spaces per level, "- ", "1. ", "[x] ".
-export function irToText(blocks) {
+//
+// Notes read as in the plain text that Word copies.
+export function irToText(ir) {
+  const { body, notes } = splitNotes(ir);
+  if (!notes.length) return linesOf(body);
+  const labels = new Map(notes.map((n) => [n.id, n.label]));
+  const text = linesOf(mapRefs(body, (run, id) => [{ text: `[${labels.get(id)}]`, marks: 0 }]));
+  return `${text}\n\n${notes.map((n) => `[${n.label}] ${linesOf(n.blocks)}`.trimEnd()).join('\n')}`;
+}
+
+function linesOf(blocks) {
   const lines = [];
   const numbers = numberBlocks(blocks);
   for (let i = 0; i < blocks.length; i++) {

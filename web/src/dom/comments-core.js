@@ -4,6 +4,7 @@
 // edits, undo and collaboration. The thread itself (author, text, replies,
 // resolved) lives in a CommentStore outside the document and syncs as its
 // own small op stream.
+import { refsIn } from '../notes.js';
 import { fetchRows } from './model.js';
 import { t } from './phrases.js';
 import { withUndoGroup } from '../undo-group.js';
@@ -324,6 +325,10 @@ function* leafRows(editor, first, last, chunk = 256) {
   }
 }
 
+// Stands for a reference to a note until the quote is made, where the words are
+// what counts.
+const NOTE = '\u0001';
+
 // What a card says an atom is, for its quote.
 function atomName({ type, alt, src }, text) {
   if (type === 'image') return alt || t('image.label');
@@ -342,6 +347,8 @@ function* valueRuns(row, key) {
     yield { from: row.start, to: row.start + row.len, value, text: atomName(row.atom, row.text), off: 0 };
     return;
   }
+  let text = row.text;
+  for (const { at } of refsIn(text, row.spans)) text = text.slice(0, at) + NOTE + text.slice(at + 1);
   let pos = 0;
   let cur = null;
   for (const sp of row.spans) {
@@ -352,7 +359,7 @@ function* valueRuns(row, key) {
       if (cur && cur.value === value) cur.to = row.start + end;
       else {
         if (cur) yield cur;
-        cur = { from: row.start + pos, to: row.start + end, value, text: row.text, off: pos };
+        cur = { from: row.start + pos, to: row.start + end, value, text, off: pos };
       }
     }
     pos += sp[0];
@@ -529,7 +536,7 @@ export class AnchorIndex {
         if (a.quote.length < QUOTE_MAX) a.quote += (joins || !a.quote ? '' : ' ') + run.text;
       }
     }
-    for (const a of out.values()) a.quote = clip(a.quote.replace(/\s+/g, ' ').trim(), QUOTE_MAX);
+    for (const a of out.values()) a.quote = clip(a.quote.replaceAll(NOTE, '').replace(/\s+/g, ' ').trim() || (a.quote.includes(NOTE) ? t('note.insert') : ''), QUOTE_MAX);
     this._anchors = out;
     return out;
   }

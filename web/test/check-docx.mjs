@@ -96,6 +96,13 @@ export function checkDocx(bytes) {
       assert.equal(new Set(refs).size, refs.length, 'one header of a kind per section');
     }
   }
+  for (const kind of ['footnote', 'endnote']) {
+    const refs = [...all(trees.get('word/document.xml'))].filter((el) => el.name === `${kind}Reference`).map((el) => el.attrs.id);
+    const notes = children(child(trees.get(`word/${kind}s.xml`) ?? { kids: [] }, `${kind}s`), kind);
+    assert.deepEqual(notes.filter((n) => !n.attrs.type).map((n) => n.attrs.id), refs, `every ${kind} has one reference`);
+    if (refs.length) assert.deepEqual(notes.slice(0, 2).map((n) => [n.attrs.type, n.attrs.id]), [['separator', '-1'], ['continuationSeparator', '0']]);
+    for (const n of notes) assert.equal(n.kids.at(-1)?.name, 'p', `a ${kind} ends in a paragraph`);
+  }
   for (const name of files.keys()) if (/^word\/(header|footer|theme|media|charts|diagrams|drawings|embeddings)[^_]*$/.test(name)) assert.ok(reached.has(name), `nothing refers to ${name}`);
   return files;
 }

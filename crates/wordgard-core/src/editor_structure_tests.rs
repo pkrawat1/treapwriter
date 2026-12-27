@@ -3,7 +3,7 @@
 //! verbatim so the index build is checked against it too.
 
 use super::*;
-use crate::block::MAX_KIND;
+use crate::block::{MAX_KIND, QUOTE};
 use crate::collab::CollabServer;
 use crate::structure::Entry;
 use proptest::prelude::*;
@@ -1436,4 +1436,67 @@ fn a_table_inserted_with_merged_cells_is_the_one_merging_them_makes() {
     // Past the edge, over another, and outside the table.
     let odd = table(&[[3, 1, 9, 9], [2, 2, 2, 1], [7, 0, 2, 2], [0, 0, 0, 0]]);
     assert_eq!(shape(&odd).iter().filter(|s| (s.2, s.3) != (1, 1)).collect::<Vec<_>>(), [&(3, 1, 1, 2)]);
+}
+
+#[test]
+fn blocks_put_in_beside_a_block_do_not_split_it() {
+    let texts = |e: &Editor| {
+        e.blocks(0, e.block_count()).into_iter().map(|b| (b.kind, b.text)).collect::<Vec<_>>()
+    };
+    let para = |s: &str| (PARAGRAPH, s.to_string());
+    let mut a = Editor::new();
+    a.load("one\ntwo", 0);
+    let mut b = Editor::new();
+    b.load("one\ntwo", 0);
+    a.set_block_kind(1, 1, QUOTE, 1, 0.0);
+    let kind = a.collab_sendable().unwrap().batch;
+    b.collab_receive(kind.clone(), false, &[]);
+    a.collab_receive(kind, true, &[]);
+
+    // Behind the block that the position is in, whatever its kind.
+    let at = a.insert_blocks(2, "x\ny\u{FDD0}", 1, 0.0);
+    assert_eq!(texts(&a), [(QUOTE, "one".into()), para("x"), para("y"), para("two")]);
+    assert_eq!(a.blocks(1, 2)[0].pos, at);
+    check(&a);
+
+    // At the end of the same block at the same time.
+    b.apply_edit(4, 4, "!", 2, 0.0, None);
+    let sent = a.collab_sendable().unwrap().batch;
+    b.collab_receive(sent.clone(), false, &[]);
+    a.collab_receive(sent, true, &[]);
+    a.collab_receive(b.collab_sendable().unwrap().batch, false, &[]);
+    assert_eq!(texts(&a)[0].1, "one!");
+    assert_eq!(texts(&a), texts(&b));
+
+    a.undo();
+    assert_eq!(texts(&a), [(QUOTE, "one!".into()), para("two")]);
+    a.redo();
+    assert_eq!(texts(&a), texts(&b));
+}
+
+#[test]
+fn an_undo_group_can_join_the_step_before_it() {
+    let mut e = Editor::new();
+    e.load("one\ntwo", 0);
+    let loaded = e.doc_hash();
+    e.begin_undo_group();
+    e.end_undo_group_joined();
+    assert!(!e.can_undo());
+    e.apply_edit(1, 2, "", 1, 0.0, None);
+    e.apply_edit(1, 2, "", 1, 0.0, None);
+    // One without an edit in it leaves the two before it apart.
+    e.begin_undo_group();
+    e.end_undo_group_joined();
+    e.begin_undo_group();
+    e.insert_blocks(1, "note", 1, 0.0);
+    e.end_undo_group_joined();
+    let made = e.doc_hash();
+    e.undo();
+    assert_eq!(e.block_count(), 2);
+    assert_ne!(e.doc_hash(), loaded);
+    e.undo();
+    assert_eq!(e.doc_hash(), loaded);
+    e.redo();
+    e.redo();
+    assert_eq!(e.doc_hash(), made);
 }

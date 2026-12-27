@@ -25,6 +25,8 @@ import { CellSelection } from './cell-selection.js';
 import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
 import { ContentsBlocks, withContents } from './contents.js';
+import { NoteMarks, noteKeymap } from './note-marks.js';
+import { keepingNotes } from './note-index.js';
 import { irToClipboardHtml, irToText } from '../clipboard-html.js';
 import { pasteIR, rangeToClipIR, withComments, readCopy, pastesAsPlain, urlToLink } from '../clipboard-paste.js';
 import { pasteIntoCells } from './cell-paste.js';
@@ -65,7 +67,10 @@ const STILL_AFTER_EDIT_MS = 1000;
 const STRAY_KEYS_MS = 600;
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
-const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap];
+const BUILT_IN_KEYMAPS = [baseKeymap, markKeymap, formatKeymap, noteKeymap];
+// What there is to do in a text that cannot be edited: select, and go to and
+// from a note.
+const READING_KEYMAPS = [baseKeymap, noteKeymap];
 const PLAIN_PASTE = new Set(['Mod-Shift-v', 'Mod-Shift-Alt-v']);
 
 const BACKWARD_DELETES = new Set(['deleteContentBackward', 'deleteWordBackward', 'deleteSoftLineBackward', 'deleteHardLineBackward']);
@@ -136,6 +141,7 @@ export class DomView {
     this.dragging = null;
     this.cutComments = new CutComments();
     this.contents = new ContentsBlocks(this);
+    this.notes = new NoteMarks(this);
     this._lastDomSel = null;
     this._heights = null;
     // How far each table is scrolled sideways, by block index, for one that
@@ -303,6 +309,7 @@ export class DomView {
     else root.removeAttribute('aria-readonly');
     if (!on && hostTabindex === null) root.removeAttribute('tabindex');
     this.contents.readOnlyChanged();
+    this.notes.drew(true);
   }
 
   // Every path that changes the document asks this first.
@@ -692,6 +699,7 @@ export class DomView {
     this._scrolls.abort();
     for (const [target, type, fn, opts] of this._listeners) target.removeEventListener(type, fn, opts);
     this.contents.destroy();
+    this.notes.destroy();
     this.cells.drop();
     this.cells._endDrag();
     this.decorations.destroy();
@@ -897,7 +905,8 @@ export class DomView {
     let caret;
     let keep = false;
     if (this.editor.tableAt?.(this.sel.head)) {
-      const change = keepingPage(this.editor, this.authorId(), () => changeTable(this._ctx(), op, this.sel.head, index, index, cross ?? crossDefault));
+      const ctx = this._ctx();
+      const change = this._keepingNotes(ctx, () => keepingPage(this.editor, ctx.author, () => changeTable(ctx, op, this.sel.head, index, index, cross ?? crossDefault)));
       if (!change) return null;
       ({ caret, keep = false } = change);
     } else caret = tableOps[op](this, model, t.table.idx, index, cross ?? crossDefault).caretPos;
@@ -1123,7 +1132,7 @@ export class DomView {
     const suggest = this._suggesting ? suggestContext(author, time) : null;
     const tell = (what) => this.root.dispatchEvent(new CustomEvent('wg-unmarked-change', { detail: { what } }));
     if (suggest) suggest.unmarked = tell;
-    return { editor: this.editor, index: this.index, author, time, now: () => time, suggest, tell };
+    return { editor: this.editor, index: this.index, author, time, now: () => time, suggest, tell, refuse: (why) => this._sayOfNotes(t(why)) };
   }
 
   _range() {
@@ -1153,7 +1162,7 @@ export class DomView {
     const was = [this.editor.changeSeq(), this.editor.undoStep()];
     let result;
     try {
-      result = keepingPage(this.editor, ctx.author, (dropPage) => fn({ ...ctx, dropPage }));
+      result = this._keepingNotes(ctx, () => keepingPage(this.editor, ctx.author, (dropPage) => fn({ ...ctx, dropPage })));
     } catch (err) {
       // What it did before it threw is there to see and to undo.
       const kept = this._selAfter(was);
@@ -1164,6 +1173,18 @@ export class DomView {
     if (!result) return false;
     this._show(before, result, kind);
     return true;
+  }
+
+  // Runs `edit` and has the notes follow the references that went or stayed.
+  _keepingNotes(ctx, edit) {
+    return keepingNotes(ctx, edit, (n) => this._sayOfNotes(n === 1 ? t('note.gone') : t('note.goneMany', n)));
+  }
+
+  // A plugin with `noteSays(view, message)` shows it. Null, for a command to
+  // return.
+  _sayOfNotes(message) {
+    if (!this._offer('noteSays', message)) this.announce(message, { key: 'note' });
+    return null;
   }
 
   // Where the selection is after what was changed since `changeSeq()` and
@@ -1493,7 +1514,7 @@ export class DomView {
   _runKeymaps(combos, e, high) {
     for (const { plugin, rank, keys } of [...this._entries]) {
       if ((rank === 0) !== high) continue;
-      if (this._readOnly && rank === 1 && plugin !== baseKeymap) continue;
+      if (this._readOnly && rank === 1 && !READING_KEYMAPS.includes(plugin)) continue;
       for (const combo of combos) {
         const handler = keys.get(combo);
         if (!handler) continue;
@@ -2667,6 +2688,7 @@ export class DomView {
   }
 
   _drew(t0) {
+    this.notes.drew();
     this.cells.paint();
     this.stats.lastRenderMs = performance.now() - t0;
     this.stats.renders++;

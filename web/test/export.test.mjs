@@ -1,5 +1,6 @@
 // Export and import: ZIP and CRC, Markdown, HTML and .docx writers on
 // hand-built IR, the Markdown reader, and file import into both backends.
+import { MARK_KEY, NOTE_KEY, REF, splitNotes } from '../src/notes.js';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -784,21 +785,24 @@ describe('docx reader', () => {
     assert.deepEqual([...skipped], []);
   });
 
-  test('footnotes and endnotes come after the text, under the numbers they are referred to by', async () => {
+  test('footnotes and endnotes come in as notes, with marks of the author\'s own', async () => {
     const { ir, skipped } = await docxToIR(fixture('word-footnotes.docx'));
-    const small = { size: '10pt' };
-    assert.deepEqual(ir.filter((b) => !b.table).map((b) => b.inlines), [
-      [run('Bees dance'), run('1', SUP), run(' to talk'), run('2', SUP), run('.')],
-      [run('Wasps do not'), run('*', SUP), run('.')],
+    const { body, notes } = splitNotes(ir);
+    const note = (n, extra) => run(REF, 0, { ...extra, [NOTE_KEY]: notes[n].id });
+    assert.deepEqual(body.filter((b) => !b.table).map((b) => b.inlines), [
+      [run('Bees dance'), note(0), run(' to talk'), note(3), run('.')],
+      [run('Wasps do not'), note(1, { [MARK_KEY]: '*' }), run('.')],
       [run('The end')],
-      [run('1', SUP, small), run(' See ', 0, small), run('Frisch', 0, { link: 'https://example.com/frisch', ...small }), run('.', 0, small)],
-      [run('Chapter two.', 0, small)],
-      [run('2', SUP, small), run(' At the back.', 0, small)],
-      [run('*', SUP, small), run(' Mostly.', 0, small)],
-      [run('3', SUP, small), run(' Some species.', 0, small)],
     ]);
-    assert.deepEqual(ir.find((b) => b.table).table.rows[0][0].blocks[0].inlines, [run('Ants'), run('3', SUP)]);
-    assert.deepEqual([...skipped], [['notes', 4]]);
+    assert.deepEqual(body.find((b) => b.table).table.rows[0][0].blocks[0].inlines, [run('Ants'), note(2)]);
+    assert.deepEqual(notes.map((n) => [n.label, ...n.blocks.map((b) => b.inlines)]), [
+      ['1', [run('See '), run('Frisch', 0, { link: 'https://example.com/frisch' }), run('.')], [run('Chapter two.')]],
+      ['*', [run('Mostly.')]],
+      ['2', [run('Some species.')]],
+      ['i', [run('At the back.')]],
+    ]);
+    assert.ok(notes.every((n) => n.blocks.every((b) => !splitNotes([b]).body[0].attrs)));
+    assert.deepEqual([...skipped], []);
   });
 
   test('a format that was changed in a note comes in as a suggestion, also where the text above has none', async () => {
@@ -815,8 +819,8 @@ describe('docx reader', () => {
     ));
     assert.equal(skipped.has('changes'), false);
     const [ants, small, picture] = ir;
-    assert.deepEqual(ants.inlines.map((r) => [r.text, r.marks, Object.keys(r.attrs ?? {})]), [['Ants', 0, []], ['1', BOLD | SUP, ['was-bold']], ['2', BOLD | SUP, []]]);
-    for (const b of [small, picture]) assert.deepEqual([b.attrs, Object.keys(b.sug ?? {})], [{ align: 'center' }, ['was-align']]);
+    assert.deepEqual(ants.inlines.map((r) => [r.text, r.marks, Object.keys(r.attrs ?? {})]), [['Ants', 0, []], [REF, BOLD, ['was-bold', NOTE_KEY]], [REF, BOLD, [NOTE_KEY]]]);
+    for (const b of [small, picture]) assert.deepEqual([b.attrs.align, Object.keys(b.sug ?? {})], ['center', ['was-align']]);
   });
 
   // An equation as Word writes it: a font on every run and control character.

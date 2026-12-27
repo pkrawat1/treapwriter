@@ -5,6 +5,7 @@
 // export.css has for the editor, so a change there belongs here too.
 import { irToHtml, escapeHtml, escapeAttr, WG_MARKER } from '../clipboard-html.js';
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
+import { wordsOf } from '../notes.js';
 
 const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55 Georgia,'Times New Roman',serif;color:#111}
 pre{background:#f4f4f4;padding:.6rem .8rem;overflow:auto;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
@@ -14,6 +15,8 @@ table{border-collapse:collapse;margin:1em 0}td p,th p,td ul,td ol{margin:0}th{ba
 ul[data-type=taskList]{list-style:none;padding-inline-start:1.5em}
 li[data-type=taskItem]::before{content:'\\2610';display:inline-block;width:1.4em;margin-inline-start:-1.4em}
 li[data-checked=true]::before{content:'\\2611'}
+[role=doc-endnotes]{font-size:.86em}[role=doc-endnotes]>hr{width:33%;margin:2em auto .8em 0}[role=doc-endnotes] p{margin:.3em 0}
+a[role=doc-noteref],a[role=doc-backlink]{text-decoration:none}
 nav[data-wg-toc] ul{list-style:none;margin:0;padding-inline-start:1.5em}nav[data-wg-toc]>ul{margin:1em 0;padding:0}
 @page{margin:20mm 18mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:11pt;color:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
@@ -25,7 +28,7 @@ table:has(tr>:nth-child(16)) :is(td,th){padding-inline:2px!important}table:has(t
 export function documentTitle(blocks) {
   for (const b of blocks) {
     if (b.image || !isHeadingKind(b.kind) || b.kind > H1 + 1) continue;
-    const t = b.inlines.map((r) => r.text).join('').replace(/\s+/g, ' ').trim();
+    const t = b.inlines.map((r) => wordsOf(r.text, r.attrs)).join('').replace(/\s+/g, ' ').trim();
     if (t) return t;
   }
   return 'Document';

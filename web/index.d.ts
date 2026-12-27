@@ -357,6 +357,10 @@ export function insertPageBreak(view: DomView): boolean;
 export function insertLine(view: DomView): boolean;
 /** Puts in a list of the document's headings with links to them, which follows the headings by itself. */
 export function insertContents(view: DomView): boolean;
+/** Puts a footnote at the caret, which goes to its text. In a note it goes back to the reference instead. False where none can go, such as in code. */
+export function insertFootnote(view: DomView): boolean;
+/** Goes from the reference beside the caret to its note, or from a note to its reference. False when the caret is at neither. */
+export function followNote(view: DomView): boolean;
 /** Types `text` as the keyboard does: in the format at the caret, over the selection, and as a suggestion while suggesting. */
 export function typeText(view: DomView, text: string): boolean;
 

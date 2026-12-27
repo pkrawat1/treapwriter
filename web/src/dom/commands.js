@@ -5,7 +5,7 @@
 // CKEditor 5 agree on; where they differ the comment says which one won.
 import { withUndoGroup } from '../undo-group.js';
 import {
-  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, TASK, isHeading, isListKind, blockModelOf, ORDERED,
+  SOFT_BREAK, PARAGRAPH, QUOTE, CODE, CELL, TASK, isHeading, isListKind, blockModelOf, ORDERED, TABLE, noteOf,
 } from './model.js';
 import { keepNumbering } from './list-numbers.js';
 import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
@@ -18,6 +18,7 @@ import {
 import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
 import { markWas } from '../format-attrs.js';
 import { addAnchors, anchorKey, anchorsOf } from '../anchors.js';
+import { NOTE_KEY, refsIn } from '../notes.js';
 
 const ALL_MARK_BITS = [MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP];
 const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -81,6 +82,8 @@ function replace(ctx, from, to, text, marks = -1, attrs = undefined) {
 function typingGoesOn(ctx, end, text) {
   if (!text.includes('\n')) ctx.editor.startTypingRun?.(end - text.length, end, ctx.author, ctx.now());
 }
+
+const typedAt = (end, text) => (text.includes('\n') ? undefined : [end - text.length, end]);
 
 // The valued marks for text that goes in at `pos` with a format of its own:
 // what a suggestion changed about the text around it is not about that.
@@ -253,13 +256,38 @@ function planCells(index, a, b, from, to, typing) {
   return { edits: plans.flatMap((p) => p.edits), caret: plans[0].caret };
 }
 
+// Where the text and each note in [from, to) begin and end, as the parts of the
+// range, when its ends are not in the same one.
+export function partsByNote(index, a, b, from, to) {
+  const parts = [];
+  let note;
+  for (const r of index.rowsBetween(a.depth ? index.topBlockSpan(a.idx)[0] : a.idx, b.idx + 1)) {
+    if (r.loose || (r.depth === 0 && !r.leaf && r.kind !== TABLE)) continue;
+    if (r.depth === 0 && (!parts.length || noteOf(r) !== note)) {
+      note = noteOf(r);
+      parts.push([]);
+    }
+    if (r.leaf && r.idx >= a.idx) parts[parts.length - 1].push(r);
+  }
+  return parts.filter((p) => p.length).map((p) => {
+    const [first, last] = [p[0], p[p.length - 1]];
+    return { first, last, from: Math.max(from, first.start), to: Math.min(to, endOf(last)) };
+  });
+}
+
 // The core edits that delete [from, to), in document order, and where the
 // caret goes; null when the plain edit does it.
 function planDelete(index, from, to, typing = false) {
   const a = index.leafAt(from);
   const b = index.leafAt(to);
   if (!a || !b || (a.idx === b.idx && !a.atom) || a.loose || b.loose) return null;
-  const plan = (index.cellOf(a) === index.cellOf(b) ? planBlocks : planCells)(index, a, b, from, to, typing);
+  const planOf = (x, y, s, e) => (index.cellOf(x) === index.cellOf(y) ? planBlocks : planCells)(index, x, y, s, e, typing);
+  let plan;
+  if (noteOf(a) === noteOf(b)) plan = planOf(a, b, from, to);
+  else {
+    const plans = partsByNote(index, a, b, from, to).map((p) => planOf(p.first, p.last, p.from, p.to));
+    plan = { edits: plans.flatMap((p) => p.edits), caret: plans[0].caret };
+  }
   const edits = plan.edits.filter((e) => e.to > e.from);
   const [only] = edits;
   if (edits.length === 1 && only.from === from && only.to === to && !only.restyle && !only.left) return null;
@@ -278,10 +306,10 @@ export function clearRange(ctx, from, to) {
 
 // --- formatting of the next typed text
 
-// A link, a comment or a suggested deletion marks particular text; colours,
-// fonts and marks carry on.
+// A link, a comment, a suggested deletion or the reference of a note marks
+// particular text; colours, fonts and marks carry on.
 function lasting(attrs) {
-  const { link, 'was-link': was, comment, del, ...rest } = attrs ?? {};
+  const { link, 'was-link': was, comment, del, [NOTE_KEY]: note, ...rest } = attrs ?? {};
   return rest;
 }
 
@@ -380,9 +408,10 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
       return insertText(ctx, plan.caret, plan.caret, text, marks, attrs);
     });
     typingGoesOn(ctx, typed.head, text);
-    return { ...caretAt(typed.head), format };
+    return { ...caretAt(typed.head), format, typed: typedAt(typed.head, text) };
   }
-  return { ...caretAt(replace(ctx, from, to, text, marks, attrs)), format };
+  const head = replace(ctx, from, to, text, marks, attrs);
+  return { ...caretAt(head), format, typed: from < to ? typedAt(head, text) : undefined };
 }
 
 // Puts in what the browser's spell check makes of the word at [from, to). It is
@@ -447,7 +476,7 @@ export function deleteBackward(ctx, pos, hint = null) {
   if (leaf.loose) return null;
   const prev = index.prevLeaf(leaf);
   const cell = index.cellOf(leaf);
-  const sameContainer = prev && index.cellOf(prev) === cell;
+  const sameContainer = prev && index.together(prev, leaf);
   // The caret stays at the same text, so whatever was armed there still is.
   const format = nextFormat(ctx, null, true);
   // An indent goes first, one level at a time, on list items and paragraphs
@@ -464,6 +493,7 @@ export function deleteBackward(ctx, pos, hint = null) {
     setLeafKind(ctx.tracked ?? ctx, leaf, PARAGRAPH);
     return { ...caretAt(pos), format };
   }
+  if (noteOf(leaf) && !sameContainer) return backOutOfNote(ctx, leaf);
   if (!prev) return null;
   if (!sameContainer) {
     // Never merge across a table edge. An empty paragraph after a table
@@ -471,7 +501,7 @@ export function deleteBackward(ctx, pos, hint = null) {
     // that is the only place for a caret between this table and another, or
     // the end of the document.
     const next = cell === -1 && leaf.len === 0 ? index.nextLeaf(leaf) : null;
-    if (next && index.cellOf(next) === -1) {
+    if (noteOf(prev) ? leaf.len === 0 : next && index.cellOf(next) === -1) {
       const [a, b] = blockRange(index, leaf);
       replace(ctx, a, b, '');
       return caretAt(endOf(prev));
@@ -498,6 +528,32 @@ export function deleteBackward(ctx, pos, hint = null) {
   return { ...caretAt(endOf(prev)), format: nextFormat(ctx, null) };
 }
 
+// Backspace at the start of a note. An empty one goes with its reference, and
+// the caret goes back to where that was, as in Google Docs.
+export function backOutOfNote(ctx, leaf) {
+  const { index, editor } = ctx;
+  const id = noteOf(leaf);
+  const next = index.nextLeaf(leaf);
+  const stay = { ...caretAt(leaf.start), selectOnly: true };
+  if (leaf.len || (next && noteOf(next) === id)) return stay;
+  const refs = [];
+  for (const r of index.rowsBetween(0, editor.blockCount())) {
+    if (!r.leaf || r.atom || noteOf(r)) continue;
+    for (const ref of refsIn(r.text, r.spans)) if (ref.id === id) refs.push(r.start + ref.at);
+  }
+  if (refs.length) {
+    return withUndoGroup(editor, () => {
+      for (const at of refs.slice(1).reverse()) deleteRange(ctx, at, at + 1);
+      return deleteRange(ctx, refs[0], refs[0] + 1);
+    });
+  }
+  const prev = index.prevLeaf(leaf);
+  if (!prev) return stay;
+  const [a, b] = blockRange(index, leaf);
+  replace(ctx, a, b, '');
+  return caretAt(endOf(prev));
+}
+
 export function deleteForward(ctx, pos, hint = null) {
   if (ctx.suggest) return suggestDeleteForward(ctx, pos, hint);
   const { index } = ctx;
@@ -515,7 +571,8 @@ export function deleteForward(ctx, pos, hint = null) {
   const next = index.nextLeaf(leaf);
   if (!next) return null;
   const cell = index.cellOf(leaf);
-  const sameContainer = index.cellOf(next) === cell;
+  const sameContainer = index.together(leaf, next);
+  if (noteOf(leaf) !== noteOf(next)) return null;
   if (sameContainer && leaf.len === 0) {
     withUndoGroup(ctx.editor, () => applyEdits(ctx, [settling(dropUpTo(index, leaf, next), leaf, next, leaf.start, next.start)]));
     return { ...caretAt(leaf.start), format: nextFormat(ctx, null, true) };
@@ -840,8 +897,9 @@ export function toggleMarkRange(ctx, from, to, bit) {
 // nested inside it (the core nests a table inserted mid-paragraph), with an
 // empty paragraph after it so there is always somewhere to type below.
 export function insertTableAt(ctx, pos, rows, cols) {
-  if (ctx.suggest) return suggestInsertTable(ctx, pos, rows, cols);
   const { editor, index } = ctx;
+  if (noteOf(index.leafAt(pos))) return ctx.refuse?.('note.noTable') ?? null;
+  if (ctx.suggest) return suggestInsertTable(ctx, pos, rows, cols);
   return withUndoGroup(editor, () => {
     let leaf = index.leafAt(pos);
     // Inside a table: go after that table's last leaf.
@@ -1015,6 +1073,6 @@ export function rangeToIR(index, from, to) {
 }
 
 // What suggest.js builds the suggested forms of the commands above from.
-export const internals = { replace, typingGoesOn, keepsLower, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat };
+export const internals = { replace, typingGoesOn, keepsLower, expandAtoms, dropUpTo, applyEdits, replacedFormat, caretFormat, nextFormat, typedAt };
 
 export { blockModelOf };

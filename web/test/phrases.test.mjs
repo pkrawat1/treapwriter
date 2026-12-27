@@ -93,7 +93,7 @@ test('no English is left in the UI files', () => {
 });
 
 test('every phrase the UI names exists, and every phrase is named', () => {
-  const files = [...readdirSync(new URL('../src/dom', import.meta.url)).map((f) => `dom/${f}`), 'export/index.js', 'export/print.js', 'index.js'];
+  const files = [...readdirSync(new URL('../src/dom', import.meta.url)).map((f) => `dom/${f}`), 'export/index.js', 'export/print.js', 'index.js', 'clipboard-html.js'];
   const code = files.filter((f) => f.endsWith('.js') && f !== 'dom/phrases.js').map(source).join('\n');
   const groups = [...new Set(Object.keys(PHRASES).map((k) => k.split('.')[0]))].join('|');
   const used = new Set([...code.matchAll(new RegExp(`'((?:${groups})\\.[A-Za-z]+)'`, 'g'))].map((m) => m[1]));

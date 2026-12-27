@@ -18,6 +18,7 @@ import { attachSuggestions } from './suggest-ui.js';
 import { LinkUi } from './link-ui.js';
 import { imageUi } from './image-ui.js';
 import { dragMove } from './drag-move.js';
+import { noteUi } from './note-ui.js';
 import { TableToolbar } from './table-ui.js';
 import { FindBar } from './find.js';
 import { addHook } from './view-hooks.js';
@@ -186,6 +187,7 @@ function mountView(client, extra = {}) {
   client.fmt.attach(view);
   view.use(imageUi({ host: client.ui.page, toolbar: client.fmt }));
   view.use(dragMove());
+  view.use(noteUi({ host: client.ui.page }));
   view.use(copyFormatButton);
   if (!client.comments) {
     client.comments = new Comments({ user: { id: client.userId ?? client.id, name: client.name } });

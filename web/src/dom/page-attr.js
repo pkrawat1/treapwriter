@@ -1,6 +1,8 @@
 // The `page` and `section` attributes in a document: what a Word file had
 // around its text, which export/docx-page.js reads and writes.
 
+import { noteId } from '../notes.js';
+
 // The blocks next to each other at the top level, by their index.
 function topBlocks(editor) {
   const out = [];
@@ -25,7 +27,12 @@ export function setPage({ editor, author, now }, page, blocks) {
 // `blocks` starts, on them.
 export function getPage(editor, blocks) {
   const page = editor.page() ?? null;
-  if (page) topBlocks(editor).forEach(({ attrs }, i) => attrs.section && blocks[i] && (blocks[i].section = Number(attrs.section)));
+  if (page) {
+    // The notes are at the end of `blocks`, wherever they are in the document.
+    const ids = new Set(blocks.map((b) => noteId(b.attrs)).filter(Boolean));
+    const body = blocks.filter((b) => !noteId(b.attrs));
+    topBlocks(editor).filter(({ attrs }) => !ids.has(noteId(attrs))).forEach(({ attrs }, i) => attrs.section && body[i] && (body[i].section = Number(attrs.section)));
+  }
   return page;
 }
 
