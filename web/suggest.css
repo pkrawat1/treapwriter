@@ -29,9 +29,12 @@
   border-bottom: 2px dotted var(--wg-sug-color, #188038);
 }
 
-.wg-dom [data-sug].wg-sug-active:not(tr, td),
-.wg-dom .wg-sug-active::before {
-  background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+/* The one the caret is in, which paper has not. */
+@media screen {
+  .wg-dom [data-sug].wg-sug-active:not(tr, td),
+  .wg-dom .wg-sug-active::before {
+    background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+  }
 }
 
 /* Of a paragraph that is split off or merged only the mark changes: its text
@@ -135,9 +138,11 @@
   opacity: 0.55;
 }
 
-.wg-dom td.wg-sug-active,
-.wg-dom tr.wg-sug-active > td {
-  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 32%, transparent);
+@media screen {
+  .wg-dom td.wg-sug-active,
+  .wg-dom tr.wg-sug-active > td {
+    --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 32%, transparent);
+  }
 }
 
 .wg-mode {
@@ -299,6 +304,12 @@
 
   .wg-dom .wg-sug-block:not(table)::after {
     background: #000;
+  }
+
+  /* A browser cuts off what is drawn past the edge of the text's own box, and
+     the bars are beside it. */
+  .wg-page > .wg-dom:has(.wg-sug-block) {
+    padding-inline: 14px 4px;
   }
 
   .wg-dom .wg-sug-split:not([data-kind='14'])::before,
