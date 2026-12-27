@@ -110,6 +110,7 @@ export const PHRASES = {
   'image.urlLabel': 'Image address',
   'image.alt': 'Alt text',
   'image.altLabel': 'Alternative text',
+  'image.noAlt': 'Image without a description',
   'image.apply': 'Insert',
   'image.width': 'Width',
   'image.percent': '{0}%',
@@ -123,6 +124,8 @@ export const PHRASES = {
   'image.inPaste': 'Images in the pasted text ({0})',
   'image.gone': 'The image you were describing is gone.',
   'image.uploadFailed': '{0} could not be uploaded.',
+
+  'math.label': 'Formula: {0}',
 
   'table.label': 'Table',
   'table.rowAbove': 'Insert row above',

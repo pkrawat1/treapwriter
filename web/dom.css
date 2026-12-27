@@ -700,6 +700,7 @@
 
 .wg-table-menu button[aria-checked='true']::after {
   content: ' \2713';
+  content: ' \2713' / '';
 }
 
 .wg-col-handle {
@@ -849,6 +850,9 @@
 .wg-dom :not(pre) + pre[data-lang]::after,
 .wg-dom pre[data-lang]:first-child::after {
   content: attr(data-lang);
+  /* Not read out as part of the code. A browser that does not know this keeps
+     the line above. */
+  content: attr(data-lang) / '';
   position: absolute;
   top: 4px;
   right: 8px;
