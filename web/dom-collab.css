@@ -190,3 +190,10 @@
 .wg-remote.flagged .wg-remote-flag {
   opacity: 1;
 }
+
+@media (pointer: coarse) {
+  .collab-client-header button,
+  .collab-people button {
+    min-height: 40px;
+  }
+}

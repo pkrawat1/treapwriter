@@ -312,3 +312,18 @@
     opacity: 1;
   }
 }
+
+@media (pointer: coarse) {
+  .wg-mode-select,
+  .wg-sug-menu-btn {
+    height: 40px;
+  }
+
+  .wg-sug-menu-btn {
+    min-width: 40px;
+  }
+
+  .wg-sug-actions button {
+    min-height: 40px;
+  }
+}

@@ -1391,3 +1391,63 @@
     display: none;
   }
 }
+
+/* --- a finger --------------------------------------------------------------- */
+
+/* Room for a finger on each control. Only where that is what the user mostly has,
+   as a mouse is better served by more of the page. */
+@media (pointer: coarse) {
+  .wg-toolbar button,
+  .wg-toolbar select,
+  .wg-fmt-toolbar button,
+  .wg-fmt-toolbar select,
+  .wg-table-toolbar button,
+  .wg-table-menu button,
+  .wg-table-menu input,
+  .wg-popup-menu button,
+  .wg-link-pop :is(button, input, a),
+  .wg-image-pop :is(button, input) {
+    min-height: 40px;
+  }
+
+  .wg-link-open {
+    align-content: center;
+  }
+
+  .wg-tb-palette {
+    grid-template-columns: repeat(6, 40px);
+  }
+
+  .wg-fmt-toolbar .wg-tb-palette .wg-swatch:not(.wg-swatch-none) {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* The margin that holds the table bar grows with it. */
+  .wg-dom table.wg-table {
+    margin-top: 54px;
+  }
+
+  .wg-table-toolbar button {
+    min-width: 40px;
+    padding: 2px 9px;
+  }
+
+  .wg-image-widths {
+    flex-wrap: wrap;
+  }
+
+  /* Not down over the controls below the picture. */
+  .wg-image-handle::after {
+    content: '';
+    position: absolute;
+    inset: -28px -16px -6px;
+  }
+}
+
+/* Any narrower and none of the buttons would fit beside Undo and Redo. */
+@media (pointer: coarse) and (min-width: 351px) {
+  .wg-fmt-toolbar button {
+    min-width: 36px;
+  }
+}

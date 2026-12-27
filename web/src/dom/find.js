@@ -44,6 +44,7 @@ const STYLE = `
 .wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
 .wg-find-rect{position:absolute;background:var(--wg-find-rect, rgba(255,200,0,.5));border-radius:2px;mix-blend-mode:var(--wg-find-blend, multiply)}
 .wg-find-rect.current{background:var(--wg-find-rect-current, rgba(255,130,0,.65))}
+@media (pointer:coarse){.wg-find :is(input,button){min-height:40px}.wg-find button:not(.wg-find-toggle){min-width:40px}.wg-find .wg-find-toggle{min-width:32px}.wg-find-replace-row{padding-left:0}}
 `;
 
 const HIGHLIGHTS = {
