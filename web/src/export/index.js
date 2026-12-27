@@ -15,6 +15,7 @@ import { fileAuthorName } from '../dom/file-authors.js';
 import { wordPages } from './docx-setup.js';
 import { dateNow, PrintPrep, rulesFor } from './print.js';
 import { setupOf } from '../page-setup.js';
+import { versionsOf } from '../dom/versions-ui.js';
 import { openPageSetup } from '../dom/page-setup-ui.js';
 import { popupMenu } from '../dom/popup-menu.js';
 import { Toast } from '../dom/toast.js';
@@ -82,7 +83,8 @@ function languageAt(el) {
 }
 
 export function attachExport(getView, button, fileInput, { authors = null } = {}) {
-  const view = () => getView();
+  // An earlier version that is looked at is what gets saved and printed.
+  const view = () => versionsOf(getView())?.shown ?? getView();
   const authorName = (id) => (authors && !isImported(id) ? authors.name(id) : fileAuthorName(view().editor, id));
   const authorId = (name) => (authorName(view().authorId()) === name ? view().authorId() : null);
   // Who a comment is by. Someone who gave no name is "You" here, which in a
@@ -214,6 +216,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     item('export.insert', () => pick(false), editable),
     null,
     { ...item('page.menu', () => {}, editable), run: () => openPageSetup(view()) },
+    { label: t('versions.menu'), run: () => versionsOf(getView()).open({ focus: true }), shown: () => Boolean(versionsOf(getView())) },
     item('export.print', () => api.print()),
   ], { label: t('export.label'), className: 'wg-file-menu', done: () => view().focus() });
   let replaceNext = true;
@@ -228,7 +231,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     if (file) api.importFile(file, { replace: replaceNext }).catch(failed);
   }, { signal });
 
-  const printPrep = new PrintPrep(getView, { notify: (message) => notify(message, 20000) });
+  const printPrep = new PrintPrep(view, { notify: (message) => notify(message, 20000) });
   api.printPrep = printPrep;
   api.destroy = () => {
     abort.abort();

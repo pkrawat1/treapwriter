@@ -24,6 +24,7 @@ import { addCaseItem } from './dom/change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
 import { OutlinePanel } from './dom/outline.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
+import { Versions } from './dom/versions-ui.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
 import { markdownInputRules } from './plugins/markdown-input-rules.js';
@@ -44,6 +45,7 @@ export { copyFormat, applyFormat } from './dom/copy-format.js';
 export { insertText } from './dom/commands.js';
 export { codeHighlight } from './dom/code-highlight.js';
 export { CommentStore } from './dom/comments-core.js';
+export { MemoryVersions } from './versions.js';
 export { documentIR, importIR } from './export/doc-io.js';
 export { attachExport } from './export/index.js';
 export { parseClipboardHtml as htmlToIR } from './clipboard-parse.js';
@@ -102,7 +104,7 @@ function toSnapshot(WgEditor, doc, { atoms, author }) {
 
 export async function createEditor({
   parent, doc, editor, backend, author = 1, readOnly = false, mode, label, plugins = [], atoms, phrases, keymap,
-  toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, outline = true, inputRules = true, print = true, notify = null,
+  toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, outline = true, versions = null, inputRules = true, print = true, notify = null,
   onChange, onTransaction, onSelectionChange, onFocus, onBlur,
 } = {}) {
   if (!parent?.ownerDocument) throw new TypeError('wordgard: createEditor needs a `parent` element');
@@ -145,7 +147,9 @@ export async function createEditor({
   let bar = null;
   if (toolbar === true || toolbar?.nodeType === 1) bar = buildToolbar(toolbar === true ? box : toolbar, el, cleanups);
   else if (toolbar) bar = toolbar;
-  const scroller = el('div', 'wg-scroller', box);
+  // What an earlier version is shown in, over the text.
+  const stage = versions ? el('div', 'wg-stage', box) : box;
+  const scroller = el('div', 'wg-scroller', stage);
   const sheet = el('div', 'wg-page', scroller);
   const root = el('div', '', sheet);
   root.setAttribute('aria-label', label ?? t('editor.label'));
@@ -154,7 +158,7 @@ export async function createEditor({
   root.style.whiteSpace = 'pre-wrap';
   parent.append(box);
 
-  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null, outline: null };
+  const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null, outline: null, versions: null };
   try {
     const view = new DomView(root, editor, {
       authorId, readOnly, mode, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
@@ -174,6 +178,12 @@ export async function createEditor({
     if (outline) {
       ui.outline = keep(new OutlinePanel(scroller));
       ui.outline.attach(view);
+    }
+    if (versions) {
+      const parts = (v) => {
+        for (const part of [ui.outline, ui.find, ui.wordCount]) part?.attach(v);
+      };
+      ui.versions = keep(new Versions({ stage, atoms, parts, authors: suggestions?.authors, ...(versions === true ? {} : versions) }));
     }
     if (bar) {
       ui.toolbar = keep(new FormatToolbar(bar.host, { linkUi: ui.linkUi, undo: bar.undo, redo: bar.redo }));
@@ -202,8 +212,10 @@ export async function createEditor({
       ui.wordCount = keep(new WordCount(wordCount === true ? el('span', '', el('div', 'wg-statusbar', box)) : wordCount));
       ui.wordCount.attach(view);
     }
+    // After the comments, to have them still when the view goes.
+    ui.versions?.attach(view);
     if (bar?.wire) bar.wire(view, ui);
-    if (print) keep(new PrintPrep(() => view, { notify: notify ?? ((message) => toast.show(message, 20000)) }));
+    if (print) keep(new PrintPrep(() => ui.versions?.shown ?? view, { notify: notify ?? ((message) => toast.show(message, 20000)) }));
 
     const refresh = () => {
       ui.toolbar?.update();
@@ -285,6 +297,8 @@ function handle(view, ui, convert, destroy, alone) {
     // editing another document.
     if (editor.collabVersion() > 0) throw new Error('wordgard: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
     const snapshot = toSnapshot(editor.constructor, doc, convert);
+    ui.versions?.leave({ focus: false });
+    ui.versions?.before('file');
     view.applyUntracked((e) => e.fromJSON(snapshot), 'load');
     if (alone) editor.setAlone?.(true);
     ui.scroller.scrollTop = 0;

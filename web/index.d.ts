@@ -265,6 +265,16 @@ export interface EditorOptions {
   wordCount?: boolean | HTMLElement;
   /** The list of headings beside the page, which the toolbar's insert menu opens too. On by default, and closed until `ui.outline.open()`. */
   outline?: boolean;
+  /**
+   * Keeps earlier versions of the document in `store`, and adds the panel to look at them to the toolbar's insert menu.
+   * Without it there are none. True keeps them for as long as the page is open.
+   */
+  versions?: boolean | {
+    store?: VersionStore;
+    authors?: { name(id: number): string | null; color?(id: number): string | null };
+    /** Milliseconds without an edit after which a version is made (60000), and after how long of editing any short pause will do (600000). */
+    times?: { pause?: number; stretch?: number };
+  };
   /** Markdown shortcuts and typographic replacements while typing. */
   inputRules?: boolean;
   /** Shows a message to the user, such as an image that is too big. Without it the editor shows its own. */
@@ -308,6 +318,7 @@ export interface EditorUi {
   symbols: { recent: string[]; readonly isOpen: boolean; open(): boolean; close(): void };
   /** The list of headings. With `focus`, opening it moves the keyboard there. */
   outline: { readonly isOpen: boolean; open(options?: { focus?: boolean }): void; close(): void; toggle(options?: { focus?: boolean }): void } | null;
+  versions: VersionHistory | null;
   table: object;
   find: { open(options?: { replace?: boolean }): void; close(): void; readonly isOpen: boolean } | null;
   comments: { store: CommentStore; beginComment(): boolean; bindButton(button: HTMLButtonElement): HTMLButtonElement } | null;
@@ -440,6 +451,57 @@ export class CommentStore {
 // --- the clipboard form
 
 /** The form HTML, Markdown, .docx and the clipboard go through. */
+export interface VersionInfo {
+  id: string | number;
+  /** Milliseconds since 1970, or what Date takes. */
+  time: number | string;
+  name?: string;
+  /** What it was made for: a pause, a name, a file that was opened or going back to an earlier version. */
+  kind?: 'auto' | 'named' | 'file' | 'restore';
+  /** Who changed the document since the version before, as far as this page knows. */
+  people?: { id: number; name: string }[];
+  /** The same for two versions with the same document. */
+  hash?: string;
+}
+
+/**
+ * Where versions are kept. Any call may be slow or fail. `content` is JSON text with the whole document and its
+ * comment threads. Of several people who save at once, a store can keep one: `save` may return the id of its
+ * newest version if that has the same hash and the new one has no name.
+ */
+export interface VersionStore {
+  list(): Promise<VersionInfo[]> | VersionInfo[];
+  load(id: string | number): Promise<string | object> | string | object;
+  save(version: Omit<VersionInfo, 'id'> & { time: number; content: string }): Promise<string | number> | string | number;
+  rename(id: string | number, name: string): Promise<unknown> | unknown;
+}
+
+/** Keeps versions in memory: at most `max`, and `units` UTF-16 units of content. */
+export class MemoryVersions implements VersionStore {
+  constructor(options?: { max?: number; units?: number });
+  list(): Promise<VersionInfo[]>;
+  load(id: string | number): Promise<string>;
+  save(version: Omit<VersionInfo, 'id'> & { time: number; content: string }): Promise<string>;
+  rename(id: string | number, name: string): Promise<void>;
+}
+
+export interface VersionHistory {
+  readonly isOpen: boolean;
+  open(options?: { focus?: boolean }): void;
+  close(): void;
+  toggle(options?: { focus?: boolean }): void;
+  /** Makes a version of the document as it is now. */
+  save(name?: string): Promise<string | number>;
+  /** Shows an earlier version, read-only, in the place of the text. Resolves to whether it could. */
+  show(id: string | number): Promise<boolean>;
+  /** Back to the document. */
+  leave(): void;
+  /** The view of the version that is shown. */
+  readonly shown: DomView | null;
+  /** For when another document goes into the same editor, as with setJSON. */
+  setStore(store: VersionStore): void;
+}
+
 export interface IRBlock {
   /** As in `Block.kind`. Undefined takes the kind of the block it lands in. */
   kind?: number;

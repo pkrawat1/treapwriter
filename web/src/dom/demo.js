@@ -36,6 +36,7 @@ async function main() {
       comments: { user: { id: 'alice', name: 'Alice' } },
       suggestions: { modeHost: $('mode-host') },
       wordCount: $('wordcount'),
+      versions: params.has('versionPause') ? { times: { pause: Number(params.get('versionPause')), breath: 50, first: 50 } } : true,
       // The File menu below prepares the page for print.
       print: false,
       notify: (message) => files.notify(message),

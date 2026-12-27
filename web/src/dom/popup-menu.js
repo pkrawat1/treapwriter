@@ -4,8 +4,8 @@
 import { keepPlaced, placeBy, putOver } from './place.js';
 import { activeBy, targetBy } from './tree.js';
 
-// `items` are { label, run, enabled } or null for a line between them, where
-// `enabled()` is asked each time the menu opens. `done()` runs after a choice
+// `items` are { label, run, enabled, shown } or null for a line between them,
+// where `enabled()` and `shown()` are asked each time the menu opens. `done()` runs after a choice
 // or Escape, to put the focus back. Returns { el, close(), destroy() }.
 export function popupMenu(button, items, { label, className = '', done = () => {} }) {
   const doc = button.ownerDocument;
@@ -40,9 +40,12 @@ export function popupMenu(button, items, { label, className = '', done = () => {
   }
   putOver(menu, button);
 
-  const enabled = () => entries.map(([b]) => b).filter((b) => !b.disabled);
+  const enabled = () => entries.map(([b]) => b).filter((b) => !b.disabled && !b.hidden);
   function open() {
-    for (const [b, item] of entries) b.disabled = item.enabled ? !item.enabled() : false;
+    for (const [b, item] of entries) {
+      b.hidden = item.shown ? !item.shown() : false;
+      b.disabled = item.enabled ? !item.enabled() : false;
+    }
     putOver(menu, button);
     menu.hidden = false;
     // A narrow window puts the button itself away and presses it from another

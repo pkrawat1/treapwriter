@@ -127,6 +127,8 @@ export class DomView {
     this._telling = false;
     this._destroyed = false;
     this._readOnly = Boolean(opts.readOnly) || opts.mode === 'view';
+    this._locked = this._readOnly;
+    this._covered = false;
     this._suggesting = opts.mode === 'suggest';
     this._entries = [];
     this._plugins = [];
@@ -244,13 +246,35 @@ export class DomView {
   // document. Selecting, copying, finding, following links and applying
   // peers' edits go on. A composition in progress is committed first.
   setReadOnly(on) {
-    on = Boolean(on);
-    if (this._destroyed || on === this._readOnly) return;
+    if (this._destroyed) return;
+    this._locked = Boolean(on);
+    this._lock(this._locked || this._covered, true);
+  }
+
+  // Whether setReadOnly or setMode locked it, whatever covers it now.
+  get locked() {
+    return this._locked;
+  }
+
+  get covered() {
+    return this._covered;
+  }
+
+  // Read-only for as long as something else is shown in its place, such as an
+  // earlier version. What the host sets meanwhile holds afterwards.
+  setCovered(on) {
+    if (this._destroyed) return;
+    this._covered = Boolean(on);
+    this._lock(this._locked || this._covered, false);
+  }
+
+  _lock(on, say) {
+    if (on === this._readOnly) return;
     this._flushComposition();
     this._syncSelFromDom();
     this._readOnly = on;
     this.stickyMarks = null;
-    this.announce(t(on ? 'editor.locked' : 'editor.unlocked'), { key: 'mode' });
+    if (say) this.announce(t(on ? 'editor.locked' : 'editor.unlocked'), { key: 'mode' });
     // The page can have lost its selection while no caret was needed. Asked
     // before the text is editable again, since Firefox then puts a caret of
     // its own at the start.
@@ -281,7 +305,13 @@ export class DomView {
   // suggest mode is committed before that mode ends. Plugins hear of every
   // change through modeChanged(view, mode).
   setMode(mode) {
-    if (this._destroyed || !['edit', 'suggest', 'view'].includes(mode) || mode === this.mode) return;
+    if (this._destroyed || !['edit', 'suggest', 'view'].includes(mode)) return;
+    if (this._covered) {
+      this._locked = mode === 'view';
+      if (!this._locked) this._suggesting = mode === 'suggest';
+      return;
+    }
+    if (mode === this.mode) return;
     if (mode === 'view') {
       this.setReadOnly(true);
       return;

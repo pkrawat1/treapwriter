@@ -1,7 +1,7 @@
 // Never run: types.test.mjs compiles it to check index.d.ts from a host's side.
 import {
   createEditor, codeHighlight, insertText, loadCore, setPhrases, htmlToIR, irToHtml, documentIR, importIR,
-  type AtomType, type Editor, type IRBlock, type Plugin, type Snapshot, type Transaction,
+  type AtomType, type Editor, type IRBlock, type Plugin, type Snapshot, type Transaction, type VersionStore,
 } from '../index.js';
 
 // wasm-bindgen's classes name this symbol, which TypeScript knows from 5.2.
@@ -19,6 +19,13 @@ const embed: AtomType<{ url: string }> = {
     el.title = atom.type;
     return el;
   },
+};
+
+const store: VersionStore = {
+  list: () => [{ id: 1, time: Date.now(), name: 'First', kind: 'named', people: [{ id: 3, name: 'Ann' }], hash: 'x' }],
+  load: async () => '{}',
+  save: async ({ content, time }) => content.length + time,
+  rename: () => {},
 };
 
 const mentions: Plugin = {
@@ -41,6 +48,7 @@ export async function start(parent: HTMLElement, saved: Snapshot): Promise<Edito
     atoms: { embed },
     keymap: { 'Mod-s': () => true },
     comments: { user: { id: 'u1', name: 'Ann' } },
+    versions: { store, times: { pause: 30000 } },
     onTransaction(tr: Transaction) {
       if (tr.remote || tr.changes === null) return;
       const inserted: number = tr.changes.reduce((n, c) => n + c.insLen - c.delLen, 0);
@@ -62,6 +70,7 @@ export async function start(parent: HTMLElement, saved: Snapshot): Promise<Edito
   const { WgServer } = await loadCore();
   console.log(new WgServer());
   ed.ui.find?.open({ replace: true });
+  if (await ed.ui.versions?.show(1)) ed.ui.versions?.leave();
 
   // @ts-expect-error an event that does not exist
   ed.on('save', () => {});

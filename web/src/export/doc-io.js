@@ -208,6 +208,7 @@ export function importIR(view, ir, { replace = false, page = null, names = {} } 
     if (done) view.setCaret(textBounds(view.index).from);
     return Boolean(done);
   }
+  if (replace) view._plugins?.find((p) => p.versions)?.versions.before('file');
   return view.command((ctx, from, to) => withUndoGroup(ctx.editor, () => {
     let at = from;
     if (replace) ctx.dropPage?.();

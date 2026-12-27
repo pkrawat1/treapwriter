@@ -8,6 +8,7 @@
 //   ?author=<n>     first author id in ws mode (default: random per tab)
 //   ?latency=<ms>   initial Hub latency (default 200)
 //   ?flagMs, ?idleMs  when a peer's name flag and caret hide
+//   ?versionPause=<ms>  how long after an edit a version is made
 //   ?backend=mock   the JS mock instead of the wasm core (Hub mode)
 import { DomView } from './dom-view.js';
 import { routeRemote } from './collab.js';
@@ -37,6 +38,8 @@ import { addCaseItem } from './change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './copy-format.js';
 import { addParagraphItems, paragraphKeymap } from './paragraph-format.js';
 import { typographyRules } from '../plugins/typography-rules.js';
+import { Versions } from './versions-ui.js';
+import { MemoryVersions } from '../versions.js';
 import { MARK_BOLD } from '../canvas/layout.js';
 
 const params = new URLSearchParams(location.search);
@@ -46,7 +49,10 @@ const clientCount = Math.max(1, Math.min(3, Number(params.get('clients')) || 2))
 const initialLatency = Math.max(0, Number(params.get('latency') ?? 200) || 0);
 const flagMs = Number(params.get('flagMs')) || 3000;
 const idleMs = Number(params.get('idleMs')) || 60000;
+const versionPause = Number(params.get('versionPause')) || undefined;
 const PRESENCE_THROTTLE_MS = 40;
+// The people on this page share it, as they would one that their host keeps.
+const versionStore = new MemoryVersions();
 const NAMES = ['Alice', 'Bob', 'Carol'];
 const SEED = [
   'Collaborating in the DOM view',
@@ -103,7 +109,7 @@ function column(id, name, color, { latency }) {
       <span class="client-status"></span>
     </header>
     <div class="wg-toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
-    <div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div>`;
+    <div class="wg-stage"><div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div></div>`;
   const chip = section.querySelector('.author-chip');
   chip.textContent = name;
   // Opaque, so that a dark header does not dim it behind its dark text.
@@ -122,6 +128,7 @@ function column(id, name, color, { latency }) {
     section,
     editorEl,
     page: section.querySelector('.wg-page'),
+    stage: section.querySelector('.wg-stage'),
     scroller: section.querySelector('.wg-scroller'),
     latency: section.querySelector('input[type=range]'),
     latencyVal: section.querySelector('.latency-val'),
@@ -177,6 +184,15 @@ function mountView(client, extra = {}) {
     addParagraphItems(client.fmt, client.typography);
     client.symbols = new SymbolPicker(client.ui.page);
     client.outline = new OutlinePanel(client.ui.scroller);
+    client.versions = new Versions({
+      stage: client.ui.stage,
+      store: versionStore,
+      ...(versionPause && { times: { pause: versionPause, turn: versionPause, breath: Math.min(versionPause, 500) } }),
+      parts: (v) => {
+        client.outline.attach(v);
+        client.find.attach(v);
+      },
+    });
     addBreakItems(client.fmt, client);
     addCopyFormatItem(client.fmt);
     addCaseItem(client.fmt);
@@ -211,6 +227,7 @@ function mountView(client, extra = {}) {
     client.find = new FindBar({ container: section, scope: section });
   }
   client.find.attach(view);
+  client.versions.attach(view);
   client.cursors = new RemoteCursors(view, { host: client.ui.page, flagMs, idleMs });
 }
 
@@ -428,7 +445,7 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
       },
     });
     clients.set(id, client);
-    new PrintPrep(() => client.view);
+    new PrintPrep(() => client.versions.shown ?? client.view);
   }
 
   api.start = async () => {
@@ -486,7 +503,7 @@ function setupWs({ WgEditor, clients, api }) {
     const putCommentsBack = (copy) => restoreComments(copy, client.comments.store, (op) => client.transport.sendComment(op));
     client.copies = new KeptCopies({
       host: client.ui.section,
-      before: client.ui.scroller,
+      before: client.ui.stage,
       fileName: `${docId}-copy.json`,
       restore: (copy) => {
         const start = { anchor: 1, head: 1 };
@@ -556,7 +573,7 @@ function setupWs({ WgEditor, clients, api }) {
       api.status?.();
     };
     clients.set(id, client);
-    new PrintPrep(() => client.view);
+    new PrintPrep(() => client.versions.shown ?? client.view);
   }
 
   guardUnload(() => [...clients.values()].some((c) => c.view?.uploading > 0 || c.transport.hasUnsent() || c.copies.hasUnsaved()));
