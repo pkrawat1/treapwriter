@@ -12,7 +12,7 @@ import { findFreshTable, emptyCellInsertPos } from '../plugins/table-ops.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 import { MARK_STRIKE, MARK_SUB, MARK_SUP, MAX_INDENT, indentOf, attrsKey, uniformAttr } from './format.js';
 import {
-  suggestInsertText, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
+  suggestInsertText, suggestMakeWay, suggestDeleteRange, suggestDeleteBackward, suggestDeleteForward, suggestSplitBlock, suggestSoftBreak,
   suggestPasteBlocks, suggestInsertTable, suggestParagraphBeside, blockSuggestions, joinedSugs, setBlockSugs, mint,
 } from './suggest.js';
 import { carryRecords, formatting, setBlockFormat, setMark, withoutStale } from './format-changes.js';
@@ -379,6 +379,24 @@ export function insertText(ctx, from, to, text, marks = -1, attrs = undefined) {
     return { ...caretAt(typed.head), format };
   }
   return { ...caretAt(replace(ctx, from, to, text, marks, attrs)), format };
+}
+
+// Puts in what the browser's spell check makes of the word at [from, to). It is
+// still the word that was commented on, so unlike text typed over all of a
+// comment's it keeps that.
+export function correctText(ctx, from, to, text) {
+  const leaf = ctx.index.leafAt(from);
+  const format = leaf && text && to <= endOf(leaf) ? replacedFormat(ctx.index, from, to) : null;
+  if (!format) return insertText(ctx, from, to, text);
+  const [a, b] = [from - leaf.start, to - leaf.start];
+  const { comment } = charFormat(leaf, a).attrs;
+  if (comment && uniformAttr(leaf.text, leaf.spans, a, b, 'comment')) format.attrs.comment = comment;
+  return insertText(ctx, from, to, text, format.marks, format.attrs);
+}
+
+// Takes [from, to) away for text the browser is about to compose at the caret.
+export function makeWay(ctx, from, to) {
+  return ctx.suggest ? suggestMakeWay(ctx, from, to) : deleteRange(ctx, from, to);
 }
 
 export function deleteRange(ctx, from, to) {

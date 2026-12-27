@@ -41,7 +41,8 @@ export function blockDirection(r, index = null) {
     const own = at.attrs.dir ?? (at.kind === CODE ? 'ltr' : ownDirection(at.text));
     if (own) return own;
   }
-  return 'ltr';
+  // Above the first line of a cell there is only its table.
+  return (cell !== -1 && index.editor.tableAt?.(r.start)?.attrs?.dir) || 'ltr';
 }
 
 // How many empty lines in a row are looked through for the one above them.

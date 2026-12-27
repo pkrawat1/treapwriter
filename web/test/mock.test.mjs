@@ -1124,6 +1124,21 @@ describe('undo coalescing and limit (core parity)', () => {
     }
   });
 
+  test('text put where a group took a selection away joins its undo entry when told so', () => {
+    for (const told of [false, true]) {
+      const ed = new WgEditor();
+      ed.load('abc', 1);
+      ed.setUndoCoalesceMs(500);
+      ed.beginUndoGroup();
+      ed.applyEdit(0, 2, '', 1, 0);
+      ed.endUndoGroup();
+      if (told) ed.startTypingRun(0, 0, 1, 9000);
+      ed.applyEdit(0, 0, 'x', 1, 9000);
+      ed.undo();
+      assert.equal(ed.text(0, ed.len()), told ? 'abc' : 'c');
+    }
+  });
+
   test('backspacing is one press, and never merges with the typing before it', () => {
     const ed = new WgEditor();
     ed.load('', 1);

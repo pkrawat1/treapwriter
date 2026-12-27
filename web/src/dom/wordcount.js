@@ -19,8 +19,11 @@ const isSpaceCode = (c) =>
   c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x85 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
   c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
 // Han, Hiragana and Katakana have no spaces between words, so Word counts
-// each character as a word; Hangul is spaced and counts as one.
-const isCjkCode = (c) => (c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff);
+// each character as a word; Hangul is spaced and counts as one. The rarer Han
+// characters take two units, and one sign repeats the character before it.
+const isCjkCode = (c) =>
+  c === 0x3005 || c === 0x3007 || (c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+  (c >= 0xf900 && c <= 0xfaff) || (c >= 0xd840 && c <= 0xd888);
 
 // A token counts as a word when it holds a letter or digit, so a lone dash
 // or bullet glyph between spaces does not.
@@ -121,7 +124,7 @@ export function formatCounts(doc, sel) {
 
 const STYLE = `
 .wg-statusbar{display:flex;align-items:center;gap:12px;box-sizing:content-box;min-height:1.4em;padding:3px 12px;background:var(--wg-surface, #fff);border-top:1px solid var(--wg-border, #d0d7de);font:12px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text-muted, #57606a)}
-.wg-statusbar .wg-wordcount{font-variant-numeric:tabular-nums}
+.wg-statusbar .wg-wordcount{font-variant-numeric:tabular-nums;unicode-bidi:plaintext}
 `;
 
 export class WordCount {

@@ -2431,9 +2431,10 @@ impl Editor {
     /// [`Editor::set_undo_coalesce_ms`] joins that entry. For a caller whose
     /// own undo group replaced a selection by the first letter typed over it.
     /// Text that came in a group is otherwise taken for a paste, which typing
-    /// after it does not join.
+    /// after it does not join. An empty range is where that entry took away a
+    /// selection for text still to come, as an input method's is.
     pub fn start_typing_run(&mut self, from: usize, to: usize, author: AuthorId, time_ms: f64) {
-        self.typing = (from < to && to <= self.doc.len() && !self.history.is_grouping()).then(|| {
+        self.typing = (from <= to && to <= self.doc.len() && !self.history.is_grouping()).then(|| {
             TypingRun {
                 author,
                 kind: TypingKind::Insert,

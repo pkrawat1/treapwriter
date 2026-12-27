@@ -189,3 +189,38 @@ test('expandTemplate follows String.prototype.replace for the common forms', () 
   assert.equal(expandTemplate('[$1|$2|$&|$`|$\'|$$|$3|$0]', m), '[a||a|x|y|$|$3|$0]');
   assert.equal(expandTemplate('no dollars', m), 'no dollars');
 });
+
+test('an accent is found whether it is part of the letter or a character of its own', () => {
+  const found = (q, text, opts) => [...text.matchAll(compileQuery(q, opts).re)].map((m) => m[0]);
+  const text = 'Cafe\u0301 caf\u00e9 cafe';
+  for (const q of ['caf\u00e9', 'cafe\u0301']) assert.deepEqual(found(q, text), ['Cafe\u0301', 'caf\u00e9']);
+  assert.deepEqual(found('cafe', text), ['cafe'], 'half a letter is no match');
+  assert.deepEqual(found('\ud55c', '\u1112\u1161\u11ab \ud55c'), ['\u1112\u1161\u11ab', '\ud55c']);
+  assert.deepEqual(found('\u0958', '\u0958 \u0915\u093c'), ['\u0958', '\u0915\u093c']);
+});
+
+test('the capitals that a dotless i, a dotted I and a sharp s have', () => {
+  const found = (q, text, opts) => [...text.matchAll(compileQuery(q, opts).re)].map((m) => m[0]);
+  assert.deepEqual(found('istanbul', '\u0130stanbul ISTANBUL istanbul'), ['\u0130stanbul', 'ISTANBUL', 'istanbul']);
+  assert.deepEqual(found('\u0130', 'i \u0130', { matchCase: true }), ['\u0130']);
+  // Node 24 can switch the `i` flag off inside a pattern, as Chrome 125 can.
+  assert.deepEqual(found('\u0131\u015f\u0131k', 'I\u015eIK \u0131\u015f\u0131k i\u015fik'), ['I\u015eIK', '\u0131\u015f\u0131k']);
+  assert.deepEqual(found('ma\u00dfe', 'MASSE Ma\u00dfe Masse MA\u1e9eE'), ['MASSE', 'Ma\u00dfe', 'MA\u1e9eE']);
+  assert.deepEqual(found('masse', 'Ma\u00dfe Masse'), ['Masse'], 'another word');
+});
+
+test('a space finds the ones that look like it', () => {
+  const found = (q, text) => [...text.matchAll(compileQuery(q).re)].length;
+  assert.equal(found('bon !', 'bon\u00a0! bon\u202f! bon ! bon!'), 3);
+  assert.equal(found('a\u3000b', 'a b'), 1);
+  assert.equal(found('a\u00a0b', 'a b a\u00a0b'), 1, 'one that is asked for by name');
+});
+
+test('whole words in scripts with marks, joiners and no spaces', () => {
+  const found = (q, text) => [...text.matchAll(compileQuery(q, { wholeWord: true }).re)].length;
+  assert.equal(found('\u0928\u092e\u0938\u094d\u0924', '\u0928\u092e\u0938\u094d\u0924\u0947'), 0, 'Hindi');
+  assert.equal(found('\u0645\u06cc', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0645\u06cc'), 1, 'Persian');
+  assert.equal(found('\u65e5\u672c', '\u79c1\u306f\u65e5\u672c\u4eba\u3067\u3059'), 1, 'Japanese');
+  assert.equal(found('PDF', '\u3053\u306ePDF\u3092 PDFs'), 1);
+  assert.equal(found('caf', 'caf\u00e9'), 0);
+});

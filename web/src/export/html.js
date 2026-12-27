@@ -3,7 +3,7 @@
 // the same structure; the head adds the page chrome and our generator marker,
 // which makes a re-import keep fonts and sizes. It prints by the rules that
 // export.css has for the editor, so a change there belongs here too.
-import { irToHtml, escapeHtml, WG_MARKER } from '../clipboard-html.js';
+import { irToHtml, escapeHtml, escapeAttr, WG_MARKER } from '../clipboard-html.js';
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
 
 const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55 Georgia,'Times New Roman',serif;color:#111}
@@ -45,7 +45,10 @@ function withAltForUnsafeImages(blocks) {
   });
 }
 
-export function irToHtmlDocument(rawBlocks, { title = documentTitle(rawBlocks) } = {}) {
+// `lang` is the language of the text, for the voice that reads it out, the
+// fonts of Chinese and Japanese and the offer to translate. Without one the
+// page says nothing: a wrong one is worse than none.
+export function irToHtmlDocument(rawBlocks, { title = documentTitle(rawBlocks), lang = '' } = {}) {
   const blocks = withAltForUnsafeImages(rawBlocks);
-  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8">${WG_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>\n${irToHtml(blocks)}\n</body></html>\n`;
+  return `<!doctype html>\n<html${lang ? ` lang="${escapeAttr(lang)}"` : ''}><head><meta charset="utf-8">${WG_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>\n${irToHtml(blocks)}\n</body></html>\n`;
 }

@@ -11,6 +11,7 @@ import { addBar, NEAR } from './bars.js';
 import { shownBox, keepPlaced } from './place.js';
 import { Toast } from './toast.js';
 import { t } from './phrases.js';
+import { sideStep } from './keymap.js';
 
 // What to say of a table change that suggest mode makes at once, and in any
 // mode of one that leaves a suggestion nothing to stand on (see unmarked and
@@ -98,7 +99,7 @@ export class TableToolbar {
   // As in the toolbar: the arrow keys move between the buttons, and Escape
   // goes back to the text.
   _onKeyDown(e) {
-    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    const by = sideStep(e, this.el);
     if (e.key === 'Escape') this.view?.focus();
     else if (by) {
       const list = this._usable();

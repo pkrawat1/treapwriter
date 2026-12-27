@@ -28,6 +28,29 @@ export function normalizeCombo(name, mac = isMac()) {
   return comboName(mods, rest);
 }
 
+// Whether an input method has the key: Enter that takes the word it offers,
+// Escape that lets go of it. Safari ends the composition before the keydown
+// of that key, and only the 229 is left to tell.
+export function imeKey(e) {
+  return Boolean(e.isComposing) || e.keyCode === 229;
+}
+
+// How far Left or Right goes along a row of buttons, which starts at the right
+// in a right-to-left page. 0 for any other key.
+export function sideStep(e, row) {
+  const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key] ?? 0;
+  return by && getComputedStyle(row).direction === 'rtl' ? -by : by;
+}
+
+// Whether Ctrl+Alt left a key what it types on its own, as it does where the
+// layout has nothing on AltGr there: a letter of another script, or what the
+// number row types in French or Czech. Anything else is a character the two
+// keys type on Windows, where Ctrl+Alt is AltGr and not every browser says so.
+function ownCharacter(key, digit) {
+  if (/^[\p{L}\p{M}]+$/u.test(key) && !/[\p{Script=Latin}\p{Script=Common}]/u.test(key)) return true;
+  return Boolean(digit) && (/^\p{Script=Latin}$/u.test(key) || '&"\'(-_!\u00a7+=/'.includes(key));
+}
+
 // The names a keydown answers to, best first: what the key types, and what
 // is printed on it on a US keyboard. The second finds Mod-Shift-x on a
 // Cyrillic layout and Mod-Alt-1 on a Mac, where Option changes the
@@ -53,6 +76,7 @@ export function keyCombos(e, mac = isMac()) {
   if (!digit && (!letter || latin)) return [byKey];
   const byCode = comboName(mods, digit ?? letter);
   if (byCode === byKey) return [byKey];
+  if (!mac && e.ctrlKey && e.altKey && !ownCharacter(e.key, digit)) return [byKey];
   // Shift+8 types '*', '(' or '_' depending on the layout, and '(' is
   // Shift+9 on another, so with Shift the digit on the key comes first.
   return digit && e.shiftKey ? [byCode, byKey] : [byKey, byCode];

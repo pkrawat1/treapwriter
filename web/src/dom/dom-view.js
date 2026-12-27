@@ -10,7 +10,7 @@ import { Highlights, Decorations } from './decorations.js';
 import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections, followDirection } from './render.js';
 import { isFiller, offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
-  insertText, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
+  insertText, correctText, makeWay, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
   marksInRanges, insertTableAt, pasteBlocks, rangeToIR, pendingFormat,
 } from './commands.js';
 import { setMarkAttrIn } from './format-commands.js';
@@ -1329,7 +1329,7 @@ export class DomView {
       const [a, b] = this._targetRange(e) ?? [from, to];
       // The word is finished, so nothing typed after it belongs to its link.
       this._run((ctx) => {
-        const res = insertText(ctx, a, b, text);
+        const res = correctText(ctx, a, b, text);
         return res && { ...res, format: undefined };
       });
     } else if (type === 'insertParagraph') {
@@ -1914,8 +1914,9 @@ export class DomView {
     // for the browser to replace; the read-back diff covers that. Not so an
     // image or formula: Chrome would compose inside it or move on to the
     // next block, and send no more events.
+    let made = 0;
     if (from < to && (this.index.leafAt(from)?.atom || spansBlocks(this.index, from, to))) {
-      this._run((ctx) => deleteRange(ctx, from, to));
+      if (this._run((ctx) => makeWay(ctx, from, to))) made = this.editor.undoStep();
     }
     // Arrow keys can leave the DOM caret between two blocks, where composed
     // text would be in none. It goes where typed text would.
@@ -1923,8 +1924,9 @@ export class DomView {
     if (ds?.rangeCount && !(this._leafElFor(ds.anchorNode) && this._leafElFor(ds.focusNode))) this._restoreSelection(true);
     const leaf = this._leafRowAt(this.sel.head);
     // `touched` and `structural` collect what the composition changes
-    // outside its own block (see _onMutations).
-    this.composing = { el: leaf?.el ?? null, touched: new Set(), structural: false };
+    // outside its own block (see _onMutations). `made` is the undo step that
+    // took away the selection it replaces.
+    this.composing = { el: leaf?.el ?? null, touched: new Set(), structural: false, made };
   }
 
   // Chrome fires compositionend after the composition's last input event,
@@ -1955,8 +1957,13 @@ export class DomView {
     const c = this.composing;
     if (!c) return false;
     this.composing = null;
-    if (c.base) return this._commitRebasedComposition(c);
-    return this._readBack(c.el ? [c.el, ...c.touched] : [...c.touched], c.structural, true);
+    this._made = c.made;
+    try {
+      if (c.base) return this._commitRebasedComposition(c);
+      return this._readBack(c.el ? [c.el, ...c.touched] : [...c.touched], c.structural, true);
+    } finally {
+      this._made = 0;
+    }
   }
 
   // Before the first remote batch lands mid-composition: the block's model
@@ -2031,6 +2038,8 @@ export class DomView {
   // formula it gets a paragraph of its own.
   _insertComposed(from, to, text) {
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
+    // One press of undo brings back what was composed over, as after typing.
+    if (this._made && from === to && this.editor.undoStep() === this._made) this.editor.startTypingRun?.(from, to, ctx.author, ctx.now());
     return insertText(ctx, from, to, text.replace(/\n/g, SOFT_BREAK), this._marksArg(), this._attrsArg());
   }
 

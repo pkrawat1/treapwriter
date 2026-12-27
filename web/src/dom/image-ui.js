@@ -21,6 +21,7 @@ import { Toast } from './toast.js';
 import { clipToTable } from './wide-table.js';
 import { t } from './phrases.js';
 import { activeBy, onScroll } from './tree.js';
+import { imeKey } from './keymap.js';
 
 const MIN_WIDTH = 40;
 const WIDTHS = [25, 50, 75, 100];
@@ -148,7 +149,7 @@ class ImageUi {
       this._insertUrl();
     });
     form.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || imeKey(e)) return;
       e.preventDefault();
       this.closeForm();
       this.view.focus();
@@ -240,6 +241,7 @@ class ImageUi {
       if (!e.target.closest('input')) e.preventDefault();
     });
     pop.addEventListener('keydown', (e) => {
+      if (imeKey(e)) return;
       if (e.key === 'Escape') this.altInput.value = this._image()?.alt ?? '';
       else if (e.key !== 'Enter' || e.target !== this.altInput) return;
       e.preventDefault();

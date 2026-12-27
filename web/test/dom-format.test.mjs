@@ -66,6 +66,17 @@ test('uniformAttr reports one value or null', () => {
   assert.equal(uniformAttr('abcdef', spans, 0, 0, 'color'), null);
 });
 
+test('trailingUrl stops at the signs of Chinese, Japanese, Arabic and Hindi', () => {
+  const url = (text) => trailingUrl(text)?.href;
+  assert.equal(url('\u53c2\u89c1 https://example.com/a\u3002'), 'https://example.com/a');
+  assert.equal(url('\u8bf7\u770bhttps://example.com\uff0c\u8c22\u8c22'), 'https://example.com');
+  assert.equal(url('\uff08www.example.com\uff09'), 'https://www.example.com');
+  assert.equal(url('https://example.com/a\u061f'), 'https://example.com/a');
+  assert.equal(url('https://example.com/a\u0964'), 'https://example.com/a');
+  assert.equal(url('https://ja.wikipedia.org/wiki/\u65e5\u672c'), 'https://ja.wikipedia.org/wiki/\u65e5\u672c');
+  assert.equal(url('xhttps://example.com'), undefined);
+});
+
 test('trailingUrl finds the URL a space or Enter completes', () => {
   assert.deepEqual(trailingUrl('see https://example.com/x'), { start: 4, end: 25, href: 'https://example.com/x' });
   assert.deepEqual(trailingUrl('go to www.example.com.'), { start: 6, end: 21, href: 'https://www.example.com' });

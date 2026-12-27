@@ -115,3 +115,9 @@ for (const { name, WgEditor } of backends) {
 test('drain finishes a generator without a pacer', () => {
   assert.equal(drain(countGen('a b c')).words, 3);
 });
+
+test('rare Han characters and the sign that repeats one count as the others', () => {
+  assert.equal(countText('\u4f50\u3005\u6728').words, 3);
+  assert.equal(countText('\u4eba\u3005').words, 2);
+  assert.equal(countText('\u{20bb7}\u{20bb7}').words, 2);
+});

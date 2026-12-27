@@ -598,6 +598,32 @@ function typedOverAt(index, from, to) {
   return r ? endOf(r) : to;
 }
 
+// Strikes [from, to) for text that is to replace it. Returns where that goes:
+// behind the struck text.
+function strikeForText(ctx, from, to, V) {
+  const { index } = ctx;
+  const picked = index.leafAt(from);
+  if (picked?.atom && from === picked.start && to === endOf(picked) && !picked.attrs.del
+    && parseSuggestion(picked.attrs.ins)?.author === ctx.suggest.author) {
+    // The line of the author's own image is a new one still.
+    commands.internals.replace(ctx, from, to, '');
+    return from;
+  }
+  const end = typedOverAt(index, from, to);
+  if (end < to) strike(ctx, end, to, V);
+  return end - strike(ctx, from, end, V).removed;
+}
+
+// The same for text the browser is about to compose, with the caret there.
+export function suggestMakeWay(ctx, from, to) {
+  const { index, editor } = ctx;
+  const { expandAtoms, replacedFormat, nextFormat } = commands.internals;
+  if (from > to) [from, to] = [to, from];
+  [from, to] = expandAtoms(index, from, to);
+  const format = nextFormat(ctx, replacedFormat(index, from, to));
+  return withUndoGroup(editor, () => ({ ...caretAt(strikeForText(ctx, from, to, valueNear(ctx, from, to))), format }));
+}
+
 export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undefined) {
   if (!text) return suggestDeleteRange(ctx, from, to);
   const { index, editor } = ctx;
@@ -607,21 +633,11 @@ export function suggestInsertText(ctx, from, to, text, marks = -1, attrs = undef
     let at = from;
     const V = valueNear(ctx, from, to);
     if (from < to) {
-      // The new text looks like the start of what it replaces, and goes
-      // in behind the struck text.
+      // The new text looks like the start of what it replaces.
       const replaced = commands.internals.replacedFormat(index, from, to);
       if (replaced && marks === -1) marks = replaced.marks;
       if (replaced && attrs === undefined) attrs = replaced.attrs;
-      const picked = index.leafAt(from);
-      if (picked?.atom && from === picked.start && to === endOf(picked) && !picked.attrs.del
-        && parseSuggestion(picked.attrs.ins)?.author === ctx.suggest.author) {
-        // The line of the author's own image is a new one still.
-        commands.internals.replace(ctx, from, to, '');
-      } else {
-        const end = typedOverAt(index, from, to);
-        if (end < to) strike(ctx, end, to, V);
-        at = end - strike(ctx, from, end, V).removed;
-      }
+      at = strikeForText(ctx, from, to, V);
     }
     const head = typeAt(ctx, at, text, marks, attrs, V);
     // As in insertText: the core drops a link at its end.

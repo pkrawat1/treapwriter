@@ -8,11 +8,32 @@ import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
 import { getPage, setPage } from '../dom/page-attr.js';
 import { withNames } from '../dom/file-authors.js';
-import { ModelIndex } from '../dom/model.js';
+import { ModelIndex, CODE, atomOf } from '../dom/model.js';
+import { ownDirection } from '../text-direction.js';
 import { withUndoGroup } from '../undo-group.js';
 import { nativeTableOp } from '../table-native.js';
 import { markdownToHtml } from './md-import.js';
 import { docxToIR, DocxError, FileError, MAX_DOCX_BYTES } from './docx-import.js';
+
+// A line with no letter of its own is drawn as the line before it or its table
+// reads (followDirections in dom/render.js), which no other program does. A
+// number in a Hebrew list would go over to the left there, so the file says it.
+function sayDirections(blocks, table = null) {
+  let last = table;
+  for (const b of blocks) {
+    if (b.table) {
+      const inside = b.table.dir === 'rtl' ? 'rtl' : null;
+      for (const cell of b.table.rows.flat()) sayDirections(cell.blocks, inside);
+      last = table;
+      continue;
+    }
+    const text = (b.inlines ?? []).map((r) => r.text).join('');
+    if (b.image || atomOf({ kind: b.kind, text })) continue;
+    const own = b.attrs?.dir ?? (b.kind === CODE ? 'ltr' : ownDirection(text));
+    if (!own && last === 'rtl') b.attrs = { ...b.attrs, dir: 'rtl' };
+    last = own ?? last;
+  }
+}
 
 // The whole document as clipboard IR, the shape every exporter reads. The
 // clipboard reader keeps an image only when its address is safe to paste
@@ -48,6 +69,7 @@ export function documentIR(index, { suggestions = 'strip', comments = false } = 
       b.image = link ? { ...img, link } : img;
     }
   }
+  sayDirections(ir);
   return ir;
 }
 

@@ -164,18 +164,25 @@ export function valueIn(text, spans, from, to, key) {
   return value ?? null;
 }
 
+// Where a URL somebody types may start. Chinese, Japanese and Thai put no space
+// before one, nor before the text that goes on after it, so there it ends at
+// their first sign.
+export const URL_STARTS = String.raw`(?:^|[\s(<["'\p{scx=Hani}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\uff01-\uff0f\uff1a-\uff20])(?=https?:\/\/|www\.|mailto:)`;
+const TYPED_URL = new RegExp(`${URL_STARTS}([^\\s<>"]+)$`, 'iu');
+const WIDE_SIGN = /[\u3001\u3002\u3008-\u3011\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]/;
+
 // Autolink: the URL that ends `text` (after trailing punctuation is peeled
 // off), as {start, end, href} offsets into `text`, or null. Recognises
 // http(s)://, www. and mailto: the way Docs and Word do on space or Enter.
 export function trailingUrl(text) {
-  const m = /(?:^|[\s(<["'])((?:https?:\/\/|www\.|mailto:)[^\s<>"]+)$/i.exec(text);
+  const m = TYPED_URL.exec(text);
   if (!m) return null;
-  let url = m[1];
+  let [url] = m[1].split(WIDE_SIGN);
   // A sentence often ends right after a link; the full stop is not part
   // of it. A closing bracket is kept only when the URL opened one.
   for (;;) {
     const last = url[url.length - 1];
-    if ('.,;:!?\'"'.includes(last)) url = url.slice(0, -1);
+    if ('.,;:!?\'"\u060c\u061b\u061f\u06d4\u0964'.includes(last)) url = url.slice(0, -1);
     else if (last === ')' && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) url = url.slice(0, -1);
     else break;
   }
