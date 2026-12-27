@@ -17,6 +17,7 @@ import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
 import { t } from './phrases.js';
 import { followLink } from './places.js';
+import { noteClick } from './note-marks.js';
 import { SIZES } from './palettes.js';
 import { createLeaf } from './render.js';
 import { selectionBy } from './tree.js';
@@ -286,6 +287,10 @@ export function linkClick(view, e) {
   const mod = isMac() ? e.metaKey : e.ctrlKey;
   // The words of a table of contents cannot be edited, so any click is for the
   // link. The press selected the block, for a drag.
+  if (noteClick(view, e)) {
+    e.preventDefault();
+    return true;
+  }
   const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('.wg-toc-link');
   if (entry) {
     e.preventDefault();

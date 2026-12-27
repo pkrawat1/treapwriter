@@ -87,6 +87,12 @@ class NoteIndex extends BlockIndex {
     return this.entries.flatMap((e) => e.refs.filter((r) => !id || r.id === id).map((r) => ({ ...r, pos: e.start + r.at })));
   }
 
+  // Puts an empty note in for a reference that has none.
+  addMissing(ctx, id) {
+    const [row] = insertNoteBlocks(ctx, this.readNow().refs(id)[0].pos, isEndnote(id), ['']);
+    this.editor.setBlockAttr(row.start, row.start, NOTE_KEY, id, ctx.author, ctx.now());
+  }
+
   // The blocks of note `id`, as { start, end }.
   note(id) {
     return this.entries.filter((e) => e.note === id);
@@ -176,16 +182,15 @@ export function keepingNotes(ctx, edit, gone = null) {
   editor.beginUndoGroup();
   try {
     full = takeNotes(ctx, new Set(lost));
-    for (const id of bare) {
-      const [row] = insertNoteBlocks(ctx, notes.readNow().refs(id)[0].pos, isEndnote(id), ['']);
-      editor.setBlockAttr(row.start, row.start, NOTE_KEY, id, ctx.author, ctx.now());
-    }
+    for (const id of bare) notes.addMissing(ctx, id);
   } finally {
     editor.endUndoGroupJoined();
   }
   if (full) gone?.(full);
+  if (Number.isInteger(result?.caret)) return { ...result, caret: editor.mapPositions([result.caret], seq, -1)[0] };
   if (!Number.isInteger(result?.anchor)) return result;
-  const map = (list) => editor.mapPositions(list, seq);
+  // A note may go in right behind the place.
+  const map = (list) => editor.mapPositions(list, seq, -1);
   const [anchor, head] = map([result.anchor, result.head ?? result.anchor]);
   // The letters after the first one typed over a selection are part of its step.
   if (result.typed) editor.startTypingRun?.(...map(result.typed), ctx.author, ctx.now());

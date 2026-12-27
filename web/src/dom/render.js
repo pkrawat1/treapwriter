@@ -16,6 +16,8 @@ import { commentIds } from './comments-core.js';
 import { openKeys } from '../clipboard-ir.js';
 import { suggestedRun, suggestedBlock } from './suggest-render.js';
 import { parseSuggestion } from './suggest.js';
+import { REF, noteId, withoutNote } from '../notes.js';
+import { noteOf } from './model.js';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -85,14 +87,16 @@ function linkEl(doc, link) {
 
 // Consecutive runs with the same link share one <a>, so a link reads as
 // one element however many formats it crosses.
-function appendRuns(doc, host, runs, leaf) {
+// `notes` draws the references among them (note-marks.js), null in a note itself.
+function appendRuns(doc, host, runs, leaf, notes) {
   let a = null;
   let aLink = null;
   let last = null;
-  for (const run of runs) {
+  for (const run of notes ? runs.flatMap(aroundRefs) : runs) {
     const link = run.attrs?.link ?? null;
     if (link !== aLink) last = null;
-    const node = wrapMarks(doc, doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n')), run.marks, run.attrs, last, leaf);
+    const inner = run.ref ? notes.reference(run.ref) : doc.createTextNode(run.text.replace(SOFT_BREAK_RE, '\n'));
+    const node = wrapMarks(doc, inner, run.marks, run.attrs, last, leaf);
     if (node === last) continue;
     last = node;
     if (!link) {
@@ -107,6 +111,14 @@ function appendRuns(doc, host, runs, leaf) {
     }
     a.appendChild(node);
   }
+}
+
+// A run with each reference to a note in it on its own, as `ref` its id.
+function aroundRefs(run) {
+  const ref = noteId(run.attrs);
+  if (!ref) return [run];
+  const { attrs } = withoutNote(run);
+  return run.text.split(REF).flatMap((text, i) => [...(i ? [{ ...run, attrs, text: REF, ref }] : []), ...(text ? [{ ...run, text }] : [])]);
 }
 
 // A host's own attributes (`x-mention`) as data-x-mention, for its CSS and
@@ -251,10 +263,11 @@ export function fillLeaf(el, row, view) {
       atom.dataset.comment = ids.join(' ');
     }
   } else {
-    appendRuns(doc, host, runsFromSpans(row.text, row.spans), el);
+    appendRuns(doc, host, runsFromSpans(row.text, row.spans), el, noteOf(row) ? null : view?.notes);
     // An empty line, or one ending in a soft break, has no height of its
-    // own without a placeholder <br>.
-    if (row.len === 0 || row.text.endsWith(SOFT_BREAK)) {
+    // own without a placeholder <br>, and Firefox no place for the caret
+    // behind a number that ends a line.
+    if (row.len === 0 || row.text.endsWith(SOFT_BREAK) || row.text.endsWith(REF)) {
       const br = doc.createElement('br');
       br.setAttribute('data-wg-filler', '');
       host.appendChild(br);

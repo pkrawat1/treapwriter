@@ -942,7 +942,7 @@ function pasteWithNotes(ctx, from, to, ir) {
       const some = fresh.filter((n) => n.endnote === endnote).map((n) => ({ id: ids.get(n.id), blocks: blocksForCell(index, n.blocks, false, false) }));
       if (some.length) pasteNotes(ctx, some, endnote);
     }
-    const [anchor, head] = editor.mapPositions([res.anchor, res.head], seq);
+    const [anchor, head] = editor.mapPositions([res.anchor, res.head], seq, -1);
     return { ...res, anchor, head };
   });
 }
