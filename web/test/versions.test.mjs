@@ -15,9 +15,9 @@ const until = async (done) => {
 const TIMES = { pause: 100, stretch: 100000, breath: 5, turn: 60, first: 5, limit: 200 };
 
 // What the keeper asks of a view.
-function page(WgEditor, store, { text = 'one\ntwo', times = {}, author = 1, editor = new WgEditor() } = {}) {
+function page(WgEditor, store, { text = 'one\ntwo', times = {}, author = 1, locked = false, editor = new WgEditor() } = {}) {
   if (text !== null) editor.load(text, 0);
-  const view = { editor, locked: false, composing: null, _destroyed: false };
+  const view = { editor, locked, composing: null, _destroyed: false };
   const keeper = new VersionKeeper(store, { nameOf: (id) => ({ 1: 'Ann', 2: 'Bob' })[id] ?? null, times: { ...TIMES, ...times } });
   keeper.attach(view, () => [{ id: 'c1' }]);
   const type = (word) => {
@@ -109,8 +109,7 @@ for (const { name, WgEditor } of backends) {
     test('an empty document makes none, a locked one neither', async () => {
       const store = new MemoryVersions();
       const a = page(WgEditor, store, { text: '' });
-      const b = page(WgEditor, store);
-      b.view.locked = true;
+      const b = page(WgEditor, store, { locked: true });
       b.keeper.changed(2, false);
       await wait(200);
       assert.deepEqual(await store.list(), []);

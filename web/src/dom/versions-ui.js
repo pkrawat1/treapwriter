@@ -191,8 +191,6 @@ export class Versions {
     this.closeBtn.setAttribute('aria-label', t('versions.close'));
     this.saveBtn = this._button('wg-versions-save', this.el, t('versions.saveNow'), () => this._askName(null));
     this.note = this._make('p', 'wg-versions-note', this.el);
-    this.failedEl = this._make('p', 'wg-versions-failed', this.el);
-    this.retryBtn = this._button('wg-versions-retry', this.el, t('versions.retry'), () => this._refresh());
     this.box = this._make('div', 'wg-versions-list', this.el);
     this.box.setAttribute('role', 'listbox');
     this.box.setAttribute('aria-label', t('versions.label'));
@@ -202,6 +200,9 @@ export class Versions {
       this._rows += ROWS;
       this._fill();
     });
+    // At the foot, or the list would jump from under the pointer.
+    this.failedEl = this._make('p', 'wg-versions-failed', this.el);
+    this.retryBtn = this._button('wg-versions-retry', this.el, t('versions.retry'), () => this._refresh());
 
     this.old = this._make('section', 'wg-version');
     this.old.setAttribute('aria-label', t('versions.old'));

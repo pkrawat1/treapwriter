@@ -1,0 +1,338 @@
+"""Version history: versions made while writing, the panel, and an earlier
+version in the place of the text (src/dom/versions-ui.js)."""
+from harness import test, eq, run
+from test_collab import leaf, open_collab, place, texts, wait_converged
+from test_embed import mount, open_page
+
+ITEMS = "[...document.querySelectorAll('.wg-versions-item')].map((e) => e.querySelector('.wg-versions-main').textContent)"
+VISIBLE = "(s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').length"
+SHOWN = "wg.ed.ui.versions.shown?.leaves.map((r) => r.text) ?? null"
+
+
+def wait_versions(ed, n, ui='wg.ed.ui'):
+    ed.page.wait_for_function(f'{ui}.versions.keeper.list?.length === {n}')
+
+
+def written(ed, *names):
+    """A document with a named version for each of `names`, whose first line is
+    that name, over the one it was opened with. `now` was written since."""
+    ed.open('versionPause=600000')
+    for name in names:
+        ed.js("""async (name) => {
+          const v = wg.view;
+          const r = v.leaves[0];
+          v.command((ctx) => { ctx.editor.applyEdit(r.start, r.start + r.len, name, 1, ctx.now()); return { anchor: r.start }; });
+          await wg.ed.ui.versions.save(name);
+        }""", name)
+    ed.caret(names[-1], None)
+    ed.type(' now')
+
+
+def menu(ed):
+    if not ed.page.locator('[data-cmd=break]').is_visible():
+        ed.page.click('[data-cmd=more]')
+    ed.page.click('[data-cmd=break]')
+
+
+def choose(ed, name):
+    ed.page.locator('.wg-versions-item', has_text=name).first.click()
+    ed.page.wait_for_function("(name) => wg.ed.ui.versions.shown && wg.ed.ui.versions.version.name === name", arg=name)
+
+
+@test
+def versions_are_made_by_themselves(ed):
+    ed.open('versionPause=250')
+    wait_versions(ed, 1)
+    ed.caret('This page', 0)
+    ed.type('Written now. ')
+    eq(ed.js('wg.ed.ui.versions.keeper.list.length'), 1, 'not at once')
+    wait_versions(ed, 2)
+    eq(ed.js('wg.ed.ui.versions.keeper.list[0].people'), [{'id': 1, 'name': 'Alice'}])
+    eq(ed.js('wg.editor.canUndo()'), True)
+    ed.press('Mod+z')
+    eq(ed.leaf('This page')['text'][:9], 'This page', 'no version is a step to undo')
+
+
+@test
+def from_the_menu_to_an_old_one_and_back(ed):
+    written(ed, 'First', 'Second')
+    ed.page.click('#file-btn')
+    ed.page.locator('.wg-file-menu [role=menuitem]', has_text='Version history...').click()
+    eq(ed.js(ITEMS)[:3], ['The document now', 'Second', 'First'])
+    choose(ed, 'First')
+    eq(ed.js(SHOWN)[0], 'First')
+    assert 'First' in ed.page.locator('.wg-version-title').inner_text()
+    eq(ed.page.locator('#editor').is_visible(), False)
+    # Nothing reaches either text.
+    ed.page.locator('.wg-version .wg-dom p').first.click()
+    ed.type('nothing')
+    ed.press('Backspace')
+    ed.press('Mod+z')
+    eq([ed.js(SHOWN)[0], ed.leaf('Second')['text']], ['First', 'Second now'])
+    eq(ed.js("[...document.querySelectorAll('#undo-btn, #redo-btn, #table-btn, #comment-btn, [data-cmd=bold], .wg-mode-select')].every((b) => b.disabled)"), True)
+    choose(ed, 'Second')
+    eq(ed.js(SHOWN)[0], 'Second')
+    eq(ed.page.locator('.wg-version .wg-dom').count(), 1)
+    ed.page.click('.wg-version-back')
+    eq(ed.js(SHOWN), None)
+    eq(ed.js("document.activeElement === wg.view.root && !wg.view.readOnly"), True)
+    ed.type('!')
+    eq(ed.leaf('Second')['text'], 'Second now!', 'the caret is where it was')
+    ed.press('Mod+z')
+    assert ed.leaf('Second')['text'] in ('Second', 'Second now'), 'the undo history as well'
+
+
+@test
+def by_keyboard(ed):
+    written(ed, 'First', 'Second')
+    ed.press('Mod+Shift+Alt+h')
+    said = "document.activeElement.getAttribute('aria-label')"
+    eq(ed.js(said), 'The document now')
+    ed.press('ArrowDown')
+    assert ed.js(said).startswith('Second, ') and ed.js(said).endswith(', Alice'), ed.js(said)
+    ed.press('End')
+    ed.press('ArrowUp')
+    ed.press('Enter')
+    ed.page.wait_for_function('wg.ed.ui.versions.shown')
+    assert ed.js(said).startswith('First'), 'the arrows go on from here'
+    eq(ed.js("[...document.querySelectorAll('.wg-versions [aria-selected=true]')].map((e) => e.textContent)")[0][:5], 'First')
+    assert 'Showing the version First' in ed.js("document.querySelector('.wg-versions-status').textContent")
+    # One stop for Tab in the list, then the text.
+    eq(ed.js("document.querySelectorAll('.wg-versions-list [tabindex=\"0\"]').length"), 1)
+    ed.press('Escape')
+    eq(ed.js(SHOWN), None)
+    eq(ed.js('document.activeElement === wg.view.root'), True)
+    ed.press('Mod+Shift+Alt+h')
+    ed.press('Escape')
+    eq(ed.page.locator('.wg-versions').is_visible(), False)
+    ed.type('.')
+    eq(ed.leaf('Second')['text'], 'Second now.')
+
+
+@test
+def names(ed):
+    written(ed, 'First')
+    ed.press('Mod+Shift+Alt+h')
+    ed.page.click('.wg-versions-save')
+    ed.type('Sent to <b>Ann</b>')
+    ed.press('Enter')
+    ed.page.wait_for_function(f"{ITEMS}[1] === 'Sent to <b>Ann</b>'")
+    choose(ed, 'First')
+    ed.page.click('.wg-version-name')
+    ed.press('Mod+a')
+    ed.type('Draft')
+    ed.press('Enter')
+    ed.page.wait_for_function(f"{ITEMS}[2] === 'Draft'")
+    assert ed.page.locator('.wg-version-title').inner_text().startswith('Draft')
+    ed.page.click('.wg-version-name')
+    ed.press('Escape')
+    eq(ed.js(f"[({SHOWN})[0], document.querySelectorAll('.wg-versions-form').length]"), ['First', 0], 'Escape is for the field')
+
+
+@test
+def a_failing_store_is_told_of(ed):
+    ed.open('versionPause=600000')
+    ed.js("""(() => {
+      const ui = wg.ed.ui.versions;
+      const bad = (id, content) => ({ id, time: id * 1000, name: 'v' + id, content });
+      window.all = [bad(1, '{"v":1,'), bad(2, '{"v":9}'), bad(3, null)];
+      window.down = true;
+      ui.setStore({
+        list: async () => { if (down) throw new Error('down'); return all.map(({ content, ...v }) => v); },
+        load: (id) => { const { content } = all.find((v) => v.id === id); if (!content) throw new Error('gone'); return content; },
+        save: async () => { throw new Error('full'); },
+        rename: async () => { throw new Error('full'); },
+      });
+      ui.open();
+    })()""")
+    failed = '.wg-versions > .wg-versions-failed'
+    ed.page.wait_for_function("document.querySelector('.wg-versions-failed').textContent.includes('could not be read')")
+    ed.js('window.down = false')
+    ed.page.click('.wg-versions-retry')
+    ed.page.wait_for_function(f'{ITEMS}.length === 4')
+    eq(ed.page.locator(failed).is_visible(), False)
+    before = ed.texts()
+    for name, why in [('v1', 'damaged'), ('v2', 'newer release'), ('v3', 'could not be read')]:
+        ed.page.locator('.wg-versions-item', has_text=name).click()
+        ed.page.wait_for_function("(why) => document.querySelector('.wg-versions-failed').textContent.includes(why)", arg=why)
+        eq([ed.js(SHOWN), ed.js('wg.view.readOnly'), ed.texts()], [None, False, before], name)
+    ed.page.click('.wg-versions-save')
+    ed.type('Mine')
+    ed.press('Enter')
+    ed.page.wait_for_function("document.querySelector('.wg-versions-form [role=alert]').textContent")
+    eq(ed.js("document.querySelector('.wg-versions-form input').value"), 'Mine')
+
+
+@test
+def what_belongs_to_the_text_attends_to_the_version(ed):
+    written(ed, 'First needle', 'Second')
+    ed.js("wg.comments.store.addThread({ id: 'c1', author: { id: 'x', name: 'Bob' }, text: 'Why?' })")
+    r = ed.leaf('This page')
+    ed.js("([a, b]) => { wg.view.command((ctx) => { ctx.editor.setMarkAttr(a, b, 'comment', 'c1', 1, 1); return { anchor: a }; }); }", [r['start'], r['start'] + 4])
+    ed.js("wg.ed.ui.versions.save('With a comment')")
+    ed.js("wg.comments.remove('c1')")
+    ed.press('Mod+Shift+Alt+h')
+    choose(ed, 'With a comment')
+    card = ed.page.locator('.wg-version .wg-comment-card')
+    eq(card.locator('.wg-cc-body').inner_text(), 'Why?')
+    eq(ed.js(VISIBLE, '.wg-version .wg-comment-card :is(button, textarea)'), 0, 'there to be read')
+    choose(ed, 'First needle')
+    eq(card.count(), 0)
+    ed.press('Mod+f')
+    ed.type('needle')
+    ed.page.wait_for_function("document.querySelector('.wg-find-count').textContent === '1 of 1'")
+    eq(ed.js('wgExport.toMarkdown().split("\\n")[0]'), '# First needle')
+    ed.press('Escape')
+    ed.page.click('.wg-version-back')
+    eq(ed.js('wgExport.toMarkdown().split("\\n")[0]'), '# Second now')
+    eq(ed.js('wg.find.view === wg.view'), True)
+
+
+@test
+def a_file_keeps_what_it_replaces(ed):
+    ed.open('versionPause=600000')
+    wait_versions(ed, 1)
+    ed.caret('This page', 0)
+    ed.type('Mine. ')
+    ed.page.set_input_files('#file-input', {'name': 'a.txt', 'mimeType': 'text/plain', 'buffer': b'Another text'})
+    ed.page.wait_for_function("wg.view.leaves[0].text === 'Another text'")
+    ed.page.wait_for_function("wg.ed.ui.versions.keeper.list?.[0].kind === 'file'")
+    ed.press('Mod+Shift+Alt+h')
+    ed.page.locator('.wg-versions-item').nth(1).click()
+    ed.page.wait_for_function('wg.ed.ui.versions.shown')
+    assert ed.js(SHOWN)[1].startswith('Mine. This page')
+
+
+@test
+def nothing_of_it_without_a_store(ed):
+    open_page(ed)
+    mount(ed, "doc: '<p>one</p>'")
+    eq(ed.js("[wg.ui.versions, wg.ui.box.querySelectorAll('.wg-stage, .wg-versions, .wg-version').length]"), [None, 0])
+    menu(ed)
+    eq(ed.js("document.querySelectorAll('[data-choice=versions]').length"), 0)
+
+
+@test
+def a_locked_document_has_a_history_to_read(ed):
+    open_page(ed)
+    mount(ed, """doc: '<p>one</p>', readOnly: true, versions: { times: { first: 10, pause: 10, breath: 5 }, store: {
+      saved: 0,
+      list: () => [{ id: 7, time: 1000, name: 'Old' }],
+      load: () => JSON.stringify({ v: 1, doc: { v: 1, blocks: [{ kind: 0, depth: 0, attrs: {}, runs: [{ text: 'was', marks: 0, attrs: {}, author: 1 }] }] }, threads: [] }),
+      save() { window.saves = (window.saves ?? 0) + 1; return 1; }, rename() {},
+    } }""")
+    menu(ed)
+    ed.page.click('[data-choice=versions]')
+    ed.page.locator('.wg-versions-item', has_text='Old').click()
+    ed.page.wait_for_function('wg.ui.versions.shown')
+    eq(ed.js(VISIBLE, '.wg-version-name, .wg-versions-save'), 0)
+    # What the host sets while the old one shows holds afterwards.
+    ed.js('wg.setReadOnly(false)')
+    eq(ed.js('wg.view.readOnly'), True)
+    ed.page.click('.wg-version-back')
+    eq(ed.js('[wg.view.readOnly, wg.view.mode]'), [False, 'edit'])
+    eq(ed.js('window.saves ?? 0'), 0)
+
+
+@test
+def two_editors_and_one_that_goes_while_its_store_works(ed):
+    open_page(ed)
+    slow = "versions: { times: { first: 1e6 }, store: { list: async () => { await new Promise((r) => { window.go = r; }); return [{ id: 1, time: 5 }]; }, load: () => new Promise((r) => { window.give = r; }), save: async () => 1, rename() {} } }"
+    mount(ed, f"doc: '<p>one</p>', {slow}")
+    mount(ed, "doc: '<p>two</p>', versions: true", name='wg2', parent='second')
+    ed.js("void wg2.ui.versions.save('Two')")
+    wait_versions(ed, 1, 'wg2.ui')
+    ed.js('wg2.ui.versions.open()')
+    eq(ed.js("[document.querySelectorAll('#host .wg-versions-item').length, document.querySelectorAll('#second .wg-versions-item').length]"), [0, 2])
+    ed.page.locator('#second .wg-versions-item', has_text='Two').click()
+    ed.page.wait_for_function('wg2.ui.versions.shown')
+    eq(ed.js('[wg.view.readOnly, wg2.view.readOnly]'), [False, True])
+    ed.js('wg.ui.versions.open(); go()')
+    ed.page.wait_for_function("document.querySelectorAll('#host .wg-versions-item').length === 2")
+    ed.js('void (window.showing = wg.ui.versions.show(1))')
+    ed.page.wait_for_function('!!window.give')
+    ed.js("""wg.destroy(); give('{"v":1,"doc":{"v":1,"blocks":[{"kind":0,"depth":0,"attrs":{},"runs":[]}]},"threads":[]}')""")
+    eq(ed.js('showing'), False)
+    ed.js('wg2.destroy()')
+    eq(ed.js("[document.getElementById('host').children.length, document.getElementById('second').children.length]"), [0, 0])
+
+
+@test
+def in_a_page_that_scrolls_the_bar_and_the_panel_stay(ed):
+    open_page(ed)
+    ed.page.set_viewport_size({'width': 1100, 'height': 500})
+    mount(ed, "doc: Array.from({ length: 120 }, (_, i) => 'line ' + i).join('\\n'), versions: true", parent='second')
+    ed.js("void wg.ui.versions.save('Old')")
+    wait_versions(ed, 1, 'wg.ui')
+    ed.js("wg.view.focus(); wg.view.setCaret(wg.view.leaves[110].start); wg.view.leaves[110].el.scrollIntoView()")
+    ed.type('x')
+    at = ed.js('scrollY')
+    ed.press('Mod+Shift+Alt+h')
+    ed.page.locator('.wg-versions-item', has_text='Old').click()
+    ed.page.wait_for_function('wg.ui.versions.shown')
+    ed.js("scrollBy(0, 1500)")
+    seen = "(s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.top >= 0 && r.top < 100 && r.height > 20; }"
+    eq([ed.js(seen, '.wg-version-bar'), ed.js(seen, '.wg-versions')], [True, True])
+    ed.page.click('.wg-version-back')
+    eq(abs(ed.js('scrollY') - at) < 5, True, 'back where the writer was')
+
+
+@test(touch=(375, 700))
+def on_a_phone(ed):
+    written(ed, 'First', 'Second')
+    ed.js('wg.ed.ui.versions.open()')
+    eq(ed.js('document.scrollingElement.scrollWidth - innerWidth'), 0)
+    choose(ed, 'First')
+    # The panel makes room, and the bar leads back to both.
+    ed.page.wait_for_function("document.querySelector('.wg-versions').hidden")
+    eq(ed.js("document.querySelector('.wg-version-bar').scrollWidth <= innerWidth"), True)
+    ed.page.click('.wg-version-list')
+    eq(ed.page.locator('.wg-versions').is_visible(), True)
+    ed.page.locator('.wg-versions-item', has_text='The document now').click()
+    eq([ed.js(SHOWN), ed.page.locator('.wg-versions').is_visible()], [None, False])
+
+
+@test
+def peers_write_on_underneath(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0&versionPause=600000')
+    ui = "wgc.clients.get('alice').versions"
+    p.evaluate(f"{ui}.save('Start')")
+    place(p, 'alice', 'Each ', 4)
+    p.evaluate(f"{ui}.open()")
+    p.locator('[data-client=alice] .wg-versions-item', has_text='Start').click()
+    p.wait_for_function(f'{ui}.shown')
+    place(p, 'bob', 'Move the', 0)
+    p.keyboard.type('Bob was here. ')
+    p.keyboard.press('Enter')
+    wait_converged(p)
+    assert 'Bob was here' not in p.evaluate(f"{ui}.shown.root.textContent")
+    eq(p.evaluate("[...document.querySelectorAll('[data-client=alice] .wg-version :is(.wg-remote-caret, .wg-remote-flag)')].length"), 0)
+    eq(p.evaluate(VISIBLE, '[data-client=alice] :is(.wg-remote-caret, .wg-remote-flag)'), 0)
+    p.locator('[data-client=alice] .wg-version-back').click()
+    eq(texts(p, 'alice'), texts(p, 'bob'))
+    p.keyboard.type('Alice, ')
+    wait_converged(p)
+    assert leaf(p, 'bob', 'Alice, ')['text'].startswith('EachAlice, '), leaf(p, 'bob', 'Alice, ')
+
+
+@test
+def people_in_one_document_keep_one_version_of_it(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0&clients=3&versionPause=1000')
+    count = "wgc.clients.get('bob').versions.keeper.store._all.length"
+    p.wait_for_timeout(1000)
+    for word in ('One. ', 'Two. '):
+        had = p.evaluate(count)
+        place(p, 'alice', 'Each ', 0)
+        p.keyboard.type(f'A {word}')
+        place(p, 'carol', 'Move the', 0)
+        p.keyboard.type(f'C {word}')
+        wait_converged(p)
+        p.wait_for_function(f'(had) => {count} > had', arg=had)
+        p.wait_for_timeout(3000)
+        eq(p.evaluate(count), had + 1)
+    people = p.evaluate("wgc.clients.get('bob').versions.keeper.store._all.at(-1).people.map((x) => x.name).sort()")
+    eq(people, ['Alice', 'Carol'])
+
+
+if __name__ == '__main__':
+    run()

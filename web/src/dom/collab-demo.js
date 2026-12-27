@@ -187,7 +187,7 @@ function mountView(client, extra = {}) {
     client.versions = new Versions({
       stage: client.ui.stage,
       store: versionStore,
-      ...(versionPause && { times: { pause: versionPause, turn: versionPause, breath: Math.min(versionPause, 500) } }),
+      ...(versionPause && { times: { pause: versionPause, turn: versionPause, breath: Math.min(versionPause, 500), first: 50 } }),
       parts: (v) => {
         client.outline.attach(v);
         client.find.attach(v);

@@ -191,6 +191,7 @@ export class VersionKeeper {
     this._heard = new Set();
     this._timer = 0;
     this._saving = Promise.resolve();
+    this._start = null; // a copy of the document as it was opened
     this._tries = 0;
     this._clean();
   }
@@ -218,25 +219,37 @@ export class VersionKeeper {
     this.detach();
     this.view = view;
     this.threads = threads;
-    // What is there now may be in no version yet, as when somebody left before
-    // the pause, and the first change would take it away.
     this._first = setTimeout(() => this._opened(), this.times.first * (1 + Math.random()));
+    // It may be in no version yet, as when somebody left before the pause, and
+    // the first change, which can come at once, would take it away.
+    const { editor } = view;
+    this._start = view.locked || isBlank(editor) ? null : { copy: this._copy(), time: Date.now() };
   }
 
   // With `keep` what is not in a version yet goes into one.
   detach({ keep = false } = {}) {
     if (keep && this._mine) this.keep({ kind: 'auto' }).catch(() => {});
     clearTimeout(this._first);
+    this._start?.copy?.free();
+    this._start = null;
     clearTimeout(this._timer);
     this._timer = 0;
     this.view = null;
   }
 
-  async _opened() {
-    const { view } = this;
-    if (!view || view.locked) return;
-    // Then a change came first, and the document as it was is gone.
-    if (!this._since && !isBlank(view.editor)) await this.keep({ kind: 'auto' }).catch(() => {});
+  _opened() {
+    const start = this._start;
+    this._start = null;
+    if (start?.copy) this._write(start.copy, { ...start, kind: 'auto', name: '', people: [] }).catch(() => {});
+  }
+
+  // Null while the document waits for a peer to mend it.
+  _copy() {
+    try {
+      return this.view.editor.copyOut();
+    } catch {
+      return null;
+    }
   }
 
   // To be told of every change: `author` made it, on this page if `mine`.
@@ -271,19 +284,34 @@ export class VersionKeeper {
   // Makes a version of the document as it is now, unless the newest one is the
   // same, and returns its id. The copy is taken before this returns.
   keep({ kind = 'auto', name = '' } = {}) {
-    const { view } = this;
-    name = clip(name);
-    let copy;
-    try {
-      copy = view.editor.copyOut();
-    } catch (err) {
-      return Promise.reject(err);
+    const copy = this._copy();
+    if (!copy) return Promise.reject(new Error('wordgard: the document is not whole at the moment'));
+    // What it was when it was opened is older.
+    if (this._start) {
+      clearTimeout(this._first);
+      this._opened();
     }
-    const threads = this.threads();
     const time = Date.now();
-    const was = { people: this._people, since: this._since, mine: this._mine };
+    const was = { people: this._people, mine: this._mine };
     this._clean();
     const people = [...was.people].map((id) => ({ id, name: this.nameOf(id) ?? '' }));
+    const saved = this._write(copy, { time, kind, name: clip(name), people });
+    saved.then(() => {
+      this._tries = 0;
+    }, () => {
+      if (kind !== 'auto' || !this.view) return;
+      this._tries = Math.min(this._tries + 1, 4);
+      for (const id of was.people) this._people.add(id);
+      this._since ||= time;
+      this._last ||= time;
+      this._mine ||= was.mine;
+      this._timer ||= setTimeout(() => this._look(), this.times.breath);
+    });
+    return saved;
+  }
+
+  _write(copy, { time, kind, name, people }) {
+    const threads = this.threads();
     const saved = this._saving.then(async () => {
       const { hash, content } = await writeVersion(copy, threads);
       const list = await this.refresh();
@@ -298,17 +326,7 @@ export class VersionKeeper {
       return id;
     });
     // One after the other, and a failed one does not stop the next.
-    this._saving = saved.then(() => {
-      this._tries = 0;
-    }, () => {
-      if (kind !== 'auto' || !this.view) return;
-      this._tries = Math.min(this._tries + 1, 4);
-      for (const id of was.people) this._people.add(id);
-      this._since ||= time;
-      this._last ||= time;
-      this._mine ||= was.mine;
-      this._timer ||= setTimeout(() => this._look(), this.times.breath);
-    });
+    this._saving = saved.catch(() => {});
     return saved;
   }
 
