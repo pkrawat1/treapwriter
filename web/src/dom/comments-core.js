@@ -329,6 +329,7 @@ function atomName({ type, alt, src }, text) {
   if (type === 'image') return alt || t('image.label');
   if (type === 'page-break') return t('break.page');
   if (type === 'line') return t('break.line');
+  if (type === 'toc') return t('toc.label');
   return type === 'math' ? src : text;
 }
 

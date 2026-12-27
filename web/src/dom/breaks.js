@@ -1,7 +1,7 @@
-// Page breaks and horizontal lines: the commands, the toolbar menu and the
+// Page breaks, horizontal lines and tables of contents: the commands, the toolbar menu and the
 // line that three hyphens make. How the document keeps them is in
 // clipboard-ir.js.
-import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE } from '../clipboard-ir.js';
+import { breakOf, cleanBlockAttrs, PAGE_BREAK, RULE, contentsText } from '../clipboard-ir.js';
 import { pasteIR } from '../clipboard-paste.js';
 import { PARAGRAPH } from './model.js';
 import { t } from './phrases.js';
@@ -13,7 +13,7 @@ const asBlock = (text) => ({ kind: PARAGRAPH, inlines: [{ text, marks: 0 }] });
 const fits = (index, leaf, text) => leaf && (index.cellOf(leaf) === -1 || (text !== PAGE_BREAK && index.model !== 'newline'));
 
 // Whether the block `b` of a copy may go into the block `leaf`.
-export const breakFits = (index, leaf, b) => !breakOf(b) || fits(index, leaf, breakOf(b) === 'line' ? RULE : PAGE_BREAK);
+export const breakFits = (index, leaf, b) => !breakOf(b) || fits(index, leaf, breakOf(b) === 'page-break' ? PAGE_BREAK : RULE);
 
 const canInsert = (view, text) => !view.cells.active && fits(view.index, view.index.leafAt(view.sel.head), text);
 
@@ -51,6 +51,7 @@ function insertBreak(view, text, said) {
 
 export const insertPageBreak = (view) => insertBreak(view, PAGE_BREAK, 'break.pageAdded');
 export const insertLine = (view) => insertBreak(view, RULE, 'break.lineAdded');
+export const insertContents = (view) => insertBreak(view, contentsText(), 'toc.added');
 
 export const breakRules = {
   name: 'break-rules',
@@ -77,6 +78,7 @@ export function addBreakItems(toolbar) {
     menu: () => [
       { id: 'page-break', label: t('break.page'), run: insertPageBreak, isEnabled: (view) => canInsert(view, PAGE_BREAK) },
       { id: 'line', label: t('break.line'), run: insertLine, isEnabled: (view) => canInsert(view, RULE) },
+      { id: 'contents', label: t('toc.label'), run: insertContents, isEnabled: (view) => canInsert(view, contentsText()) },
     ],
   });
 }

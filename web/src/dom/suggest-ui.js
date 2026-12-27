@@ -31,8 +31,8 @@ const CARD_ESTIMATE = 96;
 const BAND = 900;
 const MODES = [['edit', 'suggest.modeEdit'], ['suggest', 'suggest.modeSuggest'], ['view', 'suggest.modeView']];
 const MENU_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5l1.8 1.8 3-3.6M9 4.5h5.5M1.5 11.5l1.8 1.8 3-3.6M9 11.5h5.5"/></svg>';
-const ADDED = { image: 'suggest.addImage', math: 'suggest.addFormula', 'page-break': 'suggest.addPageBreak', line: 'suggest.addLine' };
-const REMOVED = { image: 'suggest.removeImage', math: 'suggest.removeFormula', 'page-break': 'suggest.removePageBreak', line: 'suggest.removeLine' };
+const ADDED = { image: 'suggest.addImage', math: 'suggest.addFormula', 'page-break': 'suggest.addPageBreak', line: 'suggest.addLine', toc: 'suggest.addContents' };
+const REMOVED = { image: 'suggest.removeImage', math: 'suggest.removeFormula', 'page-break': 'suggest.removePageBreak', line: 'suggest.removeLine', toc: 'suggest.removeContents' };
 // What gets a line of its own whatever else the suggestion does: for one, and
 // for several.
 const LINES = {

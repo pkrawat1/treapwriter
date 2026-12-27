@@ -1,0 +1,212 @@
+// The table of contents as the view draws it: a list of links to the headings,
+// read off the document again whenever those change. The document only says that
+// there is one (contentsText in clipboard-ir.js), so following the headings is
+// no edit: nothing to undo and nothing for peers.
+import { watchHeadings, outlineIndexFor } from './outline-index.js';
+import { goTo } from './places.js';
+import { eachBlock } from '../anchors.js';
+import { breakOf } from '../clipboard-ir.js';
+import { t } from './phrases.js';
+
+let views = 0;
+
+// The blocks of a copy, where a contents block also says what it lists: for
+// other programs, which do not have the headings to read that off.
+export function withContents(view, blocks) {
+  for (const b of eachBlock(blocks)) {
+    if (breakOf(b) === 'toc') b.contents = outlineIndexFor(view.editor).readNow().headings.map(({ level, text }) => ({ level, text }));
+  }
+  return blocks;
+}
+
+export class ContentsBlocks {
+  constructor(view) {
+    this.view = view;
+    // For ids on paper, where a page can have several editors.
+    this.id = `wg-${++views}`;
+    // Those drawn, by element: { levels, list }, `list` what is in it.
+    this.blocks = new Map();
+    this._stop = null;
+  }
+
+  // The element for a contents block with `levels` levels.
+  draw(levels) {
+    const el = this.view.doc.createElement('span');
+    el.className = 'wg-toc';
+    el.setAttribute('aria-label', t('toc.label'));
+    el.addEventListener('keydown', (e) => this._onKeyDown(e));
+    this.blocks.set(el, { levels, list: null });
+    this._stop ??= watchHeadings(this.view, () => this.refresh());
+    this._fill(el, this._now());
+    return el;
+  }
+
+  // Null while a long document is read for the first time.
+  _now() {
+    const index = outlineIndexFor(this.view.editor);
+    return index.ready ? index.headings : null;
+  }
+
+  refresh() {
+    for (const el of this.blocks.keys()) if (!el.isConnected) this.blocks.delete(el);
+    if (!this.blocks.size) {
+      this._stop?.();
+      this._stop = null;
+      return;
+    }
+    const now = this._now();
+    this.view.redrawing(() => {
+      for (const el of this.blocks.keys()) this._fill(el, now);
+    });
+  }
+
+  // Only the entries that changed are made again.
+  _fill(el, headings) {
+    const block = this.blocks.get(el);
+    const list = headings && headings.map((h, i) => ({ ...h, i })).filter((h) => h.level <= block.levels);
+    const { doc } = this.view;
+    // A list without items is announced as broken.
+    el.setAttribute('role', list?.length ? 'list' : 'group');
+    if (!list?.length) {
+      block.list = [];
+      const note = doc.createElement('span');
+      note.className = 'wg-toc-empty';
+      note.textContent = list ? t('toc.empty') : t('toc.reading');
+      el.replaceChildren(note);
+      return;
+    }
+    if (!block.list?.length) el.replaceChildren();
+    const old = block.list ?? [];
+    const top = Math.min(...list.map((h) => h.level));
+    const same = (a, b) => a.text === b.text && a.level - block.top === b.level - top;
+    let a = 0;
+    while (a < old.length && a < list.length && same(old[a], list[a])) a++;
+    let z = 0;
+    while (z < old.length - a && z < list.length - a && same(old[old.length - 1 - z], list[list.length - 1 - z])) z++;
+    const lines = [...el.children];
+    for (const line of lines.slice(a, lines.length - z)) line.remove();
+    const fresh = list.slice(a, list.length - z).map((h) => this._line(h, h.level - top));
+    if (fresh.length) {
+      const before = lines[lines.length - z] ?? null;
+      const some = doc.createDocumentFragment();
+      some.append(...fresh);
+      el.insertBefore(some, before);
+    }
+    block.list = list;
+    block.top = top;
+    const links = this.linksIn(el);
+    links.forEach((link, k) => link.setAttribute('href', `#${this.id}-${list[k].i}`));
+    this._tabStop(links);
+  }
+
+  _line({ text }, depth) {
+    const { doc } = this.view;
+    const line = doc.createElement('span');
+    line.className = 'wg-toc-line';
+    line.setAttribute('role', 'listitem');
+    line.setAttribute('aria-level', String(depth + 1));
+    line.style.setProperty('--wg-depth', String(depth));
+    const link = doc.createElement('a');
+    link.setAttribute('data-wg-entry', '');
+    // Dragging a link takes its address, and here the block goes.
+    link.draggable = false;
+    link.tabIndex = -1;
+    link.dir = 'auto';
+    link.textContent = text;
+    line.append(link);
+    return line;
+  }
+
+  linksIn(el) {
+    return [...el.getElementsByTagName('a')];
+  }
+
+  // With the text locked, Tab gets to the links. In text that can be edited it
+  // would stop there each time it comes back to the text.
+  _tabStop(links) {
+    links.forEach((link, k) => (link.tabIndex = k === 0 && this.view.readOnly ? 0 : -1));
+  }
+
+  readOnlyChanged() {
+    for (const el of this.blocks.keys()) this._tabStop(this.linksIn(el));
+  }
+
+  // Goes to the heading of an entry's link. The document may have changed since
+  // the entry was drawn.
+  follow(link) {
+    const el = link.closest('.wg-toc');
+    const k = this.linksIn(el).indexOf(link);
+    const drawn = this.blocks.get(el)?.list[k];
+    if (!drawn) return;
+    const { headings } = outlineIndexFor(this.view.editor).readNow();
+    const at = headings[drawn.i];
+    const now = at?.text === drawn.text ? at : headings.find((h) => h.text === drawn.text && h.level === drawn.level) ?? at;
+    if (now) goTo(this.view, now);
+  }
+
+  // Moves the focus from the contents block that is selected to its first link.
+  enter() {
+    const { view } = this;
+    const { anchor, head } = view.getSelection();
+    const leaf = view.index.leafAt(Math.min(anchor, head));
+    if (leaf?.atom?.type !== 'toc') return false;
+    const el = view._leafRowAt(leaf.start)?.el?.querySelector('.wg-toc');
+    const first = el && this.linksIn(el)[0];
+    first?.focus();
+    return true;
+  }
+
+  _onKeyDown(e) {
+    const link = e.target.closest('a');
+    if (!link || e.ctrlKey || e.metaKey || e.altKey) return;
+    // What the text does with a key is about the selection.
+    e.stopPropagation();
+    const links = this.linksIn(e.currentTarget);
+    const k = links.indexOf(link);
+    const to = { ArrowDown: k + 1, ArrowRight: k + 1, ArrowUp: k - 1, ArrowLeft: k - 1, Home: 0, End: links.length - 1 }[e.key];
+    if (e.key === 'Escape') this.view.focus();
+    else if (e.key === 'Enter') this.follow(link);
+    else if (to !== undefined) links[Math.max(0, Math.min(links.length - 1, to))].focus();
+    else return;
+    e.preventDefault();
+  }
+
+  // For paper: gives each heading that is drawn an id, for the entries and the
+  // links in the text to lead to. Returns a function that undoes it.
+  mark() {
+    const { view } = this;
+    const links = [...view.root.querySelectorAll('a[href^="#"]:not([data-wg-entry])')];
+    if (!this.blocks.size && !links.length) return () => {};
+    const index = outlineIndexFor(view.editor).readNow();
+    this.refresh();
+    const undo = [];
+    const set = (el, name, value) => {
+      const was = el.getAttribute(name);
+      undo.push(() => (was === null ? el.removeAttribute(name) : el.setAttribute(name, was)));
+      el.setAttribute(name, value);
+    };
+    const elAt = new Map(view.leaves.map((leaf) => [leaf.start, leaf.el]));
+    const ids = new Map();
+    const mark = (place, id) => {
+      const el = elAt.get(place.start);
+      if (el && !ids.has(place)) set(el, 'id', id);
+      ids.set(place, ids.get(place) ?? id);
+    };
+    index.headings.forEach((h, i) => mark(h, `${this.id}-${i}`));
+    links.forEach((link, k) => {
+      const place = index.place(link.getAttribute('href').slice(1));
+      if (!place) return;
+      mark(place, `${this.id}-p${k}`);
+      set(link, 'href', `#${ids.get(place)}`);
+    });
+    return () => {
+      for (const fn of undo) fn();
+    };
+  }
+
+  destroy() {
+    this._stop?.();
+    this._stop = null;
+    this.blocks.clear();
+  }
+}

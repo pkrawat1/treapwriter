@@ -531,6 +531,56 @@
   border-top-style: solid;
 }
 
+/* Inline for the caret beside it, as those above. */
+.wg-dom .wg-toc {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--wg-border);
+  border-radius: 4px;
+  vertical-align: bottom;
+  cursor: default;
+}
+
+.wg-dom .wg-toc-line {
+  display: block;
+  padding-inline-start: calc(18px * var(--wg-depth, 0));
+  line-height: 1.6;
+}
+
+.wg-dom .wg-toc-empty {
+  color: var(--wg-text-muted);
+}
+
+.wg-dom .wg-toc a {
+  color: var(--wg-link);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.wg-dom .wg-toc a:hover {
+  text-decoration: underline;
+}
+
+.wg-dom .wg-toc a:focus-visible {
+  outline: 2px solid var(--wg-accent);
+  outline-offset: 1px;
+}
+
+@media print {
+  /* A box in a line would not go on over the next page. */
+  .wg-dom .wg-toc {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .wg-dom .wg-toc-line {
+    break-inside: avoid;
+  }
+}
+
 /* The next page starts where this one ends, with nothing in between. */
 @media print {
   .wg-dom .wg-atom-block:has(> .wg-page-break) {
@@ -1178,6 +1228,49 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--wg-link);
+}
+
+.wg-link-open.wg-link-gone {
+  max-width: 300px;
+  color: inherit;
+}
+
+.wg-link-form:has(.wg-link-list:not([hidden])) {
+  flex-wrap: wrap;
+}
+
+.wg-link-list {
+  flex: 0 0 100%;
+  /* So that long headings do not make the box wider than its fields. */
+  width: 0;
+  min-width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.wg-link-list [role='option'] {
+  padding: 4px 6px;
+  padding-inline-start: calc(6px + 12px * var(--wg-depth, 0));
+  overflow: hidden;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wg-link-list [role='option']:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-link-list [role='option'][aria-selected='true'] {
+  background: var(--wg-active-bg);
+}
+
+@media (forced-colors: active) {
+  .wg-link-list [role='option'][aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 /* --- images and dragging -------------------------------------------------- */

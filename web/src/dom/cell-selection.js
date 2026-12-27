@@ -24,6 +24,7 @@ import { isMac } from './keymap.js';
 import { CELL, SOFT_BREAK } from './model.js';
 import { t } from './phrases.js';
 import { targetBy, treeOf } from './tree.js';
+import { withContents } from './contents.js';
 
 const ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 // How close to a scrolling table's edge a drag scrolls it.
@@ -622,7 +623,7 @@ export class CellSelection {
     const st = this.state();
     if (!st || !e.clipboardData) return false;
     const read = () => readCopy(() => tableRectToClipIR(this.view.index, st.grid.index, st.rect));
-    const ir = read();
+    const ir = withContents(this.view, read());
     const html = irToClipboardHtml(ir);
     if (cut) this.view.cutComments.remember(withComments(read), html);
     e.clipboardData.setData('text/html', html);
