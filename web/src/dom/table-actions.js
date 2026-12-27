@@ -91,7 +91,7 @@ export function tableMenuActions(view) {
     // The mock keeps no line in front of a table on its first one.
     { id: 'para-above', label: t('table.paraAbove'), disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
     { id: 'para-below', label: t('table.paraBelow'), run: beside(true) });
-  if (typeof view.editor.tableSetColumnWidths === 'function' && cell.colspan < grid.width && view.tableShape()?.grid.open === grid.open) {
+  if (typeof view.editor.tableSetColumnWidths === 'function' && cell.colspan < grid.width && view.tableShape()?.el.wgRow.idx === grid.index) {
     actions.push(
       { id: 'col-wider', label: t('table.wider'), run: () => stepWidth(view, grid, cell, 1) },
       { id: 'col-narrower', label: t('table.narrower'), run: () => stepWidth(view, grid, cell, -1) },

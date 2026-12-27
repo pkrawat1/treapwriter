@@ -1278,6 +1278,11 @@
   box-shadow: 0 6px 18px var(--wg-shadow);
 }
 
+/* It takes the focus only when nothing in it can. */
+.wg-popup-menu:focus {
+  outline: none;
+}
+
 .wg-popup-menu[hidden] {
   display: none;
 }
@@ -1300,7 +1305,6 @@
   background: var(--wg-active-bg);
 }
 
-.wg-popup-menu:focus-visible,
 .wg-popup-menu button:focus-visible {
   outline: 2px solid var(--wg-focus);
   outline-offset: -2px;

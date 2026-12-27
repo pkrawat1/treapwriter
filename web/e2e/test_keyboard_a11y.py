@@ -81,6 +81,12 @@ def a_column_is_made_wider_from_the_menu(ed):
     widths = "[...wg.view.root.querySelectorAll('tr:first-child td')].map((td) => Math.round(td.getBoundingClientRect().width))"
     was = ed.js(widths)
     ed.caret('Name')
+    ed.press('Shift+F10')
+    ed.press('Escape')
+    # The table moves on, and what was worked out about it is from before.
+    ed.caret('top')
+    ed.type('more ')
+    ed.caret('Name')
     table_action(ed, 'Make column wider')
     now = ed.js(widths)
     assert now[0] > was[0] + 10 and abs(sum(now) - sum(was)) <= 2, (was, now)
@@ -172,7 +178,10 @@ def outline(ed):
 @test
 def the_focus_is_seen_wherever_the_keyboard_takes_it(ed):
     ed.open('sample=formatting')
+    ed.js("wg.view.setMode('suggest')")
     ed.caret('Wordgard DOM view', 3)
+    ed.type('x')
+    ed.js("wg.view.setMode('edit')")
     unseen = []
 
     def look():
