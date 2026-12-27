@@ -48,24 +48,30 @@ export class PrintPrep {
     this.saved = null;
     this.onBefore = () => this.prepare();
     // Firefox says afterprint with the page still laid out as on paper, where
-    // what the reader was looking at cannot be found.
+    // what the reader was looking at cannot be found. It is asked at every
+    // frame, since it reports no change that came and went between two.
     this.onAfter = () => {
-      if (this.mql?.matches) this.leaving = true;
-      else this.restore();
+      this.leaving = true;
+      const look = () => {
+        if (!this.leaving) return;
+        if (this.mql?.matches) requestAnimationFrame(look);
+        else this.restore();
+      };
+      look();
     };
     window.addEventListener('beforeprint', this.onBefore);
     window.addEventListener('afterprint', this.onAfter);
-    // A browser that has those events must not be heard here before the end:
-    // between beforeprint and laying out the pages Chrome says that the medium
-    // is the screen, which would undo what was prepared.
+    // A browser that has those events must not be heard here: between
+    // beforeprint and laying out the pages Chrome says that the medium is the
+    // screen, which would undo what was prepared.
     const told = 'onbeforeprint' in window;
     this.leaving = false;
     this.mql = window.matchMedia?.('print');
     this.onMedia = (e) => {
-      if (!e.matches && (this.leaving || !told)) this.restore();
-      else if (e.matches && !told) this.prepare();
+      if (e.matches) this.prepare();
+      else this.restore();
     };
-    this.mql?.addEventListener?.('change', this.onMedia);
+    if (!told) this.mql?.addEventListener?.('change', this.onMedia);
   }
 
   // Idempotent, should a browser say twice that it prints.

@@ -630,6 +630,27 @@ def print_renders_every_block_of_a_virtualized_document(ed):
 
 
 @test
+def the_window_comes_back_when_the_browser_does_not_say_that_paper_is_over(ed):
+    # In and out of print between two frames, a browser reports no change.
+    ed.page.add_init_script("""
+      const real = window.matchMedia.bind(window);
+      window.paper = false;
+      window.matchMedia = (q) => (q !== 'print' ? real(q)
+        : { get matches() { return window.paper; }, addEventListener() {}, removeEventListener() {} });
+    """)
+    ed.open()
+    ed.js(FILLER, 1500)
+    wait_frames(ed)
+    ed.js("window.dispatchEvent(new Event('beforeprint'))")
+    assert not ed.js("!!wg.view._heights"), 'all of it is rendered'
+    ed.js("window.paper = true; window.dispatchEvent(new Event('afterprint'))")
+    wait_frames(ed)
+    assert not ed.js("!!wg.view._heights"), 'still laid out as on paper'
+    ed.js("window.paper = false")
+    ed.page.wait_for_function("!!wg.view._heights", timeout=3000)
+
+
+@test
 def print_of_a_huge_document_shows_a_notice_instead(ed):
     ed.open()
     ed.page.click('#big-btn')
