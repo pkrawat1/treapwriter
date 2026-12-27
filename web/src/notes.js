@@ -45,6 +45,9 @@ export function refsIn(text, spans) {
   return refs;
 }
 
+// The words of a run without the references in it.
+export const wordsOf = (text, attrs) => (text.includes(REF) && noteId(attrs) ? text.replaceAll(REF, '') : text);
+
 const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
 
 function roman(n) {

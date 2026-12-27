@@ -5,6 +5,7 @@
 // export.css has for the editor, so a change there belongs here too.
 import { irToHtml, escapeHtml, escapeAttr, WG_MARKER } from '../clipboard-html.js';
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
+import { wordsOf } from '../notes.js';
 
 const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55 Georgia,'Times New Roman',serif;color:#111}
 pre{background:#f4f4f4;padding:.6rem .8rem;overflow:auto;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
@@ -25,7 +26,7 @@ table:has(tr>:nth-child(16)) :is(td,th){padding-inline:2px!important}table:has(t
 export function documentTitle(blocks) {
   for (const b of blocks) {
     if (b.image || !isHeadingKind(b.kind) || b.kind > H1 + 1) continue;
-    const t = b.inlines.map((r) => r.text).join('').replace(/\s+/g, ' ').trim();
+    const t = b.inlines.map((r) => wordsOf(r.text, r.attrs)).join('').replace(/\s+/g, ' ').trim();
     if (t) return t;
   }
   return 'Document';

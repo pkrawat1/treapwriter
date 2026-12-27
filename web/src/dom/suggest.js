@@ -31,6 +31,8 @@ import { withUndoGroup } from '../undo-group.js';
 import { ModelIndex, SOFT_BREAK, PARAGRAPH, QUOTE, CODE, TABLE, ROW, CELL, isListKind, isHeading, noteOf } from './model.js';
 import { suggestionValid } from '../format-attrs.js';
 import { addAnchors, withoutAnchors } from '../anchors.js';
+import { REF, noteId } from '../notes.js';
+import { t } from './phrases.js';
 import { indentOf } from './format.js';
 import { setKindAndAttrs } from '../clipboard-paste.js';
 import { NEVER, drain } from './sliced.js';
@@ -1221,7 +1223,8 @@ export function entryOf(row) {
       const del = parseSuggestion(sp[3]?.del);
       if (ins || del) {
         const last = runs[runs.length - 1];
-        const text = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
+        const read = row.text.slice(pos, Math.min(end, pos + TEXT_READ));
+        const text = noteId(sp[3]) ? read.replaceAll(REF, `[${t('note.insert')}] `) : read;
         if (last && last.to === row.start + pos && last.ins?.value === ins?.value && last.del?.value === del?.value) {
           last.to = row.start + end;
           if (last.text.length < TEXT_READ) last.text += text;

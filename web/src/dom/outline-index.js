@@ -3,17 +3,18 @@
 // Nothing makes one before something wants to show or follow a heading, so a
 // document without any of that pays nothing.
 import { anchorsOf } from '../anchors.js';
+import { wordsOf } from '../notes.js';
 import { SuggestionIndex, entryOf, struckRanges } from './suggest.js';
 import { isHeading } from './model.js';
 import { drain } from './sliced.js';
 import { addHook } from './view-hooks.js';
 
-// The text of `row` without what is suggested to go.
+// The words of `row` without what is suggested to go.
 function keptOf({ text, spans }) {
   let off = 0;
   let out = '';
   for (const [len, , , attrs] of spans) {
-    if (!attrs?.del) out += text.slice(off, off + len);
+    if (!attrs?.del) out += wordsOf(text.slice(off, off + len), attrs);
     off += len;
   }
   return out;

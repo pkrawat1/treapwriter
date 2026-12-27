@@ -13,6 +13,7 @@ import { pasteIR, setKindAndAttrs } from '../clipboard-paste.js';
 import { withUndoGroup } from '../undo-group.js';
 import { PARAGRAPH, pushInline } from '../clipboard-ir.js';
 import { MAX_COLS, maxRows } from '../table-limits.js';
+import { noteId, refIds } from '../notes.js';
 
 const hasContent = (blocks) => blocks.some((b) => b.image || (b.inlines && b.inlines.some((r) => r.text)));
 
@@ -113,7 +114,10 @@ function writeCell(ctx, cell, blocks, fromTable) {
 
 // Handles a paste of `ir` when it should spread over cells; true when it
 // did. The view's own paste takes everything else.
-export function pasteIntoCells(view, ir) {
+export function pasteIntoCells(view, clip) {
+  const ir = clip.filter((b) => !noteId(b.attrs));
+  const notes = new Map();
+  for (const b of clip) if (noteId(b.attrs)) notes.set(noteId(b.attrs), [...(notes.get(noteId(b.attrs)) ?? []), b]);
   const v = view;
   const editor = v.editor;
   if (typeof editor.tableAt !== 'function' || typeof editor.tableInsertRow !== 'function') return false;
@@ -166,7 +170,7 @@ export function pasteIntoCells(view, ir) {
       }
     }
     // Last cell first, so a write never moves the cells still to fill.
-    for (const w of writes.sort((a, b) => b.cell.open - a.cell.open)) writeCell(ctx, w.cell, w.blocks, m.fromTable);
+    for (const w of writes.sort((a, b) => b.cell.open - a.cell.open)) writeCell(ctx, w.cell, [...w.blocks, ...refIds(w.blocks).flatMap((id) => notes.get(id) ?? [])], m.fromTable);
     if (!fill) mergeSpans(ctx, grid.open, target, m, nRows, nCols);
     const first = cellAtSlot(editor.tableAt(grid.open), target.top, target.left);
     return first ? { anchor: first.pos, head: first.pos } : null;
