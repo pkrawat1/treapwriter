@@ -66,3 +66,28 @@ test('Docs shortcuts for strikethrough and the lower headings', () => {
   assert.ok(keys.includes(win('%', 'Digit5', 'as')[0]));
   for (const n of [4, 5, 6]) assert.ok(keys.includes(win(String(n), `Digit${n}`, 'ca')[0]));
 });
+
+test('Ctrl+Alt is AltGr on Windows also when the browser does not say so', () => {
+  for (const [key, code] of [['\u00b2', 'Digit2'], ['\u00b5', 'KeyM'], ['\u017c', 'KeyZ'], ['\u20ac', 'KeyE'], ['@', 'Digit0'], ['#', 'Digit3'], ['{', 'Digit4'], ['\u20bd', 'Digit8']]) {
+    assert.equal(win(key, code, 'ca').length, 1, key);
+    assert.equal(win(key, code, 'cas').length, 1, `Shift ${key}`);
+  }
+  // Nothing on AltGr there: what is printed on the key.
+  for (const [key, code, name] of [['\u00e9', 'Digit2', 'Mod-Alt-2'], ['"', 'Digit3', 'Mod-Alt-3'], ['\u011b', 'Digit2', 'Mod-Alt-2'], ['\u044c', 'KeyM', 'Mod-Alt-m'], ['\u0644\u0627', 'KeyB', 'Mod-Alt-b']]) {
+    assert.ok(win(key, code, 'ca').includes(name), key);
+  }
+  assert.ok(mac('\u00b5', 'KeyM', 'ma').includes('Mod-Alt-m'));
+});
+
+test('list and heading shortcuts on other layouts', () => {
+  const lists = { German: ['/', '(', ')'], AZERTY: ['7', '8', '9'], Dvorak: ['&', '*', '('], Russian: ['?', '*', '('], Hebrew: ['&', '*', ')'], Thai: ['\u0e4d', '\u0e51', '\u0e52'] };
+  for (const [layout, keys] of Object.entries(lists)) {
+    keys.forEach((key, i) => {
+      assert.equal(win(key, `Digit${7 + i}`, 'cs')[0], `Mod-Shift-${7 + i}`, layout);
+      assert.equal(mac(key, `Digit${7 + i}`, 'ms')[0], `Mod-Shift-${7 + i}`, layout);
+    });
+  }
+  for (const key of ['\u05d6', '\u044f', '\u0626', '\u0e1c']) assert.ok(win(key, 'KeyZ', 'c').includes('Mod-z'), key);
+  assert.deepEqual(win('z', 'KeyY', 'c'), ['Mod-z'], 'German');
+  assert.deepEqual(win('w', 'KeyZ', 'c'), ['Mod-w'], 'AZERTY');
+});

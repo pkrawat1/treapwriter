@@ -11,7 +11,7 @@ import {
   setAlign, indent, toggleListKind, setBlockStyle, setStyle, clearFormatting,
 } from './formatting.js';
 import { addBar, NEAR } from './bars.js';
-import { isMac } from './keymap.js';
+import { isMac, sideStep } from './keymap.js';
 import { keepPlaced, placeBy } from './place.js';
 import { TEXT_COLORS, HIGHLIGHT_COLORS, SIZES } from './palettes.js';
 import { t } from './phrases.js';
@@ -201,12 +201,13 @@ export class FormatToolbar {
       }
       return;
     }
-    if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || t.closest('.wg-tb-palette')) return;
+    const by = sideStep(e, this.host);
+    if (!by || t.closest('.wg-tb-palette')) return;
     const list = this._controls().filter((c) => !c.closest('.wg-tb-palette'));
     const i = list.indexOf(t);
     if (i < 0) return;
     e.preventDefault();
-    list[(i + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length].focus();
+    list[(i + by + list.length) % list.length].focus();
   }
 
   // `fill(el)` draws what the button opens, for a button that opens
@@ -523,7 +524,8 @@ export class FormatToolbar {
     const next = (at + 1) % list.length;
     const before = (at <= 0 ? list.length : at) - 1;
     const grid = !menu.classList.contains('wg-tb-menu');
-    const to = { ArrowDown: next, ArrowUp: before, ...(grid && { ArrowRight: next, ArrowLeft: before }), Home: 0, End: list.length - 1 }[e.key];
+    const by = grid ? sideStep(e, menu) : 0;
+    const to = by ? (by > 0 ? next : before) : { ArrowDown: next, ArrowUp: before, Home: 0, End: list.length - 1 }[e.key];
     if (to === undefined || !list.length) return;
     e.preventDefault();
     list[to].focus();

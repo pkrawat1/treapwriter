@@ -19,6 +19,7 @@ import { MarginCards, orderCards } from './margin-cards.js';
 import { shownOfWindow } from './place.js';
 import { scrollTableTo } from './wide-table.js';
 import { activeBy } from './tree.js';
+import { imeKey, keyCombos } from './keymap.js';
 
 const GAP = 8;
 const CARD_ESTIMATE = 120;
@@ -145,9 +146,7 @@ export class Comments {
     });
 
     const keydown = (e) => {
-      const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? e.metaKey : e.ctrlKey;
-      // e.code, because Option-M types a different character on a Mac.
-      if (mod && e.altKey && !e.shiftKey && e.code === 'KeyM') {
+      if (keyCombos(e).includes('Mod-Alt-m')) {
         e.preventDefault();
         this.beginComment();
       }
@@ -814,7 +813,7 @@ export class Comments {
     });
     root.append(form);
     root.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
+      if (e.key !== 'Escape' || imeKey(e)) return;
       activeBy(root)?.blur();
       this.view?.focus();
     });
@@ -899,7 +898,7 @@ export class Comments {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         this.submit();
-      } else if (e.key === 'Escape' && !e.isComposing) {
+      } else if (e.key === 'Escape' && !imeKey(e)) {
         e.preventDefault();
         // What was written is not lost to one key; Cancel is for that.
         if (!text.value.trim()) this.cancel();

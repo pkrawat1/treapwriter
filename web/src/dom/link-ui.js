@@ -12,6 +12,7 @@ import { keepPlaced, placeBy } from './place.js';
 import { t } from './phrases.js';
 import { Toast } from './toast.js';
 import { activeBy } from './tree.js';
+import { imeKey, sideStep } from './keymap.js';
 
 export class LinkUi {
   // `notify(message)`, when given, replaces the form's own toast.
@@ -61,7 +62,7 @@ export class LinkUi {
       this.apply();
     });
     this.form.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !imeKey(e)) {
         e.preventDefault();
         this.close();
         this.view?.focus();
@@ -240,7 +241,7 @@ export class LinkUi {
   }
 
   _onChipKey(e) {
-    const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    const by = sideStep(e, this.chip);
     if (e.key === 'Escape') this.view?.focus();
     else if (by) {
       const list = this._chipControls();
