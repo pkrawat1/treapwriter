@@ -58,6 +58,17 @@ export class TableToolbar {
       this.buttons.set(a.id, b);
       this.el.appendChild(b);
     }
+    // What only the right-click menu has.
+    this.more = doc.createElement('button');
+    this.more.type = 'button';
+    this.more.textContent = t('toolbar.more');
+    this.more.dataset.action = 'more';
+    this.more.setAttribute('aria-haspopup', 'menu');
+    this.more.addEventListener('mousedown', (e) => e.preventDefault());
+    this.more.addEventListener('click', () => {
+      if (this.live) this.menu.openAt(this.more);
+    });
+    this.el.appendChild(this.more);
     // As tall as the table and the bar over it. The bar sticks inside, which
     // the browser does without the lag of a scroll handler.
     this.track = doc.createElement('div');
@@ -91,7 +102,7 @@ export class TableToolbar {
   }
 
   _usable() {
-    return [...this.buttons.values()].filter((b) => !b.hidden && !b.disabled);
+    return [...this.buttons.values(), this.more].filter((b) => !b.hidden && !b.disabled);
   }
 
   // Goes to the first button; false while there is no bar.
@@ -112,6 +123,11 @@ export class TableToolbar {
     };
     root.addEventListener('wg-unmarked-change', unmarked);
     root.addEventListener('wg-cells-left-out', leftOut);
+    // A tap where the caret is already moves nothing that would tell of it.
+    const pressed = () => {
+      if (!this.el.hidden && this.more.hidden === view.finger) this.update();
+    };
+    root.addEventListener('click', pressed);
     const removeBar = addBar(view, this.el, NEAR.table, () => this.focus());
     const remove = view.use({
       name: 'table-toolbar',
@@ -123,6 +139,7 @@ export class TableToolbar {
       destroy: () => {
         root.removeEventListener('wg-unmarked-change', unmarked);
         root.removeEventListener('wg-cells-left-out', leftOut);
+        root.removeEventListener('click', pressed);
         this._close();
         this.view = null;
         this.update();
@@ -168,8 +185,10 @@ export class TableToolbar {
     const actions = at?.el.isConnected ? tableActions(this.view, at) : null;
     if (!actions) {
       this.el.hidden = true;
+      this.resizer.offer(null);
       return;
     }
+    this.more.hidden = !this.view.finger;
     for (const a of actions) {
       const b = this.buttons.get(a.id);
       // Merge shows only for a cell selection and split only on a merged
@@ -182,10 +201,12 @@ export class TableToolbar {
     this.el.hidden = false;
     this._place();
     this._showMore();
+    this.resizer.offer(at);
   }
 
   _place() {
     if (!this.table?.isConnected) return;
+    this.resizer.follow();
     const pageBox = this.page.getBoundingClientRect();
     const box = this.table.getBoundingClientRect();
     const height = this.el.offsetHeight;

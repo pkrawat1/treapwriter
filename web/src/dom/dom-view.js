@@ -946,6 +946,17 @@ export class DomView {
         if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
+    // Whether the user is working with a finger, which cannot hover, drag over
+    // cells or press a second button. The mouse events a browser makes after a
+    // tap have no pointer event of their own, so only a real mouse ends this, or
+    // the keys that move the caret, which select in their own way.
+    this.finger = false;
+    for (const type of ['pointerdown', 'pointermove', 'keydown']) {
+      this.doc.addEventListener(type, (e) => {
+        if (type !== 'keydown') this.finger = e.pointerType === 'touch';
+        else if (/^(Arrow|Page|Home$|End$)/.test(e.key)) this.finger = false;
+      }, { capture: true, passive: true, signal: this._scrolls.signal });
+    }
     this._still = STILL_FRAMES;
     this._late = [];
     this._sizes = new ResizeObserver(() => {

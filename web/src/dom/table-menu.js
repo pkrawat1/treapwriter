@@ -11,6 +11,9 @@ import { placeBy, putOver } from './place.js';
 import { t } from './phrases.js';
 import { activeBy, onScroll, targetBy } from './tree.js';
 
+// How far left of its text a finger finds the number of an item.
+const NUMBER_PX = 40;
+
 export class TableMenu {
   constructor(host) {
     this.host = host;
@@ -136,10 +139,29 @@ export class TableMenu {
     return this._parts(view.posToDom(view.sel.head)?.node ?? null);
   }
 
+  // Opens it at a button of the table bar, for whoever has no second mouse button.
+  openAt(button) {
+    const { left, bottom } = button.getBoundingClientRect();
+    this._show(this._selectionParts(), left, bottom, true);
+  }
+
+  // The item whose number is under a finger.
+  _numberAt({ clientX: x, clientY: y }) {
+    const leaf = this.host.view.leaves.find(({ kind, el }) => {
+      if (kind !== ORDERED) return false;
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      const off = getComputedStyle(el).direction === 'rtl' ? x - right : left - x;
+      return y >= top && y < bottom && off >= 0 && off < NUMBER_PX;
+    });
+    return { td: null, item: leaf?.el ?? null };
+  }
+
   _open(e) {
     const view = this.host.view;
     if (!this.host.live || !view.root.contains(e.target)) return;
-    const at = this._parts(e.target);
+    // Held on the text, a finger selects a word, and to copy or paste there it
+    // has only the browser's own menu.
+    const at = view.finger ? this._numberAt(e) : this._parts(e.target);
     if (!at.td && !at.item) return;
     // A keyboard-raised contextmenu event has no pointer; the page's own
     // keydown handler opens it from the caret.

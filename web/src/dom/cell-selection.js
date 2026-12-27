@@ -646,6 +646,16 @@ export class CellSelection {
     return cell ? { grid, cell } : null;
   }
 
+  _takeStretched() {
+    const v = this.view;
+    const { anchor, head } = v.sel;
+    if (this.state() || anchor === head || typeof v.editor.tableAt !== 'function') return;
+    const grid = v.editor.tableAt(anchor);
+    const a = grid && cellHolding(grid, anchor);
+    const h = grid && cellHolding(grid, head);
+    if (a && h && a !== h) this.select(a.pos, h.pos);
+  }
+
   // Mousedown, before the view's own handling. True when handled.
   mouseDown(e) {
     const v = this.view;
@@ -672,6 +682,10 @@ export class CellSelection {
     this.drop();
     // The table bar offers what the cells allowed until it hears of this.
     if (cleared) v.onSelectionChange(v.getSelection());
+    // A tap inside what is selected leaves the browser's selection, which would
+    // now be a run of text through the cells.
+    const pos = cleared && v.finger ? v._posNear(e.clientX, e.clientY) : null;
+    if (pos !== null) v.setSelection(pos);
     if (!td || e.detail > 1) return false;
     this._startDrag(td);
     return false;
@@ -756,8 +770,12 @@ export class CellSelection {
     if (wasActive) this.view.onSelectionChange(this.view.getSelection());
   }
 
-  // selectionchange moved view.sel: a click or a native caret move.
+  // selectionchange moved view.sel: a click or a native caret move, or a finger
+  // that pulled an end of the selection into another cell. The browser tells of
+  // each step of that pull and not of its end, and goes on from what is selected
+  // here.
   selectionMoved() {
+    if (this.view.finger && !this._drag) this._takeStretched();
     if (this.active && !this._drag) this.paint();
   }
 }

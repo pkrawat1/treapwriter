@@ -728,6 +728,25 @@
   opacity: 1;
 }
 
+/* The handle a finger gets (table-resize.js): a knob at the foot of the table,
+   with room around it to hit. */
+.wg-col-handle.wg-col-grip {
+  width: 40px;
+  height: 40px;
+  touch-action: none;
+}
+
+.wg-col-handle.wg-col-grip::after {
+  top: 3px;
+  left: 9px;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
+  opacity: 1;
+}
+
 /* --- formatting: inline marks, links, block attributes ------------------ */
 
 .wg-dom a,
