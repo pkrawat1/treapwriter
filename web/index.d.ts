@@ -69,6 +69,8 @@ export interface InputRule {
    * a command. Without it the rule waits for edit mode.
    */
   suggests?: boolean;
+  /** The rule waits for Enter, which starts no new block when the rule changed something. */
+  enter?: boolean;
   /** `from` to `to` is the matched text. */
   apply(view: DomView, match: RegExpExecArray, from: number, to: number): void;
 }
@@ -317,6 +319,8 @@ export interface ToolbarItem {
   run?(view: DomView): void;
   isActive?(view: DomView, state: any): boolean;
   isEnabled?(view: DomView, state: any): boolean;
+  /** A second press soon after means something, so the More menu stays open for it. */
+  pressedTwice?: boolean;
   menu?: ToolbarChoice[] | ((view: DomView) => ToolbarChoice[]);
 }
 export type ToolbarChoice = Pick<ToolbarItem, 'id' | 'label' | 'icon' | 'run' | 'isActive' | 'isEnabled'>;
@@ -339,6 +343,21 @@ export function setPhrases(phrases: Record<string, string | ((...args: any[]) =>
 
 /** Syntax colours for code blocks in JavaScript and languages like it. */
 export function codeHighlight(): Plugin;
+
+/** Put a page break or a horizontal line at the caret as one undo step. False where it cannot go, such as a page break in a table. */
+export function insertPageBreak(view: DomView): boolean;
+export function insertLine(view: DomView): boolean;
+
+/** Takes the format at the caret or selection, with that of the paragraph when all of it is selected. False where there is none. */
+export function copyFormat(view: DomView): boolean;
+/** Puts what `copyFormat` took on the selection, or on the next text typed at a caret. */
+export function applyFormat(view: DomView): boolean;
+
+/**
+ * Changes the case of the selected text or the word at the caret, `title` being a capital on each word.
+ * The nearest `lang` attribute around the text says by which language's rules.
+ */
+export function changeCase(view: DomView, to: 'lower' | 'upper' | 'title'): boolean;
 
 /** Replaces [from, to] with `text`, for use inside `view.command`. */
 export function insertText(ctx: CommandContext, from: number, to: number, text: string, marks?: number, attrs?: Attrs): Selection | null;

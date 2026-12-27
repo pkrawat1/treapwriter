@@ -294,7 +294,7 @@ def added_items_work_like_built_in_ones(ed):
     eq(ed.js('document.activeElement.id'), 'nav-probe')
 
     # The arrows walk over added items in order.
-    ed.page.locator('#format-toolbar [data-cmd="typography"]').focus()  # the demo's last
+    ed.page.locator('#format-toolbar [data-cmd="case"]').focus()  # the demo's last
     ed.press('ArrowRight')
     eq(ed.js('document.activeElement.dataset.cmd'), 'image')
     ed.press('ArrowRight')

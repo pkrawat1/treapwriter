@@ -15,7 +15,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, H6, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT, FLOW_BLOCK_ATTRS,
   isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, cleanInlineAttrs, cleanBlockAttrs, pushInline,
-  parseImageText, blockText, indentOf,
+  parseImageText, blockText, indentOf, breakOf, PAGE_BREAK, RULE,
 } from '../clipboard-ir.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from '../table-limits.js';
 import { suggestedBlocks } from '../table-lines.js';
@@ -167,6 +167,13 @@ function overStyle(base, props) {
   return out;
 }
 
+// What is a horizontal line here: a border below a paragraph and nowhere else.
+// As text that tells it from another, or null.
+function ruleBelow(pBdr) {
+  const drawn = pBdr.kids.filter((el) => el.attrs && !['nil', 'none'].includes(el.attrs.val ?? 'none'));
+  return drawn.length === 1 && drawn[0].name === 'bottom' ? JSON.stringify(drawn[0].attrs) : null;
+}
+
 function readParaProps(pPr) {
   const out = {};
   if (!pPr) return out;
@@ -193,6 +200,10 @@ function readParaProps(pPr) {
   if (line !== null) out.line = (spacing.lineRule ?? 'auto') === 'auto' ? Math.round((line / 240) * 100) / 100 : null;
   const contextual = isOn(pPr, 'contextualSpacing');
   if (contextual !== null) out.contextual = contextual;
+  const newPage = isOn(pPr, 'pageBreakBefore');
+  if (newPage !== null) out.newPage = newPage;
+  const border = child(pPr, 'pBdr');
+  if (border) out.rule = ruleBelow(border);
   const num = child(pPr, 'numPr');
   if (num) {
     const id = valOf(num, 'numId');
@@ -423,7 +434,7 @@ class Importer {
     this.onTheClock = onTheClock;
     this.skipped = new Map();
     this.pictures = [];
-    // The blocks made of an equation.
+    // The blocks made of an equation, a page break or a line.
     this.formulas = new WeakSet();
     this.fields = [];
     this.paired = pairFields(doc, new Set());
@@ -609,8 +620,9 @@ class Importer {
   blocks(container, sectioned = false) {
     // `next` is what is suggested about the break before the next block.
     // `boxes` are the text boxes to go below it.
-    const flow = { out: [], next: null, sectioned, boxes: [] };
+    const flow = { out: [], next: null, sectioned, boxes: [], rule: null };
     this._flow(container, flow);
+    this._rule(flow);
     this._textBoxes(flow);
     const former = flow.out.some((b) => b.former) ? flow.out.map((b) => ({ ...b, ...b.former })) : null;
     this._numberLists(flow.out);
@@ -704,6 +716,13 @@ class Importer {
     flow.out.push(block);
   }
 
+  // The line that is due below the paragraphs so far, unless the next one has
+  // the same, `rule`: Word draws one for all in a row.
+  _rule(flow, rule = null) {
+    if (flow.rule && flow.rule !== rule) flow.out.push(breakBlock(RULE));
+    flow.rule = null;
+  }
+
   // The text of the boxes met so far. A box is beside or over the text in Word,
   // tied to a paragraph, and here its paragraphs follow that one.
   _textBoxes(flow) {
@@ -716,8 +735,9 @@ class Importer {
       this.paired = pairFields(box, new Set());
       this.typed = [];
       const from = out.length;
-      const own = { out, next: null, sectioned: false, boxes: [], sug };
+      const own = { out, next: null, sectioned: false, boxes: [], sug, rule: null };
       this._flow(box, own);
+      this._rule(own);
       this._textBoxes(own);
       // A box that came in or would go does so with its paragraphs.
       for (const b of sug ? out.slice(from) : []) {
@@ -751,7 +771,10 @@ class Importer {
       else if (el.name === 'p') {
         this._paragraph(el, flow);
         this._endSection(child(el, 'pPr'), flow);
-      } else if (el.name === 'tbl') this._table(el, flow);
+      } else if (el.name === 'tbl') {
+        this._rule(flow);
+        this._table(el, flow);
+      }
       else if (el.name === 'sdt') this._flow(child(el, 'sdtContent') ?? { kids: [] }, flow);
       else if (el.name === 'AlternateContent') this._flow(choiceOf(el), flow);
       else if (el.name === 'altChunk') this.skip('embedded');
@@ -842,6 +865,8 @@ class Importer {
       parts: [{ inlines: [] }],
       boxes: flow.boxes,
       sug: flow.sug,
+      // No page ends in a cell or a text box.
+      paged: flow.sectioned,
       // An equation in a line of its own is a formula here, whatever Word says
       // of it, and one among words is text like them.
       display: isText && (look.para.numId ?? '0') === '0' && onlyEquations(p),
@@ -853,7 +878,16 @@ class Importer {
     // A paragraph that is hidden with its mark takes no line in Word either.
     if (at.parts.length === 1 && !at.parts[0].inlines.length && this._runProps(child(pPr, 'rPr'), at.base).hidden) return;
 
-    if (!look.list && isText) {
+    const bare = at.parts.length === 1 && !hasText(at.parts[0].inlines) && !look.list;
+    const rule = bare ? look.para.rule : look.direct.rule;
+    this._rule(flow, rule);
+    if (rule && bare) at.parts = [{ source: RULE, sug: this._changesOf(p, flow.sug), comment: this._commentsHere() }];
+    else if (rule) flow.rule = rule;
+    // One more behind a page break or a section would leave a page empty.
+    const last = flow.out.at(-1);
+    if (look.para.newPage && flow.sectioned && last && !this.section && breakOf(last) !== 'page-break') flow.out.push(breakBlock(PAGE_BREAK));
+
+    if (!look.list && isText && at.parts[0].inlines) {
       look.list = this._typedList(look.para, at.parts[0].inlines);
       if (was?.isText) was.list ??= look.list;
     } else this.typed = [];
@@ -881,14 +915,14 @@ class Importer {
         const { comment } = part;
         if (part.picture) block.picture = Object.assign(part.picture, { comment });
         else {
-          block.inlines.push({ text: `$$${part.formula}$$`, marks: 0, ...(comment && { attrs: { comment } }) });
+          block.inlines.push({ text: part.source ?? `$$${part.formula}$$`, marks: 0, ...(comment && { attrs: { comment } }) });
           this.formulas.add(block);
         }
         const aligned = part.align !== undefined && { align: part.align };
-        const clean = cleanBlockAttrs({ ...attrs, ...aligned }, PICTURE_ATTRS);
+        const clean = part.source ? null : cleanBlockAttrs({ ...attrs, ...aligned }, PICTURE_ATTRS);
         if (clean) block.attrs = clean;
         if (part.sug) block.sug = part.sug;
-        if (value && alone) block.former = this._formerAtom(this._shape(was ?? look), part, aligned, boxes, { value, tracked: Boolean(change) });
+        if (value && alone && !part.source) block.former = this._formerAtom(this._shape(was ?? look), part, aligned, boxes, { value, tracked: Boolean(change) });
         this._put(block, flow);
         // The file has no break on either side of it. One goes with the block,
         // and the other is suggested with it.
@@ -1065,6 +1099,18 @@ class Importer {
     }
     if (last && all('del') && FORMULA.test(blockText(last))) last.sug = { ...last.sug, del };
     else flow.next = { ...flow.next, join: del };
+  }
+
+  // What is suggested about the horizontal line that `p` is. Word knows of its
+  // mark only, and our export has a run of its own for it.
+  _changesOf(p, sug) {
+    const runs = p.kids.filter((el) => CHANGES[el.name]);
+    const mark = child(child(p, 'pPr'), 'rPr')?.kids.filter((el) => CHANGES[el.name]) ?? [];
+    for (const el of runs.length || this.own ? runs : mark) {
+      const value = this._suggestion(el);
+      if (value) sug = { ...sug, [CHANGES[el.name]]: value };
+    }
+    return sug;
   }
 
   // The spacing someone gave a paragraph, rather than what Word gives any:
@@ -1377,9 +1423,13 @@ class Importer {
           break;
         case 'br':
           if (!el.attrs.type || el.attrs.type === 'textWrapping') say(SOFT_BREAK);
-          // A page or column break has no counterpart here, but the words on
-          // either side of it are not one.
-          else if (!props.hidden && !this._inFieldCode()) at.parts.at(-1).broken = true;
+          else if (props.hidden || this._inFieldCode()) break;
+          else if (el.attrs.type === 'page' && at.paged) {
+            at.parts.push({ source: PAGE_BREAK, sug: at.sug, comment: this._commentsHere() });
+            if (!at.sug) this.change.clear();
+          // A column break has no counterpart here, but the words on either side
+          // of it are not one.
+          } else at.parts.at(-1).broken = true;
           break;
         case 'cr':
           say(SOFT_BREAK);
@@ -1605,6 +1655,12 @@ class Importer {
   // --- pictures
 
   _drawing(el, at) {
+    // The line that HTML has an element for, as Word and Google Docs write it.
+    if (descendants(el, 'rect').some((x) => /^(t|true|1)$/.test(x.attrs.hr ?? ''))) {
+      at.parts.push({ source: RULE, sug: at.sug, comment: this._commentsHere() });
+      if (!at.sug) this.change.clear();
+      return;
+    }
     const inBoxes = new Set();
     const boxes = descendants(el, 'txbxContent').filter((box) => !inBoxes.has(box));
     for (const box of boxes) {
@@ -1726,6 +1782,7 @@ function onlyEquations(p) {
   return plain(p) && found;
 }
 
+const breakBlock = (text) => ({ kind: PARAGRAPH, inlines: [{ text, marks: 0 }] });
 const isBlank = (b) => b.kind === PARAGRAPH && !b.table && !b.picture && !b.image && !b.inlines.length && !b.attrs && !b.sug;
 
 // Word's left and right are the start and end of the line, so they swap in a

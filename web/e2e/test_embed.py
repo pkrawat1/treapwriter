@@ -288,6 +288,24 @@ def the_toolbar_works_and_can_be_left_out_or_placed(ed):
 
 
 @test
+def without_a_toolbar_the_commands_are_there(ed):
+    open_page(ed)
+    mount(ed, "doc: '<p><b>one</b> two</p><p>three</p>', toolbar: false")
+    ed.js('void (wg.focus(), wg.view.setSelection(wg.view.leaves[0].start + 1))')
+    ed.press('Mod+Alt+c')
+    ed.press('Shift+F3')
+    ed.js('void wg.view.setSelection(wg.view.leaves[1].start, wg.view.leaves[1].start + 2)')
+    ed.press('Mod+Alt+v')
+    eq(ed.js("wg.getHTML().includes('<strong>th</strong>ree') || wg.getHTML()"), True)
+    ed.js('void wg.view.setSelection(wg.view.leaves[1].start + 5)')
+    ed.press('Mod+Enter')
+    ed.type('---')
+    ed.press('Enter')
+    ed.js("void (wordgard.insertPageBreak(wg.view), wordgard.changeCase(wg.view, 'upper'))")
+    eq(ed.js("wg.view.leaves.map((r) => r.atom?.type ?? r.text)"), ['One two', 'three', 'page-break', 'line', 'page-break', ''])
+
+
+@test
 def plugins_and_phrases_are_taken_and_destroyed(ed):
     open_page(ed)
     mount(ed, """doc: '<pre><code class="language-javascript">const a = 1;</code></pre>',

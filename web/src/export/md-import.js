@@ -251,6 +251,8 @@ function splitRow(line) {
   return cells;
 }
 
+const CELL_RULE = /(?:<br\s*\/?>)?(?<!\\)<hr\s*\/?>(?:<br\s*\/?>)?/i;
+
 // `marks` are the cells of the row of dashes, whose colons align a column.
 function tableHtml(rows, marks) {
   const cols = Math.max(...rows.map((r) => r.length));
@@ -259,7 +261,8 @@ function tableHtml(rows, marks) {
     let out = '<tr>';
     for (let c = 0; c < cols; c++) {
       const style = align[c] ? ` style="text-align:${align[c]}"` : '';
-      out += `<${tag}${style}>${inlineToHtml((row[c] ?? '').replace(/<br\s*\/?>/gi, '  \n'))}</${tag}>`;
+      const parts = (row[c] ?? '').split(CELL_RULE).map((part) => inlineToHtml(part.replace(/<br\s*\/?>/gi, '  \n')));
+      out += `<${tag}${style}>${parts.join('<hr>')}</${tag}>`;
     }
     return `${out}</tr>`;
   };
@@ -280,6 +283,7 @@ function listHtml(lines, start) {
   let i = start;
   for (; i < lines.length; i++) {
     const line = lines[i];
+    if (endsPage(line)) break;
     // A comment between two items starts the numbering over.
     if (COMMENT.test(line)) {
       restart = true;
@@ -337,8 +341,17 @@ function listHtml(lines, start) {
   return { html: out, next: i };
 }
 
+// The ways to ask for a new page that Markdown is written with: HTML, that of
+// CKEditor among it, LaTeX and a comment.
+const NEW_PAGE = new RegExp([
+  String.raw`^ {0,3}(?:<(div|p|hr|br)\b[^<>]*\bbreak-(?:before|after)\s*:\s*(?:always|page)\b[^<>]*>(?:(?:<span[^<>]*>)?(?:\s|&nbsp;)*(?:</span>)?</\1>)?`,
+  String.raw`\\(?:newpage|pagebreak|clearpage)(?:\{\})?`,
+  String.raw`<!--\s*(?:page-?break|newpage)\s*-->)\s*$`,
+].join('|'), 'i');
+const endsPage = (line) => line.length < 300 && NEW_PAGE.test(line);
+
 function startsBlock(line) {
-  return Boolean(fenceOf(line) || headingOf(line)) || HR.test(line) || QUOTE.test(line) || ITEM.test(line) || COMMENT.test(line);
+  return Boolean(fenceOf(line) || headingOf(line)) || endsPage(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line) || COMMENT.test(line);
 }
 
 export function markdownToHtml(md) {
@@ -356,6 +369,11 @@ function blockHtml(lines, quotes = 0) {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
+    if (endsPage(line)) {
+      out += '<div style="page-break-after:always"></div>';
+      i++;
+      continue;
+    }
     if (line.trim() === '' || COMMENT.test(line)) {
       i++;
       continue;

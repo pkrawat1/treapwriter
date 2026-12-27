@@ -5,7 +5,7 @@ import { numberBlocks } from '../list-numbering.js';
 import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   QUOTE, CODE, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
-  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt,
+  isListKind, isHeadingKind, safeLink, safeImageUrl, safeAlt, breakOf,
 } from '../clipboard-ir.js';
 
 const SB = new RegExp(SOFT_BREAK, 'g');
@@ -162,7 +162,9 @@ function cellMarkdown(cell, opts) {
   const numbers = numberBlocks(cell.blocks);
   for (const [i, b] of cell.blocks.entries()) {
     if (b.image) parts.push(imageMarkdown(b.image, opts.images));
-    else if (b.table) {
+    else if (breakOf(b)) {
+      if (breakOf(b) === 'line') parts.push('<hr>');
+    } else if (b.table) {
       for (const r of b.table.rows) parts.push(r.filter((c) => !c.covered).map((c) => cellMarkdown(c, opts)).join(' '));
     } else {
       const t = inlinesToMarkdown(b.inlines, true).replace(/ {2}\n/g, '<br>').replace(/\n/g, '<br>');
@@ -252,6 +254,10 @@ function quoteMarkdown(blocks, start, opts) {
   return { md: paras.map((p) => `> ${p}`).join('\n>\n'), next: i };
 }
 
+// Markdown has none. This is what CKEditor writes and what converters to PDF
+// go by.
+const PAGE_BREAK_HTML = '<div style="page-break-after: always;"></div>';
+
 // opts.images: 'embed' (default) writes the image as a link to its data URL
 // or address; 'alt' writes only its alt text.
 export function irToMarkdown(blocks, opts = {}) {
@@ -265,6 +271,9 @@ export function irToMarkdown(blocks, opts = {}) {
     if (b.image) {
       const s = imageMarkdown(b.image, o.images);
       if (s) parts.push(s);
+      i++;
+    } else if (breakOf(b)) {
+      parts.push(breakOf(b) === 'line' ? '---' : PAGE_BREAK_HTML);
       i++;
     } else if (b.kind === TABLE && b.table) {
       if (b.table.rows.length) parts.push(tableMarkdown(b.table, o));

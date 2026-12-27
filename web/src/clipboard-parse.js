@@ -8,7 +8,7 @@ import {
   MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE, MARK_STRIKE, MARK_SUB, MARK_SUP,
   PARAGRAPH, QUOTE, CODE, BULLET, ORDERED, TASK, TABLE, SOFT_BREAK, MAX_INDENT,
   NBSP_ATTR,
-  safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, isListKind, indentOf, blockText, lineEnd,
+  safeLink, safeImageUrl, imageUrl, cleanText, uploadAddress, UPLOAD_ATTR, safeAlt, cleanInlineAttrs, cleanBlockAttrs, openKeys, openAttrsOf, pushInline, breakOf, PAGE_BREAK, RULE, isListKind, indentOf, blockText, lineEnd,
 } from './clipboard-ir.js';
 import { ListNumbering, isPlainBullet, shownNumber } from './list-numbering.js';
 import { MAX_COLSPAN, mostlyHoles, spanRoom, squareRows } from './table-limits.js';
@@ -41,6 +41,12 @@ const BLOCK_TAGS = new Set([
   'address', 'dl', 'dt', 'dd', 'center', 'form', 'fieldset', 'legend', 'details', 'summary', 'caption',
   'hgroup', 'body', 'html',
 ]);
+
+// Those that can ask for a new page before or after them.
+const PAGED_TAGS = new Set([...BLOCK_TAGS, ...Object.keys(HEADING_TAGS), 'ul', 'ol', 'table', 'pre', 'blockquote']);
+const NEW_PAGE = /^(always|all|page|left|right|recto|verso)$/i;
+
+const breaksPage = (node, side) => ['break', 'page-break'].some((name) => NEW_PAGE.test(styleOf(node)[`${name}-${side}`] ?? ''));
 
 // Elements whose data-x- attributes are their block's, not their text's.
 const NOT_INLINE = new Set([...BLOCK_TAGS, ...Object.keys(HEADING_TAGS), 'li', 'pre', 'blockquote', 'td', 'th', 'caption']);
@@ -374,6 +380,9 @@ class Walker {
     this.ended = false;
     // The list item `cur` is the first block of, see listItem.
     this.item = null;
+    // The block of the last paragraph that had nothing at all in it. A browser
+    // reads <p><hr></p>, as Google Docs writes a line, as an <hr> between two.
+    this.hollow = null;
     // Whether the text last added had its whitespace collapsed, which leaves
     // a space at the block's end that no one typed.
     this.collapsed = true;
@@ -451,13 +460,32 @@ class Walker {
     this.out.push(b);
   }
 
-  pushImage(src, alt, width, link, attrs, sug) {
+  // Ends the block that something with a paragraph to itself is in, and returns
+  // what is suggested about it. One with nothing in it yet makes way.
+  makeRoom(sug) {
     if (this.cur && !this.cur.inlines.length) {
       if (this.cur.sug) sug = { ...this.cur.sug, ...sug };
       this.cur = null;
       this.item = null;
     }
     this.flush();
+    return sug;
+  }
+
+  // A page break or a horizontal line, `node` being its element if it has one
+  // to itself.
+  pushBreak(text, node, blockSug) {
+    const sug = { ...this.makeRoom(blockSug), ...(node && this.lineSug(node, ['split', 'join'])) };
+    if (this.hollow && node && tagOf(node) === 'hr' && this.out[this.out.length - 1] === this.hollow) this.out.pop();
+    const block = { kind: PARAGRAPH, inlines: [{ text, marks: 0 }] };
+    const own = node ? openAttrsOf(node) : {};
+    if (Object.keys(own).length) block.attrs = own;
+    if (Object.keys(sug).length) block.sug = sug;
+    this.add(block);
+  }
+
+  pushImage(src, alt, width, link, attrs, sug) {
+    sug = this.makeRoom(sug);
     const image = { src, alt: safeAlt(alt) };
     if (width) image.width = width;
     if (link) image.link = link;
@@ -683,7 +711,26 @@ class Walker {
     }
     if (node.nodeType !== undefined && node.nodeType !== ELEMENT_NODE) return;
     const tag = tagOf(node);
+    // Google Docs hides the <hr> it writes for a page break.
+    if ((tag === 'hr' || tag === 'br') && (breaksPage(node, 'before') || breaksPage(node, 'after'))) {
+      if (ctx.inCell || ctx.code) return this.flush();
+      return this.pushBreak(PAGE_BREAK, node, ctx.blockSug);
+    }
     if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
+    if (!ctx.item && !ctx.inCell && !ctx.code && !ctx.paged && PAGED_TAGS.has(tag)) {
+      const [before, after] = [breaksPage(node, 'before'), breaksPage(node, 'after')];
+      if ((before || after) && tag === 'div' && !textOf(node).trim() && !findTag(node, 'img') && !findTag(node, 'table')) {
+        return this.pushBreak(PAGE_BREAK, node, ctx.blockSug);
+      }
+      // One at the very start has nothing to part from.
+      const last = this.out[this.out.length - 1];
+      if (before && (this.cur || (last && breakOf(last) !== 'page-break'))) this.pushBreak(PAGE_BREAK, null, null);
+      if (after) {
+        this.walk(node, { ...ctx, paged: true });
+        return this.pushBreak(PAGE_BREAK, null, null);
+      }
+    }
+    if (ctx.paged) ctx = { ...ctx, paged: false };
     // Direction is inherited. Our own copy says it on each block, and on
     // a list only for the side its markers are on.
     const ownList = !this.foreign && (tag === 'ul' || tag === 'ol');
@@ -720,10 +767,7 @@ class Walker {
       this.flush();
       return;
     }
-    if (tag === 'hr') {
-      this.flush();
-      return;
-    }
+    if (tag === 'hr') return ctx.code ? this.flush() : this.pushBreak(RULE, node, ctx.blockSug);
     if (tag in HEADING_TAGS || tag === 'p' || BLOCK_TAGS.has(tag)) return this.block(node, tag, ctx);
 
     const inner = this.inlineCtx(node, tag, ctx);
@@ -835,6 +879,8 @@ class Walker {
     // A numbered heading hangs by the room its number takes.
     const blockAttrs = this.blockAttrsOf(node, ctx, marker === null);
     if (isPara) {
+      const hollow = this.foreign && isHollow(node);
+      if (hollow && !this.cur && this.out.length && breakOf(this.out[this.out.length - 1])) return;
       this.open(kind, blockAttrs);
       const inner = this.inlineCtx(node, tag, { ...ctx, kind, blockAttrs });
       // A heading cannot be a list item here, and the text around it may well
@@ -842,14 +888,17 @@ class Walker {
       if (marker && isOrderedMarker(marker)) this.text(`${marker} `, inner);
       for (const c of childrenOf(node)) this.walk(c, inner);
       this.flush();
+      if (hollow) this.hollow = this.out[this.out.length - 1];
       return;
     }
     // A generic container: its loose inline content forms paragraphs, its
     // block children form their own.
     this.flush();
     const inner = this.inlineCtx(node, tag, { ...ctx, blockAttrs: Object.keys(blockAttrs).length ? blockAttrs : null });
-    for (const c of childrenOf(node)) this.walk(c, inner);
+    const ruled = isRuled(node);
+    if (!ruled || textOf(node).trim()) for (const c of childrenOf(node)) this.walk(c, inner);
     this.flush();
+    if (ruled) this.pushBreak(RULE, null, null);
   }
 
   image(node, ctx) {
@@ -974,9 +1023,9 @@ class Walker {
 
   // What this editor wrote of the suggestions about a row or a cell (see
   // lineMarks in clipboard-html.js), or null.
-  lineSug(node) {
+  lineSug(node, ops = ['ins', 'del']) {
     if (this.foreign) return null;
-    const found = ['ins', 'del'].map((op) => [op, attr(node, `data-wg-${op}`)]).filter(([, value]) => value && suggestionValid(value));
+    const found = ops.map((op) => [op, attr(node, `data-wg-${op}`)]).filter(([, value]) => value && suggestionValid(value));
     return found.length ? Object.fromEntries(found) : null;
   }
 
@@ -1067,6 +1116,23 @@ class Walker {
     if (rowSug.some(Boolean)) table.rowSug = rowSug;
     this.add({ kind: TABLE, inlines: [], table });
   }
+}
+
+// Whether nothing at all is in `node`, not even the line break or space of an
+// empty line someone left.
+function isHollow(node) {
+  return childrenOf(node).every((c) => {
+    if (c.nodeType === TEXT_NODE) return !/[^ \t\n\r\f]/.test(textOf(c));
+    return c.nodeType !== ELEMENT_NODE || ((tagOf(c) === 'span' || tagOf(c) in TAG_MARKS) && isHollow(c));
+  });
+}
+
+// Whether Word has a line below what is in `node`, which is how it keeps the
+// line that three hyphens and Enter make.
+function isRuled(node) {
+  const st = styleOf(node);
+  const drawn = (side) => /\b(solid|double|dotted|dashed|groove|ridge|inset|outset)\b/i.test(st[side] ?? '');
+  return st['mso-element'] === 'para-border-div' && drawn('border-bottom') && !['border', 'border-top', 'border-left', 'border-right'].some(drawn);
 }
 
 // VS Code's copy: one element with its theme's colours, a fixed width font

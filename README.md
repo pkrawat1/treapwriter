@@ -111,7 +111,7 @@ Pasted and dropped content has four hooks. `transformPasted(ir)` returns the con
 
 ### Atoms
 
-An atom is a paragraph drawn as one object. Its text is what is stored, so it copies, syncs and undoes like any paragraph. Images and formulas are atoms.
+An atom is a paragraph drawn as one object. Its text is what is stored, so it copies, syncs and undoes like any paragraph. Images, formulas, page breaks and horizontal lines are atoms. `insertPageBreak(view)` and `insertLine(view)` put in the last two, for a page without the toolbar, as `copyFormat`, `applyFormat` and `changeCase` do what its other buttons do.
 
 ```js
 atoms: {

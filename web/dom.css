@@ -503,6 +503,55 @@
   cursor: default;
 }
 
+/* Inline, or Chrome has no place for a caret beside it. */
+.wg-dom :is(.wg-page-break, .wg-rule) {
+  display: inline-flex;
+  width: 100%;
+  vertical-align: bottom;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+  cursor: default;
+}
+
+.wg-dom .wg-page-break {
+  color: var(--wg-text-muted);
+  font: 12px/18px system-ui, sans-serif;
+}
+
+.wg-dom .wg-page-break::before,
+.wg-dom .wg-page-break::after,
+.wg-dom .wg-rule::before {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed currentColor;
+}
+
+.wg-dom .wg-rule::before {
+  border-top-style: solid;
+}
+
+/* The next page starts where this one ends, with nothing in between. */
+@media print {
+  .wg-dom .wg-atom-block:has(> .wg-page-break) {
+    height: 0;
+    margin: 0;
+    font-size: 0;
+    line-height: 0;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .wg-dom .wg-page-break {
+    display: none;
+  }
+}
+
+/* The next selection gets the format the toolbar button took. */
+.wg-dom.wg-copying-format {
+  cursor: copy;
+}
+
 .wg-math-seq {
   display: inline-flex;
   align-items: baseline;
@@ -941,9 +990,11 @@
   z-index: 40;
   display: flex;
   width: max-content;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
+  /* A row for each group would be taller than a small window, and a menu that
+     scrolls cuts off what its buttons open. */
+  max-width: min(260px, calc(100vw - 8px));
+  flex-wrap: wrap;
+  gap: 6px 14px;
   padding: 6px;
   border: 1px solid var(--wg-border);
   border-radius: 6px;
