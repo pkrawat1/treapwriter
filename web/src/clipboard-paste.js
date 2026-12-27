@@ -5,7 +5,7 @@
 // sentinels where the mock has one newline.
 import { withUndoGroup } from './undo-group.js';
 import { findFreshTable } from './plugins/table-ops.js';
-import { atomOf, tableCells } from './dom/model.js';
+import { atomOf, noteOf, tableCells } from './dom/model.js';
 import { clearRange, replacedFormat } from './dom/commands.js';
 import { suggestPaste, BLOCK_OPS } from './dom/suggest.js';
 import { tableParts } from './dom/suggest-tables.js';
@@ -22,6 +22,8 @@ import { splitTable } from './table-limits.js';
 import { joinStruck, suggestedBlocks, suggestedRuns, tabBefore } from './table-lines.js';
 import { ListNumbering, numberBlocks } from './list-numbering.js';
 import { addAnchors, anchorKey, anchorsInUse, anchorsOf, eachBlock, freshAnchors, hasAnchors, withoutAnchors } from './anchors.js';
+import { NOTE_KEY, hasNotes, mapRefs, newNoteId, noteId, plainText, refIds, refRun, splitNotes, withoutNote } from './notes.js';
+import { insertNoteBlocks, noteIndexFor, suggestedWith } from './dom/note-index.js';
 
 const endOf = (row) => row.start + row.len;
 const caretAt = (pos) => ({ anchor: pos, head: pos });
@@ -222,7 +224,7 @@ export function tableRectToClipIR(index, tableIdx, rect) {
     if (ws.length > rect.right) t.colwidths = ws.slice(rect.left, rect.right + 1).join(',');
     else delete t.colwidths;
   }
-  return [block];
+  return withNotes(index, [block]);
 }
 
 // Rows [top, bottom] widened until no merged cell sticks out of them. Rows a
@@ -272,11 +274,25 @@ export function rangeToClipIR(index, from, to, opts = {}) {
   const was = suggestions;
   suggestions = opts.keepSuggestions ?? was;
   try {
-    return readRange(index, from, to, opts);
+    return withNotes(index, readRange(index, from, to, opts));
   } finally {
     suggestions = was;
   }
 }
+
+// `ir`, which was read from the document, with the whole note of each reference
+// in it at its end. Of a note whose reference is not in it only the text is.
+function withNotes(index, ir) {
+  if (!hasNotes(ir)) return ir;
+  const ids = refIds(ir);
+  const notes = ids.length ? noteIndexFor(index.editor).readNow() : null;
+  return [
+    ...ir.filter((b) => !ids.includes(noteId(b.attrs))).map(withoutNote),
+    ...ids.flatMap((id) => noteIR(index, notes, id)),
+  ];
+}
+
+const noteIR = (index, notes, id) => notes.note(id).map((e) => index.leafAt(e.start)).map((row) => leafBlock(row, row.attrs));
 
 // Blocks as they are to who copies or moves them: what is struck is left out,
 // and what others suggested is text like any other.
@@ -357,7 +373,9 @@ export function readCopy(read) {
   } finally {
     suggestions = false;
   }
-  return ir.some(holdsText) ? ir : read();
+  if (!ir.some(holdsText)) return read();
+  const ids = refIds(ir);
+  return ir.filter((b) => !noteId(b.attrs) || ids.includes(noteId(b.attrs)));
 }
 
 // What `read` returns with the anchors of comments on the runs and pictures.
@@ -554,6 +572,11 @@ function pasteFlow(ctx, pos, blocks, afterTable = false) {
       wants.push({ kind: b.kind, attrs: hostEmpty && hostStart && b.kind === hostKind ? { start: hostStart, ...b.attrs } : b.attrs });
     } else wants.push(null);
   }
+  // What goes into a note is part of it, and nothing else is.
+  const note = noteOf(host);
+  wants.forEach((want, i) => {
+    if (want) wants[i] = { ...want, attrs: { ...withoutNote(want).attrs, ...(note && { [NOTE_KEY]: note }) } };
+  });
   applyBlockShapes(ctx, rows, starts, texts, wants);
   // A place that a link leads to is where the words are that it had: the host's
   // at the end of what went in front of them, and those of a first block that
@@ -809,8 +832,8 @@ export function flattenToBlock(ir) {
 // cells joined by tabs, and a row of one cell that cell's own blocks. A mock
 // cell is one line: `whole` says the paste is all it will hold, the one case
 // where that line can be an image.
-function blocksForCell(index, ir, whole) {
-  if (index.model === 'newline') return whole && ir.length === 1 && ir[0].image ? ir : [flattenToBlock(ir)];
+function blocksForCell(index, ir, whole, oneLine = index.model === 'newline') {
+  if (oneLine) return whole && ir.length === 1 && ir[0].image ? ir : [flattenToBlock(ir)];
   // Nor is there a new page inside a table.
   ir = ir.filter((b) => breakOf(b) !== 'page-break');
   const out = [];
@@ -827,7 +850,7 @@ function blocksForCell(index, ir, whole) {
       let lines;
       let del = sug.del ?? null;
       if (cells.length === 1) {
-        lines = suggestedBlocks(blocksForCell(index, suggestedBlocks(cells[0].blocks, cells[0].sug), whole), sug);
+        lines = suggestedBlocks(blocksForCell(index, suggestedBlocks(cells[0].blocks, cells[0].sug), whole, oneLine), sug);
         del ??= cells[0].sug?.del ?? null;
       } else {
         const isText = (x) => !x.image;
@@ -890,11 +913,72 @@ function formatAt({ editor, armed }, host, pos, replaced) {
   };
 }
 
+// The same for text with references. Each gets an id of its own, or two places
+// would share a note, and its note goes where the order of the references has
+// it. In a note itself a reference has nowhere to lead to: what its note says
+// stands there in brackets.
+function pasteWithNotes(ctx, from, to, ir) {
+  const { editor, index } = ctx;
+  const { body, notes } = splitNotes(ir);
+  const have = noteIndexFor(editor).readNow();
+  for (const n of notes) if (!n.blocks.length) n.blocks = noteIR(index, have, n.id).map(withoutNote);
+  const text = new Map(notes.map((n) => [n.id, plainText(n.blocks)]));
+  const host = index.leafAt(Math.min(from, to));
+  if (host && noteOf(host)) {
+    const said = (id) => text.get(id).replace(/\s+/g, ' ').trim();
+    const flat = mapRefs(body, (run, id) => (said(id) ? [withoutNote({ ...run, text: `[${said(id)}]` })] : []));
+    return pasteBody(ctx, from, to, flat);
+  }
+  return withUndoGroup(editor, () => {
+    const { refs } = have.shape;
+    // What is moved goes away first, and its note waits for it.
+    const waits = (n) => !refs.has(n.id) && have.shape.notes.has(n.id) && plainText(noteIR(index, have, n.id)) === text.get(n.id);
+    const ids = new Map(notes.map((n) => [n.id, waits(n) ? n.id : newNoteId(n.endnote)]));
+    const fresh = notes.filter((n) => ids.get(n.id) !== n.id);
+    const res = pasteBody(ctx, from, to, mapRefs(body, (run, id) => [{ ...run, attrs: refRun(ids.get(id), run.attrs).attrs }]));
+    if (!res) return res;
+    const seq = editor.changeSeq();
+    for (const endnote of [false, true]) {
+      const some = fresh.filter((n) => n.endnote === endnote).map((n) => ({ id: ids.get(n.id), blocks: blocksForCell(index, n.blocks, false, false) }));
+      if (some.length) pasteNotes(ctx, some, endnote);
+    }
+    const [anchor, head] = editor.mapPositions([res.anchor, res.head], seq);
+    return { ...res, anchor, head };
+  });
+}
+
+function pasteNotes(ctx, notes, endnote) {
+  const { editor, author } = ctx;
+  const refs = noteIndexFor(editor).readNow().refs();
+  const at = refs.find((r) => r.id === notes[0].id)?.pos;
+  // A table cell of the mock can have dropped them.
+  if (at === undefined) return;
+  const blocks = notes.flatMap(({ id, blocks: own }) => (own.length ? own : [{ kind: PARAGRAPH, inlines: [] }]).map((b) => ({ ...b, id })));
+  const texts = blocks.map(blockText);
+  const rows = insertNoteBlocks(ctx, at, endnote, texts);
+  const starts = rows.map((r) => r.start);
+  applyBlockShapes(ctx, rows, starts, texts, blocks.map((b) => ({
+    kind: b.kind ?? PARAGRAPH, attrs: { ...withoutAnchors(isAtom(b, ctx.index) ? cleanBlockAttrs(b.attrs, ATOM_ATTRS) : b.attrs), [NOTE_KEY]: b.id },
+  })));
+  const ins = ctx.suggest ? suggestedWith(ctx, notes[0].id) : null;
+  blocks.forEach((b, i) => {
+    const sug = ins ? { ins } : b.sug ?? {};
+    for (const [op, value] of Object.entries(sug)) if (value) editor.setBlockAttr(starts[i], starts[i], op, value, author, ctx.now());
+    if (b.image?.link) applyRuns(ctx, starts[i], [{ text: texts[i], attrs: { link: b.image.link } }]);
+    else if (!b.image) applyRuns(ctx, starts[i], b.inlines);
+    if (ins && !b.image && texts[i]) editor.setMarkAttr(starts[i], starts[i] + texts[i].length, 'ins', ins, author, ctx.now());
+  });
+}
+
 // Pastes IR over [from, to) as one undo step and returns the caret after
 // it, for DomView._run. `ctx` is the view's command context. What the range
 // loses is what typing over it would delete: cells empty, tables stay.
 export function pasteIR(ctx, from, to, ir) {
-  if (ctx.suggest) return ir.length ? suggestPaste(ctx, from, to, (plain, at) => pasteIR(plain, at, at, ir)) : null;
+  return (hasNotes(ir) ? pasteWithNotes : pasteBody)(ctx, from, to, ir);
+}
+
+function pasteBody(ctx, from, to, ir) {
+  if (ctx.suggest) return ir.length ? suggestPaste(ctx, from, to, (plain, at) => pasteBody(plain, at, at, ir)) : null;
   const { editor, index } = ctx;
   if (from > to) [from, to] = [to, from];
   if (!ir.length) return null;
@@ -917,8 +1001,9 @@ export function pasteIR(ctx, from, to, ir) {
       }
     }
     ir = inPlace(ir, formatAt(ctx, host, pos, replaced));
-    if (host.depth > 0 && index.cellOf(host) !== -1) {
-      const blocks = blocksForCell(index, ir, host.len === 0);
+    const note = noteOf(host);
+    if (note || (host.depth > 0 && index.cellOf(host) !== -1)) {
+      const blocks = note ? blocksForCell(index, ir, false, false) : blocksForCell(index, ir, host.len === 0);
       if (!over && (!blocks.length || (blocks.length === 1 && !blockText(blocks[0])))) return null;
       return caretAt(pasteFlow(ctx, pos, blocks));
     }
