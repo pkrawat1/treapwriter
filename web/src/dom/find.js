@@ -22,6 +22,8 @@ import { activeBy, targetBy, treeOf } from './tree.js';
 const BIG_DOC_LEN = 2000000;
 const MAX_PAINTED = 5000;
 const GAP = 8;
+// Less than this beside the bar shows no more than a word of a line.
+const NARROW_PX = 60;
 const MAX_PREFILL = 200;
 
 const STYLE = `
@@ -98,6 +100,8 @@ export class FindBar {
     this._onResize = () => this._paint();
     window.addEventListener('resize', this._onResize);
     this._abort = new AbortController();
+    // The scroll box's own padding while _makeRoom has its in the place of it.
+    this._hostPad = null;
     keepPlaced(this.el, () => this._place(), this._abort.signal);
   }
 
@@ -232,6 +236,8 @@ export class FindBar {
     this._research?.();
     this._research = null;
     this._clearHighlights();
+    if (this._hostPad) this.view.scroller.style.paddingTop = this._hostPad.style;
+    this._hostPad = null;
     this.view = null;
   }
 
@@ -260,6 +266,28 @@ export class FindBar {
     const now = this.el.getBoundingClientRect();
     style.top = `${top + top - now.top}px`;
     style.right = `${right + now.right - (page - right)}px`;
+    this._makeRoom();
+  }
+
+  // In a narrow window the bar covers whole lines, and at the start of the
+  // document nothing scrolls them out from under it.
+  _makeRoom() {
+    const { scroller, root } = this.view ?? {};
+    // Where the page itself scrolls, what is above the editor is not ours.
+    if (!scroller || scroller === this.doc.scrollingElement) return;
+    const text = root.getBoundingClientRect();
+    const bar = this.el.getBoundingClientRect();
+    // Not from where the bar is: the page around the editor may have scrolled.
+    const above = text.top + scroller.scrollTop - scroller.getBoundingClientRect().top;
+    const had = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+    const { px, style } = (this._hostPad ??= { px: had, style: scroller.style.paddingTop });
+    const need = this.isOpen && bar.left - text.left < NARROW_PX ? Math.round(bar.height + 2 * GAP - (above - had)) : 0;
+    if (need > px) {
+      if (Math.abs(need - had) > 1) scroller.style.paddingTop = `${need}px`;
+      return;
+    }
+    scroller.style.paddingTop = style;
+    this._hostPad = null;
   }
 
   // --- open and close
@@ -304,6 +332,7 @@ export class FindBar {
     const target = usable ? [res.starts[i], res.ends[i]] : null;
     this.isOpen = false;
     this.el.hidden = true;
+    this._makeRoom();
     this._cancel();
     this._clearHighlights();
     if (!restore || !view) return;
@@ -313,6 +342,7 @@ export class FindBar {
 
   setReplaceVisible(on) {
     this.replaceRow.hidden = !on;
+    this._makeRoom();
     this.toggleBtn.textContent = on ? '\u25be' : '\u25b8';
     this.toggleBtn.setAttribute('aria-expanded', String(on));
     this.toggleBtn.title = t(on ? 'find.hideReplace' : 'find.showReplace');
