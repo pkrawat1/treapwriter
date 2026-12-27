@@ -164,9 +164,16 @@ export class DomView {
   readonly uploading: number;
   /**
    * Whether this view hears its peers, for a transport of your own. While it
-   * does not, an upload of a peer's that says nothing is not given up.
+   * does not, an upload of a peer's that says nothing is not given up. A
+   * connection that is lost or back is told to a screen reader.
    */
   setConnected(on: boolean): void;
+  /**
+   * Tells `message` to a screen reader, once it is through with what it is
+   * reading. It goes out after `wait` ms (100), unless another with the same
+   * `key` (the message itself) takes its place before.
+   */
+  announce(message: string, options?: { key?: string; wait?: number }): void;
   setReadOnly(on: boolean): void;
   setMode(mode: Mode): void;
   /** Returns a function that takes the plugin out. High priority puts its keys before the built-in ones. */
