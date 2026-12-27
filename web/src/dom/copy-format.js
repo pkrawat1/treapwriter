@@ -153,7 +153,16 @@ function arm(view, stays) {
     return `${anchor} ${head} ${view.cells.active}`;
   };
   let was = at();
+  let step = view.editor.undoStep();
   let pressed = false;
+  // Undo selects what it changed, and the writer did not choose that text.
+  const edited = () => {
+    const now = view.editor.undoStep();
+    if (now === step) return false;
+    step = now;
+    was = at();
+    return true;
+  };
   const finish = () => {
     if (state(view).armed !== armed) return;
     const { anchor, head } = view.getSelection();
@@ -161,6 +170,7 @@ function arm(view, stays) {
     if (!stays) disarm(view);
     putOn(view, format);
     was = at();
+    step = view.editor.undoStep();
     view.announce(t('format.applied'), { key: 'copy-format' });
     if (!stays) view.onSelectionChange(view.getSelection());
   };
@@ -180,9 +190,10 @@ function arm(view, stays) {
   // A selection made with the keys is done when the hand lets go of Shift, or
   // of Mod after Mod+A.
   doc.addEventListener('keyup', (e) => {
-    if (['Shift', 'Control', 'Meta'].includes(e.key) && !e.shiftKey && view.hasFocus()) finish();
+    if (['Shift', 'Control', 'Meta'].includes(e.key) && !e.shiftKey && view.hasFocus() && !edited()) finish();
   }, { signal });
   doc.addEventListener('keydown', (e) => {
+    edited();
     if (e.key !== 'Escape' || imeKey(e)) return;
     e.preventDefault();
     e.stopPropagation();

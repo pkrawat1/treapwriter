@@ -166,6 +166,24 @@ def a_double_click_keeps_it_on(ed):
 
 
 @test
+def undo_works_while_it_is_kept_on(ed):
+    source(ed)
+    pick(ed, 'src', 1, 1)
+    ed.page.mouse.dblclick(*middle_of(tool(ed, 'copy-format')))
+    drag_over(ed, 'plain', 0, 5)
+    drag_over(ed, 'more', 0, 4)
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq([runs(ed, 'plain'), runs(ed, 'more')], [[['plain text here', 0, {}]], [['more of it', 0, {}]]])
+    # Typing in between does not stop it for a selection made with the keys.
+    ed.caret('more', 4)
+    ed.type('x')
+    for _ in range(3):
+        ed.press('Shift+ArrowLeft')
+    eq(runs(ed, 'morex')[1][:2], ['rex', BOLD])
+
+
+@test
 def copied_formatting_is_suggested(ed):
     source(ed)
     pick(ed, 'src', 0, None)
