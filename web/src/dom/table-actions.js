@@ -1,7 +1,7 @@
 // What the table toolbar and the right-click menu offer, computed from the
 // selection each time so both always act on the cells the user sees.
-import { tableHere, columnsFromRight } from './table-grid.js';
-import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit, changeTable } from './table-commands.js';
+import { tableHere, columnsFromRight, resizeColumns } from './table-grid.js';
+import { canMerge, mergeRect, splitCell, toggleHeaderRow, isHeaderRow, runTableEdit, changeTable, setColumnWidths } from './table-commands.js';
 import { insertParagraphBeside } from './commands.js';
 import { t } from './phrases.js';
 
@@ -66,19 +66,37 @@ export function tableActions(view, shape = null) {
   ];
 }
 
-// The right-click menu's actions: the bar's, and new lines beside the table.
+// Moves the border after the column of the caret, or before the last one, for
+// who has no pointer to drag it with.
+function stepWidth(view, grid, cell, by) {
+  const cols = [...view.tableShape().el.wgColgroup.children].map((c) => c.getBoundingClientRect().width);
+  const right = cell.col + cell.colspan - 1;
+  const last = right === cols.length - 1;
+  const dx = by * 0.05 * cols.reduce((a, b) => a + b, 0);
+  const widths = resizeColumns(cols, last ? cell.col - 1 : right, last ? -dx : dx).map((w) => Math.max(1, Math.round(w)));
+  return runTableEdit(view, (ctx) => setColumnWidths(ctx, grid, widths), true);
+}
+
+// The right-click menu's actions: the bar's, new lines beside the table and the width of a column.
 // Between two tables, or above one that starts the document, there may be no
 // line to put the caret on and add them from.
 export function tableMenuActions(view) {
   const actions = tableActions(view);
   if (!actions) return null;
-  const { grid } = view.cells.state() ?? tableHere(view.editor, view.sel.head);
+  const st = view.cells.state();
+  const { grid, cell = st.h } = st ?? tableHere(view.editor, view.sel.head);
   const beside = (below) => () => view._run((ctx) => insertParagraphBeside(ctx, grid, below), 'block');
   const at = actions.findIndex((a) => a.id === 'delete-row');
   actions.splice(at, 0,
     // The mock keeps no line in front of a table on its first one.
     { id: 'para-above', label: t('table.paraAbove'), disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
     { id: 'para-below', label: t('table.paraBelow'), run: beside(true) });
+  if (typeof view.editor.tableSetColumnWidths === 'function' && cell.colspan < grid.width && view.tableShape()?.grid.open === grid.open) {
+    actions.push(
+      { id: 'col-wider', label: t('table.wider'), run: () => stepWidth(view, grid, cell, 1) },
+      { id: 'col-narrower', label: t('table.narrower'), run: () => stepWidth(view, grid, cell, -1) },
+    );
+  }
   return actions;
 }
 
@@ -86,7 +104,7 @@ export function tableMenuActions(view) {
 export function saidOf(view, action) {
   if (view.mode === 'suggest') {
     // The notice that these are not suggested says that they were done.
-    return action.id === 'merge' || action.id === 'split' ? '' : t('suggest.made', action.label);
+    return ['merge', 'split', 'col-wider', 'col-narrower'].includes(action.id) ? '' : t('suggest.made', action.label);
   }
   if (action.id === 'header') return t(action.checked ? 'table.headerOff' : 'table.headerOn');
   return t('table.done', action.input?.label ?? action.label);

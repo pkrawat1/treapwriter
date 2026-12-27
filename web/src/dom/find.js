@@ -33,7 +33,7 @@ const STYLE = `
 .wg-find-nav{display:flex;align-items:center;gap:4px;margin-left:auto}
 .wg-find-replace-row{padding-left:24px}
 .wg-find-row[hidden]{display:none}
-.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px}
+.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-field-border, #868e97);border-radius:4px}
 .wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
 .wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px;background:var(--wg-control-bg, #f6f8fa);color:inherit;cursor:pointer}
 .wg-find button:disabled{opacity:.45;cursor:default}
@@ -49,7 +49,7 @@ const STYLE = `
 
 const HIGHLIGHTS = {
   find: 'background:var(--wg-find-bg,#ffe58a);color:var(--wg-find-text,inherit)',
-  'find-current': 'background:var(--wg-find-current,#ff9632);color:#000',
+  'find-current': 'background:var(--wg-find-current,#ff9632);color:var(--wg-find-current-text,#000)',
 };
 
 function button(doc, cls, text, title) {

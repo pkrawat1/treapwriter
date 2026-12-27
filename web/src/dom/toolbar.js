@@ -493,6 +493,10 @@ export class FormatToolbar {
     menu.setAttribute('aria-label', label);
     menu.hidden = true;
     menu.addEventListener('keydown', (e) => this._onPaletteKey(e, menu));
+    // Tab goes on from it.
+    menu.addEventListener('focusout', (e) => {
+      if (e.relatedTarget && !menu.contains(e.relatedTarget) && this.openPalette?.menu === menu) this._closePalette();
+    });
     item.btn.setAttribute('aria-haspopup', 'true');
     item.btn.setAttribute('aria-expanded', 'false');
     wrap.append(item.btn, menu);
@@ -501,16 +505,23 @@ export class FormatToolbar {
     return { wrap, btn: item.btn, menu, fill };
   }
 
-  // Up, Down, Home and End walk the choices.
+  // Up, Down, Home and End walk the choices, and Left and Right those that lie
+  // side by side. Escape goes back to the button.
   _onPaletteKey(e, menu) {
     if (e.key === 'Escape') {
+      const { btn } = this.openPalette;
+      e.preventDefault();
+      e.stopPropagation();
       this._closePalette();
-      this.view?.focus();
+      btn.focus();
       return;
     }
     const list = [...menu.querySelectorAll('button:not(:disabled)')];
     const at = list.indexOf(e.target);
-    const to = { ArrowDown: (at + 1) % list.length, ArrowUp: (at <= 0 ? list.length : at) - 1, Home: 0, End: list.length - 1 }[e.key];
+    const next = (at + 1) % list.length;
+    const before = (at <= 0 ? list.length : at) - 1;
+    const grid = !menu.classList.contains('wg-tb-menu');
+    const to = { ArrowDown: next, ArrowUp: before, ...(grid && { ArrowRight: next, ArrowLeft: before }), Home: 0, End: list.length - 1 }[e.key];
     if (to === undefined || !list.length) return;
     e.preventDefault();
     list[to].focus();
@@ -521,6 +532,7 @@ export class FormatToolbar {
     const b = this.doc.createElement('button');
     b.type = 'button';
     b.className = className;
+    b.tabIndex = -1;
     b.setAttribute('role', 'menuitem');
     b.setAttribute('aria-label', label);
     b.addEventListener('mousedown', (e) => e.preventDefault());
@@ -554,11 +566,19 @@ export class FormatToolbar {
   // A swatch button with a fixed palette under it.
   _colorItem(key, labelKey, glyph, colors, noneKey) {
     this._addItem({ id: key, group: 'insert', label: t(labelKey), icon: `${glyph}<span class="wg-tb-bar"></span>` }, (menu) => {
-      const none = this._choice(menu, 'wg-swatch-none', t(noneKey), (view) => setStyle(view, key, null));
+      const state = this._state();
+      const now = state.mixed.has(key) ? null : (state[key] ?? '').toLowerCase();
+      const colour = (className, label, value) => {
+        const b = this._choice(menu, className, label, (view) => setStyle(view, key, value || null));
+        b.setAttribute('role', 'menuitemradio');
+        b.setAttribute('aria-checked', String(now === value));
+        return b;
+      };
+      const none = colour('wg-swatch-none', t(noneKey), '');
       none.textContent = t(noneKey);
       none.dataset.value = '';
       for (const [value, nameKey] of colors) {
-        const s = this._choice(menu, 'wg-swatch', t(nameKey), (view) => setStyle(view, key, value));
+        const s = colour('wg-swatch', t(nameKey), value);
         s.dataset.value = value;
         s.style.backgroundColor = value;
         s.title = t(nameKey);

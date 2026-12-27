@@ -24,8 +24,10 @@
   --wg-hover-bg: light-dark(#eef0f3, #323a45);
   --wg-active-bg: light-dark(#dbe9ff, #1f3f70);
   --wg-active-border: #5b8def;
-  --wg-active-border-soft: light-dark(#b6cdf7, #35588f);
   --wg-border: light-dark(#d0d7de, #3d4550);
+  /* Of what is typed into or chosen from: nothing else shows where it is, so it
+     has 3:1 to what is around it. */
+  --wg-field-border: light-dark(#868e97, #7a8490);
   --wg-rule: light-dark(#c8ced6, #4b545f);
   --wg-code-bg: light-dark(#f6f8fa, #20262e);
   --wg-code-inline-bg: light-dark(#eff1f3, #2b323b);
@@ -150,6 +152,10 @@
   cursor: pointer;
 }
 
+.wg-toolbar select {
+  border-color: var(--wg-field-border);
+}
+
 .wg-toolbar button.active {
   background: var(--wg-active-bg);
   border-color: var(--wg-active-border);
@@ -262,6 +268,12 @@
   font: 16px/1.55 Georgia, 'Times New Roman', serif;
   caret-color: var(--wg-accent);
   tab-size: 4;
+}
+
+/* A locked text shows no caret. */
+.wg-dom[aria-readonly='true']:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
 }
 
 .wg-dom > *:first-child {
@@ -611,8 +623,17 @@
   display: none;
 }
 
-.wg-table-toolbar button[aria-pressed='true'] {
+.wg-table-toolbar button[aria-pressed='true'],
+.wg-image-pop button[aria-pressed='true'],
+.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice[aria-checked='true'] {
   background: var(--wg-active-bg);
+  box-shadow: inset 0 0 0 1px var(--wg-active-border);
+}
+
+/* Its own box cuts off what is drawn outside a button. */
+.wg-table-toolbar button:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
 }
 
 /* An inset shadow tints the cell over any background it already has (a
@@ -952,7 +973,7 @@
 
 .wg-fmt-toolbar button[aria-pressed='true'] {
   background: var(--wg-active-bg);
-  border-color: var(--wg-active-border-soft);
+  border-color: var(--wg-active-border);
 }
 
 .wg-fmt-toolbar select {
@@ -1039,10 +1060,6 @@
   white-space: nowrap;
 }
 
-.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice[aria-checked='true'] {
-  background: var(--wg-active-bg);
-}
-
 /* --- link popover --------------------------------------------------------- */
 
 .wg-link-pop {
@@ -1077,7 +1094,7 @@
   width: 220px;
   min-width: 60px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--wg-field-border);
   border-radius: 4px;
 }
 
@@ -1144,7 +1161,7 @@
   width: 160px;
   min-width: 60px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--wg-field-border);
   border-radius: 4px;
 }
 
@@ -1170,10 +1187,6 @@
 
 .wg-image-pop button:hover {
   background: var(--wg-hover-bg);
-}
-
-.wg-image-pop button[aria-pressed='true'] {
-  background: var(--wg-active-bg);
 }
 
 .wg-image-handle {
@@ -1211,6 +1224,12 @@
 @keyframes wg-upload-turn {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wg-dom .wg-image-missing[data-wg-text*='](wg-upload:']::before {
+    animation: none;
   }
 }
 
@@ -1259,11 +1278,6 @@
   box-shadow: 0 6px 18px var(--wg-shadow);
 }
 
-/* It takes the focus only when nothing in it can. */
-.wg-popup-menu:focus {
-  outline: none;
-}
-
 .wg-popup-menu[hidden] {
   display: none;
 }
@@ -1284,7 +1298,12 @@
 .wg-popup-menu button:hover,
 .wg-popup-menu button:focus-visible {
   background: var(--wg-active-bg);
-  outline: none;
+}
+
+.wg-popup-menu:focus-visible,
+.wg-popup-menu button:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: -2px;
 }
 
 .wg-popup-menu button:disabled {
@@ -1453,5 +1472,48 @@
 @media (pointer: coarse) and (min-width: 351px) {
   .wg-fmt-toolbar button {
     min-width: 36px;
+  }
+}
+
+/* --- forced colours --------------------------------------------------------- */
+
+/* The system's few colours take the place of every background, border and
+   shadow, and with them goes what only those tell. */
+@media (forced-colors: active) {
+  :root,
+  :host {
+    --wg-find-bg: Mark;
+    --wg-find-text: MarkText;
+    --wg-find-current: Highlight;
+    --wg-find-current-text: HighlightText;
+  }
+
+  :is(.wg-toolbar, .wg-fmt-toolbar, .wg-table-toolbar, .wg-image-pop, .wg-find) button:is(.active, [aria-pressed='true']),
+  .wg-fmt-toolbar .wg-tb-palette button[aria-checked='true'],
+  .wg-dom li[data-kind='14'][data-checked='true']::before {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+
+  .wg-fmt-toolbar .wg-swatch,
+  .wg-tb-bar {
+    forced-color-adjust: none;
+  }
+
+  .wg-fmt-toolbar .wg-tb-palette .wg-swatch[aria-checked='true'] {
+    outline: 3px solid Highlight;
+  }
+
+  .wg-dom table.wg-table td.wg-cell-selected {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .wg-drop-cursor,
+  .wg-col-handle::after {
+    background: Highlight;
   }
 }

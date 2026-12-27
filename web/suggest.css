@@ -153,7 +153,7 @@
   box-sizing: border-box;
   height: 28px;
   padding: 3px 8px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--wg-field-border);
   border-radius: 4px;
   background: var(--wg-control-bg);
   color: var(--wg-text);
@@ -327,5 +327,12 @@
 
   .wg-sug-actions button {
     min-height: 40px;
+  }
+}
+
+/* The bar beside a suggested block is all background. */
+@media (forced-colors: active) {
+  .wg-dom .wg-sug-block:not(table, tr, td)::after {
+    background: CanvasText;
   }
 }

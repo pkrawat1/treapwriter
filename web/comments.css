@@ -139,7 +139,7 @@
   font: inherit;
   resize: vertical;
   box-sizing: border-box;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--wg-field-border);
   border-radius: 4px;
   padding: 3px 6px;
   background: var(--wg-page-bg);

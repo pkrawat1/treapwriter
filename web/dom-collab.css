@@ -197,3 +197,9 @@
     min-height: 40px;
   }
 }
+
+@media (forced-colors: active) {
+  .wg-remote-caret {
+    background: CanvasText;
+  }
+}

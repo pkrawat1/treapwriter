@@ -163,6 +163,8 @@ export const PHRASES = {
   'table.splitShort': 'Split',
   'table.header': 'Header row',
   'table.headerShort': 'Header',
+  'table.wider': 'Make column wider',
+  'table.narrower': 'Make column narrower',
   // Screen readers: an action of the menu or the bar, and a cell selection.
   'table.done': '{0}, done',
   'table.headerOn': 'Header row on',

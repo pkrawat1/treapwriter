@@ -403,4 +403,5 @@ def a_notice_is_spoken(ed):
     eq(said(ed), ['Cells merged. This cannot be a suggestion, so it applies right away.'])
 
 
-run()
+if __name__ == '__main__':
+    run()
