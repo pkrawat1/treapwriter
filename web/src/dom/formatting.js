@@ -12,6 +12,7 @@ import {
 } from './format-commands.js';
 import { exitCode, overRanges } from './commands.js';
 import { isMac } from './keymap.js';
+import { t } from './phrases.js';
 import { SIZES } from './palettes.js';
 import { createLeaf } from './render.js';
 import { selectionBy } from './tree.js';
@@ -127,7 +128,8 @@ export function toggleTaskAtCaret(view) {
   const { head } = view.getSelection();
   const leaf = view.index.leafAt(head);
   if (!leaf || leaf.kind !== TASK) return false;
-  view.command((ctx, from, to, sel) => (toggleChecked(ctx, head) ? sel : null), 'block');
+  const done = view.command((ctx, from, to, sel) => (toggleChecked(ctx, head) ? sel : null), 'block');
+  if (done) view.announce(t(view.index.leafAt(head)?.attrs?.checked === 'true' ? 'editor.ticked' : 'editor.unticked'), { key: 'task' });
   return true;
 }
 

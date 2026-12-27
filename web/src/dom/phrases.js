@@ -9,6 +9,17 @@
 // the singular and plural keys below.
 export const PHRASES = {
   'editor.label': 'Document',
+  // Heard with a screen reader only, as are the others named here.
+  'editor.locked': 'The document is now read-only',
+  'editor.unlocked': 'The document can be edited',
+  'editor.offline': 'Connection lost',
+  'editor.online': 'Connection restored',
+  'editor.undone': 'Undone',
+  'editor.redone': 'Redone',
+  'editor.undoneAt': 'Undone: {0}',
+  'editor.redoneAt': 'Redone: {0}',
+  'editor.ticked': 'Ticked',
+  'editor.unticked': 'Not ticked',
 
   'toolbar.label': 'Text formatting',
   'toolbar.more': 'More',
@@ -152,6 +163,11 @@ export const PHRASES = {
   'table.splitShort': 'Split',
   'table.header': 'Header row',
   'table.headerShort': 'Header',
+  // Screen readers: an action of the menu or the bar, and a cell selection.
+  'table.done': '{0}, done',
+  'table.headerOn': 'Header row on',
+  'table.headerOff': 'Header row off',
+  'table.cells': '{0} cells selected',
   'table.unmarkedMerge': 'Cells merged. This cannot be a suggestion, so it applies right away.',
   'table.mergeStays': 'Cells merged. The suggested column has no cell of its own left, so it stays. Undo brings the suggestion back.',
   'table.unmarkedSplit': 'Cell split. This cannot be a suggestion, so it applies right away.',
@@ -197,6 +213,12 @@ export const PHRASES = {
   'comments.comment': 'Comment',
   'comments.cancel': 'Cancel',
   'comments.you': 'You',
+  // Screen readers.
+  'comments.added': 'Comment added',
+  'comments.replied': 'Reply added',
+  'comments.resolved': 'Comment resolved',
+  'comments.reopened': 'Comment reopened',
+  'comments.deleted': 'Comment deleted',
   'comments.full': 'These words have {0} comments, as many as they can. Reply to one of them, or select other text and press Comment.',
   'comments.wordsGone': 'The text this comment was on is gone. Select other text and press Comment.',
 
@@ -283,6 +305,14 @@ export const PHRASES = {
   'suggest.reject': 'Reject',
   'suggest.acceptAll': 'Accept all suggestions',
   'suggest.rejectAll': 'Reject all suggestions',
+  // Screen readers. The first is said of an action in suggest mode, the second
+  // where the caret comes into a suggestion.
+  'suggest.made': 'Suggested: {0}',
+  'suggest.at': 'Suggestion by {0}: {1}',
+  'suggest.accepted': 'Suggestion accepted',
+  'suggest.rejected': 'Suggestion rejected',
+  'suggest.allAccepted': 'All suggestions accepted',
+  'suggest.allRejected': 'All suggestions rejected',
   'suggest.next': 'Next suggestion',
   'suggest.previous': 'Previous suggestion',
 

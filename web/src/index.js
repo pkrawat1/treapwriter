@@ -152,7 +152,7 @@ export async function createEditor({
     if (inputRules) for (const rules of [markdownInputRules, blockInputRules, autoformatRules, typography]) view.use(rules);
     if (keymap !== false && !(Array.isArray(keymap) && keymap.includes(paragraphKeymap.name))) view.use(paragraphKeymap);
     // One for all parts, so that no message covers another's.
-    const toast = notify ? null : keep(new Toast(sheet));
+    const toast = notify ? null : keep(new Toast(sheet, (message) => view.announce(message)));
     const say = notify ?? ((message) => toast.show(message));
     ui.linkUi = keep(new LinkUi(sheet, { notify: say }));
     ui.linkUi.attach(view);

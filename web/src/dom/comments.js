@@ -309,6 +309,7 @@ export class Comments {
     this._noteSelection();
     view.focus();
     this.refresh();
+    view.announce(t('comments.added'));
     return thread;
   }
 
@@ -325,13 +326,18 @@ export class Comments {
     if (!body) return null;
     const reply = this.store.reply(id, { author: this.user, text: body });
     // Nobody would see an answer to a comment that is resolved.
-    if (reply) this.store.setResolved(id, false);
+    if (reply) {
+      this.store.setResolved(id, false);
+      this.view?.announce(t('comments.replied'));
+    }
     return reply;
   }
 
   resolve(id, resolved = true) {
     if (this.active === id && resolved) this.active = null;
-    return this.store.setResolved(id, resolved);
+    const done = this.store.setResolved(id, resolved);
+    if (done) this.view?.announce(t(resolved ? 'comments.resolved' : 'comments.reopened'));
+    return done;
   }
 
   // id -> where its text is (see AnchorIndex).
@@ -350,6 +356,7 @@ export class Comments {
     this._removed.add(id);
     if (this.active === id) this.active = null;
     this.refresh();
+    view.announce(t('comments.deleted'));
     return true;
   }
 
@@ -424,7 +431,10 @@ export class Comments {
       const last = this._idsAt(to - 1);
       ids = ids.filter((id) => last.includes(id));
     }
-    this.setActive(ids.includes(this.active) ? this.active : ids[ids.length - 1] ?? null);
+    const was = this.active;
+    this.setActive(ids.includes(was) ? was : ids[ids.length - 1] ?? null);
+    // The colour behind the words is all else that tells of it.
+    if (this.active !== was) this.view.announce(this.active ? t('comments.by', this.store.get(this.active).author.name) : '', { key: 'comment' });
   }
 
   _idsAt(pos) {

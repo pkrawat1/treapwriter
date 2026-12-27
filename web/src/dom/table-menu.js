@@ -192,7 +192,7 @@ export class TableMenu {
       this.close();
       view.getSelection();
       const now = where().includes(null) ? null : actionsNow().find((x) => x.id === id);
-      if (now && !now.disabled) now.run(value);
+      if (now && !now.disabled) this.host.perform(now, value);
       view.focus();
       this.host.update();
     };

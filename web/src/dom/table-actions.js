@@ -82,6 +82,16 @@ export function tableMenuActions(view) {
   return actions;
 }
 
+// What is said when `action` was done.
+export function saidOf(view, action) {
+  if (view.mode === 'suggest') {
+    // The notice that these are not suggested says that they were done.
+    return action.id === 'merge' || action.id === 'split' ? '' : t('suggest.made', action.label);
+  }
+  if (action.id === 'header') return t(action.checked ? 'table.headerOff' : 'table.headerOn');
+  return t('table.done', action.input?.label ?? action.label);
+}
+
 // The action ids and labels in order, for building controls before any
 // table exists.
 tableActions.labels = () => Object.keys(KEYS).map((id) => ({ id, ...labels(id) }));
