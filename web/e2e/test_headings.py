@@ -3,6 +3,7 @@ heading changes, moved, copied, undone, suggested and printed."""
 import re
 
 from harness import test, eq, run, FIREFOX
+from pdf import page_links, page_texts
 from test_breaks import doc, choose
 from test_collab import open_collab, place, wait_converged
 from test_images import drag, middle
@@ -282,6 +283,44 @@ def the_contents_can_be_suggested(ed):
     ed.js("wg.suggestions.rejectAll()")
     eq(ed.texts(), [t if isinstance(t, str) else t[1] for t in STORY])
     eq(link_at(ed, 'three'), None)
+
+
+@test
+def on_paper_it_is_whole_and_leads_to_the_pages(ed):
+    ed.open()
+    # More than is drawn at a time, with headings that are not on the screen.
+    ed.js("""(toc) => {
+      const lines = [toc, 'see it', ...Array.from({ length: 2400 }, (_, i) => (i % 100 ? `words ${i}` : `Heading ${i}`))];
+      wg.editor.load(lines.join('\\n'), 0);
+      const leaves = wg.view.index.rowsBetween(0, lines.length);
+      for (let i = 2; i < lines.length; i += 100) wg.editor.setBlockKind(leaves[i].start, leaves[i].start, 1, 0, 0);
+      wg.view.refresh();
+      wg.view.focus();
+      wg.view.setCaret(leaves[1].start);
+    }""", TOC)
+    link(ed, 'see it', 'Heading 2300')
+    wait_entries(ed, [f'Heading {i}' for i in range(0, 2400, 100)])
+    before = ed.html()
+    if FIREFOX:
+        return
+    data = ed.page.pdf(format='A4')
+    pages = page_texts(data)
+    eq([f'Heading {i}' in pages[0] for i in (0, 1200, 2300)], [True] * 3)
+    links = page_links(data)
+    at = [next(k for k, p in enumerate(pages) if k and f'Heading {i}\n' in p + '\n') if i else 0 for i in range(0, 2400, 100)]
+    eq([to for _, to in links], [*at, at[-1]])
+    eq(ed.html().count('id="wg-'), before.count('id="wg-'), 'nothing of it is left')
+
+
+@test
+def names_never_become_markup(ed):
+    evil = '<img src=x onerror="window.hit=1">'
+    doc(ed, ['a', [1, evil], TOC])
+    wait_entries(ed, [evil])
+    ed.caret('a', None)
+    ed.press('Mod+k')
+    eq(ed.js("document.querySelector('.wg-link-list').textContent"), evil)
+    eq(ed.js("[document.querySelectorAll('.wg-toc img, .wg-link-list img').length, window.hit ?? 0]"), [0, 0])
 
 
 # The mock's peers share the text alone.
