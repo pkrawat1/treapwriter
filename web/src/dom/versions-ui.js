@@ -13,16 +13,23 @@ import { noteUi } from './note-ui.js';
 import { imeKey } from './keymap.js';
 import { addHook } from './view-hooks.js';
 import { fileAuthorName } from './file-authors.js';
+import { describeFormats } from './format-words.js';
+import { atomOf } from './model.js';
 import { pageLocale, t } from './phrases.js';
+import { Pacer, runSliced } from './sliced.js';
 import { activeBy } from './tree.js';
 import { authorColor } from '../colors.js';
-import { MemoryVersions, VersionError, VersionKeeper, isBlank, openVersion, readVersion } from '../versions.js';
+import { DIFF_KEY } from '../format-attrs.js';
+import { compareDocs } from '../version-diff.js';
+import { MemoryVersions, VersionError, VersionKeeper, isBlank, openVersion, readVersion, writeVersion } from '../versions.js';
 
 // How often an open panel asks what the others have saved.
 const AGAIN_MS = 30000;
 // So many are listed at first and with each press of the button for more.
 const ROWS = 200;
 const NOW = 'now';
+const MARKED = `[data-${DIFF_KEY}]`;
+const WITH = { none: 'versions.withNone', before: 'versions.withBefore', now: 'versions.withNow' };
 
 const commentsOf = (view) => view._plugins.find((p) => p.comments)?.comments ?? null;
 
@@ -73,7 +80,10 @@ export class Versions {
     this.shown = null; // the view of the version that is looked at
     this.version = null; // and that version, as the list has it
     this.isOpen = false;
+    this.comparing = 'none'; // or 'before' or 'now', what a version is compared with
+    this.changes = null; // what is different, while that is marked
     this._asked = 0;
+    this._compared = 0;
     this._rows = ROWS;
     this._hooks = [];
     this._times = times;
@@ -219,10 +229,27 @@ export class Versions {
     this.status = this._make('div', 'wg-versions-status');
     this.status.setAttribute('role', 'status');
 
+    this._buildChanges();
     this._buildForm();
     this.box.addEventListener('click', (e) => this._choose(e.target.closest('[role=option]')));
     for (const el of [this.el, this.old]) el.addEventListener('keydown', (e) => this._onKeyDown(e));
     this.stage.append(this.old, this.el, this.status);
+  }
+
+  _buildChanges() {
+    const row = this._make('div', 'wg-version-changes', this.bar);
+    const label = this._make('label', '', row, `${t('versions.changes')} `);
+    this.withSelect = this._make('select', '', label);
+    for (const [value, phrase] of Object.entries(WITH)) this._make('option', '', this.withSelect, t(phrase)).value = value;
+    this.withSelect.addEventListener('change', () => this.compare(this.withSelect.value));
+    this.steps = this._make('span', 'wg-version-steps', row);
+    for (const [text, phrase, by] of [['\u2191', 'versions.previous', -1], ['\u2193', 'versions.next', 1]]) {
+      const b = this._button('', this.steps, text, () => this.step(by));
+      b.title = t(phrase);
+      b.setAttribute('aria-label', t(phrase));
+    }
+    this.count = this._make('span', '', this.steps);
+    this.change = this._make('span', 'wg-version-change', row);
   }
 
   _buildForm() {
@@ -301,6 +328,8 @@ export class Versions {
     this.saveBtn.hidden = !may || this.form.parentNode === this.el;
     this.nameBtn.hidden = !may || this.form.parentNode === this.bar;
     this.listBtn.hidden = this.isOpen;
+    this.withSelect.value = this.comparing;
+    this.steps.hidden = !this.changes?.length;
     const { failed, list } = this.keeper;
     const lost = { list: 'versions.noList', save: 'versions.noSave' }[failed];
     this.failedEl.textContent = lost ? t(lost) : '';
@@ -522,7 +551,13 @@ export class Versions {
       this._busy(id, false);
     }
     this.version = version;
-    this._put(editor, data);
+    this.data = data;
+    this._put(editor);
+    this._title();
+    this._mark(id);
+    this._sync();
+    this.say(t('versions.showing', this.titleMain.textContent));
+    if (this.comparing !== 'none') this.compare(this.comparing);
     return true;
   }
 
@@ -540,10 +575,15 @@ export class Versions {
     this.say(t(why));
   }
 
-  _put(editor, { threads }) {
+  // `changes` are those marked in the document of `editor`, if any.
+  _put(editor, changes = null) {
     const live = this.view;
     const from = this.shown ? this.scroller.scrollTop : 0;
+    const inside = this.scroller?.contains(activeBy(this.scroller));
     this._dropOld();
+    this.changes = changes;
+    this._current = -1;
+    this.change.textContent = '';
     if (!live.covered) {
       const win = live.doc.defaultView;
       this._scroll = [win.scrollX, win.scrollY];
@@ -562,17 +602,23 @@ export class Versions {
     this.links.attach(this.shown);
     this.shown.use(noteUi({ host: page }));
     const store = new CommentStore();
-    store.load({ threads });
+    store.load({ threads: this.data.threads });
     this.comments = new Comments({ store, fixed: true });
     this.comments.attach(this.shown);
     attachSuggestions(this.shown, { authors: this.authors });
     this.parts(this.shown);
+    if (changes) {
+      addHook(this.shown, 'onRender', () => this._paint());
+      root.addEventListener('click', (e) => {
+        const n = Number(e.target.closest(MARKED)?.getAttribute(`data-${DIFF_KEY}`).split('-')[2]);
+        const k = changes.findIndex((c) => c.n === n);
+        if (k >= 0) this._stepTo(k);
+      });
+      this._paint();
+    }
     this.scroller.scrollTop = from;
+    if (inside) root.focus({ preventScroll: true });
     if (this.stage.getBoundingClientRect().top < 0) this.stage.scrollIntoView({ block: 'start' });
-    this._title();
-    this._mark(String(this.version.id));
-    this._sync();
-    this.say(t('versions.showing', this.titleMain.textContent));
   }
 
   _title() {
@@ -582,20 +628,182 @@ export class Versions {
     this.titleMore.textContent = [name && whenText(time), who].filter(Boolean).join(' \u00b7 ');
   }
 
+  // --- what changed
+
+  // Marks in the version that shows what is different: 'before' to the one
+  // before it, 'now' from it to the document as it is at this moment, or
+  // 'none'. The next versions are compared like that too.
+  async compare(how) {
+    this.comparing = WITH[how] ? how : 'none';
+    this._comparison?.cancel();
+    this._comparison = null;
+    const asked = ++this._compared;
+    const { version, view, data } = this;
+    if (!this.shown) {
+      this._sync();
+      return;
+    }
+    const stale = () => asked !== this._compared || !this.shown || version.id !== this.version?.id || view._destroyed;
+    const whole = () => {
+      if (this.changes) this._put(openVersion(view.editor.constructor, data));
+      this._sync();
+    };
+    this.count.textContent = '';
+    if (this.comparing === 'none') {
+      this.change.textContent = '';
+      whole();
+      return;
+    }
+    const ends = (phrase) => {
+      whole();
+      this.change.textContent = t(phrase);
+      this.say(t(phrase));
+    };
+    this.steps.hidden = true;
+    this.change.textContent = t('versions.comparing');
+    try {
+      let [was, now] = [data.doc, data.doc];
+      let goneBy = 0;
+      if (this.comparing === 'now') {
+        const { content } = await writeVersion(view.editor.copyOut(), []);
+        if (stale()) return;
+        now = readVersion(content).doc;
+      } else {
+        const list = this.keeper.list ?? [];
+        const at = list.findIndex((v) => v.id === version.id);
+        const older = at < 0 ? null : list.slice(at + 1).find((v) => !v.hash || v.hash !== version.hash);
+        if (!older) {
+          ends('versions.noOlder');
+          return;
+        }
+        const content = await this.keeper.load(older.id);
+        if (stale()) return;
+        was = readVersion(content).doc;
+        if (version.people.length === 1) goneBy = version.people[0].id;
+      }
+      const isAtom = (block) => Boolean(atomOf({ ...block, text: (block.runs ?? []).map((r) => r.text).join('') }, this.shown.atoms));
+      const pacer = new Pacer();
+      const { doc, changes, page } = await new Promise((done, fail) => {
+        const steps = compareDocs(was, now, { goneBy, isAtom, pacer });
+        const caught = (function* () {
+          try {
+            return yield* steps;
+          } catch (err) {
+            fail(err);
+            return null;
+          }
+        })();
+        this._comparison = runSliced(caught, pacer, (found) => found && done(found));
+      });
+      if (stale()) return;
+      if (!changes.length) {
+        ends(page ? 'versions.onlyPage' : 'versions.same');
+        return;
+      }
+      this._put(openVersion(view.editor.constructor, { doc }), changes);
+      this._sync();
+      this.count.textContent = t('versions.count', changes.length);
+      if (page) this.change.textContent = t('versions.alsoPage');
+      this.say([this.count.textContent, this.change.textContent].filter(Boolean).join('. '));
+    } catch (err) {
+      if (stale()) return;
+      console.warn('wordgard: versions:', err);
+      ends('versions.noCompare');
+    }
+  }
+
+  // The version without marks of what changed, for a file.
+  whole() {
+    if (this.changes) this.compare('none');
+    return this.shown;
+  }
+
+  // To the next change, or back with -1. From the last one it goes on at the
+  // first.
+  step(by = 1) {
+    const n = this.changes?.length;
+    if (!n) return;
+    this._stepTo(this._current < 0 ? (by > 0 ? 0 : n - 1) : (this._current + by + n) % n);
+  }
+
+  _stepTo(k) {
+    this._current = k;
+    const c = this.changes[k];
+    this.count.textContent = t('versions.at', k + 1, this.changes.length);
+    const names = c.authors.map((id) => this._nameOf(id)).filter(Boolean);
+    this.change.textContent = '';
+    const color = c.authors.length === 1 && this._colorOf(c.authors[0]);
+    if (color) this._make('span', 'wg-versions-dot', this.change).style.background = color;
+    this._make('bdi', '', this.change, [listText(names), this._changeText(c)].filter(Boolean).join(': '));
+    this._paint();
+    this._toChange(c);
+    this.say(`${this.count.textContent}. ${this.change.textContent}`);
+  }
+
+  _changeText(c) {
+    const short = (text) => {
+      const words = text.replace(/\s+/g, ' ').trim();
+      return words.length > 60 ? `${words.slice(0, 59).replace(/[\ud800-\udbff]$/, '').trimEnd()}\u2026` : words;
+    };
+    const what = (text) => {
+      if (short(text)) return `\u201c${short(text)}\u201d`;
+      return t(c.tables ? 'versions.aTable' : c.atoms ? 'versions.aPicture' : text ? 'versions.aSpace' : 'versions.aLine');
+    };
+    if (c.type === 'fmt') {
+      const known = c.formats.filter((f) => f.key !== 'suggestion' && f.key !== 'other');
+      const more = [known.length ? describeFormats(known) : '', c.formats.some((f) => f.key === 'suggestion') && t('versions.suggestion')].filter(Boolean);
+      return more.join(', ') || t('versions.otherFormat');
+    }
+    if (c.type === 'rep' && short(c.del) && short(c.ins)) return t('versions.replaced', what(c.del), what(c.ins));
+    return t({ ins: 'versions.added', del: 'versions.removed', rep: 'versions.changed', mov: 'versions.movedHere', off: 'versions.movedAway' }[c.type], what(c.ins || c.del));
+  }
+
+  _toChange(c) {
+    const { shown, scroller } = this;
+    const find = () => scroller.querySelector(`[data-${DIFF_KEY}$="-${c.n}"]`);
+    const [entry] = shown.editor.blocks(c.block, c.block + 1);
+    const seen = () => {
+      const el = find();
+      const r = el?.getClientRects()[0];
+      if (!r) return false;
+      const box = scroller.getBoundingClientRect();
+      const top = Math.max(box.top, this.bar.getBoundingClientRect().bottom);
+      return r.top >= top && r.top + Math.min(r.height, 40) <= Math.min(box.bottom, shown.doc.defaultView.innerHeight);
+    };
+    if (seen()) return;
+    if (entry) shown.scrollToTop(entry.pos);
+    // Far down in a long paragraph, or in a table that is wider than the page.
+    if (!seen()) find()?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  }
+
+  _paint() {
+    if (!this.shown || !this.changes) return;
+    const now = this.changes[this._current]?.n;
+    for (const el of this.shown.root.querySelectorAll(MARKED)) {
+      const [, author, n] = el.getAttribute(`data-${DIFF_KEY}`).split('-').map(Number);
+      const color = (author && this._colorOf(author)) || '';
+      if (el.style.getPropertyValue('--wg-diff') !== color) el.style.setProperty('--wg-diff', color);
+      el.classList.toggle('wg-diff-now', n === now);
+    }
+  }
+
   _dropOld() {
     this.comments?.destroy();
     this.links?.destroy();
     this.shown?.destroy();
     this.scroller?.remove();
-    this.comments = this.links = this.shown = this.scroller = null;
+    this.comments = this.links = this.shown = this.scroller = this.changes = null;
   }
 
   _takeDown() {
     this._asked++;
     if (!this.shown) return false;
     if (this.form.parentNode === this.bar) this._closeForm(false);
+    this._comparison?.cancel();
+    this._compared++;
     this._dropOld();
-    this.version = null;
+    this.version = this.data = null;
+    this.count.textContent = this.change.textContent = '';
     this.old.hidden = true;
     this.stage.classList.remove('wg-shows-version');
     this.view.scroller.inert = false;

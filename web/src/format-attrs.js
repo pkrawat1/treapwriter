@@ -23,6 +23,11 @@ export function isOpenAttr(key) {
   return /^x-[a-z0-9-]{1,32}$/.test(key);
 }
 
+// On what is different in a comparison of two versions, a document that is
+// only looked at: `<what>-<author>-<number of the change>`. What is one of ins,
+// del, fmt, mov (it came here from elsewhere) and off (it was here).
+export const DIFF_KEY = 'x-wg-diff';
+
 const openAttrValid = (value) => byteLen(value) <= 256 && !CONTROL.test(value);
 
 // `<id>:<author>:<time36>`, naming a suggestion: the author a decimal author

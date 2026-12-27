@@ -187,13 +187,19 @@ export class VersionKeeper {
     this.times = { ...TIMES, ...times };
     this.view = null;
     this.list = null; // null until the store has said
-    this.failed = null; // the call that failed last: 'list', 'save' or 'rename'
+    this._failed = new Set();
     this._heard = new Set();
     this._timer = 0;
     this._saving = Promise.resolve();
     this._start = null; // a copy of the document as it was opened
     this._tries = 0;
     this._clean();
+  }
+
+  // The call that failed last time it was made, or null: 'list', without which
+  // there is nothing to show, before 'save' and 'rename'.
+  get failed() {
+    return this._failed.has('list') ? 'list' : [...this._failed][0] ?? null;
   }
 
   // Calls `fn` when `list` or `failed` changed.
@@ -357,16 +363,13 @@ export class VersionKeeper {
         timer = setTimeout(() => fail(new Error(`wordgard: the version store did not answer ${what}()`)), this.times.limit);
       });
       const said = await Promise.race([Promise.resolve(this.store[what](...args)), late]);
-      if (this.failed === what) {
-        this.failed = null;
-        this._tell();
-      }
+      if (this._failed.delete(what)) this._tell();
       return said;
     } catch (err) {
       // `load` has somebody waiting who is told.
       if (what !== 'load') {
         console.warn('wordgard: versions:', err);
-        this.failed = what;
+        this._failed.add(what);
         this._tell();
       }
       throw err;

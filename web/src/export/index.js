@@ -112,7 +112,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     // Word and HTML can say what is suggested. Markdown cannot, so it gets
     // the document as it is until someone accepts. Comments go to Word only:
     // the others would have to put them in the text.
-    ir: (opts) => documentIR(view().index, opts),
+    ir: (opts) => documentIR((versionsOf(getView())?.whole() ?? getView()).index, opts),
     toMarkdown: (opts) => irToMarkdown(api.ir({ suggestions: 'reject' }), opts),
     toHtml() {
       const ir = api.ir({ suggestions: 'keep' });

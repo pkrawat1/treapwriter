@@ -188,6 +188,90 @@ def what_belongs_to_the_text_attends_to_the_version(ed):
     eq(ed.js('wg.find.view === wg.view'), True)
 
 
+def compare(ed, how, ui='wg.ed.ui.versions'):
+    ed.page.locator('.wg-version-changes select').select_option(how)
+    ed.page.wait_for_function(f'!!{ui}.changes')
+
+
+@test
+def what_changed_since_the_version_before(ed):
+    ed.open('versionPause=600000')
+    ed.js("wg.ed.ui.versions.save('First')")
+    ed.caret('This page', 5)
+    ed.type('new ')
+    ed.js("wg.ed.ui.versions.save('Second')")
+    r = ed.leaf('This new')
+    ed.select(r['start'], r['start'] + 4)
+    ed.press('Mod+b')
+    ed.js('''(() => { const v = wg.view; const r = v.leaves.at(-1);
+      v.command((ctx) => { ctx.editor.applyEdit(r.start + r.len, r.start + r.len, ' At the very end.', 2, ctx.now()); return { anchor: 0 }; }); })()''')
+    ed.js("wg.ed.ui.versions.save('Third')")
+    before = ed.js('JSON.stringify(wg.editor.toJSON())')
+    ed.press('Mod+Shift+Alt+h')
+    choose(ed, 'Third')
+    compare(ed, 'before')
+    said = "document.querySelector('.wg-version-change').textContent"
+    buttons = ed.page.locator('.wg-version-steps button')
+    buttons.nth(1).click()
+    eq(ed.js(said), 'Format: bold')
+    buttons.nth(1).click()
+    assert ed.js(said).endswith(': added \u201cAt the very end.\u201d'), ed.js(said)
+    eq(ed.js("document.querySelector('.wg-versions-status').textContent"), f'2 of 2. {ed.js(said)}')
+    seen = "(() => { const r = document.querySelector('.wg-version .wg-diff-now').getBoundingClientRect(); return r.top > document.querySelector('.wg-version-bar').getBoundingClientRect().bottom && r.bottom < innerHeight; })()"
+    eq(ed.js(seen), True)
+    buttons.nth(1).click()
+    eq(ed.js(said), 'Format: bold', 'and round')
+    # The next one that is looked at is compared as well, and the oldest has
+    # nothing to be compared with.
+    choose(ed, 'Second')
+    ed.page.wait_for_function("wg.ed.ui.versions.changes?.length === 1")
+    ed.page.locator('.wg-version [data-x-wg-diff^=ins]').first.click()
+    eq(ed.js(said), 'Alice: added \u201cnew\u201d')
+    choose(ed, 'First')
+    ed.page.wait_for_function(f"{said} === 'There is no version before this one'")
+    eq(ed.js("document.querySelectorAll('.wg-version [data-x-wg-diff]').length"), 0)
+    compare(ed, 'now')
+    eq(ed.js('wg.ed.ui.versions.changes.length'), 3)
+    # A file gets the version, not what is marked in it.
+    assert ed.js('wgExport.toMarkdown()').split('\n')[2].startswith('This page'), ed.js('wgExport.toMarkdown()')
+    eq(ed.js('[wg.ed.ui.versions.changes, wg.ed.ui.versions.shown !== null]'), [None, True])
+    ed.page.click('.wg-version-back')
+    eq(ed.js('JSON.stringify(wg.editor.toJSON())') == before, True)
+
+
+@test
+def the_marks_stay_out_of_the_document(ed):
+    written(ed, 'First', 'Second')
+    ed.press('Mod+Shift+Alt+h')
+    choose(ed, 'Second')
+    compare(ed, 'before')
+    html = ed.js('''(() => {
+      const v = wg.ed.ui.versions.shown;
+      const dt = new DataTransfer();
+      v._fillTransfer(dt, 0, v.leaves.at(-1).start);
+      return dt.getData('text/html');
+    })()''')
+    assert 'Second' in html and 'diff' not in html, html[:300]
+
+
+@test
+def a_comparison_that_cannot_be_made_is_told_of(ed):
+    open_page(ed)
+    mount(ed, """doc: '<p>one</p>', versions: { times: { first: 1e6 }, store: {
+      list: () => [3, 2, 1].map((id) => ({ id, time: id * 1000, name: 'v' + id })),
+      load(id) { if (id === 1) throw new Error('gone'); return { v: 1, threads: [], doc: { v: 1, blocks: id === 2 ? [{ depth: 'x', runs: 7 }] : [{ kind: 0, depth: 0, attrs: {}, runs: [] }] } }; },
+      save: () => 1, rename() {},
+    } }""")
+    ed.js("void wg.ui.versions.open()")
+    ed.page.locator('.wg-versions-item', has_text='v3').click()
+    ed.page.wait_for_function('!!wg.ui.versions.shown')
+    ed.page.locator('.wg-version-changes select').select_option('before')
+    ed.page.wait_for_function("document.querySelector('.wg-version-change').textContent === 'The two could not be compared'")
+    eq(ed.js('wg.ui.versions.shown.leaves.length'), 1)
+    ed.page.locator('.wg-version-changes select').select_option('none')
+    eq(ed.js("document.querySelector('.wg-version-change').textContent"), '')
+
+
 @test
 def a_file_keeps_what_it_replaces(ed):
     ed.open('versionPause=600000')

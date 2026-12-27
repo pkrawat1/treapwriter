@@ -62,6 +62,128 @@
   color: var(--wg-text-muted);
 }
 
+.wg-version-changes {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.wg-version-changes select {
+  max-width: 100%;
+  min-height: 28px;
+  border: 1px solid var(--wg-field-border);
+  border-radius: 4px;
+  background: var(--wg-surface);
+  color: inherit;
+  font: inherit;
+}
+
+.wg-version-steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wg-version-change {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What is different (src/version-diff.js), in the colour of its author. Half
+   ink for the same reason as in suggest.css. */
+.wg-version [data-x-wg-diff] {
+  --wg-diff-ink: light-dark(color-mix(in srgb, var(--wg-diff-color) 50%, #000), color-mix(in srgb, var(--wg-diff-color) 50%, #fff));
+}
+
+.wg-version [data-x-wg-diff^='ins'],
+.wg-version [data-x-wg-diff^='mov'] {
+  --wg-diff-color: var(--wg-diff, #188038);
+}
+
+.wg-version [data-x-wg-diff^='del'],
+.wg-version [data-x-wg-diff^='off'] {
+  --wg-diff-color: var(--wg-diff, #d93025);
+}
+
+.wg-version [data-x-wg-diff^='fmt'] {
+  --wg-diff-color: light-dark(#6e40c9, #b392f0);
+}
+
+.wg-version span[data-x-wg-diff]:not([data-x-wg-diff^='fmt']),
+.wg-version span[data-x-wg-diff]:not([data-x-wg-diff^='fmt']) * {
+  color: var(--wg-diff-ink);
+  text-decoration-color: var(--wg-diff-ink);
+}
+
+.wg-version span:is([data-x-wg-diff^='ins'], [data-x-wg-diff^='mov']) {
+  text-decoration-line: underline;
+  background: color-mix(in srgb, var(--wg-diff-color) 16%, transparent);
+}
+
+.wg-version span[data-x-wg-diff^='mov'] {
+  text-decoration-style: double;
+}
+
+.wg-version span:is([data-x-wg-diff^='del'], [data-x-wg-diff^='off']) {
+  text-decoration-line: line-through;
+}
+
+.wg-version span[data-x-wg-diff^='off'] {
+  text-decoration-style: double;
+}
+
+.wg-version span[data-x-wg-diff^='fmt'] {
+  border-bottom: 2px dotted var(--wg-diff-color);
+}
+
+.wg-version span.wg-diff-now {
+  outline: 2px solid var(--wg-diff-color);
+  outline-offset: 1px;
+}
+
+/* A bar beside a block that came, went or looks different. */
+.wg-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-wg-diff] {
+  position: relative;
+}
+
+.wg-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-wg-diff]::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: -14px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--wg-diff-color);
+}
+
+.wg-version li[data-x-wg-diff]:not([data-kind='14'])::after {
+  inset-inline-start: calc(-14px - 1.6em);
+}
+
+.wg-version td [data-x-wg-diff]::after {
+  inset-inline-start: -6px;
+}
+
+.wg-version .wg-diff-now::after {
+  width: 5px;
+}
+
+.wg-version .wg-atom-block:is([data-x-wg-diff^='ins'], [data-x-wg-diff^='mov']) > [data-wg-atom] {
+  outline: 2px solid var(--wg-diff-color);
+  outline-offset: 2px;
+}
+
+.wg-version .wg-atom-block:is([data-x-wg-diff^='del'], [data-x-wg-diff^='off']) > [data-wg-atom] {
+  opacity: 0.45;
+  outline: 2px dashed var(--wg-diff-color);
+  outline-offset: 2px;
+}
+
 .wg-version-bar .wg-versions-form {
   flex-basis: 100%;
 }
@@ -147,7 +269,7 @@
   color: #fff;
 }
 
-.wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input, [role='option']):focus-visible {
+.wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input, select, [role='option']):focus-visible {
   outline: 2px solid var(--wg-focus);
   outline-offset: -2px;
 }
@@ -270,7 +392,7 @@
 }
 
 @media (pointer: coarse) {
-  .wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input) {
+  .wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input, select) {
     min-height: 40px;
   }
 
@@ -303,5 +425,13 @@
   .wg-stage,
   .wg-version {
     display: block;
+  }
+
+  .wg-version span[data-x-wg-diff],
+  .wg-version span[data-x-wg-diff] * {
+    color: inherit;
+    text-decoration-color: currentColor;
+    background: none;
+    outline: none;
   }
 }

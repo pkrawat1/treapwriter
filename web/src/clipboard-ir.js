@@ -16,7 +16,7 @@
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its
 // merged cells, so the core's balanced insertTable can build it.
-import { markAttrValid, blockAttrValid, isOfDocument, isOpenAttr, markWas } from './format-attrs.js';
+import { DIFF_KEY, markAttrValid, blockAttrValid, isOfDocument, isOpenAttr, markWas } from './format-attrs.js';
 
 // Duplicated from mock-editor.js and canvas/layout.js on purpose: this file
 // must run against both backends and in node without either.
@@ -149,7 +149,7 @@ export function cleanInlineAttrs(attrs, suggestions = false) {
   const suggested = suggestions ? ['ins', 'del', ...Object.keys(attrs).filter(markWas)] : [];
   for (const key of [...INLINE_ATTRS, ...suggested, ...openKeys(attrs)]) {
     const v = attrs[key];
-    if (v == null) continue;
+    if (v == null || key === DIFF_KEY) continue;
     const ok = key === 'link' ? safeLink(v, true) : markAttrValid(key, v) ? v : null;
     if (ok !== null) {
       out[key] = ok;
@@ -165,7 +165,7 @@ export function cleanBlockAttrs(attrs, keys = FLOW_BLOCK_ATTRS) {
   let any = false;
   for (const key of [...keys, ...openKeys(attrs)]) {
     const v = attrs[key];
-    if (v == null) continue;
+    if (v == null || key === DIFF_KEY) continue;
     if (blockAttrValid(key, String(v))) {
       out[key] = String(v);
       any = true;
