@@ -7,9 +7,9 @@ Safari ends a composition before the keydown of the Enter or Escape that ended
 it, which then has only its keyCode 229 to tell, and that Ctrl+Alt can reach a
 page on Windows with no AltGraph state.
 """
-from harness import test, eq, run
+from harness import test, eq, run, MOD
 from test_composition import cdp, comp, commit, ime_key, runs
-from test_collab import open_collab, place, texts, wait_converged, PARA2
+from test_collab import open_collab, leaf, place, texts, wait_converged, PARA2, PARA3
 
 SPELL = """(a) => {
   const v = wg.view;
@@ -67,6 +67,28 @@ def composing_over_several_blocks_is_one_undo_step(ed):
         eq(ed.texts(), before, 'one press brings all of it back')
         ed.press('Mod+Shift+z')
         assert any('日本x' in t for t in ed.texts()), ed.texts()
+
+
+@test
+def a_peer_writing_meanwhile_leaves_that_one_step(ed):
+    p = open_collab(ed.page, ed.backend)
+    before = texts(p, 'alice')
+    a, b = leaf(p, 'alice', PARA2), leaf(p, 'alice', PARA3)
+    place(p, 'alice', PARA2, 5, b['start'] + 4 - a['start'])
+    s = p.context.new_cdp_session(p)
+    comp(s, 'に')
+    p.evaluate("(at) => wgc.edit('bob', at, at, 'Bob ')", leaf(p, 'bob', 'Collaborating')['start'])
+    p.wait_for_function("wgc.clients.get('alice').view.leaves[0].text.startsWith('Bob ')")
+    comp(s, 'にほ')
+    commit(s, '日本')
+    wait_converged(p)
+    assert any('日本' in t for t in texts(p, 'alice')), texts(p, 'alice')
+    p.keyboard.press(f'{MOD}+z')
+    # The mock's peers part when a deletion of several blocks is undone,
+    # typed over or composed over.
+    if ed.backend == 'wasm':
+        wait_converged(p)
+    eq(texts(p, 'alice'), ['Bob ' + before[0], *before[1:]])
 
 
 @test
