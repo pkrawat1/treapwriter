@@ -787,13 +787,14 @@ impl History {
         }
     }
 
-    /// The edits of the emptied entries that the next undo, or redo, could take.
-    pub fn emptied(&self, replayed: Replayed) -> impl Iterator<Item = &Edit> {
+    /// The ids and edits of the emptied entries that the next undo, or redo,
+    /// could take.
+    pub fn emptied(&self, replayed: Replayed) -> impl Iterator<Item = (u64, &Edit)> {
         let stack = match replayed {
             Replayed::Undo => &self.undo,
             Replayed::Redo => &self.redo,
         };
-        stack.iter().rev().take_while(|g| g.steps.is_empty()).map(|g| &g.of)
+        stack.iter().rev().take_while(|g| g.steps.is_empty()).map(|g| (g.id, &g.of))
     }
 
     /// The edit with step `n` if the next undos come to it.

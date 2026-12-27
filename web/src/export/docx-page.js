@@ -19,6 +19,7 @@ import {
   W, OFFICE, base64, bareEdits, bytesIn, cut, edited, editedPart, elementsOf, escape, fromBase64, isW, plainKids, rawOf, relKeys,
   usualPrefixes, withVal, withoutAttr, withoutDecl,
 } from './docx-raw.js';
+import { withSetup } from './docx-setup.js';
 import { CARRIED, HEADER_PARTS, Lists, PACKAGES, UNNAMED, carriedRoot, checkCarried, checkLists, checkRels, isZip } from './docx-carry.js';
 
 const ROOTS = { header: 'hdr', footer: 'ftr' };
@@ -427,8 +428,17 @@ function isTheme(src) {
 // --- writing
 
 // What a `page` value adds to the file that is written, or null when it is not
-// one that this can write.
-export function pageWriter(value) {
+// one that this can write. `set` is the page setup of the document (`withSetup`
+// in docx-setup.js), and what a person chose in it goes over the value.
+export function pageWriter(value, set = null) {
+  const page = fromFile(value);
+  if (!set || !Object.keys(set.keys).length) return page;
+  return withSetup(page ?? new PageWriter({
+    sections: [{ props: '', refs: [] }], parts: [], media: [], carried: [], lists: null, styles: '', defaults: '', theme: null, evenAndOdd: false,
+  }), set);
+}
+
+function fromFile(value) {
   if (!value) return null;
   for (const full of [true, false]) {
     try {

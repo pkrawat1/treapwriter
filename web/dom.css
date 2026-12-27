@@ -1468,6 +1468,202 @@
   }
 }
 
+/* --- page setup ----------------------------------------------------------- */
+
+.wg-page-dialog {
+  box-sizing: border-box;
+  width: min(560px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  margin: auto;
+  padding: 0;
+  background: var(--wg-surface);
+  border: 1px solid var(--wg-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--wg-shadow);
+  color: var(--wg-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.wg-page-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.wg-page-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 18px);
+}
+
+.wg-page-dialog h2 {
+  margin: 0;
+  padding: 14px 16px 6px;
+  font-size: 16px;
+}
+
+.wg-page-body,
+.wg-page-first {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wg-page-body {
+  min-height: 0;
+  padding: 6px 16px 12px;
+  overflow-y: auto;
+}
+
+.wg-page-dialog [hidden] {
+  display: none;
+}
+
+.wg-page-dialog fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wg-page-dialog legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+
+.wg-page-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.wg-page-row > * {
+  flex: 1 1 0;
+}
+
+.wg-page-row > .wg-page-field {
+  min-width: 90px;
+}
+
+.wg-page-row > .wg-page-check {
+  flex: none;
+  padding-block: 6px;
+}
+
+.wg-page-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wg-page-sides {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+@media (max-width: 480px) {
+  .wg-page-sides {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.wg-page-field > span,
+.wg-page-hint {
+  color: var(--wg-text-muted);
+}
+
+.wg-page-body > .wg-page-row:first-child .wg-page-field > span {
+  color: inherit;
+  font-weight: 600;
+}
+
+.wg-page-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--wg-field-border);
+  border-radius: 4px;
+  background: var(--wg-surface);
+  color: inherit;
+  font: inherit;
+}
+
+.wg-page-input.wg-page-number {
+  width: 90px;
+}
+
+.wg-page-input[aria-invalid='true'] {
+  border-color: var(--wg-danger);
+  outline-color: var(--wg-danger);
+}
+
+.wg-page-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wg-page-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+
+.wg-page-insert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wg-page-dialog button {
+  min-height: 30px;
+  padding: 3px 10px;
+  border: 1px solid var(--wg-border);
+  border-radius: 4px;
+  background: var(--wg-control-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.wg-page-dialog button:hover {
+  background: var(--wg-hover-bg);
+}
+
+.wg-page-dialog button.wg-page-apply {
+  border-color: var(--wg-check);
+  background: var(--wg-check);
+  color: #fff;
+}
+
+.wg-page-error {
+  margin: 0;
+  padding: 0 16px;
+  color: var(--wg-danger);
+}
+
+.wg-page-ends {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--wg-border);
+}
+
+@media (pointer: coarse) {
+  .wg-page-dialog button,
+  .wg-page-input {
+    min-height: 40px;
+  }
+}
+
+@media print {
+  .wg-page-dialog {
+    display: none;
+  }
+}
+
 /* --- outline -------------------------------------------------------------- */
 
 .wg-outline-dock {

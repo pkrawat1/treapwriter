@@ -7,6 +7,7 @@ import { irToHtml, escapeHtml, escapeAttr, WG_MARKER } from '../clipboard-html.j
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
 import { wordsOf } from '../notes.js';
 
+const PAPER = '@page{margin:20mm 18mm}';
 const CSS = `body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.55 Georgia,'Times New Roman',serif;color:#111}
 pre{background:#f4f4f4;padding:.6rem .8rem;overflow:auto;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace}
 code{font-family:ui-monospace,Menlo,Consolas,monospace}
@@ -18,20 +19,21 @@ li[data-checked=true]::before{content:'\\2611'}
 [role=doc-endnotes]{font-size:.86em}[role=doc-endnotes]>hr{width:33%;margin:2em auto .8em 0}[role=doc-endnotes] p{margin:.3em 0}
 a[role=doc-noteref],a[role=doc-backlink]{text-decoration:none}
 nav[data-wg-toc] ul{list-style:none;margin:0;padding-inline-start:1.5em}nav[data-wg-toc]>ul{margin:1em 0;padding:0}
-@page{margin:20mm 18mm}
 @media print{body{max-width:none;margin:0;padding:0;font-size:11pt;color:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{orphans:2;widows:2}img,tr,blockquote{break-inside:avoid}
 img{max-height:96vh;object-fit:contain}pre{white-space:pre-wrap;overflow:visible;overflow-wrap:anywhere}td,th{overflow-wrap:anywhere}
 tr:has(>[rowspan]){break-inside:auto}tr:has(>[rowspan])>:not([rowspan]){break-inside:avoid}
 table:has(tr>:nth-child(16)) :is(td,th){padding-inline:2px!important}table:has(tr>:nth-child(32)) :is(td,th){padding-inline:1px!important;font-size:6pt}}`;
 
-export function documentTitle(blocks) {
+export const documentTitle = (blocks) => titleOf(blocks) || 'Document';
+
+export function titleOf(blocks) {
   for (const b of blocks) {
     if (b.image || !isHeadingKind(b.kind) || b.kind > H1 + 1) continue;
     const t = b.inlines.map((r) => wordsOf(r.text, r.attrs)).join('').replace(/\s+/g, ' ').trim();
     if (t) return t;
   }
-  return 'Document';
+  return '';
 }
 
 // The serializer drops an image whose address is not safe to paste (SVG, a
@@ -51,8 +53,10 @@ function withAltForUnsafeImages(blocks) {
 
 // `lang` is the language of the text, for the voice that reads it out, the
 // fonts of Chinese and Japanese and the offer to translate. Without one the
-// page says nothing: a wrong one is worse than none.
-export function irToHtmlDocument(rawBlocks, { title = documentTitle(rawBlocks), lang = '' } = {}) {
+// page says nothing: a wrong one is worse than none. `paper` are the @page rules
+// of its page setup (page-setup.js), in the place of the usual ones.
+export function irToHtmlDocument(rawBlocks, { title = documentTitle(rawBlocks), lang = '', paper = PAPER } = {}) {
   const blocks = withAltForUnsafeImages(rawBlocks);
-  return `<!doctype html>\n<html${lang ? ` lang="${escapeAttr(lang)}"` : ''}><head><meta charset="utf-8">${WG_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>\n${irToHtml(blocks)}\n</body></html>\n`;
+  return `<!doctype html>\n<html${lang ? ` lang="${escapeAttr(lang)}"` : ''}><head><meta charset="utf-8">${WG_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}
+${paper}</style></head><body>\n${irToHtml(blocks)}\n</body></html>\n`;
 }

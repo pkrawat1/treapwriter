@@ -57,7 +57,8 @@ pub(crate) const MAX_FREE_ATTRS: usize = 64;
 /// Refuses a batch that could leave a block or a run of text with more than
 /// [`MAX_FREE_ATTRS`] attributes outside the editor's own (an `x-` key, or
 /// one this version does not know). The editor's own are few and not
-/// counted. `doc`, `kinds` and `authors` are the document the batch was built
+/// counted, nor is the page setup: it goes to whichever block is first, and
+/// its keys are a fixed few. `doc`, `kinds` and `authors` are the document the batch was built
 /// for.
 ///
 /// For a run it counts the most any has now and adds every such key the batch
@@ -72,7 +73,8 @@ pub(crate) fn check_attr_counts(
     steps: &[Step],
 ) -> Result<(), StepError> {
     use crate::{block, marks};
-    let free_block = |key: &str| !block::attr::KEYS.contains(&key) && block::attr::was(key).is_none();
+    let free_block =
+        |key: &str| !block::attr::KEYS.contains(&key) && block::attr::was(key).is_none() && block::attr::of_document(key).is_none();
     let free_mark = |key: &str| !marks::attr::KEYS.contains(&key) && marks::attr::was(key).is_none();
     let mut on_blocks: Vec<&str> = Vec::new();
     let mut on_runs: Vec<&str> = Vec::new();

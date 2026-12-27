@@ -218,12 +218,15 @@ pub struct Editor {
     feed: ChangeFeed,
     past: Past,
     alone: Cell<Alone>,
-    /// The [`attr::PAGE`] of a block that went, until the document has another.
-    lost_page: Option<Arc<str>>,
+    /// Each [`attr::OF_DOCUMENT`] of a block that went, until the document has
+    /// another.
+    lost: page::Held,
+    /// Which of them went after the last batch of a peer.
+    just_lost: u32,
     /// The pages this client's edits took off and put on.
     page_edits: Vec<page::PageEdit>,
     /// Whether one of them, or its undo, may not be at the server yet.
-    chose_page: bool,
+    chose: u32,
 }
 
 /// `(first, old_len, new_len)`: blocks `[first, first + old_len)` became
@@ -652,9 +655,10 @@ impl Editor {
             history: History::new(),
             past: Past::default(),
             alone: Cell::new(Alone::No),
-            lost_page: None,
+            lost: Default::default(),
+            just_lost: 0,
             page_edits: Vec::new(),
-            chose_page: false,
+            chose: 0,
             unanswered: Vec::new(),
             collab: CollabClient::new(),
             base: None,
@@ -734,9 +738,10 @@ impl Editor {
         self.content_seq += 1;
         self.feed.reset();
         self.past.clear(self.collab.next_id(), 0);
-        self.lost_page = None;
+        self.lost = Default::default();
+        self.just_lost = 0;
         self.page_edits.clear();
-        self.chose_page = false;
+        self.chose = 0;
     }
 
     /// Forget every undo and redo entry, so a document built with ordinary
@@ -835,6 +840,7 @@ impl Editor {
                     );
                     if *del_len_u16 > 0 {
                         self.blocks.each_in_range(from, to, &mut |_, block| gone.push(block.clone()));
+                        self.keep_in_mind(from, to);
                     }
                     if *del_len_u16 > 0 || *ins_len_u16 > 0 {
                         let what = if has_sentinel(insert) { What::Blocks } else { What::Text };
@@ -903,9 +909,6 @@ impl Editor {
             if live {
                 cache.revision = self.doc_revision;
             }
-        }
-        if let Some(page) = gone.iter().find_map(|b| b.attrs.get(attr::PAGE)) {
-            self.lost_page = Some(page.clone());
         }
         let applied = ChangeSet {
             sections,
@@ -3041,8 +3044,8 @@ impl Editor {
         if !block_attr_allowed(key, value) {
             return;
         }
-        if key == attr::PAGE {
-            return self.set_page(value, author, time_ms);
+        if let Some(which) = attr::of_document(key) {
+            return self.set_of_document(which, value, author, time_ms);
         }
         let touched = self.text_blocks_touched(from, to);
         self.begin_undo_group();
@@ -3054,8 +3057,8 @@ impl Editor {
 
     /// [`Editor::set_block_attr`] on the single block at flat index `index`
     /// (as [`Editor::blocks`] numbers them), table containers included. The
-    /// page of the document is that of its first block, whatever `index` is
-    /// (see [`Editor::set_page`]).
+    /// attributes of the document ([`crate::block::attr::OF_DOCUMENT`]) are on
+    /// its first block, whatever `index` is.
     pub fn set_block_attr_at(
         &mut self,
         index: usize,
@@ -3067,8 +3070,8 @@ impl Editor {
         if !block_attr_allowed(key, value) {
             return;
         }
-        if key == attr::PAGE {
-            return self.set_page(value, author, time_ms);
+        if let Some(which) = attr::of_document(key) {
+            return self.set_of_document(which, value, author, time_ms);
         }
         let open_pos = self.structure_cache().index.get(index).map(|e| e.pos);
         if let Some(open_pos) = open_pos {
@@ -3097,8 +3100,8 @@ impl Editor {
             }
         }
         if self.blocks.set_attr(open_pos, key, value.map(Arc::from)).is_some() {
-            if key == attr::PAGE {
-                self.lost_page = None;
+            if let Some(which) = attr::of_document(key) {
+                self.forget_lost(which);
             }
             self.authors.touched.push((open_pos, 1, 1));
         }
@@ -3517,12 +3520,12 @@ impl Editor {
     /// or `None` if nothing to undo. The applied undo also propagates to peers.
     pub fn undo(&mut self) -> Option<usize> {
         self.feed.begin();
-        let id = self.history.undo_id();
-        let caret = self.undo_group();
-        self.page_replayed(id, Replayed::Undo);
+        let page = self.held_now();
+        let done = self.undo_group();
+        self.page_replayed(done.map(|d| d.0), Replayed::Undo, page);
         self.keep_page(self.local_author, self.last_time);
         self.feed.end();
-        caret
+        done.map(|d| d.1)
     }
 
     /// Undo or redo the edit `of`, of whose entry other people's undos and redos
@@ -3530,7 +3533,12 @@ impl Editor {
     /// [`Editor::has_more`]). Returns the caret, `None` if not.
     fn replay_emptied(&mut self, id: u64, of: &[(u64, u64)], replayed: Replayed) -> Option<usize> {
         if !self.has_more(of, replayed) {
-            return None;
+            // For [`Editor::page_replayed`] to do.
+            let page = self.page_has_more(id, replayed);
+            return page.then(|| {
+                self.history.push_empty(id, of.to_vec(), self.collab.next_id() + 1, replayed);
+                1
+            });
         }
         // The first step of it is still to come.
         self.history.push_empty(id, of.to_vec(), self.collab.next_id() + 1, replayed);
@@ -3556,14 +3564,15 @@ impl Editor {
         Some(caret.get(self.doc.len()))
     }
 
-    fn undo_group(&mut self) -> Option<usize> {
+    /// The id of the entry that was undone, and the caret.
+    fn undo_group(&mut self) -> Option<(u64, usize)> {
         let (id, mut group, of) = loop {
             let (id, group, of) = self.history.pop_undo()?;
             if !group.is_empty() {
                 break (id, group, of);
             }
             if let Some(caret) = self.replay_emptied(id, &of, Replayed::Undo) {
-                return Some(caret);
+                return Some((id, caret));
             }
         };
         let role = self.role_for(&of, Replayed::Undo);
@@ -3635,17 +3644,18 @@ impl Editor {
         // redo() replays front-to-back like any freshly-recorded group.
         redo_steps.reverse();
         let (caret, mut steps, tables) = self.repair_structure_after(caret, scope, Replayed::Undo);
-        if !self.changes_page(id) {
-            // The block goes with the redo, and the page does not.
-            redo_steps.retain(|e| !matches!(&e.step, Step::BlockAttr { key, value: None, .. } if key == attr::PAGE));
-        }
+        // The block goes with the redo, and what is the document's does not.
+        redo_steps.retain(|e| match &e.step {
+            Step::BlockAttr { key, value: None, .. } => attr::of_document(key).map_or(true, |which| self.changes_page(id, which)),
+            _ => true,
+        });
         steps.extend(redo_steps);
         self.history.push_redo_group(id, steps, if was_sent { of } else { Vec::new() });
         self.history.rebase_over(&tables);
         self.history.settle();
         let caret = self.finish_replay(&role, caret);
         self.looks_are_put(on_move);
-        Some(caret)
+        Some((id, caret))
     }
 
     /// Redo the most recently undone local group. Replays its steps
@@ -3653,22 +3663,23 @@ impl Editor {
     /// caret position, or `None`.
     pub fn redo(&mut self) -> Option<usize> {
         self.feed.begin();
-        let id = self.history.redo_id();
-        let caret = self.redo_group();
-        self.page_replayed(id, Replayed::Redo);
+        let page = self.held_now();
+        let done = self.redo_group();
+        self.page_replayed(done.map(|d| d.0), Replayed::Redo, page);
         self.keep_page(self.local_author, self.last_time);
         self.feed.end();
-        caret
+        done.map(|d| d.1)
     }
 
-    fn redo_group(&mut self) -> Option<usize> {
+    /// Like [`Editor::undo_group`].
+    fn redo_group(&mut self) -> Option<(u64, usize)> {
         let (id, mut group, mut of) = loop {
             let (id, group, of) = self.history.pop_redo()?;
             if !group.is_empty() {
                 break (id, group, of);
             }
             if let Some(caret) = self.replay_emptied(id, &of, Replayed::Redo) {
-                return Some(caret);
+                return Some((id, caret));
             }
         };
         // What was undone before anybody heard of it is made as if for the
@@ -3741,7 +3752,7 @@ impl Editor {
         self.history.settle();
         let caret = self.finish_replay(&role, caret);
         self.looks_are_put(on_move);
-        Some(caret)
+        Some((id, caret))
     }
 
     /// The entries that take back what [`Editor::keep_images`] does for `images`
@@ -5396,7 +5407,7 @@ impl Editor {
         if had_unconfirmed {
             applied.extend(self.put_back_image_records(&batch.changes));
         }
-        let page = self.page_after(&batch.changes, base, waiting, had_unconfirmed);
+        let page = self.page_after(&batch.changes, base, &waiting, had_unconfirmed);
         applied.extend(page);
         let mends = &applied[from_peer..];
         let repaired = !mends.is_empty();

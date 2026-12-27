@@ -4,7 +4,11 @@
 // back afterwards. Past `maxBlocks` the browser would lay out pages for
 // minutes, so a notice prints instead of a silently truncated document.
 
-import { t } from '../dom/phrases.js';
+import { hasLines, pageCss, setupOf } from '../page-setup.js';
+import { printsHeaders } from '../dom/page-setup-ui.js';
+import { pageLocale, t } from '../dom/phrases.js';
+import { documentIR } from './doc-io.js';
+import { titleOf } from './html.js';
 import { Style } from '../dom/style.js';
 
 // Above the longest table that comes in as one (table-limits.js).
@@ -41,9 +45,26 @@ const AROUND_CSS = `@media print {
 // make one, and a page may have both for the same view.
 const busy = new WeakSet();
 
+// The date as the fields of a header and footer have it.
+export function dateNow() {
+  try {
+    return new Date().toLocaleDateString(pageLocale(), { dateStyle: 'long' });
+  } catch {
+    return new Date().toLocaleDateString();
+  }
+}
+
+// `setup` as rules for paper, the title that it asks for looked up in `ir()`.
+export function rulesFor(setup, ir, name) {
+  const asks = JSON.stringify(setup).includes('{title}');
+  return pageCss(setup, { name, title: asks ? titleOf(ir()) : '', date: dateNow() });
+}
+
 export class PrintPrep {
-  constructor(getView, { maxBlocks = PRINT_MAX_BLOCKS } = {}) {
+  // `notify(message)` tells the user what the browser leaves out.
+  constructor(getView, { maxBlocks = PRINT_MAX_BLOCKS, notify = null } = {}) {
     this.getView = getView;
+    this.notify = notify;
     this.maxBlocks = maxBlocks;
     this.saved = null;
     this.onBefore = () => this.prepare();
@@ -82,6 +103,7 @@ export class PrintPrep {
     if (!view || view._destroyed || busy.has(view)) return;
     busy.add(view);
     this.saved = { view, virtualizeAbove: view.virtualizeAbove, notice: null, undo: freeFromBoxes(view.root) };
+    this._setUp(view);
     const count = view.editor.blockCount();
     if (view._heights && count > this.maxBlocks) {
       const el = document.createElement('div');
@@ -98,6 +120,17 @@ export class PrintPrep {
     this.saved.unmark = () => marks.forEach((undo) => undo?.());
   }
 
+  // The paper of the document. Those rules hold in the document only, not in a
+  // shadow root, and for the page of an app that fills it by its name
+  // (export.css), which the browser does not tell before it lays pages out.
+  _setUp(view) {
+    const setup = setupOf(view.editor);
+    if (!setup) return;
+    this.saved.sheet = new Style(view.doc);
+    this.saved.sheet.set(['', 'wg-app'].map((name) => rulesFor(setup, () => documentIR(view.index, { suggestions: 'keep' }), name)).join(''));
+    this.saved.untold = hasLines(setup) && !printsHeaders(view.doc.defaultView);
+  }
+
   restore() {
     this.leaving = false;
     const s = this.saved;
@@ -107,8 +140,10 @@ export class PrintPrep {
     s.unmark?.();
     s.undo();
     s.notice?.remove();
+    s.sheet?.remove();
     s.view.virtualizeAbove = s.virtualizeAbove;
     if (!s.view._destroyed && s.view.editor.blockCount() > s.virtualizeAbove) s.view._sync();
+    if (s.untold) this.notify?.(t('page.noBoxes'));
   }
 
   destroy() {

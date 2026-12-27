@@ -16,7 +16,7 @@
 // A table is always a full grid: a cell under another cell's colspan or
 // rowspan is present, empty and `covered`, the way Google Docs keeps its
 // merged cells, so the core's balanced insertTable can build it.
-import { markAttrValid, blockAttrValid, isOpenAttr, markWas } from './format-attrs.js';
+import { markAttrValid, blockAttrValid, isOfDocument, isOpenAttr, markWas } from './format-attrs.js';
 
 // Duplicated from mock-editor.js and canvas/layout.js on purpose: this file
 // must run against both backends and in node without either.
@@ -61,14 +61,16 @@ export const INLINE_ATTRS = ['link', 'color', 'highlight', 'font', 'size'];
 
 // A host's own attributes, in HTML as data-x-<name>. Any page's are taken:
 // a host may well load HTML some other program wrote. That also means a
-// value can come from whatever page the user copied from.
-export const openKeys = (attrs) => (attrs ? Object.keys(attrs).filter(isOpenAttr) : []);
+// value can come from whatever page the user copied from. The page setup is the
+// document's and does not go with a part of it.
+const isOpenHere = (key) => isOpenAttr(key) && !isOfDocument(key);
+export const openKeys = (attrs) => (attrs ? Object.keys(attrs).filter(isOpenHere) : []);
 
 export function openAttrsOf(node) {
   const out = {};
   for (const { name, value } of node.attributes ?? []) {
     const key = name.startsWith('data-x-') ? name.slice(5) : '';
-    if (isOpenAttr(key) && markAttrValid(key, value)) out[key] = value;
+    if (isOpenHere(key) && markAttrValid(key, value)) out[key] = value;
   }
   return out;
 }

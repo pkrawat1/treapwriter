@@ -47,7 +47,7 @@ def file_menu_is_keyboard_operable(ed):
     open_menu(ed)
     eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'true')
     items = ed.js("[...document.querySelectorAll('.wg-file-menu [role=menuitem]')].map((b) => b.textContent)")
-    eq(len(items), 6)
+    eq(len(items), 7)
     eq(ed.js("document.activeElement.textContent"), items[0])
     ed.page.keyboard.press('ArrowDown')
     eq(ed.js("document.activeElement.textContent"), items[1])
@@ -442,7 +442,9 @@ def the_headers_and_footers_of_a_word_file_are_in_the_one_saved(ed):
     pick_file(ed, 'Open file (replace', 'report.docx', data, DOCX)
     ed.page.wait_for_selector('.wg-toast:not([hidden])')
     eq(ed.js("document.querySelector('.wg-toast').textContent"),
-       'Headers and footers (5) are not shown here, but stay in the document and in the Word files saved from it.')
+       'Headers and footers (5) are not shown here, but stay in the document, in its page setup and in the Word files saved from it. '
+       'One or more of them has more than text, such as a picture or a table. The page setup and what you print have the text only. '
+       'The page setup and what you print go by the first of the 3 sections of the file. The others are only kept for Word files.')
     assert 'Annual report' not in ed.html()
     eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
     # All the text goes, and the pages stay as they do in Word.

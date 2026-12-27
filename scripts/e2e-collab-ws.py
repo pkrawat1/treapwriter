@@ -517,6 +517,56 @@ def hundreds_of_pasted_footnotes_reach_everyone(ctx, server, _shots):
     assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
 
 
+def everyone_gets_the_page_setup(ctx, server, _shots):
+    """All of it at its longest, on a block that is full of a host's own
+    attributes, with hundreds of blocks pasted that say they have one, two who
+    change it at once, and one who deletes the text it is on meanwhile."""
+    doc = f"pages{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    for at in (ann, ben):
+        refusals(at)
+        at.page.evaluate("(async () => { window.wordgard = await import('/src/index.js'); })()")
+    setup = "wordgard.getPageSetup(c.view)"
+    change = "wordgard.setPageSetup(c.view, arg)"
+
+    def in_step(what):
+        wait_until(same(server, doc, ann, ben), f"both pages in step, {what}", 60)
+        assert ann.js(setup) == ben.js(setup), what
+        assert ann.page.evaluate("window.refused") == [] and ben.page.evaluate("window.refused") == [], what
+
+    ann.js("(c.view.focus(), c.view.setCaret(1))")
+    paste(ann, "".join(f'<p data-x-wg-page-size="A3" data-x-wg-page-hl="no">line {i}</p>' for i in range(600)))
+    in_step("the pasted text")
+    assert ann.js("Object.keys(c.editor.pageSetup())") == []
+    ann.js("Array.from({ length: 64 }, (_, i) => c.editor.setBlockAttrAt(0, `x-host-${i}`, 'v', 11, 0)) && c.view.refresh()")
+    ann.js("c.view.notifyChange()")
+    long = dict(left="\u00e9" * 128, center="\u00e9" * 128, right="\u00e9" * 128)
+    lines = dict(header=long, footer=long, firstHeader=long, firstFooter=long)
+    paper = dict(paper=dict(width=200, height=300), landscape=True, differentFirst=True, firstNumber=9, margins=dict(left=50))
+    assert ann.js(change, {**paper, **lines})
+    in_step("all of it")
+    assert len(ben.js("Object.keys(c.editor.pageSetup())")) == 17
+    for i in range(20):
+        ann.js(change, dict(margins=dict(left=20 + i), header=dict(left=f"Ann {i}")))
+        ben.js(change, dict(paper="A5" if i % 2 else "Letter", header=dict(right=f"Ben {i}")))
+    in_step("two at once")
+    got = ann.js(setup)
+    assert [got["paper"], got["margins"]["left"], got["header"]["left"], got["header"]["right"]] == ["A5", 39, "Ann 19", "Ben 19"], got
+    ann.js("c.view.focus()")
+    ann.page.keyboard.press("ControlOrMeta+a")
+    ann.page.keyboard.press("Delete")
+    ben.js(change, dict(footer=dict(center="{page}")))
+    in_step("the text deleted")
+    assert ann.js(setup)["footer"]["center"] == "{page}" and ann.js(setup)["header"]["left"] == "Ann 19"
+    ann.page.keyboard.press("ControlOrMeta+z")
+    in_step("the text back")
+    late = DomPage(ctx, server, doc, "Eve", 13)
+    late.page.evaluate("(async () => { window.wordgard = await import('/src/index.js'); })()")
+    wait_until(lambda: late.js(setup) == ann.js(setup), "the setup at one who came later")
+    assert not ann.errors and not ben.errors and not late.errors, (ann.errors, ben.errors, late.errors)
+
+
 def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
     """Each heading that is linked to has an attribute key of its own, and the
     server limits how many of those one block may have."""
@@ -554,6 +604,7 @@ def main():
         (comments_are_shared_and_kept, data),
         (a_long_pasted_document_keeps_its_links, data),
         (hundreds_of_pasted_footnotes_reach_everyone, data),
+        (everyone_gets_the_page_setup, data),
         (closing_with_unsent_work_asks_first, data),
         (a_page_that_closes_takes_its_upload_with_it, data),
         (an_emptied_server_offers_the_copies, None),

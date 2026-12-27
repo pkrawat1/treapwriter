@@ -7,6 +7,8 @@ use wordgard_core::{AuthorId, CollabServer, Editor};
 
 const PAGE: &str = r#"{"v":1}"#;
 const OTHER: &str = r#"{"v":2}"#;
+const SIZE: &str = "x-wg-page-size";
+const MARGINS: &str = "x-wg-page-margins";
 
 fn sync(e: &mut Editor, server: &mut CollabServer) {
     loop {
@@ -42,6 +44,7 @@ impl Room {
             time: 0.0,
         };
         room.people[0].set_block_attr_at(0, attr::PAGE, Some(PAGE), 1, 0.0);
+        room.people[0].set_block_attr_at(0, SIZE, Some("A5"), 1, 0.0);
         room.settle();
         room.people.iter_mut().for_each(Editor::clear_history);
         room
@@ -55,6 +58,17 @@ impl Room {
         }
         let hashes: Vec<u64> = self.people.iter().map(Editor::doc_hash).collect();
         assert!(hashes.windows(2).all(|w| w[0] == w[1]), "{:?}", self.texts());
+    }
+
+    /// Everybody is up to date and has edited since. When three delete the
+    /// first blocks at once, what is the document's can be off the document
+    /// until somebody who has it in mind does.
+    fn settle_and_edit(&mut self) {
+        self.settle();
+        for who in 0..self.people.len() {
+            self.edit(who, |_, _, _| {});
+            self.settle();
+        }
     }
 
     fn texts(&self) -> Vec<Vec<String>> {
@@ -82,13 +96,25 @@ impl Room {
     }
 
     /// The page is in the document of everybody, and not only kept in mind.
+    /// Its size goes the same way, as what the document had first.
     fn assert_page(&self, page: Option<&str>) {
+        let setup = if page == Some(PAGE) { vec![(SIZE, "A5")] } else { Vec::new() };
         for e in &self.people {
             let mut copy = Editor::new();
             copy.load_snapshot(&e.snapshot().unwrap()).unwrap();
             assert_eq!(copy.page(), page, "{:?}", lines(e));
             assert_eq!(e.page(), page);
+            assert_eq!(copy.page_setup(), setup, "{:?}", lines(e));
+            assert_eq!(e.page_setup(), setup);
         }
+    }
+
+    fn set(&mut self, who: usize, key: &str, value: Option<&str>) {
+        self.edit(who, |e, author, time| e.set_block_attr_at(0, key, value, author, time));
+    }
+
+    fn setups(&self) -> Vec<Vec<(&str, &str)>> {
+        self.people.iter().map(Editor::page_setup).collect()
     }
 }
 
@@ -231,8 +257,78 @@ fn a_view_that_only_looks_on_writes_nothing() {
     let from = e.blocks(0, 1)[0].pos;
     e.apply_edit(from, e.len() - 1, "new", 1, 2.0, None);
     e.set_block_attr_at(0, attr::PAGE, None, 1, 2.0);
+    e.set_block_attr_at(0, SIZE, None, 1, 2.0);
     room.settle();
     assert_eq!(room.pages(), [None, None]);
+    assert_eq!(room.setups(), [[], []]);
+}
+
+#[test]
+fn two_people_change_the_setup_at_once() {
+    for (first, second) in [(0, 1), (1, 0)] {
+        let mut room = Room::new(3, "one\ntwo\nthree");
+        room.set(0, SIZE, Some("Letter"));
+        room.set(1, MARGINS, Some("720 720 720 720"));
+        // And one of them takes out the block it is on.
+        room.cut(1, 0);
+        sync(&mut room.people[first], &mut room.server);
+        sync(&mut room.people[second], &mut room.server);
+        room.settle();
+        let both = vec![(SIZE, "Letter"), (MARGINS, "720 720 720 720")];
+        assert_eq!(room.setups(), vec![both.clone(); 3]);
+        // Each takes back their own.
+        room.people[0].undo();
+        room.settle();
+        assert_eq!(room.setups(), vec![vec![(SIZE, "A5"), both[1]]; 3]);
+        room.people[1].undo();
+        room.people[1].undo();
+        room.settle();
+        assert_eq!(room.setups(), vec![[(SIZE, "A5")]; 3]);
+        assert_eq!(room.texts()[2], ["one", "two", "three"]);
+        room.people[0].redo();
+        room.settle();
+        assert_eq!(room.setups(), vec![[(SIZE, "Letter")]; 3]);
+
+        room.set(0, SIZE, Some("A3"));
+        room.set(1, SIZE, Some("Legal"));
+        sync(&mut room.people[first], &mut room.server);
+        sync(&mut room.people[second], &mut room.server);
+        room.settle();
+        // Whoever comes second at the server, as for any attribute.
+        let last = if second == 0 { "A3" } else { "Legal" };
+        assert_eq!(room.setups(), vec![[(SIZE, last)]; 3]);
+    }
+}
+
+#[test]
+fn an_undo_of_a_first_setup_leaves_none() {
+    let mut room = Room::new(2, "one\ntwo");
+    room.set(0, MARGINS, Some("1 1 1 1"));
+    room.settle();
+    room.cut(1, 0);
+    room.settle();
+    room.people[0].undo();
+    room.settle();
+    assert_eq!(room.setups(), vec![[(SIZE, "A5")]; 2]);
+    // Taken off, which nobody mistakes for lost.
+    room.set(1, SIZE, None);
+    room.settle();
+    room.edit(0, |e, author, time| {
+        e.apply_edit(1, 1, "x", author, time, None);
+    });
+    room.settle();
+    assert_eq!(room.setups(), [[], []]);
+}
+
+#[test]
+fn a_block_does_not_tell_the_setup_and_a_split_does_not_copy_it() {
+    let mut room = Room::new(1, "one");
+    room.edit(0, |e, author, time| {
+        e.apply_edit(2, 2, "\n", author, time, None);
+    });
+    let e = &room.people[0];
+    assert!(e.blocks(0, 2).iter().all(|b| b.attrs.is_empty()));
+    assert_eq!(e.page_setup(), [(SIZE, "A5")]);
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +340,7 @@ enum Act {
     Undo,
     Redo,
     Sync,
+    Set(usize),
 }
 
 fn act() -> impl Strategy<Value = (usize, Act)> {
@@ -259,6 +356,40 @@ fn act() -> impl Strategy<Value = (usize, Act)> {
     (0..3usize, act)
 }
 
+fn act_or_set() -> impl Strategy<Value = (usize, Act)> {
+    prop_oneof![3 => act(), 1 => (0..3usize, (0..6usize).prop_map(Act::Set))]
+}
+
+fn do_act(room: &mut Room, who: usize, act: &Act) {
+    let nth = |e: &Editor, n: usize| {
+        let blocks = e.blocks(0, e.block_count());
+        blocks[n % blocks.len()].pos
+    };
+    match *act {
+        Act::Cut(n) => room.cut(who, n),
+        Act::Type(n) => room.edit(who, |e, a, t| { let at = nth(e, n); e.apply_edit(at, at, "x", a, t, None); }),
+        Act::Enter(n) => room.edit(who, |e, a, t| { let at = nth(e, n); e.apply_edit(at, at, "\n", a, t, None); }),
+        Act::Clear => room.edit(who, |e, a, t| { let len = e.len(); e.apply_edit(0, len, "", a, t, None); }),
+        Act::Undo => { room.people[who].undo(); }
+        Act::Redo => { room.people[who].redo(); }
+        Act::Sync => sync(&mut room.people[who], &mut room.server),
+        Act::Set(n) => room.set(who, [SIZE, MARGINS][n % 2], Some(["1", "2", "3"][n / 2])),
+    }
+}
+
+/// The undo brings the first block back with what is the document's, and only
+/// then takes that off the block it was moved to.
+#[test]
+fn an_undo_sent_with_its_edits_does_not_read_as_taking_it_off() {
+    let mut room = Room::new(3, "one\ntwo\nthree\nfour\nfive");
+    let acts = [Act::Cut(0), Act::Enter(3), Act::Clear, Act::Type(0), Act::Undo, Act::Undo, Act::Undo, Act::Redo];
+    acts.iter().for_each(|act| do_act(&mut room, 1, act));
+    do_act(&mut room, 2, &Act::Clear);
+    do_act(&mut room, 1, &Act::Undo);
+    room.settle();
+    room.assert_page(Some(PAGE));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 
@@ -266,22 +397,52 @@ proptest! {
     fn nobody_loses_it(acts in proptest::collection::vec(act(), 1..40)) {
         let mut room = Room::new(3, "one\ntwo\nthree\nfour\nfive");
         for (who, act) in acts {
-            let nth = |e: &Editor, n: usize| {
-                let blocks = e.blocks(0, e.block_count());
-                blocks[n % blocks.len()].pos
-            };
-            match act {
-                Act::Cut(n) => room.cut(who, n),
-                Act::Type(n) => room.edit(who, |e, a, t| { let at = nth(e, n); e.apply_edit(at, at, "x", a, t, None); }),
-                Act::Enter(n) => room.edit(who, |e, a, t| { let at = nth(e, n); e.apply_edit(at, at, "\n", a, t, None); }),
-                Act::Clear => room.edit(who, |e, a, t| { let len = e.len(); e.apply_edit(0, len, "", a, t, None); }),
-                Act::Undo => { room.people[who].undo(); }
-                Act::Redo => { room.people[who].redo(); }
-                Act::Sync => sync(&mut room.people[who], &mut room.server),
-            }
+            do_act(&mut room, who, &act);
             prop_assert_eq!(room.people[who].page(), Some(PAGE));
+            prop_assert_eq!(room.people[who].page_setup(), [(SIZE, "A5")]);
         }
-        room.settle();
+        room.settle_and_edit();
         room.assert_page(Some(PAGE));
+    }
+
+    #[test]
+    fn everybody_ends_up_with_the_same_setup(acts in proptest::collection::vec(act_or_set(), 1..40)) {
+        let mut room = Room::new(3, "one\ntwo\nthree\nfour\nfive");
+        for (who, act) in acts {
+            let before = room.people[who].page_setup().into_iter().map(|(k, v)| (k, v.to_string())).collect::<Vec<_>>();
+            do_act(&mut room, who, &act);
+            // An edit of the text leaves it alone.
+            if matches!(act, Act::Cut(_) | Act::Type(_) | Act::Enter(_) | Act::Clear) {
+                let after = room.people[who].page_setup().into_iter().map(|(k, v)| (k, v.to_string())).collect::<Vec<_>>();
+                prop_assert_eq!(before, after);
+            }
+            // No one takes the paper off.
+            prop_assert!(room.people[who].page_setup().iter().any(|s| s.0 == SIZE));
+        }
+        room.settle_and_edit();
+        let setups = room.setups();
+        prop_assert!(setups.windows(2).all(|w| w[0] == w[1]), "{:?}", setups);
+        let mut copy = Editor::new();
+        copy.load_snapshot(&room.people[0].snapshot().unwrap()).unwrap();
+        prop_assert_eq!(copy.page_setup(), room.people[0].page_setup());
+        prop_assert_eq!(room.pages(), [Some(PAGE); 3]);
+    }
+
+    #[test]
+    fn undoing_everything_brings_the_first_setup_back(acts in proptest::collection::vec(act_or_set(), 1..30)) {
+        let mut room = Room::new(1, "one\ntwo\nthree");
+        for (_, act) in acts.into_iter().filter(|a| !matches!(a.1, Act::Undo | Act::Redo)) {
+            do_act(&mut room, 0, &act);
+        }
+        let last: Vec<_> = room.people[0].page_setup().into_iter().map(|(k, v)| (k, v.to_string())).collect();
+        while room.people[0].can_undo() {
+            room.people[0].undo();
+        }
+        prop_assert_eq!(room.people[0].page_setup(), [(SIZE, "A5")]);
+        while room.people[0].can_redo() {
+            room.people[0].redo();
+        }
+        let again: Vec<_> = room.people[0].page_setup().into_iter().map(|(k, v)| (k, v.to_string())).collect();
+        prop_assert_eq!(again, last);
     }
 }

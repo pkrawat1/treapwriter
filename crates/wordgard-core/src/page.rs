@@ -1,6 +1,7 @@
-//! What a Word file has around its text ([`attr::PAGE`]) stays with the
-//! document when the block it is on goes, as in Word, where the pages stay when
-//! all the text on them is deleted.
+//! What is the document's and not a block's ([`attr::OF_DOCUMENT`]), which is
+//! what a Word file has around its text and the page setup, stays when the
+//! block it is on goes, as in Word, where the pages stay when all the text on
+//! them is deleted.
 //!
 //! It is on a block because that is all a client from before this knows how to
 //! save, undo and send. Two people who each delete a block can then lose it
@@ -13,26 +14,88 @@
 use super::*;
 use crate::rebase::text_change;
 
-/// Each can be megabytes, and there is one for each file opened over another.
-const PAGE_EDITS_KEPT: usize = 8;
+const COUNT: usize = attr::OF_DOCUMENT.len();
+/// Where [`attr::PAGE`] is among them.
+const PAGE: usize = 0;
 
-/// The page of a document that had one before another took its place. Without
+/// One value for each of [`attr::OF_DOCUMENT`].
+pub(super) type Held = [Option<Arc<str>>; COUNT];
+
+/// How many edits of number `which` are kept. A page can be megabytes, and
+/// there is one for each file opened over another.
+const fn edits_kept(which: usize) -> usize {
+    if which == PAGE {
+        8
+    } else {
+        64
+    }
+}
+
+/// The value of a document that had one before another took its place. Without
 /// it the one before would look lost to everybody else.
-const NO_PAGE: &str = "{}";
+const fn none_of(which: usize) -> &'static str {
+    if which == PAGE {
+        "{}"
+    } else {
+        ""
+    }
+}
 
-/// What the edit with the undo entry `id` made of the page.
+/// `value` of number `which`, or `None` for one that says there is none.
+fn said_by(which: usize, value: &Option<Arc<str>>) -> Option<&str> {
+    value.as_deref().filter(|value| *value != none_of(which))
+}
+
+/// What the edit with the undo entry `id` made of number `which`.
 pub(super) struct PageEdit {
     id: u64,
+    which: usize,
     was: Option<Arc<str>>,
     now: Option<Arc<str>>,
 }
 
-/// What the [`attr::PAGE`] steps among `steps` say last, if there are any.
-fn page_said(steps: &[Step]) -> Option<Option<&str>> {
-    steps.iter().rev().find_map(|s| match s {
-        Step::BlockAttr { key, value, .. } if key == attr::PAGE => Some(value.as_deref()),
-        _ => None,
-    })
+/// What the steps among `steps` say last of each, if they do. One that takes it
+/// off a block says nothing of the document while they leave it on another: an
+/// undo brings back the first block with it, and then clears the one it was
+/// moved to.
+fn said(steps: &[Step]) -> [Option<Option<&str>>; COUNT] {
+    let mut said = [None; COUNT];
+    // Which of them, on what block, and the value.
+    let mut on: Vec<(usize, usize, &str)> = Vec::new();
+    for step in steps {
+        match step {
+            Step::Replace(cs) => on.retain_mut(|(_, open, _)| match place_after(cs, *open) {
+                Some(at) => {
+                    *open = at;
+                    true
+                }
+                None => false,
+            }),
+            Step::BlockAttr { open_pos, key, value, .. } => {
+                let Some(which) = attr::of_document(key) else { continue };
+                on.retain(|o| (o.0, o.1) != (which, *open_pos));
+                on.extend(value.as_deref().map(|value| (which, *open_pos, value)));
+                let left = on.iter().filter(|o| o.0 == which).min_by_key(|o| o.1);
+                said[which] = Some(value.as_deref().or(left.map(|o| o.2)));
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
+/// Where the unit at `pos` is after `cs`, or `None` if that deletes it.
+fn place_after(cs: &ChangeSet, pos: usize) -> Option<usize> {
+    let (mut old, mut new) = (0usize, 0usize);
+    for s in &cs.sections {
+        match s {
+            Section::Retain(n) if pos < old + n => break,
+            Section::Retain(n) => (old, new) = (old + n, new + n),
+            Section::Replace { del_len_u16, .. } if pos < old + del_len_u16 => return None,
+            Section::Replace { ins_len_u16, del_len_u16, .. } => (old, new) = (old + del_len_u16, new + ins_len_u16),
+        }
+    }
+    Some(new + pos - old)
 }
 
 /// Whether `doc`, which `steps` apply to, has text, and they take out all of it.
@@ -68,134 +131,248 @@ impl Editor {
     /// steps and snapshots it goes with: a view reads a block again with each
     /// key typed in it.
     pub fn page(&self) -> Option<&str> {
-        let page = self.page_there().or(self.lost_page.as_ref())?;
-        (**page != *NO_PAGE).then_some(page)
+        self.of_document(PAGE)
     }
 
-    fn page_there(&self) -> Option<&Arc<str>> {
-        self.blocks.page().map(|(_, page)| page)
+    /// The page setup of the document: those of [`attr::OF_DOCUMENT`] it has,
+    /// but for [`attr::PAGE`].
+    pub fn page_setup(&self) -> Vec<(&'static str, &str)> {
+        let all = attr::OF_DOCUMENT.iter().enumerate().skip(PAGE + 1);
+        all.filter_map(|(which, key)| Some((*key, self.of_document(which)?))).collect()
+    }
+
+    fn of_document(&self, which: usize) -> Option<&str> {
+        let value = self.held(which)?;
+        (**value != *none_of(which)).then_some(value)
+    }
+
+    /// What went with a block just now is ahead of what another block has from
+    /// before that.
+    fn held(&self, which: usize) -> Option<&Arc<str>> {
+        let (lost, there) = (self.lost[which].as_ref(), self.there(which));
+        if self.just_lost & 1 << which != 0 {
+            lost.or(there)
+        } else {
+            there.or(lost)
+        }
+    }
+
+    fn there(&self, which: usize) -> Option<&Arc<str>> {
+        self.blocks.of_document(which).map(|(_, value)| value)
     }
 
     /// Give the document `page` in the place of the one it has. With `None` it
-    /// has none, as ahead of another document that comes in the place of this one.
+    /// has none, and no page setup, as ahead of another document that comes in
+    /// the place of this one.
     pub fn set_page(&mut self, page: Option<&str>, author: AuthorId, time_ms: f64) {
         if page.is_some_and(|page| !attr::valid(attr::PAGE, page)) {
             return;
         }
-        let was = self.page_there().or(self.lost_page.as_ref()).cloned();
-        if was.is_none() && page.is_none() {
+        if page.is_some() {
+            return self.set_of_document(PAGE, page, author, time_ms);
+        }
+        self.begin_undo_group();
+        (0..COUNT).for_each(|which| self.set_of_document(which, None, author, time_ms));
+        self.end_undo_group();
+    }
+
+    /// Give the document `value`, a valid one, for number `which`. A document
+    /// that never had one says nothing of having none.
+    pub(super) fn set_of_document(&mut self, which: usize, value: Option<&str>, author: AuthorId, time_ms: f64) {
+        let was = self.held(which).cloned();
+        if was.is_none() && value.is_none() {
             return;
         }
-        let top = self.history.undo_id();
         self.begin_undo_group();
-        self.put_page(page.unwrap_or(NO_PAGE), author, time_ms);
+        self.put_of_document(which, value.unwrap_or(none_of(which)), author, time_ms);
         let id = self.history.undo_id();
         self.end_undo_group();
-        self.chose_page = true;
-        let now = self.page_there().cloned();
-        match self.page_edits.last_mut().filter(|e| e.id == id) {
+        self.chose |= 1 << which;
+        let now = self.there(which).cloned();
+        if now == was || self.history.is_untracked() {
+            return;
+        }
+        match self.page_edits.iter_mut().rev().find(|e| e.which == which).filter(|e| e.id == id) {
             Some(edit) => edit.now = now,
-            None if id != top => self.page_edits.push(PageEdit { id, was, now }),
-            None => {}
+            None => self.page_edits.push(PageEdit { id, which, was, now }),
         }
-        let old = self.page_edits.len().saturating_sub(PAGE_EDITS_KEPT);
-        self.page_edits.drain(..old);
+        let mut old = self.page_edits.iter().filter(|e| e.which == which).count().saturating_sub(edits_kept(which));
+        self.page_edits.retain(|e| {
+            let goes = e.which == which && old > 0;
+            old -= usize::from(goes);
+            !goes
+        });
     }
 
-    /// Put the page back on the first block if the one that had it is gone. A
-    /// host calls this after each edit of the user's. It is no undo entry: an
-    /// undo of the edit brings back the block with what it had.
+    /// Put what is the document's back on the first block if the one that had
+    /// it is gone. A host calls this after each edit of the user's. It is no
+    /// undo entry: an undo of the edit brings back the block with what it had.
     pub fn keep_page(&mut self, author: AuthorId, time_ms: f64) {
-        let Some(page) = self.lost_page.clone().filter(|_| self.blocks.page().is_none()) else {
-            return;
-        };
-        self.begin_untracked();
-        self.set_block_attr_inner(0, attr::PAGE, Some(&page), author, time_ms);
-        self.end_untracked();
-    }
-
-    fn put_page(&mut self, page: &str, author: AuthorId, time_ms: f64) {
-        while let Some((open, _)) = self.blocks.page().filter(|p| p.0 > 0) {
-            self.set_block_attr_inner(open, attr::PAGE, None, author, time_ms);
-        }
-        self.set_block_attr_inner(0, attr::PAGE, Some(page), author, time_ms);
-    }
-
-    /// Whether the undo entry `id` changes the page.
-    pub(super) fn changes_page(&self, id: u64) -> bool {
-        self.page_edits.iter().any(|e| e.id == id)
-    }
-
-    /// The entry `id` has been undone or redone. If it changes the page, and a
-    /// peer has moved that to another block since, this is still to be done.
-    pub(super) fn page_replayed(&mut self, id: u64, replayed: Replayed) {
-        let Some(edit) = self.page_edits.iter().find(|e| e.id == id) else {
-            return;
-        };
-        self.chose_page = true;
-        let (from, to) = match replayed {
-            Replayed::Undo => (&edit.now, edit.was.clone()),
-            Replayed::Redo => (&edit.was, edit.now.clone()),
-        };
-        let now = self.page_there();
-        if now == to.as_ref() {
-            self.lost_page = None;
-        } else if now.is_none() || now == from.as_ref() {
+        for which in 0..COUNT {
+            let gone = self.just_lost & 1 << which != 0 || self.there(which).is_none();
+            let Some(value) = self.lost[which].clone().filter(|_| gone) else { continue };
             self.begin_untracked();
-            self.put_page(to.as_deref().unwrap_or(NO_PAGE), self.local_author, self.last_time);
+            self.put_of_document(which, &value, author, time_ms);
             self.end_untracked();
         }
     }
 
-    /// The page this client's unconfirmed steps give the document, if they do
-    /// more than move the one it has to another block.
-    pub(super) fn page_waiting(&mut self) -> Option<Arc<str>> {
-        let said = page_said(&self.collab.unconfirmed);
-        self.chose_page &= said.is_some();
-        said.flatten().filter(|_| self.chose_page).map(Arc::from)
+    /// The blocks that open in `[from, to)` are about to go.
+    pub(super) fn keep_in_mind(&mut self, from: usize, to: usize) {
+        for which in (0..COUNT).filter(|which| self.blocks.has_of_document(*which)) {
+            let first = self.blocks.of_document(which).filter(|(open, _)| (from..to).contains(open));
+            if let Some(value) = first.map(|(_, value)| value.clone()) {
+                if self.just_lost & 1 << which == 0 {
+                    self.lost[which] = Some(value);
+                    self.just_lost |= 1 << which;
+                }
+            }
+        }
     }
 
-    /// See to the page after a peer's `batch`, which they made on the document
-    /// `base`. `ours` is what [`Editor::page_waiting`] was ahead of it, and
-    /// `waits` says that edits of ours are still to go to the server behind the
-    /// batch. Returns the steps.
-    pub(super) fn page_after(
-        &mut self,
-        batch: &[Step],
-        base: &Doc,
-        ours: Option<Arc<str>>,
-        waits: bool,
-    ) -> Vec<Step> {
-        let theirs = page_said(batch);
-        match ours.as_deref().or(theirs.flatten()) {
-            Some(page) if self.page_there().map(|p| &**p) != Some(page) => self.lost_page = Some(page.into()),
-            Some(_) => self.lost_page = None,
-            None if self.page_there().is_some() || self.lost_page.is_none() => return Vec::new(),
-            // The undo of the first file with a page. A client from before this
-            // says nothing when it opens a file without one. That can only be
-            // told from a delete while the page is where the batch found it.
-            None if theirs.is_some() || (!waits && takes_all(base, batch)) => self.lost_page = None,
-            None => {}
+    /// Another block can have one too, from an undo that brought that back. It
+    /// gets the value as well, so that no step says there is none: once a peer
+    /// has deleted the first block that would be all that is left to hear. A
+    /// page is too large for that.
+    fn put_of_document(&mut self, which: usize, value: &str, author: AuthorId, time_ms: f64) {
+        let others = Some(value).filter(|_| which != PAGE);
+        for open in self.blocks.all_of_document(which).into_iter().filter(|open| *open > 0) {
+            self.set_block_attr_inner(open, attr::OF_DOCUMENT[which], others, author, time_ms);
         }
-        let Some(page) = self.lost_page.clone().filter(|_| waits) else {
+        self.set_block_attr_inner(0, attr::OF_DOCUMENT[which], Some(value), author, time_ms);
+        self.forget_lost(which);
+    }
+
+    pub(super) fn forget_lost(&mut self, which: usize) {
+        self.lost[which] = None;
+        self.just_lost &= !(1 << which);
+    }
+
+    /// Whether the blocks have `value` for number `which` and no other.
+    fn agrees(&self, which: usize, value: Option<&str>) -> bool {
+        let has = |open: usize| self.blocks.attr_at(open, attr::OF_DOCUMENT[which]);
+        let same = self.there(which).map(|v| &**v) == value;
+        same && (which == PAGE || self.blocks.all_of_document(which).into_iter().all(|open| has(open) == value))
+    }
+
+    /// Whether the undo entry `id` changes number `which`.
+    pub(super) fn changes_page(&self, id: u64, which: usize) -> bool {
+        self.page_edits.iter().any(|e| e.id == id && e.which == which)
+    }
+
+    /// The edits of the entry `id`, each as its number, the value it replaces
+    /// when it is `replayed`, and the one it puts there.
+    fn page_replays(&self, id: u64, replayed: Replayed) -> impl Iterator<Item = (usize, &Option<Arc<str>>, &Option<Arc<str>>)> {
+        self.page_edits.iter().filter(move |e| e.id == id).map(move |e| match replayed {
+            Replayed::Undo => (e.which, &e.now, &e.was),
+            Replayed::Redo => (e.which, &e.was, &e.now),
+        })
+    }
+
+    /// Whether an undo or redo of the entry `id` has something to do to what is
+    /// the document's, though a peer took out the block this was on.
+    pub(super) fn page_has_more(&self, id: u64, replayed: Replayed) -> bool {
+        let mut edits = self.page_replays(id, replayed);
+        edits.any(|(which, from, to)| said_by(which, from) != said_by(which, to) && self.of_document(which) == said_by(which, from))
+    }
+
+    /// What is the document's now.
+    pub(super) fn held_now(&self) -> Held {
+        std::array::from_fn(|which| self.held(which).cloned())
+    }
+
+    /// The entry `id` has been undone or redone in a document that had `held`.
+    /// What it changes of the document's own is another value now, unless a peer
+    /// has changed that since, and what it does not change is as it was. The
+    /// steps alone may miss that: a peer may have moved it to another block, and
+    /// a block that is back has what the document had when it went.
+    pub(super) fn page_replayed(&mut self, id: Option<u64>, replayed: Replayed, held: Held) {
+        let Some(id) = id else {
+            return;
+        };
+        for (which, held) in held.into_iter().enumerate() {
+            let edit = self.page_replays(id, replayed).find(|e| e.0 == which);
+            let changed = edit.filter(|(_, from, _)| said_by(which, &held) == said_by(which, from)).map(|e| e.2.clone());
+            if edit.is_some() {
+                self.chose |= 1 << which;
+            }
+            let value = changed.unwrap_or(held);
+            if !self.agrees(which, value.as_deref()) {
+                self.begin_untracked();
+                self.put_of_document(which, value.as_deref().unwrap_or(none_of(which)), self.local_author, self.last_time);
+                self.end_untracked();
+            }
+            self.forget_lost(which);
+        }
+    }
+
+    /// What this client's unconfirmed steps give the document, of that which
+    /// they do more with than move it to another block.
+    pub(super) fn page_waiting(&mut self) -> Held {
+        let mut waiting = Held::default();
+        if self.chose == 0 {
+            return waiting;
+        }
+        for (which, said) in said(&self.collab.unconfirmed).into_iter().enumerate() {
+            if said.is_none() {
+                self.chose &= !(1 << which);
+            }
+            waiting[which] = said.flatten().filter(|_| self.chose & 1 << which != 0).map(Arc::from);
+        }
+        waiting
+    }
+
+    /// See to what is the document's after a peer's `batch`, which they made on
+    /// the document `base`. `ours` is what [`Editor::page_waiting`] was ahead of
+    /// it, and `waits` says that edits of ours are still to go to the server
+    /// behind the batch. Returns the steps.
+    pub(super) fn page_after(&mut self, batch: &[Step], base: &Doc, ours: &Held, waits: bool) -> Vec<Step> {
+        let theirs = said(batch);
+        self.just_lost = 0;
+        let mut takes_all_of_it = None;
+        for which in 0..COUNT {
+            match ours[which].as_deref().or(theirs[which].flatten()) {
+                Some(value) if self.there(which).map(|v| &**v) != Some(value) => self.lost[which] = Some(value.into()),
+                Some(_) => self.lost[which] = None,
+                None if self.lost[which].is_none() || self.there(which).is_some() => {}
+                None if theirs[which].is_some() => self.lost[which] = None,
+                // The undo of the first file with a page. A client from before this
+                // says nothing when it opens a file without one. That can only be
+                // told from a delete while the page is where the batch found it.
+                None if !waits && *takes_all_of_it.get_or_insert_with(|| takes_all(base, batch)) => self.lost[which] = None,
+                None => {}
+            }
+        }
+        if !waits {
             return Vec::new();
-        };
-        let mut steps = Vec::new();
-        let mut set = |e: &mut Self, open_pos: usize, value: Option<&str>| {
-            let step = Step::BlockAttr {
-                open_pos,
-                key: attr::PAGE.to_string(),
-                value: value.map(str::to_string),
-                prev: e.blocks.attr_at(open_pos, attr::PAGE).map(str::to_string),
-            };
-            e.apply_block_attr(&step);
-            steps.push(step);
-        };
-        while let Some((open, _)) = self.blocks.page().filter(|p| p.0 > 0) {
-            set(self, open, None);
         }
-        set(self, 0, Some(&page));
-        self.history.rebase_over(&steps);
+        let mut steps = Vec::new();
+        for which in 0..COUNT {
+            let Some(value) = self.lost[which].clone() else { continue };
+            if ours[which].is_none() && theirs[which].flatten().is_none() && self.there(which).is_some() {
+                continue;
+            }
+            let others = Some(&*value).filter(|_| which != PAGE);
+            for open in self.blocks.all_of_document(which).into_iter().filter(|open| *open > 0) {
+                self.move_of_document(which, open, others, &mut steps);
+            }
+            self.move_of_document(which, 0, Some(&value), &mut steps);
+        }
+        if !steps.is_empty() {
+            self.history.rebase_over(&steps);
+        }
         steps
+    }
+
+    fn move_of_document(&mut self, which: usize, open_pos: usize, value: Option<&str>, steps: &mut Vec<Step>) {
+        let key = attr::OF_DOCUMENT[which];
+        let step = Step::BlockAttr {
+            open_pos,
+            key: key.to_string(),
+            value: value.map(str::to_string),
+            prev: self.blocks.attr_at(open_pos, key).map(str::to_string),
+        };
+        self.apply_block_attr(&step);
+        steps.push(step);
     }
 }

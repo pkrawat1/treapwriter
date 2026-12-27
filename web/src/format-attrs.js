@@ -163,6 +163,17 @@ export function carriesOnSplit(key) {
   return CARRIED.includes(key);
 }
 
+// The document's own attributes, on whichever block is first: mirrors
+// OF_DOCUMENT in block.rs. What the keys of the setup mean is in page-setup.js.
+export const PAGE_SETUP_KEYS = [
+  'size', 'turn', 'margins', 'first', 'start',
+  'hl', 'hm', 'hr', 'fl', 'fm', 'fr',
+  'hl1', 'hm1', 'hr1', 'fl1', 'fm1', 'fr1',
+].map((name) => `x-wg-page-${name}`);
+export const OF_DOCUMENT = ['page', ...PAGE_SETUP_KEYS];
+
+export const isOfDocument = (key) => key === 'page' || (key.startsWith('x-wg-page-') && PAGE_SETUP_KEYS.includes(key));
+
 export function blockAttrValid(key, value) {
   if (typeof value !== 'string') return false;
   if (isOpenAttr(key)) return openAttrValid(value);

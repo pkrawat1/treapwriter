@@ -548,14 +548,23 @@ impl WgEditor {
         self.inner.page().map(str::to_string)
     }
 
-    /// Give the document another `page`. With `null` it has none, as when
-    /// another document takes the place of this one.
+    /// The page setup of the document, as `{ key: value }` of its `x-wg-page-`
+    /// attributes. It stays with the document as `page` does, and is set as an
+    /// attribute of block 0.
+    #[wasm_bindgen(js_name = pageSetup, unchecked_return_type = "Attrs")]
+    pub fn page_setup(&self) -> Result<JsValue, JsError> {
+        let setup: std::collections::BTreeMap<_, _> = self.inner.page_setup().into_iter().collect();
+        to_js_obj(&setup)
+    }
+
+    /// Give the document another `page`. With `null` it has none, and no page
+    /// setup, as when another document takes the place of this one.
     #[wasm_bindgen(js_name = setPage)]
     pub fn set_page(&mut self, page: Option<String>, author: AuthorId, time_ms: f64) {
         self.inner.set_page(page.as_deref(), author, time_ms);
     }
 
-    /// Put the page back if the block it was on is gone. For a host to call
+    /// Put the page and its setup back if the block they were on is gone. For a host to call
     /// after each edit of the user's; it makes no undo step.
     #[wasm_bindgen(js_name = keepPage)]
     pub fn keep_page(&mut self, author: AuthorId, time_ms: f64) {
