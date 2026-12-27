@@ -41,6 +41,22 @@ def a_list_is_numbered_from_a_number_typed_into_the_menu(ed):
 
 
 @test
+def the_arrows_walk_past_a_select_and_leave_its_value(ed):
+    ed.open('sample=formatting')
+    ed.caret('Wordgard DOM view', 3)
+    kind = "wg.view.root.querySelector('h1')?.textContent"
+    was = ed.js(kind)
+    assert was
+    ed.page.focus(f'{TB} [data-cmd=style]')
+    for to in ('font', 'size'):
+        ed.press('ArrowRight')
+        eq(ed.js('document.activeElement.dataset.cmd'), to)
+    ed.press('ArrowLeft')
+    eq(ed.js('document.activeElement.dataset.cmd'), 'font')
+    eq(ed.js(kind), was, 'still a heading')
+
+
+@test
 def a_palette_gives_the_focus_back_to_its_button(ed):
     ed.open('sample=formatting')
     ed.caret('Wordgard DOM view', 3)

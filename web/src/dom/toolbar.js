@@ -186,7 +186,9 @@ export class FormatToolbar {
     return [...this.host.querySelectorAll('select, button')].filter((c) => !c.disabled && !c.closest('[hidden]'));
   }
 
-  // Arrow keys move between controls, Escape goes back to the text.
+  // Left and Right move between controls, Escape goes back to the text. A
+  // select keeps Up and Down: some browsers would change its value with all
+  // four, and a change goes back to the text.
   _onKeyDown(e) {
     const t = e.target;
     if (e.key === 'Escape' && !this.openPalette) {
@@ -199,7 +201,7 @@ export class FormatToolbar {
       }
       return;
     }
-    if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || t.nodeName === 'SELECT' || t.closest('.wg-tb-palette')) return;
+    if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || t.closest('.wg-tb-palette')) return;
     const list = this._controls().filter((c) => !c.closest('.wg-tb-palette'));
     const i = list.indexOf(t);
     if (i < 0) return;
