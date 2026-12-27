@@ -203,3 +203,31 @@
     background: CanvasText;
   }
 }
+
+/* The documents, each from a page of its own. */
+@media print {
+  .collab-people,
+  .collab-client-header,
+  .collab-log,
+  .wg-kept-copy {
+    display: none !important;
+  }
+
+  .collab-columns,
+  .collab-client {
+    display: block;
+    background: none;
+  }
+
+  .collab-client + .collab-client {
+    break-before: page;
+  }
+
+  .collab-client .wg-page {
+    margin: 0;
+  }
+
+  .collab-client .wg-page > .wg-dom {
+    padding: 0;
+  }
+}

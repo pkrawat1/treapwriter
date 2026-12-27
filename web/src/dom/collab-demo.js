@@ -24,6 +24,7 @@ import { addHook } from './view-hooks.js';
 import { RemoteCursors } from './remote-cursors.js';
 import { Hub } from '../hub.js';
 import { WsTransport } from '../ws-transport.js';
+import { PrintPrep } from '../export/print.js';
 import { KeptCopies, guardUnload, restoreComments } from './ws-recovery.js';
 import { getAuthor, setAuthorName, authorColor } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
@@ -411,6 +412,7 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
       },
     });
     clients.set(id, client);
+    new PrintPrep(() => client.view);
   }
 
   api.start = async () => {
@@ -538,6 +540,7 @@ function setupWs({ WgEditor, clients, api }) {
       api.status?.();
     };
     clients.set(id, client);
+    new PrintPrep(() => client.view);
   }
 
   guardUnload(() => [...clients.values()].some((c) => c.view?.uploading > 0 || c.transport.hasUnsent() || c.copies.hasUnsaved()));
