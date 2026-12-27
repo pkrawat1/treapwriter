@@ -273,6 +273,22 @@ def case_is_suggested(ed):
 
 
 @test
+def suggested_case_keeps_formats_links_and_comments(ed):
+    source(ed)
+    before = runs(ed, 'src')
+    ed.js("wg.view.setMode('suggest')")
+    pick(ed, 'src', 0, None)
+    ed.press('Shift+F3')
+    eq(ed.texts()[0], 'srcSrc restRest')
+    ed.js("wg.suggestions.acceptAll()")
+    eq(runs(ed, 'Src'), [['Src'] + before[0][1:], [' Rest', 0, {}]])
+    ed.js("wg.view.setMode('edit')")
+    ed.press('Mod+z')
+    ed.press('Mod+z')
+    eq(runs(ed, 'src'), before)
+
+
+@test
 def neither_works_in_a_locked_document(ed):
     doc(ed, ['one two', 'three'])
     pick(ed, 'one', 0, 3)

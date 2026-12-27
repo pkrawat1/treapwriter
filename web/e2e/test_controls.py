@@ -313,7 +313,7 @@ def every_popup_stays_in_a_small_window(ed):
     ed.press('Mod+f')
     inside('.wg-find')
     ed.press('Escape')
-    for cmd in ['color', 'line-spacing', 'text-direction']:
+    for cmd in ['color', 'line-spacing', 'text-direction', 'break', 'case']:
         if ed.js("wg.formatBar.more.menu.hidden"):
             ed.js("wg.formatBar.more.btn.click()")
         inside('.wg-tb-more-menu')
