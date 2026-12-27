@@ -1126,7 +1126,6 @@ fn mapped(
     js_sys::Uint32Array::from(&mapped[..]).into()
 }
 
-/// A snapshot given as the object or as its JSON text.
 /// What `copyOut` returns.
 #[wasm_bindgen]
 pub struct DocCopy {
@@ -1143,12 +1142,21 @@ impl DocCopy {
     }
 }
 
+/// A snapshot given as the object or as its JSON text.
 fn read_snapshot(json: JsValue) -> Result<wordgard_core::Snapshot, JsError> {
     let text = json
         .as_string()
         .or_else(|| js_sys::JSON::stringify(&json).ok()?.as_string())
         .ok_or_else(|| JsError::new("expected a snapshot"))?;
     Ok(serde_json::from_str(&text)?)
+}
+
+impl WgEditor {
+    /// Where the block with this index opens, or the end of the document.
+    fn opens_at(&self, index: u32) -> usize {
+        let block = self.inner.blocks(index as usize, index as usize + 1);
+        block.first().map_or(self.inner.len(), |b| b.pos - 1)
+    }
 }
 
 #[wasm_bindgen]
@@ -1202,25 +1210,49 @@ impl WgEditor {
         Ok(DocCopy { inner: self.inner.copy_out()? })
     }
 
-    /// Put a document `toJSON` wrote in the place of the blocks of the top
-    /// level in `[from, to)`, as an edit by `author`. Its text keeps its
-    /// authors. With `partFrom` and `partTo`, both ranges are text inside one
-    /// block. Throws like `fromJSON`.
-    #[wasm_bindgen(js_name = putJSON)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn put_json(
+    /// Put a document `toJSON` wrote in the place of the blocks `first` to
+    /// `end`, whole ones of the top level, as an edit by `author`. Its text
+    /// keeps its authors. For going back to an earlier version in what differs
+    /// from it. Throws like `fromJSON`.
+    #[wasm_bindgen(js_name = putBlocks)]
+    pub fn put_blocks(
         &mut self,
-        from: u32,
-        to: u32,
+        first: u32,
+        end: u32,
         #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
         author: AuthorId,
         time_ms: f64,
-        #[wasm_bindgen(js_name = partFrom)] part_from: Option<u32>,
-        #[wasm_bindgen(js_name = partTo)] part_to: Option<u32>,
     ) -> Result<(), JsError> {
-        let part = part_from.zip(part_to).map(|(a, b)| (a as usize, b as usize));
-        let at = (from as usize, to as usize);
-        Ok(self.inner.put_snapshot(at, &read_snapshot(json)?, part, author, time_ms)?)
+        let at = (self.opens_at(first), self.opens_at(end));
+        Ok(self.inner.put_snapshot(at, &read_snapshot(json)?, None, author, time_ms)?)
+    }
+
+    /// The same for the text from `from` to `to` in the block `block`.
+    #[wasm_bindgen(js_name = putRuns)]
+    pub fn put_runs(
+        &mut self,
+        block: u32,
+        from: u32,
+        to: u32,
+        #[wasm_bindgen(unchecked_param_type = "SnapshotRun[]")] runs: JsValue,
+        author: AuthorId,
+        time_ms: f64,
+    ) -> Result<(), JsError> {
+        let runs: Vec<wordgard_core::SnapshotRun> = from_js(runs)?;
+        let units = runs.iter().map(|r| r.text.encode_utf16().count()).sum::<usize>();
+        let block = self.opens_at(block) + 1;
+        let holder = wordgard_core::SnapshotBlock {
+            kind: 0,
+            depth: 0,
+            attrs: BTreeMap::new(),
+            runs,
+            tail: Vec::new(),
+            open: None,
+            close: None,
+        };
+        let snap = wordgard_core::Snapshot { v: 1, blocks: vec![holder] };
+        let at = (block + from as usize, block + to as usize);
+        Ok(self.inner.put_snapshot(at, &snap, Some((1, 1 + units)), author, time_ms)?)
     }
 
     /// Whether `undo()` has anything to undo.

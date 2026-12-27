@@ -809,6 +809,89 @@ export class WgEditor {
     for (const key of OF_DOCUMENT) this._held[key] = all.find(({ entry }) => entry.attrs[key] !== undefined)?.entry.attrs[key] ?? null;
   }
 
+  // copyOut() -> { next(units), free() } mirrors the core's, in one part.
+  copyOut() {
+    let left = JSON.stringify(this.toJSON().blocks).slice(1, -1);
+    return {
+      next() {
+        const all = left;
+        left = '';
+        return all;
+      },
+      free() {},
+    };
+  }
+
+  // putBlocks(first, end, json, author, timeMs) and putRuns(block, from, to,
+  // runs, author, timeMs) mirror the core's. Peers get the text, as with all
+  // that has to do with blocks here.
+  putBlocks(first, end, json, author, timeMs) {
+    const s = fromSnapshot(json);
+    if (typeof json === 'string') json = JSON.parse(json);
+    if (!json.blocks.length) s.kinds = [];
+    const canon = (attrs) => canonAttrs(Object.entries(attrs ?? {}));
+    const count = this.blockCount();
+    const total = this.lineStarts.length;
+    const lineOf = (index) => (index < count ? lineIndexOf(this.lineStarts, this._flatEntries()[index].pos) : total);
+    const [from, to] = [lineOf(first), lineOf(end)];
+    const n = s.kinds.length;
+    const kept = this.tables.filter((t) => t.startLine < from || t.startLine >= to);
+    const tables = [
+      ...kept.map((t) => [t, { ...t, startLine: t.startLine + (t.startLine >= to ? n - (to - from) : 0) }]),
+      ...s.tables.map((t) => [t, { ...t, startLine: t.startLine + from, attrs: canon(t.attrs), rowAttrs: t.rowAttrs.map(canon), cellAttrs: t.cellAttrs.map(canon) }]),
+    ];
+    const kinds = [...this.kinds.slice(0, from), ...s.kinds, ...this.kinds.slice(to)];
+    const lineAttrs = [...this.lineAttrs.slice(0, from), ...s.lineAttrs.map(canon), ...this.lineAttrs.slice(to)];
+    const line = { text: '\n', marks: 0, attrs: {}, author };
+    // The newline that goes with the lines is the one after them, but for the
+    // last ones of the document.
+    const atEnd = to === total;
+    let [a, b] = [from < total ? this.lineStarts[from] : this.doc.length, atEnd ? this.doc.length : this.lineStarts[to]];
+    const runs = [];
+    let at = 0;
+    for (const r of s.runs) runs.push({ ...r, text: s.text.slice(at, (at += r.len)) });
+    if (!n) {
+      if (atEnd) a = Math.max(0, a - 1);
+    } else if (!atEnd) runs.push(line);
+    else if (from === total) runs.unshift(line);
+    const state = () => ({ kinds: this.kinds.slice(), lineAttrs: this.lineAttrs.slice(), tables: this.tables.map((t) => [t, { ...t }]) });
+    this.beginUndoGroup();
+    this._pushUndo({ kind: 'table', on: 'undo', state: state() });
+    if (b > a) this.applyEdit(a, b, '', author, timeMs, 0, {});
+    this._putRuns(a, runs, timeMs);
+    this._putState({ kinds, lineAttrs, tables });
+    this._pushUndo({ kind: 'table', on: 'redo', state: state() });
+    this.endUndoGroup();
+    this._clearRedo();
+  }
+
+  putRuns(block, from, to, runs, author, timeMs) {
+    const { pos } = this._flatEntries()[block];
+    this.beginUndoGroup();
+    if (to > from) this.applyEdit(pos + from, pos + to, '', author, timeMs, 0, {});
+    this._putRuns(pos + from, runs, timeMs);
+    this.endUndoGroup();
+  }
+
+  _putRuns(at, runs, timeMs) {
+    for (const r of runs) {
+      this.applyEdit(at, at, r.text, r.author, timeMs, r.marks ?? 0, r.attrs ?? {});
+      at += r.text.length;
+    }
+  }
+
+  // The kinds, attributes and tables of all lines. A peer's edit since then can
+  // have left another number of them, and then what is there stays.
+  _putState({ kinds, lineAttrs, tables }) {
+    if (kinds.length === this.lineStarts.length) {
+      this.kinds = kinds.slice();
+      this.lineAttrs = lineAttrs.slice();
+      this.tables = tables.map(([t, shape]) => Object.assign(t, shape));
+    }
+    this._blockSplice = null;
+    return -1;
+  }
+
   // Mirrors Editor::clear_history: undo and redo go, unconfirmed steps stay.
   clearHistory() {
     if (this._groupDepth > 0) this._feed.end();
@@ -2618,6 +2701,7 @@ export class WgEditor {
   }
 
   _restoreTable(entry) {
+    if (entry.state) return this._putState(entry.state);
     const { table: t, snap } = entry;
     const first = lineIndexOf(this.lineStarts, entry.pos);
     const n = Math.min(snap.kinds.length, this.lineStarts.length - first);

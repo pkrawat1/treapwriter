@@ -510,6 +510,7 @@ impl Editor {
         author: AuthorId,
         time_ms: f64,
     ) -> Result<(), SnapshotError> {
+        check(snap)?;
         let mut copy = Editor::new();
         // An empty snapshot loads as a paragraph.
         if !snap.blocks.is_empty() {

@@ -154,6 +154,69 @@ for (const { name, WgEditor } of backends) {
       assert.equal(ed.canUndo(), false);
     });
 
+    test('a copy is of its moment, and written in parts it is the snapshot', () => {
+      const ed = build(WgEditor);
+      const json = JSON.stringify(ed.toJSON());
+      const copy = ed.copyOut();
+      ed.applyEdit(at(ed, 1), at(ed, 1) + 3, 'later', 3, 9);
+      const parts = [];
+      for (let part = copy.next(10); part; part = copy.next(10)) parts.push(part);
+      copy.free();
+      assert.equal(`{"v":1,"blocks":[${parts.join()}]}`, json);
+    });
+
+    test('blocks of a snapshot are put in the place of others, in one step', () => {
+      const ed = build(WgEditor);
+      // Without who ended each line, which the mock does not keep apart.
+      const blocks = (doc) => doc.toJSON().blocks.map(({ open, close, ...block }) => block);
+      const was = blocks(ed);
+      const other = snap(para('one', { kind: 1, attrs: { align: 'center' } }), ...table(row({}, {})), para('two'));
+      // The first two blocks, then the last one, then more at the end.
+      const last = all(ed).findLastIndex((b) => b.depth === 0);
+      for (const [first, end] of [[0, 2], [last, last + 1], [ed.blockCount(), ed.blockCount()], [1, 1]]) {
+        const before = blocks(ed);
+        ed.putBlocks(first, end, other, 9, 5);
+        const now = blocks(ed);
+        const n = now.length - before.length + end - first;
+        const put = new WgEditor();
+        put.fromJSON(other);
+        assert.deepEqual(now.slice(first, first + n), blocks(put), `${first} to ${end}`);
+        assert.deepEqual([...now.slice(0, first), ...now.slice(first + n)], [...before.slice(0, first), ...before.slice(end)]);
+        ed.undo();
+        assert.deepEqual(blocks(ed), before, `${first} to ${end} undone`);
+        ed.redo();
+        assert.deepEqual(blocks(ed), now, `${first} to ${end} again`);
+        ed.undo();
+      }
+      assert.deepEqual(blocks(ed), was);
+    });
+
+    test('blocks go, and what is no snapshot changes nothing', () => {
+      const ed = build(WgEditor);
+      const was = ed.toJSON();
+      ed.putBlocks(1, 2, snap(), 9, 5);
+      assert.deepEqual(ed.toJSON().blocks, was.blocks.toSpliced(1, 1));
+      ed.undo();
+      assert.deepEqual(ed.toJSON(), was);
+      for (const bad of [{ v: 2, blocks: [] }, { v: 1 }, 'no JSON', snap(...table(row({}, {}), row({})))]) assert.throws(() => ed.putBlocks(1, 2, bad, 9, 5));
+      assert.deepEqual(ed.toJSON(), was);
+    });
+
+    test('text of a block is put back with its authors', () => {
+      const ed = build(WgEditor);
+      const was = ed.toJSON();
+      const text = all(ed)[1].text;
+      ed.putRuns(1, 2, 6, [{ text: 'AB', marks: 1, attrs: {}, author: 4 }, { text: 'c', marks: 0, attrs: { color: 'red' }, author: 5 }], 9, 5);
+      assert.equal(all(ed)[1].text, `${text.slice(0, 2)}ABc${text.slice(6)}`);
+      const runs = ed.toJSON().blocks[1].runs;
+      assert.ok(runs.some((r) => r.text === 'AB' && r.author === 4 && r.marks === 1), JSON.stringify(runs));
+      assert.ok(runs.some((r) => r.text === 'c' && r.author === 5 && r.attrs.color === 'red'));
+      ed.undo();
+      assert.deepEqual(ed.toJSON(), was);
+      ed.putRuns(1, 0, text.length, [], 9, 5);
+      assert.equal(all(ed)[1].text, '');
+    });
+
     test('the demo seed cannot be undone', () => {
       const ed = seed(new WgEditor());
       const before = all(ed);
