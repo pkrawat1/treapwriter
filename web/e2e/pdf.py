@@ -21,6 +21,13 @@ def page_texts(data):
     return [doc.pageAtIndex_(i).string() or '' for i in range(doc.pageCount())]
 
 
+def page_sizes(data):
+    """[width, height] of each page in millimetres."""
+    doc = _open(data)
+    sizes = [doc.pageAtIndex_(i).boundsForBox_(Quartz.kPDFDisplayBoxMediaBox).size for i in range(doc.pageCount())]
+    return [[round(s.width / 72 * 25.4), round(s.height / 72 * 25.4)] for s in sizes]
+
+
 def page_links(data):
     """[page, page it leads to] for each link that stays in the PDF."""
     doc = _open(data)

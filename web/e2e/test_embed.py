@@ -2,7 +2,8 @@
 import json
 import re
 
-from harness import BASE, eq, run, test
+from firefox import Unsupported
+from harness import BASE, FIREFOX, eq, run, test
 
 def open_page(ed):
     ed.page.goto(f'{BASE}/e2e/embed.html')
@@ -512,6 +513,8 @@ def a_reset_on_the_host_page_leaves_the_document_as_it_is(ed):
 
 def paper(ed):
     """The size of the sheets a print of the page comes out on."""
+    if FIREFOX:
+        raise Unsupported('Firefox takes the size of the sheet from no page with a name')
     ed.page.emulate_media(media='print')
     data = ed.page.pdf(prefer_css_page_size=True)
     ed.page.emulate_media(media='screen')

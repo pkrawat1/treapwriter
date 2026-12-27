@@ -1577,7 +1577,7 @@
   font-weight: 600;
 }
 
-.wg-page-dialog :is(input:not([type='radio'], [type='checkbox']), select) {
+.wg-page-input {
   box-sizing: border-box;
   width: 100%;
   min-height: 30px;
@@ -1589,11 +1589,11 @@
   font: inherit;
 }
 
-.wg-page-dialog input.wg-page-number:not([type='radio'], [type='checkbox']) {
+.wg-page-input.wg-page-number {
   width: 90px;
 }
 
-.wg-page-dialog input[aria-invalid='true'] {
+.wg-page-input[aria-invalid='true'] {
   border-color: var(--wg-danger);
   outline-color: var(--wg-danger);
 }
@@ -1652,7 +1652,8 @@
 }
 
 @media (pointer: coarse) {
-  .wg-page-dialog :is(button, input:not([type='radio'], [type='checkbox']), select) {
+  .wg-page-dialog button,
+  .wg-page-input {
     min-height: 40px;
   }
 }

@@ -183,7 +183,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       const said = [];
       if (left.length) said.push(t('export.skipped', left.join(', ')));
       if (read.kept && replace) said.push(t('export.kept', read.kept));
-      const pages = replace && wordPages(read.page);
+      const pages = replace ? wordPages(read.page) : null;
       if (pages?.rich.length) said.push(t('export.richHeader'));
       if (pages?.sections > 1) said.push(t('export.sections', pages.sections));
       if (said.length) notify(said.join(' '), 12000);

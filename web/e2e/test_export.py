@@ -47,7 +47,7 @@ def file_menu_is_keyboard_operable(ed):
     open_menu(ed)
     eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'true')
     items = ed.js("[...document.querySelectorAll('.wg-file-menu [role=menuitem]')].map((b) => b.textContent)")
-    eq(len(items), 6)
+    eq(len(items), 7)
     eq(ed.js("document.activeElement.textContent"), items[0])
     ed.page.keyboard.press('ArrowDown')
     eq(ed.js("document.activeElement.textContent"), items[1])

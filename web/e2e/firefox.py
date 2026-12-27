@@ -618,10 +618,32 @@ class Page:
 
     def pdf(self, format=None, prefer_css_page_size=False, print_background=False):
         if prefer_css_page_size:
-            raise Unsupported('BiDi prints on the sheet it is told, not the one the page asks for')
+            return self._saved_as_pdf()
         size = {'page': {'width': 21.0, 'height': 29.7}} if format == 'A4' else {}
         r = self.bidi.send('browsingContext.print', {'context': self.id, 'background': print_background, **size})
         return base64.b64decode(r['data'])
+
+    def _saved_as_pdf(self):
+        """What the print dialog's "Save to PDF" makes, on the sheet the page asks for. BiDi prints on one it is told."""
+        out = os.path.join(tempfile.mkdtemp(dir=self.bidi.dir), 'page.pdf')
+        self.bidi.in_chrome(f'''
+          const {{ NavigableManager }} = ChromeUtils.importESModule("chrome://remote/content/shared/NavigableManager.sys.mjs");
+          const s = Cc["@mozilla.org/gfx/printsettings-service;1"].getService(Ci.nsIPrintSettingsService).createNewPrintSettings();
+          s.isInitializedFromPrinter = s.isInitializedFromPrefs = s.printSilent = true;
+          s.outputFormat = Ci.nsIPrintSettings.kOutputFormatPDF;
+          s.outputDestination = Ci.nsIPrintSettings.kOutputDestinationFile;
+          s.toFileName = {json.dumps(out)};
+          s.usePageRuleSizeAsPaperSize = s.honorPageRuleMargins = s.shrinkToFit = true;
+          for (const at of ["Left", "Center", "Right"]) s["headerStr" + at] = s["footerStr" + at] = "";
+          return NavigableManager.getBrowsingContextById({json.dumps(self.id)}).top.print(s);''')
+        for _ in range(200):
+            if os.path.exists(out):
+                with open(out, 'rb') as f:
+                    data = f.read()
+                if b'%%EOF' in data[-64:]:
+                    return data
+            time.sleep(0.05)
+        raise RuntimeError('Firefox wrote no PDF')
 
     def set_input_files(self, selector, files):
         r = self.bidi.send('browsingContext.locateNodes', {'context': self.id, 'locator': {'type': 'css', 'value': selector}, 'maxNodeCount': 1})

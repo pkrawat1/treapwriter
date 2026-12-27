@@ -100,7 +100,7 @@ class PageSetupDialog {
   field(into, name, tag = 'input', props = {}, attrs = {}) {
     const label = this.make('label', into, { className: 'wg-page-field' });
     this.make('span', label, { textContent: name });
-    return this.make(tag, label, props, attrs);
+    return this.make(tag, label, { className: 'wg-page-input', ...props }, attrs);
   }
 
   group(into, name) {
@@ -148,7 +148,7 @@ class PageSetupDialog {
     });
 
     const margins = this.group(body, t('page.marginsIn', this.unitName));
-    this.preset = this.make('select', margins, {}, { 'aria-label': t('page.margins') });
+    this.preset = this.make('select', margins, { className: 'wg-page-input' }, { 'aria-label': t('page.margins') });
     for (const [name, phrase] of Object.entries(PRESET_NAMES)) this.choice(this.preset, name, t(phrase));
     const sides = this.make('div', margins, { className: 'wg-page-sides' });
     this.sides = SIDES.map((side, i) => {
