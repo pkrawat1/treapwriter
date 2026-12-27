@@ -146,7 +146,7 @@ def the_outline_and_the_characters_work_without_a_toolbar(ed):
     ed.js("(wg.ui.symbols.open(), wg.destroy())")
     eq(ed.js("document.querySelectorAll('.wg-outline, .wg-symbols').length"), 0)
     mount(ed, 'outline: false')
-    eq(ed.js("[wg.ui.outline, wg.ui.toolbar.buttons.outline === undefined]"), [None, True])
+    eq(ed.js("[wg.ui.outline, wg.ui.toolbar.buttons.break.title]"), [None, 'Insert'])
     ed.js('wg.destroy()')
 
 

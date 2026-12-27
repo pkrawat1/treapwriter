@@ -8,15 +8,12 @@ import { goTo } from './places.js';
 import { addHook } from './view-hooks.js';
 import { t } from './phrases.js';
 
-const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3.5h9M5 8h9M5 12.5h7"/><path d="M2 8h.01M2 12.5h.01" stroke-width="2"/></svg>';
-
 export class OutlinePanel {
   // `scroller` is the element that scrolls the page and has it as a child.
   constructor(scroller) {
     this.scroller = scroller;
     this.view = null;
     this.isOpen = false;
-    this.onToggle = null;
     this.list = [];
     this.current = null;
     this._undo = [];
@@ -86,7 +83,6 @@ export class OutlinePanel {
         addHook(view, 'onRender', soon),
       ];
       this._fill();
-      this.onToggle?.();
     }
     if (focus) (this.tree.querySelector('[tabindex="0"]') ?? this.closeBtn).focus({ preventScroll: true });
   }
@@ -100,9 +96,7 @@ export class OutlinePanel {
     this.view.doc.defaultView.cancelAnimationFrame(this._frame);
     this._frame = 0;
     for (const undo of this._undo.splice(0)) undo();
-    if (this.view._destroyed) return;
-    if (inside) this.view.focus();
-    this.onToggle?.();
+    if (inside && !this.view._destroyed) this.view.focus();
   }
 
   toggle(opts) {
@@ -245,18 +239,4 @@ export class OutlinePanel {
     }
     e.preventDefault();
   }
-}
-
-// A button that opens the outline, in text that is locked too.
-export function addOutlineItem(toolbar, outline) {
-  outline.onToggle = () => toolbar.update();
-  return toolbar.addItem({
-    id: 'outline',
-    group: 'outline',
-    label: t('outline.label'),
-    icon: ICON,
-    whenLocked: true,
-    isActive: () => outline.isOpen,
-    run: () => outline.toggle({ focus: true }),
-  });
 }

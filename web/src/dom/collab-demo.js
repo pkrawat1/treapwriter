@@ -30,7 +30,7 @@ import { getAuthor, setAuthorName, authorColor } from '../colors.js';
 import { markdownInputRules } from '../plugins/markdown-input-rules.js';
 import { blockInputRules } from '../plugins/block-input-rules.js';
 import { addBreakItems, breakRules } from './breaks.js';
-import { OutlinePanel, addOutlineItem } from './outline.js';
+import { OutlinePanel } from './outline.js';
 import { SymbolPicker } from './symbols.js';
 import { addCaseItem } from './change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './copy-format.js';
@@ -175,11 +175,10 @@ function mountView(client, extra = {}) {
     client.fmt = new FormatToolbar(client.ui.fmtHost, { linkUi: client.linkUi });
     addParagraphItems(client.fmt, client.typography);
     client.symbols = new SymbolPicker(client.ui.page);
+    client.outline = new OutlinePanel(client.ui.scroller);
     addBreakItems(client.fmt, client);
     addCopyFormatItem(client.fmt);
     addCaseItem(client.fmt);
-    client.outline = new OutlinePanel(client.ui.scroller);
-    addOutlineItem(client.fmt, client.outline);
   }
   client.linkUi.attach(view);
   client.symbols.attach(view);

@@ -633,7 +633,7 @@ export class FormatToolbar {
     const locked = view.readOnly;
     const some = this.items.some((item) => item.whenLocked);
     if (locked && !some && !this.more.menu.hidden) this._toggleMore(false);
-    else if (locked) this._closePalette();
+    else if (locked && !this.items.some((item) => item.whenLocked && item.btn === this.openPalette?.btn)) this._closePalette();
     for (const { btn, isActive, isEnabled, whenLocked } of this.items) {
       if (isActive) {
         const on = Boolean(isActive(view, st));

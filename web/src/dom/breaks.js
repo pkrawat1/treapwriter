@@ -69,18 +69,23 @@ export const breakRules = {
 
 const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5V2h9v3M3.5 11v3h9v-3M1.5 8h2M6.8 8h2.4M12.5 8h2"/></svg>';
 
-// `symbols` is the picker of special characters, for a page that has one.
-export function addBreakItems(toolbar, { symbols = null } = {}) {
+// `symbols` is the picker of special characters and `outline` the panel, for a
+// page that has them. The outline has no button of its own, since the row is
+// full, and it opens in a locked text too.
+export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) {
+  const puts = (id, label, run, text) => ({ id, label, run, isEnabled: (view) => !view.readOnly && canInsert(view, text) });
   toolbar.addItem({
     id: 'break',
     group: 'break',
-    label: t('break.menu'),
+    label: t(outline ? 'break.menuOutline' : 'break.menu'),
     icon: ICON,
+    whenLocked: Boolean(outline),
     menu: () => [
-      { id: 'page-break', label: t('break.page'), run: insertPageBreak, isEnabled: (view) => canInsert(view, PAGE_BREAK) },
-      { id: 'line', label: t('break.line'), run: insertLine, isEnabled: (view) => canInsert(view, RULE) },
-      { id: 'contents', label: t('toc.label'), run: insertContents, isEnabled: (view) => canInsert(view, contentsText()) },
-      ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open() }] : []),
+      puts('page-break', t('break.page'), insertPageBreak, PAGE_BREAK),
+      puts('line', t('break.line'), insertLine, RULE),
+      puts('contents', t('toc.label'), insertContents, contentsText()),
+      ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open(), isEnabled: (view) => !view.readOnly }] : []),
+      ...(outline ? [{ id: 'outline', label: t('outline.label'), run: () => outline.toggle({ focus: true }), isActive: () => outline.isOpen }] : []),
     ],
   });
 }

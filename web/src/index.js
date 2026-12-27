@@ -21,7 +21,7 @@ import { SymbolPicker } from './dom/symbols.js';
 import { addBreakItems, breakRules } from './dom/breaks.js';
 import { addCaseItem } from './dom/change-case.js';
 import { addCopyFormatItem, copyFormatButton } from './dom/copy-format.js';
-import { OutlinePanel, addOutlineItem } from './dom/outline.js';
+import { OutlinePanel } from './dom/outline.js';
 import { addParagraphItems, paragraphKeymap } from './dom/paragraph-format.js';
 import { addHook } from './dom/view-hooks.js';
 import { setPhrases, t } from './dom/phrases.js';
@@ -178,7 +178,6 @@ export async function createEditor({
       addBreakItems(ui.toolbar, ui);
       addCopyFormatItem(ui.toolbar);
       addCaseItem(ui.toolbar);
-      if (outline) addOutlineItem(ui.toolbar, ui.outline);
       view.use(copyFormatButton);
       ui.toolbar.attach(view);
     }

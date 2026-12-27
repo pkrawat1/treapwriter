@@ -109,7 +109,7 @@ def a_link_in_a_table_leads_to_every_bar_in_turn(ed):
 
 
 @test
-def a_read_only_view_has_only_the_link_to_go_to(ed):
+def a_read_only_view_has_the_link_and_the_outline_to_go_to(ed):
     table(ed)
     s = ed.leaf('cell')['start']
     ed.select(s, s + 4)
@@ -119,10 +119,9 @@ def a_read_only_view_has_only_the_link_to_go_to(ed):
     ed.js('wg.view.setReadOnly(true)')
     ed.select(s + 1, s + 1)
     ed.page.wait_for_timeout(50)
-    there_and_back(ed, ['link'])
+    there_and_back(ed, ['link', 'toolbar'])
     ed.caret('two', 1)
-    ed.press('Alt+F10')
-    eq(at(ed), 'text')
+    there_and_back(ed, ['toolbar'])
 
 
 if __name__ == '__main__':

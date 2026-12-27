@@ -263,7 +263,7 @@ export interface EditorOptions {
   suggestions?: boolean | { modeHost?: HTMLElement; authors?: { name(id: number): string; color(id: number): string } };
   /** True adds a line below the text, an element gets the count. */
   wordCount?: boolean | HTMLElement;
-  /** The list of headings beside the page and its button. On by default, and closed until `ui.outline.open()`. */
+  /** The list of headings beside the page, which the toolbar's insert menu opens too. On by default, and closed until `ui.outline.open()`. */
   outline?: boolean;
   /** Markdown shortcuts and typographic replacements while typing. */
   inputRules?: boolean;

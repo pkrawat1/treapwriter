@@ -85,8 +85,9 @@ def paste_word_html(ed):
     for cell in ['Region', 'Total', 'North', '42']:
         assert cell in texts, f'table cell {cell} missing'
     html = ed.html()
-    for junk in ['Mso', 'mso-', 'o:p', '_Toc', 'file:']:
+    for junk in ['Mso', 'mso-', 'o:p', 'file:']:
         assert junk not in html, f'{junk} leaked into the editor DOM'
+    eq(html.count('_Toc'), 1, 'the bookmark that a link in the text leads to')
     eq(ed.js("document.querySelectorAll('#editor h1').length") >= 2, True)
     assert ed.js("[...document.querySelectorAll('#editor strong')].some((e) => e.textContent === 'up')")
 

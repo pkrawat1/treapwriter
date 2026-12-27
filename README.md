@@ -41,7 +41,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
 | `toolbar` | `true` by default. An element puts the row there, `{ host, undo, redo }` uses your own buttons, `false` leaves it out. |
-| `find`, `inputRules`, `outline`, `print` | On by default. The outline lists the headings beside the page once its button or `ui.outline.open()` opens it. |
+| `find`, `inputRules`, `outline`, `print` | On by default. The outline lists the headings beside the page once the toolbar's insert menu or `ui.outline.open()` opens it. |
 | `comments`, `suggestions`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
 | `phrases` | UI strings by the keys in `src/dom/phrases.js`. They hold for the whole page. |
 | `onChange`, `onTransaction`, `onSelectionChange`, `onFocus`, `onBlur` | The events below. |

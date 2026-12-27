@@ -157,6 +157,7 @@ export const PHRASES = {
   'case.upper': 'UPPERCASE',
   'case.title': 'Capitalise Each Word',
   'break.menu': 'Insert',
+  'break.menuOutline': 'Insert and outline',
   'break.page': 'Page break',
   'break.line': 'Horizontal line',
   'break.pageAdded': 'Page break added',

@@ -9,9 +9,10 @@ CURRENT = "document.querySelector('.wg-outline [aria-current]')?.textContent ?? 
 
 
 def button(ed):
-    if not ed.page.locator('[data-cmd=outline]').is_visible():
+    if not ed.page.locator('[data-cmd=break]').is_visible():
         ed.page.click('[data-cmd=more]')
-    ed.page.click('[data-cmd=outline]')
+    ed.page.click('[data-cmd=break]')
+    ed.page.click('[data-choice=outline]')
 
 
 def wait_current(ed, text):
@@ -49,11 +50,8 @@ def it_lists_the_headings_and_goes_to_them(ed):
     wait_current(ed, 'Second chapter')
     eq(ed.js("document.activeElement === wg.view.root"), True)
     eq(ed.js("(() => { const a = document.querySelector('.wg-outline').getBoundingClientRect(), b = document.querySelector('.wg-page').getBoundingClientRect(); return a.right <= b.left; })()"), True, 'beside the page')
-    pressed = "document.querySelector('[data-cmd=outline]').getAttribute('aria-pressed')"
-    eq(ed.js(pressed), 'true')
     ed.page.click('.wg-outline-close')
     eq(ed.page.locator('.wg-outline').is_visible(), False)
-    eq(ed.js(pressed), 'false')
 
 
 @test
@@ -73,7 +71,7 @@ def by_keyboard(ed):
     ed.type('x')
     eq('xFirst chapter' in ed.texts(), True)
     button(ed)
-    eq(ed.page.locator('.wg-outline').is_visible(), False, 'the button closes it')
+    eq(ed.page.locator('.wg-outline').is_visible(), False, 'the menu closes it')
 
 
 @test
@@ -82,6 +80,7 @@ def it_follows_the_reader_of_a_long_locked_document(ed):
     ed.js("wg.view.setReadOnly(true)")
     button(ed)
     ed.page.wait_for_function(f"({ITEMS}).length === 60")
+    eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled).map((b) => b.dataset.choice)"), ['outline'], 'the rest of the menu is off')
     ed.page.click('.wg-outline [role=treeitem] >> nth=40')
     eq(chosen(ed), ['Heading 4050', 0, 0])
     wait_current(ed, 'Heading 4050')
