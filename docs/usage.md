@@ -37,7 +37,7 @@ The script writes the compiled core to `web/pkg`, which is not in git. Nothing e
 - `treapwriter.css` and the sheets it imports: `dom.css`, `comments.css`, `suggest.css`, `versions.css` and `src/export/export.css`
 - for collaboration also `dom-collab.css` (peers' carets) and `ws-recovery.css` (the bar with a kept copy)
 
-Any static server will do that sends `.js` as JavaScript and `.wasm` as `application/wasm`. The page has to come over HTTP, since browsers load no modules from `file:`. To try the examples here, save each in the root of the repository and run
+Any static server will do that sends `.js` as JavaScript. Without `application/wasm` for `.wasm` the core still loads, but later and with a warning in the console. The page has to come over HTTP, since browsers load no modules from `file:`. To try the examples here, save each in the root of the repository and run
 
 ```sh
 python3 web/e2e/serve.py 8737 .
@@ -68,7 +68,7 @@ Save this as `editor.html` and open `http://localhost:8737/editor.html`.
 </html>
 ```
 
-The editor fills the height of `parent` and scrolls inside it. In a parent without a height it grows with the text. The shorter examples below go on from this page and its `ed`.
+The editor fills the height of `parent` and scrolls inside it. In a parent without a height it grows with the text. The shorter examples below go on from this page and its `ed`. One that makes an `ed` of its own goes in the place of the script.
 
 `createEditor` rejects when the core does not load. It never falls back to the mock in `web/src/mock-editor.js`, which is for tests.
 
@@ -93,11 +93,11 @@ Only `parent` is required.
 
 | Option | Default | |
 |---|---|---|
-| `toolbar` | `true` | An element puts the row there. `{ host, undo, redo }` puts the format buttons in `host` and turns your own two buttons on and off; you call `view.undo()` and `view.redo()` when they are pressed, and add a table or comment button if you want one. `false` leaves the row out. |
-| `find` | `true` | The find bar. `{ container, scope }` say where it goes and where its keys are heard. |
+| `toolbar` | `true` | An element puts the row there. `{ host, undo, redo }` puts the format buttons in `host` and turns your own two buttons on and off; you call `view.undo()` and `view.redo()` when they are pressed, and add a table or comment button if you want one. Neither these nor the control for the mode is there then. `false` leaves the row out. |
+| `find` | `true` | The find bar. `{ container, scope }` say where it goes and where its keys are heard: by default in the editor, or when the focus is nowhere, and with `scope: document` on the whole page. |
 | `outline` | `true` | The list of headings. It is closed until the insert menu or `ed.ui.outline.open()` opens it. |
 | `comments` | `false` | `true` or `{ store, user }`. |
-| `suggestions` | `false` | Cards to accept or reject suggestions, and a control for the mode. `true` or `{ authors, modeHost }`. |
+| `suggestions` | `false` | Cards to accept or reject suggestions, and a control for the mode. `true` or `{ authors, modeHost }`. The control is in the editor's own toolbar row. With `toolbar: false`, or a `{ host }` of yours, there is none unless you give an element as `modeHost`. |
 | `versions` | `false` | `{ store, authors, times }`. `true` keeps versions in memory until the page closes. |
 | `wordCount` | `false` | `true` adds a line below the text, an element gets the count. |
 | `print` | `true` | Puts the whole document on paper, and not only the part in the window. |
@@ -108,7 +108,7 @@ Only `parent` is required.
 | Option | Default | |
 |---|---|---|
 | `inputRules` | `true` | Markdown shortcuts (`# `, `- `, `1. `, `[] `, `> `, ` ``` `, `---` and Enter, `**bold**`), links from addresses, and curly quotes, dashes and the like. |
-| `keymap` | all | An object adds keys of yours, which run first. `false` leaves the built-in ones out, and a list leaves out the sets it names: `base-keymap`, `formatting-keymap`, `format-keymap`, `note-keymap`, `paragraph-keys`. |
+| `keymap` | all | An object adds keys of yours, which run first. `false` leaves the built-in ones out, and a list leaves out the sets it names: `base-keymap`, `formatting-keymap`, `format-keymap`, `note-keymap`, `paragraph-keys`. Either way the keys for links, find, comments, suggestions, versions, Alt+F10 and plain paste stay. |
 | `plugins`, `atoms` | none | See [plugins.md](plugins.md). `codeHighlight()` from `src/index.js` is a plugin that colours code blocks in JavaScript, TypeScript and JSON that say so, as `<pre data-lang="js">` does. |
 | `phrases` | English | See [Colours, words and direction](#colours-words-and-direction). |
 
@@ -120,10 +120,10 @@ Only `parent` is required.
 |---|---|---|
 | Snapshot | `ed.getJSON()` | `doc`, `ed.setJSON(snapshot)` |
 | HTML | `ed.getHTML()` | `doc`, `ed.setHTML(html)` |
-| Plain text | `ed.editor.textContent(0, ed.editor.len())` | `doc: { text }` |
+| Plain text | `ed.view.textBlocks(0, ed.editor.len()).map((b) => b.text).join('\n')` | `doc: { text }` |
 | Markdown, Word, a whole HTML page | `attachExport`, below | `attachExport`, below |
 
-**Save the snapshot.** It is JSON, and the only form that opens again as the same document. The others are for exchange with other programs. A plain string in `doc` counts as HTML when it holds markup; `{ html }` and `{ text }` say which it is.
+**Save the snapshot.** It is JSON, and the only form that opens again as the same document. The others are for exchange with other programs. A plain string in `doc` counts as HTML when it holds markup; `{ html }` and `{ text }` say which it is. `ed.editor.textContent(from, to)` gives text too, but with nothing between one block and the next.
 
 ```js
 const snapshot = ed.getJSON();
@@ -131,7 +131,9 @@ ed.setHTML('<p>Another document</p>');
 ed.setJSON(snapshot);
 ```
 
-Undo never goes back past a load. `setJSON` throws for something that is no snapshot, and the document stays as it was. Both setters throw once the editor has exchanged edits in a collaboration session, because peers would go on editing the old document. Replace the text with an edit there:
+Undo never goes back past a load. `setJSON` throws for something that is no snapshot, and the document stays as it was.
+
+Do not use the two setters in a collaboration session, since peers would go on editing the old document. They throw once the document has had an edit there. In one that nobody has edited yet they do not, no peer sees the new text, and the server refuses the next edit and puts its own text back. Replace the text with an edit instead:
 
 ```js
 import { htmlToIR, importIR } from '/web/src/index.js';
@@ -139,10 +141,12 @@ import { htmlToIR, importIR } from '/web/src/index.js';
 importIR(ed.view, htmlToIR('<h1>New text</h1>'), { replace: true });
 ```
 
+For a snapshot, use `restoreJSON` as [the page below](#collaboration) does.
+
 What each form leaves out:
 
 - **Snapshot**: the comment threads (it has only the marks that say where they are), the undo history and versions. Save the threads beside it, as [below](#changes-and-saving).
-- **HTML**: also who wrote what, the page setup, the marks of comments, headers and footers from a Word file, and `x-` attributes on table rows. Suggestions stay, as `<ins>` and `<del>`. Fonts and sizes are read back only from HTML that the editor wrote, which starts with a `generator` tag, and dropped from any other.
+- **HTML**: also who wrote what, the page setup, the marks of comments, headers and footers from a Word file, and `x-` attributes on table rows. Suggestions stay, as `<ins>` and `<del>`. Suggestions, fonts and sizes are read back only from HTML that the editor wrote, which starts with a `generator` tag. From any other, fonts and sizes are dropped, `<ins>` becomes underlined text and `<del>` struck out.
 - **Markdown**: also colours, fonts, sizes, alignment, spacing, merged cells and lists in cells. Suggestions are left out as if rejected.
 - **Word**: see [Word files](#word-files) under the limits.
 
@@ -170,18 +174,18 @@ To open Markdown, HTML, text or Word from a program, call `files.importFile(new 
 ```js
 import { createEditor, CommentStore } from '/web/src/index.js';
 
-const saved = await (await fetch('/api/doc')).json(); // { doc, comments }
+const saved = await (await fetch('/api/doc')).json(); // { doc, comments }, both null for a new one
 const comments = new CommentStore();
 comments.load(saved.comments);
 
 let changed = false;
-let timer = 0;
+let waiting = false; // from the first change until it is saved
 const later = () => {
   changed = true;
-  timer ||= setTimeout(save, 1000);
+  if (!waiting) setTimeout(save, 1000);
+  waiting = true;
 };
 async function save() {
-  timer = 0;
   changed = false;
   try {
     const body = JSON.stringify({ doc: ed.getJSON(), comments: comments.snapshot() });
@@ -189,8 +193,10 @@ async function save() {
     if (!answer.ok) throw new Error(`not saved: ${answer.status}`);
   } catch (err) {
     console.error(err);
-    later();
+    changed = true;
   }
+  waiting = false;
+  if (changed) later();
 }
 
 const ed = await createEditor({
@@ -201,22 +207,24 @@ const ed = await createEditor({
 });
 comments.onChange(later); // a reply changes no text
 addEventListener('beforeunload', (e) => {
-  if (changed || ed.view.uploading) e.preventDefault();
+  if (waiting || ed.view.uploading) e.preventDefault();
 });
 ```
 
 `ed.on(type, handler)` hears the same events later and returns a function that stops it. The types are `transaction`, `selectionChange`, `focus`, `blur`, and `change`, the older name of `transaction`.
 
-`transaction` fires once for each local edit and once for each batch from peers, with `{ kind, remote, seq, changes, selection }`. `changes` lists `{ from, delLen, insLen }`, each over the text the one before it left. It is empty when only formatting changed, and `null` when another document was loaded or too much has changed to say. `kind` is `edit`, `mark`, `format`, `block`, `comment`, `paste`, `undo`, `redo`, `dom` (the browser changed the text itself, as an input method does), `remote` or `load`. A handler may edit; its edit is reported after the event being handled.
+`transaction` fires once for each local edit and once for each batch from peers, with `{ kind, remote, seq, changes, selection }`. `changes` lists `{ from, delLen, insLen }`, each over the text the one before it left. It is empty when only formatting changed, and `null` when another document was loaded or too much has changed to say. `kind` is `edit`, `mark`, `format`, `block`, `comment`, `paste`, `undo`, `redo`, `dom` (the browser changed the text itself, as an input method does), `remote` or `load`, or the name of another command, such as `cut`, `move`, `image`, `replace`, `suggest`, `page` or `restore`. A handler may edit; its edit is reported after the event being handled.
 
-Positions count UTF-16 units, and each edge of a block takes one. To keep a position while the document changes, store it with the `seq` of that moment and map it when you need it:
+Positions count UTF-16 units, and each edge of a block takes one, so an index into the document's text is not a position. `ed.view.textBlocks(from, to)` gives the text of each block and the `pos` where it starts. To keep a position while the document changes, store it with the `seq` of that moment and map it when you need it:
 
 ```js
 const seq = ed.editor.changeSeq();
 const range = [7, 12];
-// later, after any number of local and remote edits
-const now = ed.view.mapPositions(range, seq); // null when another document was loaded since
+// later, after local and remote edits
+const now = ed.view.mapPositions(range, seq); // null when it cannot tell
 ```
+
+It cannot tell when another document was loaded since, or after more than 1,024 edits, which is a few minutes of typing. So map what you keep in `onTransaction`, and store it with the new `seq`.
 
 ## Read only
 
@@ -234,10 +242,10 @@ The lock is for the user, not for security. Your code can still change the docum
 `treapwriter-server` keeps the documents, puts everyone's edits in one order and sends them on.
 
 ```sh
-cargo run --release -p treapwriter-server -- --port 8738 --web . --data ./documents
+cargo run --release -p treapwriter-server -- --port 8738 --web . --data ../treapwriter-documents
 ```
 
-It serves the files under `--web` and the socket at `/ws`. Without `--data` the documents are gone when it stops. `--fsync` has each batch on the disk before it is sent on, so that a power cut loses none. `--help` lists the rest.
+It serves the files under `--web` and the socket at `/ws`. Everyone who can reach it can fetch every file under `--web`, hidden ones too. `--web .` is for trying the examples: it gives out the whole repository with its `.git`. For anything else name a folder with [the files a page needs](#build-and-serve), or use `--no-web`, and keep the folder of `--data` outside it. Without `--data` the documents are gone when it stops. `--fsync` has each batch on the disk before it is sent on, so that a power cut loses none. `--help` lists the rest.
 
 Save this as `together.html`, open `http://localhost:8738/together.html?me=7` and, in a second window, `?me=8`.
 
@@ -354,13 +362,13 @@ Save this as `together.html`, open `http://localhost:8738/together.html?me=7` an
 
 **Authors.** `author` is a number from 1 to 65535, the same for one person every time and different for each person in a document. The server answers a larger one with an `error` event, and the page stays at `connecting`. The document stores numbers only, so keep the names on your side and give them through `suggestions.authors`. `name` and `color` are for the caret that others see. The color has to be a hex, `rgb()` or `hsl()` value.
 
-**A new document.** The server makes a document when somebody first joins its id: 1 to 64 letters, digits, `-` or `_`. Each starts with the same short English text, and no flag changes that. Have one person's page replace it with `importIR`, as [above](#the-document), and not everyone who finds the document new, or the text goes in twice. A Rust program can use the crate as a library and give a start text in `Config::seed`.
+**A new document.** The server makes a document when somebody first joins its id: 1 to 64 letters, digits, `-` or `_`. On a disk that does not tell capitals from small letters, as on most Macs, `Plan` and `plan` are one document. Each starts with the same short English text, and no flag changes that. Have one person's page replace it with `importIR`, as [above](#the-document), and not everyone who finds the document new, or the text goes in twice. A Rust program can use the crate as a library and give a start text in `Config::seed`.
 
-**The document on your server.** `GET /api/docs/<id>` answers with `{ version, hash, text, snapshot, epoch, peers }`, for an export or a search index. There is no call to change or delete one. In `--data`, `<id>.jsonl` is the document with its whole history, and `<id>.checkpoint.json`, which a longer one gets, only makes opening it faster.
+**The document on your server.** `GET /api/docs/<id>` answers with `{ version, hash, text, snapshot, epoch, peers }`, for an export or a search index, and with 404 for an id nobody has joined. `text` has nothing between one block and the next, so take words from `snapshot`. There is no call to change or delete one. In `--data`, `<id>.jsonl` is the document with its whole history, and `<id>.checkpoint.json`, which a longer one gets, only makes opening it faster.
 
-**Offline.** The user goes on typing. The transport tries again after a quarter of a second, then ever longer up to five, gets what it missed and sends what waited. Unsent edits are in the page's memory only, so closing the page loses them; `guardUnload` has the browser ask first. `status` is `connecting`, `online`, `offline` (after `setOffline(true)`) or `closed`.
+**Offline.** The user goes on typing. The transport tries again after about a quarter of a second, then ever longer up to about five, gets what it missed and sends what waited. Unsent edits are in the page's memory only, so closing the page loses them; `guardUnload` has the browser ask first. `status` is `connecting`, `online`, `offline` (after `setOffline(true)`) or `closed`.
 
-**When the server refuses.** It refuses an edit that does not fit the document or is over a [limit](#limits). It also cannot go on with a page when it lost the history, for instance after a restart without `--data`. In both cases the transport loads the server's document and sends a `reset` event with `snapshot` (what the user had), `lostChanges` (how many edits had not arrived), `lostComments` and `reason`. `KeptCopies` offers that copy to restore or download. Its words are English and not among the phrases; write your own bar if you need others.
+**When the server refuses.** It refuses an edit that does not fit the document or is over a [limit](#limits). It also cannot go on with a page when it lost the history, for instance after a restart without `--data`. In both cases the transport loads the server's document and sends a `reset` event with `snapshot` (what the user had, or null when that is what the server has, or on the first join), `lostChanges` (how many edits had not arrived), `lostComments` and `reason`. `KeptCopies` offers that copy to restore or download. Its words are English and not among the phrases; write your own bar if you need others.
 
 When you are done with the page, call `ed.destroy()`, `carets.destroy()` and `transport.close()`.
 
@@ -368,7 +376,7 @@ When you are done with the page, call `ed.destroy()`, `carets.destroy()` and `tr
 
 The server has no accounts. Whoever can reach it and knows a document's id can read it, write it and see its comments. Nothing checks that a person is who `author` and `name` say.
 
-- It listens on `127.0.0.1` unless `--host` says otherwise, and speaks plain HTTP. Put a proxy in front of it that does TLS and checks your session on `/ws` and on `/api/docs/`.
+- It listens on `127.0.0.1` unless `--host` gives another address, in numbers and not as a name, and speaks plain HTTP. Put a proxy in front of it that does TLS and checks your session on `/ws` and on `/api/docs/`.
 - The address of the socket does not say which document it is for. The id, the author and the name are in the first message, `{"type":"join","doc":...,"author":...}`. A proxy that only looks at the request can let people in or keep them out, but not per document. For that it has to read the first message, or you run one server for each group that may see the same documents.
 - It cannot give somebody read access alone. `readOnly` in the page is no protection.
 - A browser's socket is taken only from a page the server served itself, or from an origin named with `--allow-origin https://docs.example`. If your proxy changes the `Host` header, name the public origin there. This stops other sites in the visitor's browser and nothing else: programs that are no browsers send no origin and are let in, and `/api/docs/` does not look at it.
@@ -386,7 +394,7 @@ ed.view.setMode('edit');
 ed.ui.suggestions?.acceptAll(); // or rejectAll(), accept(id), reject(id), next(), previous()
 ```
 
-Merging cells, column widths and `view.applyUntracked` are applied at once also while suggesting. The first two send a `tpw-unmarked-change` event to the text's element.
+Merging and splitting cells, column widths and `view.applyUntracked` are applied at once also while suggesting. All but the last send a `tpw-unmarked-change` event to the text's element.
 
 ## Notes, breaks and paper
 
@@ -417,7 +425,7 @@ The editor shows no pages. The page setup shows on paper, in print and in Word f
 
 ## Version history
 
-You keep the versions. A store is an object with four functions, each of which may be slow or fail:
+You keep the versions. A store is an object with four functions, each of which may be slow or fail. One that has not answered after a minute counts as failed.
 
 ```js
 const call = async (path, method = 'GET', body = undefined) => {
@@ -443,9 +451,9 @@ ed.ui.versions.open();
 
 Keep every field that `save` gets: `time`, `name`, `kind`, `people`, `hash` and `content`. `content` is text with the whole document and its comment threads, so any version can be deleted without harm to the others.
 
-The editor makes a version when it opens a document that has text, after a minute without an edit, about every ten minutes of steady typing, and before another document or an earlier version takes the place of the text. One that is the same as the newest is not saved again. In a session whoever edited last makes it. `times: { pause, stretch }` changes the two times.
+The editor makes a version when it opens a document that has text, after a minute without an edit, about every ten minutes of steady typing, before another document or an earlier version takes the place of the text, and when `destroy()` finds edits that are in no version yet. One that is the same as the newest is not saved again. In a session whoever edited last makes it. `times: { pause, stretch }` changes the two times, in milliseconds.
 
-The panel compares versions and goes back to one, which is an edit that undo reverts. When you open another document in the same editor, call `ed.ui.versions.setStore(store)` with the store of that one.
+The panel compares versions and goes back to one, which is an edit that undo reverts. To open a document with a history of its own, destroy the editor and make a new one with the other store. `ed.ui.versions.setStore(store)` changes the store in place, but together with `setJSON` it saves one version of the one document among those of the other, whichever you call first.
 
 ## Images
 
@@ -519,7 +527,7 @@ script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blo
 
 `'wasm-unsafe-eval'` is for the compiled core, `data:` and `blob:` for pasted and uploaded pictures, and `connect-src` for your own server. [web/e2e/test_csp.py](../web/e2e/test_csp.py) holds it to this. Your own scripts and styles then have to be files too, unlike in the examples here.
 
-A pattern typed into the find bar that could take very long (`(a+)+$`) is tried in a worker first (`web/src/dom/find-worker.js`, loaded from beside `find-trial.js`) and given up after 5 seconds. Where a page allows no worker, the pattern runs on the page as it is. Replace all runs a pattern on the page without the trial.
+A pattern typed into the find bar that could take very long, one that repeats or chooses inside a repeat such as `(a+)+$`, is tried in a worker first (`web/src/dom/find-worker.js`, loaded from beside `find-trial.js`) and given up after 5 seconds. Where a page allows no worker, the pattern runs on the page as it is. Replace all runs a pattern on the page without the trial.
 
 ## Several editors, and taking one away
 
@@ -540,10 +548,8 @@ The browser tests run in Chrome and in Firefox on a Mac, with a touch screen onl
 
 ## Limits
 
-- HTML drops the `x-` attributes of table rows.
-- Find searches the source text of a formula or picture, not what it shows. A pattern that repeats or chooses inside a repeat is searched a moment later than others, since it is tried in a worker first.
+- Find searches the source text of a formula or picture, not what it shows.
 - A comment has at most 4,000 characters, and the same words, picture or formula at most eight comments. Whoever makes a ninth is told so, and what they wrote waits for other words.
-- A header, a footer or a page number shows only on paper.
 - The server takes at most 256 MB in one submit, with ten minutes to arrive while others wait for it, and 64 MB in one edit. A document keeps at most 32 MB of comment operations. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).
 
 ### Word files
@@ -594,7 +600,7 @@ Mod is Cmd on a Mac and Ctrl elsewhere, and Alt is Option on a Mac.
 | Mod+Alt+F | Footnote, or back to its reference |
 | Alt+Enter | Open the link, go to the note or back, or into the links of a selected table of contents |
 | Mod+F | Find |
-| Mod+H, Mod+Shift+H | Find and replace |
+| Mod+H, Mod+Shift+H | Find and replace. macOS itself takes Cmd+H, so use the second there |
 | Mod+G, F3, with Shift for the one before | Next hit, while the find bar is open |
 | Alt+C, Alt+W, Alt+R in the find bar, except on a Mac | Match case, whole words, pattern |
 | Mod+Alt+M | Comment on the selection |
