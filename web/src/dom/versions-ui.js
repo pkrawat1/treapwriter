@@ -103,6 +103,7 @@ export class Versions {
     this.comparing = 'none'; // or 'before' or 'now', what a version is compared with
     this.changes = null; // what is different, while that is marked
     this._asked = 0;
+    this._unopened = null; // why the version asked for last cannot be shown
     this._compared = 0;
     this._edits = 0; // counts the changes of the document, whoever makes them
     this._rows = ROWS;
@@ -323,6 +324,7 @@ export class Versions {
     if (!this.isOpen) return;
     const inside = this.el.contains(activeBy(this.el));
     this.isOpen = false;
+    this._unopened = null;
     clearInterval(this._again);
     if (this.form.parentNode === this.el) this._closeForm(false);
     this.el.hidden = true;
@@ -356,7 +358,7 @@ export class Versions {
     this.withSelect.value = this.comparing;
     this.steps.hidden = !this.changes?.length;
     const { failed, list } = this.keeper;
-    const lost = { list: 'versions.noList', save: 'versions.noSave' }[failed];
+    const lost = failed === 'list' ? 'versions.noList' : this._unopened ?? (failed === 'save' ? 'versions.noSave' : null);
     this.failedEl.textContent = lost ? t(lost) : '';
     this.failedEl.hidden = !lost;
     this.retryBtn.hidden = failed !== 'list';
@@ -557,6 +559,8 @@ export class Versions {
     const asked = ++this._asked;
     const { view } = this;
     if (!view) return false;
+    this._unopened = null;
+    this._sync();
     if (typeof version !== 'object') version = (this.keeper.list ?? await this.keeper.refresh())?.find((v) => v.id === version);
     const stale = () => asked !== this._asked || view !== this.view || view._destroyed;
     if (!version || stale()) return false;
@@ -595,8 +599,8 @@ export class Versions {
   _cannot(err) {
     console.warn('wordgard: versions:', err);
     const why = err instanceof VersionError ? { newer: 'versions.newer', damaged: 'versions.damaged' }[err.why] : 'versions.noLoad';
-    this.failedEl.textContent = t(why);
-    this.failedEl.hidden = false;
+    this._unopened = why;
+    this._sync();
     this.say(t(why));
   }
 
@@ -875,6 +879,7 @@ export class Versions {
 
   _takeDown() {
     this._asked++;
+    this._unopened = null;
     if (!this.shown) return false;
     if (this.form.parentNode === this.bar) this._closeForm(false);
     this._comparison?.cancel();
