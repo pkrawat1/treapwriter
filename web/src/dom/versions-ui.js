@@ -134,6 +134,7 @@ export class Versions {
       addHook(view, 'onChange', (ev) => {
         this._edits++;
         if (!ev?.remote) this.keeper.changed(view.authorId(), true);
+        else this._givenUp();
       }),
       addHook(view, 'applyRemote', (batch, own) => {
         this._edits++;
@@ -797,6 +798,13 @@ export class Versions {
       this._restoring = false;
       this.restoreBtn.disabled = false;
     }
+  }
+
+  // A peer went back to the same version at the same moment and was first, so
+  // what was said of undo no longer holds here.
+  _givenUp() {
+    const by = this.view.editor.takeGivenUp();
+    if (by.length) this.say(t('versions.restoredBy', this._nameOf(by.at(-1)) || t('suggest.someone')));
   }
 
   // Whether a block of a snapshot is drawn as one thing.

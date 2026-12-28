@@ -180,6 +180,8 @@ pub struct Editor {
     history: History,
     /// See [`Editor::take_unanswered`].
     unanswered: Vec<Answer>,
+    /// See [`Editor::take_given_up`].
+    given_up: Vec<AuthorId>,
     collab: CollabClient,
     /// What [`Editor::collab_base`] is, once a peer's batch asked for it with
     /// steps of ours waiting. The batches of a peer who types come one for each
@@ -660,6 +662,7 @@ impl Editor {
             page_edits: Vec::new(),
             chose: 0,
             unanswered: Vec::new(),
+            given_up: Vec::new(),
             collab: CollabClient::new(),
             base: None,
             log: VecDeque::new(),
@@ -754,6 +757,7 @@ impl Editor {
         }
         self.history.clear();
         self.unanswered.clear();
+        self.given_up.clear();
         self.typing = None;
     }
 
@@ -5189,6 +5193,7 @@ impl Editor {
         let mapped = self.try_collab_receive(batch, true, positions)?;
         self.past.give_up(from..to, |id| self.collab.number_sent(id), Peer { author, knew });
         self.history.give_up(id);
+        self.given_up.push(author);
         self.forget_page_edits(id);
         self.history_rebased = true;
         if rest.is_empty() {
@@ -5289,6 +5294,13 @@ impl Editor {
             suggestion: suggestion.to_string(),
             accept,
         });
+    }
+
+    /// The authors of the batches that since the last call began with what an
+    /// edit meant once did here (see [`Editor::note_once`]). Each such edit is
+    /// its peer's to undo now, which a host that said otherwise takes back.
+    pub fn take_given_up(&mut self) -> Vec<AuthorId> {
+        std::mem::take(&mut self.given_up)
     }
 
     /// The answers taken back since the last call only because they shared a

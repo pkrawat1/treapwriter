@@ -163,6 +163,7 @@ for (const { name, TpwEditor } of backends) {
         assert.ok(send(people[0]));
         assert.equal(send(people[1]), false, 'both were on their way');
         for (let i = 0; i < 3; i++) people.forEach((ed) => (hear(ed), send(ed)));
+        assert.deepEqual(people.map((ed) => ed.takeGivenUp().length), [0, 1, 0], `${said}: the second hears that it is the first one's`);
         const want = then.filter((b) => b.kind < TABLE).map((b) => b.runs[0].text);
         if (typing) want[0] = 'st<typed>ays';
         for (const ed of people) assert.deepEqual(ed.blocks(0, ed.blockCount()).filter((b) => b.kind < TABLE).map((b) => b.text), want, said);

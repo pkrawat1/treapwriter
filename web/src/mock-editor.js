@@ -2151,6 +2151,10 @@ export class TpwEditor {
   // here what both put in is there twice.
   noteOnce() {}
 
+  takeGivenUp() {
+    return [];
+  }
+
   takeUnanswered() {
     return [];
   }

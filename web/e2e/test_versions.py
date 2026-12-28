@@ -394,6 +394,10 @@ def two_who_go_back_at_the_same_moment_have_it_once(ed):
     after = texts(p, 'alice')
     eq([line.replace('Carol: ', '').replace('Bob, after it: ', '') for line in after], start, 'the version is there once')
     assert sum('Carol: ' in line for line in after) == 1 and sum('Bob, after it: ' in line for line in after) == 1, after
+    # The second is told whose it is, as undo there does not take it back.
+    said = "(who) => document.querySelector(`[data-client=${who}] .tpw-versions-status`).textContent"
+    eq(p.evaluate(said, 'alice'), 'The document is this version again. Undo takes that back.')
+    eq(p.evaluate(said, 'bob'), 'Alice went back to this version at the same moment. It is theirs to undo.')
     # It is one step, of the one whose it became. The other has the typing to undo.
     place(p, 'bob', 'Each ', 0)
     while p.evaluate("tpwc.clients.get('bob').view.editor.canUndo()"):

@@ -133,6 +133,10 @@ fn the_same_twice_at_one_moment_is_there_once() {
         "nothing of it is left to send"
     );
     assert!(!room.people[1].can_undo() && !room.people[1].can_redo());
+    // The second hears whose it is, once.
+    assert_eq!(room.people[1].take_given_up().len(), 1);
+    assert!(room.people[1].take_given_up().is_empty());
+    assert!(room.people[0].take_given_up().is_empty());
     assert_eq!(room.settle(), "one 2 three!");
     assert_eq!(room.bold(), [true; 3]);
     // It is the first one's to take back.
@@ -209,6 +213,7 @@ fn something_else_at_the_same_moment_is_not_given_up() {
     assert!(room.send(0));
     assert_eq!(room.settle(), "!one 22 three!");
     assert!(room.people[1].can_undo());
+    assert!(room.people[1].take_given_up().is_empty());
 }
 
 #[test]

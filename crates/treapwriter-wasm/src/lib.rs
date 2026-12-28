@@ -685,6 +685,15 @@ impl TpwEditor {
         self.inner.note_once();
     }
 
+    /// The authors of the peers whose batch, since the last call, took the
+    /// place of an edit that was meant once (see `noteOnce`): the edit is
+    /// theirs to undo.
+    #[wasm_bindgen(js_name = takeGivenUp)]
+    pub fn take_given_up(&mut self) -> Vec<u32> {
+        let by = self.inner.take_given_up().into_iter();
+        by.map(u32::from).collect()
+    }
+
     /// The answers taken back since the last call that no peer had given:
     /// they shared an undo group with one that had to go. Give them again.
     #[wasm_bindgen(js_name = takeUnanswered, unchecked_return_type = "Answer[]")]

@@ -528,6 +528,7 @@ export const PHRASES = {
   'versions.all': 'All versions',
   'versions.restore': 'Go back to this version',
   'versions.restored': 'The document is this version again. Undo takes that back.',
+  'versions.restoredBy': '{0} went back to this version at the same moment. It is theirs to undo.',
   'versions.already': 'The document is the same as this version',
   'versions.noSuggestion': 'Going back to a version cannot be suggested. Switch to editing first.',
   'versions.noRestore': 'Going back did not work. Try again.',
