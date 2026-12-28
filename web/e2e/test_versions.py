@@ -147,11 +147,11 @@ def a_failing_store_is_told_of(ed):
     })()""")
     failed = '.wg-versions > .wg-versions-failed'
     ed.page.wait_for_function("document.querySelector('.wg-versions-failed').textContent.includes('could not be read')")
-    ed.js('window.down = false')
-    ed.page.click('.wg-versions-retry')
+    # In one go, as the save of the document as it was opened reads the list too.
+    ed.js("window.down = false; document.querySelector('.wg-versions-retry').click()")
     ed.page.wait_for_function(f'{ITEMS}.length === 4')
-    # On a slow run the save of the document as it was opened has failed by now.
-    eq('could not be read' in ed.page.locator(failed).text_content(), False)
+    # That save can have failed by now.
+    eq('could not be read' in ed.page.locator(failed).inner_text(), False)
     before = ed.texts()
     for name, why in [('v1', 'damaged'), ('v2', 'newer release'), ('v3', 'could not be read')]:
         ed.page.locator('.wg-versions-item', has_text=name).click()
@@ -162,6 +162,29 @@ def a_failing_store_is_told_of(ed):
     ed.press('Enter')
     ed.page.wait_for_function("document.querySelector('.wg-versions-form [role=alert]').textContent")
     eq(ed.js("document.querySelector('.wg-versions-form input').value"), 'Mine')
+
+
+@test
+def why_a_version_does_not_open_stays_to_be_read(ed):
+    ed.open('versionPause=600000')
+    ed.js("""(() => {
+      wg.ed.ui.versions.setStore({
+        list: async () => [{ id: 1, time: 1000, name: 'v1' }],
+        load: async () => '{',
+        save: async () => { throw new Error('full'); },
+        rename: async () => {},
+      });
+      wg.ed.ui.versions.open();
+    })()""")
+    says = "document.querySelector('.wg-versions > .wg-versions-failed').textContent"
+    ed.page.wait_for_function(f'{ITEMS}.length === 2')
+    ed.page.locator('.wg-versions-item', has_text='v1').click()
+    ed.page.wait_for_function(f"{says}.includes('damaged')")
+    ed.js("wg.ed.ui.versions.keeper.keep().catch(() => {})")
+    ed.page.wait_for_function("wg.ed.ui.versions.keeper.failed === 'save'")
+    eq('damaged' in ed.js(says), True)
+    ed.js("wg.ed.ui.versions.close(); wg.ed.ui.versions.open()")
+    eq('could not be saved' in ed.js(says), True)
 
 
 @test
