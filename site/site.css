@@ -675,6 +675,11 @@ input:is([type='range'], [type='checkbox']) {
   color: var(--muted);
 }
 
+/* The page setup of an editor is put after this and so takes its place. */
+@page {
+  margin: 2cm;
+}
+
 @media print {
   :root {
     color-scheme: light;
@@ -706,14 +711,6 @@ input:is([type='range'], [type='checkbox']) {
     min-height: 0;
   }
 
-  .front {
-    page: site;
-  }
-
-  .front.own-paper {
-    page: auto;
-  }
-
   .front:has(.printed) {
     padding: 0;
   }
@@ -730,36 +727,5 @@ input:is([type='range'], [type='checkbox']) {
 
   .front .printed .tpw-editor {
     border: 0;
-  }
-}
-
-/* A document's page setup has rules for every page, in a sheet that Chrome
-   puts above this one whatever the names. */
-@page site {
-  size: auto !important;
-  margin: 2cm !important;
-
-  @top-left {
-    content: none !important;
-  }
-
-  @top-center {
-    content: none !important;
-  }
-
-  @top-right {
-    content: none !important;
-  }
-
-  @bottom-left {
-    content: none !important;
-  }
-
-  @bottom-center {
-    content: none !important;
-  }
-
-  @bottom-right {
-    content: none !important;
   }
 }

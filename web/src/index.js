@@ -216,7 +216,10 @@ export async function createEditor({
     // After the comments, to have them still when the view goes.
     ui.versions?.attach(view);
     if (bar?.wire) bar.wire(view, ui);
-    if (print) keep(new PrintPrep(() => ui.versions?.shown ?? view, { notify: notify ?? ((message) => toast.show(message, 20000)) }));
+    if (print) keep(new PrintPrep(() => ui.versions?.shown ?? view, {
+      notify: notify ?? ((message) => toast.show(message, 20000)),
+      parts: () => (bar?.host ? [box, bar.host] : [box]),
+    }));
 
     const refresh = () => {
       ui.toolbar?.update();

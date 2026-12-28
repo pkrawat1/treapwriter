@@ -419,7 +419,7 @@ getPageSetup(ed.view).paper; // 'A4'
 openPageSetup(ed.view); // the dialog
 ```
 
-The editor shows no pages. The page setup shows on paper, in print and in Word files. Until a document has one, the paper and margins are your page's own. While the browser prints, the elements around the editor lose their height, clipping, transforms and fixed position, and nothing else of your page changes. Firefox does not print headers and footers. Above 50,000 blocks a notice says that only the part on screen is printed.
+The editor shows no pages. The page setup shows on paper, in print and in Word files. Until a document has one, the paper and margins are your page's own. A browser has one paper for all it prints, so of several editors on a page the one whose File menu was used, that has the focus or that alone shows gives its page setup. If none does, as when your page is printed with the focus elsewhere, the paper stays your page's own. While the browser prints, the elements around the editor lose their height, clipping, transforms and fixed position, and nothing else of your page changes. Firefox does not print headers and footers. Above 50,000 blocks a notice says that only the part on screen is printed.
 
 `copyFormat`, `applyFormat` and `changeCase` do what the toolbar's other buttons do, and `typeText` types as the keyboard does.
 

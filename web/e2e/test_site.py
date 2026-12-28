@@ -405,6 +405,7 @@ def from_inside_an_example_only_that_is_printed(ed):
         whole = paper(None)
         assert 'The full editor' in whole[0] and any('Minutes, 4 March' in p for p in whole), whole
         eq(sum(title in p for p in whole), 1, 'its header is not on the other pages')
+        eq({tuple(round(n) for n in size) for size in pdf.page_sizes(ed.page.pdf(prefer_css_page_size=True, format='Letter'))}, {(216, 279)}, 'nor its paper')
 
 
 run()

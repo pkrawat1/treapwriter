@@ -1,8 +1,6 @@
 import './copy.js';
-import { setupOf } from '../web/src/page-setup.js';
 
 const running = new Map(); // section -> a promise of its example
-const editors = new Map(); // stage -> the document's editor, where one can have a page setup
 
 // One after the other, so that starting afresh twice leaves one editor.
 async function run(section) {
@@ -12,14 +10,11 @@ async function run(section) {
     const stage = section.querySelector('.stage');
     const here = document.createElement('div');
     here.className = 'here';
-    editors.delete(stage);
     stage.setAttribute('aria-busy', 'true');
     stage.replaceChildren(here);
     try {
       const { start } = await import(`./examples/${stage.dataset.example}.js`);
-      const example = await start(here);
-      if (example.editor) editors.set(stage, example.editor);
-      return example;
+      return await start(here);
     } catch (err) {
       console.error(err);
       here.remove();
@@ -61,12 +56,10 @@ addEventListener('keydown', (e) => {
   if (!e.target.closest?.('.stage') && (e.metaKey || e.ctrlKey)) e.stopImmediatePropagation();
 }, { capture: true });
 
-// Every editor gets itself ready for paper, and the page setup of one holds
-// for all that is printed. So from inside an example only that is printed, and
-// on paper of the page's own (site.css) unless its document has a setup.
+// From inside an example only that is printed. The editor with the focus gives
+// its page setup, if its document has one, and else the paper is the page's own
+// (site.css).
 addEventListener('beforeprint', () => {
-  const main = document.getElementById('main');
   const stage = document.activeElement?.closest('.stage');
   for (const s of document.querySelectorAll('.stage')) s.classList.toggle('printed', s === stage);
-  main.classList.toggle('own-paper', editors.has(stage) && !!setupOf(editors.get(stage)));
 });

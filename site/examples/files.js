@@ -31,7 +31,6 @@ export async function start(here) {
   const files = attachExport(() => ed.view, button, input);
 
   return {
-    editor: ed.editor,
     destroy() {
       files.destroy();
       ed.destroy();

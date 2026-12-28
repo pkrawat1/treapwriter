@@ -445,7 +445,7 @@ function setupHub({ TpwEditor, TpwServer, clients, api }) {
       },
     });
     clients.set(id, client);
-    new PrintPrep(() => client.versions.shown ?? client.view);
+    new PrintPrep(() => client.versions.shown ?? client.view, { parts: () => [client.ui.section] });
   }
 
   api.start = async () => {
@@ -573,7 +573,7 @@ function setupWs({ TpwEditor, clients, api }) {
       api.status?.();
     };
     clients.set(id, client);
-    new PrintPrep(() => client.versions.shown ?? client.view);
+    new PrintPrep(() => client.versions.shown ?? client.view, { parts: () => [client.ui.section] });
   }
 
   guardUnload(() => [...clients.values()].some((c) => c.view?.uploading > 0 || c.transport.hasUnsent() || c.copies.hasUnsaved()));

@@ -13,7 +13,7 @@ import { FileError } from './docx-import.js';
 import { isImported } from '../colors.js';
 import { fileAuthorName } from '../dom/file-authors.js';
 import { wordPages } from './docx-setup.js';
-import { dateNow, PrintPrep, rulesFor } from './print.js';
+import { dateNow, printFrom, PrintPrep, rulesFor } from './print.js';
 import { setupOf } from '../page-setup.js';
 import { versionsOf } from '../dom/versions-ui.js';
 import { openPageSetup } from '../dom/page-setup-ui.js';
@@ -191,7 +191,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
       if (said.length) notify(said.join(' '), 12000);
       return true;
     },
-    print: () => window.print(),
+    print: () => printFrom(view()),
   };
 
   const abort = new AbortController();
@@ -231,7 +231,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     if (file) api.importFile(file, { replace: replaceNext }).catch(failed);
   }, { signal });
 
-  const printPrep = new PrintPrep(view, { notify: (message) => notify(message, 20000) });
+  const printPrep = new PrintPrep(view, { notify: (message) => notify(message, 20000), parts: () => [button] });
   api.printPrep = printPrep;
   api.destroy = () => {
     abort.abort();

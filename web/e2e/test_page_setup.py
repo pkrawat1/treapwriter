@@ -221,6 +221,82 @@ def a_document_without_one_prints_as_ever(ed):
     eq(printed(ed)[0][0], [100, 120])
 
 
+TWO = """async (backend) => {
+  document.body.insertAdjacentHTML('afterbegin', '<button id="mine">Of the page</button><div id="bar"></div>');
+  const make = (parent, doc, options) => treapwriter.createEditor({ parent: document.getElementById(parent), backend, doc, ...options });
+  window.one = await make('host', '<p>of the first</p>', { toolbar: document.getElementById('bar') });
+  window.two = await make('second', '<p>of the second</p>', { print: false });
+  const button = document.body.appendChild(document.createElement('button'));
+  const input = document.body.appendChild(document.createElement('input'));
+  button.id = 'file';
+  input.type = 'file';
+  window.files = treapwriter.attachExport(() => two.view, button, input);
+}"""
+
+
+def two(ed):
+    embed(ed, '<p>gone</p>')
+    ed.js('ed.destroy()')
+    ed.js(TWO, ed.backend)
+    set_up(ed, {'paper': 'A5', 'footer': {'left': 'Foot of one'}}, 'one.view')
+    set_up(ed, {'paper': 'A4', 'landscape': True, 'header': {'left': 'Head of two'}}, 'two.view')
+
+
+ONES, TWOS = [148, 210], [297, 210]
+
+
+def is_on(ed, size, line, why):
+    """That all is printed on `size`, with `line` and no other editor's."""
+    sizes, pages = printed(ed)
+    eq({tuple(s) for s in sizes}, {tuple(size)}, why)
+    text = ' '.join(pages)
+    assert 'of the first' in text and 'of the second' in text, text
+    if not FIREFOX:
+        eq([x for x in ('Foot of one', 'Head of two') if x in text], [line] if line else [], why)
+
+
+@test(backends=['wasm'])
+def of_several_editors_the_one_with_the_focus_has_its_paper(ed):
+    two(ed)
+    ed.js('one.focus()')
+    is_on(ed, ONES, 'Foot of one', 'the first')
+    ed.js('two.focus()')
+    is_on(ed, TWOS, 'Head of two', 'the second')
+    ed.js("document.querySelector('#bar [data-cmd=style]').focus()")
+    is_on(ed, ONES, 'Foot of one', 'its toolbar is somewhere else')
+    ed.js("document.getElementById('file').focus()")
+    is_on(ed, TWOS, 'Head of two', 'the button of its File menu')
+
+
+@test(backends=['wasm'])
+def the_page_around_several_editors_is_on_its_own_paper(ed):
+    two(ed)
+    ed.page.add_style_tag(content='@page { size: 100mm 120mm }')
+    for focus in ("document.activeElement.blur()", "document.getElementById('mine').focus()"):
+        ed.js(focus)
+        is_on(ed, [100, 120], None, focus)
+    # A second one that nobody sees is not on paper either.
+    ed.js("(document.getElementById('second').hidden = true, document.getElementById('second').style.display = 'none')")
+    eq(printed(ed)[0][0], ONES, 'one shows')
+    ed.js("document.getElementById('second').style.display = ''")
+    ed.js('two.destroy()')
+    eq(printed(ed)[0][0], ONES, 'one is left')
+
+
+@test(backends=['wasm'])
+def printing_from_a_file_menu_is_for_its_editor(ed):
+    two(ed)
+    ed.js('window.print = () => {}')
+    ed.js('one.focus()')
+    ed.js('files.print()')
+    is_on(ed, TWOS, 'Head of two', 'asked')
+    is_on(ed, ONES, 'Foot of one', 'the next time the focus says')
+    # The browser never got to it, and then the user prints something else.
+    ed.js('files.print()')
+    ed.press('Shift')
+    is_on(ed, ONES, 'Foot of one', 'given up')
+
+
 EVIL = '"}</style><img src=x onerror="window.hit=1"><script>window.hit=1</script>\\'
 
 

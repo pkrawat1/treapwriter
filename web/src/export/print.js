@@ -7,6 +7,7 @@
 import { hasLines, pageCss, setupOf } from '../page-setup.js';
 import { printsHeaders } from '../dom/page-setup-ui.js';
 import { pageLocale, t } from '../dom/phrases.js';
+import { activeBy, holds } from '../dom/tree.js';
 import { documentIR } from './doc-io.js';
 import { titleOf } from './html.js';
 import { Style } from '../dom/style.js';
@@ -60,10 +61,51 @@ export function rulesFor(setup, ir, name) {
   return pageCss(setup, { name, title: asks ? titleOf(ir()) : '', date: dateNow() });
 }
 
+const preps = new Set();
+let asked = null;
+
+// Prints on the paper of `view`, wherever the focus is.
+export function printFrom(view) {
+  asked = view;
+  // The browser may put the print off, as it does while the page loads, or
+  // never get to it. Whatever the user does next is not about it any more.
+  const over = new AbortController();
+  for (const type of ['keydown', 'pointerdown']) {
+    window.addEventListener(type, () => {
+      asked = null;
+      over.abort();
+    }, { capture: true, signal: over.signal });
+  }
+  window.print();
+}
+
+// A page setup holds for all that is printed, so only one can have a say.
+// Of several editors it is the one that was asked to print, that has the focus
+// or that alone shows, and else none, for then the page itself is printed.
+function whosePaper() {
+  const parts = new Map();
+  for (const prep of preps) {
+    const view = prep.getView();
+    if (view && !view._destroyed) parts.set(view, [...(parts.get(view) ?? []), ...prep.parts()]);
+  }
+  const views = [...parts.keys()];
+  if (views.length < 2) return views[0] ?? null;
+  if (parts.has(asked)) return asked;
+  const focused = views.find((view) => {
+    const near = [view.root, view.root.closest('.tpw-editor'), ...parts.get(view)].filter(Boolean);
+    return near.some((el) => holds(el, activeBy(el)));
+  });
+  if (focused) return focused;
+  const shown = views.filter((view) => view.root.getClientRects().length);
+  return shown.length === 1 ? shown[0] : null;
+}
+
 export class PrintPrep {
-  // `notify(message)` tells the user what the browser leaves out.
-  constructor(getView, { maxBlocks = PRINT_MAX_BLOCKS, notify = null } = {}) {
+  // `notify(message)` tells the user what the browser leaves out. `parts()`
+  // are the elements of the editor that are not around its text.
+  constructor(getView, { maxBlocks = PRINT_MAX_BLOCKS, notify = null, parts = () => [] } = {}) {
     this.getView = getView;
+    this.parts = parts;
     this.notify = notify;
     this.maxBlocks = maxBlocks;
     this.saved = null;
@@ -80,6 +122,7 @@ export class PrintPrep {
       };
       look();
     };
+    preps.add(this);
     window.addEventListener('beforeprint', this.onBefore);
     window.addEventListener('afterprint', this.onAfter);
     // A browser that has those events must not be heard here: between
@@ -103,7 +146,7 @@ export class PrintPrep {
     if (!view || view._destroyed || busy.has(view)) return;
     busy.add(view);
     this.saved = { view, virtualizeAbove: view.virtualizeAbove, notice: null, undo: freeFromBoxes(view.root) };
-    this._setUp(view);
+    if (view === whosePaper()) this._setUp(view);
     const count = view.editor.blockCount();
     if (view._heights && count > this.maxBlocks) {
       const el = document.createElement('div');
@@ -136,6 +179,7 @@ export class PrintPrep {
     const s = this.saved;
     if (!s) return;
     this.saved = null;
+    asked = null;
     busy.delete(s.view);
     s.unmark?.();
     s.undo();
@@ -147,6 +191,7 @@ export class PrintPrep {
   }
 
   destroy() {
+    preps.delete(this);
     window.removeEventListener('beforeprint', this.onBefore);
     window.removeEventListener('afterprint', this.onAfter);
     this.mql?.removeEventListener?.('change', this.onMedia);
