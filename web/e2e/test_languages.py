@@ -337,6 +337,58 @@ def words_and_numbers_of_a_right_to_left_page_keep_their_order(ed):
 
 
 @test
+def labels_that_end_in_dots_end_in_them_in_a_right_to_left_page(ed):
+    """The phrases are English until the host sets others."""
+    ed.page.set_viewport_size({'width': 1400, 'height': 900})
+    ed.open('versionPause=600000')
+    ed.js("document.documentElement.dir = 'rtl'")
+    # The texts that end in dots which are not drawn after their first letter.
+    wrong = r"""() => {
+      const out = [];
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const end = n.data.trimEnd().length;
+        if (!/(\.\.\.|\u2026)$/.test(n.data.slice(0, end)) || !n.parentElement.getClientRects().length) continue;
+        const left = (k) => {
+          const r = document.createRange();
+          r.setStart(n, k);
+          r.setEnd(n, k + 1);
+          return r.getBoundingClientRect().left;
+        };
+        window.seenDots = (window.seenDots ?? 0) + 1;
+        if (left(end - 1) < left(0)) out.push(n.data);
+      }
+      return out;
+    }"""
+    seen = lambda: ed.js('window.seenDots ?? 0')
+    ed.page.click('[data-cmd=break]')
+    eq([ed.js(wrong), seen()], [[], 3], 'the menu of the toolbar')
+    ed.press('Escape')
+    ed.page.click('#file-btn')
+    eq([ed.js(wrong), seen()], [[], 8], 'the menu of files')
+    ed.press('Escape')
+    ed.caret(ed.texts()[1][:6], 0)
+    ed.type('1. ')
+    ed.page.click('.tpw-dom li', button='right')
+    eq([ed.js(wrong), seen()], [[], 9], 'the menu of a numbered list')
+    ed.press('Escape')
+    # What is only read while something is looked for.
+    ed.js("tpw.ed.ui.outline.open(); tpw.ed.ui.versions.open()")
+    ed.js("tpw.ed.ui.versions.save('One')")
+    ed.page.locator('.tpw-versions-item', has_text='One').click()
+    ed.page.wait_for_function('tpw.ed.ui.versions.shown')
+    ed.js("""async () => {
+      const { t } = await import('/src/dom/phrases.js');
+      for (const [selector, key] of [['.tpw-outline-empty', 'toc.reading'], ['.tpw-versions-note', 'versions.reading'], ['.tpw-version-change', 'versions.comparing']]) {
+        const el = document.querySelector(selector);
+        el.hidden = false;
+        el.textContent = t(key);
+      }
+    }""")
+    eq([ed.js(wrong), seen()], [[], 13], 'the name of a version, and what is being looked for')
+
+
+@test
 def a_comment_in_hebrew_ends_with_its_full_stop(ed):
     load(ed, '<p>some words here</p>')
     ed.select(ed.leaf('some')['start'], ed.leaf('some')['start'] + 4)

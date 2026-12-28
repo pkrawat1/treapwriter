@@ -129,6 +129,13 @@
   text-transform: none;
 }
 
+/* The words are English until a host sets others. In a page read from the
+   right each is still read from its own first letter, or the dots that end it
+   would come first. */
+:is(.tpw-tb-choice, .tpw-popup-menu button, .tpw-table-menu button, .tpw-overflow-menu button, .tpw-outline-empty) {
+  unicode-bidi: plaintext;
+}
+
 .tpw-toolbar {
   display: flex;
   flex-wrap: wrap;

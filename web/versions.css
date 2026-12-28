@@ -288,6 +288,11 @@
   color: var(--tpw-text-muted);
 }
 
+/* As the menus (see dom.css), whose words may end in dots as well. */
+:is(.tpw-versions-note, .tpw-version-change, .tpw-version-name) {
+  unicode-bidi: plaintext;
+}
+
 .tpw-versions-failed {
   color: var(--tpw-danger);
 }
