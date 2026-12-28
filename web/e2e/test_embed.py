@@ -734,6 +734,23 @@ def a_plugin_whose_init_throws_is_out_again(ed):
 
 
 @test
+def a_plugin_that_fails_to_hear_of_the_mode_does_not_stop_the_change(ed):
+    open_page(ed)
+    mount(ed, "doc: 'text'")
+    ed.js("""void (() => {
+      window.heard = [];
+      tpw.view.use({ name: 'broken', modeChanged() { throw new Error('mode'); }, readOnlyChanged() { throw new Error('lock'); } });
+      tpw.view.use({ modeChanged: (v, mode) => heard.push(mode), readOnlyChanged: (v, on) => heard.push(on) });
+      tpw.on('selectionChange', () => heard.push('selection'));
+    })()""")
+    ed.js("tpw.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('view')")
+    ed.js("tpw.setReadOnly(false)")
+    eq(ed.js('heard'), ['suggest', 'selection', True, 'view', 'selection', False, 'suggest', 'selection'])
+    eq(ed.js('tpw.view.mode'), 'suggest')
+
+
+@test
 def what_is_hidden_does_not_show_whatever_its_layout(ed):
     open_page(ed)
     mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")

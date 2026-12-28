@@ -71,7 +71,7 @@ ed.view.use({
 });
 ```
 
-An error in `decorate`, `destroy`, `uploadImage` or a paste or drop hook goes to the console and the others go on. An error anywhere else is yours to catch. If `init` throws for a plugin in `plugins`, `createEditor` fails and leaves nothing behind. If it throws in `view.use`, so does `use`, and the plugin is taken out again. Either way its `destroy` runs, so let that cope with an `init` that got halfway. If `modeChanged` or `readOnlyChanged` throws, the plugins after it are not told.
+An error in `decorate`, `destroy`, `uploadImage`, `modeChanged`, `readOnlyChanged` or a paste or drop hook goes to the console and the others go on. An error anywhere else is yours to catch. If `init` throws for a plugin in `plugins`, `createEditor` fails and leaves nothing behind. If it throws in `view.use`, so does `use`, and the plugin is taken out again. Either way its `destroy` runs, so let that cope with an `init` that got halfway.
 
 ## Change the document
 

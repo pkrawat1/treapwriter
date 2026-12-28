@@ -245,6 +245,17 @@ export class DomView {
     }
   }
 
+  // Of what has happened already, so one that throws stops nothing.
+  _tellPlugins(hook, value) {
+    for (const { plugin } of [...this._entries]) {
+      try {
+        plugin[hook]?.(this, value);
+      } catch (err) {
+        console.error(`Plugin ${plugin.name ?? ''}: ${hook} failed`, err);
+      }
+    }
+  }
+
   get readOnly() {
     return this._readOnly;
   }
@@ -289,8 +300,8 @@ export class DomView {
     this._applyReadOnly();
     if (lost) this._restoreSelection(true);
     this.keepingFocus(() => {
-      for (const { plugin } of [...this._entries]) plugin.readOnlyChanged?.(this, on);
-      for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, this.mode);
+      this._tellPlugins('readOnlyChanged', on);
+      this._tellPlugins('modeChanged', this.mode);
       this.onSelectionChange(this.getSelection());
     });
   }
@@ -334,7 +345,7 @@ export class DomView {
       this.setReadOnly(false);
       return;
     }
-    for (const { plugin } of [...this._entries]) plugin.modeChanged?.(this, mode);
+    this._tellPlugins('modeChanged', mode);
     this.onSelectionChange(this.getSelection());
   }
 
