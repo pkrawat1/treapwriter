@@ -229,6 +229,12 @@ impl CollabClient {
         (first, self.roles[..n].last().map_or(first, |r| r.ids.1))
     }
 
+    /// Whether the unconfirmed step at `at`, which has to be noted, mends what
+    /// others left.
+    pub(crate) fn mends(&self, at: usize) -> bool {
+        self.roles.get(at).is_some_and(|r| *r.role == Role::Repair)
+    }
+
     /// The first unconfirmed steps, as far as their own numbers are below
     /// `until`. All of them have to be noted.
     pub(crate) fn first_until(&self, until: u64) -> &[Step] {
