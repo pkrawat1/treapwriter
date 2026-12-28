@@ -324,9 +324,10 @@ TPW_SEED=7 node --test web/test/suggest.test.mjs
 wasm-pack build crates/treapwriter-wasm --target nodejs --release --out-dir pkg-release
 TPW_PKG=crates/treapwriter-wasm/pkg-release node scripts/perf-smoke.mjs
 TPW_PKG=crates/treapwriter-wasm/pkg-release node scripts/keystroke-bench.mjs
+TPW_PKG=crates/treapwriter-wasm/pkg-release node scripts/collab-bench.mjs
 ```
 
-Both use documents of about 10 million characters. In the browser, `view.stats` has `inputMs`, `lastRenderMs` and `rebuiltLeaves` of the last edit, and `test_perf.py` and `test_bigdoc.py` hold limits. Check the load of the machine before you believe a slow number.
+They use documents of about 10 million characters. In the browser, `view.stats` has `inputMs`, `lastRenderMs` and `rebuiltLeaves` of the last edit, and `test_perf.py` and `test_bigdoc.py` hold limits. Check the load of the machine before you believe a slow number.
 
 The usual cause of a slow key is work that grows with the document: `editor.text(0, len)`, `blocks()` over everything, or a structure index that is rebuilt instead of patched.
 

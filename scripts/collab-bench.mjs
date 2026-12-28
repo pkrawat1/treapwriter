@@ -1,7 +1,19 @@
+// Two clients on a document of about 10 million characters: milliseconds to
+// receive a peer's new paragraph with steps of one's own waiting, and to undo
+// and redo after that.
+//
+// Run:   TPW_PKG=<dir> node scripts/collab-bench.mjs
+// The default, pkg-node, is a debug build. docs/internals.md has the command
+// for a release one.
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { generate } from '../web/src/bigdoc.js';
+
 const require = createRequire(import.meta.url);
-const { TpwEditor, TpwServer } = require(process.env.TPW_PKG + '/treapwriter_wasm.js');
-const { generate } = await import(process.env.REPO + '/web/src/bigdoc.js');
+const pkgDir = process.env.TPW_PKG
+  ? path.resolve(process.env.TPW_PKG)
+  : new URL('../crates/treapwriter-wasm/pkg-node', import.meta.url).pathname;
+const { TpwEditor, TpwServer } = require(path.join(pkgDir, 'treapwriter_wasm.js'));
 const text = generate(10);
 const server = new TpwServer();
 const mk = () => { const e = new TpwEditor(); e.load(text, 0); return e; };
