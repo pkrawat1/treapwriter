@@ -436,7 +436,7 @@ input:is([type='range'], [type='checkbox']) {
 
 /* Too narrow for a column beside the code. */
 @media (max-width: 700px) {
-  .code > pre {
+  .code > pre:last-child {
     grid-column: 1 / -1;
     order: 3;
   }
