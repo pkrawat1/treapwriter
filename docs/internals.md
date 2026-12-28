@@ -331,6 +331,10 @@ They use documents of about 10 million characters. In the browser, `view.stats` 
 
 The usual cause of a slow key is work that grows with the document: `editor.text(0, len)`, `blocks()` over everything, or a structure index that is rebuilt instead of patched.
 
+## The website
+
+[scripts/build-site.mjs](../scripts/build-site.mjs) makes the website in `dist-site`: the examples of [site/](../site), and these guides, which it reads with the editor's own Markdown import. It copies only the files that a page loads, and stops at a link in a guide that leads nowhere. [scripts/publish-site.sh](../scripts/publish-site.sh) pushes the result to the branch `gh-pages`. Build `web/pkg` from the same commit first. [test_site.py](../web/e2e/test_site.py) opens every page and types in every example.
+
 ## Recipes
 
 **A command.** Write `(ctx, ...) => selection` in [commands.js](../web/src/dom/commands.js) or a neighbour, with edits through `ctx.editor`. Wrap several in `withUndoGroup` ([undo-group.js](../web/src/undo-group.js)) and decide what it does when `ctx.suggest` is set. Give it a method on `DomView` or an exported function in `index.js` and `index.d.ts`, a key in [formatting.js](../web/src/dom/formatting.js), a button in [toolbar.js](../web/src/dom/toolbar.js) and words in [phrases.js](../web/src/dom/phrases.js). If only one host needs it, it is a plugin and not a change here.

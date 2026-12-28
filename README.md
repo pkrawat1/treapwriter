@@ -66,8 +66,13 @@ crates/treapwriter-server     WebSocket authority for collaboration
 crates/treapwriter-pm-bridge  reads ProseMirror steps into the core
 web/                          the editor and its demo pages (no framework, no bundler)
 docs/                         the guides
+site/                         the website: live examples, and the guides as pages
 docs/superpowers/             old design specs (specs/) and plans (plans/), partly replaced since
 ```
+
+## Website
+
+`node scripts/build-site.mjs` builds it into `dist-site/`, and `python3 web/e2e/serve.py 8737 dist-site` shows it at http://localhost:8737/. `scripts/publish-site.sh` builds it from a clean working tree and pushes it to the branch `gh-pages`, which GitHub Pages serves.
 
 ## Tests
 
