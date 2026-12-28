@@ -4,12 +4,21 @@ For a developer who will change the engine. To embed the editor or write a plugi
 
 ## Set up
 
+The [README](../README.md#build--run) says what to install first.
+
 ```sh
 ./scripts/build-wasm.sh          # web/pkg for browsers, pkg-node for the node tests
 python3 web/e2e/serve.py 8737 web
 ```
 
 Neither package is in git, so build again after each change to Rust. `http://localhost:8737/dom.html` is one editor, `dom-collab.html` several on one document. On both pages `?backend=mock` runs without WebAssembly.
+
+`dom-collab.html` joins its editors in the page, without a server. To work on the server, let it serve the pages itself, as it takes no socket from another origin, and open the address below in two windows:
+
+```sh
+cargo run -p treapwriter-server
+# http://127.0.0.1:8738/dom-collab.html?clients=1&ws=ws://127.0.0.1:8738/ws
+```
 
 ## The map
 
@@ -54,12 +63,14 @@ beforeinput
 submit {version, steps}  ->  server: DocCore::submit  ->  log  ->  batch to everybody
 
 the sender:  collabReceive(batch, own = true)    its steps are confirmed
-a peer:      collabReceive(batch, own = false)   rebase, apply, map the caret
-             DomView.applyRemote                 redraw what changed
+a peer:      DomView.applyRemote
+               collabReceive(batch, own = false)   rebase, apply, map the caret
+             redraw what changed
 ```
 
 - The view never edits the DOM itself. It edits the core and draws what the core then says.
 - `apply_change` is the one door to the text: typing, undo, redo and peers' batches all go through it. Whatever has to follow the text belongs there.
+- A transport calls `collabReceive` on the editor it was given. Give it `routeRemote(editor, getView)` from [collab.js](../web/src/dom/collab.js) in place of the editor, or the view never hears of the batch.
 - A transport sends one submit at a time. What is typed meanwhile waits in `unconfirmed`, and the core joins long runs of single letters ([typed.rs](../crates/treapwriter-core/src/typed.rs)).
 - Undo joins keys typed within 500 ms (`UNDO_COALESCE_MS` in `dom-view.js`). The core's own default is not to join.
 
@@ -82,7 +93,7 @@ Beside the rope:
 
 [schema.rs](../crates/treapwriter-core/src/schema.rs) has the only rules on nesting: a row stands in a table and a cell in a row. Blocks nest at most 16 deep (`MAX_DEPTH`).
 
-An atom is a paragraph whose whole text is its source, such as `![alt](address)` for an image. The core has no notion of it. [atoms.js](../web/src/dom/atoms.js) draws the text as a picture, and [whole-atoms.js](../web/src/dom/whole-atoms.js) moves out what a peer types into it.
+An atom is a paragraph whose whole text is its source, such as `![alt](address)` for an image. The core knows one kind, the image (`is_image` in `change.rs`): when somebody deletes it, what a peer changes inside its source goes too. For every other atom it sees only text. [atoms.js](../web/src/dom/atoms.js) draws the text as a picture, and [whole-atoms.js](../web/src/dom/whole-atoms.js) moves out what a peer types into it.
 
 ## Steps
 
@@ -166,7 +177,7 @@ Repair is needed because two edits can each be fine and not fit together, as whe
 
 `docHash()` covers the text, authors, marks, blocks and attributes. It leaves out deleted text and undo history. Clients at the same version with nothing waiting must have the same hash, and most of the random tests check just that.
 
-An editor with no server would keep its steps for ever. `setAlone(true)` lets it drop them, after which it cannot join a session without a load.
+An editor with no server would keep its steps for ever. `setAlone(true)` lets it drop them, after which `collabSendable` throws until the next load or `collabJoin`.
 
 ## Undo and redo
 
@@ -174,7 +185,7 @@ An editor with no server would keep its steps for ever. `setAlone(true)` lets it
 
 Mapping alone gets several cases wrong, and the header of `history.rs` lists them. The common one: two people delete the same word and both undo. The word must come back once. So deleted text has names that all clients share, and a `Replace` carries an `act` that tells peers what an undo takes back. [past.rs](../crates/treapwriter-core/src/past.rs) remembers how the text looked the last time the same edits stood, and `restore.rs` puts right what differs.
 
-This memory has limits: 4,096 changes and 1 MiB of text. Beyond them an undo still works, by mapping only.
+This memory has limits: 4,096 changes and about a million UTF-16 units of text. Beyond them an undo still works, by mapping only.
 
 - `beginUntracked()` and `endUntracked()` leave a program's edits out of undo.
 - `noteOnce()` marks an edit that several clients may make at the same moment, such as going back to a version. If a peer's batch starts with the same steps, the core takes ours as done.
@@ -182,17 +193,17 @@ This memory has limits: 4,096 changes and 1 MiB of text. Beyond them an undo sti
 
 ## Features kept in the document
 
-These are attributes and ordinary text, so the core syncs and undoes them without knowing what they mean.
+Most of these are attributes and ordinary text, so they sync and undo like the rest, and a build that does not know them passes them on.
 
 | Feature | Kept as | Code |
 |---|---|---|
-| Suggestions | valued marks and block attributes `ins`, `del`, `split`, `join`, and `was-<format>` for a format. The value is `<id>:<author>:<time>`. | [suggest.js](../web/src/dom/suggest.js) |
+| Suggestions | valued marks and block attributes `ins`, `del`, `split`, `join`, and `was-<format>` for a format. The value is `<id>:<author>:<time>`, and for a format `:<old value>` after it, if there was one. | [suggest.js](../web/src/dom/suggest.js) |
 | Comments | the valued mark `comment` with thread ids. The threads are **not** in the document: `CommentStore` has them and sends its own operations. | [comments-core.js](../web/src/dom/comments-core.js) |
 | Notes | a reference mark in the text and a block at the end, both with `x-tpw-note`. Numbers are counted when drawn. | [notes.js](../web/src/notes.js) |
 | Page setup | attributes `x-tpw-page-*` of the first block. They move to the next block when that one goes. | [page-setup.js](../web/src/page-setup.js), [page.rs](../crates/treapwriter-core/src/page.rs) |
 | Versions | not in the document. The host stores each as a whole copy, and going back changes only what differs. | [versions.js](../web/src/versions.js) |
 
-The core does know the suggestion attributes in one respect: when two people answer one suggestion in opposite ways, the answer that reached the server first stands.
+The core has rules of its own for the page setup and for suggestions. When two people answer one suggestion in opposite ways, the answer that reached the server first stands.
 
 ## Drawing only what changed
 
@@ -219,7 +230,7 @@ Most input can be prevented and never touches the DOM. Two things cannot:
 - **Composition** (IMEs, dead keys). The browser writes into the block, which the view leaves alone until the end. `_flushComposition` then compares the text of the block with the core's and makes one edit of the difference. If a peer edited meanwhile, `_commitRebasedComposition` does it from positions the core has mapped.
 - **Changes the view did not make**, as from spell checking or an extension. A `MutationObserver` sees them, reads the text back and draws the block again.
 
-So any node that something else adds inside the editor's root is read as typing or removed. [dom-map.js](../web/src/dom/dom-map.js) maps between DOM points and positions. An element whose length is not that of its text needs `data-tpw-atom` or `data-tpw-len`.
+So any node that something else adds inside the editor's root is read as typing or removed, except inside an atom. [dom-map.js](../web/src/dom/dom-map.js) maps between DOM points and positions. An element whose length is not that of its text needs `data-tpw-atom`, and its length in `data-tpw-len`.
 
 ## Clipboard and files
 
@@ -261,7 +272,7 @@ It is not a second engine. Its undo is simpler with peers, it does not sync bloc
 |---|---|
 | Clients with the same batches and nothing waiting have the same hash. | `clients_converge_with_undo_redo_and_open_groups` in [collab_convergence.rs](../crates/treapwriter-core/tests/collab_convergence.rs), [mixed-collab.test.mjs](../web/test/mixed-collab.test.mjs) |
 | Sentinels balance, each open one has a block, rows and cells are in place (`Editor::validate`). | `table_ops_preserve_balance_and_depth_invariants` in [property.rs](../crates/treapwriter-core/tests/property.rs) |
-| Two steps rebased over each other give one text in either order. | `tp1_convergence` in `property.rs` |
+| Two changes of the text rebased over each other give one text, with the same authors, in either order. | `tp1_convergence` in `property.rs` |
 | Undo and redo go through the very documents there were. | `undo_and_redo_step_through_every_prior_doc_hash` in `property.rs` |
 | Text that several people deleted comes back once. | [undo_same_text.rs](../crates/treapwriter-core/tests/undo_same_text.rs), [undo_everything.rs](../crates/treapwriter-core/tests/undo_everything.rs) |
 | A bad batch never panics and changes nothing. | [remote_garbage.rs](../crates/treapwriter-core/tests/remote_garbage.rs), [robustness.rs](../crates/treapwriter-server/tests/robustness.rs) |
@@ -286,7 +297,7 @@ node --test web/test/suggest.test.mjs
 TPW_JOBS=3 bash web/e2e/run.sh test_render.py
 ```
 
-Where to add one: a rule of the document in `crates/treapwriter-core/tests`, a command in `web/test` (which [dom-backends.mjs](../web/test/dom-backends.mjs) runs on both cores), and what needs a real browser in `web/e2e`, as a function with `@test` from [harness.py](../web/e2e/harness.py). Without `pkg-node` the node tests run on the mock only, so check that you built it.
+Where to add one: a rule of the document in `crates/treapwriter-core/tests`, a call of the binding in `crates/treapwriter-wasm/tests-node`, a command in `web/test` (which [dom-backends.mjs](../web/test/dom-backends.mjs) runs on both cores), and what needs a real browser in `web/e2e`, as a function with `@test` from [harness.py](../web/e2e/harness.py). Without `pkg-node` the node tests run on the mock only, so check that you built it.
 
 Random tests come in two sorts.
 
@@ -296,18 +307,18 @@ Random tests come in two sorts.
 PROPTEST_CASES=2000 cargo test -p treapwriter-core --test by_window
 ```
 
-**JavaScript, with a seed in the message.** Give the seed back to run that case alone:
+**JavaScript, with a seed in the message.** Give the seed back to run that case (`suggest.test.mjs` then runs it over and over, so it takes no less time):
 
 ```sh
 TPW_MIX_FROM=5 TPW_MIX_SEEDS=1 node --test web/test/mixed-collab.test.mjs
 TPW_SEED=7 node --test web/test/suggest.test.mjs
 ```
 
-`TPW_MIX_SEEDS`, `TPW_NOTES_SEEDS` (`notes-collab.test.mjs`) and `TPW_FUZZ_SCALE` (`undo-collab.test.mjs`) make longer runs. Do one after any change to rebasing, repair or undo. When a seed fails, lower `TPW_MIX_STEPS` until it passes: the last step you took away is the one to look at. Then write the case as a small test of its own.
+`TPW_MIX_SEEDS`, `TPW_NOTES_SEEDS` (`notes-collab.test.mjs`) and `TPW_FUZZ_SCALE` ([undo-collab.test.mjs](../crates/treapwriter-wasm/tests-node/undo-collab.test.mjs)) make longer runs. Do one after any change to rebasing, repair or undo. When a seed fails, lower `TPW_MIX_STEPS` until it passes: the last step you took away is the one to look at. Then write the case as a small test of its own.
 
 ## Speed
 
-`pkg-node` is a debug build, about ten times slower than what users get. Measure a release build:
+`pkg-node` is a debug build, 4 to 40 times slower than what users get, depending on the call. Measure a release build:
 
 ```sh
 wasm-pack build crates/treapwriter-wasm --target nodejs --release --out-dir pkg-release
@@ -325,10 +336,10 @@ The usual cause of a slow key is work that grows with the document: `editor.text
 
 **A method of the core.** Add it to `editor.rs`, to `treapwriter-wasm/src/lib.rs` with a `js_name`, and to the mock, or have the caller check that it exists.
 
-**A block attribute.** In [block.rs](../crates/treapwriter-core/src/block.rs): the constant, `KEYS`, `valid`, and `carries_on_split` if Enter copies it. The same in [format-attrs.js](../web/src/format-attrs.js), which must agree. Then `render.js` to draw it, `FLOW_BLOCK_ATTRS` in `clipboard-ir.js`, the readers and writers (`clipboard-parse.js`, `clipboard-html.js`, `docx.js`, `docx-import.js`), and `format-words.js` and `version-diff.js` to name it in suggestions and versions. For one that only a host needs, an `x-` attribute takes no change at all.
+**A block attribute.** In [block.rs](../crates/treapwriter-core/src/block.rs): the constant, `KEYS`, `valid`, and `carries_on_split` if Enter copies it. The same in [format-attrs.js](../web/src/format-attrs.js), which must agree. Then `render.js` to draw it, `FLOW_BLOCK_ATTRS` in `clipboard-ir.js`, the readers and writers (`clipboard-parse.js`, `clipboard-html.js`, `docx.js`, `docx-import.js`), and `format-words.js` and `version-diff.js` to name it in suggestions and versions. Suggesting mode records a change only of the keys in `was` (`block.rs`) and `WAS_ON_BLOCK` (`format-attrs.js`). Any other it makes at once, with nothing to accept or reject. For one that only a host needs, an `x-` attribute takes no change at all.
 
-**A mark.** A valued mark goes in [marks.rs](../crates/treapwriter-core/src/marks.rs) (`KEYS`, `valid`, `inclusive`, `inherited`) and the same places as above. A new bit also needs `Marks::BITS` and `ALL`, `MARK_BITS` in `format-attrs.js`, the lists of bits in `clipboard-ir.js` and `commands.js`, and `markdown.js`. Older builds refuse the bit, so update the server and all clients together.
+**A mark.** A valued mark goes in [marks.rs](../crates/treapwriter-core/src/marks.rs) (`KEYS`, `valid`, `inclusive`, `inherited`) and the same places as above, with `INLINE_ATTRS` for `FLOW_BLOCK_ATTRS` and `WAS_ON_TEXT` for `WAS_ON_BLOCK`. A bit costs more: marks are a `u8` with seven bits taken, so there is room for one. It also needs `Marks::BITS`, `ALL` and `mark_name`, `MARK_BITS` in `format-attrs.js`, the lists of bits in `clipboard-ir.js` and `commands.js`, `markdown.js` and `md-import.js`. Older builds refuse the bit, so update the server and all clients together.
 
 **A field of a step.** Add it to the wire structs in `change.rs` or `step.rs` with `#[serde(default, skip_serializing_if = ...)]`. Then go through `invert`, `map`, `compose` and `over_swap`, and check it in `validate.rs`, since a peer can send anything. A client must still come to the same document when the field is missing. Update the server first. `by_window.rs` compares each batch with its JSON.
 
-**A feature of a file format.** Decide how the IR says it. If it can already, change only the reader and the writer in `web/src/export`. If not, extend `clipboard-ir.js` and its cleaning first, then `htmlToIR`, `irToHtml` and `pasteIR`, then each format. Test a round trip, and for Word run [check-docx.mjs](../web/test/check-docx.mjs) over the file, which checks that it is well formed. It is no substitute for opening the file in Word.
+**A feature of a file format.** Decide how the IR says it. If it can already, change only the reader and the writer in `web/src/export`. If not, extend `clipboard-ir.js` and its cleaning first, then `htmlToIR`, `irToHtml` and `pasteIR`, then each format. Test a round trip, and for Word call `checkDocx(bytes)` from [check-docx.mjs](../web/test/check-docx.mjs) in the test, which checks that the file is well formed. It is no substitute for opening the file in Word.
