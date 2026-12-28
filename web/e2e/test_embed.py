@@ -775,6 +775,7 @@ def what_is_hidden_does_not_show_whatever_its_layout(ed):
       treapwriter.attachExport(() => tpw.view, button, input);
       button.click();
     })()''')
+    eq(ed.js("'tpwExport' in window"), False, 'the page has its own names')
     shown = ed.js("[...document.querySelectorAll('.tpw-file-menu button')].filter((b) => b.checkVisibility()).map((b) => b.textContent)")
     eq([len(shown) > 5, [s for s in shown if 'ersion' in s]], [True, []])
     eq(ed.js('''() => [...document.querySelectorAll('[class*="tpw-"], [class*="tpw-"] *')]

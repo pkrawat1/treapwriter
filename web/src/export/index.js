@@ -239,6 +239,5 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     toast.destroy();
     menu.destroy();
   };
-  window.tpwExport = api;
   return api;
 }

@@ -55,6 +55,7 @@ async function main() {
   };
   await mount(seed(new TpwEditor()));
   const files = attachExport(() => ed.view, $('file-btn'), $('file-input'));
+  window.tpwExport = files;
 
   const keepFocus = (id, fn) => {
     $(id).addEventListener('mousedown', (e) => e.preventDefault());
