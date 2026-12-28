@@ -307,7 +307,7 @@ Random tests come in two sorts.
 PROPTEST_CASES=2000 cargo test -p treapwriter-core --test by_window
 ```
 
-**JavaScript, with a seed in the message.** Give the seed back to run that case (`suggest.test.mjs` then runs it over and over, so it takes no less time):
+**JavaScript, with a seed in the message.** Give the seed back to run that case:
 
 ```sh
 TPW_MIX_FROM=5 TPW_MIX_SEEDS=1 node --test web/test/mixed-collab.test.mjs

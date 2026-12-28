@@ -30,6 +30,7 @@ import {
   Snapshot, compileQuery, findAll, replaceMatches, replaceRange, replacementAt, searchGen,
 } from '../src/dom/find-core.js';
 import { graphemeStops } from '../src/dom/commands.js';
+import { seeds } from './seeds.mjs';
 
 const H1 = 1;
 // A 1x1 PNG, which every exporter can embed (the sample image is an SVG).
@@ -1039,8 +1040,8 @@ for (const { name, TpwEditor } of backends) {
   });
 
   test(`${name}: random scripts with images and pastes reject one by one to the start, in any order`, () => {
-    for (let seed = 1; seed <= 250; seed++) {
-      const rand = rng(Number(process.env.TPW_SEED ?? seed) * 13);
+    for (const seed of seeds(1, 250)) {
+      const rand = rng(seed * 13);
       const n = (k) => Math.floor(rand() * k);
       const lines = Array.from({ length: 1 + n(4) }, () => (rand() < 0.3 ? SAMPLE_IMAGE_LINE : 'abcdef'.slice(0, n(5))));
       const s = setup(TpwEditor, lines.join('\n'));
@@ -1235,20 +1236,20 @@ function runScript(TpwEditor, seed, { headings, authors }) {
 for (const { name, TpwEditor } of backends) {
   // Rejecting everything gives back the document the script started from,
   // and accepting everything gives what the same keys do in edit mode.
-  // TPW_SEED=n runs one script.
+  // TPW_SEED=n runs one script of each test here.
   test(`${name}: random scripts in suggest mode reject to the start and accept to the edited document`, () => {
-    for (let seed = 1; seed <= 300; seed++) runScript(TpwEditor, Number(process.env.TPW_SEED ?? seed), { headings: false, authors: 1 });
+    for (const seed of seeds(1, 300)) runScript(TpwEditor, seed, { headings: false, authors: 1 });
   });
 
   // With headings in the document the kinds are compared after a reject
   // only: which of two merged blocks keeps its kind in edit mode depends on
   // the order of the keys, which a suggestion does not record.
   test(`${name}: random scripts over headings reject to the start and accept to the same text`, () => {
-    for (let seed = 1001; seed <= 1150; seed++) runScript(TpwEditor, Number(process.env.TPW_SEED ?? seed), { headings: true, authors: 1 });
+    for (const seed of seeds(1001, 1150)) runScript(TpwEditor, seed, { headings: true, authors: 1 });
   });
 
   test(`${name}: random scripts by two authors accept to the edited document`, () => {
-    for (let seed = 2001; seed <= 2150; seed++) runScript(TpwEditor, Number(process.env.TPW_SEED ?? seed), { headings: false, authors: 2 });
+    for (const seed of seeds(2001, 2150)) runScript(TpwEditor, seed, { headings: false, authors: 2 });
   });
 }
 

@@ -19,6 +19,7 @@ import { irToDocx } from '../src/export/docx.js';
 import { docxToIR } from '../src/export/docx-import.js';
 import { unzipStore, zipStore } from '../src/export/zip.js';
 import { givenName, setAuthorName } from '../src/colors.js';
+import { seeds } from './seeds.mjs';
 
 const [H1, CODE, BULLET, TASK] = [1, 8, 9, 14];
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -247,9 +248,9 @@ for (const { name, TpwEditor } of backends) {
     assert.deepEqual(back.ir[0].inlines.filter((r) => r.attrs?.comment).map((r) => r.text), ['at']);
   });
 
-  // TPW_SEED=n runs one script.
+  // TPW_SEED=n runs one script of each test here.
   test(`${name}: random suggestions by three people come back from a Word file with the same answers`, async () => {
-    for (let seed = 1; seed <= 150; seed++) await runScript(TpwEditor, Number(process.env.TPW_SEED ?? seed));
+    for (const seed of seeds(1, 150)) await runScript(TpwEditor, seed);
   });
 }
 
