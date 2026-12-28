@@ -312,5 +312,128 @@ def nothing_moves_by_itself_when_less_motion_is_asked_for(ed):
     eq(ed.js("getComputedStyle(document.getElementById('turns'), '::before').animationName"), 'none')
 
 
+# --- out of the text ---------------------------------------------------------
+
+
+def between_two_buttons(ed, doc, options=''):
+    embed(ed, doc, options)
+    ed.js("""(() => {
+      const host = document.getElementById('host');
+      for (const [id, where] of [['before', 'beforebegin'], ['after', 'afterend']]) {
+        host.insertAdjacentHTML(where, `<button id="${id}">${id}</button>`);
+      }
+    })()""")
+
+
+LISTS = '<p>one</p><ul><li>two</li><li>three</li></ul>' + TABLE + '<p>last</p>'
+
+
+@test
+def escape_and_then_tab_leave_the_text(ed):
+    between_two_buttons(ed, LISTS)
+    was = ed.texts()
+    # In a table its own bar comes first.
+    for at, to in (('one', '#after'), ('three', '#after'), ('Name', '[data-action=row-above]'), ('last', '#after')):
+        ed.caret(at)
+        ed.press('Escape')
+        ed.press('Tab')
+        assert focused(ed, to), f'forwards from {at}'
+    ed.press('Shift+Tab')
+    assert ed.js('tpw.view.hasFocus()'), 'and back'
+    # The toolbar lies between the text and the button before it.
+    for at in ('one', 'three', 'Age'):
+        ed.caret(at)
+        ed.press('Escape')
+        ed.press('Shift+Tab')
+        assert ed.js("!tpw.view.hasFocus() && document.activeElement !== document.body && !document.activeElement.matches('#after')"), f'backwards from {at}'
+    eq(ed.texts(), was, 'no key changed the text')
+
+
+@test
+def without_escape_right_before_it_tab_is_the_editors(ed):
+    between_two_buttons(ed, LISTS)
+
+    def tab_types(why):
+        n = ed.texts()[0].count('\t')
+        ed.press('Tab')
+        assert ed.js('tpw.view.hasFocus()'), why
+        eq(ed.texts()[0].count('\t'), n + 1, why)
+
+    ed.caret('one')
+    tab_types('Tab alone')
+    ed.press('Escape')
+    ed.press('ArrowRight')
+    tab_types('another key between')
+    ed.press('Escape')
+    ed.page.locator('.tpw-dom > *').first.click()
+    tab_types('a click between')
+    ed.press('Escape')
+    ed.press('Tab')
+    assert focused(ed, '#after')
+    ed.press('Shift+Tab')
+    tab_types('only once')
+
+    ed.caret('three')
+    ed.press('Escape')
+    ed.press('End')
+    ed.press('Tab')
+    eq(ed.js("tpw.view.root.querySelectorAll('ul ul li').length"), 1, 'a list item goes in')
+    ed.caret('Name')
+    ed.press('Escape')
+    ed.press('Home')
+    ed.press('Tab')
+    eq(ed.sel(), {'anchor': ed.leaf('Age')['start'], 'head': ed.leaf('Age')['start'] + 3}, 'and a table goes on to the next cell')
+
+
+@test
+def escape_still_does_what_it_did(ed):
+    between_two_buttons(ed, LISTS)
+    ed.caret('Name')
+    ed.press('Shift+ArrowDown')
+    assert ed.js('Boolean(tpw.view.cells.state())')
+    ed.press('Escape')
+    assert not ed.js('Boolean(tpw.view.cells.state())'), 'the cells are let go'
+    ed.press('Tab')
+    assert focused(ed, '[data-action=row-above]')
+
+    ed.caret('one')
+    ed.press('Mod+f')
+    ed.type('two')
+    ed.press('Escape')
+    assert ed.js("document.querySelector('.tpw-find').hidden && tpw.view.hasFocus()")
+    ed.press('Tab')
+    assert ed.js('tpw.view.hasFocus()'), 'that Escape was the bar\'s'
+
+    # An input method's own Escape says nothing about leaving.
+    ed.caret('last')
+    ed.js("""tpw.view.root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true, composed: true }))""")
+    ed.press('Tab')
+    assert ed.js('tpw.view.hasFocus()'), 'the composition was meant'
+
+
+@test
+def a_key_of_the_hosts_does_not_keep_anyone_in(ed):
+    between_two_buttons(ed, '<p>one</p>', "keymap: { Tab: () => true, 'Shift-Tab': () => true }")
+    ed.caret('one')
+    ed.press('Tab')
+    assert ed.js('tpw.view.hasFocus()')
+    ed.press('Escape')
+    ed.press('Tab')
+    assert focused(ed, '#after')
+
+
+@test
+def the_way_out_is_told_while_the_text_can_be_edited(ed):
+    embed(ed, '<p>one</p>')
+    told = "tpw.view.root.getAttribute('aria-description')"
+    assert 'Escape' in ed.js(told) and 'Tab' in ed.js(told)
+    ed.js('tpw.view.setReadOnly(true)')
+    eq(ed.js(told), None, 'Tab alone leaves it')
+    ed.js('tpw.view.setReadOnly(false)')
+    assert ed.js(told)
+    ed.js('window.root = tpw.view.root; tpw.view.destroy()')
+    eq(ed.js("root.getAttribute('aria-description')"), None)
+
+
 if __name__ == '__main__':
     run()

@@ -39,7 +39,7 @@ import { shownOfWindow } from './place.js';
 import { t } from './phrases.js';
 import { HeightMap } from '../canvas/heightmap.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE } from '../canvas/layout.js';
-import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
+import { isMac, imeKey, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMANDS } from './keymap.js';
 import { suggestContext } from './suggest.js';
 import { keepingPage } from './page-attr.js';
 import { Announcer } from './announce.js';
@@ -161,7 +161,7 @@ export class DomView {
     if (typeof editor.setUndoCoalesceMs === 'function') editor.setUndoCoalesceMs(UNDO_COALESCE_MS);
 
     // What the host had on the root, for destroy to put back.
-    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'spellcheck', 'tabindex', 'dir'].map((name) => [name, root.getAttribute(name)]);
+    this._rootAttrs = ['role', 'aria-multiline', 'aria-readonly', 'aria-description', 'spellcheck', 'tabindex', 'dir'].map((name) => [name, root.getAttribute(name)]);
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.spellcheck = true;
@@ -361,6 +361,11 @@ export class DomView {
     if (on) root.setAttribute('aria-readonly', 'true');
     else root.removeAttribute('aria-readonly');
     if (!on && hostTabindex === null) root.removeAttribute('tabindex');
+    const [, hostDescription] = this._rootAttrs.find(([name]) => name === 'aria-description');
+    if (hostDescription === null) {
+      if (on) root.removeAttribute('aria-description');
+      else root.setAttribute('aria-description', t('editor.leave'));
+    }
     this.contents.readOnlyChanged();
     this.notes.drew(true);
   }
@@ -1039,6 +1044,18 @@ export class DomView {
         if (type === 'wheel' || type === 'touchmove' || e.key?.startsWith('Page')) this._noteScroll();
       }, { capture: true, passive: true, signal: this._scrolls.signal });
     }
+    // Tab types a tab, so the keyboard gets out of the text by Escape and then
+    // Tab or Shift+Tab. Both are heard before anything that may stop them.
+    this._mayLeave = this._leaves = false;
+    this.doc.addEventListener('keydown', (e) => {
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      this._leaves = this._mayLeave && e.key === 'Tab';
+      this._mayLeave = false;
+    }, { capture: true, signal: this._scrolls.signal });
+    this.doc.addEventListener('pointerdown', () => (this._mayLeave = false), { capture: true, signal: this._scrolls.signal });
+    on(this.root, 'keydown', (e) => {
+      if (e.key === 'Escape' && !imeKey(e)) this._mayLeave = true;
+    }, true);
     // Whether the user is working with a finger, which cannot hover, drag over
     // cells or press a second button. The mouse events a browser makes after a
     // tap have no pointer event of their own, so only a real mouse ends this, or
@@ -1523,6 +1540,8 @@ export class DomView {
     if (this.composing && e.isComposing === false) this._flushComposition();
     if (e.isComposing) return;
     const combos = keyCombos(e);
+    // Before any keymap, so that no plugin's Tab keeps the user in the text.
+    if (this._leaves && (combos[0] === 'Tab' || combos[0] === 'Shift-Tab')) return;
     if (e.keyCode !== 229 && this._runKeymaps(combos, e, true)) return;
     if (this.cells.keyDown(e)) {
       e.preventDefault();

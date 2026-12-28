@@ -10,6 +10,7 @@
 export const PHRASES = {
   'editor.label': 'Document',
   // Heard with a screen reader only, as are the others named here.
+  'editor.leave': 'To leave the text, press Escape and then Tab',
   'editor.locked': 'The document is now read-only',
   'editor.unlocked': 'The document can be edited',
   'editor.offline': 'Connection lost',

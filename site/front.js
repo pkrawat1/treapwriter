@@ -54,18 +54,12 @@ for (const section of document.querySelectorAll('.example')) {
   });
 }
 
-let leaving = false;
 addEventListener('keydown', (e) => {
   // Each editor takes these keys when the focus is nowhere, which with seven
   // of them would open seven find bars. Outside an editor they are the
   // browser's.
   if (!e.target.closest?.('.stage') && (e.metaKey || e.ctrlKey)) e.stopImmediatePropagation();
-  // Tab types a tab, so without this the keyboard would never get past the
-  // first editor.
-  if (e.key === 'Tab' && leaving && e.target.closest?.('.tpw-dom')) e.stopImmediatePropagation();
-  if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) leaving = e.key === 'Escape' && !e.isComposing;
 }, { capture: true });
-addEventListener('pointerdown', () => (leaving = false), { capture: true });
 
 // Every editor gets itself ready for paper, and the page setup of one holds
 // for all that is printed. So from inside an example only that is printed, and

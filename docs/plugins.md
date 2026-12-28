@@ -107,7 +107,7 @@ An event handler (`ed.on('transaction', ...)`) may edit. That edit fires the eve
 
 Names are written like `'Mod-Shift-x'` or `'Alt-Enter'`. `Mod` is Cmd on a Mac and Ctrl elsewhere. The last part is the `key` of the browser's event, such as `ArrowUp`, or `Space`. Letters and digits are also found by their place on the keyboard, so `Mod-Shift-x` works on a Cyrillic layout. On Windows Ctrl+Alt is also AltGr, so a key with `Mod-Alt` is not found where the layout types a character with it.
 
-A key goes first to plugins with high priority, then to selected table cells, then to the built-in keymaps, and then to yours. So a key the editor uses, such as `Mod-b`, or Tab over several paragraphs, needs high priority. `createEditor`'s own `keymap` option has it. Your keys run in a read-only document too. No key reaches a keymap while an input method composes a word.
+A key goes first to plugins with high priority, then to selected table cells, then to the built-in keymaps, and then to yours. So a key the editor uses, such as `Mod-b`, or Tab over several paragraphs, needs high priority. `createEditor`'s own `keymap` option has it. Your keys run in a read-only document too. No key reaches a keymap while an input method composes a word, nor does the Tab or Shift+Tab right after Escape, which leaves the text.
 
 ## Toolbar buttons and menus
 

@@ -509,6 +509,8 @@ A paragraph runs from right to left when its first letter does, or when the user
 
 Each editor has one polite live region beside its text. It tells of what the user did and could not hear of otherwise, such as an undo in another paragraph or an accepted suggestion, and of a lost connection or a lock. It says nothing of typing or of peers' edits. `ed.view.announce('Saved')` puts a message of yours there.
 
+Tab types a tab, so the keyboard leaves the text by Escape and then Tab or Shift+Tab. While the text can be edited its `aria-description` says so, unless your element has one of its own.
+
 The text of a document longer than 2000 blocks is only in the page around what shows, so a screen reader's own list of headings holds no others.
 
 ## Security
@@ -595,6 +597,7 @@ Mod is Cmd on a Mac and Ctrl elsewhere, and Alt is Option on a Mac.
 | Mod+1, Mod+2, Mod+5 | Line spacing 1, 2 and 1.5 |
 | Mod+] and Mod+[ | More and less indent |
 | Tab, Shift+Tab | Indent in a list or over several paragraphs, move between table cells, else Tab types a tab |
+| Escape, then Tab or Shift+Tab | Out of the text, to what comes after or before it on the page |
 | Shift+Enter | New line in the same paragraph |
 | Mod+Enter | Tick a task, leave a code block, else a page break |
 | Mod+Alt+F | Footnote, or back to its reference |
