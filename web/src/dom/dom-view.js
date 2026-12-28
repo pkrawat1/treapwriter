@@ -2509,8 +2509,10 @@ export class DomView {
     return by !== 0 && Math.abs(was.top - by - now.top) < 1 + Math.abs(by) / 50;
   }
 
-  // Returns the boxes it looked at.
+  // Returns the boxes it looked at. Text that does not show, or is in no page
+  // yet, has its place at the top of the window, and nobody means that.
   _scrollIntoView({ top, bottom }) {
+    if (this._hidden()) return [];
     const boxes = this._scrollBoxes();
     for (const box of boxes) {
       const view = this._innerBox(box);

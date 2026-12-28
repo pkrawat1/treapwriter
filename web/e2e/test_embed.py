@@ -850,5 +850,42 @@ def a_shadow_root_keeps_the_caret_on_its_text_and_a_drop_under_the_pointer(ed):
     ed.js('tpw.destroy()')
 
 
+@test
+def an_editor_that_is_not_in_the_page_does_not_scroll_it(ed):
+    ed.page.goto(f'{BASE}/e2e/embed.html')
+    ed.page.wait_for_function('window.treapwriter')
+    got = ed.js("""async (backend) => {
+      document.body.insertAdjacentHTML('beforeend', '<div style="height: 3000px"></div>');
+      const parent = document.createElement('div');
+      window.tpw = await treapwriter.createEditor({ parent, backend, doc: '<p>one two</p><p>three</p>', comments: true });
+      const { view } = tpw;
+      const typed = (ctx, from, to) => {
+        ctx.editor.applyEdit(from, to, 'x', 1, 0);
+        return { anchor: from + 1, head: from + 1 };
+      };
+      const places = [];
+      const act = (how) => {
+        scrollTo(0, 1000);
+        how();
+        places.push(scrollY);
+      };
+      const all = () => {
+        act(() => view.command(typed));
+        act(() => view.setSelection(view.leaves[1].start));
+        act(() => { tpw.ui.find.open(); tpw.ui.find.input.value = 'three'; tpw.ui.find.step(1); });
+        tpw.ui.find.close();
+      };
+      all();
+      // Nor one that is there and hidden.
+      parent.style.display = 'none';
+      document.body.append(parent);
+      all();
+      return [places, view.root.textContent.includes('x')];
+    }""", ed.backend)
+    eq(got, [[1000] * 6, True])
+    ed.js("(() => { const p = tpw.view.root.closest('.tpw-editor').parentElement; p.style.display = ''; tpw.view.setSelection(tpw.view.leaves[0].start); })()")
+    assert ed.js("(() => { const r = tpw.view.root.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; })()"), 'one that shows is scrolled to'
+
+
 if __name__ == '__main__':
     run()
