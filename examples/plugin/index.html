@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8" />
+<title>A plugin for Treapwriter</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="../../web/treapwriter.css" />
+<style>
+  body { margin: 20px; font-family: system-ui, sans-serif; }
+  #editor { height: 420px; }
+</style>
+<p>
+  <button id="fill" type="button">Fill in the blanks</button>
+  <button id="remove" type="button">Take the plugin out</button>
+</p>
+<div id="editor"></div>
+<script type="module">
+  import { createEditor } from '../../web/src/index.js';
+  import { addBlanks, fillBlanks } from './blanks.js';
+
+  const ed = await createEditor({
+    parent: document.getElementById('editor'),
+    doc: '<h1>Invitation</h1><p>Dear [[guest]],</p><p>We meet on [[day]]. Please tell us, [[guest]], whether you can come.</p>',
+  });
+  const removeBlanks = addBlanks(ed);
+
+  document.getElementById('fill').addEventListener('click', () => {
+    fillBlanks(ed.view, { guest: 'Ada', day: 'Friday' });
+    ed.focus();
+  });
+  document.getElementById('remove').addEventListener('click', removeBlanks);
+  // For the browser's console, and for the test.
+  window.ed = ed;
+</script>
+</html>
