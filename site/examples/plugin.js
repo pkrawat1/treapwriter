@@ -22,6 +22,7 @@ export async function start(here) {
     removeBlanks();
     fill.disabled = true;
     remove.disabled = true;
+    ed.focus();
   });
   return ed;
 }

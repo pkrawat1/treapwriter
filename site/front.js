@@ -13,7 +13,7 @@ async function run(section) {
     stage.setAttribute('aria-busy', 'true');
     stage.replaceChildren(here);
     try {
-      const { start } = await import(`./examples/${stage.dataset.example}.js`);
+      const { start } = await import(`./${stage.dataset.example}.js`);
       return await start(here);
     } catch (err) {
       console.error(err);
@@ -50,8 +50,8 @@ for (const section of document.querySelectorAll('.example')) {
 }
 
 addEventListener('keydown', (e) => {
-  // Each editor takes these keys when the focus is nowhere, which with seven
-  // of them would open seven find bars. Outside an editor they are the
+  // Each editor takes these keys when the focus is nowhere, which with ten
+  // of them would open ten find bars. Outside an editor they are the
   // browser's.
   if (!e.target.closest?.('.stage') && (e.metaKey || e.ctrlKey)) e.stopImmediatePropagation();
 }, { capture: true });

@@ -13,6 +13,7 @@ import { parseClipboardHtml } from '../web/src/clipboard-parse.js';
 import { markdownToHtml } from '../web/src/export/md-import.js';
 import { tokenizeCode } from '../web/src/plugins/code-highlight.js';
 import { parseHtml } from '../web/test/html-parse.mjs';
+import { LIVE } from '../site/live.mjs';
 import { flowchart } from './flowchart.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,11 +21,12 @@ const OUT = resolve(process.argv[2] ?? join(REPO, 'dist-site'));
 const GITHUB = 'https://github.com/pkrawat1/treapwriter';
 const GUIDES = [
   { name: 'usage', menu: 'Using it', description: 'How to put Treapwriter in a web page: options, saving, collaboration, files, colours, security and keys.' },
-  { name: 'plugins', menu: 'Plugins', description: 'How to extend Treapwriter with keys, typing rules, painted text, buttons and objects of your own.' },
+  { name: 'plugins', menu: 'Plugins', description: 'How to extend Treapwriter with keys, typing rules, painted text, buttons and objects of your own.', live: LIVE },
   { name: 'internals', menu: 'Internals', description: 'How the core, the view and the server of Treapwriter work, for those who change them.' },
 ];
 
-const read = (path) => readFileSync(join(REPO, path), 'utf8');
+const made = new Map(); // path -> the text that the build gives a file
+const read = (path) => made.get(path) ?? readFileSync(join(REPO, path), 'utf8');
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const unescape = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, n) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[n]);
 const fail = (message) => {
@@ -108,36 +110,115 @@ function howToRun(path) {
   return `<p class="note">This page calls <code>start</code> with an empty element that has a height. ${own.length ? `The example also loads ${own.map(link).join(' and ')}. ` : ''}In a page of yours, correct the paths and link ${sheets.map(link).join(' and ')}.</p>`;
 }
 
+// The place of an example, where site/front.js starts `module`, and the row
+// under it.
+const stage = (module, under) => `<div class="stage" data-example="${module}"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+${under}</div>`;
+
+const codeOf = (files) => `<details><summary>The code</summary>${howToRun(files[0])}${files.map((f) => codeBlock(read(f).trimEnd(), 'js', `<a href="${sourceUrl(f)}">${f}</a>`)).join('')}</details>`;
+
 function frontPage() {
   const examples = [];
   const body = read('site/index.html').replace(/\{\{example (\w+)([^}]*)\}\}/g, (_, name, more) => {
     const files = [`site/examples/${name}.js`, ...more.trim().split(/\s+/).filter(Boolean)];
     examples.push(files[0]);
-    const code = files.map((f) => codeBlock(read(f).trimEnd(), 'js', `<a href="${sourceUrl(f)}">${f}</a>`)).join('');
-    return `<div class="stage" data-example="${name}"><noscript>The editor needs JavaScript.</noscript></div>
-<div class="under"><button type="button" class="again" hidden>Start afresh</button>
-<details><summary>The code</summary>${howToRun(files[0])}${code}</details></div>`;
+    return stage(`examples/${name}`, codeOf(files));
   });
-  // The browser would find these one import after another, each a trip to the
-  // server and back. The first example needs all of them at once.
-  const first = [...take('site/front.js'), ...take(examples[0])];
   for (const e of examples) take(e);
-  const sheets = ['web/treapwriter.css', 'web/dom-collab.css'];
-  for (const s of sheets) take(s);
-  const flat = [...read(sheets[0]).matchAll(SHEET)].map((m) => `web/${m[1]}`);
   page({
     path: 'index.html',
     title: 'Treapwriter, a word processor for web pages',
     description: 'An open source word processor for web pages that several people can write in at once. Try it here: everything runs in the browser.',
     head: [
-      ...[...flat, sheets[1], 'site/site.css'].map((s) => sheet(s)),
-      ...[...new Set([...first, 'web/pkg/treapwriter_wasm.js'])].map((m) => `<link rel="modulepreload" href="${m}">`),
-      '<link rel="preload" as="fetch" type="application/wasm" crossorigin href="web/pkg/treapwriter_wasm_bg.wasm">',
-      '<script type="module" src="site/front.js"></script>',
+      editorSheets(),
+      sheet('web/dom-collab.css'),
+      sheet('site/site.css'),
+      startOf(examples[0]),
     ].join('\n'),
     body,
   });
-  taken.delete('web/treapwriter.css'); // its sheets are linked one by one
+  take('web/dom-collab.css');
+}
+
+// The sheets that web/treapwriter.css imports, linked one by one so that the
+// browser asks for all of them at once.
+function editorSheets(root) {
+  return [...read('web/treapwriter.css').matchAll(SHEET)].map((m) => {
+    take(`web/${m[1]}`);
+    return sheet(`web/${m[1]}`, root);
+  }).join('\n');
+}
+
+// The script that starts the examples. The browser would find what the first
+// one needs import after import, each a trip to the server and back.
+function startOf(first, root = '') {
+  const modules = new Set([...take('site/front.js'), ...take(first), 'web/pkg/treapwriter_wasm.js']);
+  return [
+    ...[...modules].map((m) => `<link rel="modulepreload" href="${root}${m}">`),
+    `<link rel="preload" as="fetch" type="application/wasm" crossorigin href="${root}web/pkg/treapwriter_wasm_bg.wasm">`,
+    `<script type="module" src="${root}site/front.js"></script>`,
+  ].join('\n');
+}
+
+// --- the live examples of a guide
+
+// The code of `lang` as site/live/ takes it: of a whole page the script, with
+// the addresses that it has on this site.
+function scriptOf(code, lang, where) {
+  if (lang === 'js') return code;
+  const [script, ...more] = [...code.matchAll(/<script type="module">\n([\s\S]*?)\n<\/script>/g)].map((m) => m[1]);
+  if (!script || more.length) fail(`the page ${where} has no script of type module, or several`);
+  return script.replace(/(\bfrom ')\/(?=web\/)/g, '$1../../');
+}
+
+// Puts `code` into site/`module`.js at its comments, every line once and in
+// its order.
+function fillIn(module, code, where) {
+  const path = `site/${module}.js`;
+  let rest = code.split('\n');
+  const text = read(path).replace(/^ *\/\/ \{\{code(?: before (.+))?\}\}$/gm, (_, before) => {
+    const end = before ? rest.findIndex((line) => line.trimStart().startsWith(before)) : rest.length;
+    if (end < 0) fail(`${path} looks for a line that starts with "${before}" in the code ${where}, and there is none`);
+    if (!end) fail(`${path} has a place for code ${where} that is not there`);
+    return rest.splice(0, end).join('\n');
+  });
+  if (rest.length) fail(`${path} leaves out the end of the code ${where}, from "${rest[0]}" on`);
+  made.set(path, text);
+  take(path);
+}
+
+// `codes` are the blocks of code of the guide, whose places `body` has as
+// <!--code n-->. Each has to have its example and each example its code, or
+// the page would show one thing and run another.
+function withExamples(file, body, codes, live) {
+  const found = new Set();
+  const html = body.split(/(?=<h2 )/).map((section) => {
+    const heading = unescape(/^<h2 [^>]*>(.*?) <a class="anchor"/s.exec(section)?.[1].replace(/<[^>]*>/g, '') ?? '');
+    const where = `under "${heading}" in ${file}`;
+    const own = [...section.matchAll(/<!--code (\d+)-->/g)].map((m) => codes[m[1]]);
+    const example = Object.hasOwn(live, heading) ? live[heading] : null;
+    if (!example) return own.length ? fail(`the code ${where} has no example in site/live.mjs`) : section;
+    found.add(heading);
+    const { module, names = [], shows, say } = example;
+    if (own.length !== (shows ? 0 : 1)) fail(`site/live.mjs expects ${shows ? 'no' : 'one'} block of code ${where}, and there are ${own.length}`);
+    for (const name of names) {
+      const word = new RegExp(`(?<![\\w$-])${name.replace(/[.$]/g, '\\$&')}(?![\\w$-])`);
+      if (!word.test(own[0].code)) fail(`site/live.mjs expects the name "${name}" in the code ${where}, and it is not there`);
+    }
+    if (shows && !section.includes(`href="${sourceUrl(shows)}"`)) fail(`site/live.mjs expects a link to ${shows} ${where}, and there is none`);
+    if (shows) take(`site/${module}.js`);
+    else fillIn(module, scriptOf(own[0].code, own[0].lang, where), where);
+    const under = shows ? codeOf([`site/${module}.js`, shows]) : `<a href="${sourceUrl(`site/${module}.js`)}">The rest of its code</a>`;
+    const block = `<section class="example live" id="try-${posix.basename(module)}">
+<p><b>Try it.</b> ${say}</p>
+${stage(module, under)}
+</section>`;
+    return shows ? section.replace('</p>', () => `</p>${block}`) : section.replace(/<!--code \d+-->/, () => block);
+  }).join('');
+  const lost = Object.keys(live).filter((heading) => !found.has(heading));
+  if (lost.length) fail(`site/live.mjs has an example for "${lost.join('", "')}", and ${file} has no such heading`);
+  return html;
 }
 
 const slugsOf = (md) => {
@@ -162,7 +243,7 @@ function linkFrom(name, href) {
 // The guide as the editor itself reads and writes it, then what a page needs
 // beyond a document: links to other files, names on the headings, frames for
 // code and tables.
-function guideHtml(name) {
+function guideHtml(name, live) {
   // Only a whole address counts as a link in a document, so the others go
   // through as addresses of a host that does not exist.
   const NOWHERE = 'https://link.invalid/';
@@ -173,10 +254,15 @@ function guideHtml(name) {
   });
   const seen = new Map();
   const headings = [];
+  const codes = [];
   let title = '';
-  const body = irToHtml(parseClipboardHtml(html, parseHtml))
-    .replace(/<pre(?: data-lang="(\w*)")?><code[^>]*>([\s\S]*?)<\/code><\/pre>/g, (_, lang, code) => (
-      lang === 'mermaid' ? `<div class="wide">${flowchart(unescape(code))}</div>` : codeBlock(unescape(code), lang)))
+  let body = irToHtml(parseClipboardHtml(html, parseHtml))
+    .replace(/<pre(?: data-lang="(\w*)")?><code[^>]*>([\s\S]*?)<\/code><\/pre>/g, (_, lang, escaped) => {
+      const code = unescape(escaped);
+      if (lang === 'mermaid') return `<div class="wide">${flowchart(code)}</div>`;
+      codes.push({ code, lang });
+      return `${codeBlock(code, lang)}${live ? `<!--code ${codes.length - 1}-->` : ''}`;
+    })
     .replace(/<h([1-6])>(.*?)<\/h\1>/gs, (_, level, words) => {
       const id = githubSlug(unescape(words.replace(/<[^>]*>/g, '')), seen);
       if (level === '1') title = unescape(words);
@@ -192,6 +278,7 @@ function guideHtml(name) {
   if (/link\.invalid|\sstyle=|tpw-/.test(body.replace(/<pre>[\s\S]*?<\/pre>|<code>.*?<\/code>/g, ''))) fail(`docs/${name}.md came out with something of the editor's in it`);
   const lost = links.filter((l) => !body.includes(`href="${escape(l)}"`) && !headings.some((h) => l === `#${h.id}`));
   if (lost.length) fail(`docs/${name}.md lost its links to ${lost.join(', ')}`);
+  if (live) body = withExamples(`docs/${name}.md`, body, codes, live);
   return { title, body, headings };
 }
 
@@ -209,14 +296,19 @@ function contents(headings) {
 }
 
 function guidePages() {
-  for (const [i, { name, menu, description }] of GUIDES.entries()) {
-    const { title, body, headings } = guideHtml(name);
+  for (const [i, { name, menu, description, live }] of GUIDES.entries()) {
+    const { title, body, headings } = guideHtml(name, live);
     const next = GUIDES[i + 1];
     page({
       path: `docs/${name}.html`,
       title: `${title} - Treapwriter`,
       description,
-      head: `${sheet('site/site.css', '../')}\n<script type="module" src="../site/docs.js"></script>`,
+      head: [
+        ...(live ? [editorSheets('../')] : []),
+        sheet('site/site.css', '../'),
+        '<script type="module" src="../site/docs.js"></script>',
+        ...(live ? [startOf(`site/${Object.values(live)[0].module}.js`, '../')] : []),
+      ].join('\n'),
       body: `<div class="guide">${contents(headings)}
 <main id="main" class="prose" tabindex="-1">
 ${body}
@@ -236,14 +328,16 @@ ${body}
 // An earlier site goes, and nothing else that somebody named by mistake.
 if (existsSync(OUT) && readdirSync(OUT).length && !existsSync(join(OUT, '.nojekyll'))) fail(`${OUT} holds something that is no site`);
 rmSync(OUT, { recursive: true, force: true });
+// Without it GitHub Pages runs the folder through Jekyll. Written first, so
+// that the next build knows the folder again when this one stops.
+write('.nojekyll', '');
 frontPage();
 guidePages();
 for (const path of ['site/site.css', 'site/theme.js', 'site/icon.svg', 'site/docs.js']) take(path);
 for (const path of taken) {
   mkdirSync(dirname(join(OUT, path)), { recursive: true });
-  copyFileSync(join(REPO, path), join(OUT, path));
+  if (made.has(path)) writeFileSync(join(OUT, path), made.get(path));
+  else copyFileSync(join(REPO, path), join(OUT, path));
 }
-// Without it GitHub Pages runs the folder through Jekyll.
-write('.nojekyll', '');
 const size = [...taken].reduce((n, path) => n + statSync(join(REPO, path)).size, 0);
 console.log(`${relative(process.cwd(), OUT) || '.'}: ${taken.size} files, ${(size / 1e6).toFixed(1)} MB, and ${GUIDES.length + 2} pages`);

@@ -360,6 +360,11 @@ input:is([type='range'], [type='checkbox']) {
   margin-top: 0.6rem;
 }
 
+.under > a {
+  display: inline-block;
+  padding: 0.2rem 0;
+}
+
 .under > .again {
   position: absolute;
   right: 0;
@@ -546,45 +551,47 @@ input:is([type='range'], [type='checkbox']) {
   padding-inline: var(--edge);
 }
 
-.prose :is(h1, h2, h3) {
+/* Direct children, so that none of it reaches into an editor. */
+.prose > :is(h1, h2, h3) {
   line-height: 1.25;
 }
 
-.prose h1 {
+.prose > h1 {
   margin: 0 0 1rem;
   font-size: 1.875rem;
 }
 
-.prose h2 {
+.prose > h2 {
   margin: 3rem 0 0.75rem;
   font-size: 1.375rem;
 }
 
-.prose h3 {
+.prose > h3 {
   margin: 2rem 0 0.5rem;
   font-size: 1.125rem;
 }
 
-.prose :is(p, ul, ol) {
+.prose > :is(p, ul, ol) {
   margin: 0.8rem 0;
 }
 
-.prose :is(ul, ol) {
+.prose > :is(ul, ol) {
   padding-inline-start: 1.5rem;
 }
 
-.prose li + li {
+.prose > :is(ul, ol) li + li {
   margin-top: 0.35rem;
 }
 
-.prose :not(pre) > code {
+.prose > :is(p, h2, h3, ul, ol, .wide) code,
+.live > p code {
   padding: 0.1em 0.3em;
   border-radius: 3px;
   background: var(--panel);
   font: 0.875em var(--mono);
 }
 
-.prose .code {
+.prose > .code {
   margin-block: 1.1rem;
 }
 
@@ -609,29 +616,88 @@ input:is([type='range'], [type='checkbox']) {
   overflow-x: auto;
 }
 
-.prose table {
+.prose > .wide > table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.9375rem;
   line-height: 1.5;
 }
 
-.prose :is(td, th) {
+.prose > .wide :is(td, th) {
   padding: 0.5rem 1rem 0.5rem 0;
   border-bottom: 1px solid var(--line);
   text-align: start;
   vertical-align: top;
 }
 
-.prose thead :is(td, th) {
+.prose > .wide thead :is(td, th) {
   color: var(--muted);
   font-weight: 600;
 }
 
 @media (min-width: 701px) {
-  .prose td:first-child code {
+  .prose > .wide td:first-child code {
     white-space: nowrap;
   }
+}
+
+/* --- the live examples in a guide */
+
+.live {
+  margin: 1.1rem 0 2rem;
+}
+
+.live .stage {
+  --height: 9rem;
+  margin-top: 0.75rem;
+}
+
+:is(#try-first, #try-toolbar, #try-atoms) .stage {
+  --height: 12rem;
+}
+
+#try-plugin .stage {
+  --height: 19rem;
+}
+
+/* A sentence or two needs no sheet of paper around it. */
+@media screen {
+  .live .tpw-page {
+    --tpw-page-margin: 1.75rem;
+    min-height: 100%;
+    margin-block: 0;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .live .tpw-page > .tpw-dom {
+    padding-block: 1rem;
+  }
+}
+
+.live .html {
+  flex: none;
+  height: 4.25rem;
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.75rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font: 0.8125rem/1.5 var(--mono);
+  white-space: pre-wrap;
+}
+
+#try-attributes .stage {
+  --height: 14rem;
+}
+
+#try-attributes [data-x-term] {
+  border-bottom: 2px solid var(--accent);
+}
+
+#try-attributes [data-x-id] {
+  box-shadow: -0.6rem 0 var(--ground), -0.8rem 0 var(--accent);
 }
 
 .chart {
@@ -668,7 +734,7 @@ input:is([type='range'], [type='checkbox']) {
   font-size: 13px;
 }
 
-.prose .end {
+.prose > .end {
   margin-top: 3.5rem;
   padding-top: 1rem;
   border-top: 1px solid var(--line);
@@ -711,11 +777,15 @@ input:is([type='range'], [type='checkbox']) {
     min-height: 0;
   }
 
-  .front:has(.printed) {
+  .live:not(:has(.printed)) {
+    display: none;
+  }
+
+  :is(.front, .guide, .prose):has(.printed) {
     padding: 0;
   }
 
-  .front:has(.printed) > :not(:has(.printed)),
+  :is(.front, .prose):has(.printed) > :not(:has(.printed)),
   .example:has(.printed) > :not(.printed) {
     display: none;
   }
@@ -725,7 +795,7 @@ input:is([type='range'], [type='checkbox']) {
     margin: 0;
   }
 
-  .front .printed .tpw-editor {
+  .printed .tpw-editor {
     border: 0;
   }
 }
