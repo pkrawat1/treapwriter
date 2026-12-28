@@ -271,28 +271,41 @@ export class FindBar {
     this.el.remove();
   }
 
-  // The bar is fixed to the window, in the top right corner of the text.
+  // The bar is fixed to the window, in the top corner of the text where the
+  // lines end: the right one, and the left one of a page read from the right,
+  // which has its outline on the right.
   _place() {
     if (!this.view) return;
     const seen = shownBox(this.view.root);
     const page = this.doc.documentElement.clientWidth;
     const width = Math.min(460, page - 2 * GAP, Math.max(280, seen.right - seen.left - 2 * GAP));
-    const right = Math.max(GAP, Math.min(page - seen.right + GAP, page - width - GAP));
+    const rtl = this._rtl();
+    const side = Math.max(GAP, Math.min((rtl ? seen.left : page - seen.right) + GAP, page - width - GAP));
     const top = Math.max(0, seen.top) + GAP;
     const { style } = this.el;
-    Object.assign(style, { top: `${top}px`, right: `${right}px`, width: `${width}px` });
+    const [near, far] = rtl ? ['left', 'right'] : ['right', 'left'];
+    Object.assign(style, { top: `${top}px`, [near]: `${side}px`, [far]: 'auto', width: `${width}px` });
     // Around an editor in a dialog that is moved with a transform, it is fixed
     // to the dialog instead of the window.
     const now = this.el.getBoundingClientRect();
     style.top = `${top + top - now.top}px`;
-    style.right = `${right + now.right - (page - right)}px`;
+    style[near] = `${side + (rtl ? side - now.left : now.right - (page - side))}px`;
     this._makeRoom();
+  }
+
+  _rtl() {
+    return getComputedStyle(this.el).direction === 'rtl';
+  }
+
+  // How much of a line of the text is free beside the bar.
+  _beside() {
+    const [bar, text] = [this.el.getBoundingClientRect(), this.view.root.getBoundingClientRect()];
+    return this._rtl() ? text.right - bar.right : bar.left - text.left;
   }
 
   // Whether the bar is as wide as the text.
   _covers() {
-    if (!this.isOpen || !this.view) return false;
-    return this.el.getBoundingClientRect().left - this.view.root.getBoundingClientRect().left < NARROW_PX;
+    return this.isOpen && Boolean(this.view) && this._beside() < NARROW_PX;
   }
 
   // In a narrow window the bar covers whole lines, and at the start of the
@@ -307,7 +320,7 @@ export class FindBar {
     const above = text.top + scroller.scrollTop - scroller.getBoundingClientRect().top;
     const had = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
     const { px, style } = (this._hostPad ??= { px: had, style: scroller.style.paddingTop });
-    const need = this.isOpen && bar.left - text.left < NARROW_PX ? Math.round(bar.height + 2 * GAP - (above - had)) : 0;
+    const need = this.isOpen && this._beside() < NARROW_PX ? Math.round(bar.height + 2 * GAP - (above - had)) : 0;
     if (need > px) {
       if (Math.abs(need - had) > 1) scroller.style.paddingTop = `${need}px`;
       return;

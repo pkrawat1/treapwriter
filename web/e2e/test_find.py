@@ -152,6 +152,23 @@ def a_panel_that_opens_beside_the_text_is_not_under_the_bar(ed):
 
 
 @test
+def in_a_page_read_from_the_right_the_bar_is_at_the_left_and_the_outline_stays_clear(ed):
+    ed.page.set_viewport_size({'width': 1400, 'height': 900})
+    ed.open()
+    ed.js("document.documentElement.dir = 'rtl'; wg.ed.ui.outline.open()")
+    open_find(ed, 'the')
+    sides = "['.wg-find', '.wg-outline', '#editor'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; })"
+    bar, outline, text = ed.js(sides)
+    assert bar[1] <= outline[0], (bar, outline)
+    assert bar[0] < text[0] + 60, ('at the corner where the lines end', bar, text)
+    # And back at the right when it is read from the left again.
+    ed.js("document.documentElement.dir = 'ltr'; dispatchEvent(new Event('resize'))")
+    wait_frames(ed)
+    bar, outline, text = ed.js(sides)
+    assert outline[1] <= bar[0] and bar[1] > text[1] - 60, (bar, outline, text)
+
+
+@test
 def match_case_whole_word_and_regex_toggles(ed):
     ed.open()
     ed.js("wg.editor.load('Cat cat concat CAT cat_x cats', 0); wg.view.refresh()")
