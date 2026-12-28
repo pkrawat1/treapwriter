@@ -30,7 +30,7 @@ const store: VersionStore = {
 
 const mentions: Plugin = {
   name: 'mentions',
-  keymap: { 'Mod-Alt-m': (view) => view.command((ctx, from, to) => insertText(ctx, from, to, '@')) },
+  keymap: { 'Mod-Alt-m': (view) => view.command((ctx, from, to) => insertText(ctx, from, to, '@')), 'Alt-Enter': (view, event) => event.repeat },
   inputRules: [{ regex: /->$/, apply: (view, m, from, to) => view.command((ctx) => insertText(ctx, from, to, '→')) }],
   highlights: { mention: 'color: teal' },
   handlePaste(view, event, ir) {

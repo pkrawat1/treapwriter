@@ -51,7 +51,7 @@ export interface EditorEvents {
 // --- plugins
 
 /** Returns true when it took the key. Names are written like 'Mod-Shift-Alt-x', where Mod is Cmd on a Mac and Ctrl elsewhere. */
-export type KeyHandler = (view: DomView) => boolean | void;
+export type KeyHandler = (view: DomView, event: KeyboardEvent) => boolean | void;
 export type Keymap = Record<string, KeyHandler>;
 
 export interface Decoration {
