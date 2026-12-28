@@ -323,6 +323,69 @@ fn a_restore_that_meets_a_peers_typing_converges() {
 }
 
 #[test]
+fn a_copy_written_in_parts_is_the_document_of_its_moment() {
+    let mut e = rich();
+    let whole = e.snapshot().unwrap();
+    for units in [0, 1, 7, 40, usize::MAX] {
+        let mut copy = e.copy_out().unwrap();
+        let mut blocks = copy.next(units).unwrap();
+        assert_eq!(blocks.len() == whole.blocks.len(), units == usize::MAX);
+        e.apply_edit(1, 3, "changed since", 3, 0.0, None);
+        loop {
+            let more = copy.next(units).unwrap();
+            if more.is_empty() {
+                break;
+            }
+            assert_eq!(more[0].depth, 0);
+            blocks.extend(more);
+        }
+        assert_eq!(blocks, whole.blocks);
+        e.undo().unwrap();
+    }
+}
+
+#[test]
+fn a_part_of_a_snapshot_goes_in_with_its_authors_and_one_undo_takes_it_out() {
+    let then = rich();
+    let mut now = reload(&then);
+    let table = then.blocks(index_of(&then, TABLE), index_of(&then, TABLE) + 1)[0].pos - 1;
+    let last = now.len();
+    now.apply_edit(1, 5, "Another", 4, 0.0, None);
+    now.apply_edit(now.len() - 1, now.len() - 1, " in a cell", 4, 0.0, None);
+    let (hash, grown) = (now.doc_hash(), now.len() - last);
+
+    let mut snap = then.snapshot().unwrap();
+    let from = snap.blocks.iter().position(|b| b.kind == TABLE).unwrap();
+    let len = now.len();
+    let tail = Snapshot { v: VERSION, blocks: snap.blocks.split_off(from) };
+    now.begin_undo_group();
+    now.put_snapshot((table + 3, len), &tail, None, 3, 1.0).unwrap();
+    snap.blocks.truncate(1);
+    // "Another" is where the title had four letters.
+    now.put_snapshot((1, 8), &snap, Some((1, 5)), 3, 1.0).unwrap();
+    now.end_undo_group();
+    assert!(grown > 0);
+    assert_same(&then, &now);
+    now.undo().unwrap();
+    assert_eq!(now.doc_hash(), hash);
+}
+
+#[test]
+fn a_part_that_cuts_a_block_is_refused_and_changes_nothing() {
+    let mut e = rich();
+    let snap = e.snapshot().unwrap();
+    let (hash, len) = (e.doc_hash(), e.len());
+    let put = |e: &mut Editor, at, part| e.put_snapshot(at, &snap, part, 1, 0.0).unwrap_err().to_string();
+    for at in [(1, len), (0, 3), (0, len + 1), (len, 0)] {
+        put(&mut e, at, None);
+    }
+    for (at, part) in [((1, 2), (0, 2)), ((0, 0), (1, 2)), ((1, 2), (1, len)), ((1, len - 1), (1, 2)), ((1, 2), (3, 1))] {
+        put(&mut e, at, Some(part));
+    }
+    assert_eq!((e.doc_hash(), e.can_redo()), (hash, false));
+}
+
+#[test]
 fn clearing_history_keeps_the_steps_to_sync() {
     let mut e = Editor::new();
     e.load("seed", 1);

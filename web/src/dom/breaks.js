@@ -74,14 +74,14 @@ const ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"
 // `symbols` is the picker of special characters and `outline` the panel, for a
 // page that has them. The outline has no button of its own, since the row is
 // full, and it opens in a locked text too.
-export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) {
+export function addBreakItems(toolbar, { symbols = null, outline = null, versions = null } = {}) {
   const puts = (id, label, run, text) => ({ id, label, run, isEnabled: (view) => !view.readOnly && canInsert(view, text) });
   toolbar.addItem({
     id: 'break',
     group: 'break',
-    label: t(outline ? 'break.menuOutline' : 'break.menu'),
+    label: t(versions ? 'break.menuVersions' : outline ? 'break.menuOutline' : 'break.menu'),
     icon: ICON,
-    whenLocked: Boolean(outline),
+    whenLocked: Boolean(outline || versions),
     menu: () => [
       puts('page-break', t('break.page'), insertPageBreak, PAGE_BREAK),
       puts('line', t('break.line'), insertLine, RULE),
@@ -90,6 +90,7 @@ export function addBreakItems(toolbar, { symbols = null, outline = null } = {}) 
       { id: 'page-setup', label: t('page.menu'), run: openPageSetup, isEnabled: (view) => !view.readOnly },
       ...(symbols ? [{ id: 'symbol', label: t('symbols.menu'), run: () => symbols.open(), isEnabled: (view) => !view.readOnly }] : []),
       ...(outline ? [{ id: 'outline', label: t('outline.label'), run: () => outline.toggle({ focus: true }), isActive: () => outline.isOpen }] : []),
+      ...(versions ? [{ id: 'versions', label: t('versions.menu'), run: () => versions.toggle({ focus: true }), isActive: () => versions.isOpen }] : []),
     ],
   });
 }

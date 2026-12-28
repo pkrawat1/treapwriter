@@ -52,7 +52,7 @@ mod restore;
 use restore::JoinedImage;
 #[path = "page.rs"]
 mod page;
-pub use self::snapshot::{Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
+pub use self::snapshot::{DocCopy, Snapshot, SnapshotBlock, SnapshotError, SnapshotRun, TokenStyle};
 pub use self::table_ops::{TableCell, TableGrid, TableRow};
 
 /// Maximum block nesting depth (tree-design spec §1, invariant 1). Stage 1

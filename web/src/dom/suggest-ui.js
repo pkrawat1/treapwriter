@@ -271,6 +271,7 @@ export class Suggestions {
     if (!select || !this.view) return;
     select.value = this.view.mode;
     select.dataset.mode = this.view.mode;
+    select.disabled = this.view.covered;
   }
 
   // --- the suggestions

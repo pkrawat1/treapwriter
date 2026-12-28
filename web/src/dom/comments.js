@@ -59,8 +59,10 @@ function idsAtLeaf(leaf, off) {
 }
 
 export class Comments {
-  constructor({ store = new CommentStore(), user = { id: 'you', name: t('comments.you') } } = {}) {
+  // `fixed` is for the comments of an earlier version: to be read, not answered.
+  constructor({ store = new CommentStore(), user = { id: 'you', name: t('comments.you') }, fixed = false } = {}) {
     this.store = store;
+    this.fixed = fixed;
     this.user = user;
     this.view = null;
     this.active = null;
@@ -753,7 +755,7 @@ export class Comments {
       });
       actions.appendChild(b);
     };
-    act('wg-cc-resolve', t(thread.resolved ? 'comments.reopen' : 'comments.resolve'), () => this.resolve(thread.id, !thread.resolved));
+    if (!this.fixed) act('wg-cc-resolve', t(thread.resolved ? 'comments.reopen' : 'comments.resolve'), () => this.resolve(thread.id, !thread.resolved));
     // Deleting takes the highlight out of the document.
     if (!this.view.readOnly) act('wg-cc-delete', t('comments.delete'), () => this.remove(thread.id));
     head.appendChild(actions);
@@ -782,6 +784,7 @@ export class Comments {
     root.dataset.thread = id;
     root.setAttribute('role', 'group');
     const form = el(doc, 'form', 'wg-cc-replyform');
+    form.hidden = this.fixed;
     const reply = el(doc, 'textarea', 'wg-cc-reply-input');
     reply.rows = 1;
     reply.placeholder = t('comments.reply');

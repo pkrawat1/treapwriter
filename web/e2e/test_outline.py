@@ -80,7 +80,7 @@ def it_follows_the_reader_of_a_long_locked_document(ed):
     ed.js("wg.view.setReadOnly(true)")
     button(ed)
     ed.page.wait_for_function(f"({ITEMS}).length === 60")
-    eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled).map((b) => b.dataset.choice)"), ['outline'], 'the rest of the menu is off')
+    eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled).map((b) => b.dataset.choice)"), ['outline', 'versions'], 'the rest of the menu is off')
     ed.page.click('.wg-outline [role=treeitem] >> nth=40')
     eq(chosen(ed), ['Heading 4050', 0, 0])
     wait_current(ed, 'Heading 4050')

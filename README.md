@@ -43,6 +43,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | `toolbar` | `true` by default. An element puts the row there, `{ host, undo, redo }` uses your own buttons, `false` leaves it out. |
 | `find`, `inputRules`, `outline`, `print` | On by default. The outline lists the headings beside the page once the toolbar's insert menu or `ui.outline.open()` opens it. |
 | `comments`, `suggestions`, `wordCount` | Off by default. `true`, or options as in `index.d.ts`. |
+| `versions` | Off by default. `{ store }` keeps earlier versions of the document where your `list`, `load`, `save` and `rename` put them (`VersionStore` in `index.d.ts`). The reader can compare them and go back to one. `true` keeps them in memory. |
 | `phrases` | UI strings by the keys in `src/dom/phrases.js`. They hold for the whole page. |
 | `onChange`, `onTransaction`, `onSelectionChange`, `onFocus`, `onBlur` | The events below. |
 

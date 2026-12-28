@@ -56,6 +56,10 @@ export class OutlinePanel {
     const open = this.isOpen;
     this.close();
     this.view = view;
+    if (view.scroller !== this.scroller) {
+      this.dock.remove();
+      this.scroller = view.scroller;
+    }
     if (open) this.open();
   }
 

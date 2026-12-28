@@ -283,7 +283,7 @@ def a_document_no_one_may_write_in_takes_none(ed):
     ed.press('Mod+Enter')
     eq(shown(ed), ['one', '[page]', 'two'])
     ed.js("document.querySelector('[data-cmd=break]').click()")
-    eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled).map((b) => b.dataset.choice)"), ['outline'])
+    eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled).map((b) => b.dataset.choice)"), ['outline', 'versions'])
     ed.page.click('.wg-page-break')
     ed.press('Delete')
     eq(shown(ed), ['one', '[page]', 'two'])
