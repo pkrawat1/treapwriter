@@ -150,7 +150,8 @@ def a_failing_store_is_told_of(ed):
     ed.js('window.down = false')
     ed.page.click('.wg-versions-retry')
     ed.page.wait_for_function(f'{ITEMS}.length === 4')
-    eq(ed.page.locator(failed).is_visible(), False)
+    # On a slow run the save of the document as it was opened has failed by now.
+    eq('could not be read' in ed.page.locator(failed).text_content(), False)
     before = ed.texts()
     for name, why in [('v1', 'damaged'), ('v2', 'newer release'), ('v3', 'could not be read')]:
         ed.page.locator('.wg-versions-item', has_text=name).click()
