@@ -2147,6 +2147,10 @@ export class WgEditor {
   // opposite one was first. This mock has no such rule: both answers apply.
   noteAnswer() {}
 
+  // Nor that of two people who do the same at one moment only one does it:
+  // here what both put in is there twice.
+  noteOnce() {}
+
   takeUnanswered() {
     return [];
   }

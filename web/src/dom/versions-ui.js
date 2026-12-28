@@ -779,6 +779,8 @@ export class Versions {
       this.leave();
       view.command((ctx) => {
         applyRestore(ctx.editor, plan, ctx.author, ctx.now());
+        // Two people who go back to it at the same moment mean it once.
+        ctx.editor.noteOnce();
       }, 'restore');
       this.say(t('versions.restored'));
       return true;

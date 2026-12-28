@@ -132,6 +132,111 @@ for (const { name, WgEditor } of backends) {
       }
     });
 
+    // The mock has no rule for it (see its noteOnce).
+    test('two who go back at the same moment have it once', { skip: name === 'mock' }, () => {
+      const Server = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer;
+      const now = [p('stays'), p('a line that is edited here'), p('goes away'), ...table([['a', 'b']]), p('end')];
+      const then = [p('stays'), p('a line that was edited here'), p('comes back'), ...table([['a', 'b'], ['c', 'd']]), p('end'), p('and more')];
+      for (const typing of [false, true]) {
+        const people = [open(WgEditor, now), open(WgEditor, now), open(WgEditor, now)];
+        const server = new Server();
+        const hear = (ed) => server.changesSince(ed.collabVersion()).forEach((batch) => ed.collabReceive(batch, false, []));
+        const send = (ed) => {
+          const out = ed.collabSendable();
+          if (!out || server.tryReceive(out.version, out.batch) < 0) return false;
+          ed.collabReceive(out.batch, true, []);
+          return true;
+        };
+        for (const ed of people.slice(0, 2)) {
+          const todo = plan(ed, then);
+          withUndoGroup(ed, () => {
+            applyRestore(ed, todo, 5, 1000);
+            ed.noteOnce();
+          });
+        }
+        const said = typing ? 'while a third one types' : 'alone';
+        if (typing) {
+          people[2].applyEdit(3, 3, '<typed>', 3, 2000);
+          assert.ok(send(people[2]));
+          people.slice(0, 2).forEach(hear);
+        }
+        assert.ok(send(people[0]));
+        assert.equal(send(people[1]), false, 'both were on their way');
+        for (let i = 0; i < 3; i++) people.forEach((ed) => (hear(ed), send(ed)));
+        const want = then.filter((b) => b.kind < TABLE).map((b) => b.runs[0].text);
+        if (typing) want[0] = 'st<typed>ays';
+        for (const ed of people) assert.deepEqual(ed.blocks(0, ed.blockCount()).filter((b) => b.kind < TABLE).map((b) => b.text), want, said);
+        assert.equal(new Set(people.map((ed) => ed.docHash())).size, 1, said);
+        assert.equal(differs(typing ? blocksOf(people[2]) : then, blocksOf(people[0])), null, said);
+        people[0].undo();
+        for (let i = 0; i < 3; i++) people.forEach((ed) => (hear(ed), send(ed)));
+        assert.equal(text(people[1]).replace('<typed>', ''), text(open(WgEditor, now)), `${said}, undone by the one whose it is`);
+      }
+    });
+
+    // Against a room in which only one of them does, with the same typing,
+    // undos and redos after it.
+    test('two who go back at the same moment are as one who does, whatever comes after', { skip: name === 'mock' }, () => {
+      const Server = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer;
+      const room = (now, then, both, seed) => {
+        const people = [open(WgEditor, now), open(WgEditor, now), open(WgEditor, now)];
+        const server = new Server();
+        const hear = (ed) => server.changesSince(ed.collabVersion()).forEach((batch) => ed.collabReceive(batch, false, []));
+        const send = (ed) => {
+          const out = ed.collabSendable();
+          if (!out || server.tryReceive(out.version, out.batch) < 0) return false;
+          ed.collabReceive(out.batch, true, []);
+          return true;
+        };
+        const settle = () => {
+          for (let i = 0; i < 6; i++) people.forEach((ed) => (hear(ed), send(ed)));
+          assert.equal(new Set(people.map((ed) => ed.docHash())).size, 1, `seed ${seed}`);
+          return JSON.stringify(blocksOf(people[0]));
+        };
+        const type = (who, word) => {
+          const ed = people[who];
+          const b = ed.blocks(0, ed.blockCount()).find((x) => x.kind < TABLE && x.kind !== IMAGE && x.text.length > 1);
+          if (b) withUndoGroup(ed, () => ed.applyEdit(b.pos + 2, b.pos + 2, word, 10 + who, 1));
+        };
+        const back = (ed, author) => {
+          const todo = plan(ed, then);
+          withUndoGroup(ed, () => {
+            applyRestore(ed, todo, author, 1000);
+            ed.noteOnce();
+          });
+        };
+        type(1, '[before]');
+        settle();
+        back(people[0], 10);
+        if (both) {
+          back(people[1], 11);
+          type(1, '[after]');
+        }
+        assert.ok(send(people[0]));
+        hear(people[1]);
+        if (!both) type(1, '[after]');
+        const states = [settle()];
+        const next = random(seed * 31 + 7);
+        const does = [() => people[0].undo(), () => people[0].redo(), () => people[1].undo(), () => people[1].redo(), () => type(2, '[c]'), () => type(1, '[b]'), () => type(0, '[a]')];
+        for (let i = 0; i < 12; i++) {
+          does[next(does.length)]();
+          // Now and then two at once.
+          if (!next(4)) does[next(does.length)]();
+          states.push(settle());
+        }
+        return states;
+      };
+      for (let seed = 1; seed <= 30; seed++) {
+        const next = random(seed * 7919);
+        const then = blocksOf(open(WgEditor, randomDoc(next, 1 + next(12), { lines: 2 })));
+        const now = blocksOf(open(WgEditor, next(6) ? edited(then, next, { lines: 2 }) : randomDoc(next, 1 + next(10), { lines: 2 })));
+        if (seed % 2) now[0].attrs = { ...now[0].attrs, 'x-wg-page-size': 'A5' };
+        if (!plan(open(WgEditor, now), then)) continue;
+        const [two, one] = [room(now, then, true, seed), room(now, then, false, seed)];
+        two.forEach((state, i) => assert.equal(state, one[i], `seed ${seed}, after ${i}`));
+      }
+    });
+
     test('the page setup comes back, on whatever is first', () => {
       const keys = { 'x-wg-page-size': 'a4', 'x-wg-page-hl': 'Draft' };
       const then = [p('old first', { attrs: keys }), p('same')];

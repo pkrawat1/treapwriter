@@ -631,7 +631,8 @@ def going_back_to_a_version(ctx, server, _shots):
       return JSON.stringify(blocks.map((b) => [b.kind, b.depth, sorted(b.attrs), b.runs.map((r) => [r.text, r.marks, sorted(r.attrs)])]));
     })()"""
     was = ann.js(look)
-    ann.page.evaluate("(async () => { const c = wgc.clients.get('c0'); window.first = await c.versions.save('First'); })()")
+    for at in (ann, ben):
+        at.page.evaluate("(async () => { const c = wgc.clients.get('c0'); window.first = await c.versions.save('First'); })()")
     # A word in each second section, another kind for some, and some gone with
     # their tables and notes.
     ann.js("""c.view.command((ctx) => {
@@ -658,6 +659,25 @@ def going_back_to_a_version(ctx, server, _shots):
     ann.page.keyboard.press("ControlOrMeta+z")
     in_step("undone")
     first_difference(ann.js(look), changed, "what it was before")
+
+    # Both at the same moment, and Ben writes on after it: the version is there
+    # once, with his words, and it is Ann's to take back.
+    for at in (ann, ben):
+        at.js("c.transport.setOffline(true)")
+        assert at.page.evaluate(back) is True
+    ben.js("(c.view.focus(), c.view.setCaret(c.editor.len() - 1))")
+    ben.page.keyboard.type(" Ben after it.")
+    for at in (ann, ben):
+        at.js("c.transport.setOffline(false)")
+    in_step("both went back")
+    assert ben.text().count(" Ben after it.") == 1
+    # His words are a run of their own, as they are another author's.
+    without_his = lambda: ann.js(look).replace(',[" Ben after it.",0,[]]', "")
+    first_difference(without_his(), was, "the version once")
+    ann.js("c.view.focus()")
+    ann.page.keyboard.press("ControlOrMeta+z")
+    in_step("the one of both undone")
+    first_difference(without_his(), changed, "what it was before both")
 
     # Without a connection, while Ben writes in what goes and in what stays.
     ann.js("c.transport.setOffline(true)")

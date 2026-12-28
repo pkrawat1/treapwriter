@@ -363,6 +363,48 @@ def going_back_while_a_peer_types(ed):
     assert start != texts(p, 'bob')
 
 
+# The mock has no rule for it (see its noteOnce).
+@test(backends=['wasm'])
+def two_who_go_back_at_the_same_moment_have_it_once(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0&clients=3&versionPause=600000')
+    ui = "wgc.clients.get('{}').versions".format
+    p.evaluate(f"{ui('alice')}.save('Start')")
+    start = texts(p, 'alice')
+    place(p, 'alice', 'Each ', 4)
+    p.keyboard.type(' and every')
+    place(p, 'alice', 'Move the', 4)
+    p.keyboard.press('Enter')
+    p.keyboard.type('A new line. ')
+    wait_converged(p)
+    for who in ('alice', 'bob'):
+        p.evaluate(f"{ui(who)}.open()")
+        p.locator(f'[data-client={who}] .wg-versions-item', has_text='Start').click()
+        p.wait_for_function(f"{ui(who)}.shown")
+    # Each has gone back before hearing of the other, and carol types then.
+    for who in ('alice', 'bob', 'carol'):
+        p.evaluate('(who) => wgc.setLatency(who, 400)', who)
+    place(p, 'carol', 'Collaborating', 0)
+    eq(p.evaluate(f"Promise.all([{ui('alice')}.restore(), {ui('bob')}.restore()])"), [True, True])
+    eq([texts(p, who) for who in ('alice', 'bob')], [start, start])
+    p.keyboard.type('Carol: ')
+    place(p, 'bob', 'Each ', 0)
+    p.keyboard.type('Bob, after it: ')
+    wait_converged(p)
+    after = texts(p, 'alice')
+    eq([line.replace('Carol: ', '').replace('Bob, after it: ', '') for line in after], start, 'the version is there once')
+    assert sum('Carol: ' in line for line in after) == 1 and sum('Bob, after it: ' in line for line in after) == 1, after
+    # It is one step, of the one whose it became. The other has the typing to undo.
+    place(p, 'bob', 'Each ', 0)
+    while p.evaluate("wgc.clients.get('bob').view.editor.canUndo()"):
+        p.keyboard.press('ControlOrMeta+z')
+    wait_converged(p)
+    eq([line.replace('Carol: ', '') for line in texts(p, 'alice')], start)
+    place(p, 'alice', 'Each ', 0)
+    p.keyboard.press('ControlOrMeta+z')
+    wait_converged(p)
+    assert any('and every' in line for line in texts(p, 'bob')) and any('A new line. ' in line for line in texts(p, 'bob')), texts(p, 'bob')
+
+
 @test
 def a_file_keeps_what_it_replaces(ed):
     ed.open('versionPause=600000')
