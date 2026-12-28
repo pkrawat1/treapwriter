@@ -198,8 +198,8 @@ const ed = await createEditor({ parent, doc: '<p>poll: Tea?</p>', atoms: { poll 
 
 `match` is asked for every paragraph that has text, and for no heading or list item. What it returns goes to `toDOM`. Your types are asked before the built-in ones, and one named `image` or `math` replaces that one.
 
-- Return an element that is `inline` or `inline-block`, at any width. With the caret right after one with `display: block`, which a `div` has by itself, what is typed in Chrome is lost.
-- Ask for the position when you need it, as the click does, because edits elsewhere move it. `domToPos(el, 0)` is the end of the atom, and of its parent the start.
+- Return an element of any kind. The caret needs a place beside it in the line, so the editor puts one that is laid out as a block, as a `div` is, in a `span` as wide as the text. Style your element by a class of its own and not by the paragraph it is in.
+- Ask for the position when you need it, as the click does, because edits elsewhere move it. `domToPos(el, 0)` is the end of the atom, and `domToPos(el.parentNode, 0)` its start.
 - Controls inside keep their own keys and clicks. `toDOM` runs again when the text or attributes of the paragraph change, and not when the document is locked. `command` does nothing then, so a button is safe but does not look disabled.
 - Keep what changes in an attribute and what names the object in the text. When two people replace the text at the same time both texts stay, one after the other. With an attribute the last one holds, so two votes at the same time count as one: a real poll needs a server that counts.
 - To put one in, give it lines of its own: `insertText(ctx, from, to, '\npoll: Tea?\n')`. Typing the text makes one too, as soon as it matches, and what is typed after that goes into the next paragraph. So let `match` wait for an end, here the question mark: with `text.startsWith('poll: ')` the question could not be typed.

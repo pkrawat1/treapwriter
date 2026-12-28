@@ -47,7 +47,9 @@ function unitsBefore(leaf, node) {
 // there, and if it does the user was last seen past the atom's start.
 export function offsetInLeaf(leaf, node, offset) {
   for (let n = node; n && n !== leaf; n = n.parentNode) {
-    if (isAtomEl(n)) return unitsBefore(leaf, n) + atomLen(n);
+    // A host finds where its atom begins by the parent of the element it
+    // made, which can be a box around it (render.js).
+    if (isAtomEl(n)) return unitsBefore(leaf, n) + (n === node && offset === 0 && n.hasAttribute('data-tpw-box') ? 0 : atomLen(n));
   }
   if (node.nodeType === TEXT_NODE) {
     return unitsBefore(leaf, node) + Math.min(offset, node.nodeValue.length);

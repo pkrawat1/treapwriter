@@ -284,6 +284,33 @@ export function createLeaf(doc, row, view) {
   return fillLeaf(el, row, view);
 }
 
+const REPLACED = 'img, svg, canvas, video, audio, iframe, embed, object';
+
+// Puts the element of a host's atom, once it is on the page, in a box within
+// the line when it is laid out as a block. Next to a block there is no place
+// for a caret, and Chrome then sends what is typed to the paragraph after it,
+// or without one drops it and sends no event.
+export function boxAtom(leafEl) {
+  const el = leafEl.querySelector('[data-tpw-atom]');
+  const display = el && !el.matches(REPLACED) && el.ownerDocument.defaultView?.getComputedStyle(el).display;
+  if (!display || /^inline/.test(display)) return;
+  const box = el.ownerDocument.createElement('span');
+  for (const { name, value } of [...el.attributes]) {
+    if (name !== 'contenteditable' && name !== 'data-comment' && !name.startsWith('data-tpw-')) continue;
+    box.setAttribute(name, value);
+    el.removeAttribute(name);
+  }
+  box.setAttribute('data-tpw-box', '');
+  if (el.classList.contains('tpw-comment')) {
+    el.classList.remove('tpw-comment');
+    box.classList.add('tpw-comment');
+  }
+  el.before(box);
+  // Else a frame inside would load again.
+  if (box.moveBefore) box.moveBefore(el, null);
+  else box.append(el);
+}
+
 export function createContainer(doc, row) {
   if (row.kind === TABLE) {
     const table = doc.createElement('table');

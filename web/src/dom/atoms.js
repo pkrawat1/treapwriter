@@ -151,6 +151,10 @@ export class AtomRegistry {
     return null;
   }
 
+  isBuiltIn(type) {
+    return this.types.get(type) === builtIn[type];
+  }
+
   // The element for `row`. The attributes are how the view tells the atom
   // from text and reads its length back out of the DOM.
   toDOM(row, view) {

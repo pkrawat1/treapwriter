@@ -671,6 +671,38 @@ def every_rule_of_the_stylesheet_is_for_the_editor(ed):
 
 
 @test
+def text_typed_beside_an_atom_laid_out_as_a_block_is_kept(ed):
+    texts = "tpw.editor.blocks(0, 9).map((b) => b.text)"
+    alone, among = '<p>embed:abc</p>', '<p>before</p><p>embed:abc</p><p>after</p>'
+    for style in ('block', 'flex', 'table'):
+        for doc, key, want in [
+            (alone, 'Enter', ['embed:abc', 'zq']), (alone, 'ArrowRight', ['embed:abc', 'zq']), (alone, 'ArrowLeft', ['zq', 'embed:abc']),
+            (among, 'Enter', ['before', 'embed:abc', 'zq', 'after']), (among, 'ArrowRight', ['before', 'embed:abc', 'zq', 'after']),
+            (among, 'ArrowLeft', ['before', 'zq', 'embed:abc', 'after']),
+        ]:
+            open_page(ed)
+            ed.page.add_style_tag(content=f'.mine {{ display: {style}; width: 50%; margin: 0 auto; }}')
+            mount(ed, f'''doc: '{doc}', atoms: {{ embed: {{
+              match: ({{ text }}) => (text.startsWith('embed:') ? {{ id: text.slice(6) }} : null),
+              toDOM: (atom, view) => (window.made = Object.assign(view.doc.createElement('div'), {{ className: 'mine', textContent: atom.id }})),
+            }} }}''')
+            ed.js('tpw.focus()')
+            ed.page.locator('.mine').click()
+            ed.press(key)
+            ed.type('zq')
+            ed.page.wait_for_function(f"{texts}.join().includes('zq')", timeout=3000)
+            eq(ed.js(texts), want, f'{style} {key}')
+    # What plugins.md says of finding the atom from the element, and the look it had.
+    at = ed.js('''(() => {
+      const row = tpw.view.leaves.find((r) => r.atom);
+      const [el, page] = [made, tpw.view.root].map((n) => n.getBoundingClientRect());
+      return { start: tpw.view.domToPos(made.parentNode, 0) - row.start, end: tpw.view.domToPos(made, 0) - row.start - row.len,
+        middle: Math.abs(el.left + el.right - page.left - page.right) < 3, half: el.width / made.closest('p').offsetWidth };
+    })()''')
+    eq(at, {'start': 0, 'end': 0, 'middle': True, 'half': 0.5})
+
+
+@test
 def what_is_hidden_does_not_show_whatever_its_layout(ed):
     open_page(ed)
     mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")

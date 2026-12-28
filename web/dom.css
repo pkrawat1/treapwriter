@@ -497,6 +497,14 @@
   margin: 0.4em 0 0.6em;
 }
 
+/* Wins over a host's rule for [data-tpw-atom], which is meant for what is in
+   the box. */
+.tpw-dom [data-tpw-box] {
+  display: inline-block !important;
+  width: 100%;
+  vertical-align: top;
+}
+
 .tpw-dom img.tpw-image {
   max-width: 100%;
   vertical-align: bottom;

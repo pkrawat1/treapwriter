@@ -7,7 +7,7 @@
 import { ModelIndex, fetchRows, bisectLeaf, tableCells, SOFT_BREAK, TABLE, PARAGRAPH } from './model.js';
 import { AtomRegistry } from './atoms.js';
 import { Highlights, Decorations } from './decorations.js';
-import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, followDirections, followDirection } from './render.js';
+import { createLeaf, applyOpenAttrs, createContainer, createSpacer, fillLeaf, leafTag, placeRows, moveAtomSelection, boxAtom, followDirections, followDirection } from './render.js';
 import { isFiller, offsetInLeaf, pointInLeaf, readLeafText } from './dom-map.js';
 import {
   insertText, correctText, makeWay, deleteRange, deleteBackward, deleteForward, splitBlock, softBreak, setKind, toggleMarkRange,
@@ -2833,6 +2833,7 @@ export class DomView {
     }
     let rebuilt = 0;
     const fresh = [];
+    const drawn = [];
     this._rendering = true;
     try {
       for (let k = p; k < n - s; k++) {
@@ -2856,6 +2857,7 @@ export class DomView {
             rebuilt++;
           } else {
             r.el = createLeaf(this.doc, r, this);
+            if (r.atom && !this.atoms.isBuiltIn(r.atom.type)) drawn.push(r.el);
             rebuilt++;
           }
         } else {
@@ -2873,6 +2875,7 @@ export class DomView {
         pin: composingEl,
         listsBefore: (idx, resume) => this.editor.listsBefore(idx, resume),
       });
+      drawn.forEach(boxAtom);
       const tables = this._tables(next);
       if (tables.some((t) => !t.tpwRoom)) fitTables(tables, this.root);
       for (const { el, idx } of fresh) {
