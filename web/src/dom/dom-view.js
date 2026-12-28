@@ -208,7 +208,13 @@ export class DomView {
   use(plugin, { priority } = {}) {
     if (this._destroyed) return () => {};
     const entry = this._addPlugin(plugin, priority === 'high' ? 0 : 2);
-    plugin.init?.(this);
+    try {
+      plugin.init?.(this);
+    } catch (err) {
+      // The caller gets no function to take it out with.
+      this._removePlugin(entry);
+      throw err;
+    }
     return () => this._removePlugin(entry);
   }
 

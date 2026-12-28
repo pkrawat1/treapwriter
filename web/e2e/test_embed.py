@@ -717,6 +717,23 @@ def a_highlight_name_that_css_does_not_take_harms_no_other_plugin(ed):
 
 
 @test
+def a_plugin_whose_init_throws_is_out_again(ed):
+    open_page(ed)
+    mount(ed, "doc: 'text'")
+    said = ed.js("""(() => {
+      window.ended = 0;
+      const broken = { keymap: { x: () => { window.pressed = true; return true; } }, init() { throw new Error('no start'); }, destroy() { ended++; } };
+      try { tpw.view.use(broken); return 'used'; } catch (e) { return e.message; }
+    })()""")
+    eq([said, ed.js('ended')], ['no start', 1])
+    ed.js('tpw.focus()')
+    ed.type('x')
+    eq([ed.js('window.pressed'), text(ed)], [None, 'xtext'])
+    ed.js('tpw.destroy()')
+    eq(ed.js('ended'), 1)
+
+
+@test
 def what_is_hidden_does_not_show_whatever_its_layout(ed):
     open_page(ed)
     mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")
