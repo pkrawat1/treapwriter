@@ -85,7 +85,8 @@ def visit(ed):
         eq(ed.js('window.__refused'), [], 'refused by the policy')
 
     def rest():
-        wait(ed, "!document.querySelector('.stage[aria-busy]')")
+        # The examples near the top start a moment after the page is complete.
+        wait(ed, "(!document.getElementById('full') || document.querySelector('#full .tpw-dom')) && !document.querySelector('.stage[aria-busy]')")
 
     go.check = check
     yield go
