@@ -55,7 +55,7 @@ The demo pages are at http://localhost:8737/web/dom.html (`?backend=mock` runs i
 
 - [docs/usage.md](docs/usage.md): putting the editor in your page. Options, saving, files, collaboration, theming, security, limits and keyboard shortcuts.
 - [docs/plugins.md](docs/plugins.md): extending it with plugins, atoms and attributes of your own.
-- [docs/internals.md](docs/internals.md): how the core, the view and the server work.
+- [docs/internals.md](docs/internals.md): how the core, the view and the server work, [why the core is in Rust](docs/internals.md#why-the-core-is-in-rust) and what that costs.
 
 `treapwriter-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. Read [Sign-in is yours](docs/usage.md#sign-in-is-yours) before you put it on a network.
 

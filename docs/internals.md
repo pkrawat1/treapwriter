@@ -45,6 +45,27 @@ flowchart TD
 
 The folders of `web/src` import each other freely. The rule that does hold is by file: those whose header says they use no DOM must stay that way, as the node tests load them without a browser. The web layer has no dependencies.
 
+## Why the core is in Rust
+
+The rules of the document, and only those, are in Rust: steps, rebasing, undo, authorship. Drawing, input, menus and files are JavaScript, since they are mostly calls to the browser.
+
+- **One set of rules on both sides.** The server applies every batch to a document of its own before it accepts it, with the same code as the page. Two implementations of rebasing that differ in one rare case give two people different documents. A core in JavaScript could be shared too, with a server that runs on Node; this one also runs as a native program.
+- **Predictable work on long documents.** The text is a rope and authorship a treap, both outside the JavaScript heap, so a long document leaves no objects for the garbage collector to follow. The [README](../README.md) has the figures.
+- **The compiler finds the places to change.** `Step` is an enum, so where a `match` names every kind of step, a new one does not compile until it is handled there. Nothing in the core is `unsafe`.
+- **Random tests are cheap.** Rare faults in rebasing take thousands of random sessions to find, and those run natively in seconds or minutes.
+
+We have not measured the same core written in JavaScript, so none of this says that one would be too slow. ProseMirror shows that JavaScript does for most documents. If you only want an editor to extend, what matters is that plugins never touch Rust.
+
+What it costs:
+
+- **Two languages.** A new method of the core goes through three places, `editor.rs`, the binding and the mock core (see [Recipes](#recipes)), and whoever changes a rule has to know Rust. Most work is in `web/src` and needs none.
+- **A build step.** Pages need `web/pkg`, which is not in git, and a page with an old build fails in confusing ways. Build again after each change to Rust.
+- **A border with a price.** Each call converts its values, so the view asks for what it draws and not for the document. Avoid calls in loops over blocks.
+- **More to load.** The WebAssembly is about 1.5 MB, 0.6 MB compressed, before the first letter shows. The page's security policy has to allow `'wasm-unsafe-eval'`.
+- **Harder faults.** A panic reaches JavaScript as a `RuntimeError` with a Rust message in the console, and the editor it happened in may be left half changed. That is why whatever comes from outside is checked first and refused with an `Err`. Stepping through the core in a browser is poor, so turn a fault into a Rust test and work there.
+- **Memory by hand, in part.** Objects from the binding live outside the garbage collector. Browsers free them late, so what is large and short-lived calls `free()`, as [versions.js](../web/src/versions.js) does with its copies.
+- **Large files.** `editor.rs` has over 7,000 lines, because most of it needs the editor's private fields. It is the first thing to split if the core grows.
+
 ## The path of one key press
 
 ```text
