@@ -107,6 +107,13 @@
   box-sizing: border-box;
 }
 
+/* Or a rule that lays a part out would show it all the same. What an atom of a
+   host's has inside is its own. */
+:is([class^='tpw-'], [class*=' tpw-'])[hidden]:not(.tpw-dom *),
+:is([class^='tpw-'], [class*=' tpw-']) [hidden]:not(.tpw-dom *) {
+  display: none !important;
+}
+
 :where(.tpw-app) {
   margin: 0;
   height: 100vh;

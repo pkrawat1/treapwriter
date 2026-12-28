@@ -625,6 +625,30 @@ def every_rule_of_the_stylesheet_is_for_the_editor(ed):
 
 
 @test
+def what_is_hidden_does_not_show_whatever_its_layout(ed):
+    open_page(ed)
+    mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")
+    ed.js('''void (() => {
+      const button = document.createElement('button');
+      const input = Object.assign(document.createElement('input'), { type: 'file', hidden: true });
+      document.body.prepend(button, input);
+      treapwriter.attachExport(() => tpw.view, button, input);
+      button.click();
+    })()''')
+    shown = ed.js("[...document.querySelectorAll('.tpw-file-menu button')].filter((b) => b.checkVisibility()).map((b) => b.textContent)")
+    eq([len(shown) > 5, [s for s in shown if 'ersion' in s]], [True, []])
+    eq(ed.js('''() => [...document.querySelectorAll('[class*="tpw-"], [class*="tpw-"] *')]
+      .filter((el) => el instanceof HTMLElement && !el.closest('.tpw-dom'))
+      .filter((el) => {
+        const was = el.hidden;
+        el.hidden = true;
+        const shows = getComputedStyle(el).display !== 'none';
+        el.hidden = was;
+        return shows;
+      }).map((el) => `${el.localName}.${el.className}`)'''), [])
+
+
+@test
 def print_is_dark_on_white_on_a_dark_page(ed):
     doc = '<p>text <a href="https://a.example">link</a> <code>x</code></p><blockquote>quote</blockquote><pre>code</pre>'
     looks = """() => [...document.querySelectorAll('#host .tpw-dom, #host .tpw-dom *')].map((e) => {
