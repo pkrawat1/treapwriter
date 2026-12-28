@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use treapwriter_core::marks::Marks;
-use treapwriter_core::{AuthorId, CollabServer, Editor, Snapshot, SnapshotBlock, SnapshotRun};
+use treapwriter_core::{AuthorId, CollabServer, Editor, Snapshot, SnapshotBlock, SnapshotRun, Step};
 
 const A: AuthorId = 1;
 const B: AuthorId = 2;
@@ -288,5 +288,44 @@ fn what_is_the_documents_is_what_the_first_made_of_it() {
         for e in &room.people {
             assert_eq!(e.page_setup(), vec![(SIZE, "A5")]);
         }
+    }
+}
+
+/// A server checks a batch before it takes it. One that does not can pass on
+/// a batch that begins with the steps of a going back and goes on with a step
+/// no document takes.
+#[test]
+fn a_batch_that_begins_the_same_and_goes_on_badly_is_refused_whole() {
+    for typed_after in [false, true] {
+        let mut room = Room::new("one two three");
+        go_back(&mut room.people[0], A, true);
+        go_back(&mut room.people[1], B, true);
+        if typed_after {
+            room.people[1].apply_edit(1, 1, "<b>", B, 0.0, None);
+        }
+        let mut batch = room.people[0].collab_sendable().unwrap().batch;
+        batch.changes.push(Step::Mark {
+            from: 500,
+            to: 501,
+            mark: 1,
+            on: true,
+            prev: vec![(1, false)],
+        });
+        let b = &mut room.people[1];
+        let state = |b: &Editor| {
+            (
+                b.doc_hash(),
+                b.collab_version(),
+                b.collab_pending_count(),
+                b.can_undo(),
+            )
+        };
+        let before = state(b);
+        assert!(b.try_collab_receive(batch, false, &[]).is_err());
+        assert_eq!(state(b), before, "typed after: {typed_after}");
+        // What the server did take is still there to hear.
+        assert!(room.send(0));
+        let after = if typed_after { "<b>one 2 three!" } else { "one 2 three!" };
+        assert_eq!(room.settle(), after);
     }
 }

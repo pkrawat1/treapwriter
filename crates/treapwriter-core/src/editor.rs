@@ -5171,6 +5171,18 @@ impl Editor {
         positions: &[usize],
     ) -> Result<Vec<usize>, crate::validate::StepError> {
         let rest = batch.changes.split_off(ours);
+        // Checked as it will be once the first steps are the server's, and
+        // before they are: an `Err` leaves nothing of the batch taken in.
+        if !rest.is_empty() {
+            if self.collab.unconfirmed.len() == ours {
+                crate::validate::validate_batch_in(&self.doc, &self.blocks, &rest)?;
+            } else {
+                let mut base = self.collab_base();
+                let same = batch.changes.iter().filter_map(text_change);
+                same.for_each(|cs| crate::validate::apply_text(&mut base, cs));
+                crate::validate::validate_batch_doc(&base, &rest)?;
+            }
+        }
         let author = batch.author;
         let knew = roles_in(&mut batch.changes.clone(), self.collab.version)[0].1;
         let (from, to) = self.collab.first_ids(ours);
