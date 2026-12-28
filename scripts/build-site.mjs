@@ -100,6 +100,14 @@ function write(path, text) {
 
 const sheet = (path, root = '') => `<link rel="stylesheet" href="${root}${path}">`;
 
+// What a reader of an example has to know to run it elsewhere.
+function howToRun(path) {
+  const link = (p) => `<a href="${sourceUrl(p)}">${p}</a>`;
+  const own = [...read(path).matchAll(MODULE)].map((m) => posix.join(posix.dirname(path), m.slice(1).find(Boolean))).filter((p) => p.startsWith('site/'));
+  const sheets = ['web/treapwriter.css', ...(path.endsWith('/collab.js') ? ['web/dom-collab.css'] : [])];
+  return `<p class="note">This page calls <code>start</code> with an empty element that has a height. ${own.length ? `The example also loads ${own.map(link).join(' and ')}. ` : ''}In a page of yours, correct the paths and link ${sheets.map(link).join(' and ')}.</p>`;
+}
+
 function frontPage() {
   const examples = [];
   const body = read('site/index.html').replace(/\{\{example (\w+)([^}]*)\}\}/g, (_, name, more) => {
@@ -108,7 +116,7 @@ function frontPage() {
     const code = files.map((f) => codeBlock(read(f).trimEnd(), 'js', `<a href="${sourceUrl(f)}">${f}</a>`)).join('');
     return `<div class="stage" data-example="${name}"><noscript>The editor needs JavaScript.</noscript></div>
 <div class="under"><button type="button" class="again" hidden>Start afresh</button>
-<details><summary>The code</summary>${code}</details></div>`;
+<details><summary>The code</summary>${howToRun(files[0])}${code}</details></div>`;
   });
   // The browser would find these one import after another, each a trip to the
   // server and back. The first example needs all of them at once.
