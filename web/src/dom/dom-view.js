@@ -215,11 +215,11 @@ export class DomView {
   _addPlugin(plugin, rank) {
     const keys = new Map();
     for (const [name, handler] of Object.entries(plugin.keymap ?? {})) keys.set(normalizeCombo(name), handler);
-    const entry = { plugin, rank, keys };
+    const undefine = plugin.highlights && this.highlights.define(plugin.highlights);
+    const entry = { plugin, rank, keys, undefine };
     const at = this._entries.findIndex((x) => x.rank > rank);
     this._entries.splice(at < 0 ? this._entries.length : at, 0, entry);
     this._plugins = this._entries.map((x) => x.plugin);
-    if (plugin.highlights) entry.undefine = this.highlights.define(plugin.highlights);
     if (plugin.decorate) this.decorations.schedule();
     return entry;
   }

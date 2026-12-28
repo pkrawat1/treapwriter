@@ -703,6 +703,20 @@ def text_typed_beside_an_atom_laid_out_as_a_block_is_kept(ed):
 
 
 @test
+def a_highlight_name_that_css_does_not_take_harms_no_other_plugin(ed):
+    open_page(ed)
+    mount(ed, "doc: 'text here'")
+    said = ed.js("""(() => { try { tpw.view.use({ highlights: { 'my name': 'color: red' }, keymap: { x: () => true } }); return 'used'; } catch (e) { return e.message; } })()""")
+    assert 'my name' in said, said
+    ed.js("""void tpw.view.use({ highlights: { mine: 'color: red' }, decorate: (view, { from }) => [{ from: from + 1, to: from + 3, name: 'mine' }] })""")
+    ed.js('tpw.focus()')
+    ed.type('x')
+    eq(text(ed), 'xtext here', 'the plugin that was refused has no keys')
+    if not FIREFOX or ed.js("'highlights' in CSS"):
+        ed.page.wait_for_function("[...CSS.highlights.keys()].some((name) => name.endsWith('-mine'))")
+
+
+@test
 def what_is_hidden_does_not_show_whatever_its_layout(ed):
     open_page(ed)
     mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")

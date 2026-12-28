@@ -58,6 +58,9 @@ export class Highlights {
   // Adds the look of some names and returns a function that takes it away.
   // `screen` leaves them out of print.
   define(styles, { screen = false } = {}) {
+    for (const name of Object.keys(styles)) {
+      if (!NAME.test(name)) throw new TypeError(`Highlight name ${JSON.stringify(name)} must be letters, digits and dashes`);
+    }
     const entry = { styles, screen };
     this._styles.add(entry);
     this._writeStyle();
@@ -119,7 +122,6 @@ export class Highlights {
     const rules = [];
     for (const { styles, screen } of this._styles) {
       for (const [name, css] of Object.entries(styles)) {
-        if (!NAME.test(name)) throw new TypeError(`Highlight name ${JSON.stringify(name)} must be letters, digits and dashes`);
         const rule = `::highlight(${this.nameOf(name)}){${css}}`;
         rules.push(screen ? `@media screen{${rule}}` : rule);
       }
