@@ -17,6 +17,7 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 import pdf
 import serve
+from firefox import Unsupported
 from harness import FIREFOX, eq, run, test
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,6 +26,12 @@ SUB = '/treapwriter/'
 GUIDES = ['usage', 'plugins', 'internals']
 PAGES = ['', 'docs/'] + [f'docs/{g}.html' for g in GUIDES]
 EXAMPLES = {'full': 'full', 'together': 'collab', 'review': 'review', 'versions': 'versions', 'files': 'files', 'plugin': 'plugin', 'bare': 'bare'}
+# On the page of docs/plugins.md, by the heading that each is under.
+LIVE = {
+    'try-first': 'A first plugin', 'try-add': 'Add it and take it out', 'try-hooks': 'Hooks', 'try-change': 'Change the document',
+    'try-toolbar': 'Toolbar buttons and menus', 'try-decorations': 'Decorations', 'try-attributes': 'Your own attributes',
+    'try-atoms': 'Atoms', 'try-cleanup': 'Clean up', 'try-plugin': 'A complete example',
+}
 
 REFUSED = """
 window.__refused = [];
@@ -212,6 +219,8 @@ def the_guides_say_what_the_files_say(ed):
         for guide in GUIDES:
             go(f'docs/{guide}.html')
             said, names = words_of_markdown(os.path.join(REPO, 'docs', f'{guide}.md'))
+            # The live examples are not in the file.
+            ed.js("document.querySelectorAll('.live').forEach((e) => e.remove())")
             eq(ed.js("[...document.querySelectorAll('main :is(h1, h2, h3)')].map((h) => h.id)"), names)
             # The list of the headings stands beside the text and not in it.
             listed = ed.js("[...document.querySelectorAll('.contents a')].map((a) => a.textContent.replace(/\\s/g, ''))")
@@ -342,6 +351,355 @@ def the_sample_is_saved_and_opened_again(ed):
             ed.page.set_input_files('#files input[type=file]', {'name': f'sample.{ending}', 'mimeType': 'application/octet-stream', 'buffer': data})
             wait(ed, "!document.querySelector('#files .tpw-dom').innerText.includes('Changed')")
             eq(text(ed, 'files').split(), before.split(), kind)
+
+
+# --- the live examples of the guide to plugins
+
+DATE = 'new Date().toDateString()'
+
+
+def click_behind(ed, id, words):
+    """Puts the caret behind the last word of the paragraph that has `words`."""
+    at = ed.js("""(a) => {
+      const p = [...document.querySelectorAll(`#${a.id} .tpw-dom p`)].find((p) => p.textContent.includes(a.words));
+      p.scrollIntoView({ block: 'center' });
+      const r = p.getBoundingClientRect();
+      return [r.right - 3, r.bottom - 8];
+    }""", {'id': id, 'words': words})
+    ed.page.mouse.click(*at)
+    wait(ed, "(id) => document.activeElement.matches(`#${id} .tpw-dom`)", id)
+
+
+def select_word(ed, id, word):
+    at = ed.js("""(a) => {
+      const walk = document.createTreeWalker(document.querySelector(`#${a.id} .tpw-dom`), NodeFilter.SHOW_TEXT);
+      while (!walk.nextNode().data.includes(a.word));
+      const range = document.createRange();
+      const from = walk.currentNode.data.indexOf(a.word);
+      range.setStart(walk.currentNode, from);
+      range.setEnd(walk.currentNode, from + a.word.length);
+      walk.currentNode.parentElement.scrollIntoView({ block: 'center' });
+      const r = range.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    }""", {'id': id, 'word': word})
+    ed.page.mouse.dblclick(*at)
+    wait(ed, "(word) => String(getSelection()).trim() === word", word)
+
+
+def press_button(ed, id, name):
+    ed.page.click(f'#{id} .here button:text-is("{name}")')
+
+
+def painted(ed, name):
+    return ed.js("(name) => [...CSS.highlights].filter(([n]) => n.endsWith(name)).flatMap(([, h]) => [...h].map(String))", f'-{name}')
+
+
+def try_first(ed, id):
+    click_behind(ed, id, 'Today is')
+    ed.press('Mod+Shift+Alt+d')
+    wait(ed, f"document.querySelector('#try-first .tpw-dom').textContent.trim() === 'Today is ' + {DATE}")
+
+
+def try_add(ed, id):
+    before = text(ed, id)
+    for _ in range(2):
+        click_behind(ed, id, 'Today is')
+        ed.press('Mod+Shift+Alt+d')
+        eq(text(ed, id), before, 'not there yet')
+        press_button(ed, id, 'Add the plugin')
+        ed.press('Mod+Shift+Alt+d')
+        wait(ed, f"document.querySelector('#try-add .tpw-dom').textContent.includes({DATE})")
+        ed.press('Mod+z')
+        eq(text(ed, id), before)
+        press_button(ed, id, 'Take the plugin out')
+
+
+def try_hooks(ed, id):
+    click_behind(ed, id, 'From here')
+    ed.type('=>')
+    wait(ed, "document.querySelector('#try-hooks .tpw-dom').textContent.trim() === 'From here it follows ⇒'")
+    ed.press('Backspace')
+    wait(ed, "document.querySelector('#try-hooks .tpw-dom').textContent.trim() === 'From here it follows =>'")
+
+
+def try_change(ed, id):
+    bold = "[...document.querySelectorAll('#try-change .tpw-dom strong')].map((e) => e.textContent).join()"
+    press_button(ed, id, 'Run the code')
+    eq(ed.js(bold), 'these words', 'without a selection')
+    ed.press('Mod+z')
+    eq(ed.js(bold), '')
+    select_word(ed, id, 'button')
+    press_button(ed, id, 'Run the code')
+    eq(ed.js(bold), 'button')
+    ed.press('Mod+z')
+    eq(ed.js(bold), '')
+
+
+def try_toolbar(ed, id):
+    click_behind(ed, id, 'Received on')
+    ed.page.click(f'#{id} .tpw-tb-more')
+    ed.page.click(f'#{id} [data-cmd=today]')
+    wait(ed, f"document.querySelector('#try-toolbar .tpw-dom').textContent.trim() === 'Received on ' + {DATE}")
+    press_button(ed, id, 'Take the Date button out')
+    eq(ed.js("document.querySelectorAll('#try-toolbar [data-cmd=today]').length"), 0)
+
+
+def try_decorations(ed, id):
+    eq(painted(ed, 'todo'), ['TODO', 'TODO'])
+    click_behind(ed, id, 'introduction')
+    ed.type(' TOD')
+    eq(len(painted(ed, 'todo')), 2)
+    ed.type('O')
+    wait(ed, "[...CSS.highlights].filter(([n]) => n.endsWith('-todo')).flatMap(([, h]) => [...h]).length === 3")
+    ed.press('Backspace')
+    wait(ed, "[...CSS.highlights].filter(([n]) => n.endsWith('-todo')).flatMap(([, h]) => [...h]).length === 2")
+
+
+def try_attributes(ed, id):
+    select_word(ed, id, 'loan')
+    press_button(ed, id, 'Run the code')
+    eq(ed.js("""['[data-x-term=t1]', '[data-x-id="7"]'].map((s) => document.querySelector(`#try-attributes .tpw-dom ${s}`).textContent)"""), ['loan', 'A mortgage is a loan for a house.'])
+    drawn = ed.js("['[data-x-term]', '[data-x-id]'].map((s) => getComputedStyle(document.querySelector(`#try-attributes .tpw-dom ${s}`))).map((s) => [s.borderBottomStyle, s.boxShadow])")
+    assert drawn[0][0] == 'solid' and drawn[1][1] != 'none', drawn
+    html = ed.js("document.querySelector('#try-attributes .html').textContent")
+    assert 'data-x-term="t1"' in html and 'data-x-id="7"' in html, html
+
+
+def try_atoms(ed, id):
+    ed.page.click('#try-atoms .tpw-dom button')
+    wait(ed, "document.querySelector('#try-atoms .tpw-dom button').textContent === 'Tea? (1)'")
+    r = ed.js("(() => { const r = document.querySelector('#try-atoms .tpw-dom button').getBoundingClientRect(); return [r.right + 40, r.top + r.height / 2]; })()")
+    ed.page.mouse.click(*r)
+    ed.press('Enter')
+    ed.type('poll: Coffee')
+    eq(ed.js("document.querySelectorAll('#try-atoms .tpw-dom button').length"), 1)
+    ed.type('?')
+    wait(ed, "[...document.querySelectorAll('#try-atoms .tpw-dom button')].map((b) => b.textContent).join() === 'Tea? (1),Coffee? (0)'")
+
+
+def try_cleanup(ed, id):
+    says = "document.querySelector('#try-cleanup output').textContent"
+    press_button(ed, id, 'Try to leave')
+    eq(ed.js(says), 'The browser would leave without a word.', 'nothing was typed')
+    click_behind(ed, id, 'Nobody')
+    ed.type(' More')
+    press_button(ed, id, 'Try to leave')
+    eq(ed.js(says), 'The browser would ask first.')
+    press_button(ed, id, 'Take the plugin out')
+    press_button(ed, id, 'Try to leave')
+    eq(ed.js(says), 'The browser would leave without a word.')
+    click_behind(ed, id, 'Nobody')
+
+
+def try_plugin(ed, id):
+    eq(painted(ed, 'blank'), ['[[guest]]', '[[day]]', '[[guest]]'])
+    select_word(ed, id, 'whether')
+    ed.press('Mod+Shift+Alt+b')
+    wait(ed, "document.querySelector('#try-plugin .tpw-dom').textContent.includes('[[whether]]')")
+    press_button(ed, id, 'Fill in the blanks')
+    wait(ed, "document.querySelector('#try-plugin .tpw-dom').textContent.includes('We meet on Friday')")
+    press_button(ed, id, 'Take the plugin out')
+    wait(ed, "[...CSS.highlights].filter(([n]) => n.endsWith('-blank')).flatMap(([, h]) => [...h]).length === 0")
+
+
+def plugins_page(ed, go):
+    go('docs/plugins.html')
+    eq(ed.js("[...document.querySelectorAll('.live')].map((e) => e.id)"), list(LIVE))
+
+
+@test(backends=['wasm'])
+def each_live_example_does_what_it_says_and_starts_afresh(ed):
+    with visit(ed) as go:
+        for width in (1400, 390):
+            ed.page.set_viewport_size({'width': width, 'height': 900})
+            plugins_page(ed, go)
+            for id in LIVE:
+                start(ed, id)
+                before = text(ed, id)
+                globals()[id.replace('-', '_')](ed, id)
+                ed.press('Mod+a')
+                ed.type('Qwerty')
+                eq(text(ed, id).strip(), 'Qwerty', id)
+                ed.page.click(f'#{id} .again')
+                wait(ed, "(id) => { const t = document.querySelector(`#${id} .tpw-dom`)?.innerText; return t && !t.includes('Qwerty'); }", id)
+                start(ed, id)
+                eq(text(ed, id), before, id)
+                eq(ed.js("(id) => document.querySelectorAll(`#${id} .tpw-editor`).length", id), 1)
+                go.check()
+            # Each does it a second time, in the editor that started afresh.
+            for id in LIVE:
+                start(ed, id)
+                globals()[id.replace('-', '_')](ed, id)
+            eq(ed.js('document.documentElement.scrollWidth - innerWidth > 0'), False, 'wider than the window')
+
+
+@test(backends=['wasm'])
+def the_live_examples_start_near_the_view_and_move_nothing(ed):
+    places = "[...document.querySelectorAll('main > *, .live > *')].map((e) => Math.round(e.getBoundingClientRect().top + scrollY))"
+    with visit(ed) as go:
+        for width in (390, 768, 1400):
+            ed.page.set_viewport_size({'width': width, 'height': 900})
+            plugins_page(ed, go)
+            eq(ed.js("document.querySelectorAll('#try-toolbar .tpw-dom, #try-atoms .tpw-dom, #try-plugin .tpw-dom').length"), 0, 'not before it is near')
+            before = ed.js(places)
+            for id in LIVE:
+                start(ed, id)
+            # Firefox rounds a place anew when the page has scrolled.
+            moved = [(a, b) for a, b in zip(before, ed.js(places), strict=True) if abs(a - b) > 1]
+            eq(moved, [], f'at {width}')
+            eq(ed.js('document.activeElement === document.body && !getSelection().rangeCount'), True, 'nothing takes the focus')
+
+        # One that starts while the reader writes in another.
+        plugins_page(ed, go)
+        start(ed, 'try-hooks')
+        click_behind(ed, 'try-hooks', 'From here')
+        at = ed.js('scrollY')
+        for id in LIVE:
+            if id == 'try-hooks':
+                continue
+            ed.js("(id) => document.querySelector(`#${id} .again`).click()", id)
+            wait(ed, "(id) => document.querySelector(`#${id} .tpw-dom`) && !document.querySelector(`#${id} .stage[aria-busy]`)", id)
+            eq(ed.js("getSelection().anchorNode.parentElement.closest('.example')?.id"), 'try-hooks', id)
+            assert abs(ed.js('scrollY') - at) <= 1, (id, at, ed.js('scrollY'))
+
+
+@test(backends=['wasm'])
+def the_code_of_the_guide_is_the_code_that_runs(ed):
+    out, _ = site()
+    with open(os.path.join(REPO, 'docs/plugins.md')) as f:
+        guide = f.read()
+    with visit(ed) as go:
+        plugins_page(ed, go)
+        # What stands right above each of them, under its heading.
+        shown = ed.js("""[...document.querySelectorAll('.live')].map((e) => {
+          let h = e;
+          while (h.tagName !== 'H2') h = h.previousElementSibling;
+          return [e.id, h.firstChild.textContent.trim(), e.previousElementSibling.querySelector('pre')?.textContent, e.querySelector('.stage').dataset.example];
+        })""")
+        eq({id: heading for id, heading, _, _ in shown}, LIVE)
+        for id, _, code, module in shown:
+            if id == 'try-plugin':
+                eq(module, 'examples/plugin')
+                continue
+            assert f'\n{code}\n```\n' in guide, id
+            with open(os.path.join(out, 'site', f'{module}.js')) as f:
+                runs = f.read()
+            assert '{{' not in runs, runs
+            if id == 'try-first':
+                code = re.search(r'<script type="module">\n(.*)\n</script>', code, re.S)[1].replace("'/web/", "'../../web/")
+            # The module may do something of its own between two lines.
+            lines = iter(runs.split('\n'))
+            for line in code.split('\n'):
+                assert line in lines, f'{id} does not run {line!r}'
+        # The complete example is in a file, which its editor loads.
+        listing = ed.js("[...document.querySelectorAll('#try-plugin .code')].map((c) => [c.querySelector('.file').textContent, c.querySelector('pre').textContent])")
+        eq([file for file, _ in listing], ['site/examples/plugin.js', 'examples/plugin/blanks.js'])
+        for file, code in listing:
+            with open(os.path.join(out, file)) as f:
+                eq(code, f.read().rstrip('\n'), file)
+
+
+@test(backends=['wasm'])
+def code_and_live_examples_that_do_not_fit_stop_the_build(ed):
+    # A copy of what the build reads, the rest of the repository as it is.
+    with tempfile.TemporaryDirectory() as copy:
+        for name in os.listdir(REPO):
+            if name in ('docs', 'site', 'scripts'):
+                shutil.copytree(os.path.join(REPO, name), os.path.join(copy, name))
+            elif not name.startswith('.git'):
+                os.symlink(os.path.join(REPO, name), os.path.join(copy, name))
+        guide = os.path.join(copy, 'docs/plugins.md')
+        with open(guide) as f:
+            good = f.read()
+
+        def build(text):
+            with open(guide, 'w') as f:
+                f.write(text)
+            done = subprocess.run(['node', os.path.join(copy, 'scripts/build-site.mjs'), os.path.join(copy, 'out')], capture_output=True, text=True)
+            return done.returncode, done.stderr
+
+        eq(build(good), (0, ''))
+        hooks = re.search(r"```js\ned\.view\.use\(\{\n  name: 'arrows'.*?\n```\n", good, re.S)[0]
+        for bad, says in (
+            (good.replace('## Hooks', '## More hooks'), 'the code under "More hooks" in docs/plugins.md has no example in site/live.mjs'),
+            (good.replace(hooks, ''), 'site/live.mjs expects one block of code under "Hooks" in docs/plugins.md, and there are 0'),
+            (good.replace(hooks, f'{hooks}\nAnd again:\n\n{hooks}'), 'site/live.mjs expects one block of code under "Hooks" in docs/plugins.md, and there are 2'),
+            (re.sub(r'## Clean up\n.*?(?=## Words)', '', good, flags=re.S), 'site/live.mjs has an example for "Clean up", and docs/plugins.md has no such heading'),
+            (good.replace('const removeButton', 'const takeOut'), 'site/live.mjs expects the name "removeButton" in the code under "Toolbar buttons and menus"'),
+            (good.replace('\nremove();\n', '\nif (remove) remove();\n'), 'site/live/add.js looks for a line that starts with "remove();" in the code under "Add it and take it out"'),
+            (good.replace('<script type="module">', '<script>'), 'the page under "A first plugin" in docs/plugins.md has no script of type module'),
+            (good.replace('[examples/plugin/blanks.js](../examples/plugin/blanks.js)', 'blanks.js'), 'site/live.mjs expects a link to examples/plugin/blanks.js under "A complete example"'),
+        ):
+            assert bad != good, says
+            code, err = build(bad)
+            assert code != 0 and f'build-site: {says}' in err, (says, code, err)
+
+
+@test(backends=['wasm'])
+def the_browser_asks_before_it_leaves_only_as_long_as_the_plugin_is_in(ed):
+    if FIREFOX:
+        raise Unsupported('a Firefox under WebDriver never asks')
+    asked = []
+
+    def stay(dialog):
+        asked.append(dialog.type)
+        dialog.dismiss()
+
+    with visit(ed) as go:
+        plugins_page(ed, go)
+        start(ed, 'try-cleanup')
+        ed.page.on('dialog', stay)
+        type_in(ed, 'try-cleanup', 'Qwerty')
+        ed.js("setTimeout(() => { location.href = 'usage.html'; })")
+        end = time.time() + 10
+        while not asked:
+            assert time.time() < end, 'it never asked'
+            ed.page.wait_for_timeout(50)
+        eq(asked, ['beforeunload'])
+        assert 'Qwerty' in text(ed, 'try-cleanup')
+        press_button(ed, 'try-cleanup', 'Take the plugin out')
+        go('docs/usage.html')
+        eq(asked, ['beforeunload'])
+
+
+@test(backends=['wasm'])
+def the_live_examples_leave_the_keys_and_the_paper_of_the_page_alone(ed):
+    opened = "[...document.querySelectorAll('.tpw-find')].filter((e) => !e.hidden).length"
+    with visit(ed) as go:
+        plugins_page(ed, go)
+        for id in LIVE:
+            start(ed, id)
+        before = [text(ed, id) for id in LIVE]
+        ed.js("document.querySelector('.contents a').focus()")
+        reached = set()
+        for _ in range(400):
+            ed.press('Tab')
+            here, writing = ed.js("(() => { const e = document.activeElement; return [e.closest('.live')?.id ?? '', e.matches('.tpw-dom')]; })()")
+            reached.add(here)
+            if writing:
+                ed.press('Escape')
+            if ed.js("document.activeElement.matches('.end a')"):
+                break
+        else:
+            raise AssertionError(f'never past {reached}')
+        assert reached >= set(LIVE), reached
+        eq([text(ed, id) for id in LIVE], before, 'the keys changed no text')
+
+        ed.js("(() => { document.activeElement.blur(); addEventListener('keydown', (e) => { if (e.key === 'f') e.preventDefault(); }); })()")
+        ed.press('Mod+f')
+        eq(ed.js(opened), 0)
+        click_behind(ed, 'try-decorations', 'title')
+        ed.press('Mod+f')
+        eq(ed.js(opened), 1)
+        ed.press('Escape')
+
+        ed.js("document.querySelector('#try-decorations .tpw-dom').focus()")
+        paper = ''.join(pdf.page_texts(ed.page.pdf(prefer_css_page_size=True)))
+        assert 'figures of March' in paper and 'A first plugin' not in paper and 'Received on' not in paper, paper
+        ed.js('document.activeElement.blur()')
+        paper = ''.join(pdf.page_texts(ed.page.pdf(prefer_css_page_size=True)))
+        assert 'A first plugin' in paper and 'What may change' in paper, paper
+        assert 'figures of March' not in paper and 'Start afresh' not in paper and 'Try it.' not in paper, paper
 
 
 @test(backends=['wasm'])
