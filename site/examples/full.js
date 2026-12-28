@@ -13,5 +13,5 @@ export async function start(here) {
     versions: true,
     wordCount: true,
   });
-  return () => ed.destroy();
+  return ed;
 }

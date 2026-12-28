@@ -19,5 +19,5 @@ export async function start(here) {
     comments: { store: comments, user: { id: '1', name: 'You' } },
     suggestions: { authors: { name: (id) => people[id]?.name, color: (id) => people[id]?.color } },
   });
-  return () => ed.destroy();
+  return ed;
 }

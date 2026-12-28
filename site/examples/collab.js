@@ -23,7 +23,7 @@ export async function start(here) {
   const label = el(controls, 'label', { textContent: 'Delay each way ' });
   const delay = el(label, 'input', { type: 'range', min: 0, max: 3000, step: 100, value: 300 });
   const shown = el(label, 'output');
-  const status = el(controls, 'span', { className: 'status' });
+  const status = el(controls, 'span', { className: 'status', textContent: 'Both copies are the same.' });
   const setDelay = () => {
     shown.textContent = `${delay.valueAsNumber / 1000} s`;
     for (const { id } of people) hub.setLatency(id, delay.valueAsNumber);
@@ -45,8 +45,9 @@ export async function start(here) {
 
   const watch = setInterval(() => {
     const [a, b] = clients.map((c) => c.ed.editor.docHash());
-    const waiting = hub.isQuiescent() ? '' : 'Changes are on their way.';
-    status.textContent = a === b ? 'Both copies are the same.' : waiting || 'The copies differ.';
+    const away = clients.some((c) => c.offline.checked);
+    const differ = away ? 'The copies differ until both are online.' : 'Changes are on their way.';
+    status.textContent = a === b ? 'Both copies are the same.' : differ;
   }, 200);
 
   async function join(person) {
@@ -106,6 +107,7 @@ export async function start(here) {
     });
     return {
       ed,
+      offline,
       meet,
       again() {
         book.lastSent = null;
@@ -120,8 +122,10 @@ export async function start(here) {
     };
   }
 
-  return () => {
-    clearInterval(watch);
-    for (const c of clients) c.leave();
+  return {
+    destroy() {
+      clearInterval(watch);
+      for (const c of clients) c.leave();
+    },
   };
 }

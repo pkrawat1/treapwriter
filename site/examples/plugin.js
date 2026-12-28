@@ -20,7 +20,8 @@ export async function start(here) {
   });
   remove.addEventListener('click', () => {
     removeBlanks();
+    fill.disabled = true;
     remove.disabled = true;
   });
-  return () => ed.destroy();
+  return ed;
 }

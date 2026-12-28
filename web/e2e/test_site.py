@@ -15,6 +15,7 @@ import threading
 import time
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
+import pdf
 import serve
 from harness import FIREFOX, eq, run, test
 
@@ -255,7 +256,8 @@ def an_example_that_starts_takes_neither_the_caret_nor_the_page(ed):
                 time.sleep(0.05)
             wait(ed, "(id) => !document.querySelector(`#${id} .again`).disabled", again)
             eq(ed.js("getSelection().anchorNode.parentElement.closest('.example')?.id"), 'together', again)
-            eq(ed.js('scrollY'), at, again)
+            # Firefox lays out in parts of a pixel.
+            assert abs(ed.js('scrollY') - at) < 1, (again, at, ed.js('scrollY'))
 
 
 @test(backends=['wasm'])
@@ -297,6 +299,8 @@ def two_people_get_each_others_text_also_after_being_offline(ed):
 def suggestions_versions_and_the_plugin_do_what_the_page_says(ed):
     with visit(ed) as go:
         go('')
+        start(ed, 'full')
+        eq(ed.js("document.querySelector('#full .tpw-math').textContent.includes('\\\\')"), False, 'the formula is one')
         start(ed, 'review')
         wait(ed, "document.querySelectorAll('#review .tpw-dom ins').length === 3")
         ed.page.click('#review .tpw-sug-card:has-text("for prams") button:text-is("Accept")')
@@ -347,6 +351,54 @@ def the_keys_of_the_browser_are_its_own_outside_an_editor(ed):
         type_in(ed, 'bare', 'x')
         ed.press('Mod+f')
         eq(ed.js(opened), 1)
+
+
+@test(backends=['wasm'])
+def the_keyboard_alone_gets_through_the_page(ed):
+    with visit(ed) as go:
+        go('')
+        for id in EXAMPLES:
+            start(ed, id)
+        before = [text(ed, id) for id in EXAMPLES]
+        ed.js("document.querySelector('.top .name').focus()")
+        reached = set()
+        for _ in range(300):
+            ed.press('Tab')
+            here, writing = ed.js("(() => { const e = document.activeElement; return [e.closest('section[id], .about')?.id ?? '', e.matches('.tpw-dom')]; })()")
+            reached.add(here)
+            if writing:
+                ed.press('Escape')
+            if ed.js("document.activeElement.matches('.about a')"):
+                break
+        else:
+            raise AssertionError(f'never past {reached}')
+        assert reached >= set(EXAMPLES), reached
+        eq([text(ed, id) for id in EXAMPLES], before, 'the keys changed no text')
+        ed.js("document.querySelector('#bare .tpw-dom').focus()")
+        ed.press('Tab')
+        assert '\t' in ed.js("document.querySelector('#bare .tpw-dom').textContent")
+
+
+@test(backends=['wasm'])
+def from_inside_an_example_only_that_is_printed(ed):
+    def paper(id):
+        ed.js("(id) => id ? document.querySelector(`#${id} .tpw-dom`).focus() : document.activeElement.blur()", id)
+        return pdf.page_texts(ed.page.pdf(prefer_css_page_size=True))
+
+    title = 'Three days on the coast path'
+    with visit(ed) as go:
+        go('')
+        for id in EXAMPLES:
+            start(ed, id)
+        full = paper('full')
+        # Firefox prints no headers and footers.
+        assert FIREFOX or all(title in p and f'Page {i + 1} of {len(full)}' in p for i, p in enumerate(full)), full
+        assert not any('The full editor' in p or 'Minutes' in p for p in full), full
+        files = paper('files')
+        assert 'Minutes, 4 March' in files[0] and not any(title in p or 'Page 1' in p for p in files), files
+        whole = paper(None)
+        assert 'The full editor' in whole[0] and any('Minutes, 4 March' in p for p in whole), whole
+        eq(sum(title in p for p in whole), 1, 'its header is not on the other pages')
 
 
 run()

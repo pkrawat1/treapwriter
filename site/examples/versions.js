@@ -27,7 +27,7 @@ export async function start(here) {
   const doc = await writeHistory(store);
   const ed = await createEditor({ parent: here, doc, label: 'Rye bread', versions: { store, authors } });
   ed.ui.versions.open({ focus: false });
-  return () => ed.destroy();
+  return ed;
 }
 
 // Each draft is saved from an editor that nobody sees. Nobody typed them
