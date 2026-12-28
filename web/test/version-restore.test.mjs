@@ -68,6 +68,14 @@ for (const { name, WgEditor } of backends) {
       assert.equal(restore(ed, then), null, 'nothing is left to do');
     });
 
+    test('thousands of differences are fewer edits', () => {
+      const all = (word) => Array.from({ length: name === 'mock' ? 800 : 4000 }, (_, i) => p(i % 3 ? `same ${i}` : `the ${word} of paragraph ${i} here`));
+      const ed = open(WgEditor, all('end'));
+      const { ops } = restore(ed, all('start'));
+      assert.ok(ops.length <= 600, `${ops.length} edits`);
+      assert.equal(differs(all('start'), blocksOf(ed)), null);
+    });
+
     test('comments made since stay, those that come back are the ones still known', () => {
       const marked = (t, id) => run(t, { attrs: { comment: id } });
       const then = [p('stays the same'), { ...p(''), runs: [run('Here '), marked('is', 'old'), run(' and '), marked('was', 'old gone'), run(' a comment')] }];

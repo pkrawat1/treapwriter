@@ -729,7 +729,8 @@ function numbersOf(nodes) {
 const isFirst = (attrs) => Object.keys(attrs ?? {}).some(isOfDocument);
 const withoutPage = (attrs) => Object.fromEntries(Object.entries(attrs ?? {}).filter(([key]) => !isOfDocument(key)));
 
-export const pageOf = (blocks) => Object.fromEntries(OF_DOCUMENT.map((key) => [key, blocks.find((b) => b.attrs?.[key] !== undefined)?.attrs[key]]).filter(([, v]) => v !== undefined));
+// What was set and is no longer has an empty value.
+export const pageOf = (blocks) => Object.fromEntries(OF_DOCUMENT.map((key) => [key, blocks.find((b) => b.attrs?.[key] !== undefined)?.attrs[key]]).filter(([, value]) => value));
 
 // How the document `was` became `now`, both as `toJSON` writes them. Returns
 // { doc, changes, page }: a document of the same form with DIFF_KEY on what

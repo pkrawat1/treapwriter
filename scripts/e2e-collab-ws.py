@@ -591,6 +591,109 @@ def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
     assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
 
 
+def going_back_to_a_version(ctx, server, _shots):
+    """Hundreds of changes taken back at once while a peer types, without a
+    connection, and with a document of some megabytes on either side."""
+    doc = f"versions{int(time.time())}"
+    ann = DomPage(ctx, server, doc, "Ann", 11)
+    ben = DomPage(ctx, server, doc, "Ben", 12)
+    for at in (ann, ben):
+        refusals(at)
+    in_step = lambda what, timeout=20: (
+        wait_until(same(server, doc, ann, ben), what, timeout),
+        [assert_none(at.page.evaluate("window.refused"), what) for at in (ann, ben)],
+    )
+
+    def assert_none(refused, what):
+        assert refused == [], (what, refused)
+
+    n = 400
+    row = lambda i: f"<tr><td><p>cell {i}</p></td><td><p>of {i % 7}</p></td></tr>"
+    html = "".join(
+        f'<h2 id="s{i}">Section {i}</h2><p>Some words <b>about {i}</b> and a note<sup><a href="#n{i}" id="r{i}" role="doc-noteref">{i}</a></sup></p>'
+        f'<p><a href="#s{i}">to {i}</a></p>' + (f"<table>{row(i)}{row(i + 1)}</table>" if i % 4 == 0 else "")
+        for i in range(n)
+    )
+    notes = "".join(f'<li id="n{i}"><p>says {i}</p></li>' for i in range(n))
+    ann.js("(c.view.focus(), c.view.setCaret(1))")
+    paste(ann, f'{html}<section role="doc-endnotes"><ol>{notes}</ol></section>')
+    in_step("the text")
+    def first_difference(got, want, what):
+        got, want = json.loads(got), json.loads(want)
+        for i, (a, b) in enumerate(zip(got, want)):
+            assert a == b, (what, i, a, b)
+        assert len(got) == len(want), what
+
+    # What shows of the document: its text, formats and attributes.
+    look = """(() => {
+      const { blocks } = c.editor.toJSON();
+      const sorted = (attrs) => Object.entries(attrs ?? {}).filter(([, value]) => value).sort();
+      return JSON.stringify(blocks.map((b) => [b.kind, b.depth, sorted(b.attrs), b.runs.map((r) => [r.text, r.marks, sorted(r.attrs)])]));
+    })()"""
+    was = ann.js(look)
+    ann.page.evaluate("(async () => { const c = wgc.clients.get('c0'); window.first = await c.versions.save('First'); })()")
+    # A word in each second section, another kind for some, and some gone with
+    # their tables and notes.
+    ann.js("""c.view.command((ctx) => {
+      const { editor } = ctx;
+      const all = editor.blocks(0, editor.blockCount());
+      for (let i = all.length - 1; i >= 0; i--) {
+        const b = all[i];
+        if (b.kind === 11 && i % 3 === 0) editor.putBlocks(i, i + 11, { v: 1, blocks: [] }, 11, ctx.now());
+        else if (b.depth || b.kind > 10) continue;
+        else if (i % 5 === 0) editor.putBlocks(i, i + 1, { v: 1, blocks: [] }, 11, ctx.now());
+        else if (i % 2) editor.applyEdit(b.pos + 2, b.pos + 4, 'changed', 11, ctx.now());
+        else if (i % 4 === 0) editor.setBlockKind(b.pos, b.pos, 9, 11, ctx.now());
+      }
+      editor.setBlockAttrAt(0, 'x-wg-page-size', 'A5', 11, ctx.now());
+      return { anchor: 1 };
+    })""")
+    in_step("the changes")
+    changed = ann.js(look)
+    back = "(async () => { const { versions } = wgc.clients.get('c0'); return (await versions.show(window.first)) && (await versions.restore()); })()"
+    assert ann.page.evaluate(back) is True
+    in_step("the version")
+    first_difference(ann.js(look), was, "the version")
+    ann.js("c.view.focus()")
+    ann.page.keyboard.press("ControlOrMeta+z")
+    in_step("undone")
+    first_difference(ann.js(look), changed, "what it was before")
+
+    # Without a connection, while Ben writes in what goes and in what stays.
+    ann.js("c.transport.setOffline(true)")
+    assert ann.page.evaluate(back) is True
+    ben.js("""(() => {
+      const all = c.editor.blocks(0, c.editor.blockCount()).filter((b) => b.kind < 11);
+      for (let i = all.length - 1; i > 0; i -= 9) c.editor.applyEdit(all[i].pos + 1, all[i].pos + 1, `<${i}>`, 12, Date.now());
+      c.view.refresh();
+      c.view.notifyChange();
+      window.wrote = all.map((_, i) => i).filter((i) => i && (all.length - 1 - i) % 9 === 0).map((i) => `<${i}>`);
+    })()""")
+    wait_until(ben.quiet, "Ben's words at the server")
+    ann.js("c.transport.setOffline(false)")
+    in_step("both")
+    text = ann.text()
+    missing = [w for w in ben.page.evaluate("window.wrote") if w not in text]
+    assert not missing, (len(missing), missing[:5])
+
+    # From a few megabytes to others.
+    fill = """(async (word) => {
+      const c = wgc.clients.get('c0');
+      const text = Array.from({ length: 24000 }, (_, i) => ({ kind: 0, depth: 0, attrs: {}, runs: [{ text: `${word} ${i} ` + `${word}${i % 91} `.repeat(16), marks: 0, attrs: {}, author: 11 }] }));
+      c.view.command((ctx) => (ctx.editor.putBlocks(0, ctx.editor.blockCount(), { v: 1, blocks: text }, 11, ctx.now()), { anchor: 1 }));
+      return c.versions.save(word);
+    })"""
+    ann.page.evaluate(f"(async () => {{ window.first = await {fill}('alpha'); }})()")
+    in_step("the long one", 90)
+    was = ann.js("c.editor.textContent(0, c.editor.len())")
+    ann.page.evaluate(f"(async () => {{ await {fill}('omega'); }})()")
+    in_step("another long one", 90)
+    assert ann.page.evaluate(back) is True
+    in_step("the long version", 90)
+    assert ben.text() == was
+    assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
@@ -605,6 +708,7 @@ def main():
         (a_long_pasted_document_keeps_its_links, data),
         (hundreds_of_pasted_footnotes_reach_everyone, data),
         (everyone_gets_the_page_setup, data),
+        (going_back_to_a_version, data),
         (closing_with_unsent_work_asks_first, data),
         (a_page_that_closes_takes_its_upload_with_it, data),
         (an_emptied_server_offers_the_copies, None),

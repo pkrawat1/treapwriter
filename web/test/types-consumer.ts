@@ -70,7 +70,11 @@ export async function start(parent: HTMLElement, saved: Snapshot): Promise<Edito
   const { WgServer } = await loadCore();
   console.log(new WgServer());
   ed.ui.find?.open({ replace: true });
-  if (await ed.ui.versions?.show(1)) ed.ui.versions?.leave();
+  if (await ed.ui.versions?.show(1)) {
+    await ed.ui.versions?.compare('before');
+    ed.ui.versions?.step(-1);
+    if (!(await ed.ui.versions?.restore())) ed.ui.versions?.leave();
+  }
 
   // @ts-expect-error an event that does not exist
   ed.on('save', () => {});

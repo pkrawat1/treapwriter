@@ -15,6 +15,9 @@ const SUGGESTED = /^(?:ins|del|split|join|was-.*)$/;
 // A table, a row and a cell.
 const HOLDERS = new Set([11, 12, 13]);
 
+// More edits than this in one go would hold up the page here and at every peer.
+const MAX_OPS = 600;
+
 const own = (attrs) => Object.fromEntries(Object.entries(attrs ?? {}).filter(([key]) => !isOfDocument(key) && key !== 'comment'));
 const differing = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => a[key] !== b[key]);
 const looksSame = (a, b) => (a.marks ?? 0) === (b.marks ?? 0) && !differing(own(a.attrs), own(b.attrs)).length;
@@ -24,22 +27,38 @@ const looksSame = (a, b) => (a.marks ?? 0) === (b.marks ?? 0) && !differing(own(
 // says of a comment whether there is still something to show for it.
 export function* planRestore(now, then, { isAtom = () => false, keeps = () => true, pacer = NEVER } = {}) {
   const { steps, names } = yield* matchDocs(now, then, { isAtom, pacer });
-  const ops = [];
-  let at = 0;
+  // Each replaces the blocks from `first` to `end` with those of `then` from
+  // `from` to `until`, or only changes the `leaves`.
+  let ops = [];
+  let [at, got] = [0, 0];
   let open = null;
-  const put = (a, b) => {
-    if (!open) ops.push((open = { first: at, end: at, blocks: [] }));
-    if (a) open.end = a.end;
-    if (b) for (let i = b.at; i < b.end; i++) open.blocks.push(putBlock(then[i], keeps));
-  };
   for (const { a, b, same } of steps) {
     if (pacer.due()) yield;
     const leaves = a && b && !same ? yield* inPlace(a, b, names, keeps, pacer) : null;
-    if (same || leaves) {
-      open = null;
-      if (leaves) ops.push({ leaves, first: a.at, end: a.end, blocks: then.slice(b.at, b.end).map((x) => putBlock(x, keeps)) });
-    } else put(a, b);
-    if (a) at = a.end;
+    if (same) open = null;
+    else if (leaves || !open) {
+      const op = { first: at, end: a?.end ?? at, from: got, until: b?.end ?? got, leaves };
+      ops.push(op);
+      open = leaves ? null : op;
+    } else {
+      open.end = a?.end ?? at;
+      open.until = b?.end ?? got;
+    }
+    at = a?.end ?? at;
+    got = b?.end ?? got;
+  }
+  for (let apart = 0; ops.length > MAX_OPS; apart = 2 * apart + 1) {
+    const fewer = [];
+    for (const op of ops) {
+      const last = fewer.at(-1);
+      if (last && op.first - last.end <= apart) Object.assign(last, { end: op.end, until: op.until, leaves: null });
+      else fewer.push(op);
+    }
+    ops = fewer;
+  }
+  for (const op of ops) {
+    if (pacer.due()) yield;
+    op.blocks = then.slice(op.from, op.until).map((x) => putBlock(x, keeps));
   }
   const [was, page] = [pageOf(now), pageOf(then)];
   const setup = differing(was, page).length ? page : null;
