@@ -1,0 +1,2232 @@
+/* Every colour of the editor and its controls, light then dark. The page
+   follows the system in an app that fills it, and an embedded editor follows
+   the color-scheme of the page around it, which is light unless that page says
+   otherwise. data-theme='light' or 'dark' on the root element picks one.
+   color-scheme decides which half of light-dark() applies, and takes the
+   browser's own controls and scrollbars with it. Paper is always light. */
+:where(:root:has(> body.tpw-app)) {
+  color-scheme: light dark;
+}
+
+/* In a shadow root there is no :root, only the element that holds it. */
+:root,
+:host {
+  --tpw-text: light-dark(#1f2328, #e6edf3);
+  --tpw-text-muted: light-dark(#57606a, #9da7b3);
+  --tpw-text-subtle: light-dark(#6e7781, #929ba6);
+  --tpw-text-disabled: light-dark(#8c959f, #6b7480);
+  --tpw-text-quote: light-dark(#444c56, #b6c0cb);
+  --tpw-app-bg: light-dark(#eef0f3, #0d1117);
+  --tpw-pane-bg: light-dark(#f3f4f6, #0d1117);
+  --tpw-surface: light-dark(#fff, #1f252d);
+  --tpw-page-bg: light-dark(#fff, #161b22);
+  --tpw-control-bg: light-dark(#f6f8fa, #2a313a);
+  --tpw-hover-bg: light-dark(#eef0f3, #323a45);
+  --tpw-active-bg: light-dark(#dbe9ff, #1f3f70);
+  --tpw-active-border: #5b8def;
+  --tpw-border: light-dark(#d0d7de, #3d4550);
+  /* Of what is typed into or chosen from: nothing else shows where it is, so it
+     has 3:1 to what is around it. */
+  --tpw-field-border: light-dark(#868e97, #7a8490);
+  --tpw-rule: light-dark(#c8ced6, #4b545f);
+  --tpw-code-bg: light-dark(#f6f8fa, #20262e);
+  --tpw-code-inline-bg: light-dark(#eff1f3, #2b323b);
+  --tpw-header-row-bg: light-dark(#f3f4f6, #262d36);
+  --tpw-code-keyword: light-dark(#cf222e, #ff7b72);
+  --tpw-code-string: light-dark(#0a3069, #a5d6ff);
+  --tpw-code-number: light-dark(#0550ae, #79c0ff);
+  --tpw-code-comment: light-dark(#59636e, #9da7b3);
+  --tpw-accent: light-dark(#1a56db, #7db0ff);
+  --tpw-focus: light-dark(#1a73e8, #58a6ff);
+  --tpw-link: light-dark(#1155cc, #7db0ff);
+  --tpw-check: light-dark(#1a56db, #3574e0);
+  --tpw-good: light-dark(#137333, #56d364);
+  --tpw-danger: light-dark(#cf222e, #ff7b72);
+  --tpw-danger-bg: light-dark(#ffe1e1, #5a1e22);
+  --tpw-good-bg: light-dark(#d8f5df, #1b4329);
+  --tpw-warn-bg: light-dark(#fff1c2, #4a3a0c);
+  --tpw-bad-bg: light-dark(#ffd7d5, #67201f);
+  --tpw-notice-bg: light-dark(#fff8c5, #3b3010);
+  --tpw-notice-border: light-dark(#d4a72c, #8a6d1c);
+  --tpw-toast-bg: light-dark(#1f2328, #3d4550);
+  --tpw-cell-selected: light-dark(rgba(26, 115, 232, 0.18), rgba(88, 166, 255, 0.3));
+  --tpw-comment: light-dark(rgba(255, 212, 0, 0.28), rgba(255, 212, 0, 0.2));
+  --tpw-comment-line: light-dark(rgba(214, 160, 0, 0.55), rgba(255, 196, 0, 0.6));
+  --tpw-comment-active: light-dark(rgba(255, 196, 0, 0.5), rgba(255, 196, 0, 0.34));
+  --tpw-comment-pending: light-dark(rgba(26, 86, 219, 0.22), rgba(110, 168, 255, 0.36));
+  --tpw-comment-accent: light-dark(#f0b400, #d29f00);
+  --tpw-find-bg: #ffe58a;
+  --tpw-find-text: light-dark(currentcolor, #1f2328);
+  --tpw-find-rect: light-dark(rgba(255, 200, 0, 0.5), rgba(255, 200, 0, 0.35));
+  --tpw-find-rect-current: light-dark(rgba(255, 130, 0, 0.65), rgba(255, 130, 0, 0.5));
+  --tpw-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.55));
+  --tpw-swatch-border: light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.35));
+  /* Peers' colours are the same on both, so the text on them is too. */
+  --tpw-on-peer: #111;
+  --tpw-find-blend: multiply;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* light-dark() takes colours only. */
+@media screen {
+  :root[data-theme='dark'] {
+    --tpw-find-blend: screen;
+  }
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):has(> body.tpw-app) {
+    --tpw-find-blend: screen;
+  }
+}
+
+@media print {
+  :root:has(> body.tpw-app),
+  .tpw-editor,
+  .tpw-page,
+  .tpw-dom {
+    color-scheme: light;
+  }
+}
+
+/* Rules for the page itself apply only to an app that fills it, as the demos
+   do, and give way to a plain body rule. An embedding page keeps its own. */
+.tpw-app,
+.tpw-app *,
+.tpw-editor,
+.tpw-editor *,
+.tpw-toolbar,
+.tpw-toolbar * {
+  box-sizing: border-box;
+}
+
+/* Or a rule that lays a part out would show it all the same. What an atom of a
+   host's has inside is its own. */
+:is([class^='tpw-'], [class*=' tpw-'])[hidden]:not(.tpw-dom *),
+:is([class^='tpw-'], [class*=' tpw-']) [hidden]:not(.tpw-dom *) {
+  display: none !important;
+}
+
+:where(.tpw-app) {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--tpw-text);
+  background: var(--tpw-app-bg);
+}
+
+/* The page around the editor may set its text in capitals, spaced out or
+   indented, by rules for plain elements or by inheritance. That is not for the
+   document or its controls. */
+:is(.tpw-editor, .tpw-toolbar, .tpw-popup-menu, .tpw-table-menu, .tpw-find),
+:is(.tpw-editor, .tpw-toolbar, .tpw-popup-menu, .tpw-table-menu, .tpw-find)
+  :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, button, input, select, textarea, label) {
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-indent: 0;
+  text-transform: none;
+}
+
+/* The words are English until a host sets others. In a page read from the
+   right each is still read from its own first letter, or the dots that end it
+   would come first. A choice of the toolbar has its words in a bdi, as
+   Firefox does not take this for a button that is a flex box. */
+:is(.tpw-popup-menu button, .tpw-table-menu button, .tpw-overflow-menu button, .tpw-outline-empty) {
+  unicode-bidi: plaintext;
+}
+
+.tpw-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--tpw-surface);
+  border-bottom: 1px solid var(--tpw-border);
+}
+
+.tpw-toolbar button,
+.tpw-toolbar select {
+  font: inherit;
+  min-width: 30px;
+  padding: 3px 8px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  background: var(--tpw-control-bg);
+  color: inherit;
+  cursor: pointer;
+}
+
+.tpw-toolbar :is(select, .tpw-sug-menu-btn) {
+  border-color: var(--tpw-field-border);
+}
+
+.tpw-toolbar button.active {
+  background: var(--tpw-active-bg);
+  border-color: var(--tpw-active-border);
+}
+
+/* A press on a disabled button reaches no listener at all, and the browser
+   then takes focus from the text. Letting it through to the row gives
+   FormatToolbar the chance to stop that. */
+.tpw-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+}
+
+.tpw-toolbar .sep {
+  width: 1px;
+  height: 20px;
+  background: var(--tpw-border);
+}
+
+.tpw-toolbar .spacer {
+  flex: 1;
+}
+
+.tpw-app .badge {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--tpw-hover-bg);
+  font-size: 12px;
+}
+
+.tpw-app .badge.wasm {
+  background: var(--tpw-good-bg);
+}
+
+.tpw-app .badge.mock {
+  background: var(--tpw-warn-bg);
+}
+
+.tpw-app .stats {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--tpw-text-muted);
+  /* The diagnostics give way first, so the buttons beside them never wrap. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tpw-scroller {
+  flex: 1;
+  overflow: auto;
+  /* The page fits itself to the room it has, which beside another editor
+     is less than the window. */
+  container: tpw-scroller / inline-size;
+}
+
+/* What createEditor builds. It fills a parent of a given height and scrolls
+   inside it; in one without, it grows with the text and the page scrolls. */
+.tpw-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.tpw-app > .tpw-mount {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The page is the positioning context for the table toolbar and the other
+   controls over the text, so they scroll with it. */
+.tpw-page {
+  --tpw-page-margin: 72px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: 816px;
+  margin: 24px auto 48px;
+  background: var(--tpw-page-bg);
+  box-shadow: 0 1px 3px var(--tpw-shadow);
+  min-height: calc(100% - 72px);
+}
+
+/* The page's margins belong to the editable, so a click on them or on the
+   blank rest of the page places the caret like a click on the text. */
+.tpw-page > .tpw-dom {
+  flex: 1 0 auto;
+  padding: 56px var(--tpw-page-margin);
+}
+
+@container tpw-scroller (max-width: 640px) {
+  .tpw-page {
+    --tpw-page-margin: 20px;
+    margin: 8px auto 24px;
+    min-height: calc(100% - 32px);
+  }
+
+  .tpw-page > .tpw-dom {
+    padding: 40px var(--tpw-page-margin);
+  }
+}
+
+.tpw-dom {
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  font: 16px/1.55 Georgia, 'Times New Roman', serif;
+  caret-color: var(--tpw-accent);
+  tab-size: 4;
+}
+
+/* A locked text shows no caret. */
+.tpw-dom[aria-readonly='true']:focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+.tpw-dom > *:first-child {
+  margin-top: 0;
+}
+
+.tpw-dom p,
+.tpw-dom li,
+.tpw-dom blockquote {
+  margin: 0 0 0.5em;
+}
+
+.tpw-dom h1,
+.tpw-dom h2,
+.tpw-dom h3,
+.tpw-dom h4,
+.tpw-dom h5,
+.tpw-dom h6 {
+  margin: 0.9em 0 0.35em;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-weight: bold;
+  line-height: 1.25;
+}
+
+.tpw-dom h1 {
+  font-size: 2em;
+}
+
+.tpw-dom h2 {
+  font-size: 1.5em;
+}
+
+.tpw-dom h3 {
+  font-size: 1.25em;
+}
+
+.tpw-dom h4 {
+  font-size: 1em;
+}
+
+.tpw-dom h5 {
+  font-size: 0.83em;
+}
+
+.tpw-dom h6 {
+  font-size: 0.67em;
+}
+
+/* What a browser gives these by itself is said here too, since the resets
+   many pages start from take it away. */
+.tpw-dom b,
+.tpw-dom strong,
+.tpw-fmt-row b {
+  font-weight: bolder;
+}
+
+.tpw-dom i,
+.tpw-dom em,
+.tpw-fmt-row i {
+  font-style: italic;
+}
+
+:is(.tpw-dom, .tpw-fmt-row) :is(sub, sup) {
+  position: static;
+  font-size: smaller;
+}
+
+:is(.tpw-dom, .tpw-fmt-row) sub {
+  vertical-align: sub;
+}
+
+:is(.tpw-dom, .tpw-fmt-row) sup {
+  vertical-align: super;
+}
+
+.tpw-dom ul,
+.tpw-dom ol {
+  margin: 0 0 0.5em;
+  padding-inline-start: 1.6em;
+}
+
+.tpw-dom ul {
+  list-style: disc;
+}
+
+.tpw-dom ol {
+  list-style: decimal;
+}
+
+.tpw-dom ul > li,
+.tpw-dom ol > li {
+  margin-bottom: 0.15em;
+}
+
+/* Each quote or code line is its own block; consecutive ones read as one. */
+.tpw-dom blockquote {
+  margin: 0;
+  padding-block: 0.1em;
+  padding-inline: 14px 0;
+  border-inline-start: 3px solid var(--tpw-rule);
+  color: var(--tpw-text-quote);
+}
+
+.tpw-dom blockquote:not(:has(+ blockquote)) {
+  margin-bottom: 0.5em;
+}
+
+.tpw-dom pre {
+  margin: 0;
+  padding: 0 12px;
+  background: var(--tpw-code-bg);
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}
+
+.tpw-dom pre:not(:has(+ pre)) {
+  margin-bottom: 0.5em;
+  padding-bottom: 6px;
+}
+
+.tpw-dom :not(pre) + pre,
+.tpw-dom pre:first-child {
+  padding-top: 6px;
+}
+
+.tpw-dom code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.tpw-dom :not(pre) > code {
+  padding: 0.1em 0.3em;
+  background: var(--tpw-code-inline-bg);
+  border-radius: 3px;
+}
+
+/* Tables sit in normal flow. The top margin is the room the table toolbar
+   uses, so the toolbar never covers text. */
+.tpw-dom table.tpw-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 34px 0 12px;
+}
+
+.tpw-dom table.tpw-table td {
+  border: 1px solid var(--tpw-rule);
+  padding: 4px 8px;
+  vertical-align: top;
+  min-width: 2em;
+}
+
+/* A table whose columns do not fit (wide-table.js). As a block it scrolls, and
+   its rows form a table of their own inside it, which sizes its columns by
+   what is in them unless that is told to take no room. */
+@media screen {
+  .tpw-dom table.tpw-table-wide {
+    display: block;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+  }
+
+  /* Fades the ends that have more columns past them. */
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='end'], [data-more='both']) {
+    --tpw-fade-start: #000;
+    --tpw-fade-end: #000;
+    mask-image: linear-gradient(to right, var(--tpw-fade-start), #000 20px calc(100% - 20px), var(--tpw-fade-end));
+  }
+
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='both']):dir(ltr),
+  .tpw-dom table.tpw-table-wide:is([data-more='end'], [data-more='both']):dir(rtl) {
+    --tpw-fade-start: transparent;
+  }
+
+  .tpw-dom table.tpw-table-wide:is([data-more='end'], [data-more='both']):dir(ltr),
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='both']):dir(rtl) {
+    --tpw-fade-end: transparent;
+  }
+
+  .tpw-dom table.tpw-table-wide > colgroup > col {
+    width: var(--tpw-col, 80px) !important;
+    min-width: var(--tpw-col, 80px);
+  }
+
+  /* Without a position of its own on each cell, Chrome takes seconds after
+     every letter to sort some thousand cells that scroll into layers. Firefox
+     then paints a cell's colour over its borders, unless that ends at them. */
+  .tpw-dom table.tpw-table-wide > tbody > tr > td {
+    position: relative;
+    min-width: 0;
+    background-clip: padding-box;
+  }
+
+  .tpw-dom table.tpw-table-wide > tbody > tr > td > * {
+    contain: inline-size;
+  }
+}
+
+.tpw-dom td > p,
+.tpw-dom td > ul,
+.tpw-dom td > ol {
+  margin: 0;
+}
+
+.tpw-dom .tpw-atom-block {
+  margin: 0.4em 0 0.6em;
+}
+
+/* Wins over a host's rule for [data-tpw-atom], which is meant for what is in
+   the box. */
+.tpw-dom [data-tpw-box] {
+  display: inline-block !important;
+  width: 100%;
+  vertical-align: top;
+}
+
+.tpw-dom img.tpw-image {
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.tpw-dom .tpw-image-missing {
+  display: inline-block;
+  padding: 16px 24px;
+  background: var(--tpw-hover-bg);
+  color: var(--tpw-text-muted);
+  font: 13px system-ui, sans-serif;
+}
+
+.tpw-dom .tpw-math {
+  display: inline-block;
+  padding: 2px 8px;
+  font: italic 18px 'Times New Roman', serif;
+  white-space: nowrap;
+  cursor: default;
+}
+
+/* Inline, or Chrome has no place for a caret beside it. */
+.tpw-dom :is(.tpw-page-break, .tpw-rule) {
+  display: inline-flex;
+  width: 100%;
+  vertical-align: bottom;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+  cursor: default;
+}
+
+.tpw-dom .tpw-page-break {
+  color: var(--tpw-text-muted);
+  font: 12px/18px system-ui, sans-serif;
+}
+
+.tpw-dom .tpw-page-break::before,
+.tpw-dom .tpw-page-break::after,
+.tpw-dom .tpw-rule::before {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed currentColor;
+}
+
+.tpw-dom .tpw-rule::before {
+  border-top-style: solid;
+}
+
+/* Inline for the caret beside it, as those above. */
+.tpw-dom .tpw-toc {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  vertical-align: bottom;
+  cursor: default;
+}
+
+.tpw-dom .tpw-toc-line {
+  display: block;
+  padding-inline-start: calc(18px * var(--tpw-depth, 0));
+  line-height: 1.6;
+}
+
+.tpw-dom .tpw-toc-empty {
+  color: var(--tpw-text-muted);
+}
+
+.tpw-dom .tpw-toc-link {
+  color: var(--tpw-link);
+  cursor: pointer;
+}
+
+.tpw-dom .tpw-toc-link:hover {
+  text-decoration: underline;
+}
+
+.tpw-dom .tpw-toc-link:focus-visible {
+  outline: 2px solid var(--tpw-accent);
+  outline-offset: 1px;
+}
+
+@media print {
+  /* A box in a line would not go on over the next page. */
+  .tpw-dom .tpw-toc {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+
+  .tpw-dom .tpw-toc-line {
+    break-inside: avoid;
+  }
+
+  .tpw-dom .tpw-toc-link a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+/* The next page starts where this one ends, with nothing in between. */
+@media print {
+  .tpw-dom .tpw-atom-block:has(> .tpw-page-break) {
+    height: 0;
+    margin: 0;
+    font-size: 0;
+    line-height: 0;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .tpw-dom .tpw-page-break {
+    display: none;
+  }
+}
+
+/* The next selection gets the format the toolbar button took. */
+.tpw-dom.tpw-copying-format {
+  cursor: copy;
+}
+
+.tpw-math-seq {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.tpw-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+.tpw-math-frac-num,
+.tpw-math-frac-den {
+  padding: 0 2px;
+}
+
+.tpw-math-frac-den {
+  border-top: 1px solid currentColor;
+}
+
+.tpw-math-sqrt-arg {
+  border-top: 1px solid currentColor;
+}
+
+.tpw-dom :is(.tpw-atom-selected, .tpw-atom-selected *)::selection {
+  background: transparent;
+}
+
+.tpw-dom .tpw-atom-selected {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: 2px;
+}
+
+.tpw-spacer {
+  pointer-events: none;
+}
+
+.tpw-table-track {
+  position: absolute;
+  z-index: 5;
+  right: 8px;
+  pointer-events: none;
+}
+
+.tpw-table-toolbar {
+  position: sticky;
+  top: 4px;
+  width: fit-content;
+  /* At the table's left edge in a right-to-left page too. */
+  margin-right: auto;
+  pointer-events: auto;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  box-shadow: 0 1px 4px var(--tpw-shadow);
+  font: 12px system-ui, sans-serif;
+  user-select: none;
+}
+
+.tpw-table-toolbar[hidden] {
+  display: none;
+}
+
+.tpw-table-toolbar button {
+  font: inherit;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tpw-table-toolbar button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+/* --- table UX: cell selection, header row, context menu, resizing ------- */
+
+/* One line, however many buttons show, so the bar fits the margin above
+   the table. */
+.tpw-table-toolbar {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  /* It starts at the table's edge and ends inside the page; the buttons
+     past that scroll. */
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* Fades the ends that have more buttons past them. */
+.tpw-table-toolbar:is([data-more='start'], [data-more='end'], [data-more='both']) {
+  --tpw-fade-start: #000;
+  --tpw-fade-end: #000;
+  mask-image: linear-gradient(to right, var(--tpw-fade-start), #000 28px calc(100% - 28px), var(--tpw-fade-end));
+}
+
+.tpw-table-toolbar:is([data-more='start'], [data-more='both']):dir(ltr),
+.tpw-table-toolbar:is([data-more='end'], [data-more='both']):dir(rtl) {
+  --tpw-fade-start: transparent;
+}
+
+.tpw-table-toolbar:is([data-more='end'], [data-more='both']):dir(ltr),
+.tpw-table-toolbar:is([data-more='start'], [data-more='both']):dir(rtl) {
+  --tpw-fade-end: transparent;
+}
+
+.tpw-table-toolbar button {
+  flex: none;
+}
+
+.tpw-table-toolbar button[hidden] {
+  display: none;
+}
+
+.tpw-table-toolbar button[aria-pressed='true'],
+.tpw-image-pop button[aria-pressed='true'],
+.tpw-fmt-toolbar .tpw-tb-menu .tpw-tb-choice[aria-checked='true'] {
+  background: var(--tpw-active-bg);
+  box-shadow: inset 0 0 0 1px var(--tpw-active-border);
+}
+
+/* Its own box cuts off what is drawn outside a button. */
+.tpw-table-toolbar button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+/* An inset shadow tints the cell over any background it already has (a
+   header row's, say) without changing its size. */
+.tpw-dom table.tpw-table td.tpw-cell-selected {
+  box-shadow: inset 0 0 0 100vmax var(--tpw-cell-selected);
+}
+
+/* The browser's own selection under a cell selection is a run of text in
+   document order, not the rectangle, so it is hidden. */
+.tpw-dom.tpw-cellsel ::selection {
+  background: transparent;
+}
+
+.tpw-dom.tpw-cellsel {
+  caret-color: transparent;
+}
+
+.tpw-dom table.tpw-table[data-header-row] > tbody > tr:first-child > td {
+  background-color: var(--tpw-header-row-bg);
+  font-weight: 600;
+}
+
+.tpw-table-menu {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  width: max-content;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px 0;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  font: 13px system-ui, sans-serif;
+  color: var(--tpw-text);
+  user-select: none;
+}
+
+.tpw-table-menu[hidden] {
+  display: none;
+}
+
+.tpw-table-menu button {
+  flex: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  padding: 5px 14px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tpw-table-menu button:hover:not([aria-disabled='true']),
+.tpw-table-menu button:focus-visible {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-table-menu button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+.tpw-table-menu button[aria-disabled='true'] {
+  color: var(--tpw-text-disabled);
+  cursor: default;
+}
+
+.tpw-table-menu form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 14px;
+}
+
+.tpw-table-menu input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.tpw-table-menu button[aria-checked='true']::after {
+  content: ' \2713';
+  content: ' \2713' / '';
+}
+
+.tpw-col-handle {
+  position: absolute;
+  z-index: 6;
+  width: 9px;
+  cursor: col-resize;
+}
+
+.tpw-col-handle[hidden] {
+  display: none;
+}
+
+.tpw-col-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: var(--tpw-focus);
+  opacity: 0.6;
+}
+
+.tpw-col-handle.tpw-dragging::after {
+  opacity: 1;
+}
+
+/* The handle a finger gets (table-resize.js): a knob at the foot of the table,
+   with room around it to hit. */
+.tpw-col-handle.tpw-col-grip {
+  width: 40px;
+  height: 40px;
+  touch-action: none;
+}
+
+.tpw-col-handle.tpw-col-grip::after {
+  top: 3px;
+  left: 9px;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
+  opacity: 1;
+}
+
+/* --- formatting: inline marks, links, block attributes ------------------ */
+
+.tpw-dom a,
+.tpw-dom .tpw-link-inert {
+  color: var(--tpw-link);
+  text-decoration: underline;
+}
+
+/* A highlight is the author's colour and stays as it is, so on a dark page the
+   text on it keeps the colours it has on a light one. */
+.tpw-dom span[style*='background-color'] {
+  --tpw-code-inline-bg: #eff1f3;
+  color: light-dark(currentcolor, #1f2328);
+}
+
+.tpw-dom a span[style*='background-color'] {
+  color: light-dark(currentcolor, #1155cc);
+}
+
+.tpw-dom sub,
+.tpw-dom sup {
+  line-height: 0;
+}
+
+/* --- notes ---------------------------------------------------------------- */
+
+/* A little room, so that two numbers side by side are not read as one. */
+.tpw-dom .tpw-noteref {
+  padding-inline: 1px;
+  color: var(--tpw-link);
+  font-size: 0.72em;
+  font-style: normal;
+  font-weight: 400;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.tpw-dom .tpw-noteref:hover,
+.tpw-dom .tpw-noteref:focus-visible {
+  outline: 1px solid currentcolor;
+  border-radius: 2px;
+}
+
+.tpw-dom .tpw-noteref-bare {
+  color: var(--tpw-danger, #b3261e);
+}
+
+.tpw-dom .tpw-note {
+  position: relative;
+  font-size: 0.86em;
+}
+
+.tpw-dom .tpw-note:not(li) {
+  padding-inline-start: 2.4em;
+}
+
+/* A list item has its marker at its edge, so it stands in as far as the
+   paragraphs of its note, and the number is out before the marker. */
+.tpw-dom li.tpw-note {
+  margin-inline-start: 2.4em;
+}
+
+/* Kept apart from the text by a line, as on a printed page. */
+.tpw-dom .tpw-note-first {
+  margin-top: 2.2em;
+}
+
+.tpw-dom .tpw-note-first::after {
+  content: '';
+  position: absolute;
+  inset-block-start: -1em;
+  inset-inline-start: 0;
+  width: min(33%, 200px);
+  border-top: 1px solid var(--tpw-border);
+}
+
+.tpw-dom .tpw-note[data-note-number]:not([data-kind='14'])::before {
+  content: attr(data-note-number) '.';
+  position: absolute;
+  inset-inline-start: 0;
+  width: 2em;
+  color: var(--tpw-link);
+  text-align: end;
+  cursor: pointer;
+}
+
+/* Left of the room for the marker and of the margin above. */
+.tpw-dom li.tpw-note[data-note-number]:not([data-kind='14'])::before {
+  inset-inline-start: -4em;
+}
+
+/* A checklist item has its box in ::before and no marker. */
+.tpw-dom li[data-kind='14'].tpw-note[data-note-number]::marker {
+  content: attr(data-note-number) '.\2002';
+  color: var(--tpw-link);
+}
+
+.tpw-dom .tpw-note-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.tpw-dom .tpw-note-struck {
+  opacity: 0.6;
+}
+
+.tpw-note-pop {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(360px, 100% - 8px);
+  max-height: 14em;
+  overflow: hidden auto;
+  padding: 6px 10px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tpw-note-pop[hidden] {
+  display: none;
+}
+
+.tpw-note-pop > * {
+  margin: 0 0 4px;
+  font-size: inherit;
+}
+
+/* Paragraph indent; list items show their level by nesting instead. */
+.tpw-dom :not(li)[data-indent='1'] { margin-inline-start: 2em; }
+.tpw-dom :not(li)[data-indent='2'] { margin-inline-start: 4em; }
+.tpw-dom :not(li)[data-indent='3'] { margin-inline-start: 6em; }
+.tpw-dom :not(li)[data-indent='4'] { margin-inline-start: 8em; }
+.tpw-dom :not(li)[data-indent='5'] { margin-inline-start: 10em; }
+.tpw-dom :not(li)[data-indent='6'] { margin-inline-start: 12em; }
+.tpw-dom :not(li)[data-indent='7'] { margin-inline-start: 14em; }
+.tpw-dom :not(li)[data-indent='8'] { margin-inline-start: 16em; }
+
+/* The item that holds a deeper list draws no marker and takes no number. */
+.tpw-dom li.tpw-nest {
+  display: block;
+  margin: 0;
+}
+
+.tpw-dom ul ul,
+.tpw-dom ul ol,
+.tpw-dom ol ul,
+.tpw-dom ol ol {
+  margin-bottom: 0;
+}
+
+/* Marker styles cycle per level, as in Docs. */
+.tpw-dom ul[data-level='1'], .tpw-dom ul[data-level='4'], .tpw-dom ul[data-level='7'] { list-style-type: circle; }
+.tpw-dom ul[data-level='2'], .tpw-dom ul[data-level='5'], .tpw-dom ul[data-level='8'] { list-style-type: square; }
+.tpw-dom ol[data-level='1'], .tpw-dom ol[data-level='4'], .tpw-dom ol[data-level='7'] { list-style-type: lower-alpha; }
+.tpw-dom ol[data-level='2'], .tpw-dom ol[data-level='5'], .tpw-dom ol[data-level='8'] { list-style-type: lower-roman; }
+
+/* A checklist item draws its box in its own left padding, so a press
+   there lands on the item and the text keeps a plain DOM. */
+.tpw-dom ul.tpw-tasks {
+  list-style: none;
+  padding-inline-start: 0.3em;
+}
+
+.tpw-dom ul.tpw-tasks ul.tpw-tasks {
+  padding-inline-start: 1.6em;
+}
+
+.tpw-dom li[data-kind='14'] {
+  position: relative;
+  padding-inline-start: 1.7em;
+}
+
+.tpw-dom li[data-kind='14']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0.15em;
+  top: 0.3em;
+  width: 0.95em;
+  height: 0.95em;
+  border: 1.5px solid var(--tpw-text-subtle);
+  border-radius: 3px;
+  background: var(--tpw-surface) center / 80% no-repeat;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.tpw-dom li[data-kind='14'][data-checked='true']::before {
+  border-color: var(--tpw-check);
+  background-color: var(--tpw-check);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.tpw-dom li[data-kind='14'][data-checked='true'] {
+  color: var(--tpw-text-subtle);
+  text-decoration: line-through;
+}
+
+/* The language label sits on the first line of a code run. */
+.tpw-dom pre[data-lang] {
+  position: relative;
+}
+
+.tpw-dom :not(pre) + pre[data-lang]::after,
+.tpw-dom pre[data-lang]:first-child::after {
+  content: attr(data-lang);
+  /* Not read out as part of the code. A browser that does not know this keeps
+     the line above. */
+  content: attr(data-lang) / '';
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  font: 11px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--tpw-text-subtle);
+  text-transform: lowercase;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* --- formatting toolbar --------------------------------------------------- */
+
+/* In a narrow column the mode select goes to a line of its own, and what is
+   beside the toolbar never gives up its width to it. */
+.tpw-fmt-row > :not(.tpw-fmt-toolbar) {
+  flex: none;
+}
+
+/* One row: groups never shrink or wrap, and the overflow menu takes the
+   ones that do not fit. The basis of 0 and a small min-width let the row be
+   narrower than its content, so the observer sees the real width. */
+.tpw-fmt-toolbar {
+  display: flex;
+  flex: 1 1 0;
+  /* The least it can be: the button of the overflow menu. */
+  min-width: 44px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.tpw-fmt-toolbar > * {
+  flex: none;
+}
+
+.tpw-tb-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.tpw-tb-group + .tpw-tb-group,
+.tpw-tb-more {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--tpw-border);
+}
+
+.tpw-tb-more {
+  position: relative;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.tpw-tb-more[hidden],
+.tpw-tb-more-menu[hidden] {
+  display: none;
+}
+
+/* place.js puts the menus and palettes beside their buttons. They keep the
+   width of what they hold, or the small box around the button squeezes it.
+   They lie over the popovers of the text. */
+.tpw-tb-more-menu {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  width: max-content;
+  /* A row for each group would be taller than a small window, and a menu that
+     scrolls cuts off what its buttons open. */
+  max-width: min(260px, calc(100vw - 8px));
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 6px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  background: var(--tpw-surface);
+  box-shadow: 0 6px 20px var(--tpw-shadow);
+}
+
+.tpw-tb-more-menu .tpw-tb-group + .tpw-tb-group {
+  padding-inline-start: 0;
+  border-inline-start: 0;
+}
+
+.tpw-fmt-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.tpw-fmt-toolbar button:hover:not(:disabled) {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-fmt-toolbar button[aria-pressed='true'] {
+  background: var(--tpw-active-bg);
+  border-color: var(--tpw-active-border);
+}
+
+.tpw-fmt-toolbar select {
+  height: 28px;
+  min-width: 128px;
+}
+
+.tpw-tb-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--tpw-border);
+}
+
+.tpw-tb-picker {
+  position: relative;
+  display: inline-flex;
+}
+
+.tpw-tb-picker > button {
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tpw-tb-glyph {
+  font-weight: 600;
+  line-height: 1;
+}
+
+.tpw-tb-bar {
+  display: block;
+  width: 16px;
+  height: 3px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 1px;
+}
+
+.tpw-tb-palette {
+  position: absolute;
+  z-index: 40;
+  display: grid;
+  width: max-content;
+  grid-template-columns: repeat(6, 22px);
+  gap: 4px;
+  padding: 8px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px var(--tpw-shadow);
+}
+
+.tpw-tb-palette[hidden] {
+  display: none;
+}
+
+.tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch {
+  width: 22px;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--tpw-swatch-border);
+  border-radius: 50%;
+}
+
+.tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch-none {
+  grid-column: 1 / -1;
+  height: 24px;
+  justify-content: flex-start;
+  font-size: 12px;
+}
+
+/* A plain list of choices, from an item added with a menu. */
+.tpw-tb-palette.tpw-tb-menu {
+  grid-template-columns: auto;
+  gap: 0;
+  min-width: 140px;
+  padding: 4px;
+}
+
+.tpw-fmt-toolbar .tpw-tb-menu .tpw-tb-choice {
+  gap: 6px;
+  justify-content: flex-start;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+/* --- link popover --------------------------------------------------------- */
+
+.tpw-link-pop {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  width: max-content;
+  max-width: min(420px, 100% - 8px);
+  padding: 6px 8px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.tpw-link-pop[hidden],
+.tpw-link-pop [hidden] {
+  display: none;
+}
+
+.tpw-link-form,
+.tpw-link-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tpw-link-form input {
+  font: inherit;
+  width: 220px;
+  min-width: 60px;
+  padding: 4px 6px;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+}
+
+.tpw-link-form input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
+}
+
+.tpw-link-text {
+  width: 140px !important;
+}
+
+.tpw-link-pop button {
+  font: inherit;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tpw-accent);
+  cursor: pointer;
+}
+
+.tpw-link-pop button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-link-open {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tpw-link);
+}
+
+.tpw-link-open.tpw-link-gone {
+  max-width: 300px;
+  color: inherit;
+}
+
+.tpw-link-form:has(.tpw-link-list:not([hidden])) {
+  flex-wrap: wrap;
+}
+
+.tpw-link-list {
+  flex: 0 0 100%;
+  /* So that long headings do not make the box wider than its fields. */
+  width: 0;
+  min-width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.tpw-link-list [role='option'] {
+  padding: 4px 6px;
+  padding-inline-start: calc(6px + 12px * var(--tpw-depth, 0));
+  overflow: hidden;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tpw-link-list [role='option']:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-link-list [role='option'][aria-selected='true'] {
+  background: var(--tpw-active-bg);
+}
+
+@media (forced-colors: active) {
+  .tpw-link-list [role='option'][aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* --- special characters --------------------------------------------------- */
+
+.tpw-symbols {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(330px, 100% - 8px);
+  padding: 8px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.tpw-symbols[hidden],
+.tpw-symbols [hidden] {
+  display: none;
+}
+
+.tpw-symbols-search {
+  padding: 5px 7px;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.tpw-symbols-grid {
+  position: relative;
+  max-height: 250px;
+  min-height: 0;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+
+.tpw-symbols-head {
+  padding: 6px 2px 2px;
+  color: var(--tpw-text-muted);
+  font-size: 12px;
+}
+
+.tpw-symbols-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
+}
+
+.tpw-symbols-buttons button {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 17px/1 Georgia, 'Times New Roman', serif;
+  cursor: pointer;
+}
+
+.tpw-symbols-buttons button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-symbols-buttons button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+.tpw-symbols-none {
+  margin: 8px 2px;
+}
+
+.tpw-symbols-name {
+  min-height: 1.4em;
+  padding: 6px 2px 0;
+  overflow: hidden;
+  color: var(--tpw-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .tpw-symbols-search,
+  .tpw-symbols-buttons button {
+    min-height: 40px;
+  }
+
+  .tpw-symbols-buttons {
+    grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  }
+}
+
+@media print {
+  .tpw-symbols {
+    display: none;
+  }
+}
+
+/* --- page setup ----------------------------------------------------------- */
+
+.tpw-page-dialog {
+  box-sizing: border-box;
+  width: min(560px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  margin: auto;
+  padding: 0;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.tpw-page-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.tpw-page-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 18px);
+}
+
+.tpw-page-dialog h2 {
+  margin: 0;
+  padding: 14px 16px 6px;
+  font-size: 16px;
+}
+
+.tpw-page-body,
+.tpw-page-first {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tpw-page-body {
+  min-height: 0;
+  padding: 6px 16px 12px;
+  overflow-y: auto;
+}
+
+.tpw-page-dialog [hidden] {
+  display: none;
+}
+
+.tpw-page-dialog fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tpw-page-dialog legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+
+.tpw-page-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.tpw-page-row > * {
+  flex: 1 1 0;
+}
+
+.tpw-page-row > .tpw-page-field {
+  min-width: 90px;
+}
+
+.tpw-page-row > .tpw-page-check {
+  flex: none;
+  padding-block: 6px;
+}
+
+.tpw-page-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tpw-page-sides {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+@media (max-width: 480px) {
+  .tpw-page-sides {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.tpw-page-field > span,
+.tpw-page-hint {
+  color: var(--tpw-text-muted);
+}
+
+.tpw-page-body > .tpw-page-row:first-child .tpw-page-field > span {
+  color: inherit;
+  font-weight: 600;
+}
+
+.tpw-page-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+  background: var(--tpw-surface);
+  color: inherit;
+  font: inherit;
+}
+
+.tpw-page-input.tpw-page-number {
+  width: 90px;
+}
+
+.tpw-page-input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
+}
+
+.tpw-page-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tpw-page-hint {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+}
+
+.tpw-page-insert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tpw-page-dialog button {
+  min-height: 30px;
+  padding: 3px 10px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  background: var(--tpw-control-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tpw-page-dialog button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-page-dialog button.tpw-page-apply {
+  border-color: var(--tpw-check);
+  background: var(--tpw-check);
+  color: #fff;
+}
+
+.tpw-page-error {
+  margin: 0;
+  padding: 0 16px;
+  color: var(--tpw-danger);
+}
+
+.tpw-page-ends {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--tpw-border);
+}
+
+@media (pointer: coarse) {
+  .tpw-page-dialog button,
+  .tpw-page-input {
+    min-height: 40px;
+  }
+}
+
+@media print {
+  .tpw-page-dialog {
+    display: none;
+  }
+}
+
+/* --- outline -------------------------------------------------------------- */
+
+.tpw-outline-dock {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  height: 0;
+}
+
+.tpw-outline-dock[hidden],
+.tpw-outline [hidden] {
+  display: none;
+}
+
+.tpw-outline {
+  /* Read by outline.js: whether it lies over the page. */
+  --tpw-outline-over: 1;
+  position: absolute;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, 85%);
+  padding: 12px 8px;
+  background: var(--tpw-surface);
+  border-inline-end: 1px solid var(--tpw-border);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Beside the page, which keeps to the middle as long as there is room. */
+@container tpw-scroller (min-width: 1000px) {
+  .tpw-outline {
+    --tpw-outline-over: 0;
+    width: 240px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .tpw-scroller.tpw-has-outline > .tpw-page {
+    margin-inline-start: max(256px, (100cqw - 816px) / 2);
+  }
+}
+
+.tpw-outline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 8px 0;
+  font-weight: 600;
+}
+
+.tpw-outline-close {
+  min-width: 28px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.tpw-outline-close:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-outline-empty {
+  margin: 4px 8px;
+  color: var(--tpw-text-muted);
+}
+
+.tpw-outline-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tpw-outline-list [role='treeitem'] {
+  padding: 5px 8px;
+  padding-inline-start: calc(8px + 12px * var(--tpw-depth, 0));
+  overflow: hidden;
+  border-inline-start: 3px solid transparent;
+  border-radius: 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tpw-outline-list [role='treeitem']:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-outline-list [role='treeitem'][aria-current] {
+  background: var(--tpw-active-bg);
+  border-inline-start-color: var(--tpw-accent);
+  font-weight: 600;
+}
+
+.tpw-outline :is(button, [role='treeitem']):focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .tpw-outline-list [role='treeitem'] {
+    border-inline-start-color: Canvas;
+  }
+
+  .tpw-outline-list [role='treeitem'][aria-current] {
+    border-inline-start-color: Highlight;
+  }
+}
+
+@media print {
+  .tpw-outline-dock {
+    display: none;
+  }
+
+  .tpw-scroller.tpw-has-outline > .tpw-page {
+    margin-inline-start: 0;
+  }
+}
+
+/* --- images and dragging -------------------------------------------------- */
+
+.tpw-image-pop {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  padding: 6px 8px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.tpw-image-pop[hidden],
+.tpw-image-pop [hidden],
+.tpw-image-handle[hidden],
+.tpw-drop-cursor[hidden] {
+  display: none;
+}
+
+.tpw-image-pop input {
+  font: inherit;
+  flex: 1 1 120px;
+  width: 160px;
+  min-width: 60px;
+  padding: 4px 6px;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+}
+
+.tpw-image-pop input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
+}
+
+.tpw-image-widths {
+  display: flex;
+}
+
+.tpw-image-pop button {
+  font: inherit;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tpw-accent);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tpw-image-pop button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-image-handle {
+  position: absolute;
+  z-index: 29;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--tpw-focus);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.tpw-image-handle-left {
+  cursor: nesw-resize;
+}
+
+/* A placeholder for an image that is still being uploaded. */
+.tpw-dom .tpw-image-missing[data-tpw-text*='](tpw-upload:']::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: tpw-upload-turn 1s linear infinite;
+}
+
+@keyframes tpw-upload-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tpw-dom .tpw-image-missing[data-tpw-text*='](tpw-upload:']::before {
+    animation: none;
+  }
+}
+
+.tpw-drop-cursor {
+  position: fixed;
+  z-index: 31;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--tpw-focus);
+  pointer-events: none;
+}
+
+.tpw-drop-cursor.tpw-drop-block {
+  height: 2px;
+  margin: -1px 0 0;
+}
+
+@media print {
+  .tpw-image-pop,
+  .tpw-image-handle,
+  .tpw-drop-cursor {
+    display: none;
+  }
+}
+
+.tpw-fmt-toolbar select[data-cmd='font'] {
+  min-width: 112px;
+  max-width: 132px;
+}
+
+.tpw-fmt-toolbar select[data-cmd='size'] {
+  min-width: 58px;
+}
+
+/* A menu that opens under a button (popup-menu.js). */
+.tpw-popup-menu {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 180px;
+  padding: 4px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px var(--tpw-shadow);
+}
+
+/* It takes the focus only when nothing in it can. */
+.tpw-popup-menu:focus {
+  outline: none;
+}
+
+.tpw-popup-menu[hidden] {
+  display: none;
+}
+
+.tpw-popup-menu button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tpw-text);
+  font: 13px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tpw-popup-menu button:hover,
+.tpw-popup-menu button:focus-visible {
+  background: var(--tpw-active-bg);
+}
+
+.tpw-popup-menu button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
+  outline-offset: -2px;
+}
+
+.tpw-popup-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tpw-popup-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--tpw-border);
+}
+
+/* The page row stays one line: the stats shrink first, then the page links
+   scroll, and the buttons keep their size. */
+.tpw-toolbar.tpw-app-row {
+  flex-wrap: nowrap;
+}
+
+.tpw-app-row > button,
+.tpw-app-row > .badge {
+  flex-shrink: 0;
+}
+
+.tpw-app-row .tpw-nav {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.tpw-app-row .tpw-nav a {
+  white-space: nowrap;
+}
+
+/* Below 760px the page row swaps its links for a select and its buttons for
+   an overflow menu (app-row.js), so it never needs horizontal scrolling and
+   the mode select always has its place. */
+.tpw-nav-select,
+.tpw-overflow {
+  display: none;
+}
+
+.tpw-overflow {
+  position: relative;
+}
+
+.tpw-overflow-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px 0;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+}
+
+.tpw-overflow-menu[hidden] {
+  display: none;
+}
+
+.tpw-toolbar .tpw-overflow-menu button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 14px;
+}
+
+.tpw-toolbar .tpw-overflow-menu button[aria-disabled='true'] {
+  color: var(--tpw-text-disabled);
+  cursor: default;
+}
+
+.tpw-toolbar .tpw-overflow-menu button:hover,
+.tpw-toolbar .tpw-overflow-menu button:focus-visible {
+  background: var(--tpw-hover-bg);
+}
+
+@media (max-width: 759.98px) {
+  .tpw-toolbar.tpw-app-row {
+    gap: 4px;
+  }
+
+  .tpw-app-row > .tpw-nav,
+  .tpw-app-row > .stats,
+  .tpw-app-row > button {
+    display: none;
+  }
+
+  .tpw-app-row > .tpw-nav-select {
+    display: block;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .tpw-app-row > .tpw-overflow {
+    display: block;
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .tpw-app-row > .badge {
+    display: none;
+  }
+}
+
+/* --- a finger --------------------------------------------------------------- */
+
+/* Room for a finger on each control. Only where that is what the user mostly has,
+   as a mouse is better served by more of the page. */
+@media (pointer: coarse) {
+  .tpw-toolbar button,
+  .tpw-toolbar select,
+  .tpw-fmt-toolbar button,
+  .tpw-fmt-toolbar select,
+  .tpw-table-toolbar button,
+  .tpw-table-menu button,
+  .tpw-table-menu input,
+  .tpw-popup-menu button,
+  .tpw-link-pop :is(button, input, a),
+  .tpw-image-pop :is(button, input) {
+    min-height: 40px;
+  }
+
+  .tpw-link-open {
+    align-content: center;
+  }
+
+  .tpw-tb-palette {
+    grid-template-columns: repeat(6, 40px);
+  }
+
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch:not(.tpw-swatch-none) {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* The margin that holds the table bar grows with it. */
+  .tpw-dom table.tpw-table {
+    margin-top: 54px;
+  }
+
+  .tpw-table-toolbar button {
+    min-width: 40px;
+    padding: 2px 9px;
+  }
+
+  .tpw-image-widths {
+    flex-wrap: wrap;
+  }
+
+  /* Not down over the controls below the picture. */
+  .tpw-image-handle::after {
+    content: '';
+    position: absolute;
+    inset: -28px -16px -6px;
+  }
+}
+
+/* Any narrower and none of the buttons would fit beside Undo and Redo. */
+@media (pointer: coarse) and (min-width: 351px) {
+  .tpw-fmt-toolbar button {
+    min-width: 36px;
+  }
+}
+
+/* --- forced colours --------------------------------------------------------- */
+
+/* The system's few colours take the place of every background, border and
+   shadow, and with them goes what only those tell. */
+@media (forced-colors: active) {
+  :root,
+  :host {
+    --tpw-find-bg: Mark;
+    --tpw-find-text: MarkText;
+    --tpw-find-current: Highlight;
+    --tpw-find-current-text: HighlightText;
+    /* Some systems have one colour for both. */
+    --tpw-find-current-line: underline 2px;
+  }
+
+  :is(.tpw-toolbar, .tpw-fmt-toolbar, .tpw-table-toolbar, .tpw-image-pop, .tpw-find) button:is(.active, [aria-pressed='true']),
+  .tpw-fmt-toolbar .tpw-tb-palette button[aria-checked='true'],
+  .tpw-dom li[data-kind='14'][data-checked='true']::before {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+
+  .tpw-fmt-toolbar .tpw-swatch,
+  .tpw-tb-bar {
+    forced-color-adjust: none;
+  }
+
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch[aria-checked='true'] {
+    outline: 3px solid Highlight;
+  }
+
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch:focus-visible {
+    outline: 3px solid CanvasText;
+  }
+
+  .tpw-dom table.tpw-table td.tpw-cell-selected {
+    background-color: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+
+  .tpw-drop-cursor,
+  .tpw-col-handle::after {
+    background: Highlight;
+  }
+}

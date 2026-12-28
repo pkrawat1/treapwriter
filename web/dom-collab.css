@@ -1,0 +1,233 @@
+/* dom-collab.html: several DOM editors side by side, plus the overlay that
+   draws peers' carets and selections (src/dom/remote-cursors.js). */
+
+.collab-columns {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  gap: 1px;
+  background: var(--tpw-border);
+}
+
+.collab-client {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--tpw-pane-bg);
+}
+
+/* Two columns on a phone leave each a few words wide, and one above the other
+   leaves neither any room beside the on-screen keyboard. */
+.collab-people {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .collab-people:has(button + button) {
+    display: flex;
+    gap: 4px;
+    padding: 6px 10px 0;
+    background: var(--tpw-surface);
+  }
+
+  .collab-people button {
+    flex: 1;
+    min-height: 32px;
+    font: inherit;
+    border: 1px solid var(--tpw-border);
+    border-radius: 6px;
+    background: var(--tpw-control-bg);
+    cursor: pointer;
+  }
+
+  .collab-people button[aria-pressed='true'] {
+    background: var(--tpw-active-bg);
+    font-weight: 600;
+  }
+
+  .collab-client:not(.shown),
+  .collab-people:has(button + button) ~ .collab-columns .author-chip {
+    display: none;
+  }
+}
+
+.collab-client-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--tpw-surface);
+  border-bottom: 1px solid var(--tpw-border);
+  font-size: 12px;
+}
+
+.collab-client-header button {
+  font: inherit;
+  padding: 2px 8px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  background: var(--tpw-control-bg);
+  cursor: pointer;
+}
+
+.collab-client-header button.active {
+  background: var(--tpw-danger-bg);
+  border-color: var(--tpw-danger);
+}
+
+.collab-client-header input[type='range'] {
+  width: 90px;
+  vertical-align: middle;
+}
+
+.author-chip {
+  padding: 2px 8px;
+  border-radius: 10px;
+  color: var(--tpw-on-peer);
+  font-weight: 600;
+}
+
+.client-status {
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--tpw-text-muted);
+}
+
+.collab-client .tpw-page {
+  --tpw-page-margin: 36px;
+  margin: 16px;
+  min-height: calc(100% - 32px);
+}
+
+.collab-client .tpw-page > .tpw-dom {
+  padding: 32px var(--tpw-page-margin);
+}
+
+@media (max-width: 640px) {
+  .collab-client .tpw-page {
+    --tpw-page-margin: 20px;
+    margin: 8px;
+    min-height: calc(100% - 16px);
+  }
+}
+
+.convergence-badge {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  background: var(--tpw-hover-bg);
+}
+
+.convergence-badge.ok {
+  background: var(--tpw-good-bg);
+}
+
+.convergence-badge.bad {
+  background: var(--tpw-bad-bg);
+}
+
+.collab-log {
+  max-height: 160px;
+  overflow: auto;
+  padding: 4px 10px;
+  background: var(--tpw-surface);
+  border-top: 1px solid var(--tpw-border);
+  font-size: 12px;
+}
+
+.collab-log pre {
+  margin: 4px 0;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Remote carets and selections. The layer covers the page box and never
+   takes pointer events, so clicks and selection go to the text below. */
+.tpw-remote-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tpw-remote,
+.tpw-remote-sel,
+.tpw-remote-caret {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+.tpw-remote[hidden] {
+  display: none;
+}
+
+.tpw-remote-sel {
+  background: color-mix(in srgb, var(--tpw-peer) 28%, transparent);
+}
+
+.tpw-remote-caret {
+  width: 2px;
+  margin-left: -1px;
+  background: var(--tpw-peer);
+}
+
+.tpw-remote-flag {
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+  padding: 0 5px;
+  border-radius: 3px 3px 3px 0;
+  /* Lighter than the caret, since dark text on a peer's own blue is hard to read. */
+  background: color-mix(in srgb, var(--tpw-peer) 70%, #fff);
+  color: var(--tpw-on-peer);
+  font: 600 11px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+
+.tpw-remote.flagged .tpw-remote-flag {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .collab-client-header button,
+  .collab-people button {
+    min-height: 40px;
+  }
+}
+
+@media (forced-colors: active) {
+  .tpw-remote-caret {
+    background: CanvasText;
+  }
+}
+
+/* The documents, each from a page of its own. */
+@media print {
+  .collab-people,
+  .collab-client-header,
+  .collab-log,
+  .tpw-kept-copy {
+    display: none !important;
+  }
+
+  .collab-columns,
+  .collab-client {
+    display: block;
+    background: none;
+  }
+
+  .collab-client + .collab-client {
+    break-before: page;
+  }
+
+  .collab-client .tpw-page {
+    margin: 0;
+  }
+
+  .collab-client .tpw-page > .tpw-dom {
+    padding: 0;
+  }
+}

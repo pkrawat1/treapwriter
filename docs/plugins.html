@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="How to extend Treapwriter with keys, typing rules, painted text, buttons and objects of your own.">
+<title>Write a plugin - Treapwriter</title>
+<script src="../site/theme.js"></script>
+<link rel="icon" href="../site/icon.svg">
+<link rel="stylesheet" href="../web/dom.css">
+<link rel="stylesheet" href="../web/comments.css">
+<link rel="stylesheet" href="../web/suggest.css">
+<link rel="stylesheet" href="../web/versions.css">
+<link rel="stylesheet" href="../web/src/export/export.css">
+<link rel="stylesheet" href="../site/site.css">
+<script type="module" src="../site/docs.js"></script>
+<link rel="modulepreload" href="../site/front.js">
+<link rel="modulepreload" href="../site/copy.js">
+<link rel="modulepreload" href="../site/live/first.js">
+<link rel="modulepreload" href="../site/el.js">
+<link rel="modulepreload" href="../web/src/index.js">
+<link rel="modulepreload" href="../web/src/dom/dom-view.js">
+<link rel="modulepreload" href="../web/src/dom/model.js">
+<link rel="modulepreload" href="../web/src/canvas/layout.js">
+<link rel="modulepreload" href="../web/src/canvas/measure.js">
+<link rel="modulepreload" href="../web/src/utf16.js">
+<link rel="modulepreload" href="../web/src/block-pos.js">
+<link rel="modulepreload" href="../web/src/dom/atoms.js">
+<link rel="modulepreload" href="../web/src/plugins/math-widget.js">
+<link rel="modulepreload" href="../web/src/plugins/math-render.js">
+<link rel="modulepreload" href="../web/src/plugins/table-model.js">
+<link rel="modulepreload" href="../web/src/view.js">
+<link rel="modulepreload" href="../web/src/colors.js">
+<link rel="modulepreload" href="../web/src/clipboard.js">
+<link rel="modulepreload" href="../web/src/clipboard-html.js">
+<link rel="modulepreload" href="../web/src/clipboard-ir.js">
+<link rel="modulepreload" href="../web/src/format-attrs.js">
+<link rel="modulepreload" href="../web/src/anchors.js">
+<link rel="modulepreload" href="../web/src/notes.js">
+<link rel="modulepreload" href="../web/src/clipboard-notes.js">
+<link rel="modulepreload" href="../web/src/clipboard-parse.js">
+<link rel="modulepreload" href="../web/src/list-numbering.js">
+<link rel="modulepreload" href="../web/src/table-limits.js">
+<link rel="modulepreload" href="../web/src/text-direction.js">
+<link rel="modulepreload" href="../web/src/bidi.js">
+<link rel="modulepreload" href="../web/src/dom/phrases.js">
+<link rel="modulepreload" href="../web/src/undo-group.js">
+<link rel="modulepreload" href="../web/src/composition.js">
+<link rel="modulepreload" href="../web/src/canvas/heightmap.js">
+<link rel="modulepreload" href="../web/src/canvas/claims.js">
+<link rel="modulepreload" href="../web/src/canvas/a11y.js">
+<link rel="modulepreload" href="../web/src/canvas/widget-lifecycle.js">
+<link rel="modulepreload" href="../web/src/toolbar-items.js">
+<link rel="modulepreload" href="../web/src/plugins/image-widget.js">
+<link rel="modulepreload" href="../web/src/plugins/pointer-drag.js">
+<link rel="modulepreload" href="../web/src/dom/format.js">
+<link rel="modulepreload" href="../web/src/dom/decorations.js">
+<link rel="modulepreload" href="../web/src/dom/style.js">
+<link rel="modulepreload" href="../web/src/dom/render.js">
+<link rel="modulepreload" href="../web/src/dom/table-grid.js">
+<link rel="modulepreload" href="../web/src/dom/comments-core.js">
+<link rel="modulepreload" href="../web/src/dom/sliced.js">
+<link rel="modulepreload" href="../web/src/dom/suggest-render.js">
+<link rel="modulepreload" href="../web/src/dom/suggest.js">
+<link rel="modulepreload" href="../web/src/clipboard-paste.js">
+<link rel="modulepreload" href="../web/src/plugins/table-ops.js">
+<link rel="modulepreload" href="../web/src/dom/commands.js">
+<link rel="modulepreload" href="../web/src/dom/list-numbers.js">
+<link rel="modulepreload" href="../web/src/dom/format-changes.js">
+<link rel="modulepreload" href="../web/src/dom/suggest-tables.js">
+<link rel="modulepreload" href="../web/src/table-native.js">
+<link rel="modulepreload" href="../web/src/table-lines.js">
+<link rel="modulepreload" href="../web/src/dom/note-index.js">
+<link rel="modulepreload" href="../web/src/dom/block-index.js">
+<link rel="modulepreload" href="../web/src/dom/format-commands.js">
+<link rel="modulepreload" href="../web/src/dom/dom-map.js">
+<link rel="modulepreload" href="../web/src/dom/history.js">
+<link rel="modulepreload" href="../web/src/dom/formatting.js">
+<link rel="modulepreload" href="../web/src/dom/breaks.js">
+<link rel="modulepreload" href="../web/src/dom/note-marks.js">
+<link rel="modulepreload" href="../web/src/dom/view-hooks.js">
+<link rel="modulepreload" href="../web/src/dom/page-setup-ui.js">
+<link rel="modulepreload" href="../web/src/page-setup.js">
+<link rel="modulepreload" href="../web/src/export/docx-setup.js">
+<link rel="modulepreload" href="../web/src/export/docx-xml.js">
+<link rel="modulepreload" href="../web/src/export/docx-raw.js">
+<link rel="modulepreload" href="../web/src/export/docx-rtl.js">
+<link rel="modulepreload" href="../web/src/page-text.js">
+<link rel="modulepreload" href="../web/src/dom/place.js">
+<link rel="modulepreload" href="../web/src/dom/tree.js">
+<link rel="modulepreload" href="../web/src/dom/change-case.js">
+<link rel="modulepreload" href="../web/src/dom/copy-format.js">
+<link rel="modulepreload" href="../web/src/dom/keymap.js">
+<link rel="modulepreload" href="../web/src/dom/places.js">
+<link rel="modulepreload" href="../web/src/dom/outline-index.js">
+<link rel="modulepreload" href="../web/src/dom/palettes.js">
+<link rel="modulepreload" href="../web/src/dom/input-rules.js">
+<link rel="modulepreload" href="../web/src/dom/tab-indent.js">
+<link rel="modulepreload" href="../web/src/dom/table-commands.js">
+<link rel="modulepreload" href="../web/src/dom/page-attr.js">
+<link rel="modulepreload" href="../web/src/dom/cell-selection.js">
+<link rel="modulepreload" href="../web/src/dom/contents.js">
+<link rel="modulepreload" href="../web/src/dom/lines.js">
+<link rel="modulepreload" href="../web/src/dom/long-words.js">
+<link rel="modulepreload" href="../web/src/dom/wide-table.js">
+<link rel="modulepreload" href="../web/src/dom/cut-comments.js">
+<link rel="modulepreload" href="../web/src/dom/cell-paste.js">
+<link rel="modulepreload" href="../web/src/clipboard-transfer.js">
+<link rel="modulepreload" href="../web/src/dom/image-upload.js">
+<link rel="modulepreload" href="../web/src/dom/whole-atoms.js">
+<link rel="modulepreload" href="../web/src/dom/announce.js">
+<link rel="modulepreload" href="../web/src/author-id.js">
+<link rel="modulepreload" href="../web/src/dom/toolbar.js">
+<link rel="modulepreload" href="../web/src/dom/bars.js">
+<link rel="modulepreload" href="../web/src/dom/table-ui.js">
+<link rel="modulepreload" href="../web/src/dom/table-actions.js">
+<link rel="modulepreload" href="../web/src/dom/table-menu.js">
+<link rel="modulepreload" href="../web/src/dom/table-resize.js">
+<link rel="modulepreload" href="../web/src/dom/toast.js">
+<link rel="modulepreload" href="../web/src/dom/link-ui.js">
+<link rel="modulepreload" href="../web/src/dom/image-ui.js">
+<link rel="modulepreload" href="../web/src/dom/drag-move.js">
+<link rel="modulepreload" href="../web/src/dom/find.js">
+<link rel="modulepreload" href="../web/src/dom/find-core.js">
+<link rel="modulepreload" href="../web/src/dom/find-trial.js">
+<link rel="modulepreload" href="../web/src/dom/wordcount.js">
+<link rel="modulepreload" href="../web/src/dom/comments.js">
+<link rel="modulepreload" href="../web/src/dom/margin-cards.js">
+<link rel="modulepreload" href="../web/src/dom/suggest-ui.js">
+<link rel="modulepreload" href="../web/src/dom/format-words.js">
+<link rel="modulepreload" href="../web/src/dom/popup-menu.js">
+<link rel="modulepreload" href="../web/src/dom/file-authors.js">
+<link rel="modulepreload" href="../web/src/dom/symbols.js">
+<link rel="modulepreload" href="../web/src/dom/note-ui.js">
+<link rel="modulepreload" href="../web/src/dom/outline.js">
+<link rel="modulepreload" href="../web/src/dom/paragraph-format.js">
+<link rel="modulepreload" href="../web/src/dom/versions-ui.js">
+<link rel="modulepreload" href="../web/src/version-diff.js">
+<link rel="modulepreload" href="../web/src/version-restore.js">
+<link rel="modulepreload" href="../web/src/versions.js">
+<link rel="modulepreload" href="../web/src/plugins/markdown-input-rules.js">
+<link rel="modulepreload" href="../web/src/plugins/block-input-rules.js">
+<link rel="modulepreload" href="../web/src/plugins/typography-rules.js">
+<link rel="modulepreload" href="../web/src/export/print.js">
+<link rel="modulepreload" href="../web/src/export/doc-io.js">
+<link rel="modulepreload" href="../web/src/export/md-import.js">
+<link rel="modulepreload" href="../web/src/export/docx-import.js">
+<link rel="modulepreload" href="../web/src/export/docx.js">
+<link rel="modulepreload" href="../web/src/export/zip.js">
+<link rel="modulepreload" href="../web/src/export/docx-math.js">
+<link rel="modulepreload" href="../web/src/export/docx-moves.js">
+<link rel="modulepreload" href="../web/src/export/docx-comments.js">
+<link rel="modulepreload" href="../web/src/export/docx-places.js">
+<link rel="modulepreload" href="../web/src/export/docx-page.js">
+<link rel="modulepreload" href="../web/src/export/docx-carry.js">
+<link rel="modulepreload" href="../web/src/export/html.js">
+<link rel="modulepreload" href="../web/src/export/docx-notes.js">
+<link rel="modulepreload" href="../web/src/export/unzip.js">
+<link rel="modulepreload" href="../web/src/dom/code-highlight.js">
+<link rel="modulepreload" href="../web/src/plugins/code-highlight.js">
+<link rel="modulepreload" href="../web/src/export/index.js">
+<link rel="modulepreload" href="../web/src/export/markdown.js">
+<link rel="modulepreload" href="../web/src/export/fetch-images.js">
+<link rel="modulepreload" href="../web/pkg/treapwriter_wasm.js">
+<link rel="preload" as="fetch" type="application/wasm" crossorigin href="../web/pkg/treapwriter_wasm_bg.wasm">
+<script type="module" src="../site/front.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="name" href="../">Treapwriter</a>
+  <nav aria-label="Site"><a href="../">Examples</a><a href="../docs/usage.html">Using it</a><a href="../docs/plugins.html" aria-current="page">Plugins</a><a href="../docs/internals.html">Internals</a><a href="https://github.com/pkrawat1/treapwriter">Source</a></nav>
+  <label class="theme" hidden>Colours
+    <select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+</header>
+<div class="guide"><nav class="contents" aria-label="On this page"><details><summary>On this page</summary><ul><li><a href="#a-first-plugin">A first plugin</a></li><li><a href="#add-it-and-take-it-out">Add it and take it out</a></li><li><a href="#hooks">Hooks</a></li><li><a href="#change-the-document">Change the document</a></li><li><a href="#keys">Keys</a></li><li><a href="#toolbar-buttons-and-menus">Toolbar buttons and menus</a></li><li><a href="#decorations">Decorations</a></li><li><a href="#your-own-attributes">Your own attributes</a></li><li><a href="#atoms">Atoms</a></li><li><a href="#what-happens-in-each-mode">What happens in each mode</a></li><li><a href="#clean-up">Clean up</a></li><li><a href="#words-the-user-sees">Words the user sees</a></li><li><a href="#a-complete-example">A complete example</a></li><li><a href="#what-may-change">What may change</a></li></ul></details></nav>
+<main id="main" class="prose" tabindex="-1">
+<h1 id="write-a-plugin">Write a plugin</h1><p>A plugin adds keys, typing rules, painted text and paste handling to an editor. Toolbar buttons and drawn objects are added beside it. This page starts with ten lines and ends with a complete example. <a href="usage.html">Using the editor in your page</a> covers building and embedding it, and <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/index.d.ts">web/index.d.ts</a> has the type of every name used here, <code>Plugin</code> and <code>AtomType</code> among them for objects of your own.</p><h2 id="a-first-plugin">A first plugin <a class="anchor" href="#a-first-plugin" aria-label="Link to this heading"></a></h2><p>Build the core with <code>./scripts/build-wasm.sh</code>, save this as <code>first.html</code> in the root of the repository, run <code>python3 web/e2e/serve.py 8737 .</code> there and open <code>http://localhost:8737/first.html</code>.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code>&lt;!doctype html&gt;
+&lt;link rel=&quot;stylesheet&quot; href=&quot;/web/treapwriter.css&quot; /&gt;
+&lt;div id=&quot;editor&quot; style=&quot;height: 400px&quot;&gt;&lt;/div&gt;
+&lt;script type=&quot;module&quot;&gt;
+  <span class="c-kw">import</span> { createEditor, insertText } <span class="c-kw">from</span> <span class="c-str">'/web/src/index.js'</span>;
+
+  <span class="c-kw">const</span> today = {
+    name: <span class="c-str">'today'</span>,
+    keymap: {
+      <span class="c-str">'Mod-Shift-Alt-d'</span>: (view) =&gt; view.command((ctx, <span class="c-kw">from</span>, to) =&gt; insertText(ctx, <span class="c-kw">from</span>, to, <span class="c-kw">new</span> Date().toDateString())),
+    },
+  };
+  window.ed = <span class="c-kw">await</span> createEditor({ parent: document.getElementById(<span class="c-str">'editor'</span>), doc: <span class="c-str">'Today is '</span>, plugins: [today] });
+&lt;/script&gt;</code></pre></div><section class="example live" id="try-first">
+<p><b>Try it.</b> Click behind the words and press Cmd+Shift+Option+D on a Mac or Ctrl+Shift+Alt+D elsewhere. Today's date appears at the caret.</p>
+<div class="stage" data-example="live/first"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/first.js">The rest of its code</a></div>
+</section><p>Click in the text and press Cmd+Shift+Option+D on a Mac or Ctrl+Shift+Alt+D elsewhere. That puts in the date. The date replaces what is selected, is one undo step, does nothing in a read-only document and becomes a suggestion in suggesting mode. All of that comes from <code>view.command</code> and <code>insertText</code>.</p><h2 id="add-it-and-take-it-out">Add it and take it out <a class="anchor" href="#add-it-and-take-it-out" aria-label="Link to this heading"></a></h2><p>A plugin is a plain object, and every field is optional. Give it to <code>createEditor</code> in <code>plugins</code>, or add it later:</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">const</span> remove = ed.view.use(today);
+remove();</code></pre></div><section class="example live" id="try-add">
+<p><b>Try it.</b> This editor starts without the plugin, so the key from above does nothing here. Add the plugin and press the key, then take the plugin out and press it again.</p>
+<div class="stage" data-example="live/add"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/add.js">The rest of its code</a></div>
+</section><p><code>init(view)</code> runs when the plugin is added, <code>destroy(view)</code> once, when it is taken out or the editor is destroyed. Later plugins are destroyed first.</p><p><code>init</code> gets the view and not the editor object, which does not exist yet for a plugin in <code>plugins</code>. A plugin that needs the toolbar (<code>ed.ui.toolbar</code>) or the events (<code>ed.on</code>) is best written as a function that takes <code>ed</code> and is called after <code>createEditor</code>, as the example at the end is.</p><h2 id="hooks">Hooks <a class="anchor" href="#hooks" aria-label="Link to this heading"></a></h2><p>Plugins are asked in the order they were added. The editor's own parts are plugins too and were added before yours. <code>view.use(plugin, { priority: 'high' })</code> puts yours before all of them, for every hook and not only for keys. Only <code>view.use</code> takes this option, not <code>plugins</code>. You need it to replace something built in: the typography rules take a typed <code>-&gt;</code> before a rule of yours sees it, unless yours has high priority.</p><div class="wide"><table><thead><tr><th scope="col">Field</th><th scope="col">When it runs</th><th scope="col">What it returns</th></tr></thead><tbody><tr><td><code>keymap</code></td><td>A key is pressed in the text</td><td><code>true</code> when it took the key. Otherwise the next plugin is asked, and then the browser</td></tr><tr><td><code>inputRules</code></td><td>A character was typed and the text before the caret ends in a match of <code>regex</code>. With <code>enter: true</code>, when Enter is pressed instead, which then starts no paragraph if the rule changed something</td><td>Nothing. Only the first rule that matches runs</td></tr><tr><td><code>decorate(view, { from, to })</code></td><td>Before the next paint after a change, and when other text scrolls near</td><td>The ranges to paint, see <a href="#decorations">Decorations</a></td></tr><tr><td><code>transformPasted(ir)</code></td><td>Content is pasted or dropped</td><td>The content to use. Each plugin gets what the one before it returned</td></tr><tr><td><code>handlePaste(view, event, ir)</code></td><td>After <code>transformPasted</code></td><td><code>true</code> when it did the paste itself. The rest are then not asked</td></tr><tr><td><code>handleDrop(view, event, ir, pos)</code></td><td>The same for a drop</td><td>The same</td></tr><tr><td><code>uploadImage(file)</code></td><td>An image comes in as a file</td><td>A promise of its address, so that the document never holds the bytes. Only the first plugin that has it is used</td></tr><tr><td><code>readOnlyChanged(view, on)</code></td><td>The document was locked or unlocked</td><td>Nothing</td></tr><tr><td><code>modeChanged(view, mode)</code></td><td>The mode is now <code>'edit'</code>, <code>'suggest'</code> or <code>'view'</code>. After <code>readOnlyChanged</code> when both changed</td><td>Nothing</td></tr></tbody></table></div><p><code>ir</code> is the form that HTML, Word files and the clipboard go through, <code>IRBlock[]</code> in the types. It is empty for files, which are in the event, and <code>transformPasted</code> is not called for them. The <code>event</code> of <code>handlePaste</code> can also be an <code>InputEvent</code>, or for Cmd+Shift+V on a Mac the key press, both without <code>clipboardData</code>, so take text from <code>ir</code>. What the user drags from one place in the document to another is moved by the editor, and reaches only a <code>handleDrop</code> of high priority.</p><p>While <code>uploadImage</code> runs, the document has a placeholder. It goes away when the promise fails, which the user is told, or when the page closes. <code>view.uploading</code> counts the uploads under way, for a page that wants to ask before it closes.</p><p>In <code>apply(view, match, from, to)</code> the matched text is at <code>from</code> to <code>to</code>. An input rule never runs in code, and in suggesting mode only when it has <code>suggests: true</code>. Set that when the rule changes text through <code>insertText</code> alone. Backspace right after a rule ran brings back what was typed.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code>ed.view.use({
+  name: <span class="c-str">'arrows'</span>,
+  inputRules: [{
+    regex: /=&gt;$/,
+    suggests: <span class="c-kw">true</span>,
+    apply: (view, match, <span class="c-kw">from</span>, to) =&gt; view.command((ctx) =&gt; insertText(ctx, <span class="c-kw">from</span>, to, <span class="c-str">'⇒'</span>)),
+  }],
+});</code></pre></div><section class="example live" id="try-hooks">
+<p><b>Try it.</b> Click behind the last word and type <code>=&gt;</code>. It turns into an arrow, and Backspace right after that brings back what you typed.</p>
+<div class="stage" data-example="live/hooks"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/hooks.js">The rest of its code</a></div>
+</section><p>An error in <code>decorate</code>, <code>destroy</code>, <code>uploadImage</code>, <code>modeChanged</code>, <code>readOnlyChanged</code> or a paste or drop hook goes to the console and the others go on. An error anywhere else is yours to catch. If <code>init</code> throws for a plugin in <code>plugins</code>, <code>createEditor</code> fails and leaves nothing behind. If it throws in <code>view.use</code>, so does <code>use</code>, and the plugin is taken out again. Either way its <code>destroy</code> runs, so let that cope with an <code>init</code> that got halfway.</p><h2 id="change-the-document">Change the document <a class="anchor" href="#change-the-document" aria-label="Link to this heading"></a></h2><p>Make every change of the user's inside <code>view.command(fn, kind)</code>. It calls <code>fn(ctx, from, to, selection)</code>, where <code>from</code> and <code>to</code> are the ends of the selection, and then draws the result, reports it and records it as one undo step, however many edits <code>fn</code> made. <code>fn</code> may return <code>{ anchor, head }</code>, the selection to show. Without it the selection stays on its text. <code>command</code> returns false when it did nothing, as in a read-only document. With a selection and no edit it selects and returns true, and no <code>transaction</code> or <code>change</code> event is sent. <code>kind</code> is what the <code>transaction</code> event says happened, <code>'format'</code> if you leave it out.</p><p><code>insertText(ctx, from, to, text)</code> replaces a range, and deletes it when <code>text</code> is empty. The new text looks like what it replaces, unless you add mark bits and attributes: <code>insertText(ctx, from, to, 'here', 1, { link: 'https://example.com/' })</code> is a bold link. A <code>\n</code> starts a new paragraph. In suggesting mode it leaves a suggestion. It returns the caret after the new text, or null when it did nothing.</p><p><code>ctx.editor</code> is the core, for what <code>insertText</code> cannot do. Its calls take the author and the time last, <code>ctx.author</code> and <code>ctx.now()</code>:</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code>ed.view.command((ctx, <span class="c-kw">from</span>, to) =&gt; {
+  ctx.editor.toggleMark(<span class="c-kw">from</span>, to, <span class="c-num">1</span>, <span class="c-kw">true</span>, ctx.author, ctx.now()); <span class="c-com">// 1 is bold, see IRInline</span>
+}, <span class="c-str">'mark'</span>);</code></pre></div><section class="example live" id="try-change">
+<p><b>Try it.</b> Select a few words and press the button. They turn bold, and Cmd+Z on a Mac or Ctrl+Z elsewhere takes that back in one step.</p>
+<div class="stage" data-example="live/change"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/change.js">The rest of its code</a></div>
+</section><p>These calls change the document at once in every mode, suggesting included. When that would be wrong, look at <code>view.mode</code> first. Pass <code>ctx.author</code> and no number of your own, or the edit is attributed to somebody else.</p><p>Positions count UTF-16 units, as JavaScript strings do, and each edge of a block takes one more. <code>view.textBlocks(from, to)</code> lists blocks with their <code>text</code> and the <code>pos</code> where it starts, so <code>pos + text.indexOf('word')</code> is where a word is. Every edit moves what is behind it, so make several edits from the last to the first. To keep a position for longer, keep <code>view.editor.changeSeq()</code> with it and ask <code>view.mapPositions</code>, see <a href="usage.html#changes-and-saving">Changes and saving</a>.</p><p>For a change that is not the user's, such as a title you looked up for a link, use <code>view.applyUntracked((editor, ctx) =&gt; { ... })</code>. Undo passes over it, and peers get it. It also runs in a read-only document.</p><p>To show an element of your own beside a word, take its place on the screen from a <code>Range</code> at <code>view.posToDom(pos)</code>, which is null while that text is not drawn, and put the element outside the text, for instance in <code>ed.ui.box</code>.</p><p>What not to do:</p><ul><li>Do not edit in <code>decorate</code>, <code>transformPasted</code>, or an atom's <code>match</code> and <code>toDOM</code>. An edit in <code>decorate</code> causes a draw, which runs <code>decorate</code> again, without end.</li><li>Do not change the text's elements yourself. The editor reads a change in them as typing.</li><li>Do not call <code>ctx.editor</code> or <code>ed.editor</code> to edit outside <code>command</code> and <code>applyUntracked</code>. Nothing is drawn or reported then.</li></ul><p>An event handler (<code>ed.on('transaction', ...)</code>) may edit. That edit fires the event again, so it needs a condition that ends it, and <code>remote</code> tells it a peer's edit, which every peer's copy of your plugin would otherwise answer.</p><h2 id="keys">Keys <a class="anchor" href="#keys" aria-label="Link to this heading"></a></h2><p>Names are written like <code>'Mod-Shift-x'</code> or <code>'Alt-Enter'</code>. <code>Mod</code> is Cmd on a Mac and Ctrl elsewhere. The last part is the <code>key</code> of the browser's event, such as <code>ArrowUp</code>, or <code>Space</code>. Letters and digits are also found by their place on the keyboard, so <code>Mod-Shift-x</code> works on a Cyrillic layout. On Windows Ctrl+Alt is also AltGr, so a key with <code>Mod-Alt</code> is not found where the layout types a character with it.</p><p>A key goes first to plugins with high priority, then to selected table cells, then to the built-in keymaps, and then to yours. So a key the editor uses, such as <code>Mod-b</code>, or Tab over several paragraphs, needs high priority. <code>createEditor</code>'s own <code>keymap</code> option has it. Your keys run in a read-only document too. No key reaches a keymap while an input method composes a word, nor does the Tab or Shift+Tab right after Escape, which leaves the text.</p><h2 id="toolbar-buttons-and-menus">Toolbar buttons and menus <a class="anchor" href="#toolbar-buttons-and-menus" aria-label="Link to this heading"></a></h2><p><code>ed.ui.toolbar</code> is null when the host left the toolbar out.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">const</span> removeButton = ed.ui.toolbar?.addItem({
+  id: <span class="c-str">'today'</span>,
+  group: <span class="c-str">'insert'</span>,
+  label: <span class="c-str">'Date'</span>,
+  run: (view) =&gt; view.command((ctx, <span class="c-kw">from</span>, to) =&gt; insertText(ctx, <span class="c-kw">from</span>, to, <span class="c-kw">new</span> Date().toDateString())),
+});</code></pre></div><section class="example live" id="try-toolbar">
+<p><b>Try it.</b> Click behind the words and press Date, which is behind the three dots of the toolbar, as this row has no room for it. Today's date appears at the caret.</p>
+<div class="stage" data-example="live/toolbar"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/toolbar.js">The rest of its code</a></div>
+</section><p>The <code>id</code> must be new, or <code>addItem</code> throws. <code>group</code> is one of <code>style</code>, <code>font</code>, <code>marks</code>, <code>script</code>, <code>insert</code>, <code>align</code>, <code>lists</code> and <code>clear</code>, or a name of your own, which gets a place at the end. The groups that do not fit go into the "more" menu, and yours goes first: in an editor 1200 pixels wide it is there already. <code>title</code> is the tooltip. <code>icon</code> is put in as HTML, so never build it from text of the document or a user.</p><p><code>isActive(view)</code> makes the button a toggle and <code>isEnabled(view)</code> turns it off. Both run at every change and every move of the caret, so keep them cheap. Call <code>ed.ui.toolbar.update()</code> when their answer changes for another reason. A read-only document turns the button off unless the item has <code>whenLocked</code>. After <code>run</code> the text gets the focus back, unless <code>run</code> moved it, for instance into a dialog.</p><p>With <code>menu</code> in place of <code>run</code> the button opens a list of <code>{ id, label, run }</code>. <code>menu</code> may be a function of the view, called each time it opens. There is no way to add an entry to a menu that is already there.</p><h2 id="decorations">Decorations <a class="anchor" href="#decorations" aria-label="Link to this heading"></a></h2><p>A decoration is colour or underline over text, which the document knows nothing of. It is not saved, not copied and not sent to peers.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code>ed.view.use({
+  name: <span class="c-str">'todo'</span>,
+  highlights: { todo: <span class="c-str">'background-color: #fff3a3; color: #3d3000'</span> },
+  decorate: (view, { <span class="c-kw">from</span>, to }) =&gt; view.textBlocks(<span class="c-kw">from</span>, to).flatMap(({ text, pos }) =&gt;
+    [...text.matchAll(/TODO/g)].map((m) =&gt; ({ <span class="c-kw">from</span>: pos + m.index, to: pos + m.index + <span class="c-num">4</span>, name: <span class="c-str">'todo'</span> }))),
+});</code></pre></div><section class="example live" id="try-decorations">
+<p><b>Try it.</b> Type <code>TODO</code> anywhere in the text. It is painted at its last letter, and plain again as soon as you change one.</p>
+<div class="stage" data-example="live/decorations"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/decorations.js">The rest of its code</a></div>
+</section><p><code>decorate</code> runs after every keystroke, for the text near the window only, and for all of it when the page prints. Look at that range and not at the whole document. The editor paints at most 10,000 ranges. When your answer changes and the document does not, a word list that has loaded for instance, call <code>view.redecorate()</code>.</p><p>The colours go through the CSS Custom Highlight API, which takes colours, <code>text-decoration</code> and <code>text-shadow</code> and nothing that changes the layout. A browser without it shows the text plain. A decoration takes no clicks and says nothing to a screen reader. Atoms are not painted. A name starts with a letter and goes on in letters, digits and dashes, and any other throws in <code>view.use</code>. After that every later <code>view.use</code> with <code>highlights</code> throws too, so correct the name and do not catch the error.</p><p>All plugins of an editor share the names, and nothing tells you of one used twice, so choose one that says whose it is. The editor has <code>find</code>, <code>find-current</code>, <code>comment-pending</code>, <code>link-pending</code> and <code>symbol-pending</code>. <code>codeHighlight()</code>, a plugin you can import from <code>web/src/index.js</code>, colours code blocks in JavaScript and languages like it, and has names that start with <code>code-</code>.</p><h2 id="your-own-attributes">Your own attributes <a class="anchor" href="#your-own-attributes" aria-label="Link to this heading"></a></h2><p>To keep something in the document, put an attribute on a stretch of text or on a block:</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code>ed.view.command((ctx, <span class="c-kw">from</span>, to) =&gt; {
+  ctx.editor.setMarkAttr(<span class="c-kw">from</span>, to, <span class="c-str">'x-term'</span>, <span class="c-str">'t1'</span>, ctx.author, ctx.now());
+}, <span class="c-str">'mark'</span>);
+ed.view.command((ctx, <span class="c-kw">from</span>, to) =&gt; {
+  ctx.editor.setBlockAttr(<span class="c-kw">from</span>, to, <span class="c-str">'x-id'</span>, <span class="c-str">'7'</span>, ctx.author, ctx.now());
+}, <span class="c-str">'block'</span>);</code></pre></div><section class="example live" id="try-attributes">
+<p><b>Try it.</b> Select a word and press the button. The style sheet of this page underlines what has <code>data-x-term</code> and draws a line beside what has <code>data-x-id</code>, and the HTML of the document is below the text.</p>
+<div class="stage" data-example="live/attributes"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/attributes.js">The rest of its code</a></div>
+</section><p>The name is <code>x-</code> and 1 to 32 lowercase letters, digits or hyphens. Names that start with <code>x-tpw-</code> are the editor's. The value is a string of at most 256 bytes without control characters, and <code>null</code> takes the attribute off. <code>setMarkAttr</code> returns false for a name or value it refuses, and <code>setBlockAttr</code> says nothing. <code>setBlockAttrAt(idx, name, value, author, time)</code> does, for the one block with the <code>idx</code> that <code>textBlocks</code> gives. All can be undone.</p><p>The editor shows the attribute as <code>data-x-term</code> on the element of the text or block, where your stylesheet can find it. <code>getJSON</code> and <code>getHTML</code> keep it, except that HTML loses one on a table row. Peers get it, and it goes along in a copy. Word and Markdown files do not have it. When two people set the same one at the same time, the one that reaches the server last holds.</p><p>Text typed inside a stretch that has the attribute gets it, and text typed at its end does not. A paragraph split by Enter keeps the block's attribute on its first half. The toolbar's "clear formatting" leaves both kinds alone. Setting one is never a suggestion.</p><p>A value may come from a peer or from a page somebody copied from. Check it as you would any input, before it reaches an address or HTML.</p><h2 id="atoms">Atoms <a class="anchor" href="#atoms" aria-label="Link to this heading"></a></h2><p>An atom is a paragraph drawn as one object, such as an embed. Its text is what is stored, so it is saved, sent, undone and exported like any other paragraph. Atoms are not part of a plugin object: they go into <code>createEditor</code>'s <code>atoms</code>, and cannot be added later.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">const</span> poll = {
+  match({ text, attrs }) {
+    <span class="c-kw">const</span> found = /^poll: (.+\?)$/.exec(text);
+    <span class="c-kw">return</span> found &amp;&amp; { question: found[<span class="c-num">1</span>], votes: Number(attrs[<span class="c-str">'x-votes'</span>] ?? <span class="c-num">0</span>) };
+  },
+  toDOM({ question, votes }, view) {
+    <span class="c-kw">const</span> el = view.doc.createElement(<span class="c-str">'span'</span>);
+    <span class="c-kw">const</span> button = view.doc.createElement(<span class="c-str">'button'</span>);
+    button.type = <span class="c-str">'button'</span>;
+    button.textContent = <span class="c-str">`${question} (${votes})`</span>;
+    button.addEventListener(<span class="c-str">'click'</span>, () =&gt; {
+      <span class="c-kw">const</span> <span class="c-kw">from</span> = view.domToPos(el.parentNode, <span class="c-num">0</span>);
+      view.command((ctx) =&gt; {
+        ctx.editor.setBlockAttr(<span class="c-kw">from</span>, <span class="c-kw">from</span>, <span class="c-str">'x-votes'</span>, String(votes + <span class="c-num">1</span>), ctx.author, ctx.now());
+      }, <span class="c-str">'block'</span>);
+    });
+    el.append(button);
+    <span class="c-kw">return</span> el;
+  },
+};
+<span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({ parent, doc: <span class="c-str">'&lt;p&gt;poll: Tea?&lt;/p&gt;'</span>, atoms: { poll } });</code></pre></div><section class="example live" id="try-atoms">
+<p><b>Try it.</b> Press the button in the text to vote. Then click to the right of it, press Enter and type <code>poll: Coffee?</code>, which turns into a second one at the question mark.</p>
+<div class="stage" data-example="live/atoms"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/atoms.js">The rest of its code</a></div>
+</section><p><code>match</code> is asked for every paragraph that has text, and for no heading or list item. What it returns goes to <code>toDOM</code>. Your types are asked before the built-in ones, and one named <code>image</code> or <code>math</code> replaces that one.</p><ul><li>Return an element of any kind. The caret needs a place beside it in the line, so the editor puts one that is laid out as a block, as a <code>div</code> is, in a <code>span</code> as wide as the text. Style your element by a class of its own and not by the paragraph it is in.</li><li>Ask for the position when you need it, as the click does, because edits elsewhere move it. <code>domToPos(el, 0)</code> is the end of the atom, and <code>domToPos(el.parentNode, 0)</code> its start.</li><li>Controls inside keep their own keys and clicks. <code>toDOM</code> runs again when the text or attributes of the paragraph change, and not when the document is locked. <code>command</code> does nothing then, so a button is safe but does not look disabled.</li><li>Keep what changes in an attribute and what names the object in the text. When two people replace the text at the same time both texts stay, one after the other. With an attribute the last one holds, so two votes at the same time count as one: a real poll needs a server that counts.</li><li>To put one in, give it lines of its own: <code>insertText(ctx, from, to, '\npoll: Tea?\n')</code>. Typing the text makes one too, as soon as it matches, and what is typed after that goes into the next paragraph. So let <code>match</code> wait for an end, here the question mark: with <code>text.startsWith('poll: ')</code> the question could not be typed.</li><li>A copy, a Word file, Markdown and a page without your type show the text, <code>poll: Tea?</code>, so choose one that a person can read.</li><li><code>view.textBlocks</code> leaves atoms out. <code>ed.editor.blocks(0, ed.editor.blockCount())</code> has them.</li></ul><p>An earlier version of the document that the <code>versions</code> option shows is drawn with your atoms and without your plugins.</p><h2 id="what-happens-in-each-mode">What happens in each mode <a class="anchor" href="#what-happens-in-each-mode" aria-label="Link to this heading"></a></h2><div class="wide"><table><thead><tr><td></td><th scope="col"><code>insertText</code> in <code>command</code></th><th scope="col"><code>ctx.editor</code> calls in <code>command</code></th><th scope="col"><code>applyUntracked</code></th></tr></thead><tbody><tr><td>Editing</td><td>One undo step</td><td>One undo step</td><td>Not undone</td></tr><tr><td>Suggesting</td><td>A suggestion</td><td>Applied at once</td><td><code>insertText</code> leaves a suggestion, the rest is applied at once</td></tr><tr><td>Read only</td><td>Nothing</td><td>Nothing</td><td>Applied</td></tr><tr><td>Peers</td><td>Get it</td><td>Get it</td><td>Get it</td></tr></tbody></table></div><p>Undo takes back the user's own edits and never a peer's. Text that a suggestion deletes is still in the document, and in <code>textBlocks</code>, until somebody accepts it. Its spans in <code>ed.editor.blocks</code> have the attribute <code>del</code>. Plugins themselves are not shared: each page adds its own.</p><h2 id="clean-up">Clean up <a class="anchor" href="#clean-up" aria-label="Link to this heading"></a></h2><p>Whatever <code>init</code> adds outside the text, <code>destroy</code> has to take away: listeners, timers, elements, requests under way. The editor removes keys, rules, colours and, when it is destroyed, its toolbar.</p><div class="code"><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">const</span> warn = () =&gt; {
+  <span class="c-kw">const</span> stop = <span class="c-kw">new</span> AbortController();
+  <span class="c-kw">return</span> {
+    name: <span class="c-str">'warn'</span>,
+    init(view) {
+      window.addEventListener(<span class="c-str">'beforeunload'</span>, (e) =&gt; view.canUndo() &amp;&amp; e.preventDefault(), { signal: stop.signal });
+    },
+    destroy: () =&gt; stop.abort(),
+  };
+};
+ed.view.use(warn());</code></pre></div><section class="example live" id="try-cleanup">
+<p><b>Try it.</b> Type something and press "Try to leave". The browser would ask first, as it now does when you close this page. Take the plugin out and try again, and it would not.</p>
+<div class="stage" data-example="live/cleanup"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<a href="https://github.com/pkrawat1/treapwriter/blob/main/site/live/cleanup.js">The rest of its code</a></div>
+</section><p>A function that returns a new object each time gives every editor state of its own. One object used in two editors would share it.</p><h2 id="words-the-user-sees">Words the user sees <a class="anchor" href="#words-the-user-sees" aria-label="Link to this heading"></a></h2><p><code>phrases</code> and <code>setPhrases</code> replace the editor's own words, by the keys in <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/src/dom/phrases.js">web/src/dom/phrases.js</a>. The function that looks them up is not exported, so take the words of your plugin as options, as the example does with <code>label</code>. For something a screen reader should say, call <code>view.announce(message)</code>.</p><h2 id="a-complete-example">A complete example <a class="anchor" href="#a-complete-example" aria-label="Link to this heading"></a></h2><p><a href="https://github.com/pkrawat1/treapwriter/blob/main/examples/plugin/blanks.js">examples/plugin/blanks.js</a> paints blanks such as <code>[[guest]]</code> in a letter, puts them in with a key and a button and fills in all of them at once. Serve the repository as above and open <code>http://localhost:8737/examples/plugin/index.html</code>.</p><section class="example live" id="try-plugin">
+<p><b>Try it.</b> Fill in the blanks, or select a word and press Cmd+Shift+Option+B on a Mac or Ctrl+Shift+Alt+B elsewhere to make a blank of it. Take the plugin out, and the paint goes with it.</p>
+<div class="stage" data-example="examples/plugin"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/el.js">site/el.js</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/plugin.js">site/examples/plugin.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+<span class="c-kw">import</span> { addBlanks, fillBlanks } <span class="c-kw">from</span> <span class="c-str">'../../examples/plugin/blanks.js'</span>;
+<span class="c-kw">import</span> { el } <span class="c-kw">from</span> <span class="c-str">'../el.js'</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> controls = el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'controls'</span> });
+  <span class="c-kw">const</span> fill = el(controls, <span class="c-str">'button'</span>, { type: <span class="c-str">'button'</span>, textContent: <span class="c-str">'Fill in the blanks'</span> });
+  <span class="c-kw">const</span> remove = el(controls, <span class="c-str">'button'</span>, { type: <span class="c-str">'button'</span>, textContent: <span class="c-str">'Take the plugin out'</span> });
+
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+    parent: el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'editor'</span> }),
+    doc: <span class="c-str">'&lt;h2&gt;Invitation&lt;/h2&gt;&lt;p&gt;Dear [[guest]],&lt;/p&gt;&lt;p&gt;We meet on [[day]]. Please tell us, [[guest]], whether you can come.&lt;/p&gt;'</span>,
+    label: <span class="c-str">'Invitation'</span>,
+  });
+  <span class="c-kw">const</span> removeBlanks = addBlanks(ed);
+
+  fill.addEventListener(<span class="c-str">'click'</span>, () =&gt; {
+    fillBlanks(ed.view, { guest: <span class="c-str">'Ada'</span>, day: <span class="c-str">'Friday'</span> });
+    ed.focus();
+  });
+  remove.addEventListener(<span class="c-str">'click'</span>, () =&gt; {
+    removeBlanks();
+    fill.disabled = <span class="c-kw">true</span>;
+    remove.disabled = <span class="c-kw">true</span>;
+    ed.focus();
+  });
+  <span class="c-kw">return</span> ed;
+}</code></pre></div><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/examples/plugin/blanks.js">examples/plugin/blanks.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-com">// Blanks for a letter or a form: [[name]] in the text, painted, put in with a</span>
+<span class="c-com">// key or a button, and filled in all at once. docs/plugins.md goes through it.</span>
+<span class="c-kw">import</span> { insertText } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">const</span> BLANK = /\[\[([^[\]]+)\]\]/g;
+<span class="c-kw">const</span> ICON = <span class="c-str">'&lt;svg viewBox=&quot;0 0 16 16&quot; width=&quot;16&quot; height=&quot;16&quot; aria-hidden=&quot;true&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;1.5&quot;&gt;&lt;path d=&quot;M5 3H2.5v10H5M11 3h2.5v10H11M5.5 10.5h5&quot;/&gt;&lt;/svg&gt;'</span>;
+
+<span class="c-com">// Text that a suggestion deletes is still in the document, marked `del`.</span>
+<span class="c-kw">function</span> isStruck(view, idx, offset) {
+  <span class="c-kw">let</span> end = <span class="c-num">0</span>;
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> [len, , , attrs] <span class="c-kw">of</span> view.editor.blocks(idx, idx + <span class="c-num">1</span>)[<span class="c-num">0</span>].spans) {
+    end += len;
+    <span class="c-kw">if</span> (offset &lt; end) <span class="c-kw">return</span> Boolean(attrs?.del);
+  }
+  <span class="c-kw">return</span> <span class="c-kw">false</span>;
+}
+
+<span class="c-kw">function</span> blanksIn(view, <span class="c-kw">from</span>, to) {
+  <span class="c-kw">return</span> view.textBlocks(<span class="c-kw">from</span>, to).flatMap(({ idx, text, pos }) =&gt;
+    [...text.matchAll(BLANK)]
+      .filter((m) =&gt; !isStruck(view, idx, m.index))
+      .map((m) =&gt; ({ <span class="c-kw">from</span>: pos + m.index, to: pos + m.index + m[<span class="c-num">0</span>].length, name: m[<span class="c-num">1</span>] })));
+}
+
+<span class="c-com">// Makes the selected words the name of a blank, and selects the name.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> insertBlank(view) {
+  <span class="c-kw">return</span> view.command((ctx, <span class="c-kw">from</span>, to) =&gt; {
+    <span class="c-kw">const</span> blocks = view.textBlocks(<span class="c-kw">from</span>, to);
+    <span class="c-kw">if</span> (blocks.length !== <span class="c-num">1</span>) <span class="c-kw">return</span> <span class="c-kw">false</span>;
+    <span class="c-kw">const</span> [{ text, pos }] = blocks;
+    <span class="c-kw">const</span> name = text.slice(<span class="c-kw">from</span> - pos, to - pos).replace(/[[\]]/g, <span class="c-str">''</span>) || <span class="c-str">'name'</span>;
+    <span class="c-kw">const</span> typed = insertText(ctx, <span class="c-kw">from</span>, to, <span class="c-str">`[[${name}]]`</span>);
+    <span class="c-kw">if</span> (!typed) <span class="c-kw">return</span> <span class="c-kw">false</span>;
+    <span class="c-kw">return</span> { anchor: typed.head - <span class="c-num">2</span> - name.length, head: typed.head - <span class="c-num">2</span> };
+  });
+}
+
+<span class="c-com">// Puts `values[name]` in the place of each [[name]], as one undo step.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> fillBlanks(view, values) {
+  <span class="c-kw">return</span> view.command((ctx) =&gt; {
+    <span class="c-com">// From the last to the first, so that no edit moves the ones still to come.</span>
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> { <span class="c-kw">from</span>, to, name } <span class="c-kw">of</span> blanksIn(view, <span class="c-num">0</span>, ctx.editor.len()).reverse()) {
+      <span class="c-kw">if</span> (Object.hasOwn(values, name)) insertText(ctx, <span class="c-kw">from</span>, to, values[name]);
+    }
+  });
+}
+
+<span class="c-com">// Adds all of it to what createEditor returned. Returns what takes it out.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> addBlanks(ed, { label = <span class="c-str">'Insert a blank'</span> } = {}) {
+  <span class="c-kw">const</span> removePlugin = ed.view.use({
+    name: <span class="c-str">'blanks'</span>,
+    keymap: { <span class="c-str">'Mod-Shift-Alt-b'</span>: insertBlank },
+    highlights: { blank: <span class="c-str">'background-color: #ffe08a; color: #3d2c00'</span> },
+    decorate: (view, { <span class="c-kw">from</span>, to }) =&gt; blanksIn(view, <span class="c-kw">from</span>, to).map((b) =&gt; ({ <span class="c-kw">from</span>: b.<span class="c-kw">from</span>, to: b.to, name: <span class="c-str">'blank'</span> })),
+  });
+  <span class="c-kw">const</span> removeButton = ed.ui.toolbar?.addItem({ id: <span class="c-str">'blank'</span>, group: <span class="c-str">'insert'</span>, label, icon: ICON, run: insertBlank });
+  <span class="c-kw">return</span> () =&gt; {
+    removeButton?.();
+    removePlugin();
+  };
+}</code></pre></div></details></div>
+</section><ul><li><code>addBlanks(ed)</code> adds the plugin and the button and returns one function that takes out both.</li><li><code>insertBlank</code> is the command for the key and the button. It returns the selection, so that the name can be typed over.</li><li><code>fillBlanks</code> makes many edits in one <code>command</code>, from the last to the first, so one undo takes all of them back. In suggesting mode each is a suggestion.</li><li><code>blanksIn</code> finds the blanks for the painting and the filling. It skips those a suggestion has deleted, or a second press would fill them in again.</li></ul><p><a href="https://github.com/pkrawat1/treapwriter/blob/main/web/e2e/test_plugin_example.py">web/e2e/test_plugin_example.py</a> presses the key and the buttons in a browser. <code>bash web/e2e/run.sh test_plugin_example.py</code> runs it, and is a start for a test of your own.</p><h2 id="what-may-change">What may change <a class="anchor" href="#what-may-change" aria-label="Link to this heading"></a></h2><p>What <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/index.d.ts">web/index.d.ts</a> names is public. The rest may change without notice, although JavaScript lets you reach it:</p><ul><li>names that start with <code>_</code>, and <code>view</code> members that the types do not have, such as <code>rows</code> and <code>sel</code></li><li>what is inside <code>view.index</code>, and the <code>state</code> that <code>isActive</code> and <code>isEnabled</code> get, which is <code>any</code> in the types</li><li>hooks and arguments you find in the source and not in the types, such as <code>handleDragStart</code> or the event a key handler also gets</li><li>anything imported from a file other than <code>web/src/index.js</code></li></ul><p>The editor's own features use some of these, so copy the pattern of a file in <code>web/src/dom</code> only after checking its names against the types.</p>
+<p class="end">Next: <a href="internals.html">Internals</a>. This page is made from <a href="https://github.com/pkrawat1/treapwriter/blob/main/docs/plugins.md">docs/plugins.md</a>.</p>
+</main></div>
+</body>
+</html>

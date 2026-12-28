@@ -1,0 +1,348 @@
+/* Suggested changes (track changes) in the DOM view, and the cards for them
+   in the margin. Every mark is drawn in its author's colour, which the view
+   sets as --tpw-sug-color; the fallback is for an author without one. Half ink keeps every author's
+   colour readable on its tint, on a light page and a dark one. */
+.tpw-dom ins.tpw-sug-ins,
+.tpw-dom del.tpw-sug-del {
+  --tpw-sug-ink: light-dark(color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #fff));
+  color: var(--tpw-sug-ink);
+  text-decoration-color: var(--tpw-sug-ink);
+}
+
+.tpw-dom ins.tpw-sug-ins {
+  text-decoration-line: underline;
+  background: color-mix(in srgb, var(--tpw-sug-color, #188038) 14%, transparent);
+}
+
+.tpw-dom del.tpw-sug-del {
+  text-decoration-line: line-through;
+}
+
+/* Text one person added and another struck shows both lines. */
+.tpw-dom del.tpw-sug-del ins.tpw-sug-ins {
+  text-decoration-line: underline line-through;
+}
+
+/* The text shows its new format, so the mark is a line of dots under it that
+   no format looks like. */
+.tpw-dom span.tpw-sug-format {
+  border-bottom: 2px dotted var(--tpw-sug-color, #188038);
+}
+
+/* The one the caret is in, which paper has not. */
+@media screen {
+  .tpw-dom [data-sug].tpw-sug-active:not(tr, td),
+  .tpw-dom .tpw-sug-active::before {
+    background: color-mix(in srgb, var(--tpw-sug-color, #188038) 30%, transparent);
+  }
+}
+
+/* Of a paragraph that is split off or merged only the mark changes: its text
+   stays, and would look struck or added. */
+.tpw-dom .tpw-sug-active:is(.tpw-sug-split, .tpw-sug-join, .tpw-sug-ins.tpw-sug-block:not(table, td, .tpw-atom-block)) {
+  background: none;
+}
+
+/* A change bar in the margin beside a block that was added, split off, is
+   to merge into the one above, or is to go. */
+.tpw-dom .tpw-sug-block:not(table, tr, td) {
+  position: relative;
+}
+
+.tpw-dom .tpw-sug-block:not(table, tr, td)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: -14px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--tpw-sug-color, #188038);
+}
+
+/* Clear of the bullet or number, which is in the list's padding. */
+.tpw-dom li.tpw-sug-block:not([data-kind='14'])::after {
+  inset-inline-start: calc(-14px - 1.6em);
+}
+
+/* The paragraph mark that a suggested Enter adds and a suggested merge takes
+   away. A checklist item draws its box there instead. */
+.tpw-dom .tpw-sug-split:not([data-kind='14'])::before,
+.tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
+  content: '\00b6';
+  /* It is not in the text, so it is not read as if it were. */
+  content: '\00b6' / '';
+  margin-inline-end: 2px;
+  font-weight: 400;
+  color: light-dark(color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #fff));
+}
+
+.tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
+  text-decoration: line-through;
+}
+
+.tpw-dom .tpw-atom-block.tpw-sug-del > [data-tpw-atom] {
+  opacity: 0.45;
+  outline: 2px dashed var(--tpw-sug-color, #d93025);
+  outline-offset: 2px;
+}
+
+.tpw-dom .tpw-atom-block.tpw-sug-ins > [data-tpw-atom] {
+  outline: 2px solid var(--tpw-sug-color, #188038);
+  outline-offset: 2px;
+}
+
+.tpw-dom table.tpw-sug-ins {
+  outline: 2px solid var(--tpw-sug-color, #188038);
+  outline-offset: 2px;
+}
+
+.tpw-dom table.tpw-sug-del {
+  opacity: 0.55;
+  outline: 2px dashed var(--tpw-sug-color, #d93025);
+  outline-offset: 2px;
+}
+
+/* A header row turned on or off. */
+.tpw-dom table.tpw-sug-format > tbody > tr:first-child > td {
+  border-block-end: 2px dotted var(--tpw-sug-color, #188038);
+}
+
+/* Rows and columns are drawn inside the table, which clips what is outside it
+   when it scrolls sideways. An image and not a colour, so that it goes over
+   the tint of a header row and under that of a selected cell. */
+.tpw-dom td.tpw-sug-ins,
+.tpw-dom tr.tpw-sug-ins > td {
+  --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #188038) 14%, transparent);
+  background-image: linear-gradient(var(--tpw-sug-tint), var(--tpw-sug-tint));
+}
+
+.tpw-dom tr.tpw-sug-ins > td {
+  border-block-color: var(--tpw-sug-color, #188038);
+}
+
+.tpw-dom td.tpw-sug-ins {
+  border-inline-color: var(--tpw-sug-color, #188038);
+}
+
+.tpw-dom td.tpw-sug-del,
+.tpw-dom tr.tpw-sug-del > td:not(.tpw-sug-stays) {
+  --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #d93025) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: var(--tpw-sug-color, #d93025);
+  background-image: repeating-linear-gradient(-45deg, var(--tpw-sug-tint) 0 2px, transparent 2px 7px);
+}
+
+.tpw-dom td.tpw-sug-del > *,
+.tpw-dom tr.tpw-sug-del > td:not(.tpw-sug-stays) > * {
+  opacity: 0.55;
+}
+
+@media screen {
+  .tpw-dom td.tpw-sug-active,
+  .tpw-dom tr.tpw-sug-active > td {
+    --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #188038) 32%, transparent);
+  }
+}
+
+.tpw-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The mode select says which mode is on. These two can be put in any host,
+   so their look does not come from the toolbar's rules. */
+.tpw-mode-select,
+.tpw-sug-menu-btn {
+  box-sizing: border-box;
+  height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+  background: var(--tpw-control-bg);
+  color: var(--tpw-text);
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  cursor: pointer;
+}
+
+.tpw-mode-select {
+  max-width: 9.5em;
+}
+
+.tpw-sug-menu-btn {
+  padding: 3px 6px;
+}
+
+.tpw-sug-menu-btn svg {
+  display: block;
+}
+
+.tpw-mode-select[data-mode='suggest'] {
+  color: var(--tpw-good);
+  border-color: var(--tpw-good);
+}
+
+.tpw-mode-select[data-mode='view'] {
+  color: var(--tpw-text-muted);
+}
+
+@media screen {
+  /* As for comments: room for the cards beside the page when it has it. */
+  @container tpw-scroller (min-width: 900px) {
+    .tpw-scroller.tpw-has-suggestions > .tpw-page {
+      margin-inline-end: max(288px, (100cqw - 816px) / 2);
+    }
+  }
+}
+
+.tpw-suggestions {
+  position: absolute;
+  top: 0;
+  inset-inline-start: calc(100% + 16px);
+  width: 264px;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--tpw-text);
+}
+
+.tpw-sug-card {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-inline-start: 4px solid var(--tpw-sug-color, #188038);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px var(--tpw-shadow);
+  cursor: pointer;
+}
+
+.tpw-sug-card.tpw-active {
+  border-color: var(--tpw-sug-color, #188038);
+  box-shadow: 0 2px 8px var(--tpw-shadow);
+}
+
+.tpw-sug-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+.tpw-sug-author {
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tpw-sug-time {
+  color: var(--tpw-text-muted);
+  font-size: 11px;
+}
+
+.tpw-sug-what {
+  margin: 4px 0 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tpw-sug-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tpw-sug-actions button {
+  font: inherit;
+  padding: 2px 10px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  background: var(--tpw-surface);
+  cursor: pointer;
+}
+
+.tpw-sug-actions button:hover {
+  background: var(--tpw-hover-bg);
+}
+
+.tpw-sug-actions .tpw-sug-accept {
+  color: var(--tpw-good);
+  border-color: var(--tpw-good);
+}
+
+.tpw-sug-actions .tpw-sug-reject {
+  color: var(--tpw-danger);
+  border-color: var(--tpw-danger);
+}
+
+/* A screen too narrow for a margin shows the active card over the page, as
+   the comment panel does. */
+@container tpw-scroller (max-width: 899.98px) {
+  .tpw-suggestions {
+    --tpw-suggestions-over: 1;
+    inset-inline: auto 8px;
+    width: min(320px, 100% - 16px);
+    z-index: 5;
+  }
+}
+
+/* Paper shows the marks, which is what a reviewer prints them for, and
+   never the cards. Black ink stands in for the authors' colours. */
+@media print {
+  .tpw-suggestions {
+    display: none;
+  }
+
+  .tpw-dom ins.tpw-sug-ins,
+  .tpw-dom del.tpw-sug-del {
+    color: inherit;
+    background: none !important;
+    text-decoration-color: currentColor;
+  }
+
+  .tpw-dom .tpw-sug-block:not(table)::after {
+    background: #000;
+  }
+
+  /* A browser cuts off what is drawn past the edge of the text's own box, and
+     the bars are beside it. */
+  .tpw-page > .tpw-dom:has(.tpw-sug-block) {
+    padding-inline: 14px 4px;
+  }
+
+  .tpw-dom .tpw-sug-split:not([data-kind='14'])::before,
+  .tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
+    color: inherit;
+  }
+
+  .tpw-dom table.tpw-sug-ins,
+  .tpw-dom table.tpw-sug-del,
+  .tpw-dom .tpw-atom-block.tpw-sug-ins > [data-tpw-atom],
+  .tpw-dom .tpw-atom-block.tpw-sug-del > [data-tpw-atom] {
+    outline-color: #000;
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .tpw-mode-select,
+  .tpw-sug-menu-btn {
+    height: 40px;
+  }
+
+  .tpw-sug-menu-btn {
+    min-width: 40px;
+  }
+
+  .tpw-sug-actions button {
+    min-height: 40px;
+  }
+}
+
+/* The bar beside a suggested block is all background. */
+@media (forced-colors: active) {
+  .tpw-dom .tpw-sug-block:not(table, tr, td)::after {
+    background: CanvasText;
+  }
+}

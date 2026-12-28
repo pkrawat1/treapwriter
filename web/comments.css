@@ -1,0 +1,197 @@
+/* Comment anchors and the panel of cards. Print draws neither. */
+@media screen {
+  .tpw-comment.tpw-comment-on {
+    background: var(--tpw-comment);
+    border-bottom: 2px solid var(--tpw-comment-line);
+  }
+
+  .tpw-comment.tpw-comment-active {
+    background: var(--tpw-comment-active);
+  }
+
+  /* A picture hides its own background, and a border would make it larger. */
+  .tpw-comment.tpw-image.tpw-comment-on {
+    border-bottom: 0;
+    box-shadow: 0 0 0 4px var(--tpw-comment-line);
+  }
+
+  .tpw-comment.tpw-image.tpw-comment-active {
+    box-shadow: 0 0 0 4px var(--tpw-comment-accent);
+  }
+
+  /* The panel sits beside the page where its lines end, which leaves the
+     other side to the outline. A page with that much room beside it stays
+     where it is, and one without moves over by what is missing. */
+  @container tpw-scroller (min-width: 900px) {
+    .tpw-scroller.tpw-has-comments > .tpw-page {
+      margin-inline-end: max(288px, (100cqw - 816px) / 2);
+    }
+  }
+}
+
+.tpw-comments {
+  position: absolute;
+  top: 0;
+  inset-inline-start: calc(100% + 16px);
+  width: 264px;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--tpw-text);
+}
+
+.tpw-comment-card {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px var(--tpw-shadow);
+}
+
+.tpw-comment-card.tpw-active,
+.tpw-comment-composer {
+  border-color: var(--tpw-comment-accent);
+  box-shadow: 0 2px 8px var(--tpw-shadow);
+}
+
+.tpw-comment-card.tpw-resolved {
+  opacity: 0.65;
+}
+
+.tpw-cc-head,
+.tpw-cc-by {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+}
+
+/* A long name wraps beside the buttons, unless words of theirs in another
+   language leave it no room to be read in. */
+.tpw-cc-by {
+  flex: 1 1 90px;
+  min-width: 0;
+}
+
+.tpw-cc-author {
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tpw-cc-time {
+  color: var(--tpw-text-muted);
+  font-size: 11px;
+}
+
+.tpw-cc-actions {
+  margin-inline-start: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.tpw-comments button {
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1px solid var(--tpw-border);
+  border-radius: 4px;
+  background: var(--tpw-control-bg);
+  cursor: pointer;
+}
+
+.tpw-cc-quote {
+  margin: 6px 0 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--tpw-comment-accent);
+  color: var(--tpw-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* What people write reads the way its own letters do, whatever the page does. */
+.tpw-cc-quote,
+.tpw-cc-body,
+.tpw-comments textarea {
+  unicode-bidi: plaintext;
+}
+
+.tpw-cc-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tpw-cc-reply {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--tpw-border);
+}
+
+.tpw-cc-replyform,
+.tpw-cc-note:not(:empty) {
+  margin-top: 6px;
+}
+
+.tpw-cc-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.tpw-comments textarea {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+  border: 1px solid var(--tpw-field-border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  background: var(--tpw-page-bg);
+  color: inherit;
+}
+
+.tpw-comments textarea::placeholder {
+  color: var(--tpw-text-muted);
+  opacity: 1;
+}
+
+.tpw-comment-composer textarea {
+  width: 100%;
+}
+
+.tpw-cc-toggle {
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+}
+
+/* No room beside the page: the panel lies over it, and comments.js shows
+   only the card in use, below the text it is about. */
+@container tpw-scroller (max-width: 899.98px) {
+  .tpw-comments {
+    --tpw-comments-over: 1;
+    inset-inline: auto 8px;
+    width: min(320px, 100% - 16px);
+    z-index: 6;
+  }
+
+  .tpw-cc-toggle {
+    top: 6px;
+    inset-inline: auto 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .tpw-comments button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .tpw-comments textarea {
+    min-height: 40px;
+  }
+}

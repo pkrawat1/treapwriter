@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="An open source word processor for web pages that several people can write in at once. Try it here: everything runs in the browser.">
+<title>Treapwriter, a word processor for web pages</title>
+<script src="site/theme.js"></script>
+<link rel="icon" href="site/icon.svg">
+<link rel="stylesheet" href="web/dom.css">
+<link rel="stylesheet" href="web/comments.css">
+<link rel="stylesheet" href="web/suggest.css">
+<link rel="stylesheet" href="web/versions.css">
+<link rel="stylesheet" href="web/src/export/export.css">
+<link rel="stylesheet" href="web/dom-collab.css">
+<link rel="stylesheet" href="site/site.css">
+<link rel="modulepreload" href="site/front.js">
+<link rel="modulepreload" href="site/copy.js">
+<link rel="modulepreload" href="site/examples/full.js">
+<link rel="modulepreload" href="web/src/index.js">
+<link rel="modulepreload" href="web/src/dom/dom-view.js">
+<link rel="modulepreload" href="web/src/dom/model.js">
+<link rel="modulepreload" href="web/src/canvas/layout.js">
+<link rel="modulepreload" href="web/src/canvas/measure.js">
+<link rel="modulepreload" href="web/src/utf16.js">
+<link rel="modulepreload" href="web/src/block-pos.js">
+<link rel="modulepreload" href="web/src/dom/atoms.js">
+<link rel="modulepreload" href="web/src/plugins/math-widget.js">
+<link rel="modulepreload" href="web/src/plugins/math-render.js">
+<link rel="modulepreload" href="web/src/plugins/table-model.js">
+<link rel="modulepreload" href="web/src/view.js">
+<link rel="modulepreload" href="web/src/colors.js">
+<link rel="modulepreload" href="web/src/clipboard.js">
+<link rel="modulepreload" href="web/src/clipboard-html.js">
+<link rel="modulepreload" href="web/src/clipboard-ir.js">
+<link rel="modulepreload" href="web/src/format-attrs.js">
+<link rel="modulepreload" href="web/src/anchors.js">
+<link rel="modulepreload" href="web/src/notes.js">
+<link rel="modulepreload" href="web/src/clipboard-notes.js">
+<link rel="modulepreload" href="web/src/clipboard-parse.js">
+<link rel="modulepreload" href="web/src/list-numbering.js">
+<link rel="modulepreload" href="web/src/table-limits.js">
+<link rel="modulepreload" href="web/src/text-direction.js">
+<link rel="modulepreload" href="web/src/bidi.js">
+<link rel="modulepreload" href="web/src/dom/phrases.js">
+<link rel="modulepreload" href="web/src/undo-group.js">
+<link rel="modulepreload" href="web/src/composition.js">
+<link rel="modulepreload" href="web/src/canvas/heightmap.js">
+<link rel="modulepreload" href="web/src/canvas/claims.js">
+<link rel="modulepreload" href="web/src/canvas/a11y.js">
+<link rel="modulepreload" href="web/src/canvas/widget-lifecycle.js">
+<link rel="modulepreload" href="web/src/toolbar-items.js">
+<link rel="modulepreload" href="web/src/plugins/image-widget.js">
+<link rel="modulepreload" href="web/src/plugins/pointer-drag.js">
+<link rel="modulepreload" href="web/src/dom/format.js">
+<link rel="modulepreload" href="web/src/dom/decorations.js">
+<link rel="modulepreload" href="web/src/dom/style.js">
+<link rel="modulepreload" href="web/src/dom/render.js">
+<link rel="modulepreload" href="web/src/dom/table-grid.js">
+<link rel="modulepreload" href="web/src/dom/comments-core.js">
+<link rel="modulepreload" href="web/src/dom/sliced.js">
+<link rel="modulepreload" href="web/src/dom/suggest-render.js">
+<link rel="modulepreload" href="web/src/dom/suggest.js">
+<link rel="modulepreload" href="web/src/clipboard-paste.js">
+<link rel="modulepreload" href="web/src/plugins/table-ops.js">
+<link rel="modulepreload" href="web/src/dom/commands.js">
+<link rel="modulepreload" href="web/src/dom/list-numbers.js">
+<link rel="modulepreload" href="web/src/dom/format-changes.js">
+<link rel="modulepreload" href="web/src/dom/suggest-tables.js">
+<link rel="modulepreload" href="web/src/table-native.js">
+<link rel="modulepreload" href="web/src/table-lines.js">
+<link rel="modulepreload" href="web/src/dom/note-index.js">
+<link rel="modulepreload" href="web/src/dom/block-index.js">
+<link rel="modulepreload" href="web/src/dom/format-commands.js">
+<link rel="modulepreload" href="web/src/dom/dom-map.js">
+<link rel="modulepreload" href="web/src/dom/history.js">
+<link rel="modulepreload" href="web/src/dom/formatting.js">
+<link rel="modulepreload" href="web/src/dom/breaks.js">
+<link rel="modulepreload" href="web/src/dom/note-marks.js">
+<link rel="modulepreload" href="web/src/dom/view-hooks.js">
+<link rel="modulepreload" href="web/src/dom/page-setup-ui.js">
+<link rel="modulepreload" href="web/src/page-setup.js">
+<link rel="modulepreload" href="web/src/export/docx-setup.js">
+<link rel="modulepreload" href="web/src/export/docx-xml.js">
+<link rel="modulepreload" href="web/src/export/docx-raw.js">
+<link rel="modulepreload" href="web/src/export/docx-rtl.js">
+<link rel="modulepreload" href="web/src/page-text.js">
+<link rel="modulepreload" href="web/src/dom/place.js">
+<link rel="modulepreload" href="web/src/dom/tree.js">
+<link rel="modulepreload" href="web/src/dom/change-case.js">
+<link rel="modulepreload" href="web/src/dom/copy-format.js">
+<link rel="modulepreload" href="web/src/dom/keymap.js">
+<link rel="modulepreload" href="web/src/dom/places.js">
+<link rel="modulepreload" href="web/src/dom/outline-index.js">
+<link rel="modulepreload" href="web/src/dom/palettes.js">
+<link rel="modulepreload" href="web/src/dom/input-rules.js">
+<link rel="modulepreload" href="web/src/dom/tab-indent.js">
+<link rel="modulepreload" href="web/src/dom/table-commands.js">
+<link rel="modulepreload" href="web/src/dom/page-attr.js">
+<link rel="modulepreload" href="web/src/dom/cell-selection.js">
+<link rel="modulepreload" href="web/src/dom/contents.js">
+<link rel="modulepreload" href="web/src/dom/lines.js">
+<link rel="modulepreload" href="web/src/dom/long-words.js">
+<link rel="modulepreload" href="web/src/dom/wide-table.js">
+<link rel="modulepreload" href="web/src/dom/cut-comments.js">
+<link rel="modulepreload" href="web/src/dom/cell-paste.js">
+<link rel="modulepreload" href="web/src/clipboard-transfer.js">
+<link rel="modulepreload" href="web/src/dom/image-upload.js">
+<link rel="modulepreload" href="web/src/dom/whole-atoms.js">
+<link rel="modulepreload" href="web/src/dom/announce.js">
+<link rel="modulepreload" href="web/src/author-id.js">
+<link rel="modulepreload" href="web/src/dom/toolbar.js">
+<link rel="modulepreload" href="web/src/dom/bars.js">
+<link rel="modulepreload" href="web/src/dom/table-ui.js">
+<link rel="modulepreload" href="web/src/dom/table-actions.js">
+<link rel="modulepreload" href="web/src/dom/table-menu.js">
+<link rel="modulepreload" href="web/src/dom/table-resize.js">
+<link rel="modulepreload" href="web/src/dom/toast.js">
+<link rel="modulepreload" href="web/src/dom/link-ui.js">
+<link rel="modulepreload" href="web/src/dom/image-ui.js">
+<link rel="modulepreload" href="web/src/dom/drag-move.js">
+<link rel="modulepreload" href="web/src/dom/find.js">
+<link rel="modulepreload" href="web/src/dom/find-core.js">
+<link rel="modulepreload" href="web/src/dom/find-trial.js">
+<link rel="modulepreload" href="web/src/dom/wordcount.js">
+<link rel="modulepreload" href="web/src/dom/comments.js">
+<link rel="modulepreload" href="web/src/dom/margin-cards.js">
+<link rel="modulepreload" href="web/src/dom/suggest-ui.js">
+<link rel="modulepreload" href="web/src/dom/format-words.js">
+<link rel="modulepreload" href="web/src/dom/popup-menu.js">
+<link rel="modulepreload" href="web/src/dom/file-authors.js">
+<link rel="modulepreload" href="web/src/dom/symbols.js">
+<link rel="modulepreload" href="web/src/dom/note-ui.js">
+<link rel="modulepreload" href="web/src/dom/outline.js">
+<link rel="modulepreload" href="web/src/dom/paragraph-format.js">
+<link rel="modulepreload" href="web/src/dom/versions-ui.js">
+<link rel="modulepreload" href="web/src/version-diff.js">
+<link rel="modulepreload" href="web/src/version-restore.js">
+<link rel="modulepreload" href="web/src/versions.js">
+<link rel="modulepreload" href="web/src/plugins/markdown-input-rules.js">
+<link rel="modulepreload" href="web/src/plugins/block-input-rules.js">
+<link rel="modulepreload" href="web/src/plugins/typography-rules.js">
+<link rel="modulepreload" href="web/src/export/print.js">
+<link rel="modulepreload" href="web/src/export/doc-io.js">
+<link rel="modulepreload" href="web/src/export/md-import.js">
+<link rel="modulepreload" href="web/src/export/docx-import.js">
+<link rel="modulepreload" href="web/src/export/docx.js">
+<link rel="modulepreload" href="web/src/export/zip.js">
+<link rel="modulepreload" href="web/src/export/docx-math.js">
+<link rel="modulepreload" href="web/src/export/docx-moves.js">
+<link rel="modulepreload" href="web/src/export/docx-comments.js">
+<link rel="modulepreload" href="web/src/export/docx-places.js">
+<link rel="modulepreload" href="web/src/export/docx-page.js">
+<link rel="modulepreload" href="web/src/export/docx-carry.js">
+<link rel="modulepreload" href="web/src/export/html.js">
+<link rel="modulepreload" href="web/src/export/docx-notes.js">
+<link rel="modulepreload" href="web/src/export/unzip.js">
+<link rel="modulepreload" href="web/src/dom/code-highlight.js">
+<link rel="modulepreload" href="web/src/plugins/code-highlight.js">
+<link rel="modulepreload" href="web/src/export/index.js">
+<link rel="modulepreload" href="web/src/export/markdown.js">
+<link rel="modulepreload" href="web/src/export/fetch-images.js">
+<link rel="modulepreload" href="web/pkg/treapwriter_wasm.js">
+<link rel="preload" as="fetch" type="application/wasm" crossorigin href="web/pkg/treapwriter_wasm_bg.wasm">
+<script type="module" src="site/front.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="name" href="./">Treapwriter</a>
+  <nav aria-label="Site"><a href="./" aria-current="page">Examples</a><a href="docs/usage.html">Using it</a><a href="docs/plugins.html">Plugins</a><a href="docs/internals.html">Internals</a><a href="https://github.com/pkrawat1/treapwriter">Source</a></nav>
+  <label class="theme" hidden>Colours
+    <select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+</header>
+<main id="main" class="front" tabindex="-1">
+<div class="intro">
+<h1>A word processor for web pages that several people can use at once</h1>
+<p>Treapwriter is for developers who want to put an editor into a page of their own. The core that holds the text is Rust, compiled to WebAssembly, and the rest is JavaScript without dependencies.</p>
+<p>It is open source, at version 0.1 and without a release yet, so you use it from a copy of <a href="https://github.com/pkrawat1/treapwriter">the repository on GitHub</a>. This page runs in your browser, and nothing you type leaves it.</p>
+</div>
+
+<section class="example" id="full">
+<h2>The full editor</h2>
+<p>Click into the text and type. Pull at the edge of a table column, or click a small number to get to its note. The three dots in the toolbar have the rest, such as fonts, pictures, footnotes and the page setup. Tab types a tab, so from the keyboard Escape and then Tab leave the text.</p>
+<div class="stage" data-example="examples/full"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/full.json">site/examples/full.json</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/full.js">site/examples/full.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-com">// Written in this editor, page setup and all, and saved with getJSON().</span>
+  <span class="c-kw">const</span> saved = <span class="c-kw">await</span> fetch(<span class="c-kw">new</span> URL(<span class="c-str">'./full.json'</span>, <span class="c-kw">import</span>.meta.url));
+
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+    parent: here,
+    doc: <span class="c-kw">await</span> saved.json(),
+    label: <span class="c-str">'Three days on the coast path'</span>,
+    comments: <span class="c-kw">true</span>,
+    suggestions: <span class="c-kw">true</span>,
+    versions: <span class="c-kw">true</span>,
+    wordCount: <span class="c-kw">true</span>,
+  });
+  <span class="c-kw">return</span> ed;
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="together">
+<h2>Two people in one document</h2>
+<p>Type on both sides. With a long delay, or with one of the two offline, the copies differ for a while, and are the same again once the changes have arrived. The server that puts the changes in order runs inside this page.</p>
+<div class="stage" data-example="examples/collab"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/el.js">site/el.js</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a> and <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/dom-collab.css">web/dom-collab.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/collab.js">site/examples/collab.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor, loadCore } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+<span class="c-kw">import</span> { Hub } <span class="c-kw">from</span> <span class="c-str">'../../web/src/hub.js'</span>;
+<span class="c-kw">import</span> { PresenceBook } <span class="c-kw">from</span> <span class="c-str">'../../web/src/dom/presence.js'</span>;
+<span class="c-kw">import</span> { RemoteCursors } <span class="c-kw">from</span> <span class="c-str">'../../web/src/dom/remote-cursors.js'</span>;
+<span class="c-kw">import</span> { routeRemote } <span class="c-kw">from</span> <span class="c-str">'../../web/src/dom/collab.js'</span>;
+<span class="c-kw">import</span> { el } <span class="c-kw">from</span> <span class="c-str">'../el.js'</span>;
+
+<span class="c-kw">const</span> people = [
+  { id: <span class="c-str">'ana'</span>, author: <span class="c-num">1</span>, name: <span class="c-str">'Ana'</span>, color: <span class="c-str">'#f0a35e'</span> },
+  { id: <span class="c-str">'ben'</span>, author: <span class="c-num">2</span>, name: <span class="c-str">'Ben'</span>, color: <span class="c-str">'#6cb2e8'</span> },
+];
+<span class="c-kw">const</span> text = <span class="c-str">`
+  &lt;h2&gt;Saturday at the allotment&lt;/h2&gt;
+  &lt;p&gt;We meet at nine by the gate. Bring gloves, and something to drink.&lt;/p&gt;
+  &lt;ul&gt;&lt;li&gt;Dig over the two beds by the fence&lt;/li&gt;&lt;li&gt;Mend the water butt&lt;/li&gt;&lt;li&gt;Sow the beans&lt;/li&gt;&lt;/ul&gt;
+  &lt;p&gt;If it rains we do it on Sunday.&lt;/p&gt;`</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> { TpwEditor, TpwServer } = <span class="c-kw">await</span> loadCore();
+  <span class="c-kw">const</span> hub = <span class="c-kw">new</span> Hub(TpwServer); <span class="c-com">// the server, with a slow network before it</span>
+
+  <span class="c-kw">const</span> controls = el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'controls'</span> });
+  <span class="c-kw">const</span> label = el(controls, <span class="c-str">'label'</span>, { textContent: <span class="c-str">'Delay each way '</span> });
+  <span class="c-kw">const</span> delay = el(label, <span class="c-str">'input'</span>, { type: <span class="c-str">'range'</span>, min: <span class="c-num">0</span>, max: <span class="c-num">3000</span>, step: <span class="c-num">100</span>, value: <span class="c-num">300</span> });
+  <span class="c-kw">const</span> shown = el(label, <span class="c-str">'output'</span>);
+  <span class="c-kw">const</span> status = el(controls, <span class="c-str">'span'</span>, { className: <span class="c-str">'status'</span>, textContent: <span class="c-str">'Both copies are the same.'</span> });
+  <span class="c-kw">const</span> setDelay = () =&gt; {
+    shown.textContent = <span class="c-str">`${delay.valueAsNumber / 1000} s`</span>;
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> { id } <span class="c-kw">of</span> people) hub.setLatency(id, delay.valueAsNumber);
+  };
+  delay.addEventListener(<span class="c-str">'input'</span>, setDelay);
+
+  <span class="c-com">// Everyone has to start from the very same document.</span>
+  <span class="c-kw">const</span> scratch = <span class="c-kw">await</span> createEditor({ parent: document.createElement(<span class="c-str">'div'</span>), doc: text });
+  <span class="c-kw">const</span> doc = scratch.getJSON();
+  scratch.destroy();
+
+  <span class="c-kw">const</span> columns = el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'columns'</span> });
+  <span class="c-kw">const</span> clients = [];
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> person <span class="c-kw">of</span> people) clients.push(<span class="c-kw">await</span> join(person));
+  setDelay();
+  <span class="c-com">// Until one of them moves, the other sees the caret here.</span>
+  clients[<span class="c-num">0</span>].meet({ ...people[<span class="c-num">1</span>], version: <span class="c-num">0</span>, anchor: <span class="c-num">43</span>, head: <span class="c-num">43</span>, sent: <span class="c-num">0</span> });
+  clients[<span class="c-num">1</span>].meet({ ...people[<span class="c-num">0</span>], version: <span class="c-num">0</span>, anchor: <span class="c-num">166</span>, head: <span class="c-num">166</span>, sent: <span class="c-num">0</span> });
+
+  <span class="c-kw">const</span> watch = setInterval(() =&gt; {
+    <span class="c-kw">const</span> [a, b] = clients.map((c) =&gt; c.ed.editor.docHash());
+    <span class="c-kw">const</span> away = clients.some((c) =&gt; c.offline.checked);
+    <span class="c-kw">const</span> differ = away ? <span class="c-str">'The copies differ until both are online.'</span> : <span class="c-str">'Changes are on their way.'</span>;
+    status.textContent = a === b ? <span class="c-str">'Both copies are the same.'</span> : differ;
+  }, <span class="c-num">200</span>);
+
+  <span class="c-kw">async</span> <span class="c-kw">function</span> join(person) {
+    <span class="c-kw">const</span> column = el(columns, <span class="c-str">'section'</span>, { ariaLabel: person.name });
+    <span class="c-kw">const</span> top = el(column, <span class="c-str">'div'</span>, { className: <span class="c-str">'person'</span> });
+    el(top, <span class="c-str">'b'</span>, { textContent: person.name }).style.borderColor = person.color;
+    <span class="c-kw">const</span> offline = el(el(top, <span class="c-str">'label'</span>, { textContent: <span class="c-str">'Offline '</span> }), <span class="c-str">'input'</span>, { type: <span class="c-str">'checkbox'</span> });
+    offline.setAttribute(<span class="c-str">'role'</span>, <span class="c-str">'switch'</span>);
+
+    <span class="c-kw">const</span> editor = <span class="c-kw">new</span> TpwEditor();
+    editor.fromJSON(doc);
+    <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+      parent: el(column, <span class="c-str">'div'</span>, { className: <span class="c-str">'editor'</span> }),
+      editor,
+      author: person.author,
+      label: <span class="c-str">`${person.name}’s copy`</span>,
+      onChange({ remote }) {
+        <span class="c-kw">if</span> (!remote) hub.submit(person.id);
+        tell();
+      },
+      onSelectionChange: () =&gt; tell(),
+    });
+
+    <span class="c-com">// The carets. A place in the text means the same to both only together</span>
+    <span class="c-com">// with the version it was seen in, which is what the book is for.</span>
+    <span class="c-kw">const</span> book = <span class="c-kw">new</span> PresenceBook();
+    <span class="c-kw">const</span> carets = <span class="c-kw">new</span> RemoteCursors(ed.view, { idleMs: <span class="c-num">3600000</span> });
+    <span class="c-kw">const</span> draw = () =&gt; carets.set(book.local(editor));
+    <span class="c-kw">let</span> last = <span class="c-num">0</span>;
+    <span class="c-kw">function</span> meet(peer) {
+      <span class="c-kw">if</span> (offline.checked || peer.sent &lt; last) <span class="c-kw">return</span>;
+      last = peer.sent;
+      book.receive(peer);
+      draw();
+    }
+    <span class="c-kw">function</span> tell() {
+      <span class="c-kw">if</span> (offline.checked) <span class="c-kw">return</span>;
+      <span class="c-kw">const</span> { anchor, head } = ed.view.getSelection();
+      <span class="c-kw">const</span> place = book.outgoing(editor, anchor, head);
+      draw();
+      <span class="c-kw">if</span> (!place) <span class="c-kw">return</span>;
+      <span class="c-kw">const</span> message = { ...person, ...place, sent: performance.now() };
+      <span class="c-kw">for</span> (<span class="c-kw">const</span> c <span class="c-kw">of</span> clients) <span class="c-kw">if</span> (c.ed !== ed) setTimeout(c.meet, <span class="c-num">2</span> * delay.valueAsNumber, message);
+    }
+
+    hub.registerClient(person.id, {
+      editor: routeRemote(editor, () =&gt; ed.view),
+      onRemote(_, own, { changes, author }) {
+        book.advance(editor.collabVersion() - changes.length, changes, author, own);
+        tell();
+      },
+    });
+    hub.startAutoSubmit(person.id); <span class="c-com">// tries again after a refusal</span>
+    offline.addEventListener(<span class="c-str">'change'</span>, () =&gt; {
+      hub.setOffline(person.id, offline.checked);
+      <span class="c-kw">for</span> (<span class="c-kw">const</span> c <span class="c-kw">of</span> clients) c.again();
+    });
+    <span class="c-kw">return</span> {
+      ed,
+      offline,
+      meet,
+      again() {
+        book.lastSent = <span class="c-kw">null</span>;
+        tell();
+      },
+      leave() {
+        hub.setOffline(person.id, <span class="c-kw">true</span>);
+        hub.unregisterClient(person.id);
+        carets.destroy();
+        ed.destroy();
+      },
+    };
+  }
+
+  <span class="c-kw">return</span> {
+    destroy() {
+      clearInterval(watch);
+      <span class="c-kw">for</span> (<span class="c-kw">const</span> c <span class="c-kw">of</span> clients) c.leave();
+    },
+  };
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="review">
+<h2>Suggestions and comments</h2>
+<p>Ana and Ben have been over this notice. Click a coloured place to see its card, accept or reject what they changed, and answer a comment, or switch from Editing to Suggesting and change something yourself.</p>
+<div class="stage" data-example="examples/review"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/review.json">site/examples/review.json</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/review.js">site/examples/review.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor, CommentStore } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">const</span> people = {
+  <span class="c-num">1</span>: { name: <span class="c-str">'You'</span>, color: <span class="c-str">'#1d6f5f'</span> },
+  <span class="c-num">2</span>: { name: <span class="c-str">'Ana'</span>, color: <span class="c-str">'#b4540a'</span> },
+  <span class="c-num">3</span>: { name: <span class="c-str">'Ben'</span>, color: <span class="c-str">'#1d5fb8'</span> },
+};
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-com">// A document as getJSON() gave it, with its comments beside it.</span>
+  <span class="c-kw">const</span> saved = <span class="c-kw">await</span> (<span class="c-kw">await</span> fetch(<span class="c-kw">new</span> URL(<span class="c-str">'./review.json'</span>, <span class="c-kw">import</span>.meta.url))).json();
+  <span class="c-kw">const</span> comments = <span class="c-kw">new</span> CommentStore();
+  comments.load(saved.comments);
+
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+    parent: here,
+    doc: saved.doc,
+    label: <span class="c-str">'Notice'</span>,
+    comments: { store: comments, user: { id: <span class="c-str">'1'</span>, name: <span class="c-str">'You'</span> } },
+    suggestions: { authors: { name: (id) =&gt; people[id]?.name, color: (id) =&gt; people[id]?.color } },
+  });
+  <span class="c-kw">return</span> ed;
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="versions">
+<h2>Version history</h2>
+<p>Three earlier versions are in the list. Choose one to see it, compare it with the one before or with the document now, and go back to it if you want to. Going back is an edit, so you can undo it.</p>
+<div class="stage" data-example="examples/versions"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/versions.js">site/examples/versions.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor, MemoryVersions } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">const</span> names = { <span class="c-num">1</span>: <span class="c-str">'You'</span>, <span class="c-num">2</span>: <span class="c-str">'Ana'</span>, <span class="c-num">3</span>: <span class="c-str">'Ben'</span> };
+<span class="c-kw">const</span> authors = { name: (id) =&gt; names[id] ?? <span class="c-kw">null</span> };
+
+<span class="c-kw">const</span> drafts = [
+  { name: <span class="c-str">'First try'</span>, author: <span class="c-num">2</span>, daysAgo: <span class="c-num">21</span>, html: <span class="c-str">`
+    &lt;h2&gt;Rye bread&lt;/h2&gt;
+    &lt;p&gt;For one loaf.&lt;/p&gt;
+    &lt;ul&gt;&lt;li&gt;500 g rye flour&lt;/li&gt;&lt;li&gt;400 ml water&lt;/li&gt;&lt;li&gt;15 g salt&lt;/li&gt;&lt;li&gt;100 g sourdough&lt;/li&gt;&lt;/ul&gt;
+    &lt;p&gt;Mix everything, leave it for four hours and bake it for an hour at 200 °C.&lt;/p&gt;`</span> },
+  { name: <span class="c-str">'After the first loaf'</span>, author: <span class="c-num">3</span>, daysAgo: <span class="c-num">14</span>, html: <span class="c-str">`
+    &lt;h2&gt;Rye bread&lt;/h2&gt;
+    &lt;p&gt;For one loaf in a long tin.&lt;/p&gt;
+    &lt;ul&gt;&lt;li&gt;500 g rye flour&lt;/li&gt;&lt;li&gt;420 ml warm water&lt;/li&gt;&lt;li&gt;10 g salt&lt;/li&gt;&lt;li&gt;100 g sourdough&lt;/li&gt;&lt;/ul&gt;
+    &lt;p&gt;Mix everything, leave it overnight and bake it for an hour at 200 °C.&lt;/p&gt;`</span> },
+  { name: <span class="c-str">'With seeds'</span>, author: <span class="c-num">2</span>, daysAgo: <span class="c-num">3</span>, html: <span class="c-str">`
+    &lt;h2&gt;Rye bread with seeds&lt;/h2&gt;
+    &lt;p&gt;For one loaf in a long tin.&lt;/p&gt;
+    &lt;ul&gt;&lt;li&gt;450 g rye flour&lt;/li&gt;&lt;li&gt;80 g sunflower seeds&lt;/li&gt;&lt;li&gt;420 ml warm water&lt;/li&gt;&lt;li&gt;10 g salt&lt;/li&gt;&lt;li&gt;100 g sourdough&lt;/li&gt;&lt;/ul&gt;
+    &lt;p&gt;Mix everything, leave it overnight and bake it for an hour at 200 °C.&lt;/p&gt;
+    &lt;p&gt;Wait a day before you cut it.&lt;/p&gt;`</span> },
+];
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> store = <span class="c-kw">new</span> MemoryVersions();
+  <span class="c-kw">const</span> doc = <span class="c-kw">await</span> writeHistory(store);
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({ parent: here, doc, label: <span class="c-str">'Rye bread'</span>, versions: { store, authors } });
+  ed.ui.versions.open({ focus: <span class="c-kw">false</span> });
+  <span class="c-kw">return</span> ed;
+}
+
+<span class="c-com">// Each draft is saved from an editor that nobody sees. Nobody typed them</span>
+<span class="c-com">// either, so when that was and who did it is put in here.</span>
+<span class="c-kw">async</span> <span class="c-kw">function</span> writeHistory(store) {
+  <span class="c-kw">let</span> last = <span class="c-kw">null</span>;
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> { name, author, daysAgo, html } <span class="c-kw">of</span> drafts) {
+    <span class="c-kw">const</span> dated = {
+      list: () =&gt; store.list(),
+      load: (id) =&gt; store.load(id),
+      rename: (id, to) =&gt; store.rename(id, to),
+      save: (version) =&gt; store.save({ ...version, time: Date.now() - daysAgo * <span class="c-num">86400000</span>, people: [{ id: author, name: names[author] }] }),
+    };
+    <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+      parent: document.createElement(<span class="c-str">'div'</span>),
+      doc: html,
+      author: () =&gt; author,
+      versions: { store: dated, authors },
+    });
+    <span class="c-kw">await</span> ed.ui.versions.save(name);
+    last = ed.getJSON();
+    ed.destroy();
+  }
+  <span class="c-kw">return</span> last;
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="files">
+<h2>Word, Markdown and HTML files</h2>
+<p>The File button exports this sample as any of the three, and opens a file of yours in its place. Export it for Word, change it there and open it here again. The page reads and writes the files itself and uploads nothing.</p>
+<div class="stage" data-example="examples/files"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/el.js">site/el.js</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/files.js">site/examples/files.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { attachExport, createEditor } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+<span class="c-kw">import</span> { el } <span class="c-kw">from</span> <span class="c-str">'../el.js'</span>;
+
+<span class="c-kw">const</span> sample = <span class="c-str">`
+  &lt;h1&gt;Minutes, 4 March&lt;/h1&gt;
+  &lt;p&gt;Present: &lt;b&gt;Ana&lt;/b&gt;, &lt;b&gt;Ben&lt;/b&gt; and &lt;b&gt;Chris&lt;/b&gt;. Excused: &lt;i&gt;Dora&lt;/i&gt;.&lt;/p&gt;
+  &lt;h2&gt;The hall roof&lt;/h2&gt;
+  &lt;p&gt;Two firms have looked at it. Both would start in June.&lt;/p&gt;
+  &lt;table&gt;
+    &lt;tr&gt;&lt;th&gt;Firm&lt;/th&gt;&lt;th&gt;Price&lt;/th&gt;&lt;th&gt;Guarantee&lt;/th&gt;&lt;/tr&gt;
+    &lt;tr&gt;&lt;td&gt;Marsh and Sons&lt;/td&gt;&lt;td&gt;8,400&lt;/td&gt;&lt;td&gt;10 years&lt;/td&gt;&lt;/tr&gt;
+    &lt;tr&gt;&lt;td&gt;Hill Roofing&lt;/td&gt;&lt;td&gt;7,900&lt;/td&gt;&lt;td&gt;5 years&lt;/td&gt;&lt;/tr&gt;
+  &lt;/table&gt;
+  &lt;h2&gt;Decided&lt;/h2&gt;
+  &lt;ol&gt;&lt;li&gt;Ben asks Marsh and Sons for a price without the gutters.&lt;/li&gt;&lt;li&gt;Ana writes to the members.&lt;/li&gt;&lt;/ol&gt;
+  &lt;blockquote&gt;&lt;p&gt;The next meeting is on 1 April, at seven.&lt;/p&gt;&lt;/blockquote&gt;`</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> controls = el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'controls'</span> });
+  <span class="c-kw">const</span> button = el(controls, <span class="c-str">'button'</span>, { type: <span class="c-str">'button'</span>, textContent: <span class="c-str">'File'</span> });
+  <span class="c-kw">const</span> input = el(controls, <span class="c-str">'input'</span>, { type: <span class="c-str">'file'</span>, hidden: <span class="c-kw">true</span> });
+
+  <span class="c-com">// attachExport brings what printing needs, so the editor leaves it out.</span>
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+    parent: el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'editor'</span> }),
+    doc: sample,
+    label: <span class="c-str">'Minutes'</span>,
+    versions: <span class="c-kw">true</span>, <span class="c-com">// keeps the text that an opened file replaces</span>
+    print: <span class="c-kw">false</span>,
+  });
+  <span class="c-kw">const</span> files = attachExport(() =&gt; ed.view, button, input);
+
+  <span class="c-kw">return</span> {
+    destroy() {
+      files.destroy();
+      ed.destroy();
+    },
+  };
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="plugin">
+<h2>A plugin</h2>
+<p>This one paints the blanks in a letter. Select a word and press the button with the two brackets to make a blank of it, or fill in all of them at once. In a narrow window that button is behind the three dots. <a href="docs/plugins.html#a-complete-example">The guide to plugins</a> goes through the code.</p>
+<div class="stage" data-example="examples/plugin"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. The example also loads <a href="https://github.com/pkrawat1/treapwriter/blob/main/site/el.js">site/el.js</a>. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/plugin.js">site/examples/plugin.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+<span class="c-kw">import</span> { addBlanks, fillBlanks } <span class="c-kw">from</span> <span class="c-str">'../../examples/plugin/blanks.js'</span>;
+<span class="c-kw">import</span> { el } <span class="c-kw">from</span> <span class="c-str">'../el.js'</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> controls = el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'controls'</span> });
+  <span class="c-kw">const</span> fill = el(controls, <span class="c-str">'button'</span>, { type: <span class="c-str">'button'</span>, textContent: <span class="c-str">'Fill in the blanks'</span> });
+  <span class="c-kw">const</span> remove = el(controls, <span class="c-str">'button'</span>, { type: <span class="c-str">'button'</span>, textContent: <span class="c-str">'Take the plugin out'</span> });
+
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({
+    parent: el(here, <span class="c-str">'div'</span>, { className: <span class="c-str">'editor'</span> }),
+    doc: <span class="c-str">'&lt;h2&gt;Invitation&lt;/h2&gt;&lt;p&gt;Dear [[guest]],&lt;/p&gt;&lt;p&gt;We meet on [[day]]. Please tell us, [[guest]], whether you can come.&lt;/p&gt;'</span>,
+    label: <span class="c-str">'Invitation'</span>,
+  });
+  <span class="c-kw">const</span> removeBlanks = addBlanks(ed);
+
+  fill.addEventListener(<span class="c-str">'click'</span>, () =&gt; {
+    fillBlanks(ed.view, { guest: <span class="c-str">'Ada'</span>, day: <span class="c-str">'Friday'</span> });
+    ed.focus();
+  });
+  remove.addEventListener(<span class="c-str">'click'</span>, () =&gt; {
+    removeBlanks();
+    fill.disabled = <span class="c-kw">true</span>;
+    remove.disabled = <span class="c-kw">true</span>;
+    ed.focus();
+  });
+  <span class="c-kw">return</span> ed;
+}</code></pre></div><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/examples/plugin/blanks.js">examples/plugin/blanks.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-com">// Blanks for a letter or a form: [[name]] in the text, painted, put in with a</span>
+<span class="c-com">// key or a button, and filled in all at once. docs/plugins.md goes through it.</span>
+<span class="c-kw">import</span> { insertText } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">const</span> BLANK = /\[\[([^[\]]+)\]\]/g;
+<span class="c-kw">const</span> ICON = <span class="c-str">'&lt;svg viewBox=&quot;0 0 16 16&quot; width=&quot;16&quot; height=&quot;16&quot; aria-hidden=&quot;true&quot; fill=&quot;none&quot; stroke=&quot;currentColor&quot; stroke-width=&quot;1.5&quot;&gt;&lt;path d=&quot;M5 3H2.5v10H5M11 3h2.5v10H11M5.5 10.5h5&quot;/&gt;&lt;/svg&gt;'</span>;
+
+<span class="c-com">// Text that a suggestion deletes is still in the document, marked `del`.</span>
+<span class="c-kw">function</span> isStruck(view, idx, offset) {
+  <span class="c-kw">let</span> end = <span class="c-num">0</span>;
+  <span class="c-kw">for</span> (<span class="c-kw">const</span> [len, , , attrs] <span class="c-kw">of</span> view.editor.blocks(idx, idx + <span class="c-num">1</span>)[<span class="c-num">0</span>].spans) {
+    end += len;
+    <span class="c-kw">if</span> (offset &lt; end) <span class="c-kw">return</span> Boolean(attrs?.del);
+  }
+  <span class="c-kw">return</span> <span class="c-kw">false</span>;
+}
+
+<span class="c-kw">function</span> blanksIn(view, <span class="c-kw">from</span>, to) {
+  <span class="c-kw">return</span> view.textBlocks(<span class="c-kw">from</span>, to).flatMap(({ idx, text, pos }) =&gt;
+    [...text.matchAll(BLANK)]
+      .filter((m) =&gt; !isStruck(view, idx, m.index))
+      .map((m) =&gt; ({ <span class="c-kw">from</span>: pos + m.index, to: pos + m.index + m[<span class="c-num">0</span>].length, name: m[<span class="c-num">1</span>] })));
+}
+
+<span class="c-com">// Makes the selected words the name of a blank, and selects the name.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> insertBlank(view) {
+  <span class="c-kw">return</span> view.command((ctx, <span class="c-kw">from</span>, to) =&gt; {
+    <span class="c-kw">const</span> blocks = view.textBlocks(<span class="c-kw">from</span>, to);
+    <span class="c-kw">if</span> (blocks.length !== <span class="c-num">1</span>) <span class="c-kw">return</span> <span class="c-kw">false</span>;
+    <span class="c-kw">const</span> [{ text, pos }] = blocks;
+    <span class="c-kw">const</span> name = text.slice(<span class="c-kw">from</span> - pos, to - pos).replace(/[[\]]/g, <span class="c-str">''</span>) || <span class="c-str">'name'</span>;
+    <span class="c-kw">const</span> typed = insertText(ctx, <span class="c-kw">from</span>, to, <span class="c-str">`[[${name}]]`</span>);
+    <span class="c-kw">if</span> (!typed) <span class="c-kw">return</span> <span class="c-kw">false</span>;
+    <span class="c-kw">return</span> { anchor: typed.head - <span class="c-num">2</span> - name.length, head: typed.head - <span class="c-num">2</span> };
+  });
+}
+
+<span class="c-com">// Puts `values[name]` in the place of each [[name]], as one undo step.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> fillBlanks(view, values) {
+  <span class="c-kw">return</span> view.command((ctx) =&gt; {
+    <span class="c-com">// From the last to the first, so that no edit moves the ones still to come.</span>
+    <span class="c-kw">for</span> (<span class="c-kw">const</span> { <span class="c-kw">from</span>, to, name } <span class="c-kw">of</span> blanksIn(view, <span class="c-num">0</span>, ctx.editor.len()).reverse()) {
+      <span class="c-kw">if</span> (Object.hasOwn(values, name)) insertText(ctx, <span class="c-kw">from</span>, to, values[name]);
+    }
+  });
+}
+
+<span class="c-com">// Adds all of it to what createEditor returned. Returns what takes it out.</span>
+<span class="c-kw">export</span> <span class="c-kw">function</span> addBlanks(ed, { label = <span class="c-str">'Insert a blank'</span> } = {}) {
+  <span class="c-kw">const</span> removePlugin = ed.view.use({
+    name: <span class="c-str">'blanks'</span>,
+    keymap: { <span class="c-str">'Mod-Shift-Alt-b'</span>: insertBlank },
+    highlights: { blank: <span class="c-str">'background-color: #ffe08a; color: #3d2c00'</span> },
+    decorate: (view, { <span class="c-kw">from</span>, to }) =&gt; blanksIn(view, <span class="c-kw">from</span>, to).map((b) =&gt; ({ <span class="c-kw">from</span>: b.<span class="c-kw">from</span>, to: b.to, name: <span class="c-str">'blank'</span> })),
+  });
+  <span class="c-kw">const</span> removeButton = ed.ui.toolbar?.addItem({ id: <span class="c-str">'blank'</span>, group: <span class="c-str">'insert'</span>, label, icon: ICON, run: insertBlank });
+  <span class="c-kw">return</span> () =&gt; {
+    removeButton?.();
+    removePlugin();
+  };
+}</code></pre></div></details></div>
+</section>
+
+<section class="example" id="bare">
+<h2>The least you need</h2>
+<p>One call and an element to put it in. Without the toolbar the keys still work, such as Ctrl+B, or Cmd+B on a Mac. <a href="docs/usage.html#the-smallest-page">The guide</a> has the whole page around it.</p>
+<div class="stage" data-example="examples/bare"><noscript>The editor needs JavaScript.</noscript></div>
+<div class="under"><button type="button" class="again" hidden>Start afresh</button>
+<details><summary>The code</summary><p class="note">This page calls <code>start</code> with an empty element that has a height. In a page of yours, correct the paths and link <a href="https://github.com/pkrawat1/treapwriter/blob/main/web/treapwriter.css">web/treapwriter.css</a>.</p><div class="code"><p class="file"><a href="https://github.com/pkrawat1/treapwriter/blob/main/site/examples/bare.js">site/examples/bare.js</a></p><button type="button" class="copy" hidden>Copy</button><pre><code><span class="c-kw">import</span> { createEditor } <span class="c-kw">from</span> <span class="c-str">'../../web/src/index.js'</span>;
+
+<span class="c-kw">export</span> <span class="c-kw">async</span> <span class="c-kw">function</span> start(here) {
+  <span class="c-kw">const</span> ed = <span class="c-kw">await</span> createEditor({ parent: here, doc: <span class="c-str">'&lt;p&gt;Only the text, &lt;b&gt;nothing&lt;/b&gt; around it.&lt;/p&gt;'</span>, toolbar: <span class="c-kw">false</span> });
+  <span class="c-kw">return</span> ed;
+}</code></pre></div></details></div>
+</section>
+
+<section class="about">
+<h2>What has been tested</h2>
+<p>The tests run in Chrome and in Firefox on a Mac. Safari, phones and tablets, and screen readers have not been tested. What the editor cannot do is under <a href="docs/usage.html#limits">Limits</a>.</p>
+<h2>What this page does with your text</h2>
+<p>It stays in the memory of this tab and is gone when you close it. The page loads its files from the address it came from, and its security policy has the browser refuse requests to any other. It has no analytics and sets no cookies. If you choose light or dark, the browser keeps that choice.</p>
+</section>
+</main>
+
+</body>
+</html>
