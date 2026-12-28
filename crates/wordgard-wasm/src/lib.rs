@@ -674,6 +674,17 @@ impl WgEditor {
         self.inner.note_answer(suggestion, accept);
     }
 
+    /// Notes that the open undo group is meant once, like going back to a
+    /// version. When a peer's batch that begins with the same steps reaches
+    /// the authority first, `collabReceive` takes those for this client's and
+    /// the edit for the peer's to undo, instead of putting in a second time
+    /// what both put in. Text that has no author of its own counts as
+    /// different, as each would be its author.
+    #[wasm_bindgen(js_name = noteOnce)]
+    pub fn note_once(&mut self) {
+        self.inner.note_once();
+    }
+
     /// The answers taken back since the last call that no peer had given:
     /// they shared an undo group with one that had to go. Give them again.
     #[wasm_bindgen(js_name = takeUnanswered, unchecked_return_type = "Answer[]")]
