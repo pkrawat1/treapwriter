@@ -33,7 +33,7 @@ use crate::names::{self, By, Named, Stood};
 use crate::past::{Past, Peer, Role, Steps, What};
 use crate::rebase::{inserts, text_change, Form, Ranges, Rebased};
 use crate::feed::{Applied, ChangeFeed, TextChange};
-use crate::history::{answers_in, changed_again, is_span, Answer, Entry, History, Replayed};
+use crate::history::{answers_in, changed_again, is_span, Answer, Edit, Entry, History, Replayed};
 use crate::marks::{mark_name, MarkAttrs, Marks};
 use crate::moves::{self, Part};
 use crate::schema;
@@ -5087,6 +5087,12 @@ impl Editor {
         if self.alone.get() == Alone::Yes {
             self.alone.set(Alone::No);
         }
+        if !own {
+            self.collab.note_edits();
+            if let Some((id, ours)) = self.done_by(&batch.changes) {
+                return self.receive_done(id, ours, batch, positions);
+            }
+        }
         let base = if own { Doc::default() } else { self.collab_base() };
         if !own && !batch.changes.is_empty() {
             if self.collab.unconfirmed.is_empty() {
@@ -5125,6 +5131,54 @@ impl Editor {
             self.remote_unbalanced = self.needs_structure_repair(None);
         }
         Ok(mapped)
+    }
+
+    /// The undo entry that is meant once (see [`Editor::note_once`]) and whose
+    /// steps `batch` begins with, and how many those are. They are the first
+    /// that wait, so both were made of the same document, and the peer's leave
+    /// nothing for ours to do: rebased, ours would put in a second time what
+    /// they put in.
+    ///
+    /// Not if some of the text is the author's who puts it in: the peer's
+    /// batch says that of the same text, of another author.
+    fn done_by(&self, batch: &[Step]) -> Option<(u64, usize)> {
+        let first = self.collab.first_id();
+        let by_author = |s: &Section| matches!(s, Section::Replace { ins_len_u16, insert_spans: None, .. } if *ins_len_u16 > 0);
+        let authors_it = |step: &Step| text_change(step).is_some_and(|cs| cs.sections.iter().any(by_author));
+        let same = |(id, of, until): (u64, &Edit, u64)| {
+            let ours = self.collab.first_until(until);
+            let first_of_ours = of.iter().map(|r| r.0).min() == Some(first) && !ours.is_empty();
+            let same = first_of_ours && batch.starts_with(ours) && !ours.iter().any(authors_it);
+            same.then_some((id, ours.len()))
+        };
+        self.history.meant_once().find_map(same)
+    }
+
+    /// Take in a peer's `batch` that begins with the same `ours` steps as wait
+    /// here first, those of the undo entry `id` (see [`Editor::done_by`]). The
+    /// document has what they do, so they are the server's from now on as if
+    /// it had taken ours, and the edit is the peer's to undo. What was done
+    /// here since is over them as it was.
+    fn receive_done(
+        &mut self,
+        id: u64,
+        ours: usize,
+        mut batch: Batch,
+        positions: &[usize],
+    ) -> Result<Vec<usize>, crate::validate::StepError> {
+        let rest = batch.changes.split_off(ours);
+        let author = batch.author;
+        let knew = roles_in(&mut batch.changes.clone(), self.collab.version)[0].1;
+        let (from, to) = self.collab.first_ids(ours);
+        let mapped = self.try_collab_receive(batch, true, positions)?;
+        self.past.give_up(from..to, |id| self.collab.number_sent(id), Peer { author, knew });
+        self.history.give_up(id);
+        self.forget_page_edits(id);
+        self.history_rebased = true;
+        if rest.is_empty() {
+            return Ok(mapped);
+        }
+        self.try_collab_receive(Batch { author, changes: rest }, false, &mapped)
     }
 
     /// The authority's document this client last saw: the current text with
@@ -5201,6 +5255,14 @@ impl Editor {
             .iter()
             .map(|&p| moved.iter().fold(p, |p, c| c.map_pos(p, Assoc::After)));
         Some(mapped.collect())
+    }
+
+    /// Note that the open undo group does what is meant once when two people
+    /// do it at the same moment, as going back to a version is. When a peer's
+    /// batch that begins with the very same steps reaches the server first,
+    /// the edit is theirs alone, and what was done here after it stays.
+    pub fn note_once(&mut self) {
+        self.history.note_once();
     }
 
     /// Note that the open undo group accepts or rejects the suggestion with

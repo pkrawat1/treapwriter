@@ -255,6 +255,11 @@ impl Editor {
         same && (which == PAGE || self.blocks.all_of_document(which).into_iter().all(|open| has(open) == value))
     }
 
+    /// The undo entry `id` is no more.
+    pub(super) fn forget_page_edits(&mut self, id: u64) {
+        self.page_edits.retain(|e| e.id != id);
+    }
+
     /// Whether the undo entry `id` changes number `which`.
     pub(super) fn changes_page(&self, id: u64, which: usize) -> bool {
         self.page_edits.iter().any(|e| e.id == id && e.which == which)

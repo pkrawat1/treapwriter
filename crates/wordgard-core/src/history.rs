@@ -384,6 +384,8 @@ pub struct History {
     unsettled: bool,
     /// By entry id, the suggestions the entry accepted or rejected.
     answers: Vec<(u64, Vec<Answer>)>,
+    /// The ids of the entries that are meant once (see [`History::note_once`]).
+    once: Vec<u64>,
     dead: Arc<Dead>,
     /// The edits of which other people's undos and redos have left nothing to
     /// undo or to redo.
@@ -410,6 +412,7 @@ impl Default for History {
             dead: Arc::default(),
             settled: Vec::new(),
             answers: Vec::new(),
+            once: Vec::new(),
         }
     }
 }
@@ -451,6 +454,7 @@ impl History {
         self.pending_of.clear();
         self.depth = 0;
         self.answers.clear();
+        self.once.clear();
     }
 
     /// Fold the top undo entry into the one below it, so one press undoes
@@ -554,6 +558,7 @@ impl History {
                 if g.is_empty() {
                     let unused = self.next_id;
                     self.answers.retain(|(id, _)| *id != unused);
+                    self.once.retain(|id| *id != unused);
                 } else {
                     self.push_new(g, of);
                 }
@@ -676,6 +681,47 @@ impl History {
                 self.answers.push((id, vec![answer]));
             }
         }
+    }
+
+    /// Note that the open group is meant once, however many people do the
+    /// same at one moment. Without a group there is no entry to give up, and
+    /// nothing is noted.
+    pub fn note_once(&mut self) {
+        if self.pending.is_none() || self.untracked > 0 || self.once.last() == Some(&self.next_id) {
+            return;
+        }
+        let live: Vec<u64> = self.undo.iter().map(|g| g.id).collect();
+        self.once.retain(|id| live.contains(id));
+        self.once.push(self.next_id);
+    }
+
+    /// The undo entries that are meant once, each with the own numbers of the
+    /// steps that made it and the number after the last of them.
+    pub fn meant_once(&self) -> impl Iterator<Item = (u64, &Edit, u64)> {
+        let entry = |id: &u64| self.undo.iter().find(|g| g.id == *id);
+        self.once.iter().filter_map(entry).map(|g| (g.id, &g.of, g.until))
+    }
+
+    /// The undo entry `id` is a peer's from now on, whose batch began with the
+    /// very steps that made it. It goes without being undone. The entries
+    /// under it are carried over what it did as over any peer's steps, and
+    /// those above it were made over that.
+    pub fn give_up(&mut self, id: u64) {
+        let Some(at) = self.undo.iter().position(|g| g.id == id) else { return };
+        self.generation += 1;
+        let above = self.undo.split_off(at + 1);
+        let group = self.undo.pop().map_or_else(Vec::new, |g| g.steps);
+        // What the entry takes back, done again, is what it was made of, over
+        // the document the entries under it lead to.
+        let did: Vec<Step> = group.iter().map(|e| e.step.invert()).collect();
+        self.unsettled |= did.iter().any(moves_sentinels);
+        let peers = did.into_iter().map(Passing::from).collect();
+        let over = Over { peers, ..self.over() };
+        let none_left = rebase_topdown(&mut self.undo, over, Replay::BackToFront, &|_| None);
+        self.settled.extend(none_left);
+        self.undo.extend(above);
+        self.once.retain(|once| *once != id);
+        self.answers.retain(|(of, _)| *of != id);
     }
 
     /// The undo entries that gave a suggestion the other answer than one of

@@ -813,6 +813,29 @@ impl Past {
         self.owed.retain(|o| !Arc::ptr_eq(o, role));
     }
 
+    /// The edits with this client's numbers `own` were made by `peer` as well,
+    /// at the same moment, and the server took theirs: it calls each what
+    /// `sent` says. They are that peer's here too from now on, one batch as
+    /// every client has it, so that an undo of theirs finds them.
+    pub fn give_up(&mut self, own: Range<u64>, sent: impl Fn(u64) -> Option<u64>, peer: Peer) {
+        let theirs = |id: StepId| match id {
+            StepId::Own(n) if own.contains(&n) => sent(n).map(StepId::Sent),
+            _ => None,
+        };
+        let mut op = None;
+        for e in self.events.iter_mut().filter(|e| *e.role == Role::Edit) {
+            if let Some(id) = theirs(e.id) {
+                (e.id, e.peer, e.op) = (id, Some(peer), *op.get_or_insert(e.op));
+            }
+        }
+        let ours: Vec<StepId> = self.edits.range(StepId::Own(own.start)..StepId::Own(own.end)).map(|e| *e.0).collect();
+        for id in ours {
+            let (Some(known), Some(id)) = (self.edits.remove(&id), theirs(id)) else { continue };
+            self.presses.list(id);
+            self.edits.insert(id, Known { peer: Some(peer), ..known });
+        }
+    }
+
     /// The next step has this number at the server, and is a peer's. With `None`
     /// it is this client's.
     pub fn of_peer(&mut self, step: Option<(u64, Peer)>) {

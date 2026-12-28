@@ -222,6 +222,20 @@ impl CollabClient {
         self.note(&Arc::new(Role::Edit));
     }
 
+    /// The own numbers of the first `n` unconfirmed steps, which have to be
+    /// noted: from the first to after the last.
+    pub(crate) fn first_ids(&self, n: usize) -> (u64, u64) {
+        let first = self.first_id();
+        (first, self.roles[..n].last().map_or(first, |r| r.ids.1))
+    }
+
+    /// The first unconfirmed steps, as far as their own numbers are below
+    /// `until`. All of them have to be noted.
+    pub(crate) fn first_until(&self, until: u64) -> &[Step] {
+        let n = self.roles.iter().take_while(|r| r.ids.1 <= until).count();
+        &self.unconfirmed[..n]
+    }
+
     /// Whether every step from number `step` on is still only this client's.
     /// The server may have taken any other already, sent or not confirmed.
     pub fn unsent_from(&self, step: u64) -> bool {
