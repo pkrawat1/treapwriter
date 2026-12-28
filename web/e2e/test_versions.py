@@ -521,9 +521,12 @@ def on_a_phone(ed):
 def over_the_text_of_a_narrow_window_there_is_one_thing_at_a_time(ed):
     shown = "['.tpw-outline', '.tpw-versions', '.tpw-find'].map((s) => { const e = document.querySelector(s); return Boolean(e) && !e.hidden && e.getClientRects().length > 0; })"
     opens = ['tpw.ed.ui.outline.open({ focus: true })', 'tpw.ed.ui.versions.open({ focus: true })', 'tpw.find.open()']
-    for width, alone in ((390, True), (1400, False)):
+    for width, alone, earlier in ((390, True, False), (1400, False, False), (390, True, True), (1400, False, True)):
         ed.page.set_viewport_size({'width': width, 'height': 800})
         ed.open('versionPause=600000')
+        if earlier:
+            ed.js("tpw.ed.ui.versions.save('One').then((id) => tpw.ed.ui.versions.show(id)).then(() => tpw.ed.ui.versions.close())")
+            ed.page.wait_for_selector('.tpw-version .tpw-dom')
         for first in range(3):
             for second in range(3):
                 if first == second:
@@ -531,7 +534,7 @@ def over_the_text_of_a_narrow_window_there_is_one_thing_at_a_time(ed):
                 ed.js(opens[first])
                 ed.js(opens[second])
                 want = [i == second or (not alone and i == first) for i in range(3)]
-                eq(ed.js(shown), want, f'{width}: {opens[first]} and then {opens[second]}')
+                eq(ed.js(shown), want, f'{width}{" earlier" if earlier else ""}: {opens[first]} and then {opens[second]}')
                 # The keyboard is in what opened last.
                 eq(ed.js("(s) => Boolean(document.activeElement?.closest(s))", ['.tpw-outline', '.tpw-versions', '.tpw-find'][second]), True)
                 ed.js('tpw.ed.ui.outline.close(); tpw.ed.ui.versions.close(); tpw.find.close()')

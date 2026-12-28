@@ -151,13 +151,20 @@ export class Versions {
       versions: this,
       keymap: { 'Mod-Shift-Alt-h': () => (this.open({ focus: true }), true) },
       readOnlyChanged: () => this._sync(),
-      // In a narrow window there is room over the text for one thing.
-      covers: (v, who, inWay) => void (who !== this && this.isOpen && this._covers() && (inWay?.(this.el) ?? true) && this.close()),
-      holdsCards: (v, column, wanted) => holdsCards(this, column, wanted),
+      ...this._overText(),
       destroy: () => this._unbind(),
     });
     this.keeper.attach(view, () => this._threads());
     this._sync();
+  }
+
+  // The hooks by which the panel makes way, in the document and in an earlier
+  // version alike. In a narrow window there is room over the text for one thing.
+  _overText() {
+    return {
+      covers: (v, who, inWay) => void (who !== this && this.isOpen && this._covers() && (inWay?.(this.el) ?? true) && this.close()),
+      holdsCards: (v, column, wanted) => holdsCards(this, column, wanted),
+    };
   }
 
   detach() {
@@ -655,7 +662,7 @@ export class Versions {
     this.comments = new Comments({ store, fixed: true });
     this.comments.attach(this.shown);
     attachSuggestions(this.shown, { authors: this.authors });
-    this.shown.use({ name: 'versions', holdsCards: (v, column, wanted) => holdsCards(this, column, wanted) });
+    this.shown.use({ name: 'versions', ...this._overText() });
     this.parts(this.shown);
     if (changes) {
       addHook(this.shown, 'onRender', () => this._paint());
