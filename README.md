@@ -1,5 +1,7 @@
 # treapwriter
 
+[Live examples and the guides](https://pkrawat1.github.io/treapwriter/)
+
 A Rust + WebAssembly editor engine inspired by [Wordgard](https://wordgard.net/) (Marijn Haverbeke's 2026 successor to ProseMirror), focused on the parts that make collaborative editors hard:
 
 - **Big documents stay fast**: rope-backed text (O(log n) edits), viewport-virtualized rendering (DOM cost is O(visible lines), not document size).
