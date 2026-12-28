@@ -376,7 +376,8 @@ def a_locked_document_has_a_history_to_read(ed):
     ed.page.click('[data-choice=versions]')
     ed.page.locator('.wg-versions-item', has_text='Old').click()
     ed.page.wait_for_function('wg.ui.versions.shown')
-    eq(ed.js(VISIBLE, '.wg-version-name, .wg-versions-save'), 0)
+    eq(ed.js(VISIBLE, '.wg-version-name, .wg-version-restore, .wg-versions-save'), 0)
+    eq(ed.js('wg.ui.versions.restore()'), False)
     # What the host sets while the old one shows holds afterwards.
     ed.js('wg.setReadOnly(false)')
     eq(ed.js('wg.view.readOnly'), True)
