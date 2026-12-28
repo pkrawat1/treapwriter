@@ -22,8 +22,9 @@
 // Reload. A server that refuses this client's steps, or no longer has the
 // history they build on (restarted without --data, or with a log that lost
 // its end), sends a seed instead. Loading it drops what only this editor had,
-// so the document as it was goes out first in a `reset` event, `{snapshot,
-// lostChanges, lostComments, same, reason}`, for the page to offer back.
+// so the document is copied before. Once the server's is loaded and caught up,
+// the copy goes out in a `reset` event, `{snapshot, lostChanges, lostComments,
+// same, reason}`, for the page to offer back.
 // `snapshot` is null when the load replaced nothing, and `same` says that this
 // is because the server has that very document. `lostComments` are the unsent
 // comment ops that are dropped, as their threads went with the document.
@@ -248,7 +249,7 @@ export class WsTransport {
     // Recent confirmed batches, for moving a peer selection that arrives at
     // an older version.
     this.history = [];
-    this.peers = new Map(); // clientId -> {client, author, name, color, version, anchor, head}
+    this.peers = new Map(); // clientId -> {client, author, name, color, version, anchor, head, back?}
     this.localSel = null; // last local [anchor, head] handed to setPresence
     this.lastSent = null; // {version, anchor, head} in confirmed coordinates
     this.presenceTimer = null;

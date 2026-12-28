@@ -15,8 +15,10 @@
 //!   `version`. Steps that would not fit one frame come in parts, each but the
 //!   last with `more: true`; the server takes or refuses them as one batch,
 //!   since the steps in between can leave a table half built.
-//! - `presence {version, anchor, head}`: a selection in the coordinates of the
-//!   confirmed document at `version` (no unconfirmed local steps included).
+//! - `presence {version, anchor, head, back?}`: a selection in the coordinates
+//!   of the confirmed document at `version` (no unconfirmed local steps
+//!   included). `back` is there when an end is inside text the server does not
+//!   have yet: how far each end, `[anchor, head]`, is before the end of it.
 //! - `comment {n, op}`: one comment thread op, which the server keeps and
 //!   relays without reading. `n` counts the client's own ops, so it can tell
 //!   which of them arrived.
@@ -38,7 +40,7 @@
 //! - `comment {seq, client, n, op}`: one comment op, to its sender as well.
 //!   Everyone applies them in `seq` order, so two people who set the same
 //!   thread's state at once end up with the same one.
-//! - `presence {client, author, name, color, version, anchor, head}`.
+//! - `presence {client, author, name, color, version, anchor, head, back?}`.
 //! - `rejected {message}`: the submit can never apply, or would leave a
 //!   document that cannot be saved; the client keeps a copy of what it has
 //!   and reloads.
