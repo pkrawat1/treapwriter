@@ -4,4 +4,3 @@ node_modules
 /crates/treapwriter-wasm/pkg-node
 dist
 .DS_Store
-proptest-regressions

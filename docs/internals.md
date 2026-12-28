@@ -301,7 +301,7 @@ Where to add one: a rule of the document in `crates/treapwriter-core/tests`, a c
 
 Random tests come in two sorts.
 
-**Rust, with proptest.** A failure prints the smallest case and writes its seed to a `.proptest-regressions` file beside the test. The next run starts with it. Commit that file with the fix. Tests inside `src` write theirs to `proptest-regressions/`, which git ignores, so copy the case into a test. Most tests run a share of `PROPTEST_CASES`, 256 by default. This one takes some minutes:
+**Rust, with proptest.** A failure prints the smallest case and writes its seed to a `.proptest-regressions` file beside the test. The next run starts with it. Tests inside `src` write theirs to `proptest-regressions/` in their crate. Commit that file with the fix. Most tests run a share of `PROPTEST_CASES`, 256 by default. This one takes some minutes:
 
 ```sh
 PROPTEST_CASES=2000 cargo test -p treapwriter-core --test by_window
