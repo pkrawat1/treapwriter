@@ -390,6 +390,38 @@ fn an_undo_sent_with_its_edits_does_not_read_as_taking_it_off() {
     room.assert_page(Some(PAGE));
 }
 
+/// Each goes on to the end with everybody having the page, in mind at least.
+fn nobody_loses_it_in(acts: &[(usize, Act)]) {
+    let mut room = Room::new(3, "one\ntwo\nthree\nfour\nfive");
+    for (who, act) in acts {
+        do_act(&mut room, *who, act);
+        assert_eq!(room.people[*who].page(), Some(PAGE), "after {act:?} of {who}");
+    }
+    room.settle_and_edit();
+    room.assert_page(Some(PAGE));
+}
+
+/// One has it on the first block and takes it off another, where an undo had
+/// brought it back, and says nothing of the first. To whoever took that first
+/// block out meanwhile, this is all there is to hear of it.
+#[test]
+fn a_copy_that_is_cleared_is_not_the_page_going() {
+    use Act::*;
+    nobody_loses_it_in(&[(2, Cut(0)), (0, Cut(0)), (2, Cut(0)), (1, Enter(0)), (2, Cut(0)), (2, Undo), (2, Undo), (2, Sync), (1, Cut(3)), (2, Cut(0)), (2, Sync), (1, Sync)]);
+    nobody_loses_it_in(&[(0, Cut(4)), (0, Clear), (1, Type(0)), (0, Enter(0)), (0, Clear), (0, Undo), (1, Sync), (0, Enter(0)), (0, Sync), (0, Enter(0)), (0, Enter(0)), (2, Cut(0)), (2, Cut(2)), (1, Sync), (1, Cut(0)), (0, Undo)]);
+    nobody_loses_it_in(&[(0, Enter(0)), (0, Cut(0)), (0, Undo), (1, Type(0)), (1, Sync), (0, Cut(0)), (0, Sync), (2, Clear), (0, Undo), (2, Sync), (2, Cut(0)), (2, Sync), (0, Sync)]);
+    nobody_loses_it_in(&[(2, Cut(0)), (2, Cut(2)), (2, Sync), (0, Cut(2)), (0, Enter(3)), (1, Sync), (2, Cut(0)), (2, Undo), (2, Clear), (0, Clear), (2, Undo), (2, Undo), (2, Redo), (0, Undo), (1, Cut(2)), (2, Sync), (0, Sync), (0, Cut(0))]);
+}
+
+/// The other block is the last that has it here: an edit that waits took out
+/// the one that is first for the peer.
+#[test]
+fn a_copy_that_is_cleared_where_it_is_the_last_is_kept_in_mind() {
+    use Act::*;
+    nobody_loses_it_in(&[(0, Cut(0)), (0, Undo), (1, Clear), (1, Undo), (0, Sync), (1, Sync), (2, Sync), (2, Cut(0)), (1, Clear), (2, Sync), (1, Sync)]);
+    nobody_loses_it_in(&[(2, Clear), (0, Cut(0)), (2, Sync), (0, Undo), (2, Undo), (0, Sync), (2, Cut(4)), (0, Enter(0)), (0, Cut(2)), (0, Cut(0)), (2, Sync), (2, Clear), (0, Sync), (2, Sync), (0, Cut(0)), (2, Cut(0)), (0, Undo), (0, Cut(0)), (0, Undo)]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 

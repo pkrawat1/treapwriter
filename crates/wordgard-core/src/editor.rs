@@ -3099,8 +3099,12 @@ impl Editor {
                 self.past.widens();
             }
         }
+        // One that goes from a block leaves what is kept in mind: a peer who
+        // has it on the first block takes it off the others, and that first
+        // block can be one that an edit here has taken out.
+        let given = value.is_some();
         if self.blocks.set_attr(open_pos, key, value.map(Arc::from)).is_some() {
-            if let Some(which) = attr::of_document(key) {
+            if let Some(which) = attr::of_document(key).filter(|_| given) {
                 self.forget_lost(which);
             }
             self.authors.touched.push((open_pos, 1, 1));
@@ -5346,6 +5350,7 @@ impl Editor {
         let had_unconfirmed = !self.collab.unconfirmed.is_empty();
         let mut may_unbalance = self.collab.unconfirmed.iter().any(moves_sentinels);
         let waiting = self.page_waiting();
+        let held = self.held_now();
         let run_live = self
             .typing
             .as_ref()
@@ -5469,7 +5474,7 @@ impl Editor {
         if had_unconfirmed {
             applied.extend(self.put_back_image_records(&batch.changes));
         }
-        let page = self.page_after(&batch.changes, base, &waiting, had_unconfirmed);
+        let page = self.page_after(&batch.changes, base, &waiting, &held, had_unconfirmed);
         applied.extend(page);
         let mends = &applied[from_peer..];
         let repaired = !mends.is_empty();

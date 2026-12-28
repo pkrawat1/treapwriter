@@ -76,6 +76,12 @@ fn said(steps: &[Step]) -> [Option<Option<&str>>; COUNT] {
                 on.retain(|o| (o.0, o.1) != (which, *open_pos));
                 on.extend(value.as_deref().map(|value| (which, *open_pos, value)));
                 let left = on.iter().filter(|o| o.0 == which).min_by_key(|o| o.1);
+                // Whoever finds it on the first block clears the others and has
+                // no step for the first, so that alone is not the document
+                // having none.
+                if value.is_none() && left.is_none() && *open_pos > 0 {
+                    continue;
+                }
                 said[which] = Some(value.as_deref().or(left.map(|o| o.2)));
             }
             _ => {}
@@ -329,9 +335,9 @@ impl Editor {
 
     /// See to what is the document's after a peer's `batch`, which they made on
     /// the document `base`. `ours` is what [`Editor::page_waiting`] was ahead of
-    /// it, and `waits` says that edits of ours are still to go to the server
-    /// behind the batch. Returns the steps.
-    pub(super) fn page_after(&mut self, batch: &[Step], base: &Doc, ours: &Held, waits: bool) -> Vec<Step> {
+    /// it, `had` what [`Editor::held_now`] was, and `waits` says that edits of
+    /// ours are still to go to the server behind the batch. Returns the steps.
+    pub(super) fn page_after(&mut self, batch: &[Step], base: &Doc, ours: &Held, had: &Held, waits: bool) -> Vec<Step> {
         let theirs = said(batch);
         self.just_lost = 0;
         let mut takes_all_of_it = None;
@@ -339,7 +345,11 @@ impl Editor {
             match ours[which].as_deref().or(theirs[which].flatten()) {
                 Some(value) if self.there(which).map(|v| &**v) != Some(value) => self.lost[which] = Some(value.into()),
                 Some(_) => self.lost[which] = None,
-                None if self.lost[which].is_none() || self.there(which).is_some() => {}
+                None if self.there(which).is_some() => {}
+                // Taken off the last block that had it here, by a peer who has
+                // it on their first one, which an edit of ours took out.
+                None if self.lost[which].is_none() && theirs[which].is_none() => self.lost[which] = had[which].clone(),
+                None if self.lost[which].is_none() => {}
                 None if theirs[which].is_some() => self.lost[which] = None,
                 // The undo of the first file with a page. A client from before this
                 // says nothing when it opens a file without one. That can only be
