@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="{{description}}">
+<title>{{title}}</title>
+<script src="{{root}}site/theme.js"></script>
+<link rel="icon" href="{{root}}site/icon.svg">
+{{head}}
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="name" href="{{home}}">Treapwriter</a>
+  <nav aria-label="Site">{{menu}}</nav>
+  <label class="theme" hidden>Colours
+    <select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+</header>
+{{body}}
+</body>
+</html>

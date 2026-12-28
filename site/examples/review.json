@@ -1,0 +1,51 @@
+{
+  "doc": {
+    "v": 1,
+    "blocks": [
+      {"kind": 2, "depth": 0, "attrs": {}, "runs": [{"text": "The library is moving", "marks": 0, "attrs": {}, "author": 2}]},
+      {"kind": 0, "depth": 0, "attrs": {}, "runs": [{"text": "From Monday 1 February the library will be in the old post office on Mill Street. The rooms are larger, and there is a lift", "marks": 0, "attrs": {}, "author": 2}, {"text": " for prams and wheelchairs", "marks": 0, "attrs": {"ins": "siyxy7wvq:2:mxpyo9t4"}, "author": 2}, {"text": ".", "marks": 0, "attrs": {}, "author": 2}]},
+      {"kind": 0, "depth": 0, "attrs": {}, "runs": [{"text": "We are closed for ", "marks": 0, "attrs": {}, "author": 2}, {"text": "the whole of January", "marks": 0, "attrs": {"del": "syqofxa41:3:mxoj9pfs"}, "author": 2}, {"text": "three weeks from 11 January", "marks": 0, "attrs": {"ins": "syqofxa41:3:mxoj9pfs"}, "author": 3}, {"text": " while we pack. Books that are due in that time can be brought back in February ", "marks": 0, "attrs": {}, "author": 2}, {"text": "without a fee", "marks": 0, "attrs": {"comment": "cmxoldkx490qdwa"}, "author": 2}, {"text": ".", "marks": 0, "attrs": {}, "author": 2}]},
+      {"kind": 0, "depth": 0, "attrs": {}, "runs": [{"text": "Can you help us carry?", "marks": 1, "attrs": {"was-bold": "sdt00ovcg:2:mxpzoa3s"}, "author": 2}, {"text": " We need people on the last weekend of January. ", "marks": 0, "attrs": {}, "author": 2}, {"text": "There will be soup", "marks": 0, "attrs": {"comment": "cmxq0upvs7br2yv"}, "author": 2}, {"text": ".", "marks": 0, "attrs": {}, "author": 2}]},
+      {"kind": 0, "depth": 0, "attrs": {}, "runs": [{"text": "Your librarians", "marks": 0, "attrs": {"del": "s2cn1jkh2:3:mxre5ers"}, "author": 2}, {"text": "Ana, Ben and Chris", "marks": 0, "attrs": {"ins": "s2cn1jkh2:3:mxre5ers"}, "author": 3}]}
+    ]
+  },
+  "comments": {
+    "v": 1,
+    "threads": [
+      {
+        "id": "cmxoldkx490qdwa",
+        "author": {
+          "id": "2",
+          "name": "Ana"
+        },
+        "text": "Did the council agree to this?",
+        "time": 1797332520000,
+        "resolved": false,
+        "deleted": false,
+        "replies": [
+          {
+            "id": "cmxoldn8gc05rrq",
+            "author": {
+              "id": "3",
+              "name": "Ben"
+            },
+            "text": "Yes, in the letter of 3 December.",
+            "time": 1797344400000
+          }
+        ]
+      },
+      {
+        "id": "cmxq0upvs7br2yv",
+        "author": {
+          "id": "3",
+          "name": "Ben"
+        },
+        "text": "Who is cooking? Last time we had none left by noon.",
+        "time": 1797418980000,
+        "resolved": false,
+        "deleted": false,
+        "replies": []
+      }
+    ]
+  }
+}

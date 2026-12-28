@@ -1,0 +1,56 @@
+<main id="main" class="front" tabindex="-1">
+<div class="intro">
+<h1>A word processor for web pages that several people can use at once</h1>
+<p>Treapwriter is for developers who want to put an editor into a page of their own. The core that holds the text is Rust, compiled to WebAssembly, and the rest is JavaScript without dependencies.</p>
+<p>It is open source, at version 0.1 and without a release yet, so you use it from a copy of <a href="https://github.com/pkrawat1/treapwriter">the repository on GitHub</a>. This page runs in your browser, and nothing you type leaves it.</p>
+</div>
+
+<section class="example" id="full">
+<h2>The full editor</h2>
+<p>Click into the text and type. Pull at the edge of a table column, or click a small number to get to its note. The three dots at the end of the toolbar have the rest, such as fonts, pictures, footnotes and the page setup.</p>
+{{example full site/examples/full-document.js}}
+</section>
+
+<section class="example" id="together">
+<h2>Two people in one document</h2>
+<p>Type on both sides. With a long delay, or with one of the two offline, the copies differ for a while, and are the same again once the changes have arrived. The server that puts the changes in order runs inside this page.</p>
+{{example collab}}
+</section>
+
+<section class="example" id="review">
+<h2>Suggestions and comments</h2>
+<p>Ana and Ben have been over this notice. Accept or reject what they changed and answer a comment, or switch from Editing to Suggesting and change something yourself.</p>
+{{example review}}
+</section>
+
+<section class="example" id="versions">
+<h2>Version history</h2>
+<p>Three earlier versions are in the list. Choose one to see it, compare it with the one before or with the document now, and go back to it if you want to. Going back is an edit, so you can undo it.</p>
+{{example versions}}
+</section>
+
+<section class="example" id="files">
+<h2>Word, Markdown and HTML files</h2>
+<p>The File button exports this sample as any of the three, and opens a file of yours in its place. Export it for Word, change it there and open it here again. The page reads and writes the files itself and uploads nothing.</p>
+{{example files}}
+</section>
+
+<section class="example" id="plugin">
+<h2>A plugin</h2>
+<p>This one paints the blanks in a letter. Select a word and press the button with the two brackets in the toolbar to make a blank of it, or fill in all of them at once. <a href="docs/plugins.html#a-complete-example">The guide to plugins</a> goes through the code.</p>
+{{example plugin examples/plugin/blanks.js}}
+</section>
+
+<section class="example" id="bare">
+<h2>The least you need</h2>
+<p>One call and an element to put it in. Without the toolbar the keys still work, such as Ctrl+B, or Cmd+B on a Mac. <a href="docs/usage.html#the-smallest-page">The guide</a> has the whole page around it.</p>
+{{example bare}}
+</section>
+
+<section class="about">
+<h2>What has been tested</h2>
+<p>The tests run in Chrome and in Firefox on a Mac. Safari, phones and tablets, and screen readers have not been tested. What the editor cannot do is under <a href="docs/usage.html#limits">Limits</a>.</p>
+<h2>What this page does with your text</h2>
+<p>It stays in the memory of this tab and is gone when you close it. The page loads its files from the address it came from, and its security policy has the browser refuse requests to any other. It has no analytics and sets no cookies. If you choose light or dark, the browser keeps that choice.</p>
+</section>
+</main>
