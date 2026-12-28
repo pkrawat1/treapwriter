@@ -62,6 +62,9 @@ function button(doc, cls, text, title) {
   return b;
 }
 
+// The bars of each document, the one used last first. All hear every key there.
+const bars = new WeakMap();
+
 export class FindBar {
   // `scope` limits which Mod-F presses the bar takes: the whole page by
   // default, or the one editor's root when a page hosts several. Set
@@ -99,6 +102,8 @@ export class FindBar {
     this._layer = null;
     this._build(container);
     this._onKeyDown = this._onKeyDown.bind(this);
+    if (!bars.has(this.doc)) bars.set(this.doc, []);
+    bars.get(this.doc).push(this);
     this.doc.addEventListener('keydown', this._onKeyDown, true);
     this._onResize = () => this._paint();
     window.addEventListener('resize', this._onResize);
@@ -192,7 +197,10 @@ export class FindBar {
       addHook(view, 'onRender', () => this._paint()),
       // Whoever goes back to the text while a long document is searched is not
       // taken from it to the match that turns up.
-      addHook(view, 'onFocus', () => this._dropReveal()),
+      addHook(view, 'onFocus', () => {
+        this._dropReveal();
+        this._first();
+      }),
     ];
     // A panel that opens beside the text moves its corner, and the window is
     // as wide as it was.
@@ -264,6 +272,8 @@ export class FindBar {
 
   destroy() {
     this.detach();
+    const all = bars.get(this.doc);
+    all.splice(all.indexOf(this), 1);
     this.doc.removeEventListener('keydown', this._onKeyDown, true);
     window.removeEventListener('resize', this._onResize);
     this._abort.abort();
@@ -334,6 +344,7 @@ export class FindBar {
 
   open({ replace } = {}) {
     if (!this.view) return;
+    this._first();
     if (this.view.readOnly) replace = undefined;
     ensureStyle(treeOf(this.el), 'tpw-find-style', STYLE);
     const wasOpen = this.isOpen;
@@ -407,18 +418,39 @@ export class FindBar {
 
   // --- keys
 
-  _handles(e) {
+  _first() {
+    bars.get(this.doc).sort((a, b) => (b === this) - (a === this));
+  }
+
+  get _wholePage() {
+    return this.scope.nodeType === 9;
+  }
+
+  // Whether the key was pressed in the part of the page that the bar is for.
+  _holds(e) {
     const t = targetBy(e, this.el);
-    if (this.scope === document) return true;
-    return this.el.contains(t) || this.scope.contains(t) || t === this.doc.body;
+    return this.el.contains(t) || (!this._wholePage && this.scope.contains(t));
+  }
+
+  // Of a key pressed in no such part only one bar may hear. A step is for one
+  // that is open, and a bar that opens where nobody sees it is no use.
+  _handles(e, step) {
+    if (this._holds(e)) return true;
+    const live = bars.get(this.doc).filter((b) => b.view);
+    if (live.some((b) => b._holds(e))) return false;
+    const nowhere = targetBy(e, this.el) === this.doc.body;
+    const able = live.filter((b) => (nowhere || b._wholePage) && (b.isOpen || !step));
+    return this === (able.find((b) => b.view.root.getClientRects().length) ?? able[0]);
   }
 
   _onKeyDown(e) {
     // Escape and Enter end a composition before they mean anything here.
-    if (!this.view || imeKey(e) || !this._handles(e)) return;
-    const at = targetBy(e, this.el);
+    if (!this.view || imeKey(e)) return;
     const combos = keyCombos(e);
     const is = (name) => combos.includes(name);
+    const step = is('Mod-g') || is('Mod-Shift-g') || e.key === 'F3';
+    if (!this._handles(e, step)) return;
+    const at = targetBy(e, this.el);
     if (is('Mod-f')) {
       e.preventDefault();
       e.stopPropagation();
@@ -427,7 +459,7 @@ export class FindBar {
       e.preventDefault();
       e.stopPropagation();
       this.open({ replace: true });
-    } else if (this.isOpen && (is('Mod-g') || is('Mod-Shift-g') || e.key === 'F3')) {
+    } else if (this.isOpen && step) {
       e.preventDefault();
       this.step(e.shiftKey ? -1 : 1);
     } else if (this.isOpen && e.key === 'Escape' && (this.el.contains(at) || this.view.root.contains(at))) {

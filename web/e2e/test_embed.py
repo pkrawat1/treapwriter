@@ -416,6 +416,39 @@ def two_editors_share_a_page(ed):
 
 
 @test
+def one_find_bar_opens_when_the_focus_is_in_no_editor(ed):
+    nowhere = 'void document.activeElement.blur()'
+    opened = "[tpw, other].map((e) => { const was = e.ui.find.isOpen; e.ui.find.close({ restore: false }); return was; })"
+    # A bar of the whole page has every key, and yet not one pressed in another editor.
+    for scope in ('', ', find: { scope: document }'):
+        open_page(ed)
+        mount(ed, f"doc: 'alpha one' {scope}")
+        mount(ed, f"doc: 'beta one' {scope}", name='other', parent='second')
+        ed.press('Mod+f')
+        eq(ed.js(opened), [True, False], 'nobody has been in one')
+        ed.js('other.focus()')
+        ed.press('Mod+f')
+        eq(ed.js(opened), [False, True])
+        ed.js(nowhere)
+        ed.press('Mod+f')
+        eq(ed.js(opened), [False, True], 'the one the user was in last')
+        ed.js(nowhere)
+        ed.js("document.getElementById('second').style.display = 'none'")
+        ed.press('Mod+f')
+        eq(ed.js(opened), [True, False], 'the one that shows')
+        ed.js("document.getElementById('second').style.display = ''; void tpw.ui.find.open()")
+        ed.js("other.focus()")
+        ed.js(nowhere)
+        ed.press('F3')
+        eq(ed.js(opened), [True, False], 'a step is for the one that is open')
+        ed.js('other.destroy()')
+        ed.js(nowhere)
+        ed.press('Mod+f')
+        eq(ed.js('tpw.ui.find.isOpen'), True)
+        ed.js('tpw.destroy()')
+
+
+@test
 def a_right_to_left_page_does_not_turn_the_document_around(ed):
     open_page(ed)
     ed.js("document.documentElement.dir = 'rtl'")

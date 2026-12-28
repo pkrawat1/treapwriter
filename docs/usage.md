@@ -531,7 +531,7 @@ A pattern typed into the find bar that could take very long, one that repeats or
 
 ## Several editors, and taking one away
 
-Editors on one page share the compiled core and the phrases. When the focus is in neither, Mod+F opens the find bar of each.
+Editors on one page share the compiled core and the phrases. When the focus is in none of them, Mod+F opens the find bar of the one the user was in last, or else of the first that shows.
 
 ```js
 const second = await createEditor({ parent: document.body, doc: '<p>Another one</p>' });
